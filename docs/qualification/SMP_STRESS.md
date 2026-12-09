@@ -123,7 +123,11 @@ stop and restart secondary CPUs. The gate grew with it:
   each family ran free), and with two or more vCPUs the families the workers
   drive (`SPREAD_FAMILIES`: `fd vfs pipe unix tty net`) must each have run
   free on two or more CPUs. The pipe round waits for each answer in `poll()`
-  first, so poll arms race the child's wakes every round.
+  first, so poll arms race the child's wakes every round. Since WP7b the
+  signal calls are converted (`signal` joins `CONVERTED_FAMILIES`), and a
+  cpuN/online write must never run under the kernel lock
+  (`CONVERTED_OPTIONAL_FAMILIES`: `hotplug`, free only in runs that write
+  the attribute).
   Before WP6 the same option named kernel sections (`OK_SMP_KERNEL_FAMILIES`,
   `OK_SMP_KERNEL_DECLINES`). The receipt records QEMU's TCG thread mode from
   its host thread names (`-name ...,debug-threads=on`).

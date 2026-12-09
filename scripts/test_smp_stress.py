@@ -130,10 +130,14 @@ FAMILY_NAMES = ('getpid', 'gettid', 'clock_gettime', 'clock_getres', 'read', 'wr
 KERNEL_FAMILY_NAMES = ('identity', 'clock', 'file_io', 'fd', 'vfs', 'pipe', 'unix', 'tty', 'net', 'poll', 'futex',
                        'sleep', 'signal', 'timer', 'mm', 'cow_fault', 'process', 'wait', 'affinity', 'hotplug',
                        'other')
-# The families the kernel runs without the lock (smp-scaling WP6, and the I/O
-# families since WP7a): none of their calls may reach it but a bail-out.
+# The families the kernel runs without the lock (smp-scaling WP6, the I/O
+# families since WP7a, the signal calls since WP7b): none of their calls may
+# reach it but a bail-out.
 CONVERTED_FAMILIES = ('identity', 'clock', 'file_io', 'futex', 'sleep', 'mm', 'cow_fault', 'affinity',
-                      'fd', 'vfs', 'pipe', 'unix', 'tty', 'net', 'poll')
+                      'fd', 'vfs', 'pipe', 'unix', 'tty', 'net', 'poll', 'signal')
+# Converted families a probe need not exercise: never under the kernel lock,
+# but free only when the run writes them (hotplug: cpuN/online, WP7b).
+CONVERTED_OPTIONAL_FAMILIES = ('hotplug',)
 # The I/O families the probe's workers drive from every worker (metadata,
 # pipe, socket pair, PTY and datagram rounds): with two or more CPUs each
 # must have run free on two or more of them (OK_SMP_KERNEL_FREE_FAMILY_CPUS,
@@ -277,6 +281,10 @@ def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_
         for name, floor in floors.items():
             if free_syscalls[name] < floor:
                 problems.append('free %s=%d below the probe floor %d' % (name, free_syscalls[name], floor))
+        for name in CONVERTED_OPTIONAL_FAMILIES:
+            if bkl_families[name] != 0:
+                problems.append('converted family %s dispatched under the kernel lock %d times' %
+                                (name, bkl_families[name]))
         for name in CONVERTED_FAMILIES:
             if bkl_families[name] != 0:
                 problems.append('converted family %s dispatched under the kernel lock %d times' %

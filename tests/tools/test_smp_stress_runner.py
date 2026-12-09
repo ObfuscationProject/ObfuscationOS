@@ -86,7 +86,7 @@ class SmpStressRunnerTests(unittest.TestCase):
         free = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
         free.update(dict.fromkeys(runner.CONVERTED_FAMILIES, 10), file_io=400)
         held = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
-        held.update(signal=50, process=7)
+        held.update(timer=50, process=7)
         bail = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
         runner.check_free({}, kernel(1), named, free, held, bail, checks(1), 2, 10, 'debug')
         runner.check_free({}, kernel(0), named, free, held, bail, checks(0), 2, 10, 'release')
@@ -105,6 +105,10 @@ class SmpStressRunnerTests(unittest.TestCase):
             runner.check_free({}, kernel(1), named, free, dict(held, futex=1), bail, checks(1), 2, 10, 'debug')
         runner.check_free({}, kernel(1, bail_outs=5), named, free, held, dict(bail, mm=3, file_io=2), checks(1), 2,
                           10, 'debug')
+        # A cpuN/online write under the lock fails too (WP7b); a run that
+        # wrote none (hotplug=0 free) passes.
+        with self.assertRaisesRegex(RuntimeError, 'converted family hotplug'):
+            runner.check_free({}, kernel(1), named, free, dict(held, hotplug=2), bail, checks(1), 2, 10, 'debug')
         # Bail-outs by family add up to bail_outs.
         with self.assertRaisesRegex(RuntimeError, 'BAIL_FAMILIES total 3 differs from bail_outs=5'):
             runner.check_free({}, kernel(1, bail_outs=5), named, free, held, dict(bail, mm=3), checks(1), 2, 10,
