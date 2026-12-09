@@ -231,10 +231,26 @@ IPv6 autoconfiguration) and asks for the kernel link probe;
 `scripts/test_net_probe.py` runs it on a socket netdev against
 `tools/net_probe_peer.py` and passes on all ten profiles, also with ten
 percent TCP loss. The UDP fixture peers set the kernel's IPv6 link-control
-frames apart. The default image keeps the static link. Still open: `netd`
-with DHCP, DNS, `sntp`, the `ip` tool and the HTTP exit gate (the pinned
-QEMU has no user-mode networking, so a host-side peer or a TAP bridge has to
-stand in for it).
+frames apart. The default image keeps the static link.
+
+Services (`feat/net-services-userland`, kernel main 770b264, ABI 83;
+[NET_SERVICES](qualification/NET_SERVICES.md)): `netd` (DHCPv4 client, static
+fallback, published state and resolver configuration), `resolve` (hosts
+first, then DNS A/AAAA over UDP with timeouts and retries), `sntp`, `ip` and
+`fetch` are static musl programs over `lib/netproto`; `xmake
+f --net_services_build` stages them in the full and release trees. The HTTP
+gate (`scripts/test_net_services.py` on the net-services fixture against
+`tools/net_services_peer.py`: DHCP, DNS, SNTP and HTTP servers, loss and
+reordering) passes its eight steps on all ten profiles, clean and with 10 %
+loss and 10 % reordering: name resolution, a clock step and three fetches
+with SHA-256 verification (IPv4, chunked through a CNAME, IPv6). The hosted
+protocol tests run the C codecs against the peer's servers. Exit gate still
+open: the address is not DHCP-acquired, because the kernel refuses UDP port
+68 (EACCES), `SO_BROADCAST` (ENOTSOCK) and limited broadcast (ENETUNREACH)
+and has no interface configuration call; netd reports these and falls back to
+the static configuration. Lifting them is a kernel ABI change. netd as a
+supervised service and replacing the okcrt `resolved` of the console login
+product belong to WT3.5.
 
 ### WT2.4 `fix/mkfs-e2fsprogs` (M)
 
