@@ -11,6 +11,12 @@ on:
 # package from its GitHub release archives; the installed package is cached per
 # toolchain version and architecture. The packaged QEMU links the host GLib,
 # Pixman and SDL2 shared libraries.
+#
+# The static musl userland (BusyBox on musl as /bin, docs/qualification/
+# MUSL_USERLAND.md) runs in `musl-userland` on x86_64 and arm32 only. ppc runs
+# the okcrt lane alone: the SysToolchain 0.1.0 powerpc-eabi archive is built
+# --disable-multilib, so it has no soft-float `nof` libgcc and tools/ports.py
+# refuses it for ports (SysToolchain issue #1, ObfuscationOS issue #7).
 jobs:
   kernel-sdk:
     runs-on: ubuntu-24.04
@@ -104,3 +110,91 @@ jobs:
             --kernel build/x86_64/debug/distro/kernel.bin \
             --rootfs build/x86_64/debug/rootfs.ext4.img \
             --out build/x86_64/debug/persistence
+      - name: Static musl userland not built on ppc
+        if: matrix.arch == 'ppc'
+        run: |
+          echo "::notice title=ppc musl userland::ppc runs the okcrt lane only. The SysToolchain 0.1.0 powerpc-eabi archive has no soft-float nof multilib (SysToolchain#1), which ppc ports need; the musl-userland job covers x86_64 and arm32."
+  musl-userland:
+    # Pinned musl 1.2.5 and BusyBox 1.37.0 built for the profile, staged as the
+    # /bin of the full ext4 root, booted with native acceptance, then the guest
+    # gate: sh-acceptance.sh and BusyBox testsuite/runtest against the reviewed
+    # failures in ports/busybox/testsuite-gate.txt. ppc: see the header.
+    needs: kernel-sdk
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm32]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-sdk-${{ matrix.arch }}-debug
+          path: kernel-sdk
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Cache SysToolchain package
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake/packages/s/systoolchain
+          key: systoolchain-0.1.0-${{ runner.os }}-${{ matrix.arch }}
+      - name: Cache pinned port archives
+        # Keyed on the descriptors that pin each archive's URL and SHA-256;
+        # tools/ports.py fetch re-verifies cached bytes before any use.
+        uses: actions/cache@v4
+        with:
+          path: ~/port-archives
+          key: port-archives-${{ hashFiles('ports/musl/port.json', 'ports/busybox/port.json') }}
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bzip2 \
+            libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+      - name: Fetch pinned musl and BusyBox archives
+        id: archives
+        run: |
+          for name in musl busybox; do
+            archive=$(python3 -B tools/ports.py fetch --name $name --dir "$HOME/port-archives")
+            echo "$name=$archive" >> "$GITHUB_OUTPUT"
+          done
+      - name: Configure distro using artifacts
+        run: xmake f -y -m debug -a ${{ matrix.arch }} --kernel_sdk=kernel-sdk
+      - name: Build musl and BusyBox
+        # Without --toolchain, port-build uses the configured profile's
+        # SysToolchain package.
+        run: |
+          xmake port-build --name=musl --arch=${{ matrix.arch }} --mode=debug \
+            --archive=${{ steps.archives.outputs.musl }} \
+            --out=build/ports/musl-${{ matrix.arch }}-debug --jobs=$(nproc)
+          xmake port-build --name=busybox --arch=${{ matrix.arch }} --mode=debug \
+            --archive=${{ steps.archives.outputs.busybox }} \
+            --musl-build=build/ports/musl-${{ matrix.arch }}-debug \
+            --out=build/ports/busybox-${{ matrix.arch }}-debug --jobs=$(nproc)
+      - name: Stage the full ext4 root with the musl userland
+        run: |
+          build=build/ports/busybox-${{ matrix.arch }}-debug
+          xmake f -y -m debug -a ${{ matrix.arch }} --kernel_sdk=kernel-sdk --userland_build=$build \
+            --userland_manifest_sha256=$(sha256sum $build/manifest.json | cut -d' ' -f1)
+          xmake -y -b kernel-sdk-check
+          xmake -y -b distro_image
+          xmake -y -b rootfs-ext4
+      - name: Boot the userland image with native acceptance
+        run: xmake qemu-distro --fs=ext4 --require-native --timeout=300
+      - name: musl sh acceptance and BusyBox gate suite in QEMU
+        run: xmake musl-shell-test --timeout=300
+      - name: Upload port build manifests and guest receipt
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: musl-userland-${{ matrix.arch }}-debug
+          if-no-files-found: ignore
+          path: |
+            build/ports/musl-${{ matrix.arch }}-debug/manifest.json
+            build/ports/musl-${{ matrix.arch }}-debug/build.log
+            build/ports/busybox-${{ matrix.arch }}-debug/manifest.json
+            build/ports/busybox-${{ matrix.arch }}-debug/config.log
+            build/ports/busybox-${{ matrix.arch }}-debug/build.log
+            build/${{ matrix.arch }}/debug/musl-shell/result.json
+            build/${{ matrix.arch }}/debug/musl-shell/serial.log
