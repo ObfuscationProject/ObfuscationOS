@@ -169,5 +169,64 @@ class KconfigRecipeTests(unittest.TestCase):
                 ports.admit(build, sha, "x86_64")
 
 
+class FetchTests(unittest.TestCase):
+    PAYLOAD = b"pinned archive bytes"
+
+    def port(self, **values):
+        port = {"name": "demo", "archive": "demo-1.tar.gz", "url": "https://example.invalid/demo-1.tar.gz",
+                "sha256": hashlib.sha256(self.PAYLOAD).hexdigest()}
+        port.update(values)
+        return port
+
+    def opener(self, payload):
+        calls = []
+
+        def open_url(url, timeout):
+            calls.append(url)
+            return io.BytesIO(payload)
+        return open_url, calls
+
+    def test_downloads_into_the_descriptor_name_after_the_pin_matches(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            opener, calls = self.opener(self.PAYLOAD)
+            target = ports.fetch(self.port(), Path(scratch) / "cache", opener)
+            self.assertEqual(target, Path(scratch) / "cache/demo-1.tar.gz")
+            self.assertEqual(target.read_bytes(), self.PAYLOAD)
+            self.assertEqual(calls, ["https://example.invalid/demo-1.tar.gz"])
+            # A cached archive with the pinned bytes is reused without a download.
+            opener, calls = self.opener(b"")
+            self.assertEqual(ports.fetch(self.port(), Path(scratch) / "cache", opener), target)
+            self.assertEqual(calls, [])
+
+    def test_mismatched_download_leaves_nothing(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            opener, _ = self.opener(b"tampered")
+            with self.assertRaisesRegex(ValueError, "differs from the descriptor pin"):
+                ports.fetch(self.port(), Path(scratch), opener)
+            self.assertEqual(list(Path(scratch).iterdir()), [])
+
+    def test_existing_mismatched_file_is_refused_not_replaced(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            (Path(scratch) / "demo-1.tar.gz").write_bytes(b"stale")
+            opener, calls = self.opener(self.PAYLOAD)
+            with self.assertRaisesRegex(ValueError, "exists and differs"):
+                ports.fetch(self.port(), Path(scratch), opener)
+            self.assertEqual(calls, [])
+            self.assertEqual((Path(scratch) / "demo-1.tar.gz").read_bytes(), b"stale")
+
+    def test_descriptor_refusals(self):
+        opener, calls = self.opener(self.PAYLOAD)
+        for values, message in (({"sha256": ""}, "no pinned"), ({"url": "http://example.invalid/x"}, "https"),
+                                ({"archive": "../demo.tar.gz"}, "plain file name")):
+            with tempfile.TemporaryDirectory() as scratch, self.assertRaisesRegex(ValueError, message):
+                ports.fetch(self.port(**values), Path(scratch), opener)
+        self.assertEqual(calls, [])
+
+    def test_repository_descriptors_have_https_urls(self):
+        for name in ("musl", "busybox"):
+            port = ports.load()[name]
+            self.assertTrue(port["url"].startswith("https://") and port["url"].endswith("/" + port["archive"]))
+
+
 if __name__ == "__main__":
     unittest.main()
