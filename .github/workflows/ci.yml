@@ -121,7 +121,8 @@ jobs:
     # failures in ports/busybox/testsuite-gate.txt. ppc: see the header.
     needs: kernel-sdk
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # About 8 (x86_64) and 12 (arm32) minutes on hosted runners.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
