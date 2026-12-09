@@ -184,6 +184,9 @@ def main() -> int:
                         help="full: every program and test; rescue: okcrt only (SimpleFS); release: no acceptance programs")
     parser.add_argument("--userland-build", type=Path, help="Explicit static musl userland port build (ports/busybox)")
     parser.add_argument("--userland-manifest-sha256")
+    parser.add_argument("--net-services-build", type=Path,
+                        help="Explicit static musl network programs build (tools/build_net_services.py)")
+    parser.add_argument("--net-services-manifest-sha256")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     args = parser.parse_args()
 
@@ -191,6 +194,12 @@ def main() -> int:
         raise SystemExit("userland build and exact manifest hash must be supplied together")
     if args.profile == "rescue" and args.userland_build:
         raise SystemExit("the rescue profile carries okcrt programs only")
+    if bool(args.net_services_build) != bool(args.net_services_manifest_sha256):
+        raise SystemExit("net-services build and exact manifest hash must be supplied together")
+    if args.profile == "rescue" and args.net_services_build:
+        raise SystemExit("the rescue profile carries okcrt programs only")
+    if args.console_login and args.net_services_build:
+        raise SystemExit("the console login product admits an exact program inventory without network programs")
     if args.profile == "release" and args.acceptance:
         raise SystemExit("the release profile omits the acceptance programs that startup acceptance runs")
 
@@ -223,6 +232,18 @@ def main() -> int:
         reserved = sorted(set(userland["applets"]) & set(OKCRT_RESERVED))
         if reserved:
             raise SystemExit("userland applets would displace okcrt programs kept by decision 0001: " + ", ".join(reserved))
+    net_services = None
+    if args.net_services_build:
+        from build_net_services import admit as admit_net_services
+        if not args.arch:
+            raise SystemExit("net-services requires an explicit architecture")
+        try:
+            net_services = admit_net_services(args.net_services_build, args.net_services_manifest_sha256, args.arch)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        taken = sorted(set(net_services["programs"]) & (set(userland["applets"] if userland else ()) | set(APPS)))
+        if taken:
+            raise SystemExit("network programs would replace existing programs: " + ", ".join(taken))
     managed_elf = None
     if args.managed_init_build:
         if not args.arch:
@@ -312,6 +333,14 @@ def main() -> int:
     if userland:
         stage_userland(out, args.userland_build.resolve(), userland, tests=args.profile == "full", project=project)
 
+    if net_services:
+        build = args.net_services_build.resolve()
+        for program in net_services["programs"]:
+            shutil.copyfile(build / "stage/bin" / program, bin_dir / program)
+            (bin_dir / program).chmod(0o755)
+        shutil.copyfile(project / "config/netd.conf", etc_dir / "netd.conf")
+        (etc_dir / "netd.conf").chmod(0o644)
+
     if managed_elf:
         shutil.copy2(managed_elf, out / "init")
         (out / "init").chmod(0o755)
@@ -329,7 +358,8 @@ def main() -> int:
         (out / "var/log/system.log").chmod(0o600)
     shutil.copy2(system_gui_module, modules_dir / "system-gui.okmod")
     (modules_dir / "system-gui.okmod").chmod(0o644)
-    print(f"[rootfs] staged {args.profile} profile{' with musl userland' if userland else ''}: {out}")
+    extras = [name for name, present in (("musl userland", userland), ("network programs", net_services)) if present]
+    print(f"[rootfs] staged {args.profile} profile{' with ' + ' and '.join(extras) if extras else ''}: {out}")
     return 0
 
 

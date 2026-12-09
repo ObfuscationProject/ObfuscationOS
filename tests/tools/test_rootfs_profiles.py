@@ -148,6 +148,62 @@ class RootfsProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "artifact mismatch"):
             self.run_stage("t", "--userland-build", str(build), "--userland-manifest-sha256", sha, "--arch", "x86_64")
 
+    def net_services_build(self, programs=None) -> tuple[Path, str]:
+        import build_net_services
+        build = self.work / "net-services-build"
+        (build / "stage/bin").mkdir(parents=True)
+        files = {}
+        for program in programs or build_net_services.PROGRAMS:
+            (build / "stage/bin" / program).write_bytes(static_elf() + program.encode())
+            files[f"stage/bin/{program}"] = hashlib.sha256((build / "stage/bin" / program).read_bytes()).hexdigest()
+        manifest = {"schema_version": 1, "name": "net-services", "architecture": "x86_64", "mode": "debug",
+                    "programs": list(build_net_services.PROGRAMS), "status": "built-not-executed",
+                    "personality": {"elf_osabi": 3, "name": "linux"}, "files": files}
+        (build / "manifest.json").write_text(json.dumps(manifest))
+        (self.project / "config/netd.conf").write_text("dhcp yes\n")
+        return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
+
+    def test_network_programs_join_full_and_release_bin(self):
+        build, sha = self.net_services_build()
+        userland, userland_sha = userland_build(self.work)
+        for profile in ("full", "release"):
+            out = self.run_stage("net-" + profile, "--profile", profile, "--net-services-build", str(build),
+                                 "--net-services-manifest-sha256", sha, "--userland-build", str(userland),
+                                 "--userland-manifest-sha256", userland_sha, "--arch", "x86_64")
+            for program in ("netd", "ip", "resolve", "sntp", "fetch"):
+                self.assertEqual((out / "bin" / program).read_bytes(), static_elf() + program.encode(), program)
+                self.assertEqual(stat.S_IMODE((out / "bin" / program).stat().st_mode), 0o755)
+            self.assertEqual((out / "etc/netd.conf").read_text(), "dhcp yes\n")
+            self.assertEqual(stat.S_IMODE((out / "etc/netd.conf").stat().st_mode), 0o644)
+            self.assertFalse((out / "etc/resolv.conf").exists())
+            self.assertEqual((out / "bin/resolved").read_bytes(), b"okcrt resolved")
+
+    def test_network_program_refusals(self):
+        build, sha = self.net_services_build()
+        with self.assertRaisesRegex(SystemExit, "rescue"):
+            self.run_stage("r", "--profile", "rescue", "--net-services-build", str(build),
+                           "--net-services-manifest-sha256", sha, "--arch", "x86_64")
+        with self.assertRaisesRegex(SystemExit, "together"):
+            self.run_stage("p", "--net-services-build", str(build))
+        with self.assertRaisesRegex(SystemExit, "pinned"):
+            self.run_stage("h", "--net-services-build", str(build), "--net-services-manifest-sha256", "0" * 64,
+                           "--arch", "x86_64")
+        with self.assertRaisesRegex(SystemExit, "profile"):
+            self.run_stage("a", "--net-services-build", str(build), "--net-services-manifest-sha256", sha,
+                           "--arch", "arm32")
+        with self.assertRaisesRegex(SystemExit, "console login"):
+            self.run_stage("l", "--console-login", "--net-services-build", str(build),
+                           "--net-services-manifest-sha256", sha, "--arch", "x86_64")
+        userland, userland_sha = userland_build(self.work / "ip", applets=("ip", "sh"))
+        with self.assertRaisesRegex(SystemExit, "replace existing programs: ip"):
+            self.run_stage("c", "--net-services-build", str(build), "--net-services-manifest-sha256", sha,
+                           "--userland-build", str(userland), "--userland-manifest-sha256", userland_sha,
+                           "--arch", "x86_64")
+        (build / "stage/bin/fetch").write_bytes(b"changed")
+        with self.assertRaisesRegex(SystemExit, "artifact mismatch"):
+            self.run_stage("t", "--net-services-build", str(build), "--net-services-manifest-sha256", sha,
+                           "--arch", "x86_64")
+
     def test_xmake_profiles_stage_separate_trees(self):
         targets = (ROOT / "xmake/targets.lua").read_text()
         self.assertIn('stage_rootfs(batchcmds, "full", "rootfs")', targets)
