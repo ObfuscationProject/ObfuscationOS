@@ -136,3 +136,4 @@ includes("xmake/musl_udp_connected_fixture.lua")
 
 includes("xmake/native_tcp_fixture.lua")
 includes("xmake/net_socketcall_fixture.lua")
+includes("xmake/net_services.lua")
