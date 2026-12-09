@@ -3,30 +3,37 @@
 
 The probe forks its workers together and each races file, AF_UNIX socketpair
 and fork/exec rounds, RAM filesystem metadata (open, lookup, rename,
-O_APPEND, unlink), pipe ping-pong, PTY echo and datagram socket rounds; it prints one
+O_APPEND, unlink), pipe ping-pong, PTY echo and datagram socket rounds, and every
+eighth round the OK_SMP_MM races (a read racing the munmap of its buffer, a
+fork storm, eight processes churning their address spaces); it prints one
 SMP_STRESS_PASS line whose metadata, pipes and ptys counts must equal
 workers * rounds, as must udp + udp_nolink (udp_nolink: a boot without a
-NIC refuses the socket). With several vCPUs
+NIC refuses the socket) and mm workers * (rounds // 8). With several vCPUs
 the kernel's boot OK_SMP line must show every vCPU online on the profiles that
 start secondaries (x86_64, aarch64, rv64), and the OK_SMP_CPUS report the
 probe's exit prints must show user code entered on every online CPU during the
 probe. --allow-up, for developing this tooling only, accepts a UP boot on those
 profiles and skips the per-CPU check; the receipt records it.
 
-Kernel sections (--smp-sections; by default on for x86_64, aarch64 and rv64,
-the only profiles that build them, and off elsewhere): a kernel built with
-them prints OK_SMP_KERNEL, OK_SMP_KERNEL_FAMILIES and OK_SMP_KERNEL_DECLINES
-with the probe's exit report. The converted families must cover the probe's file
-traffic (fsync >= files, write, read and lseek >= 2 * files); with two or more
-CPUs sections must run on at least two CPUs and overlap other kernel work
-(concurrent, witnessed, max_parallel >= 2). Its debug= field must match
---mode; shadow mismatches must be 0, and so must the assertion counters the
-kernel keeps: all of them in a debug kernel, exclusive_asserts,
-section_asserts and cow_refused in a release kernel (the others exist only
-with the debug lock checks). --smp-sections off requires that no
-OK_SMP_KERNEL line appears (the smp_sections=n kernel). The receipt records
-QEMU's TCG thread mode, read from its host threads: only multi-threaded TCG
-runs vCPUs in parallel. This is QEMU evidence, not physical hardware.
+Kernel work without the big kernel lock (--smp-sections, default on; off is
+the kernel's smp_sections=n arm, smp_unlocked=n once renamed): every kernel
+prints OK_SMP_KERNEL, OK_SMP_KERNEL_FREE_SYSCALLS, OK_SMP_KERNEL_FREE_FAMILIES,
+OK_SMP_KERNEL_BKL_FAMILIES, OK_SMP_KERNEL_BAIL_FAMILIES and OK_SMP_KERNEL_CHECKS
+with the probe's exit report. With it on, the free syscalls must cover the
+probe's file traffic (fsync >= files, write, read and lseek >= 2 * files), the
+families the kernel converted (CONVERTED_FAMILIES) must never have been
+dispatched under the lock (bail-outs, calls a runtime check sent to it, count
+apart, by family) and must each have run free (the probe exercises every one,
+so a family whose calls all bail out fails), and with two
+or more CPUs free syscalls must run on at least two CPUs and overlap other
+CPUs' kernel work (free_concurrent > 0, max_free_parallel >= 2); one CPU is
+exempt from the parallelism fields. With it off nothing may run free. In
+both, the OK_SMP_KERNEL debug= field must match --mode, lock_violations must
+be 0, max_lock_depth at most 12, and every OK_SMP_KERNEL_CHECKS counter 0
+(RELEASE_ASSERTS are the ones a release kernel counts as well). The receipt
+records QEMU's TCG thread mode, read from its host threads: only
+multi-threaded TCG runs vCPUs in parallel. This is QEMU evidence, not
+physical hardware.
 
 A kernel built with the smp_hotplug_test knob stops and restarts its highest
 secondary CPU periodically and repeats an OK_SMP_HOTPLUG line in every
@@ -91,23 +98,38 @@ RESULT = re.compile(rb'SMP_STRESS_(PASS|FAIL) arch=([a-z0-9_]+)([^\r\n]*)\r?\n')
 SMP = re.compile(rb'OK_SMP scope=hardware [^\r\n]*\r?\n')
 CPUS = re.compile(rb'OK_SMP_CPUS scope=hardware online=(\d+)((?: cpu\d+=\d+:\d+:\d+:\d+:\d+)+)\r?\n')
 LATENCY = re.compile(rb'OK_TIMER_LATENCY scope=hardware[^\r\n]*\r?\n')
-KERNEL = re.compile(rb'OK_SMP_KERNEL scope=hardware debug=([01]) online=(\d+) ((?:[a-z_]+=\d+(?:/\d+)? )*[a-z_]+=\d+/\d+)((?: cpu\d+=\d+:\d+:\d+:\d+:\d+)+)\r?\n')
-FAMILIES = re.compile(rb'OK_SMP_KERNEL_FAMILIES scope=hardware((?: [a-z0-9_]+=\d+)+)\r?\n')
-DECLINES = re.compile(rb'OK_SMP_KERNEL_DECLINES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
-KERNEL_FIELDS = ('sections', 'completed', 'declined', 'handoffs', 'concurrent', 'witnessed', 'max_parallel', 'spun',
-                 'drains', 'drain_waits', 'bkl_acquired', 'bkl_contended', 'lock_violations', 'exclusive_asserts',
-                 'drain_asserts', 'depth_asserts', 'section_asserts', 'cow_refused', 'purity_faults', 'shadow')
-ASSERTS = ('lock_violations', 'exclusive_asserts', 'drain_asserts', 'depth_asserts', 'section_asserts',
-           'cow_refused', 'purity_faults')
-# What a release kernel counts as well: require_exclusive's direct callers,
-# section_assert's unconditional sites and the copy-on-write refusal (and the
-# shadow comparison, checked in both modes). Lock ranks, drain and depth
-# checks and the decline digest exist only in a debug kernel (OK_LOCK_DEBUG).
-RELEASE_ASSERTS = ('exclusive_asserts', 'section_asserts', 'cow_refused')
+KERNEL = re.compile(rb'OK_SMP_KERNEL scope=hardware debug=([01]) online=(\d+)((?: [a-z_]+=\d+)+)'
+                    rb'((?: cpu\d+=\d+:\d+:\d+:\d+:\d+:\d+)+)\r?\n')
+FREE_SYSCALLS = re.compile(rb'OK_SMP_KERNEL_FREE_SYSCALLS scope=hardware((?: [a-z0-9_]+=\d+)+)\r?\n')
+FREE_FAMILIES = re.compile(rb'OK_SMP_KERNEL_FREE_FAMILIES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
+BKL_FAMILIES = re.compile(rb'OK_SMP_KERNEL_BKL_FAMILIES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
+BAIL_FAMILIES = re.compile(rb'OK_SMP_KERNEL_BAIL_FAMILIES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
+CHECKS = re.compile(rb'OK_SMP_KERNEL_CHECKS scope=hardware debug=([01])((?: [a-z_]+=\d+)+)\r?\n')
+KERNEL_FIELDS = ('free_syscalls', 'bkl_syscalls', 'free_steps', 'free_concurrent', 'free_witnessed',
+                 'max_free_parallel', 'bail_outs', 'bkl_acquired', 'bkl_contended', 'lock_violations',
+                 'max_lock_depth')
+# The per-CPU tuple of OK_SMP_KERNEL.
+CPU_FIELDS = ('free', 'concurrent', 'witnessed', 'bkl_acquired', 'bkl_contended', 'bkl_syscalls')
+CHECK_NAMES = ('lock_violations', 'bkl_asserts', 'wait_depth_asserts', 'held_asserts', 'class_asserts',
+               'window_lock_asserts', 'translation_writer_asserts', 'top_half_asserts', 'owner_asserts',
+               'queue_asserts', 'pin_asserts', 'admit_shadow_mismatch', 'quiesce_timeouts', 'audit_repairs',
+               'poll_audit_ready', 'max_lock_depth')
+# What a release kernel counts as well (spec section 5); the lock order,
+# held, class, window, owner and wait-depth checks exist only in a debug
+# kernel (OK_LOCK_DEBUG) and read 0 in a release one. Every counter must be 0.
+RELEASE_ASSERTS = ('bkl_asserts', 'quiesce_timeouts', 'pin_asserts', 'queue_asserts', 'audit_repairs',
+                   'poll_audit_ready')
+MAX_LOCK_DEPTH = 12
+# The former section families: OK_SMP_KERNEL_FREE_SYSCALLS keeps their names,
+# so the probe's floors carry over.
 FAMILY_NAMES = ('getpid', 'gettid', 'clock_gettime', 'clock_getres', 'read', 'write', 'pread64', 'pwrite64',
                 'lseek', 'fsync', 'fdatasync')
-DECLINE_NAMES = ('runtime', 'personality', 'number', 'pending', 'console', 'descriptor', 'kind', 'append', 'size',
-                 'fault', 'shadow', 'shutdown')
+KERNEL_FAMILY_NAMES = ('identity', 'clock', 'file_io', 'fd', 'vfs', 'pipe', 'unix', 'tty', 'net', 'poll', 'futex',
+                       'sleep', 'signal', 'timer', 'mm', 'cow_fault', 'process', 'wait', 'affinity', 'hotplug',
+                       'other')
+# The families the kernel runs without the lock (smp-scaling WP6): none of
+# their calls may reach it but a bail-out.
+CONVERTED_FAMILIES = ('identity', 'clock', 'file_io', 'futex', 'sleep', 'mm', 'cow_fault', 'affinity')
 HOTPLUG = re.compile(rb'OK_SMP_HOTPLUG scope=hardware cycles=(\d+) failures=(\d+) cpu=(\d+)\r?\n')
 HOTPLUG_USER = re.compile(rb'OK_SMP_HOTPLUG_USER scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
 HOTPLUG_USER_FIELDS = ('requests', 'offline', 'online', 'noop', 'failures', 'busy', 'orphaned', 'wedged',
@@ -177,21 +199,20 @@ def probe_entries(line, baseline, online):
     return after, entered
 
 
-def kernel_sections(line):
-    """The fields of one OK_SMP_KERNEL line: debug, online, the named counters, shadow and per-CPU tuples."""
+def kernel_free(line):
+    """The fields of one OK_SMP_KERNEL line: debug, online, the named counters and per-CPU tuples."""
     match = KERNEL.fullmatch(line)
+    if match is None:
+        raise RuntimeError('OK_SMP_KERNEL line differs from the free-work report format')
     fields = dict(token.split('=') for token in match.group(3).decode().split())
     if tuple(fields) != KERNEL_FIELDS:
-        raise RuntimeError('OK_SMP_KERNEL fields differ from the section report format')
-    checked, mismatched = fields.pop('shadow').split('/')
+        raise RuntimeError('OK_SMP_KERNEL fields differ from the free-work report format')
     record = {name: int(value) for name, value in fields.items()}
-    record.update(debug=int(match.group(1)), online=int(match.group(2)), shadow_checked=int(checked),
-                  shadow_mismatched=int(mismatched))
+    record.update(debug=int(match.group(1)), online=int(match.group(2)))
     cpus = {}
     for token in match.group(4).decode().split():
         name, values = token.split('=')
-        cpus[int(name[3:])] = dict(zip(('sections', 'concurrent', 'witnessed', 'bkl_acquired', 'bkl_contended'),
-                                       (int(value) for value in values.split(':'))))
+        cpus[int(name[3:])] = dict(zip(CPU_FIELDS, (int(value) for value in values.split(':'))))
     record['cpus'] = cpus
     return record
 
@@ -202,38 +223,79 @@ def named_counts(match, names, what):
         name, value = token.split('=')
         counts[name] = int(value)
     if tuple(counts) != names:
-        raise RuntimeError(what + ' fields differ from the section report format')
+        raise RuntimeError(what + ' fields differ from the free-work report format')
     return counts
 
 
-def check_sections(record, kernel, families, online, files, mode='debug'):
-    """The kernel-section requirements for one passing probe run."""
+def kernel_checks(line):
+    """debug and every counter of one OK_SMP_KERNEL_CHECKS line."""
+    match = CHECKS.fullmatch(line)
+    if match is None:
+        raise RuntimeError('OK_SMP_KERNEL_CHECKS line differs from the report format')
+    counts = named_counts(re.match(rb'((?: [a-z_]+=\d+)+)', match.group(2)), CHECK_NAMES, 'OK_SMP_KERNEL_CHECKS')
+    counts['debug'] = int(match.group(1))
+    return counts
+
+
+def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_families, checks, online, files,
+               mode='debug', unlocked=True):
+    """The kernel-free requirements for one passing probe run (spec section 5).
+
+    `unlocked`: the kernel runs its unlocked rows free (--smp-sections on);
+    off, the smp_sections=n arm, nothing may run free.
+    """
     problems = []
-    if kernel['debug'] != (1 if mode == 'debug' else 0):
-        problems.append('OK_SMP_KERNEL debug=%d for a %s kernel' % (kernel['debug'], mode))
+    debug = 1 if mode == 'debug' else 0
+    for line, value in (('OK_SMP_KERNEL', kernel['debug']), ('OK_SMP_KERNEL_CHECKS', checks['debug'])):
+        if value != debug:
+            problems.append('%s debug=%d for a %s kernel' % (line, value, mode))
     if kernel['online'] != online:
         problems.append('OK_SMP_KERNEL online=%d, boot online=%d' % (kernel['online'], online))
-    floors = dict(fsync=files, write=2 * files, read=2 * files, lseek=2 * files)
-    for name, floor in floors.items():
-        if families[name] < floor:
-            problems.append('%s=%d below the probe floor %d' % (name, families[name], floor))
-    if online >= 2:
-        running = [cpu for cpu, values in kernel['cpus'].items() if values['sections'] > 0]
-        if len(running) < 2:
-            problems.append('sections ran on %d CPU(s), not two or more' % len(running))
-        for name in ('concurrent', 'witnessed'):
-            if kernel[name] <= 0:
-                problems.append(name + '=0')
-        if kernel['max_parallel'] < 2:
-            problems.append('max_parallel=%d' % kernel['max_parallel'])
-    for name in ASSERTS if kernel['debug'] == 1 else RELEASE_ASSERTS:
-        if kernel[name] != 0:
-            problems.append('%s=%d' % (name, kernel[name]))
-    if kernel['shadow_mismatched'] != 0:
-        problems.append('shadow mismatches=%d' % kernel['shadow_mismatched'])
-    record['section_requirements'] = 'pass' if not problems else problems
+    if kernel['lock_violations'] != 0:
+        problems.append('lock_violations=%d' % kernel['lock_violations'])
+    for name in CHECK_NAMES:
+        if name == 'max_lock_depth':
+            continue
+        if checks[name] != 0:
+            problems.append('%s=%d%s' % (name, checks[name], ' (a release counter)' if name in RELEASE_ASSERTS else ''))
+    for depth in (kernel['max_lock_depth'], checks['max_lock_depth']):
+        if depth > MAX_LOCK_DEPTH:
+            problems.append('max_lock_depth=%d above %d' % (depth, MAX_LOCK_DEPTH))
+    if unlocked:
+        floors = dict(fsync=files, write=2 * files, read=2 * files, lseek=2 * files)
+        for name, floor in floors.items():
+            if free_syscalls[name] < floor:
+                problems.append('free %s=%d below the probe floor %d' % (name, free_syscalls[name], floor))
+        for name in CONVERTED_FAMILIES:
+            if bkl_families[name] != 0:
+                problems.append('converted family %s dispatched under the kernel lock %d times' %
+                                (name, bkl_families[name]))
+            if free_families[name] <= 0:
+                problems.append('converted family %s never ran free (bail-outs %d)' % (name, bail_families[name]))
+        if sum(bail_families.values()) != kernel['bail_outs']:
+            problems.append('OK_SMP_KERNEL_BAIL_FAMILIES total %d differs from bail_outs=%d' %
+                            (sum(bail_families.values()), kernel['bail_outs']))
+        if kernel['free_syscalls'] <= 0:
+            problems.append('free_syscalls=0')
+        if online >= 2:
+            running = [cpu for cpu, values in kernel['cpus'].items() if values['free'] > 0]
+            if len(running) < 2:
+                problems.append('free syscalls ran on %d CPU(s), not two or more' % len(running))
+            if kernel['free_concurrent'] <= 0:
+                problems.append('free_concurrent=0')
+            if kernel['max_free_parallel'] < 2:
+                problems.append('max_free_parallel=%d' % kernel['max_free_parallel'])
+    else:
+        for name in ('free_syscalls', 'free_steps', 'bail_outs', 'free_concurrent', 'free_witnessed'):
+            if kernel[name] != 0:
+                problems.append('%s=%d in a kernel that forces the lock' % (name, kernel[name]))
+        if any(free_families.values()) or any(free_syscalls.values()) or any(bail_families.values()):
+            problems.append('free families or bail-outs in a kernel that forces the lock: %r %r' %
+                            ({name: value for name, value in free_families.items() if value},
+                             {name: value for name, value in bail_families.items() if value}))
+    record['free_requirements'] = 'pass' if not problems else problems
     if problems:
-        raise RuntimeError('kernel section requirements failed: ' + '; '.join(problems))
+        raise RuntimeError('kernel-free requirements failed: ' + '; '.join(problems))
 
 
 def tcg_threads(pid):
@@ -395,15 +457,10 @@ def main():
     parser.add_argument('--user-hotplug', action='store_true',
                         help='also cycle secondary CPUs through /sys/devices/system/cpu (SMP profiles, 2+ vCPUs)')
     parser.add_argument('--timeout', type=float, default=600)
-    parser.add_argument('--smp-sections', choices=('on', 'off'),
-                        help='the kernel runs converted syscalls as kernel sections (on) or was built with '
-                             'smp_sections=n (off); default on for x86_64, aarch64 and rv64, off elsewhere')
+    parser.add_argument('--smp-sections', choices=('on', 'off'), default='on',
+                        help='the kernel runs its unlocked syscall rows without the big kernel lock (on, the '
+                             'default) or was built with smp_sections=n, which forces every row under it (off)')
     args = parser.parse_args()
-    # Only the SMP profiles build kernel sections; the others never print their report.
-    if args.smp_sections is None:
-        args.smp_sections = 'on' if args.arch in SMP_PROFILES else 'off'
-    elif args.smp_sections == 'on' and args.arch not in SMP_PROFILES:
-        raise SystemExit(f'--smp-sections on needs x86_64, aarch64 or rv64; {args.arch} builds no kernel sections')
     if not 1 <= args.smp <= SMP_MAX_CPUS:
         raise SystemExit(f'--smp must be from 1 to {SMP_MAX_CPUS}')
     if args.user_hotplug and args.require_hotplug:
@@ -500,7 +557,7 @@ def main():
                 return True
             hotplug = args.require_hotplug or HOTPLUG.search(serial) is not None
             return (LATENCY.search(after) is not None and (online < 2 or CPUS.search(after) is not None) and
-                    (args.smp_sections == 'off' or DECLINES.search(after) is not None) and
+                    BAIL_FAMILIES.search(after) is not None and CHECKS.search(after) is not None and
                     (not hotplug or HOTPLUG.search(after) is not None) and
                     (not args.user_hotplug or (HOTPLUG_USER.search(after) is not None and
                                                HOTPLUG_RECORDS.search(after) is not None)))
@@ -515,7 +572,7 @@ def main():
         total = args.workers * args.rounds
         expected = dict(workers=args.workers, rounds=args.rounds, files=2 * total, messages=MESSAGES * total,
                         forks=2 * total)
-        expected.update(metadata=total, pipes=total, ptys=total)
+        expected.update(metadata=total, pipes=total, ptys=total, mm=args.workers * (args.rounds // 8))
         if any(int(counts.get(name, -1)) != value for name, value in expected.items()):
             raise RuntimeError('stress probe counts differ from the requested run: ' + record['result'])
         if int(counts.get('udp', -1)) + int(counts.get('udp_nolink', -1)) != total:
@@ -540,26 +597,33 @@ def main():
                                       for cpu, values in after.items()}
             record['probe_user_entries'] = {str(cpu): value for cpu, value in entered.items()}
             record['per_cpu_user_entries'] = 'pass'
-        if args.smp_sections == 'off':
-            if b'OK_SMP_KERNEL' in serial:
-                raise RuntimeError('a kernel without sections printed OK_SMP_KERNEL')
-            record['section_requirements'] = 'absent-as-required'
-        else:
-            # The report the probe's own exit prints, as for OK_SMP_CPUS.
-            tail = serial[result.end():]
-            kernels = list(re.finditer(KERNEL, tail))
-            families = list(re.finditer(FAMILIES, tail))
-            declines = list(re.finditer(DECLINES, tail))
-            if not kernels or not families or not declines:
-                raise RuntimeError('no OK_SMP_KERNEL report after the probe')
-            kernel = kernel_sections(kernels[-1].group(0))
-            family_counts = named_counts(families[-1], FAMILY_NAMES, 'OK_SMP_KERNEL_FAMILIES')
-            decline_counts = named_counts(declines[-1], DECLINE_NAMES, 'OK_SMP_KERNEL_DECLINES')
-            record['kernel_sections_line'] = kernels[-1].group(0).decode().strip()
-            record['kernel_sections'] = kernel
-            record['kernel_families'] = family_counts
-            record['kernel_declines'] = decline_counts
-            check_sections(record, kernel, family_counts, online, int(counts['files']), args.mode)
+        # The report the probe's own exit prints, as for OK_SMP_CPUS.
+        tail = serial[result.end():]
+        if b'OK_SMP_KERNEL_DECLINES' in serial or b'OK_SMP_KERNEL_FAMILIES' in serial:
+            raise RuntimeError('the kernel printed the section report format, not the free-work one')
+        kernels = list(re.finditer(KERNEL, tail))
+        named = list(re.finditer(FREE_SYSCALLS, tail))
+        free_families = list(re.finditer(FREE_FAMILIES, tail))
+        bkl_families = list(re.finditer(BKL_FAMILIES, tail))
+        bail_families = list(re.finditer(BAIL_FAMILIES, tail))
+        checks = list(re.finditer(CHECKS, tail))
+        if not kernels or not named or not free_families or not bkl_families or not bail_families or not checks:
+            raise RuntimeError('no complete OK_SMP_KERNEL report after the probe')
+        kernel = kernel_free(kernels[-1].group(0))
+        named_counts_ = named_counts(named[-1], FAMILY_NAMES, 'OK_SMP_KERNEL_FREE_SYSCALLS')
+        free_counts = named_counts(free_families[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_FREE_FAMILIES')
+        bkl_counts = named_counts(bkl_families[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_BKL_FAMILIES')
+        bail_counts = named_counts(bail_families[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_BAIL_FAMILIES')
+        check_counts = kernel_checks(checks[-1].group(0))
+        record['kernel_free_line'] = kernels[-1].group(0).decode().strip()
+        record['kernel_free'] = kernel
+        record['kernel_free_syscalls'] = named_counts_
+        record['kernel_free_families'] = free_counts
+        record['kernel_bkl_families'] = bkl_counts
+        record['kernel_bail_families'] = bail_counts
+        record['kernel_checks'] = check_counts
+        check_free(record, kernel, named_counts_, free_counts, bkl_counts, bail_counts, check_counts, online,
+                   int(counts['files']), args.mode, args.smp_sections == 'on')
         cycles = list(HOTPLUG.finditer(serial[result.end():]))
         if cycles:
             if online < 2:
@@ -595,8 +659,8 @@ def main():
     print(record['kernel_smp'])
     if 'kernel_smp_cpus' in record:
         print(record['kernel_smp_cpus'])
-    if 'kernel_sections_line' in record:
-        print(record['kernel_sections_line'])
+    if 'kernel_free_line' in record:
+        print(record['kernel_free_line'])
     print('accelerator=' + record['accelerator'])
     if 'kernel_smp_hotplug' in record:
         print(record['kernel_smp_hotplug'])

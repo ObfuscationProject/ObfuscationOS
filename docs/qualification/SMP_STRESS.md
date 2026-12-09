@@ -96,19 +96,31 @@ kernel sections without the big lock, routes device lines to any CPU, makes
 futex user words atomic, synchronizes x86 TSCs, tags user TLB entries and can
 stop and restart secondary CPUs. The gate grew with it:
 
-- With `--smp-sections on` (the default on x86_64, aarch64 and rv64, the only
-  profiles that build kernel sections) the probe's exit report must carry
-  `OK_SMP_KERNEL`, `OK_SMP_KERNEL_FAMILIES` and `OK_SMP_KERNEL_DECLINES`: the
-  section families cover the probe's file traffic (`fsync >= files`; `read`,
-  `write`, `lseek >= 2 * files`); with two or more vCPUs sections run on two or
-  more CPUs and overlap other kernel work (`concurrent`, `witnessed` > 0,
-  `max_parallel >= 2`); `debug=` matches `--mode`; the assertion counters a
-  release kernel keeps (`exclusive_asserts`, `section_asserts`,
-  `cow_refused`, shadow mismatches) are 0, and on a debug kernel all of them.
-  `--smp-sections off` (a `smp_sections=n` kernel, and the default on every
-  other profile, which refuses `on`) requires no `OK_SMP_KERNEL` line. The
-  receipt records QEMU's TCG thread mode from its host thread names
-  (`-name ...,debug-threads=on`).
+- Since kernel smp-scaling WP6 the step and the unlocked syscall rows run
+  without the big lock on every profile, and the probe's exit report carries
+  `OK_SMP_KERNEL` (free and locked syscalls, free steps, overlap, bail-outs;
+  per CPU `free:concurrent:witnessed:bkl_acquired:bkl_contended:bkl_syscalls`),
+  `OK_SMP_KERNEL_FREE_SYSCALLS` (the former section families' names),
+  `OK_SMP_KERNEL_FREE_FAMILIES`, `OK_SMP_KERNEL_BKL_FAMILIES`,
+  `OK_SMP_KERNEL_BAIL_FAMILIES` and `OK_SMP_KERNEL_CHECKS`. With
+  `--smp-sections on` (the default) the free syscalls cover the probe's file
+  traffic (`fsync >= files`; `read`, `write`, `lseek >= 2 * files`), the
+  converted families (`CONVERTED_FAMILIES`) are never dispatched under the
+  lock and each ran free at least once (bail-outs, calls a runtime check sent
+  to the lock, count apart by family and add up to `bail_outs`), and with two
+  or more vCPUs free syscalls run on two or more CPUs and overlap other CPUs'
+  work (`free_concurrent > 0`, `max_free_parallel >= 2`). `--smp-sections off`
+  (a `smp_sections=n` kernel) requires that nothing ran free and nothing
+  bailed out. Both require `debug=` to match `--mode`, every
+  `OK_SMP_KERNEL_CHECKS` counter 0 and `max_lock_depth <= 12`. Every eighth
+  round the probe also runs the `OK_SMP_MM` races (a read racing the munmap
+  of its buffer, a fork storm, eight processes churning their address
+  spaces), a close racing a sibling thread's reads of the file (that thread
+  first reads and sets its own affinity by its tid) and two descriptions'
+  positioned O_APPEND writes at once; `mm=` in the PASS line.
+  Before WP6 the same option named kernel sections (`OK_SMP_KERNEL_FAMILIES`,
+  `OK_SMP_KERNEL_DECLINES`). The receipt records QEMU's TCG thread mode from
+  its host thread names (`-name ...,debug-threads=on`).
 - `--require-hotplug` (a `smp_hotplug_test=y` kernel): `OK_SMP_HOTPLUG`
   counters never go back, and between the last line before the probe and the
   probe's exit report the cycles advance with `failures=0` on a secondary CPU;
