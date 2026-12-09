@@ -21,12 +21,14 @@ prints OK_SMP_KERNEL, OK_SMP_KERNEL_FREE_SYSCALLS, OK_SMP_KERNEL_FREE_FAMILIES,
 OK_SMP_KERNEL_BKL_FAMILIES, OK_SMP_KERNEL_BAIL_FAMILIES and OK_SMP_KERNEL_CHECKS
 with the probe's exit report. With it on, the free syscalls must cover the
 probe's file traffic (fsync >= files, write, read and lseek >= 2 * files), the
-families the kernel converted (CONVERTED_FAMILIES) must never have been
-dispatched under the lock (bail-outs, calls a runtime check sent to it, count
-apart, by family) and must each have run free (the probe exercises every one,
-so a family whose calls all bail out fails), and with two
-or more CPUs free syscalls must run on at least two CPUs and overlap other
-CPUs' kernel work (free_concurrent > 0, max_free_parallel >= 2); one CPU is
+families the kernel converted (CONVERTED_FAMILIES, the I/O families since
+WP7a) must never have been dispatched under the lock (bail-outs, calls a
+runtime check sent to it, count apart, by family) and must each have run free
+(the probe exercises every one, so a family whose calls all bail out fails),
+and with two or more CPUs free syscalls must run on at least two CPUs and
+overlap other CPUs' kernel work (free_concurrent > 0, max_free_parallel >= 2)
+and the I/O families the workers drive (SPREAD_FAMILIES) must each have run
+free on two or more CPUs (OK_SMP_KERNEL_FREE_FAMILY_CPUS); one CPU is
 exempt from the parallelism fields. With it off nothing may run free. In
 both, the OK_SMP_KERNEL debug= field must match --mode, lock_violations must
 be 0, max_lock_depth at most 12, and every OK_SMP_KERNEL_CHECKS counter 0
@@ -104,6 +106,7 @@ FREE_SYSCALLS = re.compile(rb'OK_SMP_KERNEL_FREE_SYSCALLS scope=hardware((?: [a-
 FREE_FAMILIES = re.compile(rb'OK_SMP_KERNEL_FREE_FAMILIES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
 BKL_FAMILIES = re.compile(rb'OK_SMP_KERNEL_BKL_FAMILIES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
 BAIL_FAMILIES = re.compile(rb'OK_SMP_KERNEL_BAIL_FAMILIES scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
+FAMILY_CPUS = re.compile(rb'OK_SMP_KERNEL_FREE_FAMILY_CPUS scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
 CHECKS = re.compile(rb'OK_SMP_KERNEL_CHECKS scope=hardware debug=([01])((?: [a-z_]+=\d+)+)\r?\n')
 KERNEL_FIELDS = ('free_syscalls', 'bkl_syscalls', 'free_steps', 'free_concurrent', 'free_witnessed',
                  'max_free_parallel', 'bail_outs', 'bkl_acquired', 'bkl_contended', 'lock_violations',
@@ -127,9 +130,15 @@ FAMILY_NAMES = ('getpid', 'gettid', 'clock_gettime', 'clock_getres', 'read', 'wr
 KERNEL_FAMILY_NAMES = ('identity', 'clock', 'file_io', 'fd', 'vfs', 'pipe', 'unix', 'tty', 'net', 'poll', 'futex',
                        'sleep', 'signal', 'timer', 'mm', 'cow_fault', 'process', 'wait', 'affinity', 'hotplug',
                        'other')
-# The families the kernel runs without the lock (smp-scaling WP6): none of
-# their calls may reach it but a bail-out.
-CONVERTED_FAMILIES = ('identity', 'clock', 'file_io', 'futex', 'sleep', 'mm', 'cow_fault', 'affinity')
+# The families the kernel runs without the lock (smp-scaling WP6, and the I/O
+# families since WP7a): none of their calls may reach it but a bail-out.
+CONVERTED_FAMILIES = ('identity', 'clock', 'file_io', 'futex', 'sleep', 'mm', 'cow_fault', 'affinity',
+                      'fd', 'vfs', 'pipe', 'unix', 'tty', 'net', 'poll')
+# The I/O families the probe's workers drive from every worker (metadata,
+# pipe, socket pair, PTY and datagram rounds): with two or more CPUs each
+# must have run free on two or more of them (OK_SMP_KERNEL_FREE_FAMILY_CPUS,
+# WP7a).
+SPREAD_FAMILIES = ('fd', 'vfs', 'pipe', 'unix', 'tty', 'net')
 HOTPLUG = re.compile(rb'OK_SMP_HOTPLUG scope=hardware cycles=(\d+) failures=(\d+) cpu=(\d+)\r?\n')
 HOTPLUG_USER = re.compile(rb'OK_SMP_HOTPLUG_USER scope=hardware((?: [a-z_]+=\d+)+)\r?\n')
 HOTPLUG_USER_FIELDS = ('requests', 'offline', 'online', 'noop', 'failures', 'busy', 'orphaned', 'wedged',
@@ -238,11 +247,13 @@ def kernel_checks(line):
 
 
 def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_families, checks, online, files,
-               mode='debug', unlocked=True):
+               mode='debug', unlocked=True, family_cpus=None):
     """The kernel-free requirements for one passing probe run (spec section 5).
 
     `unlocked`: the kernel runs its unlocked rows free (--smp-sections on);
-    off, the smp_sections=n arm, nothing may run free.
+    off, the smp_sections=n arm, nothing may run free. `family_cpus`: on how
+    many CPUs each family ran free (OK_SMP_KERNEL_FREE_FAMILY_CPUS), checked
+    for SPREAD_FAMILIES with two or more CPUs.
     """
     problems = []
     debug = 1 if mode == 'debug' else 0
@@ -285,6 +296,11 @@ def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_
                 problems.append('free_concurrent=0')
             if kernel['max_free_parallel'] < 2:
                 problems.append('max_free_parallel=%d' % kernel['max_free_parallel'])
+            if family_cpus is not None:
+                for name in SPREAD_FAMILIES:
+                    if family_cpus[name] < 2:
+                        problems.append('family %s ran free on %d CPU(s), not two or more' %
+                                        (name, family_cpus[name]))
     else:
         for name in ('free_syscalls', 'free_steps', 'bail_outs', 'free_concurrent', 'free_witnessed'):
             if kernel[name] != 0:
@@ -557,7 +573,8 @@ def main():
                 return True
             hotplug = args.require_hotplug or HOTPLUG.search(serial) is not None
             return (LATENCY.search(after) is not None and (online < 2 or CPUS.search(after) is not None) and
-                    BAIL_FAMILIES.search(after) is not None and CHECKS.search(after) is not None and
+                    BAIL_FAMILIES.search(after) is not None and FAMILY_CPUS.search(after) is not None and
+                    CHECKS.search(after) is not None and
                     (not hotplug or HOTPLUG.search(after) is not None) and
                     (not args.user_hotplug or (HOTPLUG_USER.search(after) is not None and
                                                HOTPLUG_RECORDS.search(after) is not None)))
@@ -606,14 +623,17 @@ def main():
         free_families = list(re.finditer(FREE_FAMILIES, tail))
         bkl_families = list(re.finditer(BKL_FAMILIES, tail))
         bail_families = list(re.finditer(BAIL_FAMILIES, tail))
+        family_cpus = list(re.finditer(FAMILY_CPUS, tail))
         checks = list(re.finditer(CHECKS, tail))
-        if not kernels or not named or not free_families or not bkl_families or not bail_families or not checks:
+        if (not kernels or not named or not free_families or not bkl_families or not bail_families or
+                not family_cpus or not checks):
             raise RuntimeError('no complete OK_SMP_KERNEL report after the probe')
         kernel = kernel_free(kernels[-1].group(0))
         named_counts_ = named_counts(named[-1], FAMILY_NAMES, 'OK_SMP_KERNEL_FREE_SYSCALLS')
         free_counts = named_counts(free_families[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_FREE_FAMILIES')
         bkl_counts = named_counts(bkl_families[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_BKL_FAMILIES')
         bail_counts = named_counts(bail_families[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_BAIL_FAMILIES')
+        cpu_counts = named_counts(family_cpus[-1], KERNEL_FAMILY_NAMES, 'OK_SMP_KERNEL_FREE_FAMILY_CPUS')
         check_counts = kernel_checks(checks[-1].group(0))
         record['kernel_free_line'] = kernels[-1].group(0).decode().strip()
         record['kernel_free'] = kernel
@@ -621,9 +641,10 @@ def main():
         record['kernel_free_families'] = free_counts
         record['kernel_bkl_families'] = bkl_counts
         record['kernel_bail_families'] = bail_counts
+        record['kernel_free_family_cpus'] = cpu_counts
         record['kernel_checks'] = check_counts
         check_free(record, kernel, named_counts_, free_counts, bkl_counts, bail_counts, check_counts, online,
-                   int(counts['files']), args.mode, args.smp_sections == 'on')
+                   int(counts['files']), args.mode, args.smp_sections == 'on', cpu_counts)
         cycles = list(HOTPLUG.finditer(serial[result.end():]))
         if cycles:
             if online < 2:

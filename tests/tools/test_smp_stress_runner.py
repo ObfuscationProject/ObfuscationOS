@@ -86,7 +86,7 @@ class SmpStressRunnerTests(unittest.TestCase):
         free = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
         free.update(dict.fromkeys(runner.CONVERTED_FAMILIES, 10), file_io=400)
         held = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
-        held.update(pipe=50, process=7)
+        held.update(signal=50, process=7)
         bail = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
         runner.check_free({}, kernel(1), named, free, held, bail, checks(1), 2, 10, 'debug')
         runner.check_free({}, kernel(0), named, free, held, bail, checks(0), 2, 10, 'release')
@@ -124,6 +124,18 @@ class SmpStressRunnerTests(unittest.TestCase):
             runner.check_free({}, kernel(1, max_free_parallel=1), named, free, held, bail, checks(1), 2, 10, 'debug')
         runner.check_free({}, kernel(1, cpus=('40:0:0:9:0:4',), free_concurrent=0, max_free_parallel=1), named, free,
                           held, bail, checks(1), 1, 10, 'debug')
+        # The I/O families the workers drive run free on two or more CPUs
+        # (WP7a); poll and the WP6 families need only have run free.
+        spread = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
+        spread.update(dict.fromkeys(runner.SPREAD_FAMILIES, 2))
+        runner.check_free({}, kernel(1), named, free, held, bail, checks(1), 2, 10, 'debug', family_cpus=spread)
+        with self.assertRaisesRegex(RuntimeError, 'family tty ran free on 1 CPU'):
+            runner.check_free({}, kernel(1), named, free, held, bail, checks(1), 2, 10, 'debug',
+                              family_cpus=dict(spread, tty=1))
+        runner.check_free({}, kernel(1, cpus=('40:0:0:9:0:4',), free_concurrent=0, max_free_parallel=1), named, free,
+                          held, bail, checks(1), 1, 10, 'debug', family_cpus=dict(spread, tty=1))
+        with self.assertRaisesRegex(RuntimeError, 'converted family pipe dispatched under the kernel lock'):
+            runner.check_free({}, kernel(1), named, free, dict(held, pipe=1), bail, checks(1), 2, 10, 'debug')
         # The smp_sections=n arm runs nothing free.
         none = dict.fromkeys(runner.FAMILY_NAMES, 0)
         nothing = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)

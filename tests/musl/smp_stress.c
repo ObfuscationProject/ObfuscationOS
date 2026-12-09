@@ -23,7 +23,8 @@
  * - on the RAM filesystem (/run): creates a file, looks it up, renames it
  *   into a directory every worker shares, looks up both names, appends to it
  *   with O_APPEND, checks its size and unlinks it (metadata);
- * - ping-pongs PINGS bytes with a forked child over two pipes (pipes);
+ * - ping-pongs PINGS bytes with a forked child over two pipes, waiting for
+ *   each answer in poll() first (pipes);
  * - opens a PTY pair through /dev/ptmx, sets the slave raw and echoes a
  *   message from the master to the slave and an answer back (ptys);
  * - opens an AF_INET datagram socket, binds it to an ephemeral port, sends a
@@ -59,6 +60,7 @@
  * OK_SMP_CPUS report, not this probe's. */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
@@ -804,6 +806,10 @@ static void pipe_cycle(unsigned seed)
         const unsigned char sent = pattern(seed, i);
         unsigned char back = 0;
         CHECK(write_all(down[1], &sent, 1) == 0);
+        /* Wait for the answer in poll first (kernel WP7a: a poll arms its
+           channels without the big kernel lock against the child's wake). */
+        struct pollfd answer_ready = {.fd = up[0], .events = POLLIN};
+        CHECK(poll(&answer_ready, 1, -1) == 1 && (answer_ready.revents & POLLIN));
         CHECK(read_all(up[0], &back, 1) == 0 && back == (unsigned char)(sent + 1));
     }
     CHECK(close(down[1]) == 0);

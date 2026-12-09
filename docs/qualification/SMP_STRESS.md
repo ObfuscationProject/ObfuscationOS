@@ -118,6 +118,12 @@ stop and restart secondary CPUs. The gate grew with it:
   spaces), a close racing a sibling thread's reads of the file (that thread
   first reads and sets its own affinity by its tid) and two descriptions'
   positioned O_APPEND writes at once; `mm=` in the PASS line.
+  Since WP7a the I/O families (`fd vfs pipe unix tty net poll`) are converted
+  too, the report adds `OK_SMP_KERNEL_FREE_FAMILY_CPUS` (on how many CPUs
+  each family ran free), and with two or more vCPUs the families the workers
+  drive (`SPREAD_FAMILIES`: `fd vfs pipe unix tty net`) must each have run
+  free on two or more CPUs. The pipe round waits for each answer in `poll()`
+  first, so poll arms race the child's wakes every round.
   Before WP6 the same option named kernel sections (`OK_SMP_KERNEL_FAMILIES`,
   `OK_SMP_KERNEL_DECLINES`). The receipt records QEMU's TCG thread mode from
   its host thread names (`-name ...,debug-threads=on`).
