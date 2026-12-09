@@ -106,9 +106,9 @@ CI (`chore/musl-ci`, issue #7): the `musl-userland` job fetches the pinned
 archives by URL and SHA-256 (cached), builds musl and BusyBox, stages
 `rootfs-ext4` with `--userland_build`, boots it with `qemu-distro --fs=ext4
 --require-native` and runs `xmake musl-shell-test` (sh acceptance and the gate
-suite with its 8 reviewed failures) on x86_64 and arm32. On x86_64 `bzip2` is a
-reviewed sh failure: the 128 MiB x86 disk boot leaves the debug kernel 1770 user
-pages. ppc stays on the okcrt lane until SysToolchain has the `nof` multilib
+suite with its 8 reviewed failures) on x86_64 and arm32; the x86 disk boot now
+runs with 512 MiB, as QEMU's default 128 MiB left the debug kernel too few user
+pages for `bzip2`. ppc stays on the okcrt lane until SysToolchain has the `nof` multilib
 (SysToolchain #1); the rescue and release profiles and the other seven profiles
 stay local ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)).
 Next: kernel 255-byte path components, FIFOs and `/proc`, then the whole suite

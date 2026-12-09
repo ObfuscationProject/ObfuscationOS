@@ -111,18 +111,23 @@ the okcrt lane until SysToolchain ships the multilib or the
 
 The gate plan can list reviewed `sh-acceptance.sh` failures per profile
 (`sh-acceptance CHECK ARCH<TAB>cause`); as for the suite, an unlisted failure or
-a listed check that passes fails the gate. One is listed:
+a listed check that passes fails the gate. None is listed.
 
-| Check | Profile | Cause |
-| --- | --- | --- |
-| `bzip2` (`echo round \| bzip2 \| bunzip2`) | x86_64 | The x86 BIOS disk boot (`qemu_distro.command_for` with `kernel.bin`) passes no `-m`, so the guest has QEMU's default 128 MiB. The debug kernel's BSS is about 106 MiB at module ABI 83 (2995 managed pages at ABI 77, 2149 now); `user_limit` is 1770 pages and BusyBox `bzip2 -9` needs about 7.6 MiB, so it prints `bzip2: out of memory`. With `-m 512M` (100454 managed pages) the whole gate passes on the same image. Either the kernel's debug BSS shrinks or the x86 disk boot gets the 512 MiB the other profiles use; both remove the entry. |
+The x86 BIOS disk boot (`qemu_distro.command_for` with `kernel.bin`) used to
+pass no `-m`, so i386 and x86_64 guests had QEMU's default 128 MiB. The debug
+kernel's BSS is about 106 MiB at module ABI 83 (2995 managed pages at ABI 77,
+2149 with this kernel), which left 1770 user pages; BusyBox `bzip2 -9` needs
+about 7.6 MiB and failed `sh-acceptance.sh` with `bzip2: out of memory`. That
+boot now asks for 512 MiB like every other profile (x86_64: 100454 managed
+pages). Scripts that build their own x86 command lines keep their explicit
+`-m 128M`.
 
 Local runs of the CI steps on 2026-12-09 (OS `chore/musl-ci`, kernel `770b264`
 debug SDKs, SysToolchain 0.1.0 package, QEMU 10.2.0):
 
 | Profile | musl / BusyBox build | `qemu-distro --fs=ext4 --require-native` | sh checks | BusyBox suite (151 cases) |
 | --- | --- | --- | --- | --- |
-| x86_64 | built-not-executed | pass | 53 pass, `bzip2` reviewed failure | 134 pass, the 8 reviewed failures, 9 untested |
+| x86_64 | built-not-executed | pass | 54 pass | 134 pass, the 8 reviewed failures, 9 untested |
 | arm32 | built-not-executed | pass | 54 pass | 134 pass, the 8 reviewed failures, 9 untested |
 
 ## Reproduce

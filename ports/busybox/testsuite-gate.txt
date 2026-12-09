@@ -13,5 +13,4 @@ tr-rejects-wrong-class	old-style output file name exceeds the 31-byte kernel pat
 wc-prints-longest-line-length	old-style output file name exceeds the 31-byte kernel path component limit (ENAMETOOLONG)
 *	basename/ and dirname/ hold test names of 32+ bytes, so listing them fails and the glob stays literal
 # Reviewed sh-acceptance.sh failures, per profile: sh-acceptance CHECK ARCH[,ARCH...]<TAB>cause.
-# A listed check that passes on a listed profile fails the gate too.
-sh-acceptance bzip2 x86_64	bzip2 -9 needs about 7.6 MiB; the x86 BIOS disk boot runs at QEMU's default 128 MiB and the debug kernel's BSS (about 106 MiB at module ABI 83) leaves 1770 user pages, so bzip2 reports out of memory (docs/qualification/MUSL_USERLAND.md)
+# A listed check that passes on a listed profile fails the gate too. None is listed.
