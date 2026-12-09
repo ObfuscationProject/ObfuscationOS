@@ -29,7 +29,16 @@
  * - opens an AF_INET datagram socket, binds it to an ephemeral port, sends a
  *   few datagrams to the static link peer (each is sent, or queued, or
  *   ENOBUFS when the kernel's transmit backlog is full) and closes it (udp);
- *   a boot without a NIC refuses the socket, counted as udp_nolink.
+ *   a boot without a NIC refuses the socket, counted as udp_nolink;
+ * - every eighth round (mm), the OK_SMP_MM races: a thread reads a file into
+ *   pages the worker unmaps meanwhile (reads succeed until one fails
+ *   EFAULT), three children forked at once write their copy-on-write copies
+ *   of a buffer, and worker 0 forks eight processes that map, write-protect
+ *   and unmap their own pages at once; then a thread that reads and sets its
+ *   own affinity by its tid reads a file until the worker closes it (reads
+ *   succeed until one fails EBADF), and the worker and a child append
+ *   records through two descriptions with pwrite on O_APPEND at once (none
+ *   is lost or overwritten).
  *
  * Each worker sends its counts, or where its first check failed, through one
  * pipe all workers share and exits 0 only if every check held. The parent reaps and checks
@@ -39,7 +48,7 @@
  * online writes that failed with EIO by SMP_STRESS_ONLINE_EIO lines):
  *
  *   SMP_STRESS_PASS arch=<arch> workers=W rounds=R files=<n> messages=<n> forks=<n> seconds=<s>
- *                   metadata=<n> pipes=<n> ptys=<n> udp=<n> udp_nolink=<n>
+ *                   metadata=<n> pipes=<n> ptys=<n> udp=<n> udp_nolink=<n> mm=<n>
  *                   [hotplug_cycles=<n> pinned=<n> racing=<n> killed=<n> killed_filed=<n> refusals=<n>]
  *   SMP_STRESS_FAIL arch=<arch> reason=<token>
  *
@@ -113,7 +122,7 @@ struct record
 {
     uint32_t worker, rounds, files, messages, forks;
     uint32_t failed, round, line, error;
-    uint32_t metadata, pipes, ptys, udp, udp_nolink;
+    uint32_t metadata, pipes, ptys, udp, udp_nolink, mm;
 };
 
 struct line
@@ -504,6 +513,219 @@ static void vm_cycle(unsigned seed)
     CHECK(munmap(own, SIZE) == 0);
 }
 
+/* OK_SMP_MM races (kernel smp-scaling WP6: file reads, mmap, munmap,
+   mprotect, brk and copy-on-write faults run without the big kernel lock). */
+struct reader
+{
+    int fd;
+    unsigned char *pages;
+    size_t size;
+    unsigned long reads;
+    int faulted, bad;
+};
+
+/* Reads into `pages` (a read may return fewer bytes than asked) until one
+   fails EFAULT: the worker unmapped them. */
+static void *read_until_unmapped(void *opaque)
+{
+    struct reader *r = opaque;
+    for (;;)
+    {
+        const ssize_t got = pread(r->fd, r->pages, r->size, 0);
+        if (got > 0)
+        {
+            __atomic_store_n(&r->reads, r->reads + 1, __ATOMIC_RELEASE);
+            continue;
+        }
+        if (got < 0 && errno == EFAULT)
+            __atomic_store_n(&r->faulted, 1, __ATOMIC_RELEASE);
+        else
+            __atomic_store_n(&r->bad, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+}
+
+/* Reads `fd` until the worker closes it (one read fails EBADF), after
+   reading and setting this thread's own affinity by its tid (the kernel runs
+   these free for the caller's own thread). */
+struct closer
+{
+    int fd;
+    unsigned long reads;
+    int closed, bad;
+};
+
+static void *read_until_closed(void *opaque)
+{
+    struct closer *c = opaque;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    if (pthread_getaffinity_np(pthread_self(), sizeof set, &set) ||
+        pthread_setaffinity_np(pthread_self(), sizeof set, &set))
+    {
+        __atomic_store_n(&c->bad, 2, __ATOMIC_RELEASE);
+        return 0;
+    }
+    unsigned char bytes[256];
+    for (;;)
+    {
+        const ssize_t got = pread(c->fd, bytes, sizeof bytes, 0);
+        if (got > 0)
+        {
+            __atomic_store_n(&c->reads, c->reads + 1, __ATOMIC_RELEASE);
+            continue;
+        }
+        if (got < 0 && errno == EBADF)
+            __atomic_store_n(&c->closed, 1, __ATOMIC_RELEASE);
+        else
+            __atomic_store_n(&c->bad, 1, __ATOMIC_RELEASE);
+        return 0;
+    }
+}
+
+/* One side of the positioned-append race: RECORDS records of 16 bytes,
+   each written with pwrite at offset 0 through its own O_APPEND description
+   (Linux appends them all). */
+enum { APPEND_RECORDS = 16, APPEND_RECORD = 16 };
+static int append_records(const char *path, unsigned char side)
+{
+    const int fd = open(path, O_WRONLY | O_APPEND);
+    if (fd < 0) return -1;
+    for (unsigned i = 0; i < APPEND_RECORDS; ++i)
+    {
+        unsigned char record[APPEND_RECORD];
+        record[0] = side;
+        record[1] = (unsigned char)i;
+        for (size_t at = 2; at < sizeof record; ++at) record[at] = pattern(side * 131u + i, at);
+        if (pwrite(fd, record, sizeof record, 0) != (ssize_t)sizeof record) { close(fd); return -1; }
+    }
+    return close(fd);
+}
+
+/* One address-space churner of the eight: maps, writes, write-protects,
+   checks and unmaps its own pages, single-threaded (the unlocked mm path). */
+static __attribute__((noreturn)) void churn(unsigned seed)
+{
+    enum { PAGE = 4096, SIZE = 4 * PAGE, TURNS = 16 };
+    for (unsigned turn = 0; turn < TURNS; ++turn)
+    {
+        unsigned char *pages = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (pages == MAP_FAILED) _exit(2);
+        for (size_t i = 0; i < SIZE; i += 64) pages[i] = pattern(seed + turn, i);
+        if (mprotect(pages, SIZE, PROT_READ)) _exit(3);
+        for (size_t i = 0; i < SIZE; i += 64)
+            if (pages[i] != pattern(seed + turn, i)) _exit(4);
+        if (munmap(pages, SIZE)) _exit(5);
+    }
+    _exit(0);
+}
+
+/* Every eighth round: a read racing the munmap of its buffer, a fork storm
+   writing copy-on-write pages, and (worker 0) eight processes churning their
+   address spaces at once. */
+static void mm_cycle(const char *own, unsigned index, unsigned seed)
+{
+    enum { PAGE = 4096, SIZE = 2 * PAGE, STORM = 3, CHURN = 8 };
+    char path[96];
+    join(path, own, "mm-read");
+    int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0640);
+    CHECK(fd >= 0);
+    for (size_t i = 0; i < SIZE / 2; ++i) buffer[i] = pattern(seed, i);
+    CHECK(write_all(fd, buffer, SIZE / 2) == 0 && write_all(fd, buffer, SIZE / 2) == 0);
+    unsigned char *pages = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK(pages != MAP_FAILED);
+    struct reader r = {fd, pages, SIZE, 0, 0, 0};
+    pthread_t thread;
+    CHECK(pthread_create(&thread, 0, read_until_unmapped, &r) == 0);
+    while (__atomic_load_n(&r.reads, __ATOMIC_ACQUIRE) < 2 && !__atomic_load_n(&r.bad, __ATOMIC_ACQUIRE))
+        sched_yield();
+    CHECK(munmap(pages, SIZE) == 0);
+    CHECK(pthread_join(thread, 0) == 0);
+    CHECK(__atomic_load_n(&r.faulted, __ATOMIC_ACQUIRE) && !__atomic_load_n(&r.bad, __ATOMIC_ACQUIRE));
+    CHECK(close(fd) == 0);
+    CHECK(unlink(path) == 0);
+    /* The fork storm: each child writes its copy-on-write copy of `buffer`
+       and exits with what it read back. */
+    pid_t children[CHURN];
+    for (unsigned i = 0; i < STORM; ++i)
+    {
+        children[i] = fork();
+        CHECK(children[i] >= 0);
+        if (children[i] == 0)
+        {
+            for (size_t at = 0; at < MAX_FILE; at += 512) buffer[at] = (unsigned char)(i + 1);
+            int same = 1;
+            for (size_t at = 0; at < MAX_FILE; at += 512) same &= buffer[at] == (unsigned char)(i + 1);
+            _exit(same ? 40 + (int)i : 1);
+        }
+    }
+    for (unsigned i = 0; i < STORM; ++i)
+    {
+        int status = 0;
+        CHECK(reap(children[i], &status) == children[i]);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 40 + (int)i);
+    }
+    /* The parent's copy stayed its own. */
+    for (size_t i = 0; i < SIZE / 2; i += 512) CHECK(buffer[i] == pattern(seed, i));
+    if (index == 0)
+    {
+        for (unsigned i = 0; i < CHURN; ++i)
+        {
+            children[i] = fork();
+            CHECK(children[i] >= 0);
+            if (children[i] == 0) churn(seed + i * 31u);
+        }
+        for (unsigned i = 0; i < CHURN; ++i)
+        {
+            int status = 0;
+            CHECK(reap(children[i], &status) == children[i]);
+            CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+        }
+    }
+    /* A close racing a sibling's read: the reader's pin may hold the
+       description's last reference when the close lands. */
+    join(path, own, "mm-close");
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0640);
+    CHECK(fd >= 0);
+    CHECK(write_all(fd, buffer, SIZE / 2) == 0);
+    struct closer c = {fd, 0, 0, 0};
+    CHECK(pthread_create(&thread, 0, read_until_closed, &c) == 0);
+    /* The close lands before the first read, after one or after two. */
+    while (__atomic_load_n(&c.reads, __ATOMIC_ACQUIRE) < seed % 3 && !__atomic_load_n(&c.bad, __ATOMIC_ACQUIRE))
+        sched_yield();
+    CHECK(close(fd) == 0);
+    CHECK(pthread_join(thread, 0) == 0);
+    CHECK(!__atomic_load_n(&c.bad, __ATOMIC_ACQUIRE) && __atomic_load_n(&c.closed, __ATOMIC_ACQUIRE));
+    CHECK(unlink(path) == 0);
+    /* Positioned appends through two descriptions at once. */
+    join(path, own, "mm-append");
+    fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0640);
+    CHECK(fd >= 0);
+    const pid_t appender = fork();
+    CHECK(appender >= 0);
+    if (appender == 0) _exit(append_records(path, 'C') ? 1 : 0);
+    CHECK(append_records(path, 'P') == 0);
+    int status = 0;
+    CHECK(reap(appender, &status) == appender && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    unsigned char records[2 * APPEND_RECORDS * APPEND_RECORD + 1];
+    CHECK(pread(fd, records, sizeof records, 0) == 2 * APPEND_RECORDS * APPEND_RECORD);
+    unsigned seen[2] = {0, 0};
+    for (size_t at = 0; at < 2 * APPEND_RECORDS * APPEND_RECORD; at += APPEND_RECORD)
+    {
+        const unsigned char side = records[at];
+        const unsigned i = records[at + 1];
+        CHECK((side == 'P' || side == 'C') && i < APPEND_RECORDS);
+        const unsigned which = side == 'C';
+        CHECK(!(seen[which] & (1u << i)));
+        seen[which] |= 1u << i;
+        for (size_t b = 2; b < APPEND_RECORD; ++b) CHECK(records[at + b] == pattern(side * 131u + i, b));
+    }
+    CHECK(seen[0] == (1u << APPEND_RECORDS) - 1 && seen[1] == (1u << APPEND_RECORDS) - 1);
+    CHECK(close(fd) == 0);
+    CHECK(unlink(path) == 0);
+    ++result.mm;
+}
+
 /* The size of `path` from its end-of-file offset; -1 when it cannot be opened. */
 static off_t file_size(const char *path)
 {
@@ -708,6 +930,8 @@ static __attribute__((noreturn)) void worker(const char *self, const char *base,
         pipe_cycle(seed);
         pty_cycle(seed);
         udp_cycle(seed);
+        if (round % 8 == 7)
+            mm_cycle(own, index, seed);
         result.rounds = round + 1;
     }
     CHECK(rmdir(own) == 0);
@@ -1473,7 +1697,7 @@ int main(int argc, char **argv)
             fail("unlink-stop", 0);
     }
 
-    uint64_t files = 0, messages = 0, forks = 0, metadata = 0, pipes = 0, ptys = 0, udp = 0, udp_nolink = 0;
+    uint64_t files = 0, messages = 0, forks = 0, metadata = 0, pipes = 0, ptys = 0, udp = 0, udp_nolink = 0, mm = 0;
     long failed = -1;
     struct record first = {0};
     for (long i = 0; i < workers; ++i)
@@ -1485,7 +1709,7 @@ int main(int argc, char **argv)
                          report.files == 2 * (uint32_t)rounds && report.messages == MESSAGES * (uint32_t)rounds &&
                          report.forks == 2 * (uint32_t)rounds && report.metadata == (uint32_t)rounds &&
                          report.pipes == (uint32_t)rounds && report.ptys == (uint32_t)rounds &&
-                         report.udp + report.udp_nolink == (uint32_t)rounds;
+                         report.udp + report.udp_nolink == (uint32_t)rounds && report.mm == (uint32_t)rounds / 8;
         if (!good && failed < 0)
         {
             failed = i;
@@ -1506,6 +1730,7 @@ int main(int argc, char **argv)
             ptys += report.ptys;
             udp += report.udp;
             udp_nolink += report.udp_nolink;
+            mm += report.mm;
         }
     }
     const int64_t ended = monotonic();
@@ -1555,6 +1780,8 @@ int main(int argc, char **argv)
     put_number(&out, udp);
     put(&out, " udp_nolink=");
     put_number(&out, udp_nolink);
+    put(&out, " mm=");
+    put_number(&out, mm);
     if (hotplug)
     {
         const struct record control_report = reports[workers];
