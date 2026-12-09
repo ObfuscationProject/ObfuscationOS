@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 import urllib.request
 from pathlib import Path, PurePosixPath
 
@@ -448,12 +449,16 @@ def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None)
 FETCH_LIMIT = 64 * 1024 * 1024
 
 
-def fetch(port: dict, directory: Path, opener=urllib.request.urlopen) -> Path:
+FETCH_ATTEMPTS = 3
+
+
+def fetch(port: dict, directory: Path, opener=urllib.request.urlopen, pause=time.sleep) -> Path:
     """Download the descriptor archive into directory/<archive>, admitted by its pin.
 
     An existing file is kept only when its bytes match the pin; a mismatch is an
     error, never overwritten. A download lands under a temporary name and is
-    renamed only after its SHA-256 equals the descriptor's.
+    renamed only after its SHA-256 equals the descriptor's. Network errors are
+    retried (FETCH_ATTEMPTS in all); a checksum mismatch is not.
     """
     if not re.fullmatch(r"[0-9a-f]{64}", port.get("sha256") or ""):
         raise ValueError(f"{port['name']} has no pinned archive hash")
@@ -469,24 +474,32 @@ def fetch(port: dict, directory: Path, opener=urllib.request.urlopen) -> Path:
             raise ValueError(f"{target} exists and differs from the {port['name']} descriptor pin")
         return target
     directory.mkdir(parents=True, exist_ok=True)
-    handle, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
-    try:
-        h, total = hashlib.sha256(), 0
-        with os.fdopen(handle, "wb") as output, opener(url, timeout=120) as response:
-            while chunk := response.read(1024 * 1024):
-                total += len(chunk)
-                if total > FETCH_LIMIT:
-                    raise ValueError(f"{port['name']} archive exceeds the download budget")
-                h.update(chunk)
-                output.write(chunk)
-        if h.hexdigest() != port["sha256"]:
-            raise ValueError(f"{port['name']} download from {url} differs from the descriptor pin")
-        os.chmod(temporary, 0o644)
-        os.rename(temporary, target)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
-    return target
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        print(f"[ports] fetching {name} from {url} (attempt {attempt}/{FETCH_ATTEMPTS})", file=sys.stderr)
+        handle, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
+        try:
+            h, total = hashlib.sha256(), 0
+            with os.fdopen(handle, "wb") as output, opener(url, timeout=60) as response:
+                while chunk := response.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > FETCH_LIMIT:
+                        raise ValueError(f"{port['name']} archive exceeds the download budget")
+                    h.update(chunk)
+                    output.write(chunk)
+            if h.hexdigest() != port["sha256"]:
+                raise ValueError(f"{port['name']} download from {url} differs from the descriptor pin")
+            os.chmod(temporary, 0o644)
+            os.rename(temporary, target)
+            return target
+        except OSError as exc:  # URLError, timeouts and resets; ValueError is final
+            if attempt == FETCH_ATTEMPTS:
+                raise
+            print(f"[ports] {name}: {exc}; retrying", file=sys.stderr)
+            pause(15 * attempt)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    raise AssertionError("unreachable")
 
 
 def build_port(args) -> dict:

@@ -214,6 +214,31 @@ class FetchTests(unittest.TestCase):
             self.assertEqual(calls, [])
             self.assertEqual((Path(scratch) / "demo-1.tar.gz").read_bytes(), b"stale")
 
+    def test_network_errors_are_retried_but_a_mismatch_is_not(self):
+        import urllib.error
+        with tempfile.TemporaryDirectory() as scratch:
+            calls, pauses = [], []
+
+            def flaky(url, timeout):
+                calls.append(url)
+                if len(calls) == 1:
+                    raise urllib.error.URLError("timed out")
+                return io.BytesIO(self.PAYLOAD)
+            target = ports.fetch(self.port(), Path(scratch), flaky, pauses.append)
+            self.assertEqual((target.read_bytes(), len(calls), pauses), (self.PAYLOAD, 2, [15]))
+
+            def down(url, timeout):
+                raise urllib.error.URLError("timed out")
+            pauses.clear()
+            with self.assertRaises(OSError):
+                ports.fetch(self.port(archive="other.tar.gz"), Path(scratch), down, pauses.append)
+            self.assertEqual(len(pauses), ports.FETCH_ATTEMPTS - 1)
+            opener, calls = self.opener(b"tampered")
+            with self.assertRaisesRegex(ValueError, "differs"):
+                ports.fetch(self.port(archive="third.tar.gz"), Path(scratch), opener, pauses.append)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(sorted(p.name for p in Path(scratch).iterdir()), ["demo-1.tar.gz"])
+
     def test_descriptor_refusals(self):
         opener, calls = self.opener(self.PAYLOAD)
         for values, message in (({"sha256": ""}, "no pinned"), ({"url": "http://example.invalid/x"}, "https"),
