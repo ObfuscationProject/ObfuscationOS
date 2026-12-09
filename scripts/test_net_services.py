@@ -160,10 +160,13 @@ def main() -> int:
     current = None  # (index, typed_at, serial offset)
     host, backend = socket.socketpair()
     with tempfile.TemporaryDirectory(prefix="obfuscationos-netservices-") as temp:
+        # Private copies: QEMU locks its drives (the x86 kernel is a disk image).
         rootfs = Path(temp) / args.rootfs.name
         shutil.copy2(args.rootfs, rootfs)
+        kernel = Path(temp) / args.kernel.name
+        shutil.copy2(args.kernel, kernel)
         # Native userland on PPC runs only on the e500v2 single-CPU profile.
-        command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), rootfs, "none",
+        command = command_for(args.qemu.resolve(), args.arch, kernel, rootfs, "none",
                               native_profile=args.arch == "ppc")
         command += network_args(args.arch, backend.fileno())
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
