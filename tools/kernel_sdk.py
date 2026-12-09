@@ -17,8 +17,13 @@ ARCH_TRIPLES = {
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
     "loongarch64": "loongarch64-elf", "mips": "mips-elf", "mips64": "mips64-elf", "ppc": "powerpc-eabi",
 }
+# BIOS loader extents: the unversioned 4 MiB loader, and the versioned (OKB2)
+# loaders of 8 MiB and, since kernel smp-scaling WP7b, 16 MiB. The payload
+# is loaded at 1 MiB, so the largest extent ends below 17 MiB.
 LEGACY_BIOS_PAYLOAD_CAPACITY = 256 * 32 * 512
 EXTENDED_BIOS_PAYLOAD_CAPACITY = 512 * 32 * 512
+LARGE_BIOS_PAYLOAD_CAPACITY = 1024 * 32 * 512
+VERSIONED_BIOS_PAYLOAD_CAPACITIES = (EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY)
 COMMON_PROFILE = "serialized-common-eight-family-directory-create-ordered-free-init-zero-refill-optional-revoke-legacy-v4"
 NATIVE_TERMINATION_PROFILE = "bootcpu-positive-pid-probe-term-kill-deferred-v1"
 
@@ -1240,7 +1245,7 @@ def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
     """Bind the manifest extent to the actual versioned BIOS loader."""
     capacity = manifest.get("bios_payload_bytes", LEGACY_BIOS_PAYLOAD_CAPACITY)
     if type(capacity) is not int or capacity not in (LEGACY_BIOS_PAYLOAD_CAPACITY,
-                                                     EXTENDED_BIOS_PAYLOAD_CAPACITY):
+                                                     *VERSIONED_BIOS_PAYLOAD_CAPACITIES):
         raise ValueError("kernel SDK has invalid BIOS payload extent")
     if len(boot_sector) != 512 or boot_sector[-2:] != b"\x55\xaa":
         raise ValueError("invalid BIOS boot sector in kernel SDK")
@@ -1248,7 +1253,7 @@ def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
     if marker == b"OKB2":
         declared = struct.unpack_from("<I", boot_sector, 0x1f4)[0]
         if ("bios_payload_bytes" not in manifest or declared != capacity or
-                declared != EXTENDED_BIOS_PAYLOAD_CAPACITY):
+                declared not in VERSIONED_BIOS_PAYLOAD_CAPACITIES):
             raise ValueError("BIOS loader and manifest payload extent mismatch")
     elif capacity != LEGACY_BIOS_PAYLOAD_CAPACITY:
         raise ValueError("BIOS loader and manifest payload extent mismatch")

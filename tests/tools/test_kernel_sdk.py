@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY,
+from kernel_sdk import (ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
                         validate_arm32_image, validate_sdk, UDP_PROFILE_HEADER, UDP_PROFILE_HEADERS,
                         NATIVE_UDP_PROFILE, LINUX_UDP_PROFILE, CONNECTED_UDP_PROFILE,
@@ -1375,12 +1375,12 @@ class KernelSdkTests(unittest.TestCase):
             assemble_image(self.sdk / "image/kernel.elf", output, self.sdk, "bios-disk", Path("objcopy"))
         return output.read_bytes()
 
-    def set_extended_bios_loader(self):
+    def set_extended_bios_loader(self, capacity=EXTENDED_BIOS_PAYLOAD_CAPACITY):
         boot = bytearray((self.sdk / "boot/boot16.bin").read_bytes())
-        boot[0x1f0:0x1f8] = b"OKB2" + struct.pack("<I", EXTENDED_BIOS_PAYLOAD_CAPACITY)
+        boot[0x1f0:0x1f8] = b"OKB2" + struct.pack("<I", capacity)
         (self.sdk / "boot/boot16.bin").write_bytes(boot)
         self.manifest["files"]["boot/boot16.bin"] = hashlib.sha256(boot).hexdigest()
-        self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
+        self.manifest["bios_payload_bytes"] = capacity
         self.save()
 
     def test_bios_sector_payload_and_padding(self):
@@ -1407,6 +1407,28 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too large"):
             self.assemble_bios(bytes(EXTENDED_BIOS_PAYLOAD_CAPACITY + 1))
 
+    def test_large_bios_manifest_admits_16mib_payload(self):
+        # The 16 MiB loader (kernel smp-scaling WP7b) takes a payload the
+        # 8 MiB one refused, up to its last byte, and refuses one byte more.
+        self.set_extended_bios_loader(LARGE_BIOS_PAYLOAD_CAPACITY)
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["bios_payload_bytes"],
+                         LARGE_BIOS_PAYLOAD_CAPACITY)
+        for size in (EXTENDED_BIOS_PAYLOAD_CAPACITY + 1, LARGE_BIOS_PAYLOAD_CAPACITY):
+            with self.subTest(size=size):
+                payload = bytes([0x5a]) * size
+                image = self.assemble_bios(payload)
+                self.assertEqual(len(image), 512 + LARGE_BIOS_PAYLOAD_CAPACITY)
+                self.assertEqual(image[512:512 + size], payload)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            self.assemble_bios(bytes(LARGE_BIOS_PAYLOAD_CAPACITY + 1))
+
+    def test_reject_large_loader_with_8mib_manifest_extent(self):
+        self.set_extended_bios_loader(LARGE_BIOS_PAYLOAD_CAPACITY)
+        self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
+        self.save()
+        with self.assertRaisesRegex(ValueError, "loader and manifest"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_reject_extended_manifest_with_legacy_loader(self):
         self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
         self.save()
@@ -1427,7 +1449,7 @@ class KernelSdkTests(unittest.TestCase):
                 validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_reject_malformed_bios_payload_extent(self):
-        for value in (0, 4 * 1024 * 1024 + 512, 16 * 1024 * 1024, "8388608", None, True):
+        for value in (0, 4 * 1024 * 1024 + 512, 12 * 1024 * 1024, 32 * 1024 * 1024, "16777216", None, True):
             self.manifest["bios_payload_bytes"] = value
             self.save()
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "BIOS payload extent"):
