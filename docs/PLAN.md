@@ -102,9 +102,19 @@ SDK suites here require ABI 77 and refuse 76/78, and land right after the kernel
 Exit gate still open: path components are limited to 31 bytes, and `mknodat`
 (FIFOs) and `/proc` are not routed, so `mkfifo`, `mknod`, `ps`, `top`, `free`
 and `df` stay held back.
+CI (`chore/musl-ci`, issue #7): the `musl-userland` job fetches the pinned
+archives by URL and SHA-256 (cached), builds musl and BusyBox, stages
+`rootfs-ext4` with `--userland_build`, boots it with `qemu-distro --fs=ext4
+--require-native` and runs `xmake musl-shell-test` (sh acceptance and the gate
+suite with its 8 reviewed failures) on x86_64 and arm32; the x86 disk boot now
+runs with 512 MiB, as QEMU's default 128 MiB left the debug kernel too few user
+pages for `bzip2`. ppc stays on the okcrt lane until SysToolchain has the `nof` multilib
+(SysToolchain #1); the rescue and release profiles and the other seven profiles
+stay local ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)).
 Next: kernel 255-byte path components, FIFOs and `/proc`, then the whole suite
-per profile; flip the default image to the musl `/bin` and add the port builds to
-CI; switch to the `<arch>-linux-musl` family when SysToolchain 0.2.0 ships.
+per profile; flip the default image to the musl `/bin`; ppc in CI once the
+multilib exists; switch to the `<arch>-linux-musl` family when SysToolchain
+0.2.0 ships.
 
 ### WT1.6 `chore/sdk75-consumer` (S)
 

@@ -24,12 +24,19 @@ guest execution evidence in ObfuscationEvidence.
 ## Building
 
 ```sh
+python3 tools/ports.py fetch --name musl --dir /path/to/archives      # prints the admitted archive path
 xmake port-build --name=musl --arch=x86_64 --mode=debug \
     --archive=/path/to/musl-1.2.5.tar.gz --toolchain=/path/to/x86_64-elf --out=/new/musl-x86_64-debug
 xmake port-build --name=busybox --arch=x86_64 --mode=debug \
     --archive=/path/to/busybox-1.37.0.tar.bz2 --toolchain=/path/to/x86_64-elf \
     --musl-build=/new/musl-x86_64-debug --out=/new/busybox-x86_64-debug
 ```
+
+`fetch` downloads the descriptor `url` to `<dir>/<archive>` under a temporary
+name and keeps it only when its SHA-256 equals the pin; an existing file is
+reused only when its bytes match and is never overwritten. Without `--toolchain`,
+`port-build` uses the toolchain of the configured profile (`--systoolchain_dir`,
+else the pinned SysToolchain package) and refuses any other `--arch`.
 
 Every input is explicit and checked: the archive bytes must match the descriptor
 pin (musl's must also equal the ledger reference), a dependent port names its

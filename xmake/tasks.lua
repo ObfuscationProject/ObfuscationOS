@@ -404,6 +404,53 @@ task("tty-sessions-test")
     end)
 task_end()
 
+task("musl-shell-test")
+    set_menu {
+        usage = "xmake musl-shell-test [--out=DIR] [--suite-plan=FILE]",
+        description = "Run the musl sh acceptance and the BusyBox gate suite in QEMU on the configured userland image",
+        options = {
+            {nil, "out", "kv", nil, "New receipt directory (default build/<arch>/<mode>/musl-shell, replaced)"},
+            {nil, "qemu", "kv", nil, "Explicit QEMU executable override"},
+            {nil, "suite-plan", "kv", "ports/busybox/testsuite-gate.txt", "BusyBox suite plan with its reviewed failures"},
+            {nil, "timeout", "kv", "300", "Seconds for the boot and each step; the suite gets 20 times this"}
+        }
+    }
+    on_run(function ()
+        import("core.base.option")
+        import("core.project.config")
+        import("core.project.project")
+        config.load()
+        local arch, spec = task_require_arch(config.get("arch") or "x86_64")
+        local mode = config.get("mode") or "release"
+        if not config.get("userland_build") then
+            raise("musl-shell-test needs an image staged with --userland_build and --userland_manifest_sha256")
+        end
+        if config.get("native_console_login") == true then
+            raise("native_console_login=y makes getty the console service of every image; the gate needs the maintenance oksh console")
+        end
+        -- The full-profile ext4 root and the kernel that mounts it with
+        -- maintained timestamps; both rebuild only when their inputs changed.
+        os.execv("xmake", {"-y", "-b", "distro_image"})
+        os.execv("xmake", {"-y", "-b", "rootfs-ext4"})
+        local out = option.get("out")
+        if out then
+            out = path.absolute(out)
+        else
+            out = path.join(task_builddir(config), "musl-shell")
+            os.tryrm(out)
+        end
+        local qemu = task_qemu(config, project, spec, option.get("qemu"))
+        assert(qemu and os.isfile(qemu), "QEMU executable is missing: %s", tostring(qemu))
+        local plan = path.absolute(option.get("suite-plan") or "ports/busybox/testsuite-gate.txt", os.projectdir())
+        os.execv("python3", {"-B", path.join(os.projectdir(), "scripts", "test_musl_shell.py"),
+            "--arch", arch, "--qemu", qemu,
+            "--kernel", path.join(task_builddir(config), "distro", "kernel.bin"),
+            "--rootfs", path.join(task_builddir(config), "rootfs.ext4.img"),
+            "--suite-plan", plan, "--out", out, "--timeout", option.get("timeout") or "300"},
+            {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+    end)
+task_end()
+
 -- Not in CI: the journalled image needs the pinned Linux activation image.
 task("getty-login-test")
     set_menu {

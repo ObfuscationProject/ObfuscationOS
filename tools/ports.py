@@ -3,6 +3,9 @@
 
   ports.py validate            check every descriptor
   ports.py order [NAME...]     print build order for the named ports (default: all)
+  ports.py fetch --name NAME --dir DIR
+                               download the descriptor's archive by its URL into
+                               DIR/<archive>, admitted by the descriptor SHA-256
   ports.py build --name NAME --arch ARCH --mode MODE --archive FILE --toolchain DIR --out DIR
                  [--musl-build DIR] [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
 
@@ -24,6 +27,8 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
+import urllib.request
 from pathlib import Path, PurePosixPath
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -441,6 +446,62 @@ def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None)
     return manifest
 
 
+FETCH_LIMIT = 64 * 1024 * 1024
+
+
+FETCH_ATTEMPTS = 3
+
+
+def fetch(port: dict, directory: Path, opener=urllib.request.urlopen, pause=time.sleep) -> Path:
+    """Download the descriptor archive into directory/<archive>, admitted by its pin.
+
+    An existing file is kept only when its bytes match the pin; a mismatch is an
+    error, never overwritten. A download lands under a temporary name and is
+    renamed only after its SHA-256 equals the descriptor's. Network errors are
+    retried (FETCH_ATTEMPTS in all); a checksum mismatch is not.
+    """
+    if not re.fullmatch(r"[0-9a-f]{64}", port.get("sha256") or ""):
+        raise ValueError(f"{port['name']} has no pinned archive hash")
+    url = port.get("url") or ""
+    if not url.startswith("https://"):
+        raise ValueError(f"{port['name']} descriptor has no https archive URL")
+    name = port["archive"]
+    if PurePosixPath(name).name != name or name in ("", ".", ".."):
+        raise ValueError(f"{port['name']} archive name is not a plain file name")
+    target = directory / name
+    if target.exists():
+        if target.is_symlink() or not target.is_file() or digest(target) != port["sha256"]:
+            raise ValueError(f"{target} exists and differs from the {port['name']} descriptor pin")
+        return target
+    directory.mkdir(parents=True, exist_ok=True)
+    for attempt in range(1, FETCH_ATTEMPTS + 1):
+        print(f"[ports] fetching {name} from {url} (attempt {attempt}/{FETCH_ATTEMPTS})", file=sys.stderr)
+        handle, temporary = tempfile.mkstemp(prefix=f".{name}.", dir=directory)
+        try:
+            h, total = hashlib.sha256(), 0
+            with os.fdopen(handle, "wb") as output, opener(url, timeout=60) as response:
+                while chunk := response.read(1024 * 1024):
+                    total += len(chunk)
+                    if total > FETCH_LIMIT:
+                        raise ValueError(f"{port['name']} archive exceeds the download budget")
+                    h.update(chunk)
+                    output.write(chunk)
+            if h.hexdigest() != port["sha256"]:
+                raise ValueError(f"{port['name']} download from {url} differs from the descriptor pin")
+            os.chmod(temporary, 0o644)
+            os.rename(temporary, target)
+            return target
+        except OSError as exc:  # URLError, timeouts and resets; ValueError is final
+            if attempt == FETCH_ATTEMPTS:
+                raise
+            print(f"[ports] {name}: {exc}; retrying", file=sys.stderr)
+            pause(15 * attempt)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+    raise AssertionError("unreachable")
+
+
 def build_port(args) -> dict:
     ports = load()
     errors = validate(ports)
@@ -480,6 +541,23 @@ def main(argv: list[str]) -> int:
             print(f"port build error: {exc}", file=sys.stderr)
             return 1
         print(json.dumps({"name": args.name, **{key: result.get(key) for key in ("architecture", "mode", "status")}}))
+        return 0
+    if argv and argv[0] == "fetch":
+        parser = argparse.ArgumentParser(prog="ports.py fetch")
+        parser.add_argument("--name", required=True)
+        parser.add_argument("--dir", type=Path, required=True)
+        args = parser.parse_args(argv[1:])
+        ports = load()
+        errors = validate(ports)
+        try:
+            if errors:
+                raise ValueError("\n".join(errors))
+            if args.name not in ports:
+                raise ValueError(f"unknown port {args.name}")
+            print(fetch(ports[args.name], args.dir.resolve()))
+        except (OSError, ValueError) as exc:
+            print(f"port fetch error: {exc}", file=sys.stderr)
+            return 1
         return 0
     ports = load()
     if not argv or argv[0] == "validate":

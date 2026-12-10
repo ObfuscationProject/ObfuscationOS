@@ -85,6 +85,51 @@ BusyBox needs `-DBB_GLOBAL_CONST=` (descriptor `clang_cflags`): clang caches its
 `const` global pointers across their initialization. mips64 links the pinned
 binary128 supplement (`xmake mips64-softfp`).
 
+## CI
+
+Since `chore/musl-ci` (issue #7) the OS workflow's `musl-userland` job runs this
+lane on x86_64 and arm32 against the kernel SDK it builds from kernel `main`
+(docs/CI.md): `tools/ports.py fetch` admits the pinned archives by descriptor
+URL and SHA-256 (cached, re-verified), `xmake port-build` builds musl and
+BusyBox with the SysToolchain 0.1.0 package, `rootfs-ext4` stages BusyBox as
+`/bin`, `qemu-distro --fs=ext4 --require-native` boots it, and
+`xmake musl-shell-test` runs `sh-acceptance.sh` and the 13-applet suite against
+`ports/busybox/testsuite-gate.txt`. The rescue (`rootfs-simplefs`) and release
+(`rootfs-release`, `qemu-distro --fs=release`) profiles with the userland, and
+the other eight profiles, stay local.
+
+ppc is not in the job: the SysToolchain 0.1.0 `powerpc-eabi` archive is
+`--disable-multilib` (`-msoft-float -print-multi-directory` prints `.`, not
+`nof`), so `tools/ports.py` refuses it for musl and BusyBox before compiling
+(SysToolchain issue #1). The Clang route (`--ppc-clang`, which `feat/smp-scaling`
+commit `79980c8` also makes mandatory for musl `build-static`) compiles ordinary
+C only; musl, libgcc and the link still come from the `powerpc-eabi` GCC, so it
+does not remove the multilib requirement, and its frontend is admitted by the
+hash of one host's clang 18.1.3 binary. The ppc CI job prints a notice and keeps
+the okcrt lane until SysToolchain ships the multilib or the
+`powerpc-linux-musl` family.
+
+The gate plan can list reviewed `sh-acceptance.sh` failures per profile
+(`sh-acceptance CHECK ARCH<TAB>cause`); as for the suite, an unlisted failure or
+a listed check that passes fails the gate. None is listed.
+
+The x86 BIOS disk boot (`qemu_distro.command_for` with `kernel.bin`) used to
+pass no `-m`, so i386 and x86_64 guests had QEMU's default 128 MiB. The debug
+kernel's BSS is about 106 MiB at module ABI 83 (2995 managed pages at ABI 77,
+2149 with this kernel), which left 1770 user pages; BusyBox `bzip2 -9` needs
+about 7.6 MiB and failed `sh-acceptance.sh` with `bzip2: out of memory`. That
+boot now asks for 512 MiB like every other profile (x86_64: 100454 managed
+pages). Scripts that build their own x86 command lines keep their explicit
+`-m 128M`.
+
+Local runs of the CI steps on 2026-12-09 (OS `chore/musl-ci`, kernel `770b264`
+debug SDKs, SysToolchain 0.1.0 package, QEMU 10.2.0):
+
+| Profile | musl / BusyBox build | `qemu-distro --fs=ext4 --require-native` | sh checks | BusyBox suite (151 cases) |
+| --- | --- | --- | --- | --- |
+| x86_64 | built-not-executed | pass | 54 pass | 134 pass, the 8 reviewed failures, 9 untested |
+| arm32 | built-not-executed | pass | 54 pass | 134 pass, the 8 reviewed failures, 9 untested |
+
 ## Reproduce
 
 ```sh
@@ -101,3 +146,8 @@ python3 scripts/test_musl_shell.py --arch x86_64 --qemu TC/x86_64-elf/bin/qemu-s
     --kernel build/x86_64/debug/distro/kernel.bin --rootfs build/x86_64/debug/rootfs.ext4.img \
     --suite-plan ports/busybox/testsuite-gate.txt --out RECEIPTS/x86_64
 ```
+
+`python3 tools/ports.py fetch --name musl --dir DL` downloads a pinned archive;
+`port-build` without `--toolchain` uses the configured profile's toolchain, and
+`xmake musl-shell-test` runs the last step for the configured profile (the
+receipt goes to `build/<arch>/<mode>/musl-shell`), as the CI job does.
