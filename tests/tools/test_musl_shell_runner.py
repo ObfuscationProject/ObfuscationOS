@@ -1,4 +1,5 @@
 import importlib.util
+import re
 import sys
 import tempfile
 import unittest
@@ -55,6 +56,54 @@ class SuiteJudgementTests(unittest.TestCase):
                     if line.startswith("CONFIG_") and line.endswith("=y")}
         self.assertTrue(set(applets) <= selected, set(applets) - selected)
         self.assertTrue(all(expected.values()))
+        profiles = {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"}
+        checks = set(re.findall(r"^\s*check (\w+) ", (ROOT / "tests/userland/sh-acceptance.sh").read_text(), re.M))
+        for arch in profiles:
+            self.assertTrue(set(runner.sh_plan(ROOT / "ports/busybox/testsuite-gate.txt", arch)) <= checks)
+        for line in (ROOT / "ports/busybox/testsuite-gate.txt").read_text().splitlines():
+            if line.startswith(runner.SH_PLAN_PREFIX):
+                self.assertTrue(set(line.split("\t")[0].split()[2].split(",")) <= profiles, line)
+
+
+class ShJudgementTests(unittest.TestCase):
+    PASSING = b"OK_MUSL_SH_CHECK a=pass\r\nOK_MUSL_SH_CHECK b=pass\r\nOK_MUSL_SH scope=hardware expansion=pass\r\n"
+    FAILING = (b"OK_MUSL_SH_CHECK a=pass\r\nOK_MUSL_SH_CHECK b=FAIL expected=[round] actual=[]\r\n"
+               b"OK_MUSL_SH_FAIL checks= b\r\n")
+
+    def test_clean_run_passes_and_unlisted_failure_fails(self):
+        self.assertEqual(runner.judge_sh(self.PASSING, {})["status"], "pass")
+        verdict = runner.judge_sh(self.FAILING, {})
+        self.assertEqual((verdict["status"], verdict["unexpected_failures"]), ("fail", ["b"]))
+
+    def test_reviewed_failure_passes_only_while_it_fails(self):
+        verdict = runner.judge_sh(self.FAILING, {"b": "memory"})
+        self.assertEqual((verdict["status"], verdict["reviewed_failures"]), ("pass", {"b": "memory"}))
+        stale = runner.judge_sh(self.PASSING, {"b": "memory"})
+        self.assertEqual((stale["status"], stale["expected_failures_now_passing"]), ("fail", ["b"]))
+        absent = runner.judge_sh(self.FAILING, {"b": "memory", "c": "gone"})
+        self.assertEqual((absent["status"], absent["expected_failures_not_reported"]), ("fail", ["c"]))
+
+    def test_incomplete_run_fails(self):
+        self.assertEqual(runner.judge_sh(b"OK_MUSL_SH_CHECK a=pass\r\n", {})["status"], "fail")
+        truncated = b"OK_MUSL_SH_CHECK a=pass\r\nOK_MUSL_SH_CHECK b=FAIL expected=[x] actual=[]\r\n"
+        self.assertEqual(runner.judge_sh(truncated, {"b": "memory"})["status"], "fail")
+        with self.assertRaises(RuntimeError):
+            runner.judge_sh(b"OK_MUSL_SH_CHECK a=pass\nOK_MUSL_SH_CHECK a=pass\n", {})
+
+    def test_sh_plan_selects_the_profile(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = Path(scratch) / "plan"
+            path.write_text("applets echo\nsh-acceptance bzip2 x86_64,i386\tmemory\ncut-x\tpath\n")
+            self.assertEqual(runner.sh_plan(path, "x86_64"), {"bzip2": "memory"})
+            self.assertEqual(runner.sh_plan(path, "arm32"), {})
+            self.assertEqual(runner.suite_plan(path), (["echo"], {"cut-x": "path"}))
+            for bad in ("sh-acceptance bzip2 x86_64\n", "sh-acceptance bzip2\tmemory\n",
+                        "sh-acceptance bzip2 x86_64,x86_64\tmemory\n",
+                        "sh-acceptance bzip2 x86_64\ta\nsh-acceptance bzip2 x86_64\tb\n"):
+                path.write_text(bad)
+                with self.assertRaises(ValueError, msg=bad):
+                    runner.sh_plan(path, "x86_64")
+
 
 if __name__ == "__main__":
     unittest.main()
