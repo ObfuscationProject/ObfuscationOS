@@ -1,0 +1,308 @@
+"""Hosted tests of the WT2.3 network services (scope=model: no guest, no NIC).
+
+- lib/netproto unit tests (tests/net/netproto_tests.c) with ASan and UBSan;
+- interoperability of the C client codecs with the scripted peer's servers
+  (tools/net_services_peer.py) through tests/net/netproto_cli.c: a complete
+  DHCP exchange on a simulated clock, DNS A/AAAA/CNAME/NXDOMAIN, SNTP offsets
+  and HTTP Content-Length and chunked bodies;
+- the peer's TCP sender against a lossy, reordering model receiver;
+- admission of a net-services build (tools/build_net_services.py).
+
+Guest execution is scripts/test_net_services.py (docs/qualification/NET_SERVICES.md).
+"""
+import hashlib
+import json
+import random
+import shutil
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import build_net_services  # noqa: E402
+import net_services_peer as peer  # noqa: E402
+
+SOURCES = sorted(str(p) for p in (ROOT / "lib/netproto/src").glob("*.c"))
+FLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wconversion",
+         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
+         "-I" + str(ROOT / "lib/netproto/include")]
+MAC = "02:11:22:33:44:55"
+
+
+@unittest.skipUnless(shutil.which("cc"), "host C compiler required")
+class NetprotoHosted(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="netproto-")
+        out = Path(cls.temp.name)
+        cls.tests = out / "netproto_tests"
+        cls.cli = out / "netproto_cli"
+        for target, main in ((cls.tests, "tests/net/netproto_tests.c"), (cls.cli, "tests/net/netproto_cli.c")):
+            subprocess.run(["cc", *FLAGS, *SOURCES, str(ROOT / main), "-o", str(target)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def run_cli(self, *args, data: bytes | None = None) -> str:
+        result = subprocess.run([str(self.cli), *map(str, args)], input=data, capture_output=True, check=True)
+        return result.stdout.decode().strip()
+
+    def test_unit_suite(self):
+        result = subprocess.run([str(self.tests)], capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+        self.assertRegex(result.stdout, r"netproto: \d+ checks, 0 failures")
+
+    # DHCP ---------------------------------------------------------------------
+
+    def dhcp_session(self, attempts: int = 0):
+        return subprocess.Popen([str(self.cli), "dhcp-session", MAC, "7", "1000", str(attempts)],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+
+    @staticmethod
+    def read_until_wait(process) -> list[str]:
+        lines = []
+        while True:
+            line = process.stdout.readline().strip()
+            if not line:
+                raise AssertionError("dhcp-session ended: " + repr(lines))
+            lines.append(line)
+            if line.startswith("WAIT "):
+                return lines
+
+    def test_dhcp_exchange_with_peer_server(self):
+        server = peer.DhcpServer(lease_seconds=120)
+        process = self.dhcp_session()
+        try:
+            lines = self.read_until_wait(process)
+            sends = [line for line in lines if line.startswith("SEND ")]
+            self.assertEqual(len(sends), 1)
+            _, destination, discover = sends[0].split()
+            self.assertEqual(destination, "255.255.255.255")
+            # The first DISCOVER is lost: the client retransmits after its timeout.
+            wait = int(lines[-1].split()[1])
+            self.assertTrue(750 <= wait <= 1250, wait)
+            process.stdin.write(f"TICK {wait}\n")
+            lines = self.read_until_wait(process)
+            discover = [line for line in lines if line.startswith("SEND ")][0].split()[2]
+            mac, address, offer, chaddr = server.reply(bytes.fromhex(discover))
+            self.assertEqual((mac, address), (peer.BROADCAST_MAC, peer.BROADCAST4))
+            self.assertEqual(chaddr.hex(":"), MAC)
+            process.stdin.write(f"RECV {offer.hex()}\n")
+            lines = self.read_until_wait(process)
+            request = [line for line in lines if line.startswith("SEND ")][0].split()[2]
+            self.assertIn("requesting", lines[-1])
+            _, _, ack, _ = server.reply(bytes.fromhex(request))
+            process.stdin.write(f"RECV {ack.hex()}\n")
+            lines = self.read_until_wait(process)
+            bound = [line for line in lines if line.startswith("BOUND ")]
+            self.assertEqual(bound, ["BOUND 192.0.2.50/24 server 192.0.2.1 router 192.0.2.1 dns 192.0.2.1 "
+                                     "ntp 192.0.2.1 domain example.test lease 120 t1 60 t2 105"])
+            self.assertEqual(server.stats["dhcp_offer"], 1)
+            self.assertEqual(server.stats["dhcp_ack"], 1)
+            # T1: a unicast renewal to the server, acknowledged by the peer.
+            process.stdin.write("TICK 60000\n")
+            lines = self.read_until_wait(process)
+            send = [line for line in lines if line.startswith("SEND ")][0].split()
+            self.assertEqual(send[1], "192.0.2.1")
+            mac, address, ack, _ = server.reply(bytes.fromhex(send[2]))
+            self.assertEqual(address, bytes((192, 0, 2, 50)))  # unicast to ciaddr
+            process.stdin.write(f"RECV {ack.hex()}\n")
+            lines = self.read_until_wait(process)
+            self.assertTrue(any(line.startswith("BOUND 192.0.2.50/24") for line in lines), lines)
+        finally:
+            process.stdin.write("QUIT\n")
+            process.stdin.close()
+            process.wait(timeout=10)
+            process.stdout.close()
+
+    def test_dhcp_nak_and_exhaustion(self):
+        server = peer.DhcpServer()
+        process = self.dhcp_session(attempts=2)
+        try:
+            lines = self.read_until_wait(process)
+            discover = [line for line in lines if line.startswith("SEND ")][0].split()[2]
+            _, _, offer, chaddr = server.reply(bytes.fromhex(discover))
+            server.leases[chaddr] = bytes((192, 0, 2, 51))  # the lease moved: the REQUEST is refused
+            process.stdin.write(f"RECV {offer.hex()}\n")
+            lines = self.read_until_wait(process)
+            request = [line for line in lines if line.startswith("SEND ")][0].split()[2]
+            _, _, nak, _ = server.reply(bytes.fromhex(request))
+            self.assertEqual(server.stats["dhcp_nak"], 1)
+            process.stdin.write(f"RECV {nak.hex()}\n")
+            lines = self.read_until_wait(process)
+            self.assertIn("NAK", lines)
+            # Unanswered: two DISCOVERs, then FAILED.
+            seen = []
+            for _ in range(6):
+                wait = int(lines[-1].split()[1])
+                process.stdin.write(f"TICK {max(wait, 1)}\n")
+                lines = self.read_until_wait(process)
+                seen += lines
+                if "FAILED" in lines:
+                    break
+            self.assertIn("FAILED", seen)
+            self.assertEqual(sum(line.startswith("SEND ") for line in seen), 1)
+        finally:
+            process.stdin.write("QUIT\n")
+            process.stdin.close()
+            process.wait(timeout=10)
+            process.stdout.close()
+
+    # DNS ----------------------------------------------------------------------
+
+    def resolve(self, ident: int, name: str, qtype: int) -> list[str]:
+        query = bytes.fromhex(self.run_cli("dns-query", ident, name, qtype))
+        answer = peer.dns_answer(query)
+        self.assertIsNotNone(answer)
+        return self.run_cli("dns-parse", ident, name, qtype, answer.hex()).split()
+
+    def test_dns_with_peer_server(self):
+        self.assertEqual(self.resolve(0x1111, "files.example.test", 1), ["0", "300", "files.example.test", "192.0.2.100"])
+        self.assertEqual(self.resolve(0x2222, "FILES.example.test.", 28),
+                         ["0", "600", "files.example.test", "2001:db8:1::100"])
+        self.assertEqual(self.resolve(0x3333, "www.example.test", 28),
+                         ["0", "300", "files.example.test", "2001:db8:1::100"])
+        self.assertEqual(self.resolve(0x4444, "missing.example.test", 1)[0], "2")  # NXDOMAIN
+        # A reply to another query (ID) is a mismatch, not an answer.
+        query = bytes.fromhex(self.run_cli("dns-query", 5, "files.example.test", 1))
+        self.assertEqual(self.run_cli("dns-parse", 6, "files.example.test", 1, peer.dns_answer(query).hex()).split()[0],
+                         "5")
+
+    # SNTP ---------------------------------------------------------------------
+
+    def test_sntp_with_peer_server(self):
+        now = time.time()
+        # The client clock is 1000.25 s behind the server.
+        client = now - 1000.25
+        seconds, nanoseconds = int(client), int((client % 1) * 1e9)
+        request = bytes.fromhex(self.run_cli("ntp-request", seconds, nanoseconds))
+        reply = peer.ntp_answer(request, now)
+        status, stratum, offset, delay = self.run_cli("ntp-parse", request.hex(), reply.hex(), seconds,
+                                                      nanoseconds + 2_000_000).split()
+        self.assertEqual((status, stratum), ("0", "2"))
+        self.assertAlmostEqual(int(offset) / 1e9, 1000.25 - 0.001, delta=0.002)
+        self.assertAlmostEqual(int(delay) / 1e9, 0.002, delta=0.001)
+        # A reply whose originate timestamp is not ours is refused.
+        other = bytes.fromhex(self.run_cli("ntp-request", seconds + 1, 0))
+        self.assertEqual(self.run_cli("ntp-parse", other.hex(), reply.hex(), seconds, 0).split()[0], "1")
+
+    # HTTP ---------------------------------------------------------------------
+
+    def test_http_bodies_from_peer_server(self):
+        payload = peer.payload_bytes(20000)
+        server = peer.HttpServer(peer.HTTP4, random.Random(1), payload)
+        digest = hashlib.sha256(payload).hexdigest()
+        for path, chunked in (("/payload.bin", "0"), ("/chunked.bin", "1")):
+            response, _ = server.respond(f"GET {path} HTTP/1.1\r\nHost: x\r\n\r\n".encode())
+            self.assertEqual(self.run_cli("http-parse", data=response).split(),
+                             ["done", "200", "20000", digest, chunked])
+        response, _ = server.respond(b"GET /nothing HTTP/1.1\r\n\r\n")
+        self.assertEqual(self.run_cli("http-parse", data=response).split()[:3], ["done", "404", "10"])
+        truncated, _ = server.respond(b"GET /payload.bin HTTP/1.1\r\n\r\n")
+        self.assertNotEqual(self.run_cli("http-parse", data=truncated[:-1]).split()[0], "done")
+
+
+class PeerTcp(unittest.TestCase):
+    """The peer's HTTP sender against a model receiver that loses and reorders."""
+
+    def transfer(self, loss: int, reorder: int, seed: int) -> tuple[bytes, dict]:
+        rng = random.Random(seed)
+        payload = peer.payload_bytes(30000, seed)
+        server = peer.HttpServer(peer.HTTP4, random.Random(seed), payload)
+        guest = bytes((192, 0, 2, 2))
+        port, now = 50000, 0.0
+        isn = 1000
+
+        def segment(flags, sequence, ack, data=b"", window=1024):
+            body = struct.pack("!HHIIBBHHH", port, 80, sequence, ack, 5 << 4, flags, window, 0, 0) + data
+            value = peer.transport_checksum4(guest, peer.HTTP4, 6, body)
+            return body[:16] + struct.pack("!H", value) + body[18:]
+
+        def parse(raw):
+            _, _, sequence, ack, offset, flags, _ = struct.unpack("!HHIIBBH", raw[:16])
+            return sequence, flags, raw[(offset >> 4) * 4:]
+
+        inbound = server.receive(guest, segment(0x02, isn, 0), now)
+        sequence, flags, _ = parse(inbound[0])
+        self.assertEqual(flags, 0x12)
+        rcv_nxt = sequence + 1
+        request = b"GET /payload.bin HTTP/1.1\r\nHost: x\r\n\r\n"
+        queue = server.receive(guest, segment(0x18, isn + 1, rcv_nxt, request), now)
+        received = bytearray()
+        held: list[tuple[float, bytes]] = []
+        fin = False
+        for _ in range(20000):
+            now += 0.01
+            queue += [raw for _, raw in server.tick(now)]
+            due = [raw for at, raw in held if at <= now]
+            held = [(at, raw) for at, raw in held if at > now]
+            arriving = []
+            for raw in queue:
+                if rng.randrange(100) < loss:
+                    continue
+                if rng.randrange(100) < reorder:
+                    held.append((now + 0.05, raw))
+                    continue
+                arriving.append(raw)
+            queue = []
+            for raw in due + arriving:
+                sequence, flags, data = parse(raw)
+                if sequence == rcv_nxt and (data or flags & 0x01):
+                    received += data
+                    rcv_nxt += len(data) + (1 if flags & 0x01 else 0)
+                    fin = fin or bool(flags & 0x01)
+                ack = segment(0x10, isn + 1 + len(request), rcv_nxt & 0xFFFFFFFF)
+                if rng.randrange(100) >= loss:
+                    queue += server.receive(guest, ack, now)
+            if fin and not held:
+                break
+        return bytes(received), server.stats
+
+    def test_lossless_and_lossy_transfers(self):
+        expected = peer.payload_bytes(30000, 3)
+        for loss, reorder in ((0, 0), (10, 10), (25, 20)):
+            received, stats = self.transfer(loss, reorder, 3)
+            self.assertTrue(received.endswith(expected), (loss, reorder, len(received)))
+            self.assertTrue(received.startswith(b"HTTP/1.1 200 OK\r\n"))
+            if loss:
+                self.assertGreater(stats["http_timeouts"] + stats["http_fast_retransmissions"], 0)
+
+
+class BuildAdmission(unittest.TestCase):
+    def fake_build(self, root: Path, arch="x86_64") -> str:
+        (root / "stage/bin").mkdir(parents=True)
+        files = {}
+        for program in build_net_services.PROGRAMS:
+            target = root / "stage/bin" / program
+            target.write_bytes(b"\x7fELF\x02\x01\x01\x03\x00" + program.encode())
+            files[f"stage/bin/{program}"] = hashlib.sha256(target.read_bytes()).hexdigest()
+        manifest = {"schema_version": 1, "name": "net-services", "architecture": arch, "mode": "debug",
+                    "programs": list(build_net_services.PROGRAMS), "status": "built-not-executed",
+                    "personality": {"elf_osabi": 3}, "files": files}
+        (root / "manifest.json").write_text(json.dumps(manifest))
+        return hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
+
+    def test_admission(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            pin = self.fake_build(root)
+            self.assertEqual(build_net_services.admit(root, pin, "x86_64", "debug")["architecture"], "x86_64")
+            with self.assertRaises(ValueError):
+                build_net_services.admit(root, "0" * 64, "x86_64")
+            with self.assertRaises(ValueError):
+                build_net_services.admit(root, pin, "arm32")
+            with self.assertRaises(ValueError):
+                build_net_services.admit(root, pin, "x86_64", "release")
+            (root / "stage/bin/fetch").write_bytes(b"\x7fELF\x02\x01\x01\x03\x00changed")
+            with self.assertRaises(ValueError):
+                build_net_services.admit(root, pin, "x86_64")
+
+
+if __name__ == "__main__":
+    unittest.main()
