@@ -6,7 +6,8 @@
   DHCP exchange on a simulated clock, DNS A/AAAA/CNAME/NXDOMAIN, SNTP offsets
   and HTTP Content-Length and chunked bodies;
 - the peer's TCP sender against a lossy, reordering model receiver;
-- admission of a net-services build (tools/build_net_services.py).
+- admission of a net-services build (tools/build_net_services.py);
+- the `ip` change command parser (tests/net/netcfg_tests.c, apps/net/netcfg_parse.c).
 
 Guest execution is scripts/test_net_services.py (docs/qualification/NET_SERVICES.md).
 """
@@ -206,6 +207,18 @@ class NetprotoHosted(unittest.TestCase):
         self.assertEqual(self.run_cli("http-parse", data=response).split()[:3], ["done", "404", "10"])
         truncated, _ = server.respond(b"GET /payload.bin HTTP/1.1\r\n\r\n")
         self.assertNotEqual(self.run_cli("http-parse", data=truncated[:-1]).split()[0], "done")
+
+
+@unittest.skipUnless(shutil.which("cc"), "host C compiler required")
+class NetcfgHosted(unittest.TestCase):
+    def test_parser(self):
+        with tempfile.TemporaryDirectory(prefix="netcfg-") as temp:
+            binary = Path(temp) / "netcfg_tests"
+            subprocess.run(["cc", *FLAGS, "-I" + str(ROOT / "apps/net"), *SOURCES, str(ROOT / "apps/net/netcfg_parse.c"),
+                            str(ROOT / "tests/net/netcfg_tests.c"), "-o", str(binary)], check=True)
+            result = subprocess.run([str(binary)], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
+            self.assertRegex(result.stdout, r"netcfg: \d+ checks, 0 failures")
 
 
 class PeerTcp(unittest.TestCase):
