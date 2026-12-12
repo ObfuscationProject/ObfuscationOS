@@ -29,12 +29,25 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 import build_net_services  # noqa: E402
 import net_services_peer as peer  # noqa: E402
-sys.path.insert(0, str(ROOT / "scripts"))
-# The gate script shares this module's name: load it under its own.
 import importlib.util  # noqa: E402
-_spec = importlib.util.spec_from_file_location("net_services_gate", ROOT / "scripts/test_net_services.py")
-gate = importlib.util.module_from_spec(_spec)
-_spec.loader.exec_module(gate)
+
+
+def load_gate():
+    """scripts/test_net_services.py under its own name (it shares this
+    module's). Its sys.path additions and the scripts it imports are undone,
+    so they never shadow tests of the same name during discovery."""
+    saved_path, saved_modules = list(sys.path), set(sys.modules)
+    try:
+        spec = importlib.util.spec_from_file_location("net_services_gate", ROOT / "scripts/test_net_services.py")
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+    finally:
+        sys.path[:] = saved_path
+        for name in set(sys.modules) - saved_modules:
+            origin = getattr(sys.modules[name], "__file__", None) or ""
+            if origin.startswith(str(ROOT / "scripts")):
+                del sys.modules[name]
 
 SOURCES = sorted(str(p) for p in (ROOT / "lib/netproto/src").glob("*.c"))
 FLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wconversion",
@@ -277,8 +290,12 @@ class GateChecks(unittest.TestCase):
     STATIC = "netd: dhcp: no-answer attempts=3\n" \
              "netd: configured eth0 static 192.0.2.2/24 gateway 192.0.2.1 dns 192.0.2.1 ntp 192.0.2.1 applied\n"
 
+    @classmethod
+    def setUpClass(cls):
+        cls.gate = load_gate()
+
     def check(self, method, output, renew=False, step="netd"):
-        plan = gate.steps("0" * 64, 10.0, method, renew)
+        plan = self.gate.steps("0" * 64, 10.0, method, renew)
         return next(entry for entry in plan if entry["name"] == step)["check"](output, 0.0)
 
     def test_methods(self):
@@ -294,8 +311,8 @@ class GateChecks(unittest.TestCase):
         self.assertIn("address not applied", self.check("dhcp", refused))
 
     def test_renewal_step(self):
-        self.assertEqual(len(gate.steps("0" * 64, 10.0, "dhcp")), 8)
-        self.assertEqual(len(gate.steps("0" * 64, 10.0, "dhcp", True)), 9)
+        self.assertEqual(len(self.gate.steps("0" * 64, 10.0, "dhcp")), 8)
+        self.assertEqual(len(self.gate.steps("0" * 64, 10.0, "dhcp", True)), 9)
         self.assertIsNone(self.check("dhcp", self.LEASE + "netd: dhcp: lease renewed\n", True, "netd-renew"))
         self.assertIn("not renewed", self.check("dhcp", self.LEASE, True, "netd-renew"))
 
