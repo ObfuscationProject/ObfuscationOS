@@ -8,7 +8,7 @@ import unittest
 
 scripts = Path(__file__).resolve().parents[2] / "scripts"
 sys.path.insert(0, str(scripts))
-spec = importlib.util.spec_from_file_location("test_display_input_script", scripts / "test_display_input.py")
+spec = importlib.util.spec_from_file_location("display_input_harness", scripts / "test_display_input.py")
 harness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(harness)
 

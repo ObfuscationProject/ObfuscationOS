@@ -7,9 +7,11 @@ has fw_cfg, and a dedicated Virtio keyboard for the seat (the kernel rescue
 console keeps the board's first keyboard and mouse). On the serial shell the
 harness runs `seatprobe`; when the client reports that it waits for input, the
 harness takes a QMP screendump of every display the client presented on and
-compares the pattern's quadrant colours, then types a key on the seat
-keyboard through QMP and requires the client to read it. After the client
-released the lease, ramfb must show the kernel rescue console again.
+compares the pattern's quadrant colours, then types KEY_A on the seat
+keyboard (bound to the GPU console) and, on boards with an i8042, KEY_B with
+no console (the PS/2 keyboard) through QMP, and requires the client to read
+each from its device. After the client released the lease, ramfb must show
+the kernel rescue console again.
 
 scope=hardware here means emulated QEMU devices driven by the guest; no
 physical machine is involved.
