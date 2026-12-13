@@ -42,7 +42,11 @@ this is a runtime device boundary.
    module is loaded from `/lib/modules/<name>.okmod` and reported as
    `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. A module whose
    init reports a missing device (`not_found`, `unsupported`) is unloaded by the
-   kernel and reported `absent`; any other failure stops the boot.
+   kernel and reported `absent`; any other failure stops the boot. Preload then
+   waits (bounded) until every online CPU has synchronized with the new module
+   code (`arch::published_code_pending()`; on rv64 the kernel's publication IPI
+   makes the other harts execute `fence.i`) and reports
+   `OK_DRIVER_MODULE code_sync=pass|fail online_cpus=<n>`.
 3. The storage glue acquires `virtio-blk0` and mounts the root from it; the
    entropy glue acquires `virtio-rng0` and gives its source to POSIX; the
    System GUI runtime acquires `virtio-net0` when the network starts. Each
