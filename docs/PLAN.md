@@ -275,6 +275,25 @@ Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
 against the module loader from kernel WT2.5; `distro_image` stops linking them
 statically. Exit: load / unload / unload-refusal tests on ten profiles.
 
+Consumes kernel `feat/module-loader` (module ABI 86 on the branch, restacked
+at merge). Behavior: `docs/DRIVER_MODULES.md`. Status:
+
+- Landed: the SDK module contract (`module_profile`, module flags,
+  `module/exports.txt`) validated by `tools/kernel_sdk.py`, whose `module`
+  command packages and checks each module; `virtio-blk`, `virtio-rng` and
+  `virtio-net` built as modules (`drivers/virtio/*_module.cpp`, interfaces in
+  `drivers/module_interfaces.hpp`) and staged in the boot archive's
+  `/lib/modules`; boot glue that loads them through the kernel loader and
+  acquires their devices; `distro_image` and the fixture images link no
+  driver; debug images unload, reload and refuse to unload `virtio-rng` on its
+  real device, and `qemu-distro --require-native` requires it.
+- `drivers/net/static_udp*` is a packet model with no device and links into
+  no image; it stays a host-tested library, not a module.
+- Remaining: unloading the block and NIC modules at run time (the block
+  module carries the root and has no exit; the NIC exit refuses while the
+  link is up), driver modules for the WT2.6 display and input devices, and a
+  user-space unload request.
+
 ### WT2.6 `feat/display-input-drivers` (L)
 
 virtio-gpu, virtio-input, ramfb, PS/2 and USB HID drivers move here from the
