@@ -478,19 +478,21 @@ class HttpServer:
 
 class ServicesPeer(Peer):
     def __init__(self, seed: int = 1, loss_percent: int = 0, reorder_percent: int = 0,
-                 payload_size: int = 49152) -> None:
+                 payload_size: int = 49152, dhcp: bool = True, lease_seconds: int = 600) -> None:
         super().__init__(seed=seed)
         self.fault_rng = random.Random(seed ^ 0xFA17)
         self.loss_percent, self.reorder_percent = loss_percent, reorder_percent
         self.payload = payload_bytes(payload_size)
-        self.dhcp = DhcpServer()
+        # `dhcp` False leaves DHCP unanswered (the client's static fallback).
+        self.dhcp_enabled = dhcp
+        self.dhcp = DhcpServer(lease_seconds)
         self.http4 = HttpServer(HTTP4, self.rng, self.payload)
         self.http6 = HttpServer(HTTP6, self.rng, self.payload)
         self.held: list[tuple[float, int, bytes]] = []
         self.serial = 0
         self.stats.update({"service_dropped_in": 0, "service_dropped_out": 0, "service_reordered": 0,
                            "dns_queries": 0, "dns_answers": 0, "ntp_requests": 0, "neighbour_advertisements_http6": 0,
-                           "udp_unhandled": 0})
+                           "udp_unhandled": 0, "dhcp_unicast_from_lease": 0})
 
     @property
     def payload_sha256(self) -> str:
@@ -553,8 +555,14 @@ class ServicesPeer(Peer):
             return []
         payload = body[8:length]
         if dport == 67 and destination in (BROADCAST4, GATEWAY4):
+            if not self.dhcp_enabled:
+                self.stats["udp_unhandled"] += 1
+                return []
             if self.drop_in():
                 return []
+            # A RENEWING request is unicast from the leased address (RFC 2131 4.4.5).
+            if destination == GATEWAY4 and source == LEASE4:
+                self.stats["dhcp_unicast_from_lease"] += 1
             reply = self.dhcp.reply(payload)
             if reply is None:
                 return []
