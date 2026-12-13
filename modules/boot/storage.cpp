@@ -1,4 +1,4 @@
-#include "../../drivers/virtio/block.hpp"
+#include "driver_modules.hpp"
 #include <ok/arch/clock.hpp>
 #include <ok/arch/realtime.hpp>
 #include <ok/arch/terminal_power.hpp>
@@ -40,6 +40,14 @@ ok::Status storage_shutdown_failure{};
 JournalRoot &original_journal_root()
 {
     return *std::launder(reinterpret_cast<JournalRoot *>(journal_storage.data()));
+}
+
+os::boot::DriverSlot<os::drivers::BlockDriver> block_slot;
+
+// The published Virtio disk driver, when it owns exactly this device.
+os::drivers::BlockDriver *driver_for(const ok::driver::BlockDevice *device)
+{
+    return block_slot.driver != nullptr && device == &block_slot.driver->device() ? block_slot.driver : nullptr;
 }
 
 ok::Status storage_shutdown_fail(ok::Status status)
@@ -91,7 +99,9 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowe
     if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != journal_geometry.block_count ||
         geometry.block_size != journal_geometry.block_size || geometry.writable != journal_geometry.writable)
         return ok::Status::unsupported("original journalled block geometry changed");
-    return os::drivers::preflight_virtio_block_shutdown(*journal_device);
+    auto *driver = driver_for(journal_device);
+    if (driver == nullptr) return ok::Status::unsupported("journalled block device is not the published module device");
+    return driver->preflight_shutdown();
 }
 
 ok::Status ensure_runtime_mountpoint(ok::fs::VirtualFileSystem &vfs,
@@ -202,7 +212,13 @@ ok::Status mount_journalled_root(ok::driver::BlockDevice &disk, ok::fs::VirtualF
 // at /media with fixed mount permissions. Validation failures never format media.
 extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
 {
-    auto disk = os::drivers::probe_virtio_block();
+    // Driver modules load from the boot archive before a disk root covers it.
+    if (auto status = os::boot::preload_driver_modules(); !status) return status;
+    // The Virtio disk driver is the native module /lib/modules/virtio-blk.okmod.
+    auto driver = os::boot::acquire_driver(block_slot, os::drivers::block_module, ok::ModuleDeviceClass::block,
+                                           os::drivers::block_device, os::drivers::block_interface);
+    auto disk = driver ? ok::Result<ok::driver::BlockDevice *>(&driver.value()->device())
+                       : ok::Result<ok::driver::BlockDevice *>(driver.status());
     if (!disk)
     {
         if (disk.status().code() != ok::StatusCode::not_found && disk.status().code() != ok::StatusCode::unsupported)
@@ -320,9 +336,20 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
     if (filesystem.report().phase != ok::fs::Ext4MountPhase::clean_sealed)
         return storage_shutdown_fail(ok::Status::fault("original journalled provider did not publish clean seal"));
     storage_shutdown_phase = StorageShutdownPhase::resetting;
-    if (auto status = os::drivers::stop_virtio_block_shutdown(*journal_device); !status)
+    auto *driver = driver_for(journal_device);
+    if (driver == nullptr)
+        return storage_shutdown_fail(ok::Status::unsupported("journalled block device is not the published module device"));
+    if (auto status = driver->stop_shutdown(); !status)
         return storage_shutdown_fail(status);
     storage_shutdown_phase = StorageShutdownPhase::sealed;
     report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0\n");
     return {};
 }
+
+namespace os::boot
+{
+drivers::BlockDriver *block_driver()
+{
+    return block_slot.driver;
+}
+} // namespace os::boot

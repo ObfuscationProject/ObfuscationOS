@@ -751,9 +751,10 @@ target_end()
 
 target("distro_image")
     add_deps("boot-archive", {inherit = false})
+    -- Drivers are native modules in the boot archive, not linked here.
     add_files(path.join(project, "modules/boot/archive.cpp"), path.join(project, "modules/boot/archive.S"),
-              path.join(project, "modules/boot/storage.cpp"), path.join(project, "drivers/virtio/block.cpp"),
-              path.join(project, "modules/boot/entropy.cpp"), path.join(project, "drivers/virtio/rng.cpp"))
+              path.join(project, "modules/boot/storage.cpp"), path.join(project, "modules/boot/entropy.cpp"),
+              path.join(project, "modules/boot/driver_modules.cpp"))
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
     -- with maintained timestamps (modules/boot/storage.cpp).
@@ -766,8 +767,7 @@ target("distro_image")
     set_filename("kernel.elf")
     set_targetdir(path.join(build, "distro"))
     add_ok_user_toolchain()
-    add_files(path.join(project, "modules/system-gui/external_module.cpp"), path.join(project, "modules/system-gui/system_gui_runtime.cpp"),
-              path.join(project, "drivers/virtio/net.cpp"))
+    add_files(path.join(project, "modules/system-gui/external_module.cpp"), path.join(project, "modules/system-gui/system_gui_runtime.cpp"))
     if is_mode("debug") then
         add_files(path.join(project, "modules/system-gui/system_gui_tests.cpp"))
     end

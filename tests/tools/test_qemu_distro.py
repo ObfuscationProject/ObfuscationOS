@@ -18,6 +18,12 @@ distro = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(distro)
 
 
+# What modules/boot/driver_modules.cpp prints when every driver module loads.
+DRIVER_MODULE_MARKERS = ["OK_DRIVER_MODULE name=virtio-blk state=loaded\n",
+                         "OK_DRIVER_MODULE name=virtio-rng state=loaded\n",
+                         "OK_DRIVER_MODULE name=virtio-net state=loaded\n"]
+
+
 class DistroMarkerTests(unittest.TestCase):
     def test_failure_preserves_guest_disk_without_mutating_input(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -80,7 +86,9 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(self.run_guest_output([gui, paths, vm, paged_vm, shared_vm, timer, user, clock, sleep, poll], native=True), 124)
         self.assertEqual(self.run_guest_output([gui, paths, vm, paged_vm, shared_vm, quota, timer, user, clock, sleep, poll], native=True), 124)
         # Both directions of fork private-page isolation must have been observed.
-        self.assertEqual(self.run_guest_output([gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, timer, user, clock, sleep, poll], native=True), 0)
+        self.assertEqual(self.run_guest_output([gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, timer, user, clock, sleep, poll], native=True), 124)
+        # And the driver modules must have loaded.
+        self.assertEqual(self.run_guest_output([*DRIVER_MODULE_MARKERS, gui, paths, vm, paged_vm, shared_vm, quota, fork_copy, timer, user, clock, sleep, poll], native=True), 0)
         self.assertEqual(self.run_guest_output([gui, "POSIX_CHECK failed: fork\n"], native=True), 1)
 
     def test_symlink_gap_is_rejected_on_every_filesystem(self):
@@ -293,6 +301,7 @@ class DistroMarkerTests(unittest.TestCase):
         none = "OK_SMP_IRQS scope=hardware cpu0=3:3:9 cpu1=0:0:0 routes=1@0,4@0\n"
         served = "OK_SMP_IRQS scope=hardware cpu0=3:3:9 cpu1=0:0:0 routes=1@1,4@0\n"
         markers = ["OK_SYSTEM_GUI boot=complete\n", "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
+                   *DRIVER_MODULE_MARKERS,
                    "OK_NATIVE scope=hardware timer=preempted\n",
                    "OK_PATH scope=hardware relative_exec=pass symlink=pass\n",
                    "OK_VM_NATIVE scope=hardware map=pass zero=pass protect=pass unmap=pass fork=pass pressure=pass\n",
@@ -314,6 +323,38 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(run([smp, none, *markers]), 124)
         self.assertEqual(run([smp, none, served, *markers]), 0)
         self.assertEqual(run([smp, "OK_SMP_IRQS scope=hardware cpu0=x routes=\n", *markers]), 1)
+
+    def test_native_run_requires_the_driver_modules(self):
+        native = ["OK_SYSTEM_GUI boot=complete\n", "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
+                  "OK_NATIVE scope=hardware timer=preempted\n",
+                  "OK_PATH scope=hardware relative_exec=pass symlink=pass\n",
+                  "OK_VM_NATIVE scope=hardware map=pass zero=pass protect=pass unmap=pass fork=pass pressure=pass\n",
+                  "OK_VM_PAGED scope=hardware pages=192 fork=pass none=pass remap=pass rollback=pass cleanup=pass\n",
+                  "OK_VM_SHARED scope=hardware fork=pass private_isolation=pass protect=pass none=pass "
+                  "partial_unmap=pass fixed=pass exec_exit=pass pressure=pass cleanup=pass\n",
+                  "OK_TIME_NATIVE scope=hardware monotonic=pass sleep=pass absolute=pass sibling=pass validation=pass\n",
+                  "OK_SLEEP_NATIVE scope=hardware sole_sleeper=pass\n",
+                  "OK_POLL_NATIVE scope=hardware nonblock=pass readiness=pass timeout=pass wake=pass peer_close=pass\n",
+                  "OK_VM_QUOTA scope=hardware resource=address-space refused=enomem restored=pass\n",
+                  "OK_VM_FORK_COPY scope=hardware parent_store=pass parent_kernel_copy=pass "
+                  "child_kernel_copy=pass child_store=pass\n"]
+        cycle = "OK_DRIVER_MODULE name=virtio-rng load=pass unload=pass reload=pass unload_refusal=pass\n"
+
+        def run(lines):
+            code = "import os\n" + "\n".join(f"os.write(1, {line.encode()!r})" for line in lines)
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+                return distro.run_until_marker([sys.executable, "-u", "-c", code], 1.0, True)
+        self.assertEqual(run(native), 124)
+        self.assertEqual(run([*DRIVER_MODULE_MARKERS, *native]), 0)
+        absent_rng = [DRIVER_MODULE_MARKERS[0], "OK_DRIVER_MODULE name=virtio-rng state=absent\n",
+                      DRIVER_MODULE_MARKERS[2]]
+        self.assertEqual(run([*absent_rng, *native]), 0)
+        # A debug image must also show the virtio-rng unload, reload and refusal.
+        self.assertEqual(run(["OK_MODE debug\n", *DRIVER_MODULE_MARKERS, *native]), 124)
+        self.assertEqual(run(["OK_MODE debug\n", *DRIVER_MODULE_MARKERS, cycle, *native]), 0)
+        self.assertEqual(run(["OK_DRIVER_MODULE name=virtio-blk state=failed\n", *native]), 1)
+        self.assertEqual(run(["OK_DRIVER_MODULE name=virtio-rng cycle=fail\n", *native]), 1)
+        self.assertEqual(run([cycle.replace("unload_refusal=pass", "unload_refusal=fail"), *native]), 1)
 
     def test_cli_forwards_the_cpu_count(self):
         with tempfile.TemporaryDirectory() as directory:
