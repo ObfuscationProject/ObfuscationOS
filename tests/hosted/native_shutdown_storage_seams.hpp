@@ -73,11 +73,21 @@ struct Ext4MountOptions
     bool writable{true};
     Ext4TimestampPolicy timestamps{Ext4TimestampPolicy::unqualified};
 };
+enum class Ext4WriterProfile : u8 { none, legacy, durable };
+struct Ext4DurableReport
+{
+    Ext4WriterProfile profile{Ext4WriterProfile::none};
+    bool metadata_csum{false};
+    bool dir_index{false};
+    u32 replayed_transactions{0};
+    u32 reclaimed_orphans{0};
+};
 class Ext4FileSystem {
   public:
     Status mount(driver::BlockDevice &, bool) { return {}; }
     Status mount(driver::BlockDevice &, Ext4MountOptions) { return {}; }
     int *root() { return &root_; }
+    Ext4DurableReport durable_report() const { return {}; }
   private:
     int root_{};
 };

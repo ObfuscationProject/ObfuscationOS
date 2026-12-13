@@ -260,7 +260,7 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
             report("OK_STORAGE source=archive reason=unrecognized-media\n");
         return mount_runtime_directory(vfs);
     }
-    const ok::u32 last_write_seconds = std::to_integer<ok::u32>(super[48]) |
+    [[maybe_unused]] const ok::u32 last_write_seconds = std::to_integer<ok::u32>(super[48]) |
         (std::to_integer<ok::u32>(super[49]) << 8) |
         (std::to_integer<ok::u32>(super[50]) << 16) |
         (std::to_integer<ok::u32>(super[51]) << 24);
