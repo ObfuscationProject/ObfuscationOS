@@ -38,8 +38,16 @@ constexpr uptr fw_cfg_base = 0x1e020000;
 #endif
 
 constexpr u16 bswap16(u16 value) { return static_cast<u16>((value << 8) | (value >> 8)); }
-constexpr u32 bswap32(u32 value) { return __builtin_bswap32(value); }
-constexpr u64 bswap64(u64 value) { return __builtin_bswap64(value); }
+// Open-coded: without Zbb, RISC-V GCC calls libgcc's __bswapsi2/__bswapdi2,
+// which the kernel does not export to modules.
+constexpr u32 bswap32(u32 value)
+{
+    return (value >> 24) | ((value >> 8) & 0xff00u) | ((value << 8) & 0xff0000u) | (value << 24);
+}
+constexpr u64 bswap64(u64 value)
+{
+    return (u64{bswap32(static_cast<u32>(value))} << 32) | bswap32(static_cast<u32>(value >> 32));
+}
 
 #if !defined(OS_RAMFB_ABSENT)
 // fw_cfg is big-endian on the wire; every profile with fw_cfg here is little-endian.
