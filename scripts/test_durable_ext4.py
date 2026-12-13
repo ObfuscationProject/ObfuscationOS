@@ -199,8 +199,11 @@ def main() -> int:
             offline = set(re.findall(rf'\b(r{round_index}-\d{{3}})\b', debugfs(disk, 'ls /home/rounds')))
             if offline != present:
                 raise RuntimeError(f'round {round_index}: debugfs and the guest disagree')
-            if pending and not replayed:
-                raise RuntimeError(f'round {round_index}: needs_recovery was set but nothing was replayed')
+            # needs_recovery without a committed transaction is legitimate: the
+            # flag is set before the first commit block is written. The
+            # converse is not: a clean volume has nothing to replay.
+            if replayed and not pending:
+                raise RuntimeError(f'round {round_index}: replayed a journal on a clean volume')
             replays.append((prefix, pending, replayed))
             print(f'round {round_index}: killed after {delay:.2f}s, {prefix}/{len(names)} creates survived, '
                   f'needs_recovery={int(pending)}, replayed={replayed}', flush=True)
