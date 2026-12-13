@@ -81,8 +81,9 @@ On the journalled image operations are atomic and commit in batches: after
 a crash or power cut the next boot replays the journal and reclaims unlinked
 open files, and lands on an operation boundary that ended a batch; no offline
 repair is needed. A batch commits on `sync` or any fsync (Notes calls fsync),
-after 32 mutating operations, after 5 s of age noticed when an operation ends,
-and on memory or journal pressure; so up to one uncommitted batch can be lost.
+after 32 mutating operations, after 5 s of age (the kernel's housekeeping pass
+checks once a second, also when the system is idle), and on memory or journal
+pressure; so up to one uncommitted batch can be lost.
 File data is cached in kernel pages and written back at each commit (data of
 new blocks before the commit, overwrites after it). `sync` also empties the
 journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
@@ -129,12 +130,10 @@ python3 scripts/test_durable_ext4.py --arch x86_64 \
 The baseline boot writes files, a hard link and a symlink and syncs; each of
 three rounds then types a burst of creates and kills QEMU after a seeded
 delay without syncing; batched creates survive as a prefix up to the last
-committed batch. With `--halt` a final boot halts with `service-ctl halt`,
-which must seal the volume clean (no needs_recovery, empty journal) without a
-`sync`. The storage preflight admits the durable root, but the kernel's native
-retirement still fails on halt (`OK_SHUTDOWN failed=native shutdown retains
-page or shared-file ownership`, three native object pages kept, with or
-without write-back) before the storage seal runs, so the lane is opt-in. The next boot must report `OK_STORAGE ...
+committed batch. Another boot creates three files and idles 9 s before the
+kill: housekeeping must have committed them by age. A final boot halts with
+`service-ctl halt`, which must seal the volume clean (no needs_recovery,
+empty journal) without a `sync`. The next boot must report `OK_STORAGE ...
 writer=durable ... replayed=N`, keep the baseline, show a prefix of the burst
 (creates are atomic and ordered), and leave `e2fsck -fn` clean after `sync`;
 debugfs must agree with the guest's listing. A QEMU kill keeps every write

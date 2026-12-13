@@ -317,6 +317,9 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
     if (root_filesystem.durable_report().profile == ok::fs::Ext4WriterProfile::durable)
     {
         durable_root = true;
+        // An idle batch commits by age from the kernel's housekeeping pass.
+        ok::fs::set_storage_housekeeping(
+            [](void *, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
         durable_vfs = &vfs;
         durable_device = disk.value();
         durable_geometry = disk.value()->geometry();

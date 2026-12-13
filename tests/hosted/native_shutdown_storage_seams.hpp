@@ -75,6 +75,8 @@ struct Ext4MountOptions
     void *page_memory{nullptr};
 };
 inline void *storage_page_memory() { return nullptr; }
+using StorageHousekeeping = Status (*)(void *, u64);
+inline void set_storage_housekeeping(StorageHousekeeping, void *) {}
 enum class Ext4WriterProfile : u8 { none, legacy, durable };
 struct Ext4DurableReport
 {
@@ -91,7 +93,8 @@ class Ext4FileSystem {
     Status mount(driver::BlockDevice &, bool) { return {}; }
     Status mount(driver::BlockDevice &, Ext4MountOptions) { return {}; }
     int *root() { return &root_; }
-    // The durable seal: freeze_clean in place.
+    // The durable seal: freeze_clean in place; commit_due from housekeeping.
+    Status commit_due(u64) { return {}; }
     bool durable{}, frozen{};
     Status freeze_clean() {
         ++storage_seam::freezes;
