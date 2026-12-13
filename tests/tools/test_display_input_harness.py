@@ -29,6 +29,8 @@ class CommandTests(unittest.TestCase):
                 self.assertIn(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0", command)
                 self.assertEqual(command[-2:], ["-qmp", "unix:/s.sock,server=on,wait=off"])
                 self.assertEqual("ramfb,id=ramfb0" in command, arch in harness.RAMFB)
+                self.assertEqual("qemu-xhci,id=xhci" in command, arch in harness.USB)
+                self.assertEqual("usb-kbd,bus=xhci.0,id=usbkbd,display=gpu1" in command, arch in harness.USB)
                 self.assertNotIn("ramfb", command)
 
     def test_seat_keyboard_avoids_the_rescue_keyboard(self):

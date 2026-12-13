@@ -4,6 +4,8 @@
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
 
+#include "../../drivers/usb/usb.hpp"
+
 extern "C" void ok_platform_console_write_char(char);
 
 namespace os::boot
@@ -21,6 +23,8 @@ template <typename Interface> struct DriverSlot
 DriverSlot<drivers::BlockDriver> block_slot;
 DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
+DriverSlot<drivers::usb::Host> usb_host_slot;
+DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
 template <typename Interface>
 ok::Result<Interface *> acquire(DriverSlot<Interface> &slot, std::string_view module, ok::ModuleDeviceClass device_class,
@@ -114,13 +118,26 @@ ok::Status attach_seat_devices()
 {
     // Optional devices: an absent device is not reported; a driver that
     // failed is reported and the boot goes on with the rest.
-    for (const auto module : {drivers::gpu_module, drivers::ramfb_module, drivers::input_module, drivers::ps2_module})
+    for (const auto module : {drivers::gpu_module, drivers::ramfb_module, drivers::input_module, drivers::ps2_module,
+                              drivers::usb::host_module, drivers::usb::hid_module})
     {
         const auto status = load_driver_module(module);
         report("OK_DRIVER_MODULE name=");
         report(module);
         report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed\n");
     }
+    // USB: bind the HID class driver to the xHCI host; it then publishes the
+    // keyboard and mouse it found. Both references are held for the boot.
+    if (auto host = acquire(usb_host_slot, drivers::usb::host_module, ok::ModuleDeviceClass::generic,
+                            drivers::usb::host_device, drivers::usb::host_interface))
+        if (auto hid = acquire(usb_hid_slot, drivers::usb::hid_module, ok::ModuleDeviceClass::generic,
+                               drivers::usb::hid_device, drivers::usb::class_interface))
+        {
+            const auto status = hid.value()->bind(*host.value());
+            report("OK_USB host=xhci0 devices=");
+            ok_platform_console_write_char(static_cast<char>('0' + host.value()->device_count()));
+            report(status ? " hid=bound\n" : " hid=failed\n");
+        }
     // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
     // the GPU wherever there is one.
     for (const auto device : {drivers::gpu_device, drivers::ramfb_device})

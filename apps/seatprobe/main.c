@@ -206,8 +206,12 @@ static int consume(struct input *device, const struct ok_input_event *events, si
 
 static int read_input(long wait_ms)
 {
-    static const char *paths[MAX_INPUTS] = {"/dev/input/event0", "/dev/input/event1", "/dev/input/event2",
-                                             "/dev/input/event3"};
+    char paths[MAX_INPUTS][24];
+    for (int index = 0; index < MAX_INPUTS; ++index) {
+        memcpy(paths[index], "/dev/input/event", 16);
+        paths[index][16] = (char)('0' + index);
+        paths[index][17] = '\0';
+    }
     struct input inputs[MAX_INPUTS];
     int count = 0, first = -1;
     for (int index = 0; index < MAX_INPUTS; ++index) {

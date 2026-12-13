@@ -40,6 +40,9 @@ MMIO = {"aarch64", "arm32", "rv64", "rv32"}
 RAMFB = {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64"}
 # Boards with an i8042 keyboard controller (PC, Malta).
 PS2 = {"i386", "x86_64", "mips", "mips64"}
+# Profiles whose distribution drivers reach PCI, where a qemu-xhci with a USB
+# keyboard and mouse is attached (the virt boards' drivers use virtio-mmio).
+USB = {"i386", "x86_64", "loongarch64", "mips", "mips64", "ppc"}
 # seatprobe's pattern (apps/seatprobe/main.c): quadrant colours as RGB.
 QUADRANTS = {"top_left": (255, 0, 0), "top_right": (0, 255, 0), "bottom_left": (0, 0, 255),
              "bottom_right": (255, 255, 0)}
@@ -49,7 +52,16 @@ def seat_devices(arch: str) -> list[str]:
     bus = "device" if arch in MMIO else "pci"
     # The seat keyboard is bound to the GPU's console, so QMP events sent to
     # that display reach it and no other keyboard.
-    return ["-device", f"virtio-gpu-{bus},id=gpu0", "-device", f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"]
+    devices = ["-device", f"virtio-gpu-{bus},id=gpu0", "-device", f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"]
+    if arch in USB:
+        # The USB keyboard is bound to a second, unused virtio-gpu console so
+        # QMP can address it apart from the seat keyboard and the unbound PS/2
+        # keyboard (the virtio-gpu module drives the first GPU only). usb-mouse
+        # cannot be bound; the harness selects the active mouse instead.
+        devices += ["-device", "virtio-gpu-pci,id=gpu1", "-device", "qemu-xhci,id=xhci",
+                    "-device", "usb-kbd,bus=xhci.0,id=usbkbd,display=gpu1",
+                    "-device", "usb-mouse,bus=xhci.0,id=usbmouse"]
+    return devices
 
 
 def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, native_profile: bool) -> list[str]:
@@ -193,7 +205,8 @@ def main() -> int:
                     not in serial:
                 raise RuntimeError("isolation markers missing")
             inputs = set(re.findall(r"OK_INPUT_CLIENT device=(\S+) node=", transcript))
-            expected_inputs = {"virtio-input0"} | ({"ps2-keyboard0", "ps2-mouse0"} if args.arch in PS2 else set())
+            expected_inputs = ({"virtio-input0"} | ({"ps2-keyboard0", "ps2-mouse0"} if args.arch in PS2 else set()) |
+                               ({"usb-keyboard0", "usb-mouse0"} if args.arch in USB else set()))
             if inputs != expected_inputs:
                 raise RuntimeError(f"client reads {sorted(inputs)}, expected {sorted(expected_inputs)}")
             # 'a' to the seat keyboard (bound to the GPU console), which the
@@ -206,9 +219,22 @@ def main() -> int:
             if "ps2-keyboard0" in inputs:
                 for down in (True, False):
                     qmp.command("input-send-event", events=[key("b", down)])
+            def motion(mouse_name, dx, dy):
+                # Unbound relative events go to the active mouse: select it.
+                mice = qmp.command("human-monitor-command", **{"command-line": "info mice"})
+                index = re.search(r"Mouse #(\d+): " + re.escape(mouse_name), mice)
+                if not index:
+                    raise RuntimeError(f"QEMU lists no {mouse_name}: {mice!r}")
+                qmp.command("human-monitor-command", **{"command-line": f"mouse_set {index.group(1)}"})
+                qmp.command("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": dx}},
+                                                        {"type": "rel", "data": {"axis": "y", "value": dy}}])
             if "ps2-mouse0" in inputs:
-                qmp.command("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": 12}},
-                                                        {"type": "rel", "data": {"axis": "y", "value": 7}}])
+                motion("QEMU PS/2 Mouse", 12, 7)
+            if "usb-keyboard0" in inputs:
+                for down in (True, False):
+                    qmp.command("input-send-event", device="gpu1", events=[key("c", down)])
+            if "usb-mouse0" in inputs:
+                motion("QEMU HID Mouse", 9, 4)
             receive_until(lambda: b"OK_SEAT_CLIENT waiting_revoke\n" in serial[start:].replace(b"\r", b""),
                           "the client's revocation wait")
             transcript = serial[start:].decode(errors="replace")
@@ -219,6 +245,10 @@ def main() -> int:
                 wanted["ps2-keyboard0"] = (1, 48)
             if "ps2-mouse0" in inputs:
                 wanted["ps2-mouse0"] = (2, received.get("ps2-mouse0", (2, 0))[1])
+            if "usb-keyboard0" in inputs:
+                wanted["usb-keyboard0"] = (1, 46)
+            if "usb-mouse0" in inputs:
+                wanted["usb-mouse0"] = (2, received.get("usb-mouse0", (2, 0))[1])
             if received != wanted or "virtio-input0 type=1 code=30 value=1 input=pass blocking=1" not in transcript:
                 raise RuntimeError(f"input read {received}, expected {wanted} (seat keyboard by blocking read)")
             result["input"] = {name: {"type": kind, "code": code} for name, (kind, code) in received.items()}
