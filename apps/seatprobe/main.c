@@ -20,6 +20,7 @@
  *   OK_SEAT_CLIENT lease=pass generation=G
  *   OK_DISPLAY_CLIENT scope=hardware display=N device=NAME mode=WxH present=pass vblank=pass event=pass
  *       blocking_read=pass poll=pass sequence=S
+ *   OK_DISPLAY_CLIENT scope=hardware display=N device=NAME mode_set=pass modes=M mode=WxH  (several modes)
  *   OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass poll_refused=pass
  *   OK_INPUT_CLIENT device=NAME node=PATH capabilities=0xC     (one per device)
  *   OK_INPUT_CLIENT ready devices=N
@@ -144,6 +145,49 @@ static int show(int index, struct display *display)
     printf("OK_DISPLAY_CLIENT scope=hardware display=%d device=%s mode=%ux%u present=pass vblank=pass event=pass "
            "blocking_read=pass poll=pass sequence=%lu\n",
            index, info->name, (unsigned)width, (unsigned)height, (unsigned long)first);
+    return 0;
+}
+
+/* With more than one mode: switch to the second, take MODE_CHANGED, draw the
+ * pattern into a buffer of the new size and present it. */
+static int switch_mode(int index, struct display *display)
+{
+    if (display->info.mode_count < 2)
+        return 0;
+    if (ioctl(display->fd, OK_DISPLAY_IOC_SET_MODE, 1UL) != 0)
+        return fail("set-mode");
+    struct ok_display_event event;
+    memset(&event, 0, sizeof(event));
+    if (read(display->nfd, &event, sizeof(event)) != (ssize_t)sizeof(event) ||
+        event.type != OK_DISPLAY_EVENT_MODE_CHANGED || event.data != 1)
+        return fail("mode-changed-event");
+    struct ok_display_info info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (ioctl(display->fd, OK_DISPLAY_IOC_GET_INFO, &info) != 0 || info.active_mode != 1)
+        return fail("mode-info");
+    const uint32_t width = info.modes[1].width, height = info.modes[1].height;
+    struct ok_display_buffer_request buffer;
+    memset(&buffer, 0, sizeof(buffer));
+    buffer.size = sizeof(buffer);
+    buffer.width = width;
+    buffer.height = height;
+    buffer.format = OK_DISPLAY_FORMAT_XRGB8888;
+    if (ioctl(display->fd, OK_DISPLAY_IOC_CREATE_BUFFER, &buffer) != 0)
+        return fail("mode-buffer");
+    uint32_t *pixels = mmap(0, (size_t)buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, display->fd,
+                            (off_t)buffer.offset);
+    if (pixels == MAP_FAILED)
+        return fail("mode-mmap");
+    for (uint32_t y = 0; y < height; ++y)
+        for (uint32_t x = 0; x < width; ++x)
+            pixels[(size_t)y * (buffer.pitch / 4) + x] = pattern(x, y, width, height);
+    struct ok_display_present request = {sizeof(request), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
+    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
+        return fail("mode-present");
+    display->buffer = buffer; /* Later presents (the revocation wait) use it. */
+    printf("OK_DISPLAY_CLIENT scope=hardware display=%d device=%s mode_set=pass modes=%u mode=%ux%u\n", index,
+           info.name, (unsigned)info.mode_count, (unsigned)width, (unsigned)height);
     return 0;
 }
 
@@ -333,6 +377,8 @@ int main(int argc, char **argv)
             if (isolation(seat, &displays[index]) != 0)
                 return 1;
         }
+        if (switch_mode(index, &displays[index]) != 0)
+            return 1;
         ++shown;
     }
     printf("OK_SEAT_CLIENT displays=%d\n", shown);

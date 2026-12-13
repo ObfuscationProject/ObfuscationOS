@@ -189,6 +189,13 @@ def main() -> int:
             expected = {"virtio-gpu0"} | ({"ramfb0"} if args.arch in RAMFB else set())
             if devices != expected:
                 raise RuntimeError(f"client presented on {sorted(devices)}, expected {sorted(expected)}")
+            # virtio-gpu offers several modes: the client switched to 800x600.
+            mode_set = re.search(r"OK_DISPLAY_CLIENT scope=hardware display=\d+ device=virtio-gpu0 mode_set=pass "
+                                 r"modes=(\d+) mode=(\d+)x(\d+)", transcript)
+            if not mode_set or (mode_set.group(2), mode_set.group(3)) != ("800", "600"):
+                raise RuntimeError("the client did not switch virtio-gpu0 to its second mode")
+            result["mode_set"] = {"modes": int(mode_set.group(1)), "mode": "800x600"}
+            expected_size = {"virtio-gpu0": [800, 600], "ramfb0": [640, 480]}
             checks = {}
             for device, qom in (("virtio-gpu0", "gpu0"), ("ramfb0", "ramfb0")):
                 if device not in devices:
@@ -200,6 +207,8 @@ def main() -> int:
                                   "size": list(read_ppm(dump)[:2])}
                 if colours != QUADRANTS:
                     raise RuntimeError(f"{device} screendump does not show the pattern: {colours}")
+                if checks[device]["size"] != expected_size[device]:
+                    raise RuntimeError(f"{device} screendump is {checks[device]['size']}, expected {expected_size[device]}")
             result["screendumps"] = checks
             if b"OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass poll_refused=pass" \
                     not in serial:

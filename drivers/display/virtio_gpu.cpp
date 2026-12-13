@@ -1,7 +1,8 @@
 // Native module "virtio-gpu": a 2D virtio-gpu scanout (the control queue
 // only, polled). The framebuffer is module memory attached to the host
 // resource as its backing; flush transfers the changed rectangle and flushes
-// it. It is published as "virtio-gpu0" with the kernel's scanout interface
+// it. Modes 640x480, 800x600 and 1024x768 switch by creating a resource of
+// the new size over the same memory. It is published as "virtio-gpu0" with the kernel's scanout interface
 // (ok/display/device.hpp) and attached to seat0 by the boot glue.
 //
 // Virtio 1.2 section 5.7. virtio-gpu has no vblank; the kernel's software
@@ -18,8 +19,14 @@ using namespace ok;
 namespace vio = os::drivers::virtio;
 
 constexpr u32 virtio_gpu_device = 16;
-constexpr u32 width = 640, height = 480, pitch = width * 4;
-constexpr u32 resource_id = 1;
+// The modes the driver offers; the framebuffer is sized for the largest.
+struct Mode
+{
+    u32 width, height;
+};
+constexpr Mode modes[]{{640, 480}, {800, 600}, {1024, 768}};
+constexpr usize mode_total = sizeof(modes) / sizeof(modes[0]);
+constexpr u32 max_width = 1024, max_height = 768;
 constexpr u64 command_timeout_ns = 2'000'000'000;
 constexpr u16 queue_size = 8;
 
@@ -27,6 +34,7 @@ enum : u32
 {
     get_display_info = 0x0100,
     resource_create_2d = 0x0101,
+    resource_unref = 0x0102,
     set_scanout = 0x0103,
     resource_flush = 0x0104,
     transfer_to_host_2d = 0x0105,
@@ -68,6 +76,11 @@ struct Create2d
     Header header;
     u32 resource, format, width, height;
 };
+struct Unref
+{
+    Header header;
+    u32 resource, padding;
+};
 struct AttachBacking
 {
     Header header;
@@ -107,7 +120,7 @@ struct alignas(4096) Memory
 // Zero-initialized at namespace scope so they stay in .bss, not in the
 // module file.
 Memory memory_{};
-alignas(4096) u32 framebuffer_[width * height]{};
+alignas(4096) u32 framebuffer_[max_width * max_height]{};
 
 Header header(u32 type)
 {
@@ -137,32 +150,59 @@ class VirtioGpu final : public display::ScanoutDevice
         auto request = header(get_display_info);
         if (auto status = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info); !status)
             return fail(status);
-        Create2d create{header(resource_create_2d), vio::little(resource_id), vio::little(resource_format),
-                        vio::little(width), vio::little(height)};
-        if (auto status = submit(&create, sizeof(create), sizeof(Header), response_ok_nodata); !status)
-            return fail(status);
-        AttachBacking attach{header(resource_attach_backing), vio::little(resource_id), vio::little(u32{1}),
-                             vio::little(vio::physical(framebuffer_)), vio::little(u32{sizeof(framebuffer_)}), 0};
-        if (auto status = submit(&attach, sizeof(attach), sizeof(Header), response_ok_nodata); !status)
-            return fail(status);
+        if (auto status = create_resource(1, modes[0]); !status) return fail(status);
+        resource_ = 1;
         return Status::success();
     }
 
-    display::ScanoutMode mode() const override { return {width, height, pitch, 60000, false}; }
+    display::ScanoutMode mode() const override { return mode_at(active_); }
+    usize mode_count() const override { return mode_total; }
+    display::ScanoutMode mode_at(usize index) const override
+    {
+        if (index >= mode_total) return {};
+        return {modes[index].width, modes[index].height, modes[index].width * 4, 60000, false};
+    }
+    usize active_mode() const override { return active_; }
+    // A new host resource of the new size over the same backing memory; the
+    // scanout moves to it when it is showing, then the old one is released.
+    Status set_mode(usize index) override
+    {
+        if (index >= mode_total) return Status::invalid_argument("no such virtio-gpu mode");
+        if (index == active_) return Status::success();
+        if (!ready_) return Status::no_device("virtio-gpu is not ready");
+        const u32 next = resource_ == 1 ? 2 : 1;
+        if (auto status = create_resource(next, modes[index]); !status) return status;
+        const auto previous = resource_;
+        resource_ = next;
+        active_ = index;
+        if (showing_)
+            if (auto status = scanout(resource_); !status) return status;
+        Unref unref{header(resource_unref), vio::little(previous), 0};
+        return submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata);
+    }
     u32 *framebuffer() override { return framebuffer_; }
-    Status activate() override { return scanout(resource_id); }
-    Status deactivate() override { return scanout(0); }
+    Status activate() override
+    {
+        showing_ = true;
+        return scanout(resource_);
+    }
+    Status deactivate() override
+    {
+        showing_ = false;
+        return scanout(0);
+    }
     Status flush(u32 x, u32 y, u32 w, u32 h) override
     {
         if (!ready_) return Status::no_device("virtio-gpu is not ready");
+        const auto width = modes[active_].width, height = modes[active_].height, pitch = width * 4;
         if (x >= width || y >= height || !w || !h) return Status::success();
         if (w > width - x) w = width - x;
         if (h > height - y) h = height - y;
         Transfer transfer{header(transfer_to_host_2d), rect(x, y, w, h), vio::little(u64{y} * pitch + u64{x} * 4),
-                          vio::little(resource_id), 0};
+                          vio::little(resource_), 0};
         if (auto status = submit(&transfer, sizeof(transfer), sizeof(Header), response_ok_nodata); !status)
             return status;
-        Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(resource_id), 0};
+        Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(resource_), 0};
         return submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
     }
     Status reset()
@@ -173,9 +213,19 @@ class VirtioGpu final : public display::ScanoutDevice
     }
 
   private:
+    Status create_resource(u32 id, Mode mode)
+    {
+        Create2d create{header(resource_create_2d), vio::little(id), vio::little(resource_format),
+                        vio::little(mode.width), vio::little(mode.height)};
+        if (auto status = submit(&create, sizeof(create), sizeof(Header), response_ok_nodata); !status) return status;
+        AttachBacking attach{header(resource_attach_backing), vio::little(id), vio::little(u32{1}),
+                             vio::little(vio::physical(framebuffer_)), vio::little(mode.width * mode.height * 4), 0};
+        return submit(&attach, sizeof(attach), sizeof(Header), response_ok_nodata);
+    }
     Status scanout(u32 resource)
     {
         if (!ready_) return Status::no_device("virtio-gpu is not ready");
+        const auto width = modes[active_].width, height = modes[active_].height;
         SetScanout command{header(set_scanout), resource ? rect(0, 0, width, height) : rect(0, 0, 0, 0),
                            0, vio::little(resource)};
         return submit(&command, sizeof(command), sizeof(Header), response_ok_nodata);
@@ -227,7 +277,9 @@ class VirtioGpu final : public display::ScanoutDevice
 
     vio::Transport transport_{};
     u16 available_{0}, used_{0};
-    bool ready_{false};
+    u32 resource_{0};
+    usize active_{0};
+    bool ready_{false}, showing_{false};
 };
 
 VirtioGpu gpu;
