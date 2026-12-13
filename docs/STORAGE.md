@@ -82,7 +82,10 @@ after a crash or power cut the next boot replays the journal and reclaims
 unlinked open files; no offline repair is needed. `sync` additionally empties
 the journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
 clean. File data is written through (ordered mode); write-back caching is not
-implemented yet.
+implemented yet. The clean-seal shutdown path still belongs to the retained
+mounted-metadata root, so on the durable root, as on the legacy one, shutdown
+storage preflight is refused: run `sync`, after which a power-off loses
+nothing and needs no replay.
 
 The legacy non-journalled filesystem marks itself unclean before mutation and
 clean after successful synchronization when no unlinked open inode remains.
