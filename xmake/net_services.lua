@@ -72,12 +72,16 @@ target("net-services-fixture-archive")
     end)
 target_end()
 
-target("net-services-fixture-image")
+-- The fixture image: the net_probe distribution with the programs in its
+-- rescue root. The DHCP variant (OS_NET_DHCP) boots with the interface
+-- unconfigured, so netd must acquire the address.
+local function services_fixture_image(name, directory, defines)
+    target(name)
     set_kind("binary")
     set_default(false)
     set_languages("c++23")
     set_filename("kernel.elf")
-    set_targetdir(path.join(services_build, "fixtures/net-services/distro"))
+    set_targetdir(path.join(services_build, directory, "distro"))
     add_deps("net-services-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
     add_files(path.join(services_project, "modules/boot/archive.cpp"),
@@ -94,6 +98,7 @@ target("net-services-fixture-image")
     end
     -- The routed interface and the kernel link probe come up first (OS_NET_PROBE).
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(services_package, "boot.okar.inc") .. '"', "OS_NET_PROBE=1")
+    if defines then add_defines(defines) end
     add_includedirs(services_project, path.join(services_project, "modules/system-gui"))
     on_load(function (target)
         import("core.base.json")
@@ -128,4 +133,8 @@ target("net-services-fixture-image")
             "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
             "--objcopy", path.join(path.directory((target:tool("cxx"))), services_spec.triple .. "-objcopy")})
     end)
-target_end()
+    target_end()
+end
+
+services_fixture_image("net-services-fixture-image", "fixtures/net-services")
+services_fixture_image("net-services-dhcp-fixture-image", "fixtures/net-services-dhcp", "OS_NET_DHCP=1")

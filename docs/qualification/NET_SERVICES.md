@@ -1,8 +1,10 @@
 # Network services
 
 WT2.3, OS half (`feat/net-services-userland`), against kernel main 770b264
-(module ABI 83, UAPI 0.17.0). The kernel half is
-[NET_PROBE](NET_PROBE.md) and kernel `docs/qualification/NET_CORE.md`.
+(module ABI 83, UAPI 0.17.0); DHCP-acquired addressing (`feat/net-config`)
+against kernel `feat/net-config` (module ABI 84, UAPI 0.17.0). The kernel
+half is [NET_PROBE](NET_PROBE.md) and kernel
+`docs/qualification/NET_CORE.md`.
 
 ## Programs
 
@@ -11,10 +13,10 @@ in `apps/net/` over the protocol library `lib/netproto/`:
 
 | Program | Does |
 | --- | --- |
-| `netd [-1] [-c CONFIG]` | Reads `/etc/netd.conf`. Runs the DHCPv4 client when `dhcp yes`, else (or without a lease) falls back to the static configuration. Publishes `/run/netd/state` (read by `ip` and `sntp`) and `/run/netd/resolv.conf`. `-1` configures once; otherwise it stays to renew the lease or retry DHCP every `dhcp-retry-s`. |
+| `netd [-1] [-n N] [-c CONFIG]` | Reads `/etc/netd.conf`. Runs the DHCPv4 client when `dhcp yes`, else (or without a lease) falls back to the static configuration, and applies the result to the kernel interface (address and prefix, then the default route). Publishes `/run/netd/state` (read by `ip` and `sntp`) and `/run/netd/resolv.conf`. `-1` configures once; otherwise it stays to renew the lease at T1/T2, deconfigures an expired or refused lease (static fallback) and retries DHCP every `dhcp-retry-s`; `-n N` exits after N renewals. |
 | `resolve [-4\|-6] [-s SERVER] NAME...` | Address literal, then `/etc/hosts`, then DNS A and AAAA over UDP to the servers of `/etc/resolv.conf` (or netd's file when it is absent), with the `timeout` and `attempts` options; CNAME chains, NXDOMAIN and NODATA are reported. |
 | `sntp [-n] [-t MS] [-a N] [SERVER]` | SNTPv4 query; steps `CLOCK_REALTIME` with `clock_settime` by the measured offset. The server defaults to netd's `ntp`. |
-| `ip [-4\|-6] {addr\|route\|link} [show]` | iproute2-style views. Addresses are the kernel's own: the source address it selects for the gateway, for a link-local and for a global IPv6 destination (a connected UDP socket sends nothing). netd's state adds prefix, gateway, method and hardware address. |
+| `ip [-4\|-6] {addr\|route\|link} [show]`, `ip addr {add\|del} A/N [dev D]`, `ip addr flush dev D`, `ip route {add\|del} {default\|A/N} [via G] [dev D] [metric M]`, `ip link set [dev] D {up\|down}` | iproute2-style views and changes through the kernel's interface ioctls (`apps/net/netcfg.c`): flags, MTU, hardware address, IPv4 address and prefix; changes need root, and `addr add` replaces the one address. IPv6 addresses are the source addresses the kernel selects (a connected UDP socket sends nothing). The kernel has no route listing call, so `ip route` shows the connected route and, when the kernel routes a non-local destination, the default route with netd's gateway. |
 | `fetch [-4\|-6] [-o FILE] [-s SHA256] [-t S] URL` | HTTP/1.1 GET by name over nonblocking TCP with poll, every address in turn; Content-Length, chunked and close-delimited bodies; SHA-256 of the body, compared with `-s`. |
 
 The library is pure functions over caller buffers (no system calls,
@@ -42,49 +44,54 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
   distribution with the programs (debug sections stripped) and
   `/etc/netd.conf` in its rescue root, without `/etc/resolv.conf`
   (`tools/package_net_services_fixture.py`).
+- **DHCP fixture**: `xmake net-services-dhcp-fixture-image` is the same
+  fixture built with `OS_NET_DHCP`: the extension activates the link without
+  IPv4 (`fixtures/net-services-dhcp/distro`), the kernel link probe checks the
+  link and IPv6 only, and netd must acquire and apply the address.
 - netd is not in a service manifest yet (WT3.5 integrates it), and the
   okcrt `resolved` keeps serving the console login product: its executable
   hashes are part of that product's admission.
 
-## Kernel limits found (module ABI 83)
+## DHCP-acquired addressing (module ABI 84)
 
-The guest runs DHCP's transport and reports each refusal; on all ten
-profiles netd prints
+Against kernel main 770b264 (module ABI 83) every profile printed
 
 ```text
 netd: dhcp: unavailable bind-port-68=EACCES so-broadcast=ENOTSOCK broadcast-send=ENETUNREACH
 ```
 
-and falls back to the static configuration, which the kernel already runs:
+and fell back to the static link, because the kernel refused privileged
+ports even for root, had no UDP setsockopt or broadcast egress, always sent
+from the configured address and had no user-space interface configuration.
+Kernel `feat/net-config` (module ABI 84, kernel NET_CORE "Interface
+configuration and the DHCP transport") lifts all of them: root binds port
+68, `SO_BROADCAST` admits 255.255.255.255 and the subnet broadcast (EACCES
+without it), datagrams leave from 0.0.0.0 while the interface has no
+address, blocking UDP sends work, and the Linux interface and routing
+ioctls (`SIOCSIFADDR`, `SIOCSIFNETMASK`, `SIOCSIFFLAGS`, `SIOCADDRT`,
+`SIOCDELRT` and their reads) configure the interface for root. The SDK
+admission requires ABI 84 and refuses 83 and 85.
 
-- **No privileged UDP ports.** `bind` to 0.0.0.0:68 is EACCES for every
-  caller, root included: `src/user/linux_udp_operation_body.hpp` refuses any
-  port 1-1023 (IPv4 line 463, IPv6 line 564), and
-  `NativeUdpService::bind` (`src/net/native_udp.cpp` line 167) refuses
-  `port < 1024`. A DHCP client cannot receive on port 68.
-- **No `SO_BROADCAST`, no limited broadcast.** setsockopt on a UDP socket is
-  ENOTSOCK (NET_CORE "Not yet"); sendto 255.255.255.255:67 is ENETUNREACH
-  because `NativeUdpService::reachable` asks `EthernetInterface::routable`,
-  which admits unicast destinations only. The interface can frame broadcast
-  egress (`interface.hpp`), but no socket path reaches it.
-- **No unspecified source.** IPv4 datagrams always carry the configured
-  address (`NativeUdpService::local_source`), so a DISCOVER from 0.0.0.0 is
-  impossible even with the two limits above lifted.
-- **No interface configuration from user space.** The interface is
-  configured once, when the network activates, from
-  `KernelExtension::network_interface` (`Kernel::activate_network`);
-  `EthernetInterface::configure` refuses a second configuration and there is
-  no ioctl, netlink or native call to add or remove addresses or routes. A
-  lease therefore cannot be applied, `ip addr add` and friends are
-  EOPNOTSUPP, and netd reports `not-applied` for a lease whose address
-  differs from the kernel's.
-- **Blocking UDP calls.** sendto/recvfrom on a blocking UDP socket is
-  EOPNOTSUPP (`linux_udp_operation_body.hpp` line 451; "Linux calls are
-  immediate"), so every program uses `O_NONBLOCK` and poll.
-
-The DHCP client and the peer's DHCP server are exercised by the hosted
-interoperability tests below; the guest gate runs DHCP's transport and checks
-the fallback. Lifting the four limits is kernel work (module ABI change).
+- netd's transport is a UDP socket bound to 0.0.0.0:68 with `SO_BROADCAST`.
+  DISCOVER and REQUEST set the BROADCAST flag, so the server broadcasts its
+  answers: as on Linux, the kernel delivers only limited broadcasts while the
+  interface has no address. A renewal is a unicast REQUEST from the lease to
+  the server at T1 and its ACK a unicast to the lease; rebinding broadcasts
+  at T2.
+- netd applies the lease (or the static fallback): the interface up, the
+  address and prefix when they differ (`SIOCSIFADDR`, `SIOCSIFNETMASK`;
+  the kernel then flushes the IPv4 routes, as Linux does), then the default
+  route (`SIOCADDRT`; EEXIST is fine). It reports `applied` once
+  `SIOCGIFADDR`/`SIOCGIFNETMASK` return the address, otherwise the failed
+  request and its errno, and writes the name servers to
+  `/run/netd/resolv.conf`.
+- Reconfiguration and open sockets: a socket bound to the wildcard follows
+  the new address; one bound or connected to the old address stops
+  receiving and its sends are EINVAL; a TCP connection on the old address
+  times out by retransmission (kernel NET_CORE). netd re-applies a lease
+  only when the server moved it.
+- An expired or refused lease is removed (`SIOCSIFADDR 0.0.0.0`) and the
+  static configuration applied until DHCP succeeds again.
 
 ## Scripted peer
 
@@ -106,6 +113,8 @@ of the kernel link probe) with:
   bytes with an extension and a trailer, both a 49152-byte deterministic
   payload (SHA-256 `dba16331...90db`).
 
+`dhcp=False` leaves DHCP unanswered and `lease_seconds` shortens the lease;
+`dhcp_unicast_from_lease` counts renewals sent unicast from the lease.
 `--loss N` drops N percent of service packets (UDP to those ports, TCP port
 80) in each direction; `--reorder N` holds N percent of the peer's service
 frames back for 20-80 ms so that later frames overtake them. ARP, ICMP and the
@@ -114,9 +123,10 @@ link probe's echo are not disturbed.
 ## Gate
 
 `scripts/test_net_services.py --arch A --qemu Q --kernel K --package P
---rootfs R --output D [--loss N] [--reorder N] [--require-dhcp]` boots the
-fixture on a socket netdev (ppc on its native e500v2 profile), waits for the
-kernel link probe, then types each step at the shell and checks its output:
+--rootfs R --output D [--loss N] [--reorder N] [--require-dhcp [--renew] |
+--no-dhcp-server]` boots the fixture on a socket netdev (ppc on its native
+e500v2 profile), waits for the kernel link probe, then types each step at
+the shell and checks its output:
 
 | Step | Command | Checked |
 | --- | --- | --- |
@@ -129,10 +139,18 @@ kernel link probe, then types each step at the shell and checks its output:
 | fetch-chunked-cname | `/bin/fetch -4 -s SHA http://www.example.test/chunked.bin` | the same through the CNAME, chunked |
 | fetch-ipv6 | `/bin/fetch -6 -s SHA http://files.example.test/payload.bin` | the same over IPv6 |
 
-`result.json` keeps every step's output, netd's DHCP line, the peer's counters
-(drops, reorders, TCP timeouts, served requests) and the input hashes.
-`--require-dhcp` makes the gate fail unless netd bound a lease; it cannot pass
-until the kernel limits above are lifted.
+- `--require-dhcp` (with the DHCP fixture, which boots unconfigured): the
+  netd step must show a DHCP lease of 192.0.2.50/24 that the kernel runs.
+- `--renew`: the peer's lease is 30 s (T1 15 s) and a ninth step,
+  `/bin/netd -n 1`, must report `dhcp: lease renewed`.
+- `--no-dhcp-server`: DHCP is unanswered and netd must apply its static
+  fallback (192.0.2.2/24) through the ioctls.
+- Without either, netd may take either path; on the static fixture it now
+  takes the lease too (the address moves from 192.0.2.2 to 192.0.2.50).
+
+`result.json` keeps every step's output, netd's DHCP line, the required
+method, the peer's counters (drops, reorders, TCP timeouts, served requests,
+unicast renewals) and the input hashes.
 
 ## Hosted tests (scope=model)
 
@@ -153,7 +171,11 @@ a guest:
 - the peer's TCP sender against a model receiver that loses and reorders 0,
   10 and 25 percent;
 - build admission, and the full/release staging and its refusals
-  (`tests/tools/test_rootfs_profiles.py`).
+  (`tests/tools/test_rootfs_profiles.py`);
+- the `ip` change command parser (`tests/net/netcfg_tests.c` over
+  `apps/net/netcfg_parse.c`, ASan and UBSan);
+- the peer's DHCP switches (no server, a 30 s lease, unicast renewal
+  accounting) and the gate's netd checks (DHCP, static fallback, renewal).
 
 ## Results
 
@@ -203,10 +225,76 @@ Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@174dd16/feat/net-services-userland/` (`device-matrix`,
 `hosted`).
 
+### DHCP-acquired addressing (`feat/net-config`)
+
+OS 411bd82 against kernel `feat/net-config` 0940a47 SDKs (module ABI 84,
+debug), single-CPU QEMU 10.2 TCG, the programs rebuilt per profile. Per
+profile: the static fixture clean and with `--loss 10 --reorder 10`; the
+DHCP fixture with `--require-dhcp` clean and lossy and with
+`--require-dhcp --renew`; on x86_64, arm32 and ppc also `--no-dhcp-server`
+on the DHCP fixture and `scripts/test_net_probe.py` on the `net_probe` image
+(clean, `--tcp-loss 10`); on every profile `xmake qemu-distro --fs=simplefs
+--require-native` on the default image. At most four QEMU instances at once.
+
+| Profile | Static, clean / lossy | DHCP, clean (fetch ms: v4 / chunked / v6) | DHCP, 10 % loss + 10 % reorder (fetch ms) | DHCP renew | Fallback | net_probe | qemu-distro |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| i386 | 8/8, 8/8 | 8/8 (216 / 122 / 203) | 8/8 (6447 / 4613 / 5739) | 9/9 | - | - | pass |
+| x86_64 | 8/8, 8/8 | 8/8 (113 / 144 / 245) | 8/8 (5935 / 4475 / 7704) | 9/9 | 8/8 | pass, pass | pass |
+| aarch64 | 8/8, 8/8 | 8/8 (91 / 82 / 85) | 8/8 (6354 / 4209 / 10949) | 9/9 | - | - | pass |
+| arm32 | 8/8, 8/8 | 8/8 (116 / 117 / 112) | 8/8 (6383 / 4233 / 10962) | 9/9 | 8/8 | pass, pass | pass |
+| rv64 | 8/8, 8/8 | 8/8 (87 / 84 / 80) | 8/8 (6344 / 4197 / 10949) | 9/9 | - | - | pass |
+| rv32 | 8/8, 8/8 | 8/8 (117 / 121 / 120) | 8/8 (6379 / 4236 / 11015) | 9/9 | - | - | pass |
+| loongarch64 | 8/8, 8/8 | 8/8 (868 / 201 / 187) | 8/8 (6335 / 4190 / 10920) | 9/9 | - | - | pass |
+| mips | 8/8, 8/8 | 8/8 (123 / 160 / 110) | 8/8 (6394 / 4227 / 10965) | 9/9 | - | - | pass |
+| mips64 | 8/8, 8/8 | 8/8 (125 / 131 / 118) | 8/8 (6385 / 4219 / 10946) | 9/9 | - | - | pass |
+| ppc | 8/8, 8/8 | 8/8 (209 / 225 / 198) | 8/8 (6994 / 4920 / 8609) | 9/9 | 8/8 | pass, pass | pass |
+
+- Every DHCP and static run printed `netd: dhcp: bound server 192.0.2.1 lease 600`
+  (30 with `--renew`) and `netd: configured eth0 dhcp 192.0.2.50/24 gateway
+  192.0.2.1 dns 192.0.2.1 ntp 192.0.2.1 applied`; `ip addr` showed
+  `inet 192.0.2.50/24 brd 192.0.2.255 scope global eth0 (dhcp)` and
+  `ip route` `default via 192.0.2.1 dev eth0 proto dhcp`. On the static
+  fixture netd now takes the same lease, replacing the boot address
+  192.0.2.2.
+- Each renewal step counted one REQUEST sent unicast from 192.0.2.50 to the
+  server (`dhcp_unicast_from_lease` 1) and printed `netd: dhcp: lease
+  renewed` after T1 (about 15 s). The fallback runs printed `netd: dhcp:
+  no-answer attempts=3` and applied 192.0.2.2/24 on the unconfigured link.
+- The lossy DHCP runs dropped 32-39 service packets towards the guest and
+  27-30 from it and held back 40-42 peer frames.
+- `qemu-distro` reported `OK_USERLAND scope=hardware acceptance=pass
+  shell_pipeline=pass`, the link probe `OK_NET_PROBE scope=hardware
+  result=pass link=1 arp=1 ping4=1 ipv6=1 ping6=1 tcp=1`.
+- In the first matrix two ppc runs, started together while the host ran the
+  kernel hosted suite, stopped transmitting: `--renew` timed out in its
+  ninth step (`netd-renew timeout` after `configured ... applied`, no
+  renewal sent) and `--no-dhcp-server` in its first (`netd timeout` after
+  two DISCOVERs). Neither reproduced in ten reruns (two of each at once,
+  four `--renew` at once under 22 busy host loops, and the full ppc lane
+  set again, which is the ppc row above); a static-fixture netd without a
+  server and a traced netd on the DHCP fixture also completed. The cause
+  is not established; a guest that stops making progress during a long
+  idle poll on ppc stays an open item to watch.
+
+- Hosted: the OS unittest discovery (`tests/tools`, 152 modules, 1424
+  tests, one process per module) passes with the x86_64, arm32 and ppc
+  ABI 84 SDKs except, as before, `test_linux_stat_oracle` (no tests of its
+  own) and `test_tool_discovery`: the new gate checks loaded
+  `scripts/test_net_services.py` at import and its `sys.path` made the
+  aggregate discovery import `scripts/test_net_socketcall.py`; with the gate
+  loaded in `setUpClass` (9c79f16) both modules pass on the three SDKs.
+
+Receipts: ObfuscationEvidence
+`receipts/ObfuscationOS@411bd82/feat/net-config/` (`device-matrix`,
+`device-matrix-ppc-rerun`, `hosted`) and
+`receipts/ObfuscationKernel@0940a47/feat/net-config/`.
+
 ## Not yet
 
-- DHCP-acquired addressing on the guest (the kernel limits above): the gate
-  runs with the static fallback, and `--require-dhcp` stays a future switch.
+- One IPv4 address per interface, no route listing (the kernel has no
+  rtnetlink or `/proc/net/route`), so `ip route` cannot show routes added by
+  hand; no DHCPv6 or DHCP INFORM use, no lease file across boots
+  (INIT-REBOOT).
 - netd as a supervised service and the replacement of the okcrt `resolved`
   in the console login product (WT3.5).
 - DNS over TCP after a truncated reply, search domains, IPv6 name servers

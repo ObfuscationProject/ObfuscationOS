@@ -1,20 +1,25 @@
 /* netd: IPv4 interface configuration with a DHCPv4 client (RFC 2131).
  *
- *   netd [-1] [-c CONFIG]
+ *   netd [-1] [-n RENEWALS] [-c CONFIG]
  *
  * netd reads /etc/netd.conf, runs DHCP when `dhcp yes`, and otherwise (or
- * when no lease is obtained) falls back to the static configuration, which is
- * the image's boot-time interface configuration. It publishes the result in
- * /run/netd/state (read by ip and sntp) and /run/netd/resolv.conf (read by the
- * resolver when /etc/resolv.conf is absent). -1 configures once and exits;
- * otherwise netd stays to renew the lease or retry DHCP.
+ * when no lease is obtained) falls back to the static configuration. It
+ * applies the result to the kernel interface through the Linux interface
+ * ioctls (netcfg.h: address and prefix, then the default route) and
+ * publishes it in /run/netd/state (read by ip and sntp) and
+ * /run/netd/resolv.conf (read by the resolver when /etc/resolv.conf is
+ * absent). -1 configures once and exits; otherwise netd stays to renew the
+ * lease at T1 (unicast) and T2 (broadcast), deconfigures an expired or
+ * refused lease (falling back to the static configuration) and retries DHCP
+ * every dhcp-retry-s. -n exits after that many renewals (a test hook).
  *
- * The kernel (module ABI 83) has no user-space interface configuration call:
- * the interface address is fixed when the network is activated. A lease whose
- * address differs from the kernel's is reported as not applied. DHCP itself
- * needs a UDP socket bound to port 68 and broadcast transmission; netd
- * reports the exact errors when the kernel refuses either. */
+ * The DHCP transport is a UDP socket bound to 0.0.0.0:68 with SO_BROADCAST
+ * (root only: port 68 is privileged); while the interface has no address its
+ * datagrams leave from 0.0.0.0, and the client asks for broadcast replies
+ * (the BROADCAST flag). netd reports the exact errors when the kernel refuses
+ * any of it (kernels before module ABI 84 did). */
 #include "net.h"
+#include "netcfg.h"
 
 #include <errno.h>
 #include <netinet/in.h>
@@ -44,6 +49,8 @@ struct outcome {
     const char *method;          /* "dhcp" or "static" */
     char dhcp[160];              /* DHCP result text for the state file */
     int applied;                 /* the kernel runs this address */
+    const char *apply_step;      /* the interface request that failed */
+    int apply_error;
     uint8_t address[4], gateway[4];
     unsigned prefix;
     int have_gateway;
@@ -56,8 +63,8 @@ struct outcome {
 
 static uint8_t mac[6];
 static const char *mac_source = "none";
-static struct np_address kernel_v4;
-static int kernel_v4_error;
+static struct netcfg_view kernel_view;
+static int kernel_error;
 
 static void fail_line(const char *what, const char *value)
 {
@@ -139,14 +146,19 @@ static int load_config(const char *path, struct config *config)
     return 0;
 }
 
-/* The hardware address: configured, or recovered from the modified EUI-64
- * interface identifier of the kernel's IPv6 link-local address (RFC 4291
- * appendix A), which the kernel derives from the MAC. */
+/* The hardware address: configured, the kernel's (SIOCGIFHWADDR), or
+ * recovered from the modified EUI-64 interface identifier of the kernel's
+ * IPv6 link-local address (RFC 4291 appendix A). */
 static void find_hwaddr(const struct config *config)
 {
     if (config->have_hwaddr) {
         memcpy(mac, config->hwaddr, 6);
         mac_source = "config";
+        return;
+    }
+    if (!kernel_error && kernel_view.have_mac) {
+        memcpy(mac, kernel_view.mac, 6);
+        mac_source = "kernel";
         return;
     }
     struct np_address router = {6, {0xfe, 0x80, [15] = 1}}, source;
@@ -168,14 +180,56 @@ static void find_hwaddr(const struct config *config)
     mac_source = "random";
 }
 
+/* The kernel's view of the interface (the socket also brings the link up). */
 static void probe_kernel(const struct config *config)
 {
-    /* The kernel's source address towards the gateway (or any routable
-     * address) is the address it runs. The first socket call also brings the
-     * link up. */
-    struct np_address towards = {4, {192, 0, 2, 1}};
-    if (config->have_gateway) memcpy(towards.bytes, config->gateway, 4);
-    kernel_v4_error = net_source_address(&towards, &kernel_v4) < 0 ? errno : 0;
+    kernel_error = netcfg_read(config->interface, &kernel_view) < 0 ? errno : 0;
+}
+
+static int kernel_runs(const struct outcome *result)
+{
+    return !kernel_error && kernel_view.have_address && !memcmp(kernel_view.address, result->address, 4) &&
+           kernel_view.prefix == result->prefix;
+}
+
+/* Applies an outcome: the interface up, its address and prefix (the kernel
+ * flushes the IPv4 routes when either changes, as Linux does), then the
+ * default route. Returns 0 when the kernel runs the address. */
+static int apply(const struct config *config, struct outcome *result)
+{
+    static const uint8_t any[4];
+    const char *step = "SIOCSIFFLAGS";
+    result->apply_step = NULL;
+    result->apply_error = 0;
+    probe_kernel(config);
+    if (kernel_error) { step = "SIOCGIFFLAGS"; errno = kernel_error; goto failed; }
+    if (!kernel_view.up && netcfg_set_up(config->interface, 1) < 0) goto failed;
+    if (!kernel_runs(result) && netcfg_set_address(config->interface, result->address, result->prefix, &step) < 0)
+        goto failed;
+    step = "SIOCADDRT";
+    if (result->have_gateway && netcfg_route(1, any, 0, result->gateway, 0, NULL) < 0 && errno != EEXIST) goto failed;
+    probe_kernel(config);
+    result->applied = kernel_runs(result);
+    return result->applied ? 0 : -1;
+failed:
+    result->apply_step = step;
+    result->apply_error = errno;
+    probe_kernel(config);
+    result->applied = 0;
+    return -1;
+}
+
+/* An expired or refused lease is no longer used (RFC 2131 section 4.4.5). */
+static void deconfigure(const struct config *config)
+{
+    if (netcfg_clear_address(config->interface) < 0) {
+        struct net_line line;
+        net_line_begin(&line, program);
+        np_text_str(&line.text, "cannot remove the address: ");
+        np_text_str(&line.text, net_errno_name(errno));
+        net_line_end(&line, 2);
+    }
+    probe_kernel(config);
 }
 
 /* ---- DHCP transport ---------------------------------------------------------- */
@@ -332,11 +386,21 @@ static void use_static(const struct config *config, struct outcome *result)
 
 /* ---- Publication ------------------------------------------------------------- */
 
+static void kernel_text(struct np_text *text)
+{
+    if (kernel_error) np_text_str(text, net_errno_name(kernel_error));
+    else if (!kernel_view.have_address) np_text_str(text, "none");
+    else {
+        np_text_ipv4(text, kernel_view.address);
+        np_text_char(text, '/');
+        np_text_u64(text, kernel_view.prefix);
+    }
+}
+
 static void publish(const struct config *config, struct outcome *result)
 {
     static char state[NET_FILE_MAX], resolv[1024];
     struct np_text s, r;
-    result->applied = !kernel_v4_error && kernel_v4.family == 4 && !memcmp(kernel_v4.bytes, result->address, 4);
     np_text_init(&s, state, sizeof(state));
     np_text_str(&s, "# netd state: written by netd(8), read by ip(8) and sntp(8)\ninterface ");
     np_text_str(&s, config->interface);
@@ -378,8 +442,7 @@ static void publish(const struct config *config, struct outcome *result)
         net_address_text(&s, &result->ntp[i]);
     }
     np_text_str(&s, "\nkernel-address ");
-    if (kernel_v4_error) np_text_str(&s, net_errno_name(kernel_v4_error));
-    else net_address_text(&s, &kernel_v4);
+    kernel_text(&s);
     np_text_str(&s, "\napplied ");
     np_text_str(&s, result->applied ? "yes" : "no");
     np_text_char(&s, '\n');
@@ -440,28 +503,44 @@ static void report(const struct config *config, const struct outcome *result)
         np_text_str(&line.text, " ntp ");
         net_address_text(&line.text, &result->ntp[i]);
     }
-    np_text_str(&line.text, result->applied ? " applied" : " not-applied kernel-address ");
+    np_text_str(&line.text, result->applied ? " applied" : " not-applied");
     if (!result->applied) {
-        if (kernel_v4_error) np_text_str(&line.text, net_errno_name(kernel_v4_error));
-        else net_address_text(&line.text, &kernel_v4);
+        if (result->apply_step) {
+            np_text_char(&line.text, ' ');
+            text_error(&line.text, result->apply_step, result->apply_error);
+        }
+        np_text_str(&line.text, " kernel-address ");
+        kernel_text(&line.text);
     }
     net_line_end(&line, 1);
 }
 
 static void usage(void)
 {
-    net_print(2, NULL, "usage: netd [-1] [-c CONFIG]");
+    net_print(2, NULL, "usage: netd [-1] [-n RENEWALS] [-c CONFIG]");
     exit(2);
+}
+
+/* Applies, publishes and reports one outcome. */
+static void settle(const struct config *config, struct outcome *result)
+{
+    apply(config, result);
+    publish(config, result);
+    report(config, result);
 }
 
 int main(int argc, char **argv)
 {
     const char *path = NET_CONFIG_PATH;
     int once = 0;
+    uint64_t renewals_left = 0;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "-1")) once = 1;
         else if (!strcmp(argv[i], "-c") && i + 1 < argc) path = argv[++i];
-        else usage();
+        else if (!strcmp(argv[i], "-n") && i + 1 < argc) {
+            if (np_u64_parse(argv[i + 1], strlen(argv[i + 1]), 1000000, &renewals_left) < 0 || !renewals_left) usage();
+            ++i;
+        } else usage();
     }
     struct config config;
     if (load_config(path, &config) < 0) return 1;
@@ -483,8 +562,7 @@ int main(int argc, char **argv)
         use_static(&config, &result);
         memcpy(result.dhcp, dhcp, sizeof(dhcp));
     }
-    publish(&config, &result);
-    report(&config, &result);
+    settle(&config, &result);
     if (once) {
         if (transport.fd >= 0) close(transport.fd);
         /* -1 succeeds when the kernel runs the published address. */
@@ -500,21 +578,49 @@ int main(int argc, char **argv)
             if (event == NP_DHCP_EVENT_EXPIRED) {
                 net_print(1, program, "dhcp: lease expired");
                 bound = 0;
+            }
+            if (bound) {
+                struct pollfd entry = {transport.fd, POLLIN, 0};
+                uint64_t wait = np_dhcp_client_wait_ms(&client, now);
+                if (poll(&entry, 1, wait > 60000 ? 60000 : (int)wait) > 0) {
+                    uint8_t datagram[NP_DHCP_MESSAGE_MAX + 64];
+                    ssize_t got = recv(transport.fd, datagram, sizeof(datagram), 0);
+                    if (got > 0) {
+                        event = np_dhcp_client_receive(&client, net_now_ms(), datagram, (size_t)got, &out);
+                        if (event == NP_DHCP_EVENT_SEND) send_dhcp(&transport, &out);
+                        if (event == NP_DHCP_EVENT_BOUND) {
+                            net_print(1, program, "dhcp: lease renewed");
+                            /* The server may move the lease; settle re-applies it. */
+                            struct outcome renewed = result;
+                            memcpy(renewed.address, client.lease.address, 4);
+                            renewed.prefix = client.lease.prefix;
+                            renewed.lease_s = client.lease.lease_s;
+                            if (memcmp(renewed.address, result.address, 4) || renewed.prefix != result.prefix) {
+                                result = renewed;
+                                settle(&config, &result);
+                            }
+                            if (renewals_left && !--renewals_left) {
+                                close(transport.fd);
+                                return result.applied ? 0 : 1;
+                            }
+                        }
+                        if (event == NP_DHCP_EVENT_NAK) {
+                            net_print(1, program, "dhcp: lease refused");
+                            bound = 0;
+                        }
+                    }
+                }
                 continue;
             }
-            struct pollfd entry = {transport.fd, POLLIN, 0};
-            uint64_t wait = np_dhcp_client_wait_ms(&client, now);
-            if (poll(&entry, 1, wait > 60000 ? 60000 : (int)wait) > 0) {
-                uint8_t datagram[NP_DHCP_MESSAGE_MAX + 64];
-                ssize_t got = recv(transport.fd, datagram, sizeof(datagram), 0);
-                if (got > 0) {
-                    event = np_dhcp_client_receive(&client, net_now_ms(), datagram, (size_t)got, &out);
-                    if (event == NP_DHCP_EVENT_SEND) send_dhcp(&transport, &out);
-                    if (event == NP_DHCP_EVENT_BOUND) net_print(1, program, "dhcp: lease renewed");
-                    if (event == NP_DHCP_EVENT_NAK) { net_print(1, program, "dhcp: lease refused"); bound = 0; }
-                }
+            /* Expired or refused: stop using the address, then the static
+             * configuration if there is one. */
+            deconfigure(&config);
+            if (config.fallback_static && config.have_address) {
+                memset(&result, 0, sizeof(result));
+                use_static(&config, &result);
+                memcpy(result.dhcp, "lease-ended", sizeof("lease-ended"));
+                settle(&config, &result);
             }
-            continue;
         }
         if (transport.fd >= 0) { close(transport.fd); transport.fd = -1; }
         struct timespec pause = {(time_t)config.dhcp_retry_s, 0};
@@ -524,9 +630,8 @@ int main(int argc, char **argv)
         memset(&next, 0, sizeof(next));
         if (run_dhcp(&config, &client, &transport, &next) == 0) {
             bound = 1;
-            probe_kernel(&config);
-            publish(&config, &next);
-            report(&config, &next);
+            result = next;
+            settle(&config, &result);
         }
     }
 }

@@ -16,8 +16,13 @@ shell and checks its output before the next one:
 
 `--loss N` drops N percent of service packets in each direction and
 `--reorder N` holds back N percent of the peer's service frames so later ones
-overtake them. `--require-dhcp` fails the run unless netd bound a lease. This
-is QEMU device execution against a scripted peer, not physical hardware.
+overtake them. `--require-dhcp` fails the run unless netd bound a lease and
+the kernel runs it (use the DHCP fixture, which boots unconfigured);
+`--renew` then shortens the lease to 30 s and adds a ninth step, `netd -n 1`,
+which must renew it at T1 (a unicast REQUEST from the leased address).
+`--no-dhcp-server` leaves DHCP unanswered and requires netd's static
+fallback. This is QEMU device execution against a scripted peer, not
+physical hardware.
 """
 from __future__ import annotations
 
@@ -50,16 +55,27 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def steps(sha: str, clock_tolerance: float, require_dhcp: bool) -> list[dict]:
-    """Each step: the command line and the checks on its output."""
+def steps(sha: str, clock_tolerance: float, method: str | None, renew: bool = False) -> list[dict]:
+    """Each step: the command line and the checks on its output. `method`
+    ("dhcp" or "static") is the configuration netd must have applied."""
     def netd(out: str, _: float) -> str | None:
         configured = re.search(r"netd: configured eth0 (\w+) (\S+) gateway (\S+) dns (\S+) ntp (\S+) (applied|not-applied.*)", out)
         if not configured:
             return "no configuration line"
         if configured.group(6) != "applied":
             return "address not applied: " + configured.group(6)
-        if require_dhcp and configured.group(1) != "dhcp":
-            return "no DHCP lease: " + (re.search(r"netd: dhcp: (.*)", out) or [None, "?"])[1]
+        if method and configured.group(1) != method:
+            return f"configured by {configured.group(1)}, not {method}: " + \
+                (re.search(r"netd: dhcp: (.*)", out) or [None, "?"])[1]
+        if method == "dhcp" and configured.group(2) != "192.0.2.50/24":
+            return "not the leased address: " + configured.group(2)
+        return None
+
+    def netd_renew(out: str, _: float) -> str | None:
+        if not re.search(r"netd: configured eth0 dhcp 192\.0\.2\.50/24 .* applied", out):
+            return "the lease was not applied"
+        if "netd: dhcp: lease renewed" not in out:
+            return "the lease was not renewed"
         return None
 
     def ip_addr(out: str, _: float) -> str | None:
@@ -122,7 +138,7 @@ def steps(sha: str, clock_tolerance: float, require_dhcp: bool) -> list[dict]:
          "check": fetch("192.0.2.100", True), "timeout": 300},
         {"name": "fetch-ipv6", "command": f"/bin/fetch -6 -s {sha} http://files.example.test/payload.bin",
          "check": fetch("2001:db8:1::100", False), "timeout": 300},
-    ]
+    ] + ([{"name": "netd-renew", "command": "/bin/netd -n 1", "check": netd_renew, "timeout": 120}] if renew else [])
 
 
 def main() -> int:
@@ -136,7 +152,10 @@ def main() -> int:
     parser.add_argument("--loss", type=int, default=0, help="percent of service packets dropped each way")
     parser.add_argument("--reorder", type=int, default=0, help="percent of peer service frames held back")
     parser.add_argument("--clock-tolerance", type=float, default=10.0)
-    parser.add_argument("--require-dhcp", action="store_true")
+    dhcp = parser.add_mutually_exclusive_group()
+    dhcp.add_argument("--require-dhcp", action="store_true", help="netd must apply a DHCP lease")
+    dhcp.add_argument("--no-dhcp-server", action="store_true", help="DHCP unanswered; netd must apply its static fallback")
+    parser.add_argument("--renew", action="store_true", help="with --require-dhcp: a 30 s lease, renewed by netd -n 1")
     parser.add_argument("--timeout", type=float, default=900.0)
     args = parser.parse_args()
     manifest_path = args.package / "manifest.json"
@@ -147,8 +166,12 @@ def main() -> int:
     if manifest.get("fixture") != "net-services" or manifest.get("architecture") != args.arch:
         raise SystemExit("the package is not this profile's net-services fixture")
     args.output.mkdir(parents=True, exist_ok=False)
-    peer = ServicesPeer(seed=0x4E5356, loss_percent=args.loss, reorder_percent=args.reorder)
-    plan = steps(peer.payload_sha256, args.clock_tolerance, args.require_dhcp)
+    if args.renew and not args.require_dhcp:
+        raise SystemExit("--renew needs --require-dhcp")
+    peer = ServicesPeer(seed=0x4E5356, loss_percent=args.loss, reorder_percent=args.reorder,
+                        dhcp=not args.no_dhcp_server, lease_seconds=30 if args.renew else 600)
+    method = "dhcp" if args.require_dhcp else "static" if args.no_dhcp_server else None
+    plan = steps(peer.payload_sha256, args.clock_tolerance, method, args.renew)
     inputs = {"qemu": digest(args.qemu), "kernel": digest(args.kernel), "rootfs": digest(args.rootfs),
               "package_manifest": digest(manifest_path), "runner": digest(Path(__file__)),
               "peer": digest(ROOT / "tools/net_services_peer.py"), "probe_peer": digest(ROOT / "tools/net_probe_peer.py")}
@@ -267,6 +290,7 @@ def main() -> int:
                       if line.startswith("netd: dhcp: ")), None)
     result = {"schema": 1, "scope": "qemu-device-execution", "architecture": args.arch, "verdict": verdict,
               "loss_percent": args.loss, "reorder_percent": args.reorder, "payload_sha256": peer.payload_sha256,
+              "required_method": method, "renew": args.renew,
               "dhcp": netd_line, "steps": results, "markers": markers, "peer": peer.service_stats(),
               "fixture": manifest, "command": command, "inputs": inputs,
               "serial_sha256": digest(args.output / "serial.log")}

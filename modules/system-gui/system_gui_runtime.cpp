@@ -273,14 +273,21 @@ Result<net::NativeUdpLink> SystemGuiRuntime::network_link(Kernel &)
 
 // The probe build (net_probe) runs the link as a routed interface: the gateway
 // is resolved through ARP and IPv6 autoconfigures, as QEMU user networking on
-// 192.0.2.0/24 expects. Other builds keep the static peer link.
+// 192.0.2.0/24 expects. The DHCP build (OS_NET_DHCP, the net-services DHCP
+// fixture) brings the link up without IPv4: netd acquires the address and
+// applies it through the interface ioctls. Other builds keep the static peer
+// link.
 Result<net::InterfaceConfig> SystemGuiRuntime::network_interface(Kernel &kernel)
 {
 #if defined(OS_NET_PROBE)
     auto link = network_link(kernel);
     if (!link) return link.status();
+#if defined(OS_NET_DHCP)
+    return net::InterfaceConfig{link.value().local_mac, 1500, std::nullopt, true};
+#else
     return net::InterfaceConfig{link.value().local_mac, 1500,
                                 net::Ipv4Configuration{link.value().local_ip, 24, link.value().peer_ip, {}}, true};
+#endif
 #else
     static_cast<void>(kernel);
     return Status::unsupported("distribution keeps the static peer link");
@@ -289,7 +296,11 @@ Result<net::InterfaceConfig> SystemGuiRuntime::network_interface(Kernel &kernel)
 
 Result<net::ProbePlan> SystemGuiRuntime::network_probe(Kernel &)
 {
-#if defined(OS_NET_PROBE)
+#if defined(OS_NET_PROBE) && defined(OS_NET_DHCP)
+    // Without an IPv4 address the probe reports the link and IPv6
+    // autoconfiguration only; the IPv4 checks are netd's.
+    return net::ProbePlan{false, std::nullopt, 0, 60000};
+#elif defined(OS_NET_PROBE)
     // QEMU forwards 192.0.2.100:7 to an echo command (guestfwd).
     return net::ProbePlan{true, net::tcp::Endpoint{net::IpAddress{192, 0, 2, 100}, 7}, 8192, 60000};
 #else
