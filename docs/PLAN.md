@@ -306,6 +306,22 @@ Scaffold (merged to main from `feat/display-input-drivers`): `drivers/display/RE
 virtio-input, PS/2, USB HID), the contract against the draft `ok/uapi/display.h`
 and `input.h`, and the exit gate. Code follows the kernel display mechanism.
 
+Consumes kernel `feat/display-input-uapi` (module ABI 87 on the branch,
+restacked at merge; display/input UAPI version 1, public UAPI 0.17.0).
+Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
+
+- Landed: `virtio-gpu`, `ramfb`, `virtio-input` and `ps2` driver modules
+  implementing the kernel's scanout and input interfaces; boot glue that loads
+  them and attaches their devices to seat0; `apps/seatprobe` (lease, dumb
+  buffer, draw, present, vblank wait and event, isolation of a lease-less
+  child, input events, release); `scripts/test_display_input.py`, which runs
+  seatprobe in a guest and checks QMP screendumps and QMP key input. Every
+  profile presents through `virtio-gpu` and reads keys from `virtio-input`;
+  ramfb on the seven fw_cfg profiles, PS/2 on the PC and Malta.
+- Remaining: USB HID (needs an xHCI driver module), the PS/2 mouse, `seatd`
+  handing leases to the compositor (WT3.5), interrupt-driven input and
+  poll readiness (kernel), and unloading the display/input modules.
+
 ## P3
 
 ### WT3.1 `feat/shared-musl-loader` (L)
