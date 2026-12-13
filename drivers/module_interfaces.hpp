@@ -1,0 +1,73 @@
+#pragma once
+
+// Device interfaces the distribution's driver modules publish through the
+// kernel module loader (ok/core/module_abi.hpp) and its boot glue acquires.
+// Both sides compile against the same SDK and these declarations; the kernel
+// carries the objects as opaque pointers checked by interface name. This is a
+// runtime device boundary, so the interfaces are virtual.
+
+#include <ok/driver/driver.hpp>
+#include <ok/driver/entropy.hpp>
+
+#include <array>
+#include <span>
+#include <string_view>
+
+namespace os::drivers
+{
+
+// Module file names in the boot archive, descriptor names and device names.
+inline constexpr std::string_view module_directory{"/lib/modules/"};
+inline constexpr std::string_view entropy_module{"virtio-rng"};
+inline constexpr std::string_view entropy_device{"virtio-rng0"};
+inline constexpr std::string_view entropy_interface{"os.driver.entropy.v1"};
+inline constexpr std::string_view block_module{"virtio-blk"};
+inline constexpr std::string_view block_device{"virtio-blk0"};
+inline constexpr std::string_view block_interface{"os.driver.block.v1"};
+inline constexpr std::string_view ethernet_module{"virtio-net"};
+inline constexpr std::string_view ethernet_device{"virtio-net0"};
+inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v1"};
+
+class EntropyDriver
+{
+  public:
+    virtual ok::driver::EntropySource &source() = 0;
+    // Read-only admission, then one serialized stop of the published source.
+    virtual ok::Status preflight_shutdown() const = 0;
+    virtual ok::Status stop_shutdown() = 0;
+
+  protected:
+    ~EntropyDriver() = default;
+};
+
+class BlockDriver
+{
+  public:
+    virtual ok::driver::BlockDevice &device() = 0;
+    virtual ok::Status preflight_shutdown() const = 0;
+    virtual ok::Status stop_shutdown() = 0;
+
+  protected:
+    ~BlockDriver() = default;
+};
+
+// The serialized boot-CPU Ethernet link of drivers/virtio/net.hpp.
+class EthernetDriver
+{
+  public:
+    virtual ok::Status start() = 0;
+    virtual ok::Status stop() = 0;
+    virtual ok::Status transmit(std::span<const std::byte> frame) = 0;
+    virtual ok::Status try_transmit(std::span<const std::byte> frame) = 0;
+    virtual ok::Result<ok::usize> poll_transmit(ok::usize budget) = 0;
+    [[nodiscard]] virtual ok::usize transmit_credit() const = 0;
+    virtual ok::Result<ok::usize> receive(std::span<std::byte> frame) = 0;
+    [[nodiscard]] virtual std::array<ok::u8, 6> mac() const = 0;
+    [[nodiscard]] virtual bool active() const = 0;
+    [[nodiscard]] virtual ok::Status shutdown_preflight_unused() const = 0;
+
+  protected:
+    ~EthernetDriver() = default;
+};
+
+} // namespace os::drivers

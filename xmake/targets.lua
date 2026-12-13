@@ -455,6 +455,15 @@ target_end()
 -- release (build/rootfs-release: no acceptance programs or test suites). The
 -- login tree (build/rootfs-login) is the full profile with getty and login as
 -- the console; it feeds only the journalled product image.
+-- The distribution's driver modules (tools/kernel_sdk.py module packages and
+-- checks each against the SDK); the rescue tree carries them in /lib/modules.
+local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng"}
+local driver_module_sources = {
+    ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
+    ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
+    ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
+}
+
 local function stage_rootfs(batchcmds, profile, out, login)
     local project = os.projectdir()
     local args = {
@@ -462,6 +471,12 @@ local function stage_rootfs(batchcmds, profile, out, login)
         "--out", path.join(build, out),
         "--profile", profile,
     }
+    if profile == "rescue" then
+        for _, name in ipairs(driver_module_names) do
+            table.insert(args, "--driver-module")
+            table.insert(args, path.join(build, "modules", name .. ".okmod"))
+        end
+    end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if startup_acceptance then
         table.insert(args, "--acceptance")
@@ -538,7 +553,7 @@ target("rootfs-rescue-stage")
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
-    add_deps("apps")
+    add_deps("apps", "driver-modules")
     on_buildcmd(function (target, batchcmds)
         stage_rootfs(batchcmds, "rescue", "rootfs-rescue")
     end)
@@ -571,7 +586,9 @@ end
 -- so the supervised service programs (started only from ext4 roots through
 -- services*.conf) are omitted here. The archive unit tests still require an unfiltered 33+-entry root to
 -- be rejected.
-local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl"
+-- The driver modules load from the boot archive, never from a SimpleFS root.
+local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl," ..
+    "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod"
 
 target("rootfs-simplefs")
     set_kind("phony")
@@ -662,20 +679,58 @@ local function add_kernel_sdk_flags(target)
     target:add("ldflags", manifest.ldflags, {force = true})
 end
 
--- Compile the production driver against one validated SDK without constructing
--- a distribution image or executing device I/O. Full integration is separate.
-target("virtio-net-driver")
-    set_kind("static")
+-- Each driver module compiles against one validated SDK with the SDK's module
+-- flags; driver-modules merges each set of objects with `ld -r` and checks the
+-- result (descriptor name and ABI, imports against the kernel export list).
+for _, name in ipairs(driver_module_names) do
+    target("module-" .. name)
+        set_kind("object")
+        set_default(false)
+        set_languages("c++23")
+        add_ok_user_toolchain()
+        for _, source in ipairs(driver_module_sources[name]) do
+            add_files(path.join(project, source))
+        end
+        add_includedirs(project)
+        if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
+        -- Load only reads the manifest; before_build validates the SDK with
+        -- this target's compiler (one validation per module, not per load).
+        on_load(function (target)
+            import("core.base.json")
+            local manifest = json.loadfile(path.join(sdk, "manifest.json"))
+            add_sdk_identity(target)
+            target:add("includedirs", path.join(sdk, "include"))
+            target:add("cxxflags", manifest.cxxflags, {force = true})
+            target:add("cxxflags", manifest.module_cxxflags, {force = true})
+            target:add("defines", manifest.defines)
+        end)
+        before_build(function (target)
+            os.execv("python3", {path.join(project, "tools", "kernel_sdk.py"), "validate",
+                "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", (target:tool("cxx"))})
+        end)
+    target_end()
+end
+
+target("driver-modules")
+    set_kind("phony")
     set_default(false)
-    set_languages("c++23")
-    set_targetdir(path.join(build, "lib"))
-    add_ok_user_toolchain()
-    add_files(path.join(project, "drivers/virtio/net.cpp"))
-    add_includedirs(project)
-    on_load(add_kernel_sdk_flags)
-    before_build(function (target)
-        os.execv("python3", {path.join(project, "tools", "kernel_sdk.py"), "validate",
-            "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", (target:tool("cxx"))})
+    for _, name in ipairs(driver_module_names) do
+        add_deps("module-" .. name)
+    end
+    on_build(function (target)
+        -- `project` is this file's project directory; alias the API.
+        import("core.project.project", {alias = "project_api"})
+        for _, name in ipairs(driver_module_names) do
+            local objects = project_api.target("module-" .. name)
+            local argv = {path.join(project, "tools", "kernel_sdk.py"), "module",
+                "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", objects:tool("cxx"),
+                "--name", name, "--out", path.join(build, "modules", name .. ".okmod")}
+            for _, object in ipairs(objects:objectfiles()) do
+                table.insert(argv, "--object")
+                table.insert(argv, object)
+            end
+            os.vrunv("python3", argv)
+        end
     end)
 target_end()
 

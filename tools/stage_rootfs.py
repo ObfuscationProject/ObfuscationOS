@@ -188,10 +188,17 @@ def main() -> int:
                         help="Explicit static musl network programs build (tools/build_net_services.py)")
     parser.add_argument("--net-services-manifest-sha256")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
+    parser.add_argument("--driver-module", type=Path, action="append", default=[],
+                        help="rescue: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
     args = parser.parse_args()
 
     if bool(args.userland_build) != bool(args.userland_manifest_sha256):
         raise SystemExit("userland build and exact manifest hash must be supplied together")
+    if args.driver_module and args.profile != "rescue":
+        raise SystemExit("driver modules are staged in the rescue tree the boot archive packs")
+    for module in args.driver_module:
+        if module.suffix != ".okmod" or not module.is_file():
+            raise SystemExit(f"driver module is not an existing .okmod file: {module}")
     if args.profile == "rescue" and args.userland_build:
         raise SystemExit("the rescue profile carries okcrt programs only")
     if bool(args.net_services_build) != bool(args.net_services_manifest_sha256):
@@ -318,6 +325,8 @@ def main() -> int:
         directories += ["rescue", "usr", "usr/share", "usr/share/licenses"]
         if args.profile == "full":
             directories.append(USERLAND_TESTS)
+    if args.driver_module:
+        directories += ["lib", "lib/modules"]
     for relative in directories:
         directory = out / relative
         directory.mkdir()
@@ -358,6 +367,11 @@ def main() -> int:
         (out / "var/log/system.log").chmod(0o600)
     shutil.copy2(system_gui_module, modules_dir / "system-gui.okmod")
     (modules_dir / "system-gui.okmod").chmod(0o644)
+    # Driver modules are loaded from the boot archive while it is the root
+    # (modules/boot/driver_modules.cpp), before the disk root is mounted.
+    for module in args.driver_module:
+        shutil.copy2(module, out / "lib" / "modules" / module.name)
+        (out / "lib" / "modules" / module.name).chmod(0o644)
     extras = [name for name, present in (("musl userland", userland), ("network programs", net_services)) if present]
     print(f"[rootfs] staged {args.profile} profile{' with ' + ' and '.join(extras) if extras else ''}: {out}")
     return 0
