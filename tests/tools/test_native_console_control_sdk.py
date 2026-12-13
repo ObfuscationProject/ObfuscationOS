@@ -119,7 +119,7 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
     def test_old_future_and_mixed_cohorts_are_refused(self):
         module = self.sdk / 'include/ok/core/module.hpp'
         good_module = module.read_text()
-        for abi in (72, 81, 85, 87):
+        for abi in (72, 81, 84, 85, 87):
             module.write_text(good_module.replace('= 86;', '= ' + str(abi) + ';'))
             self.rehash(module)
             with self.subTest(abi=abi):

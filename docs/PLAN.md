@@ -254,13 +254,26 @@ gate (`scripts/test_net_services.py` on the net-services fixture against
 reordering) passes its eight steps on all ten profiles, clean and with 10 %
 loss and 10 % reordering: name resolution, a clock step and three fetches
 with SHA-256 verification (IPv4, chunked through a CNAME, IPv6). The hosted
-protocol tests run the C codecs against the peer's servers. Exit gate still
-open: the address is not DHCP-acquired, because the kernel refuses UDP port
-68 (EACCES), `SO_BROADCAST` (ENOTSOCK) and limited broadcast (ENETUNREACH)
-and has no interface configuration call; netd reports these and falls back to
-the static configuration. Lifting them is a kernel ABI change. netd as a
-supervised service and replacing the okcrt `resolved` of the console login
-product belong to WT3.5.
+protocol tests run the C codecs against the peer's servers. The address was
+not DHCP-acquired then: kernel ABI 83 refused UDP port 68 (EACCES),
+`SO_BROADCAST` (ENOTSOCK) and limited broadcast (ENETUNREACH) and had no
+interface configuration call, so netd fell back to the static configuration.
+
+DHCP-acquired addressing (`feat/net-config`, paired with kernel
+`feat/net-config`, module ABI 84; admission refuses 83 and 85): netd binds
+0.0.0.0:68 with `SO_BROADCAST`, runs DHCP from 0.0.0.0 on an unconfigured
+link, applies the lease through the kernel's interface ioctls (address,
+netmask, default route; name servers to `/run/netd/resolv.conf`), renews at
+T1/T2, deconfigures an expired or refused lease and falls back to the static
+configuration; `ip addr|route|link add|del|set` change the interface. The
+DHCP fixture (`net-services-dhcp-fixture-image`) boots with the interface
+unconfigured, and `scripts/test_net_services.py --require-dhcp` (with
+`--renew`, a unicast renewal at T1) and `--no-dhcp-server` (the static
+fallback) gate it. Results and limits: [NET_SERVICES](qualification/NET_SERVICES.md).
+The DHCP part of the exit gate is met when kernel `feat/net-config` merges
+(kernel `feat/smp-scaling` also planned ABI 84; whichever merges second
+restacks). netd as a supervised service and replacing the okcrt `resolved`
+of the console login product belong to WT3.5.
 
 ### WT2.4 `fix/mkfs-e2fsprogs` (M)
 

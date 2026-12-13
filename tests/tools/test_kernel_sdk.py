@@ -285,7 +285,7 @@ class KernelSdkTests(unittest.TestCase):
         for name, declaration in cases:
             self.assertIn("module_abi = 86;", declaration)
             header = self.sdk / name
-            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 85, 87):
+            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 84, 85, 87):
                 header.write_text(declaration.replace("module_abi = 86;", f"module_abi = {version};"))
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
                 self.save()
