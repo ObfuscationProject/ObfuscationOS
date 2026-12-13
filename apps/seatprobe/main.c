@@ -3,15 +3,17 @@
  * on every display allocates a dumb buffer, maps it, draws a test pattern,
  * presents it, waits for the flip's vblank and reads the vblank event. A
  * forked child, which does not hold the lease, must be refused the lease,
- * presenting and the parent's buffer. It then reads input events until a key
- * press arrives (or --input-wait-ms passes) and releases the lease.
+ * presenting and the parent's buffer. It then reads every input device until
+ * each has delivered a key press (or --input-wait-ms passes) and releases the
+ * lease.
  *
  * Markers (scripts/test_display_input.py reads them):
  *   OK_SEAT_CLIENT lease=pass generation=G
  *   OK_DISPLAY_CLIENT scope=hardware display=N device=NAME mode=WxH present=pass vblank=pass event=pass sequence=S
  *   OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass
  *   OK_INPUT_CLIENT ready devices=N
- *   OK_INPUT_CLIENT scope=hardware device=NAME type=1 code=C value=1 input=pass   (or input=timeout)
+ *   OK_INPUT_CLIENT scope=hardware device=NAME type=1 code=C value=1 input=pass   (per device; or
+ *   OK_INPUT_CLIENT device=NAME input=timeout)
  *   OK_SEAT_CLIENT release=pass
  */
 #include <errno.h>
@@ -161,30 +163,38 @@ static int read_input(long wait_ms)
     if (!count)
         return 0;
     struct timespec start, now, pause = {0, 5000000};
+    int pressed[MAX_INPUTS] = {0, 0, 0, 0};
+    int remaining = count;
     clock_gettime(CLOCK_MONOTONIC, &start);
-    for (;;) {
+    while (remaining) {
         for (int index = 0; index < MAX_INPUTS; ++index) {
-            if (fds[index] < 0)
+            if (fds[index] < 0 || pressed[index])
                 continue;
             struct ok_input_event events[16];
             ssize_t got = read(fds[index], events, sizeof(events));
             if (got < 0 && errno != EAGAIN)
                 return fail("input-read");
-            for (ssize_t at = 0; got > 0 && at < got / (ssize_t)sizeof(events[0]); ++at)
+            for (ssize_t at = 0; got > 0 && at < got / (ssize_t)sizeof(events[0]) && !pressed[index]; ++at)
                 if (events[at].type == OK_INPUT_TYPE_KEY && events[at].value == OK_INPUT_KEY_PRESSED) {
                     printf("OK_INPUT_CLIENT scope=hardware device=%s type=%u code=%u value=%d input=pass\n",
                            infos[index].name, (unsigned)events[at].type, (unsigned)events[at].code,
                            (int)events[at].value);
-                    return 0;
+                    pressed[index] = 1;
+                    --remaining;
                 }
         }
+        if (!remaining)
+            break;
         clock_gettime(CLOCK_MONOTONIC, &now);
         if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= wait_ms) {
-            printf("OK_INPUT_CLIENT input=timeout\n");
+            for (int index = 0; index < MAX_INPUTS; ++index)
+                if (fds[index] >= 0 && !pressed[index])
+                    printf("OK_INPUT_CLIENT device=%s input=timeout\n", infos[index].name);
             return 0;
         }
         nanosleep(&pause, 0);
     }
+    return 0;
 }
 
 int main(int argc, char **argv)

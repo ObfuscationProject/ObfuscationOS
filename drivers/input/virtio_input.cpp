@@ -45,6 +45,7 @@ class VirtioInput final : public display::InputDevice
     Status initialize(usize instance)
     {
         if (auto status = vio::discover(transport_, virtio_input_device, instance); !status) return status;
+        claimed_ = true;
         if (auto status = vio::negotiate(transport_); !status) return fail(status);
         // Event types the device reports, read before DRIVER_OK (a configuration
         // write after it raises a configuration-change notification).
@@ -99,10 +100,12 @@ class VirtioInput final : public display::InputDevice
         }
         return count;
     }
+    // Stops a device this instance claimed (an unclaimed transport has no registers).
     Status reset()
     {
         ready_ = false;
-        transport_.status(0);
+        if (claimed_) transport_.status(0);
+        claimed_ = false;
         return Status::success();
     }
 
@@ -117,6 +120,7 @@ class VirtioInput final : public display::InputDevice
     Event *events_;
     u16 available_{0}, used_{0};
     u32 capabilities_{0};
+    bool claimed_{false};
     bool ready_{false};
 };
 

@@ -33,6 +33,8 @@ from qemu_distro import command_for
 MMIO = {"aarch64", "arm32", "rv64", "rv32"}
 # Boards whose firmware interface (fw_cfg) carries a ramfb.
 RAMFB = {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64"}
+# Boards with an i8042 keyboard controller (PC, Malta).
+PS2 = {"i386", "x86_64", "mips", "mips64"}
 # seatprobe's pattern (apps/seatprobe/main.c): quadrant colours as RGB.
 QUADRANTS = {"top_left": (255, 0, 0), "top_right": (0, 255, 0), "bottom_left": (0, 0, 255),
              "bottom_right": (255, 255, 0)}
@@ -183,16 +185,28 @@ def main() -> int:
             result["screendumps"] = checks
             if b"OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass" not in serial:
                 raise RuntimeError("isolation markers missing")
-            for down in (True, False):
-                qmp.command("input-send-event", device="gpu0",
-                            events=[{"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": "a"}}}])
+            inputs = set(re.findall(r"OK_INPUT_CLIENT device=(\S+) node=", transcript))
+            expected_inputs = {"virtio-input0"} | ({"ps2-keyboard0"} if args.arch in PS2 else set())
+            if inputs != expected_inputs:
+                raise RuntimeError(f"client reads {sorted(inputs)}, expected {sorted(expected_inputs)}")
+            # 'a' to the seat keyboard (bound to the GPU console); 'b' with no
+            # console reaches the unbound PS/2 keyboard.
+            keys = [("gpu0", "a")] + ([(None, "b")] if "ps2-keyboard0" in inputs else [])
+            for console, qcode in keys:
+                for down in (True, False):
+                    event = {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}
+                    if console:
+                        qmp.command("input-send-event", device=console, events=[event])
+                    else:
+                        qmp.command("input-send-event", events=[event])
             receive_until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the client's release")
             transcript = serial[start:].decode(errors="replace")
-            key = re.search(r"OK_INPUT_CLIENT scope=hardware device=(\S+) type=1 code=(\d+) value=1 input=pass",
-                            transcript)
-            if not key or key.group(2) != "30":
-                raise RuntimeError("the client did not read KEY_A from the seat keyboard")
-            result["input"] = {"device": key.group(1), "code": int(key.group(2))}
+            received = dict(re.findall(r"OK_INPUT_CLIENT scope=hardware device=(\S+) type=1 code=(\d+) value=1 "
+                                       r"input=pass", transcript))
+            wanted = {"virtio-input0": "30"} | ({"ps2-keyboard0": "48"} if "ps2-keyboard0" in inputs else {})
+            if received != wanted:
+                raise RuntimeError(f"keys read {received}, expected {wanted}")
+            result["input"] = received
             if "ramfb0" in devices:
                 time.sleep(0.5)
                 after = out / "ramfb0-after-release.ppm"
@@ -203,7 +217,7 @@ def main() -> int:
                     raise RuntimeError("ramfb still shows the client's buffer after the lease ended")
             receive_until(lambda: b"oksh> " in serial[start + transcript.find("release=pass"):], "the prompt")
             result["status"] = "passed"
-            print(f"PASS scope=hardware arch={args.arch} displays={sorted(devices)} input={key.group(1)} "
+            print(f"PASS scope=hardware arch={args.arch} displays={sorted(devices)} inputs={sorted(received)} "
                   f"rescue_reclaim={result.get('rescue_reclaim', 'n/a')}", flush=True)
             return 0
         except BaseException as error:

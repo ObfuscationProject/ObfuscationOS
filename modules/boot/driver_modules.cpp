@@ -114,7 +114,7 @@ ok::Status attach_seat_devices()
 {
     // Optional devices: an absent device is not reported; a driver that
     // failed is reported and the boot goes on with the rest.
-    for (const auto module : {drivers::gpu_module, drivers::ramfb_module, drivers::input_module})
+    for (const auto module : {drivers::gpu_module, drivers::ramfb_module, drivers::input_module, drivers::ps2_module})
     {
         const auto status = load_driver_module(module);
         report("OK_DRIVER_MODULE name=");

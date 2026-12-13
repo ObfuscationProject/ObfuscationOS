@@ -457,7 +457,7 @@ target_end()
 -- the console; it feeds only the journalled product image.
 -- The distribution's driver modules (tools/kernel_sdk.py module packages and
 -- checks each against the SDK); the rescue tree carries them in /lib/modules.
-local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng", "virtio-gpu", "ramfb", "virtio-input"}
+local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng", "virtio-gpu", "ramfb", "virtio-input", "ps2"}
 local driver_module_sources = {
     ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
     ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
@@ -465,6 +465,7 @@ local driver_module_sources = {
     ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
     ["ramfb"] = {"drivers/display/ramfb.cpp"},
     ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
+    ["ps2"] = {"drivers/input/ps2.cpp"},
 }
 
 local function stage_rootfs(batchcmds, profile, out, login)
@@ -592,7 +593,7 @@ end
 -- The driver modules load from the boot archive, never from a SimpleFS root.
 local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
-    "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod"
+    "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod"
 
 target("rootfs-simplefs")
     set_kind("phony")
