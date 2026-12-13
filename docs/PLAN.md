@@ -198,6 +198,17 @@ bottom half runs on another CPU, a poll loop that serves the polling CPU's
 interrupts inside a kernel section (where waits run without the kernel lock),
 and the ABI 80 kernel SDK.
 
+Follow-up `feat/smp-scaling`, paired with the kernel's (most kernel work off
+the big kernel lock): `/sys` (the kernel's CPU tree) mounted after `/dev`,
+`chcpu`, the CPU sysfs probe and `--user-hotplug` (cpuN/online cycles during
+the stress probe), stress workers for open/stat/rename/unlink, pipes, PTYs
+and UDP, a stricter `OK_SMP_KERNEL` parser (every converted family free on
+two or more CPUs, never under the lock but as a bail-out, every check
+counter 0; `--smp-sections off` is the kernel's `smp_unlocked=n` arm),
+virtio-blk/rng request gates and a virtio-net device lock, and the ABI 84
+kernel SDK (`feat/net-config` also targets 84; whichever merges second
+restacks).
+
 ### WT2.2 `feat/getty-login` (M)
 
 `login` and a getty run on a PTY with termios from kernel WT2.2; console login
