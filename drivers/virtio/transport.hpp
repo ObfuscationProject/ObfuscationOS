@@ -12,6 +12,7 @@
 
 #include <ok/arch/clock.hpp>
 #include <ok/core/types.hpp>
+#include <ok/interrupt/platform.hpp>
 
 #include <array>
 #include <cstddef>
@@ -141,6 +142,7 @@ class MmioTransport
             if (seen++ != instance)
                 continue;
             base_ = candidate;
+            slot_ = i;
             return ok::Status::success();
         }
         return ok::Status::not_found("no unclaimed virtio-mmio device of this type");
@@ -172,11 +174,17 @@ class MmioTransport
                                              : ok::Status::fault("virtio-mmio queue activation failed");
     }
     void notify(u16 number) { write<u32>(base_ + 0x50, number); }
-    void acknowledge()
+    bool acknowledge()
     {
         const auto pending = read<u32>(base_ + 0x60);
         if (pending) write<u32>(base_ + 0x64, pending);
+        return pending != 0;
     }
+    [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
+    {
+        return ok::interrupt::virtio_mmio_line(slot_);
+    }
+    void enable_interrupts() {}
     [[nodiscard]] u8 config8(u32 offset) const { return *reinterpret_cast<volatile u8 *>(base_ + 0x100 + offset); }
     void config8(u32 offset, u8 value)
     {
@@ -193,6 +201,7 @@ class MmioTransport
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
     uptr base_{};
+    usize slot_{};
 };
 
 class PciTransport
@@ -270,7 +279,14 @@ class PciTransport
                                              : ok::Status::fault("virtio-pci queue activation failed");
     }
     void notify(u16 number) { write<u16>(queue_notify_[number], number); }
-    void acknowledge() { static_cast<void>(read<u8>(isr_)); }
+    // Reading the ISR deasserts INTx; true when this function had raised it.
+    bool acknowledge() { return read<u8>(isr_) != 0; }
+    [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
+    {
+        return ok::interrupt::pci_intx_line(slot_, config_byte(0x3d), config_byte(0x3c));
+    }
+    // Clears the command register's INTx mask set at discovery.
+    void enable_interrupts() { config16(4, static_cast<u16>(config32(4)) & ~u16{0x400}); }
     [[nodiscard]] u8 config8(u32 offset) const { return *reinterpret_cast<volatile u8 *>(device_ + offset); }
     void config8(u32 offset, u8 value)
     {

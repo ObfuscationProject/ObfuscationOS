@@ -77,6 +77,7 @@ class VirtioInput final : public display::InputDevice
     usize poll(std::span<display::InputRecord> out) override
     {
         if (!ready_) return 0;
+        if (!interrupt_attempted_ && interrupt::platform_irqs_started()) attach_interrupt();
         usize count = 0;
         while (count < out.size())
         {
@@ -96,13 +97,18 @@ class VirtioInput final : public display::InputDevice
         {
             vio::barrier();
             transport_.notify(0);
-            transport_.acknowledge();
+            if (!interrupt_bound_) static_cast<void>(transport_.acknowledge()); // Bound: the handler reads it.
         }
         return count;
     }
     // Stops a device this instance claimed (an unclaimed transport has no registers).
     Status reset()
     {
+        if (interrupt_bound_)
+        {
+            static_cast<void>(interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this));
+            interrupt_bound_ = false;
+        }
         ready_ = false;
         if (claimed_) transport_.status(0);
         claimed_ = false;
@@ -110,6 +116,28 @@ class VirtioInput final : public display::InputDevice
     }
 
   private:
+    // Once the kernel's interrupt service runs, a used-buffer notification
+    // raises the device's line: the interrupt ends the kernel's idle wait and
+    // its next step drains the queue (seat0's service pass), so input reaches a
+    // poll or blocked read without waiting for a tick. Without a line the
+    // queue is drained on the tick.
+    void attach_interrupt()
+    {
+        interrupt_attempted_ = true;
+        auto line = transport_.interrupt_line();
+        if (!line) return;
+        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioInput::serve_interrupt, this))
+            return;
+        line_ = line.value();
+        transport_.enable_interrupts();
+        ring_.available.flags = 0;
+        vio::barrier();
+        interrupt_bound_ = true;
+    }
+    static void serve_interrupt(void *context, interrupt::IrqLine)
+    {
+        static_cast<void>(static_cast<VirtioInput *>(context)->transport_.acknowledge());
+    }
     Status fail(Status status)
     {
         transport_.status(transport_.status() | vio::status_failed);
@@ -120,6 +148,8 @@ class VirtioInput final : public display::InputDevice
     Event *events_;
     u16 available_{0}, used_{0};
     u32 capabilities_{0};
+    interrupt::PlatformLine line_{};
+    bool interrupt_attempted_{false}, interrupt_bound_{false};
     bool claimed_{false};
     bool ready_{false};
 };
