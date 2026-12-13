@@ -16,7 +16,9 @@ into `distro_image` or the fixture images.
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0`, `virtio-input1` (input) | `ok.input.device.v1` |
-| `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0` (input) | `ok.input.device.v1` |
+| `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v1` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
 `cxxflags`, `module_cxxflags` and `defines` (and `OS_VIRTIO_POLLING` when
@@ -70,58 +72,82 @@ field fails the run.
 ## Display and input (WT2.6)
 
 After the three Virtio drivers, `preload_driver_modules` loads `virtio-gpu`,
-`ramfb`, `virtio-input` and `ps2` (a failure is reported `state=failed` but
-does not stop the boot) and attaches `virtio-gpu0`, `ramfb0`,
-`virtio-input0`, `virtio-input1` and `ps2-keyboard0` to the kernel's seat0
-in that order, printing `OK_SEAT_DEVICE name=<device> node=<node>`. The
-attach order numbers `/dev/displayN` and `/dev/input/eventN`. User space
-reaches the devices only through the kernel UAPI (`ok/uapi/display.h`,
-`ok/uapi/input.h`; kernel `docs/modules/display-input.md`): seat lease, dumb
-buffers, present, vblank, input events. `apps/seatprobe` is the minimal
-client.
+`ramfb`, `virtio-input`, `ps2`, `xhci` and `usb-hid` (a failure is reported
+`state=failed` but does not stop the boot), binds the HID class driver to the
+xHCI host (`OK_USB host=xhci0 devices=N hid=bound`), and attaches
+`virtio-gpu0`, `ramfb0`, `virtio-input0`, `virtio-input1`, `ps2-keyboard0`,
+`ps2-mouse0`, `usb-keyboard0` and `usb-mouse0` to the kernel's seat0 in that
+order, printing `OK_SEAT_DEVICE name=<device> node=<node>`. The attach order
+numbers `/dev/displayN` and `/dev/input/eventN`. User space reaches the
+devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
+kernel `docs/modules/display-input.md`): seat lease, dumb buffers, modes,
+present, vblank, poll and blocking reads, input events, the rescue chord.
+`apps/seatprobe` is the minimal client.
 
-- `virtio-gpu`: 2D, control queue polled; a 640x480 resource whose backing
-  is module memory; `set_scanout` on activate, transfer and flush per
-  present, scanout disabled on deactivate. No hardware vblank.
+- `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600 and
+  1024x768 over module memory (a host resource per mode, switched in place);
+  `set_scanout` on activate, transfer and flush per present, scanout
+  disabled on deactivate. No hardware vblank.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends.
+  back when the lease ends or is revoked.
 - `virtio-input`: up to two Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered
-  and pass through.
-- `ps2`: the i8042 keyboard (scan code set 1 to evdev codes; mouse bytes are
-  discarded). On the PC the kernel lends it the controller only while a lease
-  holder reads input (`ok::display::lend_rescue_input`); Malta's i8042 is not
-  used by the kernel.
+  and pass through. Its interrupt line wakes the kernel, whose service pass
+  drains the queue.
+- `ps2`: the i8042 keyboard (scan code set 1 to evdev codes) and mouse
+  (standard three-byte packets set up on activation: REL_X, REL_Y, three
+  buttons) as `ps2-keyboard0` and `ps2-mouse0`. On the PC the kernel lends
+  the controller only while a lease holder reads input
+  (`ok::display::lend_rescue_input`) and sets its own mouse up again when it
+  comes back; Malta's i8042 is not used by the kernel.
+- `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
+  reset, command and event rings, root-port reset, a slot per device,
+  descriptors, SET_CONFIGURATION; root-hub devices only; publishes
+  `os.usb.host.v1` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  helper.
+- `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
+  host by the boot glue (modules cannot import from each other through the
+  SDK export list); publishes `usb-keyboard0` and `usb-mouse0`.
 
 Device coverage per profile in QEMU (`scripts/test_display_input.py` adds a
-`virtio-gpu` and a seat keyboard bound to the GPU console to the usual
-`qemu_distro.py` machine; scope=hardware means emulated devices):
+`virtio-gpu`, a seat keyboard bound to the GPU console and, on the PCI
+profiles, a second unused GPU console, `qemu-xhci`, `usb-kbd` bound to that
+console and `usb-mouse`, to the usual `qemu_distro.py` machine; scope=hardware
+means emulated devices):
 
 | Profile | Machine | Displays the client presents on | Input devices it reads |
 | --- | --- | --- | --- |
-| i386, x86_64 | pc | `virtio-gpu0` (virtio-gpu-pci), `ramfb0` | `virtio-input0` (seat virtio-keyboard-pci), `ps2-keyboard0` (i8042, lent by the kernel) |
-| aarch64, arm32 | virt | `virtio-gpu0` (virtio-gpu-device), `ramfb0` | `virtio-input0` (seat virtio-keyboard-device; the kernel keeps the first keyboard and mouse) |
-| rv64, rv32 | virt | `virtio-gpu0` (virtio-gpu-device), `ramfb0` | `virtio-input0` (seat virtio-keyboard-device; the kernel keeps the first keyboard and mouse) |
-| loongarch64 | virt | `virtio-gpu0` (virtio-gpu-pci), `ramfb0` | `virtio-input0` (seat virtio-keyboard-pci; the kernel keeps the first keyboard and mouse) |
-| mips, mips64 | malta | `virtio-gpu0` (virtio-gpu-pci); no fw_cfg, so no ramfb | `virtio-input0` (seat virtio-keyboard-pci), `ps2-keyboard0` (Malta i8042) |
-| ppc | ppce500 (`--native-profile`) | `virtio-gpu0` (virtio-gpu-pci); no fw_cfg, so no ramfb | `virtio-input0` (seat virtio-keyboard-pci); no i8042 |
+| i386, x86_64 | pc | `virtio-gpu0` (virtio-gpu-pci, 3 modes), `ramfb0` | `virtio-input0`, `ps2-keyboard0`, `ps2-mouse0` (i8042, lent by the kernel), `usb-keyboard0`, `usb-mouse0` |
+| aarch64, arm32 | virt | `virtio-gpu0` (virtio-gpu-device, 3 modes), `ramfb0` | `virtio-input0` (the kernel keeps the first keyboard and mouse) |
+| rv64, rv32 | virt | `virtio-gpu0` (virtio-gpu-device, 3 modes), `ramfb0` | `virtio-input0` (the kernel keeps the first keyboard and mouse) |
+| loongarch64 | virt | `virtio-gpu0` (virtio-gpu-pci, 3 modes), `ramfb0` | `virtio-input0`, `usb-keyboard0`, `usb-mouse0` |
+| mips, mips64 | malta | `virtio-gpu0` (virtio-gpu-pci, 3 modes); no fw_cfg, so no ramfb | `virtio-input0`, `ps2-keyboard0`, `ps2-mouse0` (Malta i8042), `usb-keyboard0`, `usb-mouse0` |
+| ppc | ppce500 (`--native-profile`) | `virtio-gpu0` (virtio-gpu-pci, 3 modes); no fw_cfg, so no ramfb | `virtio-input0`, `usb-keyboard0`, `usb-mouse0`; no i8042 |
 
 Not covered, and why: ramfb needs fw_cfg, which Malta and ppce500 lack;
-ppce500 has no i8042; no profile has a USB HID driver because there is no
-xHCI driver module yet (USB HID stays a kernel model only, see below).
+ppce500 has no i8042. USB is not covered on aarch64, arm32, rv64 and rv32:
+QEMU can attach a qemu-xhci to their PCIe host, but the kernel maps no PCIe
+ECAM or memory window on those boards (aarch64 maps only the low 256 MiB of
+platform MMIO) and the distribution's drivers there use virtio-mmio; that
+needs a kernel mapping change first.
 
 `scripts/test_display_input.py` runs `seatprobe` on the serial shell and
 requires, per profile: the client presenting on every expected display with
-`present=pass vblank=pass event=pass`, the isolation line (a child without
-the lease is refused the lease, presenting and the parent's buffer), a QMP
-screendump of each display showing the pattern's four quadrant colours,
-KEY_A (code 30) read from the seat keyboard after a QMP key on the GPU
-console and, where there is an i8042, KEY_B (48) from `ps2-keyboard0` after
-an unbound QMP key, and ramfb showing the rescue console again after the
-client released the lease.
+`present=pass vblank=pass event=pass blocking_read=pass poll=pass`, the
+switch of virtio-gpu0 to 800x600 (`mode_set=pass`), the isolation line (a
+child without the lease is refused the lease, presenting and the parent's
+buffer, and sees POLLERR), a QMP screendump of each display showing the
+pattern's four quadrant colours at the expected size, KEY_A (30) read with a
+blocking read from the seat keyboard, and through poll: KEY_B (48) and a
+motion from the PS/2 keyboard and mouse where there is an i8042, KEY_C (46)
+and a motion from the USB keyboard and mouse on the PCI profiles. Finally
+the rescue chord (Ctrl+Alt+Backspace) on the seat keyboard: the kernel
+reports `OK_SEAT_REVOKE ... rescue_input=returned`, the client's blocked
+read returns `LEASE_REVOKED` and presenting is refused, and ramfb shows the
+rescue console again.
 
 ## Shutdown
 
@@ -134,9 +160,11 @@ preflight runs only when `virtio-net` was acquired.
 ## Limits
 
 - Display and input modules are never unloaded at run time: seat0 holds
-  their devices for the rest of the boot. There is no USB HID module (no xHCI
-  driver), no PS/2 mouse device and no interrupt-driven input (devices are
-  drained when seat0 reads them).
+  their devices (and the glue the USB host and class driver) for the rest of
+  the boot. xhci drives root-hub devices only (no hubs, no bulk or
+  isochronous endpoints) and is polled, as are Malta's i8042 and virtio-gpu;
+  virtio-input binds its interrupt line, and the PC's PS/2 lines belong to
+  the kernel.
 
 - `virtio-blk` has no exit (the root lives on it); `virtio-net`'s exit refuses
   while its link is active; neither is unloaded at run time.

@@ -310,17 +310,21 @@ Consumes kernel `feat/display-input-uapi` (module ABI 87 on the branch,
 restacked at merge; display/input UAPI version 1, public UAPI 0.17.0).
 Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
 
-- Landed: `virtio-gpu`, `ramfb`, `virtio-input` and `ps2` driver modules
-  implementing the kernel's scanout and input interfaces; boot glue that loads
-  them and attaches their devices to seat0; `apps/seatprobe` (lease, dumb
-  buffer, draw, present, vblank wait and event, isolation of a lease-less
-  child, input events, release); `scripts/test_display_input.py`, which runs
-  seatprobe in a guest and checks QMP screendumps and QMP key input. Every
-  profile presents through `virtio-gpu` and reads keys from `virtio-input`;
-  ramfb on the seven fw_cfg profiles, PS/2 on the PC and Malta.
-- Remaining: USB HID (needs an xHCI driver module), the PS/2 mouse, `seatd`
-  handing leases to the compositor (WT3.5), interrupt-driven input and
-  poll readiness (kernel), and unloading the display/input modules.
+- Landed: `virtio-gpu` (three modes), `ramfb`, `virtio-input` (interrupt
+  wakeups), `ps2` (keyboard and mouse), `xhci` and `usb-hid` driver modules
+  implementing the kernel's scanout and input interfaces; boot glue that
+  loads them, binds the HID class driver to the USB host and attaches their
+  devices to seat0; `apps/seatprobe` (lease, dumb buffers, draw, present,
+  vblank wait, events by blocking read and poll, mode switch, isolation of a
+  lease-less child, input from every device, lease revocation by the rescue
+  chord); `scripts/test_display_input.py`, which runs seatprobe in a guest
+  and checks QMP screendumps, QMP key and mouse input and the revocation.
+  Every profile presents through `virtio-gpu` and reads keys from
+  `virtio-input`; ramfb on the seven fw_cfg profiles, PS/2 keyboard and mouse
+  on the PC and Malta, USB keyboard and mouse on the six PCI profiles.
+- Remaining: USB on the Arm and RISC-V virt boards (the kernel maps no PCIe
+  window there), USB hubs, `seatd` handing leases to the compositor (WT3.5),
+  and unloading the display/input modules.
 
 ## P3
 
