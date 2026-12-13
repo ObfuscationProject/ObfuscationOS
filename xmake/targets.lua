@@ -601,16 +601,46 @@ target("boot-archive")
     end)
 target_end()
 
+-- Explicit e2fsprogs selection for image tools: the pinned host build when
+-- configured (its manifest hash is checked), else mke2fs/e2fsck from PATH.
+local function e2fsprogs_args()
+    local dir = get_config("e2fsprogs_build")
+    if not dir then return {} end
+    local digest = get_config("e2fsprogs_manifest_sha256")
+    if not digest then raise("e2fsprogs_build requires e2fsprogs_manifest_sha256") end
+    return {"--e2fsprogs", path.absolute(dir), "--e2fsprogs-manifest-sha256", digest}
+end
+
+-- The default ext4 root is journalled: the kernel mounts it with its durable
+-- writer (JBD2 ordered mode). rootfs-ext4-legacy keeps the non-journalled
+-- format for the retained qualification lanes.
 target("rootfs-ext4")
     set_kind("phony")
     set_default(false)
     add_deps("rootfs-stage")
     on_buildcmd(function (target, batchcmds)
-        local project = os.projectdir()
-        run_python(batchcmds, "mkext4.py", {
+        local args = {
             "--root", path.join(build, "rootfs"),
             "--out", path.join(build, "rootfs.ext4.img"),
-        })
+            "--format", "journalled",
+        }
+        for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
+        run_python(batchcmds, "mkext4.py", args)
+    end)
+target_end()
+
+target("rootfs-ext4-legacy")
+    set_kind("phony")
+    set_default(false)
+    add_deps("rootfs-stage")
+    on_buildcmd(function (target, batchcmds)
+        local args = {
+            "--root", path.join(build, "rootfs"),
+            "--out", path.join(build, "rootfs.ext4-legacy.img"),
+            "--format", "legacy",
+        }
+        for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
+        run_python(batchcmds, "mkext4.py", args)
     end)
 target_end()
 

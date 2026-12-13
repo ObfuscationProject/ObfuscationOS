@@ -23,6 +23,16 @@ option("kernel_sdk")
     set_description("Exported kernel SDK directory; default ../ObfuscationKernel/build/sdk/<arch>/<mode>")
 option_end()
 
+option("e2fsprogs_build")
+    set_showmenu(true)
+    set_description("Pinned e2fsprogs 1.47.2 host build (tools/e2fsprogs.py build); images use its mke2fs/e2fsck")
+option_end()
+
+option("e2fsprogs_manifest_sha256")
+    set_showmenu(true)
+    set_description("SHA-256 of the e2fsprogs build manifest.json")
+option_end()
+
 option("linux_journal_image")
     set_showmenu(true)
     set_description("Explicit Linux x86_64 kernel image for ext4 journal activation")
