@@ -355,6 +355,8 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(run(["OK_DRIVER_MODULE name=virtio-blk state=failed\n", *native]), 1)
         self.assertEqual(run(["OK_DRIVER_MODULE name=virtio-rng cycle=fail\n", *native]), 1)
         self.assertEqual(run([cycle.replace("unload_refusal=pass", "unload_refusal=fail"), *native]), 1)
+        self.assertEqual(run(["OK_DRIVER_MODULE code_sync=fail online_cpus=4\n", *DRIVER_MODULE_MARKERS, *native]), 1)
+        self.assertEqual(run([*DRIVER_MODULE_MARKERS, "OK_DRIVER_MODULE code_sync=pass online_cpus=4\n", *native]), 0)
 
     def test_cli_forwards_the_cpu_count(self):
         with tempfile.TemporaryDirectory() as directory:
