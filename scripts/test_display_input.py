@@ -8,10 +8,13 @@ console keeps the board's first keyboard and mouse). On the serial shell the
 harness runs `seatprobe`; when the client reports that it waits for input, the
 harness takes a QMP screendump of every display the client presented on and
 compares the pattern's quadrant colours, then types KEY_A on the seat
-keyboard (bound to the GPU console) and, on boards with an i8042, KEY_B with
-no console (the PS/2 keyboard) through QMP, and requires the client to read
-each from its device. After the client released the lease, ramfb must show
-the kernel rescue console again.
+keyboard (bound to the GPU console; the client reads it with a blocking read)
+and, on boards with an i8042, KEY_B and a relative motion with no console
+(the PS/2 keyboard and mouse) through QMP, and requires the client to read
+each from its device through poll. Finally it types the rescue chord
+(Ctrl+Alt+Backspace) on the seat keyboard: the kernel must revoke the lease
+(OK_SEAT_REVOKE, the 8042 returned), the client's blocked read must return
+LEASE_REVOKED, and ramfb must show the kernel rescue console again.
 
 scope=hardware here means emulated QEMU devices driven by the guest; no
 physical machine is involved.
@@ -163,10 +166,11 @@ def main() -> int:
             start = len(serial)
             process.stdin.write(b"seatprobe\n")
             process.stdin.flush()
-            receive_until(lambda: b"OK_INPUT_CLIENT ready" in serial[start:], "the client's input wait")
+            receive_until(lambda: re.search(rb"OK_INPUT_CLIENT ready devices=\d+\r?\n", serial[start:]) is not None,
+                          "the client's input wait")
             transcript = serial[start:].decode(errors="replace")
             displays = re.findall(r"OK_DISPLAY_CLIENT scope=hardware display=(\d+) device=(\S+) mode=(\d+)x(\d+) "
-                                  r"present=pass vblank=pass event=pass sequence=(\d+)", transcript)
+                                  r"present=pass vblank=pass event=pass blocking_read=pass poll=pass sequence=(\d+)", transcript)
             result["displays"] = [{"node": f"/dev/display{d[0]}", "device": d[1], "mode": f"{d[2]}x{d[3]}",
                                    "sequence": int(d[4])} for d in displays]
             devices = {d[1] for d in displays}
@@ -185,30 +189,56 @@ def main() -> int:
                 if colours != QUADRANTS:
                     raise RuntimeError(f"{device} screendump does not show the pattern: {colours}")
             result["screendumps"] = checks
-            if b"OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass" not in serial:
+            if b"OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass poll_refused=pass" \
+                    not in serial:
                 raise RuntimeError("isolation markers missing")
             inputs = set(re.findall(r"OK_INPUT_CLIENT device=(\S+) node=", transcript))
-            expected_inputs = {"virtio-input0"} | ({"ps2-keyboard0"} if args.arch in PS2 else set())
+            expected_inputs = {"virtio-input0"} | ({"ps2-keyboard0", "ps2-mouse0"} if args.arch in PS2 else set())
             if inputs != expected_inputs:
                 raise RuntimeError(f"client reads {sorted(inputs)}, expected {sorted(expected_inputs)}")
-            # 'a' to the seat keyboard (bound to the GPU console); 'b' with no
-            # console reaches the unbound PS/2 keyboard.
-            keys = [("gpu0", "a")] + ([(None, "b")] if "ps2-keyboard0" in inputs else [])
-            for console, qcode in keys:
+            # 'a' to the seat keyboard (bound to the GPU console), which the
+            # client reads with a blocking read; with no console, 'b' reaches
+            # the PS/2 keyboard and relative motion the PS/2 mouse.
+            def key(qcode, down):
+                return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}
+            for down in (True, False):
+                qmp.command("input-send-event", device="gpu0", events=[key("a", down)])
+            if "ps2-keyboard0" in inputs:
                 for down in (True, False):
-                    event = {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}
-                    if console:
-                        qmp.command("input-send-event", device=console, events=[event])
-                    else:
-                        qmp.command("input-send-event", events=[event])
-            receive_until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the client's release")
+                    qmp.command("input-send-event", events=[key("b", down)])
+            if "ps2-mouse0" in inputs:
+                qmp.command("input-send-event", events=[{"type": "rel", "data": {"axis": "x", "value": 12}},
+                                                        {"type": "rel", "data": {"axis": "y", "value": 7}}])
+            receive_until(lambda: b"OK_SEAT_CLIENT waiting_revoke\n" in serial[start:].replace(b"\r", b""),
+                          "the client's revocation wait")
             transcript = serial[start:].decode(errors="replace")
-            received = dict(re.findall(r"OK_INPUT_CLIENT scope=hardware device=(\S+) type=1 code=(\d+) value=1 "
-                                       r"input=pass", transcript))
-            wanted = {"virtio-input0": "30"} | ({"ps2-keyboard0": "48"} if "ps2-keyboard0" in inputs else {})
-            if received != wanted:
-                raise RuntimeError(f"keys read {received}, expected {wanted}")
-            result["input"] = received
+            received = {name: (int(kind), int(code)) for name, kind, code in re.findall(
+                r"OK_INPUT_CLIENT scope=hardware device=(\S+) type=(\d+) code=(\d+) value=-?\d+ input=pass", transcript)}
+            wanted = {"virtio-input0": (1, 30)}
+            if "ps2-keyboard0" in inputs:
+                wanted["ps2-keyboard0"] = (1, 48)
+            if "ps2-mouse0" in inputs:
+                wanted["ps2-mouse0"] = (2, received.get("ps2-mouse0", (2, 0))[1])
+            if received != wanted or "virtio-input0 type=1 code=30 value=1 input=pass blocking=1" not in transcript:
+                raise RuntimeError(f"input read {received}, expected {wanted} (seat keyboard by blocking read)")
+            result["input"] = {name: {"type": kind, "code": code} for name, (kind, code) in received.items()}
+            # The rescue chord on the seat keyboard: the kernel revokes the lease.
+            for qcode in ("ctrl", "alt", "backspace"):
+                qmp.command("input-send-event", device="gpu0", events=[key(qcode, True)])
+            for qcode in ("backspace", "alt", "ctrl"):
+                qmp.command("input-send-event", device="gpu0", events=[key(qcode, False)])
+            # Whole lines: the client's verdict and the kernel's report.
+            receive_until(lambda: re.search(rb"OK_SEAT_CLIENT revoked=\S+ event=\S+ present_refused=\S+\r?\n",
+                                            serial[start:]) is not None and
+                          re.search(rb"OK_SEAT_REVOKE scope=hardware reason=rescue-chord pid=\d+ rescue_input=\S+\r?\n",
+                                    serial[start:]) is not None, "the revocation")
+            transcript = serial[start:].decode(errors="replace")
+            if "OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass" not in transcript:
+                raise RuntimeError("the client did not see its lease revoked")
+            revoke = re.search(r"OK_SEAT_REVOKE scope=hardware reason=rescue-chord pid=\d+ rescue_input=(\S+)", transcript)
+            if not revoke or revoke.group(1) != "returned":
+                raise RuntimeError("the kernel kept the rescue keyboard lent after the revocation")
+            result["revocation"] = {"rescue_input": revoke.group(1)}
             if "ramfb0" in devices:
                 time.sleep(0.5)
                 after = out / "ramfb0-after-release.ppm"
@@ -216,8 +246,8 @@ def main() -> int:
                 colours = quadrant_colours(after)
                 result["rescue_reclaim"] = colours != QUADRANTS
                 if colours == QUADRANTS:
-                    raise RuntimeError("ramfb still shows the client's buffer after the lease ended")
-            receive_until(lambda: b"oksh> " in serial[start + transcript.find("release=pass"):], "the prompt")
+                    raise RuntimeError("ramfb still shows the client's buffer after the lease was revoked")
+            receive_until(lambda: b"oksh> " in serial[start + transcript.find("revoked=pass"):], "the prompt")
             result["status"] = "passed"
             print(f"PASS scope=hardware arch={args.arch} displays={sorted(devices)} inputs={sorted(received)} "
                   f"rescue_reclaim={result.get('rescue_reclaim', 'n/a')}", flush=True)

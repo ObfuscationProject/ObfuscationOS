@@ -1,25 +1,39 @@
 /*
- * seatprobe: the minimal seat0 client of WT2.6. It takes the seat lease, and
- * on every display allocates a dumb buffer, maps it, draws a test pattern,
- * presents it, waits for the flip's vblank and reads the vblank event. A
- * forked child, which does not hold the lease, must be refused the lease,
- * presenting and the parent's buffer. It then reads every input device until
- * each has delivered a key press (or --input-wait-ms passes) and releases the
- * lease.
+ * seatprobe: the minimal seat0 client of WT2.6.
+ *
+ *  1. Takes the seat lease.
+ *  2. On every display: allocates a dumb buffer, maps it, draws a test
+ *     pattern, presents it waiting for the flip's vblank and reads the vblank
+ *     event; presents again and takes the event with a blocking read, then
+ *     with poll; waits for the next vblank and finds nothing pending.
+ *  3. A forked child, which does not hold the lease, must be refused the
+ *     lease, presenting, the parent's buffer, and see POLLERR.
+ *  4. Input: a blocking read on the first device until a key arrives, then
+ *     poll over every device until each keyboard delivered a key press and
+ *     each pointing device a motion (or --input-wait-ms passes).
+ *  5. Unless --no-revoke: presents once more and blocks reading the first
+ *     display until the kernel's rescue chord revokes the lease; the read
+ *     returns OK_DISPLAY_EVENT_LEASE_REVOKED and presenting is then refused.
+ *     With --no-revoke it releases the lease instead.
  *
  * Markers (scripts/test_display_input.py reads them):
  *   OK_SEAT_CLIENT lease=pass generation=G
- *   OK_DISPLAY_CLIENT scope=hardware display=N device=NAME mode=WxH present=pass vblank=pass event=pass sequence=S
- *   OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass
+ *   OK_DISPLAY_CLIENT scope=hardware display=N device=NAME mode=WxH present=pass vblank=pass event=pass
+ *       blocking_read=pass poll=pass sequence=S
+ *   OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass poll_refused=pass
+ *   OK_INPUT_CLIENT device=NAME node=PATH capabilities=0xC     (one per device)
  *   OK_INPUT_CLIENT ready devices=N
- *   OK_INPUT_CLIENT scope=hardware device=NAME type=1 code=C value=1 input=pass   (per device; or
- *   OK_INPUT_CLIENT device=NAME input=timeout)
- *   OK_SEAT_CLIENT release=pass
+ *   OK_INPUT_CLIENT scope=hardware device=NAME type=1 code=C value=1 input=pass blocking=1|0   (keyboards)
+ *   OK_INPUT_CLIENT scope=hardware device=NAME type=2 code=C value=V input=pass blocking=0      (pointers)
+ *   OK_INPUT_CLIENT device=NAME input=timeout                  (a device that delivered nothing)
+ *   OK_SEAT_CLIENT waiting_revoke
+ *   OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass   (or release=pass)
  */
 #include <errno.h>
 #include <fcntl.h>
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -51,11 +65,29 @@ static int fail(const char *what)
 }
 
 struct display {
-    int fd;
+    int fd;  /* blocking */
+    int nfd; /* O_NONBLOCK */
     struct ok_display_info info;
     struct ok_display_buffer_request buffer;
     uint32_t *pixels;
 };
+
+static int present(struct display *display, uint32_t flags, uint64_t *sequence)
+{
+    struct ok_display_present request = {sizeof(request), display->buffer.handle, flags, 0, 0};
+    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
+        return -1;
+    *sequence = request.sequence;
+    return 0;
+}
+
+static int vblank_event(int fd, uint64_t sequence, uint32_t handle)
+{
+    struct ok_display_event event;
+    memset(&event, 0, sizeof(event));
+    return read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event) && event.type == OK_DISPLAY_EVENT_VBLANK &&
+           event.sequence == sequence && event.data == handle;
+}
 
 static int show(int index, struct display *display)
 {
@@ -86,28 +118,32 @@ static int show(int index, struct display *display)
         for (uint32_t x = 0; x < width; ++x)
             display->pixels[(size_t)y * (buffer->pitch / 4) + x] = pattern(x, y, width, height);
 
-    struct ok_display_present present = {sizeof(present), buffer->handle,
-                                         OK_DISPLAY_PRESENT_WAIT_VBLANK | OK_DISPLAY_PRESENT_EVENT, 0, 0};
-    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &present) != 0)
+    /* Waiting present: its event is due when the call returns. */
+    uint64_t sequence = 0;
+    if (present(display, OK_DISPLAY_PRESENT_WAIT_VBLANK | OK_DISPLAY_PRESENT_EVENT, &sequence) != 0)
         return fail("present");
-    /* The present blocked until the flip's vblank: its event is due now. */
-    struct ok_display_event event;
-    memset(&event, 0, sizeof(event));
-    ssize_t got = read(display->fd, &event, sizeof(event));
-    if (got != (ssize_t)sizeof(event) || event.type != OK_DISPLAY_EVENT_VBLANK || event.sequence != present.sequence ||
-        event.data != buffer->handle)
+    if (!vblank_event(display->nfd, sequence, buffer->handle))
         return fail("vblank-event");
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    /* An explicit wait for the following vblank, then no event is pending. */
+    const uint64_t first = sequence;
+    /* A blocking read sleeps until the next flip's vblank. */
+    if (present(display, OK_DISPLAY_PRESENT_EVENT, &sequence) != 0 || !vblank_event(display->fd, sequence, buffer->handle))
+        return fail("blocking-read");
+    /* poll reports the flip event once its vblank has started. */
+    struct pollfd watch = {display->fd, POLLIN, 0};
+    if (present(display, OK_DISPLAY_PRESENT_EVENT, &sequence) != 0 || poll(&watch, 1, 2000) != 1 ||
+        !(watch.revents & POLLIN) || !vblank_event(display->nfd, sequence, buffer->handle))
+        return fail("poll");
+    /* An explicit wait for the following vblank, then nothing is pending. */
     struct ok_display_vblank wait = {sizeof(wait), 0, 0, 0};
-    if (ioctl(display->fd, OK_DISPLAY_IOC_WAIT_VBLANK, &wait) != 0 || wait.sequence <= present.sequence)
+    if (ioctl(display->fd, OK_DISPLAY_IOC_WAIT_VBLANK, &wait) != 0 || wait.sequence <= sequence)
         return fail("wait-vblank");
-    if (read(display->fd, &event, sizeof(event)) != -1 || errno != EAGAIN)
+    watch.revents = 0;
+    struct ok_display_event event;
+    if (poll(&watch, 1, 0) != 0 || read(display->nfd, &event, sizeof(event)) != -1 || errno != EAGAIN)
         return fail("event-drained");
     printf("OK_DISPLAY_CLIENT scope=hardware display=%d device=%s mode=%ux%u present=pass vblank=pass event=pass "
-           "sequence=%lu\n",
-           index, info->name, (unsigned)width, (unsigned)height, (unsigned long)present.sequence);
+           "blocking_read=pass poll=pass sequence=%lu\n",
+           index, info->name, (unsigned)width, (unsigned)height, (unsigned long)first);
     return 0;
 }
 
@@ -122,87 +158,149 @@ static int isolation(int seat, struct display *display)
         int code = 0;
         if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != -1 || errno != EBUSY)
             code |= 1;
-        struct ok_display_present present = {sizeof(present), display->buffer.handle, 0, 0, 0};
-        if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &present) != -1 || errno != EACCES)
+        struct ok_display_present request = {sizeof(request), display->buffer.handle, 0, 0, 0};
+        if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != -1 || errno != EACCES)
             code |= 2;
         void *stolen = mmap(0, (size_t)display->buffer.length, PROT_READ, MAP_SHARED, display->fd,
                             (off_t)display->buffer.offset);
         if (stolen != MAP_FAILED || errno != EACCES)
             code |= 4;
+        struct pollfd watch = {display->fd, POLLIN, 0};
+        if (poll(&watch, 1, 0) != 1 || !(watch.revents & POLLERR))
+            code |= 8;
         _Exit(code);
     }
     int status = 0;
     if (waitpid(child, &status, 0) != child || !WIFEXITED(status))
         return fail("isolation-child");
     const int code = WEXITSTATUS(status);
-    printf("OK_SEAT_CLIENT isolation=%s lease_busy=%s present_refused=%s map_refused=%s\n", code ? "fail" : "pass",
-           code & 1 ? "fail" : "pass", code & 2 ? "fail" : "pass", code & 4 ? "fail" : "pass");
+    printf("OK_SEAT_CLIENT isolation=%s lease_busy=%s present_refused=%s map_refused=%s poll_refused=%s\n",
+           code ? "fail" : "pass", code & 1 ? "fail" : "pass", code & 2 ? "fail" : "pass", code & 4 ? "fail" : "pass",
+           code & 8 ? "fail" : "pass");
     return code ? 1 : 0;
+}
+
+struct input {
+    int fd;
+    int done;
+    struct ok_input_device_info info;
+};
+
+/* Returns 1 when `events` completed the device (a key press for a keyboard,
+ * a motion for a pointing device). */
+static int consume(struct input *device, const struct ok_input_event *events, size_t count, int blocking)
+{
+    const int pointer = (device->info.capabilities >> OK_INPUT_TYPE_REL) & 1;
+    for (size_t at = 0; at < count; ++at) {
+        const struct ok_input_event *event = &events[at];
+        if ((!pointer && event->type == OK_INPUT_TYPE_KEY && event->value == OK_INPUT_KEY_PRESSED) ||
+            (pointer && event->type == OK_INPUT_TYPE_REL)) {
+            printf("OK_INPUT_CLIENT scope=hardware device=%s type=%u code=%u value=%d input=pass blocking=%d\n",
+                   device->info.name, (unsigned)event->type, (unsigned)event->code, (int)event->value, blocking);
+            device->done = 1;
+            return 1;
+        }
+    }
+    return 0;
 }
 
 static int read_input(long wait_ms)
 {
     static const char *paths[MAX_INPUTS] = {"/dev/input/event0", "/dev/input/event1", "/dev/input/event2",
                                              "/dev/input/event3"};
-    int fds[MAX_INPUTS];
-    struct ok_input_device_info infos[MAX_INPUTS];
-    int count = 0;
+    struct input inputs[MAX_INPUTS];
+    int count = 0, first = -1;
     for (int index = 0; index < MAX_INPUTS; ++index) {
-        fds[index] = open(paths[index], O_RDONLY);
-        if (fds[index] < 0)
+        inputs[index].fd = open(paths[index], O_RDONLY);
+        inputs[index].done = 0;
+        if (inputs[index].fd < 0)
             continue;
-        memset(&infos[index], 0, sizeof(infos[index]));
-        infos[index].size = sizeof(infos[index]);
-        if (ioctl(fds[index], OK_INPUT_IOC_GET_INFO, &infos[index]) != 0)
+        memset(&inputs[index].info, 0, sizeof(inputs[index].info));
+        inputs[index].info.size = sizeof(inputs[index].info);
+        if (ioctl(inputs[index].fd, OK_INPUT_IOC_GET_INFO, &inputs[index].info) != 0)
             return fail("input-info");
-        printf("OK_INPUT_CLIENT device=%s node=%s capabilities=0x%x\n", infos[index].name, paths[index],
-               (unsigned)infos[index].capabilities);
+        printf("OK_INPUT_CLIENT device=%s node=%s capabilities=0x%x\n", inputs[index].info.name, paths[index],
+               (unsigned)inputs[index].info.capabilities);
+        if (first < 0)
+            first = index;
         ++count;
     }
     printf("OK_INPUT_CLIENT ready devices=%d\n", count);
     if (!count)
         return 0;
-    struct timespec start, now, pause = {0, 5000000};
-    int pressed[MAX_INPUTS] = {0, 0, 0, 0};
-    int remaining = count;
+    struct ok_input_event events[16];
+    /* The first device: blocking reads until it completes. */
+    while (!inputs[first].done) {
+        ssize_t got = read(inputs[first].fd, events, sizeof(events));
+        if (got < 0)
+            return fail("input-blocking-read");
+        consume(&inputs[first], events, (size_t)got / sizeof(events[0]), 1);
+    }
+    int remaining = count - 1;
+    struct timespec start, now;
     clock_gettime(CLOCK_MONOTONIC, &start);
     while (remaining) {
-        for (int index = 0; index < MAX_INPUTS; ++index) {
-            if (fds[index] < 0 || pressed[index])
+        struct pollfd watch[MAX_INPUTS];
+        int map[MAX_INPUTS], watched = 0;
+        for (int index = 0; index < MAX_INPUTS; ++index)
+            if (inputs[index].fd >= 0 && !inputs[index].done) {
+                watch[watched] = (struct pollfd){inputs[index].fd, POLLIN, 0};
+                map[watched++] = index;
+            }
+        int ready = poll(watch, (nfds_t)watched, 200);
+        if (ready < 0)
+            return fail("input-poll");
+        for (int at = 0; at < watched && ready > 0; ++at) {
+            if (!(watch[at].revents & POLLIN))
                 continue;
-            struct ok_input_event events[16];
-            ssize_t got = read(fds[index], events, sizeof(events));
-            if (got < 0 && errno != EAGAIN)
+            ssize_t got = read(inputs[map[at]].fd, events, sizeof(events));
+            if (got < 0)
                 return fail("input-read");
-            for (ssize_t at = 0; got > 0 && at < got / (ssize_t)sizeof(events[0]) && !pressed[index]; ++at)
-                if (events[at].type == OK_INPUT_TYPE_KEY && events[at].value == OK_INPUT_KEY_PRESSED) {
-                    printf("OK_INPUT_CLIENT scope=hardware device=%s type=%u code=%u value=%d input=pass\n",
-                           infos[index].name, (unsigned)events[at].type, (unsigned)events[at].code,
-                           (int)events[at].value);
-                    pressed[index] = 1;
-                    --remaining;
-                }
+            remaining -= consume(&inputs[map[at]], events, (size_t)got / sizeof(events[0]), 0);
         }
-        if (!remaining)
-            break;
         clock_gettime(CLOCK_MONOTONIC, &now);
-        if ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= wait_ms) {
+        if (remaining && (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= wait_ms) {
             for (int index = 0; index < MAX_INPUTS; ++index)
-                if (fds[index] >= 0 && !pressed[index])
-                    printf("OK_INPUT_CLIENT device=%s input=timeout\n", infos[index].name);
+                if (inputs[index].fd >= 0 && !inputs[index].done)
+                    printf("OK_INPUT_CLIENT device=%s input=timeout\n", inputs[index].info.name);
             return 0;
         }
-        nanosleep(&pause, 0);
     }
     return 0;
+}
+
+static int await_revocation(int seat, struct display *display)
+{
+    uint64_t sequence = 0;
+    if (present(display, 0, &sequence) != 0)
+        return fail("present-before-revoke");
+    printf("OK_SEAT_CLIENT waiting_revoke\n");
+    struct ok_display_event event;
+    for (;;) {
+        memset(&event, 0, sizeof(event));
+        if (read(display->fd, &event, sizeof(event)) != (ssize_t)sizeof(event))
+            return fail("revoke-read");
+        if (event.type == OK_DISPLAY_EVENT_LEASE_REVOKED)
+            break;
+    }
+    struct ok_display_present request = {sizeof(request), display->buffer.handle, 0, 0, 0};
+    const int refused = ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) == -1 && errno == EACCES;
+    const int released = ioctl(seat, OK_SEAT_IOC_RELEASE, 0) == -1 && errno == EACCES;
+    printf("OK_SEAT_CLIENT revoked=%s event=lease_revoked present_refused=%s\n", refused && released ? "pass" : "fail",
+           refused ? "pass" : "fail");
+    return refused && released ? 0 : 1;
 }
 
 int main(int argc, char **argv)
 {
     long wait_ms = 15000;
-    for (int index = 1; index < argc; ++index)
+    int revoke = 1;
+    for (int index = 1; index < argc; ++index) {
         if (strncmp(argv[index], "--input-wait-ms=", 16) == 0)
             wait_ms = atoi(argv[index] + 16);
+        if (strcmp(argv[index], "--no-revoke") == 0)
+            revoke = 0;
+    }
 
     int seat = open("/dev/seat0", O_RDWR);
     if (seat < 0) {
@@ -216,20 +314,28 @@ int main(int argc, char **argv)
 
     static const char *paths[MAX_DISPLAYS] = {"/dev/display0", "/dev/display1", "/dev/display2", "/dev/display3"};
     struct display displays[MAX_DISPLAYS];
-    int shown = 0;
+    int shown = 0, first = -1;
     for (int index = 0; index < MAX_DISPLAYS; ++index) {
         displays[index].fd = open(paths[index], O_RDWR);
         if (displays[index].fd < 0)
             continue;
+        displays[index].nfd = open(paths[index], O_RDWR | O_NONBLOCK);
+        if (displays[index].nfd < 0)
+            return fail("open-nonblocking");
         if (show(index, &displays[index]) != 0)
             return 1;
-        if (!shown && isolation(seat, &displays[index]) != 0)
-            return 1;
+        if (first < 0) {
+            first = index;
+            if (isolation(seat, &displays[index]) != 0)
+                return 1;
+        }
         ++shown;
     }
     printf("OK_SEAT_CLIENT displays=%d\n", shown);
     if (read_input(wait_ms) != 0)
         return 1;
+    if (revoke && first >= 0)
+        return await_revocation(seat, &displays[first]);
     if (ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
         return fail("release");
     printf("OK_SEAT_CLIENT release=pass\n");
