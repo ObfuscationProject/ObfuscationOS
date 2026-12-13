@@ -53,6 +53,8 @@ separate ObfuscationEvidence repository.
 | [NATIVE_SIGNAL_WAIT_GUEST.md](NATIVE_SIGNAL_WAIT_GUEST.md) | Private synchronous signal wait guest |
 | [NATIVE_THREADS_PROBE.md](NATIVE_THREADS_PROBE.md) | Raw thread execution probe |
 | [NATIVE_ZERO_TRUNCATE.md](NATIVE_ZERO_TRUNCATE.md) | Linked-file zero-truncate user fixture |
+| [NET_PROBE.md](NET_PROBE.md) | Kernel link probe and the socketcall fixture |
+| [NET_SERVICES.md](NET_SERVICES.md) | netd, resolver, sntp, ip, fetch and the HTTP gate |
 | [NOTES_SAVE.md](NOTES_SAVE.md) | Default Notes save behavior |
 | [OBJECT_PRESSURE.md](OBJECT_PRESSURE.md) | Actual userland object-pressure qualification |
 | [SHARED_MUSL_BUILD.md](SHARED_MUSL_BUILD.md) | Shared musl build artifacts |

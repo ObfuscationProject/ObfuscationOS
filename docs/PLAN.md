@@ -102,9 +102,19 @@ SDK suites here require ABI 77 and refuse 76/78, and land right after the kernel
 Exit gate still open: path components are limited to 31 bytes, and `mknodat`
 (FIFOs) and `/proc` are not routed, so `mkfifo`, `mknod`, `ps`, `top`, `free`
 and `df` stay held back.
+CI (`chore/musl-ci`, issue #7): the `musl-userland` job fetches the pinned
+archives by URL and SHA-256 (cached), builds musl and BusyBox, stages
+`rootfs-ext4` with `--userland_build`, boots it with `qemu-distro --fs=ext4
+--require-native` and runs `xmake musl-shell-test` (sh acceptance and the gate
+suite with its 8 reviewed failures) on x86_64 and arm32; the x86 disk boot now
+runs with 512 MiB, as QEMU's default 128 MiB left the debug kernel too few user
+pages for `bzip2`. ppc stays on the okcrt lane until SysToolchain has the `nof` multilib
+(SysToolchain #1); the rescue and release profiles and the other seven profiles
+stay local ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)).
 Next: kernel 255-byte path components, FIFOs and `/proc`, then the whole suite
-per profile; flip the default image to the musl `/bin` and add the port builds to
-CI; switch to the `<arch>-linux-musl` family when SysToolchain 0.2.0 ships.
+per profile; flip the default image to the musl `/bin`; ppc in CI once the
+multilib exists; switch to the `<arch>-linux-musl` family when SysToolchain
+0.2.0 ships.
 
 ### WT1.6 `chore/sdk75-consumer` (S)
 
@@ -231,10 +241,26 @@ IPv6 autoconfiguration) and asks for the kernel link probe;
 `scripts/test_net_probe.py` runs it on a socket netdev against
 `tools/net_probe_peer.py` and passes on all ten profiles, also with ten
 percent TCP loss. The UDP fixture peers set the kernel's IPv6 link-control
-frames apart. The default image keeps the static link. Still open: `netd`
-with DHCP, DNS, `sntp`, the `ip` tool and the HTTP exit gate (the pinned
-QEMU has no user-mode networking, so a host-side peer or a TAP bridge has to
-stand in for it).
+frames apart. The default image keeps the static link.
+
+Services (`feat/net-services-userland`, kernel main 770b264, ABI 83;
+[NET_SERVICES](qualification/NET_SERVICES.md)): `netd` (DHCPv4 client, static
+fallback, published state and resolver configuration), `resolve` (hosts
+first, then DNS A/AAAA over UDP with timeouts and retries), `sntp`, `ip` and
+`fetch` are static musl programs over `lib/netproto`; `xmake
+f --net_services_build` stages them in the full and release trees. The HTTP
+gate (`scripts/test_net_services.py` on the net-services fixture against
+`tools/net_services_peer.py`: DHCP, DNS, SNTP and HTTP servers, loss and
+reordering) passes its eight steps on all ten profiles, clean and with 10 %
+loss and 10 % reordering: name resolution, a clock step and three fetches
+with SHA-256 verification (IPv4, chunked through a CNAME, IPv6). The hosted
+protocol tests run the C codecs against the peer's servers. Exit gate still
+open: the address is not DHCP-acquired, because the kernel refuses UDP port
+68 (EACCES), `SO_BROADCAST` (ENOTSOCK) and limited broadcast (ENETUNREACH)
+and has no interface configuration call; netd reports these and falls back to
+the static configuration. Lifting them is a kernel ABI change. netd as a
+supervised service and replacing the okcrt `resolved` of the console login
+product belong to WT3.5.
 
 ### WT2.4 `fix/mkfs-e2fsprogs` (M)
 

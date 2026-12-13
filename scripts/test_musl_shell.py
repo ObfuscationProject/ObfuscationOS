@@ -46,11 +46,63 @@ def suite_results(serial: bytes) -> dict[str, str]:
     return results
 
 
+SH_PLAN_PREFIX = "sh-acceptance "
+SH_CHECK_LINE = re.compile(rb"^OK_MUSL_SH_CHECK ([A-Za-z0-9_]+)=(pass|FAIL)", re.M)
+
+
+def sh_plan(path: Path, arch: str) -> dict[str, str]:
+    """Reviewed sh-acceptance.sh failures for one profile.
+
+    `sh-acceptance CHECK ARCH[,ARCH...]<TAB>cause` lines of the gate plan; the
+    other lines belong to suite_plan.
+    """
+    entries: dict[str, str] = {}
+    for line in path.read_text().splitlines():
+        if not line.startswith(SH_PLAN_PREFIX):
+            continue
+        head, _, reason = line.partition("\t")
+        fields = head[len(SH_PLAN_PREFIX):].split()
+        if len(fields) != 2 or not re.fullmatch(r"[A-Za-z0-9_]+", fields[0]) or not reason.strip():
+            raise ValueError(f"reviewed sh failure needs one check, its profiles and a cause: {line!r}")
+        arches = fields[1].split(",")
+        if not all(arches) or len(set(arches)) != len(arches):
+            raise ValueError(f"reviewed sh failure names an empty or repeated profile: {line!r}")
+        if arch in arches:
+            if fields[0] in entries:
+                raise ValueError(f"reviewed sh failure listed twice for {arch}: {fields[0]}")
+            entries[fields[0]] = reason.strip()
+    return entries
+
+
+def judge_sh(serial: bytes, expected: dict[str, str]) -> dict:
+    """sh-acceptance.sh passes when exactly the reviewed checks fail."""
+    checks: dict[str, str] = {}
+    for name, outcome in SH_CHECK_LINE.findall(serial):
+        if name.decode() in checks:
+            raise RuntimeError(f"sh acceptance reported {name.decode()} twice")
+        checks[name.decode()] = outcome.decode()
+    failed = sorted(name for name, outcome in checks.items() if outcome == "FAIL")
+    unexpected = sorted(set(failed) - set(expected))
+    fixed = sorted(name for name in expected if checks.get(name) == "pass")
+    missing = sorted(name for name in expected if name not in checks)
+    if failed:
+        summary = re.search(rb"^OK_MUSL_SH_FAIL checks=([^\r\n]*)", serial, re.M)
+        complete = summary is not None and sorted(summary.group(1).decode().split()) == failed
+    else:
+        complete = b"OK_MUSL_SH scope=hardware" in serial
+    ok = complete and not unexpected and not fixed and not missing
+    return {"passed": sorted(name for name, outcome in checks.items() if outcome == "pass"),
+            "failed": failed, "unexpected_failures": unexpected, "expected_failures_now_passing": fixed,
+            "expected_failures_not_reported": missing, "reviewed_failures": {name: expected[name] for name in failed
+                                                                            if name in expected},
+            "status": "pass" if ok else "fail"}
+
+
 def suite_plan(path: Path) -> tuple[list[str], dict[str, str]]:
     """One `applets A B ...` line, then `test name<TAB>cause` reviewed failures."""
     applets, entries = None, {}
     for line in path.read_text().splitlines():
-        if not line.strip() or line.startswith("#"):
+        if not line.strip() or line.startswith("#") or line.startswith(SH_PLAN_PREFIX):
             continue
         if line.startswith("applets "):
             if applets is not None:
@@ -85,11 +137,13 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True, help="New receipt directory")
     parser.add_argument("--timeout", type=float, default=180)
     parser.add_argument("--suite-plan", type=Path,
-                        help="Run BusyBox testsuite/runtest for the plan's applets against its reviewed failures")
+                        help="Run BusyBox testsuite/runtest for the plan's applets against its reviewed failures; "
+                             "its sh-acceptance lines list reviewed sh check failures per profile")
     args = parser.parse_args()
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
     applets, expected = suite_plan(args.suite_plan) if args.suite_plan else (None, {})
+    sh_expected = sh_plan(args.suite_plan, args.arch) if args.suite_plan else {}
     kernel, disk = output / "kernel-input.bin", output / "rootfs.ext4.img"
     shutil.copyfile(args.kernel, kernel)
     shutil.copyfile(args.rootfs, disk)
@@ -141,9 +195,14 @@ def main() -> int:
         if record["root_timestamps"] != "maintained":
             raise RuntimeError("root timestamps are not maintained: build distro_image with --userland_build")
         shell = run(b"sh /usr/share/userland-tests/sh-acceptance.sh", args.timeout)
-        record["sh_checks"] = sorted({name.decode() for name in re.findall(rb"OK_MUSL_SH_CHECK (\S+)=pass", shell)})
-        if b"OK_MUSL_SH scope=hardware" not in shell:
-            raise RuntimeError("sh acceptance failed: " + shell.decode(errors="replace")[-800:])
+        verdict = judge_sh(shell, sh_expected)
+        record["sh_checks"] = verdict["passed"]
+        record["sh_judgement"] = verdict
+        if verdict["status"] != "pass":
+            raise RuntimeError("sh acceptance: unexpected failures " + ", ".join(verdict["unexpected_failures"]) +
+                               "; listed failures now passing " + ", ".join(verdict["expected_failures_now_passing"]) +
+                               "; listed failures not reported " + ", ".join(verdict["expected_failures_not_reported"]) +
+                               ": " + shell.decode(errors="replace")[-800:])
         record["sh_acceptance"] = "pass"
         # The native console shell must still run native programs afterwards.
         if b"hello from ObfuscationOS userland" not in run(b"hello | cat", 30):

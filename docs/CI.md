@@ -1,9 +1,10 @@
 # CI
 
-The workflow has two isolated jobs. `kernel-sdk` checks out the independent
-ObfuscationKernel repository, builds `kernel-sdk` for x86_64/debug, and uploads
-the export. `distro` checks out only ObfuscationOS and downloads that artifact;
+The workflow has three isolated jobs. `kernel-sdk` checks out the independent
+ObfuscationKernel repository, builds `kernel-sdk` (debug) for each fast-lane
+profile, and uploads the export. `distro` checks out only ObfuscationOS and downloads that artifact;
 it has no kernel source checkout, gitlink, or recursive-submodule requirement.
+`musl-userland` consumes the same artifact (below).
 
 The distro job validates manifest architecture/mode, compiler ABI, artifact
 hashes, UAPI and libc, host compatibility models, rootfs formats, and links the
@@ -50,6 +51,23 @@ it boots keeps the maintenance console. The login lane, `xmake
 getty-login-test`, is not part of CI because it needs the pinned Linux
 journal-activation image, which hosted runners do not have; it runs locally
 ([GETTY_LOGIN](qualification/GETTY_LOGIN.md)).
+The `musl-userland` job (x86_64 and arm32) covers the static musl userland
+([MUSL_USERLAND](qualification/MUSL_USERLAND.md)). `tools/ports.py fetch`
+downloads the musl 1.2.5 and BusyBox 1.37.0 archives from their descriptor URLs
+and keeps them only when their SHA-256 equals the descriptor pin; the archives
+are cached under a key derived from the two descriptors and re-verified on every
+use. `xmake port-build` builds musl and BusyBox with the profile's SysToolchain
+package, `rootfs-ext4` stages BusyBox as `/bin` (`--userland_build` with the
+build manifest's exact hash), `qemu-distro --fs=ext4 --require-native` boots the
+image with native acceptance, and `xmake musl-shell-test` runs
+`sh-acceptance.sh` and BusyBox `testsuite/runtest` against
+`ports/busybox/testsuite-gate.txt`: a failure the plan does not list, or a listed
+failure that passes, fails the job. The port build manifests and the guest
+receipt are uploaded as `musl-userland-<arch>-debug`. ppc is not in this job:
+the SysToolchain 0.1.0 `powerpc-eabi` archive is `--disable-multilib`, has no
+soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
+(SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
+okcrt lane only.
 `distro-test` still builds ext4 images on MIPS/MIPS64/PPC but explicitly skips
 their native ext4 boot check until those platforms have a block transport.
 Broader packaging checks remain available through `xmake distro-test`. The model

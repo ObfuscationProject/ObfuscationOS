@@ -138,8 +138,12 @@ def command_for(qemu: Path, arch: str, kernel: Path, rootfs: Path, display: str,
     if cpus > 1:
         common += ["-smp", str(cpus)]
     if arch in {"x86_64", "i386"} and kernel.suffix == ".bin":
+        # Explicit like every other profile: QEMU's default 128 MiB leaves the
+        # debug kernel's large BSS only a few MiB of user frames.
         return [
             str(qemu),
+            "-m",
+            "512M",
             "-drive",
             f"file={kernel},format=raw,if=ide",
             "-boot",

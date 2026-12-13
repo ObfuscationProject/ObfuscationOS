@@ -142,6 +142,18 @@ class DistroMarkerTests(unittest.TestCase):
                 self.assertNotIn("-smp", command)
                 self.assertNotIn("-accel", command)
 
+    def test_every_profile_names_its_guest_memory_once(self):
+        arches = ("i386", "x86_64", "arm32", "aarch64", "rv32", "rv64", "loongarch64", "mips", "mips64", "ppc")
+        for arch in arches:
+            for kernel in ("kernel.bin", "kernel.elf"):
+                with self.subTest(arch=arch, kernel=kernel):
+                    command = distro.command_for(Path("qemu"), arch, Path(kernel), Path("root.img"), "none")
+                    self.assertEqual(command.count("-m"), 1)
+        for arch in ("i386", "x86_64"):
+            command = distro.command_for(Path("qemu"), arch, Path("kernel.bin"), Path("root.img"), "none")
+            self.assertIn("file=kernel.bin,format=raw,if=ide", command)
+            self.assertEqual(command[command.index("-m") + 1], "512M")
+
     def test_explicit_no_entropy_controls_have_no_rng_device(self):
         arches = ("i386", "x86_64", "arm32", "aarch64", "rv32", "rv64", "loongarch64", "mips", "mips64", "ppc")
         for arch in arches:

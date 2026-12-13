@@ -479,6 +479,21 @@ local function stage_rootfs(batchcmds, profile, out, login)
         table.insert(args, "--arch")
         table.insert(args, arch)
     end
+    -- The network programs join the full and release /bin; the rescue tree
+    -- stays okcrt-only and the console login product admits an exact inventory.
+    local services = get_config("net_services_build")
+    local services_pin = get_config("net_services_manifest_sha256")
+    if (services ~= nil) ~= (services_pin ~= nil) then
+        raise("net_services_build and net_services_manifest_sha256 must be supplied together")
+    end
+    if services and profile ~= "rescue" and not (login or login_everywhere) then
+        table.insert(args, "--net-services-build")
+        table.insert(args, path.absolute(services))
+        table.insert(args, "--net-services-manifest-sha256")
+        table.insert(args, services_pin)
+        table.insert(args, "--arch")
+        table.insert(args, arch)
+    end
     local managed = get_config("managed_init_build")
     local pin = get_config("managed_init_manifest_sha256")
     if (managed ~= nil) ~= (pin ~= nil) then
