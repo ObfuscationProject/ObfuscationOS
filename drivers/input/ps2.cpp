@@ -135,7 +135,9 @@ class Controller
             keyboard.clear();
             pointer.clear();
             extended_ = false;
+#if !defined(OS_PS2_ABSENT)
             packet_index_ = 0;
+#endif
         }
 #if !defined(OS_PS2_ABSENT)
         if (mouse) setup_mouse();
