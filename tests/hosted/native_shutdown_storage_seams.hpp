@@ -72,7 +72,9 @@ struct Ext4MountOptions
 {
     bool writable{true};
     Ext4TimestampPolicy timestamps{Ext4TimestampPolicy::unqualified};
+    void *page_memory{nullptr};
 };
+inline void *storage_page_memory() { return nullptr; }
 enum class Ext4WriterProfile : u8 { none, legacy, durable };
 struct Ext4DurableReport
 {
@@ -81,13 +83,28 @@ struct Ext4DurableReport
     bool dir_index{false};
     u32 replayed_transactions{0};
     u32 reclaimed_orphans{0};
+    bool write_back{false};
+    bool frozen{false};
 };
 class Ext4FileSystem {
   public:
     Status mount(driver::BlockDevice &, bool) { return {}; }
     Status mount(driver::BlockDevice &, Ext4MountOptions) { return {}; }
     int *root() { return &root_; }
-    Ext4DurableReport durable_report() const { return {}; }
+    // The durable seal: freeze_clean in place.
+    bool durable{}, frozen{};
+    Status freeze_clean() {
+        ++storage_seam::freezes;
+        auto status = storage_seam::step(4);
+        if (status) frozen = true;
+        return status;
+    }
+    Ext4DurableReport durable_report() const {
+        Ext4DurableReport report{};
+        if (durable) report.profile = Ext4WriterProfile::durable;
+        report.frozen = frozen;
+        return report;
+    }
   private:
     int root_{};
 };

@@ -17,8 +17,11 @@ it with its durable writer (OK_STORAGE ... writer=durable).
    (the kernel's hosted matrix covers that).
 3. The next boot replays the journal (OK_STORAGE ... replayed=N); the baseline
    must be intact, the round's names must be a prefix of the burst (every
-   create is atomic and they commit in order), then `sync` and `e2fsck -fn`
+   create is atomic and batches commit in order), then `sync` and `e2fsck -fn`
    must be clean again; debugfs must agree with the guest's listing.
+4. With --halt, a last boot creates a file and runs `service-ctl halt` without sync: the
+   clean seal must report writer=durable, leave no needs_recovery and an empty
+   journal, include that file, and pass `e2fsck -fn`.
 """
 from __future__ import annotations
 
@@ -37,7 +40,7 @@ from pathlib import Path
 from qemu_distro import command_for
 
 STORAGE = re.compile(rb'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered '
-                     rb'writer=durable csum=(\d) htree=(\d) replayed=(\d+) orphans=(\d+)')
+                     rb'writer=durable csum=(\d) htree=(\d) replayed=(\d+) orphans=(\d+)(?: writeback=(\S+))?')
 
 
 class Guest:
@@ -140,6 +143,9 @@ def main() -> int:
     parser.add_argument('--burst', type=int, default=40)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--timeout', type=float, default=180)
+    # Opt-in until the kernel's native retirement drains on halt (it keeps
+    # three native object pages today, before the storage seal runs).
+    parser.add_argument('--halt', action='store_true', help='finish with service-ctl halt and the clean seal')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     rng = random.Random(f'{args.seed}-{args.arch}')
@@ -152,7 +158,7 @@ def main() -> int:
             raise SystemExit('the rootfs is not the journalled rootfs-ext4 image')
         guest = Guest(args, disk, args.out / 'baseline.log')
         try:
-            guest.boot()
+            writeback = (guest.boot()[5] or b'unreported').decode()
             guest.run(f'notes /home/base.txt {token}', b'Saved /home/base.txt')
             guest.run('ln /home/base.txt /home/base-link.txt')
             guest.run('ln -s base.txt /home/base-symlink')
@@ -207,13 +213,35 @@ def main() -> int:
             replays.append((prefix, pending, replayed))
             print(f'round {round_index}: killed after {delay:.2f}s, {prefix}/{len(names)} creates survived, '
                   f'needs_recovery={int(pending)}, replayed={replayed}', flush=True)
+        # Clean seal: a create staged in the open batch, then halt without sync.
+        halt = 'clean-sealed' if args.halt else 'not-run'
+        if args.halt:
+            guest = Guest(args, disk, args.out / 'halt.log')
+            try:
+                guest.boot()
+                guest.run('touch /home/rounds/sealed-at-halt')
+                guest.burst(['service-ctl halt'])
+                guest.wait_for(lambda: b'OK_SHUTDOWN clean=1 action=halt' in guest.serial or
+                               b'OK_SHUTDOWN failed=' in guest.serial)
+            finally:
+                guest.stop()
+            if b'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable' not in guest.serial:
+                failed = re.search(rb'OK_SHUTDOWN failed=([^\r\n]*)', guest.serial)
+                raise RuntimeError('halt did not seal the durable root clean: ' +
+                                   (failed[1].decode(errors='replace') if failed else 'no shutdown verdict'))
+            header = subprocess.run(['dumpe2fs', '-h', str(disk)], capture_output=True, text=True).stdout
+            if 'needs_recovery' in header or not re.search(r'Journal start:\s+0\b', header):
+                raise RuntimeError('sealed volume still needs recovery')
+            fsck(disk, 'after the clean seal')
+            if 'sealed-at-halt' not in debugfs(disk, 'ls /home/rounds'):
+                raise RuntimeError('the batch open at halt was not committed by the seal')
         links = re.search(r'Links:\s+(\d+)', debugfs(disk, 'stat /home/base.txt'))
         if not links or int(links[1]) != 2:
             raise RuntimeError('baseline hard link count changed')
         shutil.copy2(disk, args.out / 'final.img')
     total = sum(1 for _, pending, _ in replays if pending)
     print(f'PASS scope=hardware arch={args.arch} ext4=journalled-durable rounds={args.rounds} '
-          f'kills={args.rounds} replays={total} prefix=atomic fsck=clean')
+          f'kills={args.rounds} replays={total} prefix=atomic fsck=clean writeback={writeback} halt={halt}')
     return 0
 
 

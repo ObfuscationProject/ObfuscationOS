@@ -77,15 +77,22 @@ recreates the generated image; it is not an upgrade operation for a data disk.
 For an installed toolchain without bundled QEMU, invoke the Python runner with
 `--qemu /usr/bin/qemu-system-...` and the same `--persist --interactive` flags.
 
-On the journalled image every completed operation is durable and atomic:
-after a crash or power cut the next boot replays the journal and reclaims
-unlinked open files; no offline repair is needed. `sync` additionally empties
-the journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
-clean. File data is written through (ordered mode); write-back caching is not
-implemented yet. The clean-seal shutdown path still belongs to the retained
-mounted-metadata root, so on the durable root, as on the legacy one, shutdown
-storage preflight is refused: run `sync`, after which a power-off loses
-nothing and needs no replay.
+On the journalled image operations are atomic and commit in batches: after
+a crash or power cut the next boot replays the journal and reclaims unlinked
+open files, and lands on an operation boundary that ended a batch; no offline
+repair is needed. A batch commits on `sync` or any fsync (Notes calls fsync),
+after 32 mutating operations, after 5 s of age noticed when an operation ends,
+and on memory or journal pressure; so up to one uncommitted batch can be lost.
+File data is cached in kernel pages and written back at each commit (data of
+new blocks before the commit, overwrites after it). `sync` also empties the
+journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
+clean.
+
+`service-ctl halt`, `reboot` and `poweroff` run the storage preflight and
+clean seal: detach `/run`, then freeze the durable root in place (commit,
+write back, empty the journal, clear needs_recovery; later writes fail) and
+report `OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0
+writer=durable`.
 
 The legacy non-journalled filesystem marks itself unclean before mutation and
 clean after successful synchronization when no unlinked open inode remains.
@@ -121,7 +128,13 @@ python3 scripts/test_durable_ext4.py --arch x86_64 \
 
 The baseline boot writes files, a hard link and a symlink and syncs; each of
 three rounds then types a burst of creates and kills QEMU after a seeded
-delay without syncing. The next boot must report `OK_STORAGE ...
+delay without syncing; batched creates survive as a prefix up to the last
+committed batch. With `--halt` a final boot halts with `service-ctl halt`,
+which must seal the volume clean (no needs_recovery, empty journal) without a
+`sync`. The storage preflight admits the durable root, but the kernel's native
+retirement still fails on halt (`OK_SHUTDOWN failed=native shutdown retains
+page or shared-file ownership`, three native object pages kept, with or
+without write-back) before the storage seal runs, so the lane is opt-in. The next boot must report `OK_STORAGE ...
 writer=durable ... replayed=N`, keep the baseline, show a prefix of the burst
 (creates are atomic and ordered), and leave `e2fsck -fn` clean after `sync`;
 debugfs must agree with the guest's listing. A QEMU kill keeps every write

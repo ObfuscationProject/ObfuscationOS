@@ -43,6 +43,14 @@ ok::driver::BlockDevice *journal_device{};
 ok::driver::BlockGeometry journal_geometry{};
 JournalRoot::Registry::Registration journal_registration{};
 bool journal_boot_complete{};
+// The durable root and its device, for the clean seal. The root stays a
+// borrowed mount: the kernel's /dev beneath it is borrowed too, so the root
+// cannot be detached; the seal freezes it in place (later writes fail).
+bool durable_root{};
+ok::fs::VirtualFileSystem *durable_vfs{};
+ok::driver::BlockDevice *durable_device{};
+ok::driver::BlockGeometry durable_geometry{};
+bool durable_boot_complete{};
 enum class StorageShutdownPhase : ok::u8 { idle, detaching_run, detaching_root, freezing, resetting, sealed, failed };
 StorageShutdownPhase storage_shutdown_phase{StorageShutdownPhase::idle};
 ok::ShutdownTicket storage_shutdown_ticket{};
@@ -71,9 +79,24 @@ ok::Status admit_shutdown_action(ok::SystemPowerAction action)
     return ok::arch::preflight_terminal_power_action(action);
 }
 
+ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem &vfs)
+{
+    if (!durable_boot_complete || durable_vfs != &vfs || !durable_device || !run_attachment.valid() ||
+        vfs.mode() != ok::fs::FileSystemMode::ext4_read_write)
+        return ok::Status::unsupported("clean shutdown requires the durable root and runtime mount");
+    const auto state = root_filesystem.durable_report();
+    if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
+        return ok::Status::unsupported("durable root is not open for a clean seal");
+    const auto geometry = durable_device->geometry();
+    if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != durable_geometry.block_count)
+        return ok::Status::unsupported("durable root block geometry changed");
+    return os::drivers::preflight_virtio_block_shutdown(*durable_device);
+}
+
 ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowerAction action)
 {
     if (auto status = admit_shutdown_action(action); !status) return status;
+    if (durable_root) return admit_durable_shutdown(vfs);
     if (!journal_constructed || !journal_boot_complete || journal_vfs != &vfs || !journal_device ||
         !journal_attachment.valid() || !run_attachment.valid() || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
         return ok::Status::unsupported("clean shutdown requires the original owned journalled root and runtime mount");
@@ -284,10 +307,20 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
 #else
     constexpr bool maintained = false;
 #endif
-    const ok::fs::Ext4MountOptions options{true, maintained ? ok::fs::Ext4TimestampPolicy::maintained
-                                                            : ok::fs::Ext4TimestampPolicy::unqualified};
+    ok::fs::Ext4MountOptions options{true, maintained ? ok::fs::Ext4TimestampPolicy::maintained
+                                                      : ok::fs::Ext4TimestampPolicy::unqualified};
+    // A journalled root caches file pages in kernel frames (write-back) and
+    // batches operations; sync, fsync, size and age commit them.
+    options.page_memory = ok::fs::storage_page_memory();
     if (auto status = root_filesystem.mount(*disk.value(), options); !status.ok()) return status;
     if (auto status = vfs.mount("/", *root_filesystem.root()); !status.ok()) return status;
+    if (root_filesystem.durable_report().profile == ok::fs::Ext4WriterProfile::durable)
+    {
+        durable_root = true;
+        durable_vfs = &vfs;
+        durable_device = disk.value();
+        durable_geometry = disk.value()->geometry();
+    }
     vfs.set_mode(ok::fs::FileSystemMode::ext4_read_write);
     const auto durable = root_filesystem.durable_report();
     if (durable.profile == ok::fs::Ext4WriterProfile::durable)
@@ -299,6 +332,7 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
         report_unsigned(durable.replayed_transactions);
         report(" orphans=");
         report_unsigned(durable.reclaimed_orphans);
+        report(durable.write_back ? " writeback=page-cache" : " writeback=none");
         report("\n");
     }
     else
@@ -309,7 +343,9 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
 #ifdef OK_MAINTAINED_ROOT
     report(maintained ? "OK_ROOT_TIMESTAMPS policy=maintained\n" : "OK_ROOT_TIMESTAMPS policy=unqualified reason=no-clock\n");
 #endif
-    return mount_runtime_directory(vfs);
+    auto runtime = mount_runtime_directory(vfs);
+    if (runtime && durable_root) durable_boot_complete = true;
+    return runtime;
 }
 
 // These callbacks are serialized by the trusted boot-CPU coordinator. Storage
@@ -345,6 +381,21 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
     if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
     if (auto status = vfs.detach(run_attachment); !status) return storage_shutdown_fail(status);
     storage_shutdown_phase = StorageShutdownPhase::detaching_root;
+    if (durable_root)
+    {
+        // Durable root: commit, write every page home, empty the journal and
+        // clear needs_recovery; the volume stays mounted and refuses writes.
+        storage_shutdown_phase = StorageShutdownPhase::freezing;
+        if (auto status = root_filesystem.freeze_clean(); !status) return storage_shutdown_fail(status);
+        if (!root_filesystem.durable_report().frozen)
+            return storage_shutdown_fail(ok::Status::fault("durable root did not publish its clean seal"));
+        storage_shutdown_phase = StorageShutdownPhase::resetting;
+        if (auto status = os::drivers::stop_virtio_block_shutdown(*durable_device); !status)
+            return storage_shutdown_fail(status);
+        storage_shutdown_phase = StorageShutdownPhase::sealed;
+        report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
+        return {};
+    }
     if (auto status = vfs.detach(journal_attachment); !status) return storage_shutdown_fail(status);
     if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
     storage_shutdown_phase = StorageShutdownPhase::freezing;
