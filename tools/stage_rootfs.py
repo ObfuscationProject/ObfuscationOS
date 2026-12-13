@@ -42,12 +42,13 @@ APPS = (
     "mountctl",
     "resolved",
     "resolvectl",
+    "seatprobe",
 )
 
 
 # Programs that only qualify an image; the release profile omits them and
 # refuses startup acceptance, which runs them.
-ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe")
+ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe")
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
 # musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
