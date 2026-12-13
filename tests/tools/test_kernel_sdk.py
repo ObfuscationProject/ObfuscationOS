@@ -285,7 +285,7 @@ class KernelSdkTests(unittest.TestCase):
         for name, declaration in cases:
             self.assertIn("module_abi = 87;", declaration)
             header = self.sdk / name
-            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 86, 88):
+            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 84, 85, 86, 88):
                 header.write_text(declaration.replace("module_abi = 87;", f"module_abi = {version};"))
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
                 self.save()
@@ -384,6 +384,9 @@ class KernelSdkTests(unittest.TestCase):
         invalid = [FUTEX_WAKE_OPERATION_HEADER.replace(line, "") for line in lines]
         invalid += [FUTEX_WAKE_OPERATION_HEADER + line for line in lines]
         invalid += [FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 65"),
+                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 84"),
+                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 85"),
+                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 86"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 88"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("word_bits = 32", "word_bits = 64"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("operand_bits = 12", "operand_bits = 16"),
@@ -472,6 +475,9 @@ class KernelSdkTests(unittest.TestCase):
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 58"),
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 64"),
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 65"),
+                    SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 84"),
+                    SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 85"),
+                    SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 86"),
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 88"),
                     SHARED_FILE_HEADER.replace("write-eager-pages-v3", "write-eager-pages-v2"),
                     SHARED_FILE_HEADER.replace("page_size = 4096", "page_size = 8192"),
@@ -544,6 +550,9 @@ class KernelSdkTests(unittest.TestCase):
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 58"),
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 64"),
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 65"),
+                    TCP_HEADER.replace("module_abi = 87", "module_abi = 84"),
+                    TCP_HEADER.replace("module_abi = 87", "module_abi = 85"),
+                    TCP_HEADER.replace("module_abi = 87", "module_abi = 86"),
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 88"),
                     TCP_HEADER.replace("nonblocking-immediate-v1", "blocking-full-v1"),
                     TCP_HEADER.replace("segment_capacity = 536", "segment_capacity = 1460")]
@@ -584,6 +593,9 @@ class KernelSdkTests(unittest.TestCase):
                    declaration.replace("module_abi = 87", "module_abi = 59"),
                    declaration.replace("module_abi = 87", "module_abi = 64"),
                    declaration.replace("module_abi = 87", "module_abi = 65"),
+                   declaration.replace("module_abi = 87", "module_abi = 84"),
+                   declaration.replace("module_abi = 87", "module_abi = 85"),
+                   declaration.replace("module_abi = 87", "module_abi = 86"),
                    declaration.replace("module_abi = 87", "module_abi = 88")]
             for line in declaration.splitlines(keepends=True):
                 field = line.split(" = ", 1)[0].rsplit(" ", 1)[1]
@@ -866,6 +878,9 @@ class KernelSdkTests(unittest.TestCase):
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 58"),
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 64"),
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 65"),
+                        UDP_HEADER.replace("module_abi = 87", "module_abi = 84"),
+                        UDP_HEADER.replace("module_abi = 87", "module_abi = 85"),
+                        UDP_HEADER.replace("module_abi = 87", "module_abi = 86"),
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 88"),
                         UDP_HEADER.replace("capacity = 16", "capacity = 15"),
                         UDP_HEADER.replace("capacity = 2", "capacity = 1"),
@@ -912,6 +927,9 @@ class KernelSdkTests(unittest.TestCase):
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 58"),
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 64"),
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 65"),
+                        COMMON_HEADER.replace("module_abi = 87", "module_abi = 84"),
+                        COMMON_HEADER.replace("module_abi = 87", "module_abi = 85"),
+                        COMMON_HEADER.replace("module_abi = 87", "module_abi = 86"),
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 88"),
                         COMMON_HEADER.replace("counter_bits = 64", "counter_bits = 32"),
                         COMMON_HEADER.replace("optional-revoke-legacy-v4", "unrestricted-v1"),

@@ -88,6 +88,9 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
                    'const char *example = R"(\n' + self.good + ')";\n',
                    '#define native_console_control_module_abi 87\n' + self.good,
                    self.good.replace('module_abi = 87', 'module_abi = 72'),
+                   self.good.replace('module_abi = 87', 'module_abi = 84'),
+                   self.good.replace('module_abi = 87', 'module_abi = 85'),
+                   self.good.replace('module_abi = 87', 'module_abi = 86'),
                    self.good.replace('module_abi = 87', 'module_abi = 88'),
                    self.good.replace('ioctl-v2', 'ioctl-v1'), self.good.replace('ioctl-v2', 'ioctl-v3'),
                    self.good.replace('\n', '\u2028'),
@@ -119,7 +122,7 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
     def test_old_future_and_mixed_cohorts_are_refused(self):
         module = self.sdk / 'include/ok/core/module.hpp'
         good_module = module.read_text()
-        for abi in (72, 81, 86, 88):
+        for abi in (72, 81, 84, 85, 86, 88):
             module.write_text(good_module.replace('= 87;', '= ' + str(abi) + ';'))
             self.rehash(module)
             with self.subTest(abi=abi):

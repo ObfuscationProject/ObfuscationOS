@@ -27,7 +27,10 @@ sys.path.insert(0, str(ROOT / "tools"))
 PROGRAMS = ("netd", "ip", "resolve", "sntp", "fetch")
 LIBRARY = sorted((ROOT / "lib/netproto/src").glob("*.c"))
 COMMON = [ROOT / "apps/net/net.c"]
-HEADERS = [ROOT / "lib/netproto/include/netproto/netproto.h", ROOT / "apps/net/net.h"]
+# Interface configuration through the kernel's interface ioctls (netd, ip).
+NETCFG = [ROOT / "apps/net/netcfg.c", ROOT / "apps/net/netcfg_parse.c"]
+EXTRA = {"netd": NETCFG, "ip": NETCFG}
+HEADERS = [ROOT / "lib/netproto/include/netproto/netproto.h", ROOT / "apps/net/net.h", ROOT / "apps/net/netcfg.h"]
 CFLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-stack-protector",
           "-I" + str(ROOT / "lib/netproto/include"), "-I" + str(ROOT / "apps/net")]
 SCHEMA = 1
@@ -39,7 +42,7 @@ def digest(path: Path) -> str:
 
 
 def sources(program: str) -> list[Path]:
-    return [*LIBRARY, *COMMON, ROOT / "apps/net" / f"{program}.c"]
+    return [*LIBRARY, *COMMON, *EXTRA.get(program, []), ROOT / "apps/net" / f"{program}.c"]
 
 
 def build(args) -> dict:
@@ -80,7 +83,7 @@ def build(args) -> dict:
                 "programs": list(PROGRAMS), "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
-                "sources": {str(p.relative_to(ROOT)): digest(p) for p in [*LIBRARY, *COMMON, *HEADERS,
+                "sources": {str(p.relative_to(ROOT)): digest(p) for p in [*LIBRARY, *COMMON, *NETCFG, *HEADERS,
                                                                           *(ROOT / "apps/net" / f"{n}.c" for n in PROGRAMS)]},
                 "driver_sha256": digest(ROOT / "tools/musl_cc.py"), "linker_script_sha256": digest(ports.LINKER_SCRIPT),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",

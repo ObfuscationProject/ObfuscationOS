@@ -277,6 +277,7 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
         # Driver modules (modules/boot/driver_modules.cpp): loaded from the
         # boot archive through the kernel module loader. A debug image also
         # unloads and reloads virtio-rng and requires the in-use unload refused.
+        # code_sync=fail (a CPU never saw the new module code) fails the run.
         if line.startswith("OK_DRIVER_MODULE "):
             fields = dict(item.split("=", 1) for item in line.split()[1:] if "=" in item)
             if "fail" in fields.values() or fields.get("state") == "failed":

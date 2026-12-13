@@ -254,13 +254,26 @@ gate (`scripts/test_net_services.py` on the net-services fixture against
 reordering) passes its eight steps on all ten profiles, clean and with 10 %
 loss and 10 % reordering: name resolution, a clock step and three fetches
 with SHA-256 verification (IPv4, chunked through a CNAME, IPv6). The hosted
-protocol tests run the C codecs against the peer's servers. Exit gate still
-open: the address is not DHCP-acquired, because the kernel refuses UDP port
-68 (EACCES), `SO_BROADCAST` (ENOTSOCK) and limited broadcast (ENETUNREACH)
-and has no interface configuration call; netd reports these and falls back to
-the static configuration. Lifting them is a kernel ABI change. netd as a
-supervised service and replacing the okcrt `resolved` of the console login
-product belong to WT3.5.
+protocol tests run the C codecs against the peer's servers. The address was
+not DHCP-acquired then: kernel ABI 83 refused UDP port 68 (EACCES),
+`SO_BROADCAST` (ENOTSOCK) and limited broadcast (ENETUNREACH) and had no
+interface configuration call, so netd fell back to the static configuration.
+
+DHCP-acquired addressing (`feat/net-config`, paired with kernel
+`feat/net-config`, module ABI 84; admission refuses 83 and 85): netd binds
+0.0.0.0:68 with `SO_BROADCAST`, runs DHCP from 0.0.0.0 on an unconfigured
+link, applies the lease through the kernel's interface ioctls (address,
+netmask, default route; name servers to `/run/netd/resolv.conf`), renews at
+T1/T2, deconfigures an expired or refused lease and falls back to the static
+configuration; `ip addr|route|link add|del|set` change the interface. The
+DHCP fixture (`net-services-dhcp-fixture-image`) boots with the interface
+unconfigured, and `scripts/test_net_services.py --require-dhcp` (with
+`--renew`, a unicast renewal at T1) and `--no-dhcp-server` (the static
+fallback) gate it. Results and limits: [NET_SERVICES](qualification/NET_SERVICES.md).
+The DHCP part of the exit gate is met when kernel `feat/net-config` merges
+(kernel `feat/smp-scaling` also planned ABI 84; whichever merges second
+restacks). netd as a supervised service and replacing the okcrt `resolved`
+of the console login product belong to WT3.5.
 
 ### WT2.4 `fix/mkfs-e2fsprogs` (M)
 
@@ -275,8 +288,11 @@ Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
 against the module loader from kernel WT2.5; `distro_image` stops linking them
 statically. Exit: load / unload / unload-refusal tests on ten profiles.
 
-Consumes kernel `feat/module-loader` (module ABI 86 on the branch, restacked
-at merge). Behavior: `docs/DRIVER_MODULES.md`. Status:
+Consumes kernel `feat/module-loader` (module ABI 86 on the branch over main's
+84; 85 is claimed by both `feat/smp-scaling` and `feat/storage-durable`, so
+the number is restacked at merge). GitHub CI's `kernel-sdk` job builds the
+kernel's default branch, so this branch's OS CI stays red until the kernel
+branch merges. Behavior: `docs/DRIVER_MODULES.md`. Status:
 
 - Landed: the SDK module contract (`module_profile`, module flags,
   `module/exports.txt`) validated by `tools/kernel_sdk.py`, whose `module`
@@ -306,8 +322,11 @@ Scaffold (merged to main from `feat/display-input-drivers`): `drivers/display/RE
 virtio-input, PS/2, USB HID), the contract against the draft `ok/uapi/display.h`
 and `input.h`, and the exit gate. Code follows the kernel display mechanism.
 
-Consumes kernel `feat/display-input-uapi` (module ABI 87 on the branch,
-restacked at merge; display/input UAPI version 1, public UAPI 0.17.0).
+Consumes kernel `feat/display-input-uapi` (module ABI 87 over kernel
+`feat/module-loader`'s 86, on main's 84; `feat/smp-scaling` and
+`feat/storage-durable` both claim 85 and `feat/module-loader` claims 86, so
+the final numbers are restacked at merge; display/input UAPI version 1,
+public UAPI 0.17.0).
 Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
 
 - Landed: `virtio-gpu` (three modes), `ramfb`, `virtio-input` (interrupt

@@ -1,6 +1,9 @@
 #include "driver_modules.hpp"
 
+#include <ok/arch/arch.hpp>
+#include <ok/arch/code_publication.hpp>
 #include <ok/core/fixed.hpp>
+#include <ok/smp/bringup.hpp>
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
 
@@ -111,7 +114,23 @@ ok::Status preload_driver_modules()
         if (!status && !absent(status))
             return status;
     }
-    return attach_seat_devices();
+    // The display, input and USB modules load too, before the code check.
+    if (auto status = attach_seat_devices(); !status)
+        return status;
+    // Every online CPU must see the new module code before it can run it
+    // (on rv64 the kernel sends the other harts an IPI; elsewhere nothing is
+    // pending). Secondary CPUs are online by now.
+    auto pending = ok::arch::published_code_pending();
+    for (ok::u32 spin = 0; pending != 0 && spin < 50'000'000u; ++spin)
+    {
+        ok::arch::ArchOperations::spin_pause();
+        pending = ok::arch::published_code_pending();
+    }
+    report(pending == 0 ? "OK_DRIVER_MODULE code_sync=pass online_cpus=" : "OK_DRIVER_MODULE code_sync=fail online_cpus=");
+    const char digit = static_cast<char>('0' + ok::smp::cpu_count(ok::smp::online_mask()) % 10);
+    report({&digit, 1});
+    report("\n");
+    return ok::Status::success();
 }
 
 ok::Status attach_seat_devices()
