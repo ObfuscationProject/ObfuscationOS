@@ -42,12 +42,11 @@ JournalRoot &original_journal_root()
     return *std::launder(reinterpret_cast<JournalRoot *>(journal_storage.data()));
 }
 
-os::boot::DriverSlot<os::drivers::BlockDriver> block_slot;
-
 // The published Virtio disk driver, when it owns exactly this device.
 os::drivers::BlockDriver *driver_for(const ok::driver::BlockDevice *device)
 {
-    return block_slot.driver != nullptr && device == &block_slot.driver->device() ? block_slot.driver : nullptr;
+    auto *driver = os::boot::block_driver();
+    return driver != nullptr && device == &driver->device() ? driver : nullptr;
 }
 
 ok::Status storage_shutdown_fail(ok::Status status)
@@ -215,8 +214,7 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
     // Driver modules load from the boot archive before a disk root covers it.
     if (auto status = os::boot::preload_driver_modules(); !status) return status;
     // The Virtio disk driver is the native module /lib/modules/virtio-blk.okmod.
-    auto driver = os::boot::acquire_driver(block_slot, os::drivers::block_module, ok::ModuleDeviceClass::block,
-                                           os::drivers::block_device, os::drivers::block_interface);
+    auto driver = os::boot::acquire_block_driver();
     auto disk = driver ? ok::Result<ok::driver::BlockDevice *>(&driver.value()->device())
                        : ok::Result<ok::driver::BlockDevice *>(driver.status());
     if (!disk)
@@ -345,11 +343,3 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
     report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0\n");
     return {};
 }
-
-namespace os::boot
-{
-drivers::BlockDriver *block_driver()
-{
-    return block_slot.driver;
-}
-} // namespace os::boot

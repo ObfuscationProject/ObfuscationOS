@@ -1,6 +1,7 @@
 #include "driver_modules.hpp"
 
 #include <ok/core/fixed.hpp>
+#include <ok/core/module_loader.hpp>
 
 extern "C" void ok_platform_console_write_char(char);
 
@@ -8,7 +9,37 @@ namespace os::boot
 {
 namespace
 {
+template <typename Interface> struct DriverSlot
+{
+    Interface *driver{nullptr};
+    ok::ModuleDeviceRef reference{};
+    ok::Status status{ok::Status::not_initialized("driver module was not loaded")};
+    bool attempted{false};
+};
+
+DriverSlot<drivers::BlockDriver> block_slot;
+DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
+
+template <typename Interface>
+ok::Result<Interface *> acquire(DriverSlot<Interface> &slot, std::string_view module, ok::ModuleDeviceClass device_class,
+                                std::string_view device, std::string_view interface)
+{
+    if (slot.driver != nullptr)
+        return slot.driver;
+    if (slot.attempted)
+        return slot.status;
+    slot.attempted = true;
+    if (auto status = load_driver_module(module); !status)
+        return slot.status = status;
+    auto reference = ok::native_module_loader().acquire_device(device_class, device, interface);
+    if (!reference)
+        return slot.status = reference.status();
+    slot.reference = reference.value();
+    slot.driver = static_cast<Interface *>(reference.value().object);
+    slot.status = ok::Status::success();
+    return slot.driver;
+}
 
 void report(std::string_view text)
 {
@@ -78,15 +109,37 @@ ok::Status preload_driver_modules()
     return ok::Status::success();
 }
 
-ok::Result<drivers::EthernetDriver *> ethernet_driver()
+ok::Result<drivers::BlockDriver *> acquire_block_driver()
 {
-    return acquire_driver(ethernet_slot, drivers::ethernet_module, ok::ModuleDeviceClass::network,
-                          drivers::ethernet_device, drivers::ethernet_interface);
+    return acquire(block_slot, drivers::block_module, ok::ModuleDeviceClass::block, drivers::block_device,
+                   drivers::block_interface);
 }
 
-bool ethernet_driver_loaded()
+ok::Result<drivers::EntropyDriver *> acquire_entropy_driver()
 {
-    return ethernet_slot.driver != nullptr;
+    return acquire(entropy_slot, drivers::entropy_module, ok::ModuleDeviceClass::entropy, drivers::entropy_device,
+                   drivers::entropy_interface);
+}
+
+ok::Result<drivers::EthernetDriver *> acquire_ethernet_driver()
+{
+    return acquire(ethernet_slot, drivers::ethernet_module, ok::ModuleDeviceClass::network, drivers::ethernet_device,
+                   drivers::ethernet_interface);
+}
+
+drivers::BlockDriver *block_driver()
+{
+    return block_slot.driver;
+}
+
+drivers::EntropyDriver *entropy_driver()
+{
+    return entropy_slot.driver;
+}
+
+drivers::EthernetDriver *ethernet_driver()
+{
+    return ethernet_slot.driver;
 }
 
 } // namespace os::boot

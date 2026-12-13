@@ -1,5 +1,6 @@
 #include "driver_modules.hpp"
 
+#include <ok/core/module_loader.hpp>
 #include <ok/posix/posix.hpp>
 
 extern "C" void ok_platform_console_write_char(char);
@@ -17,23 +18,11 @@ constexpr auto failed = "OK_ENTROPY source=virtio-rng-mmio state=failed\n";
 constexpr auto ready = "OK_ENTROPY source=virtio-rng-pci state=ready\n";
 constexpr auto failed = "OK_ENTROPY source=virtio-rng-pci state=failed\n";
 #endif
-
-os::boot::DriverSlot<os::drivers::EntropyDriver> entropy_slot;
-
 } // namespace
-
-namespace os::boot
-{
-drivers::EntropyDriver *entropy_driver()
-{
-    return entropy_slot.driver;
-}
-} // namespace os::boot
 
 extern "C" ok::Status ok_boot_entropy(ok::posix::PosixService &posix)
 {
-    auto driver = os::boot::acquire_driver(entropy_slot, os::drivers::entropy_module, ok::ModuleDeviceClass::entropy,
-                                           os::drivers::entropy_device, os::drivers::entropy_interface);
+    auto driver = os::boot::acquire_entropy_driver();
     if (!driver)
     {
         if (driver.status().code() == ok::StatusCode::not_found)

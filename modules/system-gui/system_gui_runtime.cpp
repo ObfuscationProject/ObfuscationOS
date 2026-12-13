@@ -24,7 +24,7 @@ void gui_test_trace(Kernel &kernel, std::string_view value)
 // The started link's driver; network_link acquired it before network_started_.
 os::drivers::EthernetDriver *ethernet()
 {
-    return os::boot::ethernet_driver().value();
+    return os::boot::ethernet_driver();
 }
 // The published entropy driver must own exactly the source POSIX holds: a
 // missing driver admits only a missing source.
@@ -281,7 +281,7 @@ Result<net::NativeUdpLink> SystemGuiRuntime::network_link(Kernel &)
 {
     if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
     // The NIC driver is the native module /lib/modules/virtio-net.okmod.
-    auto driver = os::boot::ethernet_driver();
+    auto driver = os::boot::acquire_ethernet_driver();
     if (!driver) return driver.status();
     auto &device = *driver.value();
     if (!network_started_)
@@ -373,8 +373,8 @@ Status SystemGuiRuntime::shutdown_preflight(Kernel &kernel)
         return shutdown_failure_ ? Status::busy("distribution shutdown already consumed its producers") : shutdown_failure_;
     if (kernel_ != &kernel || network_started_)
         return Status::unsupported("distribution shutdown has an unknown kernel or active unqualified network owner");
-    if (os::boot::ethernet_driver_loaded())
-        if (auto status = os::boot::ethernet_driver().value()->shutdown_preflight_unused(); !status) return status;
+    if (auto *ethernet = os::boot::ethernet_driver(); ethernet != nullptr)
+        if (auto status = ethernet->shutdown_preflight_unused(); !status) return status;
     if (kernel.gui().desktop().shared_buffer_count())
         return Status::unsupported("distribution shutdown has an undeclared GUI shared-buffer owner");
     if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source()); !status) return status;
