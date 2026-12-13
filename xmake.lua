@@ -23,6 +23,13 @@ option("kernel_sdk")
     set_description("Exported kernel SDK directory; default ../ObfuscationKernel/build/sdk/<arch>/<mode>")
 option_end()
 
+option("journal_root")
+    set_default("durable")
+    set_showmenu(true)
+    set_values("durable", "mounted-metadata")
+    set_description("Journalled root writer: the kernel durable ext4 writer, or the retained mounted-metadata lane")
+option_end()
+
 option("e2fsprogs_build")
     set_showmenu(true)
     set_description("Pinned e2fsprogs 1.47.2 host build (tools/e2fsprogs.py build); images use its mke2fs/e2fsck")
