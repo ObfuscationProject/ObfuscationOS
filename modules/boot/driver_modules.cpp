@@ -2,6 +2,7 @@
 
 #include <ok/core/fixed.hpp>
 #include <ok/core/module_loader.hpp>
+#include <ok/display/seat.hpp>
 
 extern "C" void ok_platform_console_write_char(char);
 
@@ -106,6 +107,40 @@ ok::Status preload_driver_modules()
         if (!status && !absent(status))
             return status;
     }
+    return attach_seat_devices();
+}
+
+ok::Status attach_seat_devices()
+{
+    // Optional devices: an absent device is not reported; a driver that
+    // failed is reported and the boot goes on with the rest.
+    for (const auto module : {drivers::gpu_module, drivers::ramfb_module, drivers::input_module})
+    {
+        const auto status = load_driver_module(module);
+        report("OK_DRIVER_MODULE name=");
+        report(module);
+        report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed\n");
+    }
+    // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
+    // the GPU wherever there is one.
+    for (const auto device : {drivers::gpu_device, drivers::ramfb_device})
+        if (auto index = ok::display::attach_module_scanout(device))
+        {
+            report("OK_SEAT_DEVICE name=");
+            report(device);
+            report(" node=/dev/display");
+            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
+            report("\n");
+        }
+    for (const auto device : drivers::input_devices)
+        if (auto index = ok::display::attach_module_input(device))
+        {
+            report("OK_SEAT_DEVICE name=");
+            report(device);
+            report(" node=/dev/input/event");
+            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
+            report("\n");
+        }
     return ok::Status::success();
 }
 
