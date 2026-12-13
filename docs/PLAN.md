@@ -288,8 +288,11 @@ Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
 against the module loader from kernel WT2.5; `distro_image` stops linking them
 statically. Exit: load / unload / unload-refusal tests on ten profiles.
 
-Consumes kernel `feat/module-loader` (module ABI 86 on the branch, restacked
-at merge). Behavior: `docs/DRIVER_MODULES.md`. Status:
+Consumes kernel `feat/module-loader` (module ABI 86 on the branch over main's
+84; 85 is claimed by both `feat/smp-scaling` and `feat/storage-durable`, so
+the number is restacked at merge). GitHub CI's `kernel-sdk` job builds the
+kernel's default branch, so this branch's OS CI stays red until the kernel
+branch merges. Behavior: `docs/DRIVER_MODULES.md`. Status:
 
 - Landed: the SDK module contract (`module_profile`, module flags,
   `module/exports.txt`) validated by `tools/kernel_sdk.py`, whose `module`
