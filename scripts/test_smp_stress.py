@@ -16,7 +16,7 @@ probe. --allow-up, for developing this tooling only, accepts a UP boot on those
 profiles and skips the per-CPU check; the receipt records it.
 
 Kernel work without the big kernel lock (--smp-sections, default on; off is
-the kernel's smp_sections=n arm, smp_unlocked=n once renamed): every kernel
+the kernel's smp_unlocked=n arm, smp_sections=n before WP7c): every kernel
 prints OK_SMP_KERNEL, OK_SMP_KERNEL_FREE_SYSCALLS, OK_SMP_KERNEL_FREE_FAMILIES,
 OK_SMP_KERNEL_BKL_FAMILIES, OK_SMP_KERNEL_BAIL_FAMILIES and OK_SMP_KERNEL_CHECKS
 with the probe's exit report. With it on, the free syscalls must cover the
@@ -255,7 +255,7 @@ def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_
     """The kernel-free requirements for one passing probe run (spec section 5).
 
     `unlocked`: the kernel runs its unlocked rows free (--smp-sections on);
-    off, the smp_sections=n arm, nothing may run free. `family_cpus`: on how
+    off, the smp_unlocked=n arm, nothing may run free. `family_cpus`: on how
     many CPUs each family ran free (OK_SMP_KERNEL_FREE_FAMILY_CPUS), checked
     for SPREAD_FAMILIES with two or more CPUs.
     """
@@ -483,7 +483,7 @@ def main():
     parser.add_argument('--timeout', type=float, default=600)
     parser.add_argument('--smp-sections', choices=('on', 'off'), default='on',
                         help='the kernel runs its unlocked syscall rows without the big kernel lock (on, the '
-                             'default) or was built with smp_sections=n, which forces every row under it (off)')
+                             'default) or was built with smp_unlocked=n, which forces every row under it (off)')
     args = parser.parse_args()
     if not 1 <= args.smp <= SMP_MAX_CPUS:
         raise SystemExit(f'--smp must be from 1 to {SMP_MAX_CPUS}')

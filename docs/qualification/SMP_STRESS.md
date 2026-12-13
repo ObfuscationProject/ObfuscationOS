@@ -110,7 +110,7 @@ stop and restart secondary CPUs. The gate grew with it:
   to the lock, count apart by family and add up to `bail_outs`), and with two
   or more vCPUs free syscalls run on two or more CPUs and overlap other CPUs'
   work (`free_concurrent > 0`, `max_free_parallel >= 2`). `--smp-sections off`
-  (a `smp_sections=n` kernel) requires that nothing ran free and nothing
+  (a `smp_unlocked=n` kernel; the flag keeps its name) requires that nothing ran free and nothing
   bailed out. Both require `debug=` to match `--mode`, every
   `OK_SMP_KERNEL_CHECKS` counter 0 and `max_lock_depth <= 12`. Every eighth
   round the probe also runs the `OK_SMP_MM` races (a read racing the munmap

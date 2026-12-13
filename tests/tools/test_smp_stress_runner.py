@@ -140,7 +140,7 @@ class SmpStressRunnerTests(unittest.TestCase):
                           held, bail, checks(1), 1, 10, 'debug', family_cpus=dict(spread, tty=1))
         with self.assertRaisesRegex(RuntimeError, 'converted family pipe dispatched under the kernel lock'):
             runner.check_free({}, kernel(1), named, free, dict(held, pipe=1), bail, checks(1), 2, 10, 'debug')
-        # The smp_sections=n arm runs nothing free.
+        # The smp_unlocked=n arm runs nothing free.
         none = dict.fromkeys(runner.FAMILY_NAMES, 0)
         nothing = dict.fromkeys(runner.KERNEL_FAMILY_NAMES, 0)
         forced = kernel(1, free_syscalls=0, free_concurrent=0, free_witnessed=0, max_free_parallel=1,
