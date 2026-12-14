@@ -198,6 +198,17 @@ bottom half runs on another CPU, a poll loop that serves the polling CPU's
 interrupts inside a kernel section (where waits run without the kernel lock),
 and the ABI 80 kernel SDK.
 
+Follow-up `feat/smp-scaling`, paired with the kernel's (most kernel work off
+the big kernel lock): `/sys` (the kernel's CPU tree) mounted after `/dev`,
+`chcpu`, the CPU sysfs probe and `--user-hotplug` (cpuN/online cycles during
+the stress probe), stress workers for open/stat/rename/unlink, pipes, PTYs
+and UDP, a stricter `OK_SMP_KERNEL` parser (every converted family free on
+two or more CPUs, never under the lock but as a bail-out, every check
+counter 0; `--smp-sections off` is the kernel's `smp_unlocked=n` arm),
+virtio-blk/rng request gates and a virtio-net device lock, and the ABI 85
+kernel SDK (planned as 84; `feat/net-config` merged first with 84 and the
+kernel branch restacked onto 85).
+
 ### WT2.2 `feat/getty-login` (M)
 
 `login` and a getty run on a PTY with termios from kernel WT2.2; console login
@@ -271,8 +282,8 @@ unconfigured, and `scripts/test_net_services.py --require-dhcp` (with
 `--renew`, a unicast renewal at T1) and `--no-dhcp-server` (the static
 fallback) gate it. Results and limits: [NET_SERVICES](qualification/NET_SERVICES.md).
 The DHCP part of the exit gate is met when kernel `feat/net-config` merges
-(kernel `feat/smp-scaling` also planned ABI 84; whichever merges second
-restacks). netd as a supervised service and replacing the okcrt `resolved`
+(kernel `feat/smp-scaling`, which also planned ABI 84, merged second and
+restacked onto 85). netd as a supervised service and replacing the okcrt `resolved`
 of the console login product belong to WT3.5.
 
 ### WT2.4 `fix/mkfs-e2fsprogs` (M)
