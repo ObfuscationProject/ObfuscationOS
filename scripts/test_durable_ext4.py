@@ -45,13 +45,43 @@ STORAGE = re.compile(rb'OK_STORAGE scope=hardware source=virtio filesystem=ext4 
                      rb'writer=durable csum=(\d) htree=(\d) replayed=(\d+) orphans=(\d+)(?: writeback=(\S+))?')
 
 
+SMP_KERNEL = re.compile(rb'OK_SMP_KERNEL scope=hardware [^\r\n]*')
+SMP_CHECKS = re.compile(rb'OK_SMP_KERNEL_CHECKS scope=hardware [^\r\n]*')
+SMP_PROFILES = {'x86_64', 'aarch64', 'rv64'}
+SMP_SEEN = {'boots': 0, 'reports': 0, 'free_syscalls': 0, 'online': 0}
+
+
+def smp_audit(args, serial: bytes, label: str) -> None:
+    """Every kernel report of one boot: no lock violation, every check
+    counter 0, and with --cpus N on an SMP profile N CPUs online."""
+    kernel = SMP_KERNEL.findall(serial)
+    checks = SMP_CHECKS.findall(serial)
+    for line in checks:
+        fields = dict(token.split(b'=', 1) for token in line.split()[2:] if b'=' in token)
+        bad = {k: v for k, v in fields.items() if k not in (b'debug', b'max_lock_depth') and v != b'0'}
+        if bad:
+            raise RuntimeError(f'{label}: kernel lock checks counted: {bad}')
+    for line in kernel:
+        fields = dict(token.split(b'=', 1) for token in line.split()[2:] if b'=' in token)
+        if fields.get(b'lock_violations') != b'0':
+            raise RuntimeError(f'{label}: kernel lock violations: {line.decode()}')
+        if args.cpus > 1 and args.arch in SMP_PROFILES and int(fields.get(b'online', b'0')) != args.cpus:
+            raise RuntimeError(f'{label}: {args.cpus} vCPUs requested, kernel reports {line.decode()}')
+    if kernel:
+        last = dict(token.split(b'=', 1) for token in kernel[-1].split()[2:] if b'=' in token)
+        SMP_SEEN['free_syscalls'] += int(last.get(b'free_syscalls', b'0'))
+        SMP_SEEN['online'] = max(SMP_SEEN['online'], int(last.get(b'online', b'0')))
+    SMP_SEEN['boots'] += 1
+    SMP_SEEN['reports'] += len(checks)
+
+
 class Guest:
     def __init__(self, args, disk: Path, log: Path):
         self.args = args
         self.log = log
         self.serial = bytearray()
         command = command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, 'none',
-                              native_profile=args.arch == 'ppc')
+                              native_profile=args.arch == 'ppc', cpus=args.cpus)
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                         stderr=subprocess.STDOUT)
 
@@ -119,6 +149,7 @@ class Guest:
         self.log.write_bytes(bytes(self.serial))
         self.process.stdin.close()
         self.process.stdout.close()
+        smp_audit(self.args, bytes(self.serial), self.log.name)
 
 
 def fsck(disk: Path, label: str) -> None:
@@ -145,6 +176,9 @@ def main() -> int:
     parser.add_argument('--burst', type=int, default=40)
     parser.add_argument('--seed', type=int, default=1)
     parser.add_argument('--timeout', type=float, default=180)
+    # SMP: the writer then runs with free (BKL-less) syscalls on several CPUs;
+    # every boot's kernel lock-check counters must stay 0.
+    parser.add_argument('--cpus', type=int, default=1, help='QEMU vCPUs (x86_64, aarch64, rv64 start them)')
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     rng = random.Random(f'{args.seed}-{args.arch}')
@@ -260,7 +294,9 @@ def main() -> int:
         shutil.copy2(disk, args.out / 'final.img')
     total = sum(1 for _, pending, _ in replays if pending)
     print(f'PASS scope=hardware arch={args.arch} ext4=journalled-durable rounds={args.rounds} '
-          f'kills={args.rounds} replays={total} prefix=atomic fsck=clean writeback={writeback} age=committed halt={halt}')
+          f'kills={args.rounds} replays={total} prefix=atomic fsck=clean writeback={writeback} age=committed halt={halt}'
+          + (f' cpus={args.cpus} online={SMP_SEEN["online"]} free_syscalls={SMP_SEEN["free_syscalls"]} '
+             f'lock_checks=0/{SMP_SEEN["reports"]} lock_violations=0' if args.cpus > 1 else ''))
     return 0
 
 

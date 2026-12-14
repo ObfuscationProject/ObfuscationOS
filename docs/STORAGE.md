@@ -133,7 +133,10 @@ delay without syncing; batched creates survive as a prefix up to the last
 committed batch. Another boot creates three files and idles 9 s before the
 kill: housekeeping must have committed them by age. A final boot halts with
 `service-ctl halt`, which must seal the volume clean (no needs_recovery,
-empty journal) without a `sync`. The next boot must report `OK_STORAGE ...
+empty journal) without a `sync`. With `--cpus N` the same gate boots N vCPUs; on x86_64, aarch64 and
+rv64 every kernel report must show N CPUs online, no lock violation and
+every lock-check counter 0, while the shell's file traffic reaches the
+durable writer through free (BKL-less) syscalls. The next boot must report `OK_STORAGE ...
 writer=durable ... replayed=N`, keep the baseline, show a prefix of the burst
 (creates are atomic and ordered), and leave `e2fsck -fn` clean after `sync`;
 debugfs must agree with the guest's listing. A QEMU kill keeps every write
