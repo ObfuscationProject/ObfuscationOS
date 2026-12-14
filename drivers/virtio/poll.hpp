@@ -16,6 +16,17 @@ inline constexpr bool polling_selected = true;
 #else
 inline constexpr bool polling_selected = false;
 #endif
+// How long a submitted block request may stay with the device before the
+// driver declares it lost and retires the device. QEMU completes a request
+// only when its host I/O returns (a FLUSH is a host fdatasync), and on a
+// loaded host that can stall for seconds while the guest's monotonic clock,
+// host time under TCG, keeps running. Retiring is permanent (the static queue
+// cannot be reused while a late DMA may still land) and the mounted ext4 then
+// refuses every write with EIO, so this deadline must bound only a device that
+// has stopped, not a slow one. The former 5 s request deadline failed the SMP
+// stress probe whenever a host flush stalled past it. 120 s is the stall at
+// which Linux's hung-task detector first reports a task blocked on I/O.
+inline constexpr ok::u64 block_request_deadline_ns = 120'000'000'000;
 // Serialized boot-CPU polling. Completion wins a deadline tie; a clock error
 // is explicit. Iteration count and CPU speed are not elapsed-time measures.
 // Inside a free syscall (KERNEL_FREE: no kernel lock) every pass serves this

@@ -57,5 +57,36 @@ int main()
     auto awake = [] { return false; };
     assert(wait_until([&] { return count == 6; }, always, healthy, 0, 10, awake));
     assert(wait_until([] { return false; }, always, bad, 0, 10, sleeper).code() == StatusCode::io_error);
-    puts("VIRTIO_POLL_PASS scope=model elapsed=pass deadline_tie=pass clock_error=pass overflow=pass interrupt_wait=pass signalled_wait=pass");
+    // A host stall: QEMU waits on a host fdatasync while the guest clock
+    // (host time under TCG) runs on, and the vCPU resumes before the device
+    // completes. The block request deadline outlasts the stall, which the
+    // former 5 s deadline turned into a retired device and EIO from ext4; a
+    // device that never completes still fails once the deadline passes.
+    {
+        using os::drivers::detail::block_request_deadline_ns;
+        constexpr u64 second = 1'000'000'000, tick = 10'000'000;
+        static_assert(block_request_deadline_ns >= 60 * second);
+        u64 now = 0, wakes = 0;
+        auto host_clock = [&]() -> Result<u64> { return now; };
+        // The third wake comes after a 6 s stall; the flush completes a tick later.
+        auto stalled_wake = [&] { now += ++wakes == 3 ? 6 * second : tick; return true; };
+        auto flushed = [&] { return now >= 6 * second + 3 * tick; };
+        assert(wait_until(flushed, always, host_clock, 0, block_request_deadline_ns, stalled_wake) && wakes == 4);
+        now = wakes = 0;
+        assert(!wait_until(flushed, always, host_clock, 0, 5 * second, stalled_wake) && wakes == 3);
+        // Polling: the third clock read follows a 30 s stall.
+        now = 0;
+        u64 reads = 0;
+        auto stalled_clock = [&]() -> Result<u64> { now += ++reads == 3 ? 30 * second : tick; return now; };
+        auto written = [&] { return now >= 30 * second + 3 * tick; };
+        assert(os::drivers::detail::poll_until(written, stalled_clock, 0, block_request_deadline_ns) && reads == 4);
+        now = reads = 0;
+        assert(!os::drivers::detail::poll_until(written, stalled_clock, 0, 5 * second) && reads == 3);
+        // A device that never completes: bounded by the deadline.
+        now = 0;
+        auto second_wake = [&] { now += second; return true; };
+        assert(!wait_until(never, always, host_clock, 0, block_request_deadline_ns, second_wake));
+        assert(now == block_request_deadline_ns);
+    }
+    puts("VIRTIO_POLL_PASS scope=model elapsed=pass deadline_tie=pass clock_error=pass overflow=pass interrupt_wait=pass signalled_wait=pass host_stall=pass");
 }
