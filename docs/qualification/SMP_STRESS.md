@@ -153,3 +153,42 @@ seconds with and without sections are about equal (x86_64 34.8-37.1 s with,
 34.9 s without), so the section overlap brings no measurable speed-up under
 TCG. Receipts: ObfuscationEvidence
 `receipts/ObfuscationKernel@bf3c63c/feat/smp-bringup/smp-gates/`.
+
+## Host flush stalls retired the disk (fix/smp-stress-eio)
+
+After kernel smp-scaling (module ABI 85) the probe failed with
+`worker-0-round-7-line-691-errno-5` on one vCPU (main, legacy ext4) and at
+lines 298/302 in rounds 15-28 on the storage-durable branch (journalled and
+legacy, one and four vCPUs): an `open(O_CREAT)` or an `fsync` returned EIO.
+Every failure fell within one quarter hour of a loaded host (python3 and QEMU
+segfaults, crash captures); the same kernel, OS, musl and probe builds pass
+on a quieter host, and so do production and acceptance images.
+
+The cause was the Virtio block driver, not the SMP work. A request had 5 s
+to complete, measured on the guest monotonic clock, which under TCG is host
+time; QEMU completes a request only when its host I/O returns, and a FLUSH
+is a host `fdatasync`. A host flush stalling past 5 s timed the request out,
+the driver retired the device for good (its static queue may still receive a
+late DMA) and the mounted ext4 latched its write failure, so every later
+create, write and fsync returned EIO (`DBG` instrumentation, not kept:
+`io_status msg=Virtio block completion timed out`, then `Virtio block is not
+ready` for every request). Injecting a 6 s stall into every 150th host
+`fdatasync` of QEMU (an `LD_PRELOAD` shim) reproduces the failure on main at
+the first stall (`worker-0-round-5-line-302-errno-5`, and line 300, the
+write, in the control run below).
+
+Requests now wait up to `detail::block_request_deadline_ns` (120 s,
+`drivers/virtio/poll.hpp`), which still bounds a device that has stopped;
+probe and reset register polls keep 5 s. `scripts/test_virtio_poll.py`
+replays a 6 s interrupt-wait stall and a 30 s polling stall that complete
+under the request deadline and fail under the former 5 s one, and a device
+that never completes failing at the deadline (`host_stall=pass`).
+
+Results (QEMU 10.2.0 TCG, kernel main 65fe7cc debug SDK, this tree at
+27cb170, 6 workers x 40 rounds): the strict gate (`--smp-sections on`, the
+acceptance image) passes twice at one and twice at four vCPUs on x86_64,
+aarch64 and rv64 (12 of 12); the production image passes with the 6 s flush
+stalls injected at one and four vCPUs on the three profiles (6 of 6, 6-9
+stalls per run), and OS main f0ac25f under the same injection fails at its
+first stall (control, one vCPU on x86_64). Receipts: ObfuscationEvidence
+`receipts/ObfuscationOS@27cb170/fix/smp-stress-eio/`.
