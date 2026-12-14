@@ -54,9 +54,15 @@ this is a runtime device boundary.
    init reports a missing device (`not_found`, `unsupported`) is unloaded by the
    kernel and reported `absent`; any other failure stops the boot. Preload then
    waits (bounded) until every online CPU has synchronized with the new module
-   code (`arch::published_code_pending()`; on rv64 the kernel's publication IPI
-   makes the other harts execute `fence.i`) and reports
+   code (`arch::published_code_pending()`; on x86_64, aarch64 and rv64 the
+   kernel's publication IPI makes the other CPUs synchronize) and reports
    `OK_DRIVER_MODULE code_sync=pass|fail online_cpus=<n>`.
+   Preload also acquires the network device: its first user is a UDP or TCP
+   call, which runs without the kernel lock, while the loader's device table
+   is kernel-lock state (`check_bkl("module.acquire_device")`). Every driver
+   is therefore acquired at boot under the lock, and the seams the free paths
+   call (`block_driver()`, `entropy_driver()`, `ethernet_driver()`,
+   `acquire_ethernet_driver()` after boot) only read the cached slot.
 3. The storage glue acquires `virtio-blk0` and mounts the root from it; the
    entropy glue acquires `virtio-rng0` and gives its source to POSIX; the
    System GUI runtime acquires `virtio-net0` when the network starts. Each

@@ -109,9 +109,17 @@ ok::Status preload_driver_modules()
         if (!status && !absent(status))
             return status;
     }
-    // Every online CPU must see the new module code before it can run it
-    // (on rv64 the kernel sends the other harts an IPI; elsewhere nothing is
-    // pending). Secondary CPUs are online by now.
+    // The network driver is first used from a UDP or TCP call, which runs
+    // without the kernel lock; the loader's device table is kernel-lock state
+    // (check_bkl("module.acquire_device")). Acquire it here, at boot under
+    // the lock, so later seams only read the cached slot. Block and entropy
+    // are acquired by their boot glue right after this, also at boot.
+    if (auto ethernet = acquire_ethernet_driver(); !ethernet && !absent(ethernet.status()))
+        return ethernet.status();
+    // Every online CPU must see the new module code before it can run it (on
+    // x86_64, aarch64 and rv64 the kernel's publication IPI makes the other
+    // CPUs synchronize; elsewhere nothing is pending). Secondary CPUs are
+    // online by now.
     auto pending = ok::arch::published_code_pending();
     for (ok::u32 spin = 0; pending != 0 && spin < 50'000'000u; ++spin)
     {
