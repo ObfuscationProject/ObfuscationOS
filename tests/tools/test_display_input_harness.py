@@ -46,6 +46,36 @@ class CommandTests(unittest.TestCase):
                     self.assertEqual(seat < index, arch in harness.MMIO)
 
 
+class SmpTests(unittest.TestCase):
+    NAMES = harness.CHECK_NAMES
+
+    def report(self, cpus=4, sync=b"pass", **changed):
+        counts = {name: 0 for name in self.NAMES}
+        counts["max_lock_depth"] = 5
+        counts.update(changed)
+        fields = b"".join(b" %s=%d" % (name.encode(), counts[name]) for name in self.NAMES)
+        return (b"OK_DRIVER_MODULE code_sync=" + sync + b" online_cpus=%d\n" % cpus +
+                b"OK_SMP_KERNEL_CHECKS scope=hardware debug=1" + fields + b"\n")
+
+    def test_smp_option_reaches_qemu(self):
+        command = harness.guest_command(Path("/q"), "rv64", Path("/k"), Path("/d.img"), Path("/s.sock"), False, 4)
+        self.assertEqual(command[command.index("-smp") + 1], "4")
+        self.assertNotIn("-smp", harness.guest_command(Path("/q"), "rv64", Path("/k"), Path("/d.img"),
+                                                       Path("/s.sock"), False))
+
+    def test_clean_report_passes(self):
+        self.assertEqual(harness.smp_checks(self.report(), 4)["checks"]["bkl_asserts"], 0)
+
+    def test_any_counter_code_sync_or_cpu_count_fails(self):
+        for name in ("bkl_asserts", "lock_violations", "poll_audit_ready", "held_asserts"):
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, name):
+                harness.smp_checks(self.report(**{name: 1}), 4)
+        for serial in (self.report(sync=b"fail"), self.report(cpus=3), self.report(max_lock_depth=13),
+                       b"OK_DRIVER_MODULE code_sync=pass online_cpus=4\n"):
+            with self.subTest(serial=serial[-40:]), self.assertRaises(RuntimeError):
+                harness.smp_checks(serial, 4)
+
+
 class ScreendumpTests(unittest.TestCase):
     def write(self, width, height, pixel):
         handle = tempfile.NamedTemporaryFile(suffix=".ppm", delete=False)

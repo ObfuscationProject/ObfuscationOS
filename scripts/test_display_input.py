@@ -16,6 +16,12 @@ each from its device through poll. Finally it types the rescue chord
 (OK_SEAT_REVOKE, the 8042 returned), the client's blocked read must return
 LEASE_REVOKED, and ramfb must show the kernel rescue console again.
 
+With --smp N (N > 1) the guest has N CPUs: every CPU must come online, the
+driver modules' code must reach all of them (OK_DRIVER_MODULE code_sync=pass
+online_cpus=N), and the kernel's check report that seatprobe's exit prints
+(OK_SMP_KERNEL_CHECKS, armed once secondary CPUs run) must read 0 in every
+counter, bkl_asserts, lock_violations and poll_audit_ready included.
+
 scope=hardware here means emulated QEMU devices driven by the guest; no
 physical machine is involved.
 """
@@ -34,6 +40,7 @@ import tempfile
 import time
 
 from qemu_distro import command_for
+from test_smp_stress import CHECK_NAMES, CHECKS, MAX_LOCK_DEPTH, kernel_checks
 
 MMIO = {"aarch64", "arm32", "rv64", "rv32"}
 # Boards whose firmware interface (fw_cfg) carries a ramfb.
@@ -64,8 +71,9 @@ def seat_devices(arch: str) -> list[str]:
     return devices
 
 
-def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, native_profile: bool) -> list[str]:
-    command = command_for(qemu, arch, kernel, disk, "none", native_profile=native_profile)
+def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, native_profile: bool,
+                  cpus: int = 1) -> list[str]:
+    command = command_for(qemu, arch, kernel, disk, "none", native_profile=native_profile, cpus=cpus)
     command = ["ramfb,id=ramfb0" if item == "ramfb" else item for item in command]
     extra = seat_devices(arch)
     # virtio-mmio: the first -device gets the highest transport address and the
@@ -131,6 +139,24 @@ def quadrant_colours(path: Path) -> dict[str, tuple[int, int, int]]:
     return result
 
 
+def smp_checks(serial: bytes, cpus: int) -> dict:
+    """The SMP requirements of a passing --smp run; raises on the first problem."""
+    sync = re.findall(rb"OK_DRIVER_MODULE code_sync=(\S+) online_cpus=(\d+)", serial)
+    if not sync or sync[-1] != (b"pass", str(cpus).encode()):
+        raise RuntimeError(f"driver module code did not reach {cpus} CPUs: {sync[-1:] if sync else 'no report'}")
+    reports = list(CHECKS.finditer(serial))
+    if not reports:
+        raise RuntimeError("no OK_SMP_KERNEL_CHECKS report after seatprobe exited")
+    checks = kernel_checks(reports[-1].group(0))
+    nonzero = {name: checks[name] for name in CHECK_NAMES if name != "max_lock_depth" and checks[name]}
+    if nonzero:
+        raise RuntimeError(f"OK_SMP_KERNEL_CHECKS counters are not 0: {nonzero}")
+    if checks["max_lock_depth"] > MAX_LOCK_DEPTH:
+        raise RuntimeError(f"max_lock_depth={checks['max_lock_depth']} above {MAX_LOCK_DEPTH}")
+    return {"cpus": cpus, "code_sync": "pass", "checks_line": reports[-1].group(0).decode().strip(),
+            "checks": checks}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
@@ -141,6 +167,7 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path, help="New directory for the log, screendumps and result")
     parser.add_argument("--native-profile", action="store_true", help="The qualified native PPC CPU profile")
     parser.add_argument("--timeout", type=float, default=240)
+    parser.add_argument("--smp", type=int, default=1, help="QEMU vCPUs; above 1 also checks the SMP reports")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -151,7 +178,7 @@ def main() -> int:
         shutil.copy2(args.rootfs, disk)
         qmp_path = Path(directory) / "qmp.sock"
         command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
-                                args.native_profile)
+                                args.native_profile, args.smp)
         result["command"] = command
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         assert process.stdin is not None and process.stdout is not None
@@ -287,9 +314,13 @@ def main() -> int:
                 if colours == QUADRANTS:
                     raise RuntimeError("ramfb still shows the client's buffer after the lease was revoked")
             receive_until(lambda: b"oksh> " in serial[start + transcript.find("revoked=pass"):], "the prompt")
+            if args.smp > 1:
+                # The report seatprobe's exit printed precedes the prompt.
+                result["smp"] = smp_checks(bytes(serial), args.smp)
             result["status"] = "passed"
+            smp = f" smp={args.smp} checks=0" if args.smp > 1 else ""
             print(f"PASS scope=hardware arch={args.arch} displays={sorted(devices)} inputs={sorted(received)} "
-                  f"rescue_reclaim={result.get('rescue_reclaim', 'n/a')}", flush=True)
+                  f"rescue_reclaim={result.get('rescue_reclaim', 'n/a')}{smp}", flush=True)
             return 0
         except BaseException as error:
             result["status"] = "failed"
