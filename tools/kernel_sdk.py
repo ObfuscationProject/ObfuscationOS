@@ -1684,10 +1684,31 @@ def package_module(sdk: Path, manifest: dict, compiler: Path, name: str, objects
     listing = subprocess.run([str(tools / f"{triple}-nm"), "-u", str(staged)], check=True, capture_output=True,
                              text=True).stdout
     imports = {line.split()[-1] for line in listing.splitlines() if line.strip()}
-    missing = sorted(imports - module_exports(sdk))
+    exports = module_exports(sdk)
+    missing = sorted(imports - exports)
     if missing:
         raise ValueError(f"module {name} imports symbols the kernel does not export: {', '.join(missing)}")
+    # Kernel state that header-inline code shares (inline variables, emitted
+    # weak "V" or unique "u" in every object that uses them) must bind to the
+    # kernel's definition, which the loader does for exported names only; a
+    # private copy would split the lock records, check counters or services.
+    defined = subprocess.run([str(tools / f"{triple}-nm"), "--defined-only", str(staged)], check=True,
+                             capture_output=True, text=True).stdout
+    private = sorted(module_private_kernel_state(defined) - exports)
+    if private:
+        raise ValueError(f"module {name} keeps a private copy of kernel state the kernel does not export: "
+                         f"{', '.join(private)}")
     staged.replace(out)
+
+
+def module_private_kernel_state(listing: str) -> set[str]:
+    """The vague-linkage objects of the kernel's namespace an `nm --defined-only` listing defines."""
+    names = set()
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1] in ("V", "u") and fields[2].startswith("_ZN2ok"):
+            names.add(fields[2])
+    return names
 
 
 def require_fat_filesystem(manifest: dict) -> None:

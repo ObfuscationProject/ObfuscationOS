@@ -23,6 +23,16 @@ descriptor carries the expected name and the SDK's ABI and every undefined
 symbol is in the SDK's `module/exports.txt`. A driver that needs a kernel
 function the kernel does not export fails here, at build time, not at boot.
 
+The drivers take kernel locks since smp-scaling (the `block_request` gates and
+the `device` locks), whose header-inline code keeps state in inline variables
+(`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
+module object defines its own weak or unique copy; the kernel loader binds
+those copies to the kernel's definitions when the kernel exports them, so a
+driver's lock holds join the kernel's order checks and its serving gates serve
+interrupts. Packaging therefore also refuses a module that defines an `ok::`
+vague-linkage object (`nm` type `V` or `u`) missing from `module/exports.txt`:
+such a copy would stay private to the module.
+
 The rescue tree stages the modules in `/lib/modules`, so the default boot
 archive and every fixture archive built from that tree carry them. SimpleFS
 images omit them.

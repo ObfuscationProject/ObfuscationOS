@@ -232,7 +232,7 @@ class KernelSdkTests(unittest.TestCase):
     def test_module_descriptor_is_read_from_the_object(self):
         from kernel_sdk import module_descriptor
         import struct
-        def elf(name=b"virtio-rng", abi=86, magic=0x4F4B4D44, machine=62):
+        def elf(name=b"virtio-rng", abi=87, magic=0x4F4B4D44, machine=62):
             descriptor = struct.pack("<IIII", magic, abi, 96, 0) + name.ljust(48, b"\0") + bytes(32)
             names = b"\0.ok_module\0.shstrtab\0"
             body = descriptor + names
@@ -247,7 +247,7 @@ class KernelSdkTests(unittest.TestCase):
             return bytes(header) + body + sections
         module = self.root / "virtio-rng.okmod"
         module.write_bytes(elf())
-        self.assertEqual(module_descriptor(module, "x86_64"), ("virtio-rng", 86))
+        self.assertEqual(module_descriptor(module, "x86_64"), ("virtio-rng", 87))
         for image, diagnostic in ((elf(magic=0), "magic"), (elf(machine=183), "relocatable object"),
                                   (elf(name=b"x" * 48), "unterminated")):
             module.write_bytes(image)
@@ -255,6 +255,18 @@ class KernelSdkTests(unittest.TestCase):
                 module_descriptor(module, "x86_64")
         with self.assertRaisesRegex(ValueError, "not an ELF object"):
             module_descriptor(module, "ppc")
+
+    def test_module_private_kernel_state_names_vague_kernel_objects(self):
+        from kernel_sdk import module_private_kernel_state
+        listing = ("0000000000000000 V _ZN2ok3smp12spin_serviceE\n"
+                   "0000000000000000 u _ZN2ok3smp9cpu_modesE\n"
+                   "0000000000000000 V _ZTIN2ok6driver11BlockDeviceE\n"
+                   "0000000000000000 V _ZN2os7drivers12block_deviceE\n"
+                   "0000000000000000 W _ZN2ok6Status7successEv\n"
+                   "0000000000000000 D ok_native_module_descriptor\n"
+                   "0000000000000000 d _ZN2ok3smp4hereE\n")
+        self.assertEqual(module_private_kernel_state(listing),
+                         {"_ZN2ok3smp12spin_serviceE", "_ZN2ok3smp9cpu_modesE"})
 
     def test_fat_consumer_requires_explicit_hashed_sdk_headers(self):
         from kernel_sdk import require_fat_filesystem
