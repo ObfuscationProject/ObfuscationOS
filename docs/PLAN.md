@@ -294,9 +294,8 @@ Replace `tools/mkext4_journalled.py`'s pinned Linux kernel image with e2fsprogs
 `rootfs-ext4-legacy` for the retained qualification lanes.
 
 Status on `fix/mkfs-e2fsprogs` (paired with kernel `feat/storage-durable`,
-module ABI 85 over net-config's 84, admission refuses 84 and 86; kernel
-`feat/smp-scaling` also claims 85, so whichever merges second moves to 86;
-see [storage](STORAGE.md)):
+module ABI 86 over smp-scaling's 85 and net-config's 84; admission refuses
+84, 85 and 87; see [storage](STORAGE.md)):
 - `tools/e2fsprogs.py` builds the pinned 1.47.2 host tools from the
   ledger-pinned archive and admits a build only by its manifest hash
   (`--e2fsprogs_build`, `--e2fsprogs_manifest_sha256`); `ports/e2fsprogs`
@@ -316,11 +315,17 @@ see [storage](STORAGE.md)):
 
 ### WT2.5 `feat/drivers-as-modules` (M)
 
+Consumes the kernel module loader at planned module ABI 87 (86 is
+storage-durable).
+
 Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
 against the module loader from kernel WT2.5; `distro_image` stops linking them
 statically. Exit: load / unload / unload-refusal tests on ten profiles.
 
 ### WT2.6 `feat/display-input-drivers` (L)
+
+Consumes the kernel display/input UAPI at planned module ABI 88 (87 is the
+module loader).
 
 virtio-gpu, virtio-input, ramfb, PS/2 and USB HID drivers move here from the
 kernel and are exposed through the display/input UAPI from kernel WT2.6; `seatd`
