@@ -17,8 +17,13 @@ ARCH_TRIPLES = {
     "arm32": "arm-none-eabi", "rv64": "riscv64-elf", "rv32": "riscv32-elf",
     "loongarch64": "loongarch64-elf", "mips": "mips-elf", "mips64": "mips64-elf", "ppc": "powerpc-eabi",
 }
+# BIOS loader extents: the unversioned 4 MiB loader, and the versioned (OKB2)
+# loaders of 8 MiB and, since kernel smp-scaling WP7b, 16 MiB. The payload
+# is loaded at 1 MiB, so the largest extent ends below 17 MiB.
 LEGACY_BIOS_PAYLOAD_CAPACITY = 256 * 32 * 512
 EXTENDED_BIOS_PAYLOAD_CAPACITY = 512 * 32 * 512
+LARGE_BIOS_PAYLOAD_CAPACITY = 1024 * 32 * 512
+VERSIONED_BIOS_PAYLOAD_CAPACITIES = (EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY)
 COMMON_PROFILE = "serialized-common-eight-family-directory-create-ordered-free-init-zero-refill-optional-revoke-legacy-v4"
 NATIVE_TERMINATION_PROFILE = "bootcpu-positive-pid-probe-term-kill-deferred-v1"
 
@@ -1240,7 +1245,7 @@ def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
     """Bind the manifest extent to the actual versioned BIOS loader."""
     capacity = manifest.get("bios_payload_bytes", LEGACY_BIOS_PAYLOAD_CAPACITY)
     if type(capacity) is not int or capacity not in (LEGACY_BIOS_PAYLOAD_CAPACITY,
-                                                     EXTENDED_BIOS_PAYLOAD_CAPACITY):
+                                                     *VERSIONED_BIOS_PAYLOAD_CAPACITIES):
         raise ValueError("kernel SDK has invalid BIOS payload extent")
     if len(boot_sector) != 512 or boot_sector[-2:] != b"\x55\xaa":
         raise ValueError("invalid BIOS boot sector in kernel SDK")
@@ -1248,7 +1253,7 @@ def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
     if marker == b"OKB2":
         declared = struct.unpack_from("<I", boot_sector, 0x1f4)[0]
         if ("bios_payload_bytes" not in manifest or declared != capacity or
-                declared != EXTENDED_BIOS_PAYLOAD_CAPACITY):
+                declared not in VERSIONED_BIOS_PAYLOAD_CAPACITIES):
             raise ValueError("BIOS loader and manifest payload extent mismatch")
     elif capacity != LEGACY_BIOS_PAYLOAD_CAPACITY:
         raise ValueError("BIOS loader and manifest payload extent mismatch")
@@ -1679,10 +1684,31 @@ def package_module(sdk: Path, manifest: dict, compiler: Path, name: str, objects
     listing = subprocess.run([str(tools / f"{triple}-nm"), "-u", str(staged)], check=True, capture_output=True,
                              text=True).stdout
     imports = {line.split()[-1] for line in listing.splitlines() if line.strip()}
-    missing = sorted(imports - module_exports(sdk))
+    exports = module_exports(sdk)
+    missing = sorted(imports - exports)
     if missing:
         raise ValueError(f"module {name} imports symbols the kernel does not export: {', '.join(missing)}")
+    # Kernel state that header-inline code shares (inline variables, emitted
+    # weak "V" or unique "u" in every object that uses them) must bind to the
+    # kernel's definition, which the loader does for exported names only; a
+    # private copy would split the lock records, check counters or services.
+    defined = subprocess.run([str(tools / f"{triple}-nm"), "--defined-only", str(staged)], check=True,
+                             capture_output=True, text=True).stdout
+    private = sorted(module_private_kernel_state(defined) - exports)
+    if private:
+        raise ValueError(f"module {name} keeps a private copy of kernel state the kernel does not export: "
+                         f"{', '.join(private)}")
     staged.replace(out)
+
+
+def module_private_kernel_state(listing: str) -> set[str]:
+    """The vague-linkage objects of the kernel's namespace an `nm --defined-only` listing defines."""
+    names = set()
+    for line in listing.splitlines():
+        fields = line.split()
+        if len(fields) == 3 and fields[1] in ("V", "u") and fields[2].startswith("_ZN2ok"):
+            names.add(fields[2])
+    return names
 
 
 def require_fat_filesystem(manifest: dict) -> None:

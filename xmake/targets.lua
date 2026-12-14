@@ -1,4 +1,4 @@
-local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "seatprobe"}
+local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu", "seatprobe"}
 
 local arch, arch_spec = ok_user_require_arch(ok_user_current_arch())
 local project = os.projectdir()
@@ -593,7 +593,7 @@ end
 -- services*.conf) are omitted here. The archive unit tests still require an unfiltered 33+-entry root to
 -- be rejected.
 -- The driver modules load from the boot archive, never from a SimpleFS root.
-local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl," ..
+local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl,chcpu," ..
     "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
     "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
     "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod"

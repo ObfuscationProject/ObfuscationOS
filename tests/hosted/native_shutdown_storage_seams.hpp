@@ -61,8 +61,8 @@ class VirtualFileSystem {
         return reference_status;
     }
     Status detach(VfsMountHandle handle) { return storage_seam::step(handle.id == 2 ? 2 : 3); }
-    StatResult try_stat_absolute(const char *, Credentials, FinalComponent) { return {Metadata{}}; }
-    Status create(const ResolveContext &, const char *, NodeType, unsigned, unsigned, unsigned) { return {}; }
+    StatResult try_stat_absolute(std::string_view, Credentials, FinalComponent) { return {Metadata{}}; }
+    Status create(const ResolveContext &, std::string_view, NodeType, unsigned, unsigned, unsigned) { return {}; }
     Result<VfsMountHandle> mount_ram_owned(const char *, unsigned, unsigned, unsigned) { return VfsMountHandle{2}; }
     Result<VfsMountHandle> mount_owned(const char *, int) { return VfsMountHandle{1}; }
     Status mount(const char *, int &) { return {}; }
@@ -85,6 +85,12 @@ class DeviceFileSystem {
   public:
     int &root() { return root_; }
     Status attach_terminals(VirtualFileSystem &) { return {}; }
+  private:
+    int root_{};
+};
+class CpuSysFileSystem {
+  public:
+    int &root() { return root_; }
   private:
     int root_{};
 };

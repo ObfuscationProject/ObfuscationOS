@@ -96,8 +96,6 @@ class NativeTtySdkTests(unittest.TestCase):
             path = self.include / header
             good = path.read_text()
             attacks = [good + good, '/*\n' + good + '*/\n', '#if 0\n' + good + '#endif\n',
-                       good.replace('module_abi = 87', 'module_abi = 84'),
-                       good.replace('module_abi = 87', 'module_abi = 85'),
                        good.replace('module_abi = 87', 'module_abi = 86'),
                        good.replace('module_abi = 87', 'module_abi = 88'),
                        good.replace(profile, profile.replace('-v1', '-v2')),

@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY,
+from kernel_sdk import (ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
                         validate_arm32_image, validate_sdk, UDP_PROFILE_HEADER, UDP_PROFILE_HEADERS,
                         NATIVE_UDP_PROFILE, LINUX_UDP_PROFILE, CONNECTED_UDP_PROFILE,
@@ -256,6 +256,18 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not an ELF object"):
             module_descriptor(module, "ppc")
 
+    def test_module_private_kernel_state_names_vague_kernel_objects(self):
+        from kernel_sdk import module_private_kernel_state
+        listing = ("0000000000000000 V _ZN2ok3smp12spin_serviceE\n"
+                   "0000000000000000 u _ZN2ok3smp9cpu_modesE\n"
+                   "0000000000000000 V _ZTIN2ok6driver11BlockDeviceE\n"
+                   "0000000000000000 V _ZN2os7drivers12block_deviceE\n"
+                   "0000000000000000 W _ZN2ok6Status7successEv\n"
+                   "0000000000000000 D ok_native_module_descriptor\n"
+                   "0000000000000000 d _ZN2ok3smp4hereE\n")
+        self.assertEqual(module_private_kernel_state(listing),
+                         {"_ZN2ok3smp12spin_serviceE", "_ZN2ok3smp9cpu_modesE"})
+
     def test_fat_consumer_requires_explicit_hashed_sdk_headers(self):
         from kernel_sdk import require_fat_filesystem
         manifest = validate_sdk(self.sdk, "x86_64", "debug")
@@ -272,7 +284,7 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             validate_sdk(self.sdk, "x86_64", "debug")
 
-    def test_abi83_rehashed_profiles_refuse_stale82_and_future84(self):
+    def test_abi84_rehashed_profiles_refuse_stale83_and_future85(self):
         cases = (("include/ok/fs/ext4_mounted_common_profile.hpp", COMMON_HEADER),
                  ("include/" + UDP_PROFILE_HEADER, UDP_HEADER),
                  ("include/" + TCP_PROFILE_HEADER, TCP_HEADER),
@@ -285,7 +297,7 @@ class KernelSdkTests(unittest.TestCase):
         for name, declaration in cases:
             self.assertIn("module_abi = 87;", declaration)
             header = self.sdk / name
-            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 84, 85, 86, 88):
+            for version in (69, 70, 71, 72, 73, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 88):
                 header.write_text(declaration.replace("module_abi = 87;", f"module_abi = {version};"))
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()
                 self.save()
@@ -384,9 +396,6 @@ class KernelSdkTests(unittest.TestCase):
         invalid = [FUTEX_WAKE_OPERATION_HEADER.replace(line, "") for line in lines]
         invalid += [FUTEX_WAKE_OPERATION_HEADER + line for line in lines]
         invalid += [FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 65"),
-                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 84"),
-                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 85"),
-                    FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 86"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("module_abi = 87", "module_abi = 88"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("word_bits = 32", "word_bits = 64"),
                     FUTEX_WAKE_OPERATION_HEADER.replace("operand_bits = 12", "operand_bits = 16"),
@@ -475,9 +484,6 @@ class KernelSdkTests(unittest.TestCase):
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 58"),
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 64"),
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 65"),
-                    SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 84"),
-                    SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 85"),
-                    SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 86"),
                     SHARED_FILE_HEADER.replace("module_abi = 87", "module_abi = 88"),
                     SHARED_FILE_HEADER.replace("write-eager-pages-v3", "write-eager-pages-v2"),
                     SHARED_FILE_HEADER.replace("page_size = 4096", "page_size = 8192"),
@@ -550,9 +556,6 @@ class KernelSdkTests(unittest.TestCase):
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 58"),
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 64"),
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 65"),
-                    TCP_HEADER.replace("module_abi = 87", "module_abi = 84"),
-                    TCP_HEADER.replace("module_abi = 87", "module_abi = 85"),
-                    TCP_HEADER.replace("module_abi = 87", "module_abi = 86"),
                     TCP_HEADER.replace("module_abi = 87", "module_abi = 88"),
                     TCP_HEADER.replace("nonblocking-immediate-v1", "blocking-full-v1"),
                     TCP_HEADER.replace("segment_capacity = 536", "segment_capacity = 1460")]
@@ -582,7 +585,7 @@ class KernelSdkTests(unittest.TestCase):
             self.manifest["files"][name] = digest
             self.save()
 
-    def test_existing_native_contracts_require_real_typed_markers_and_ABI86(self):
+    def test_existing_native_contracts_require_real_typed_markers_and_ABI87(self):
         cases = (("include/ok/fs/ext4_mounted_common_profile.hpp", COMMON_HEADER),
                  ("include/" + UDP_PROFILE_HEADER, UDP_HEADER),
                  ("include/" + SHARED_FILE_PROFILE_HEADER, SHARED_FILE_HEADER))
@@ -593,9 +596,6 @@ class KernelSdkTests(unittest.TestCase):
                    declaration.replace("module_abi = 87", "module_abi = 59"),
                    declaration.replace("module_abi = 87", "module_abi = 64"),
                    declaration.replace("module_abi = 87", "module_abi = 65"),
-                   declaration.replace("module_abi = 87", "module_abi = 84"),
-                   declaration.replace("module_abi = 87", "module_abi = 85"),
-                   declaration.replace("module_abi = 87", "module_abi = 86"),
                    declaration.replace("module_abi = 87", "module_abi = 88")]
             for line in declaration.splitlines(keepends=True):
                 field = line.split(" = ", 1)[0].rsplit(" ", 1)[1]
@@ -878,9 +878,6 @@ class KernelSdkTests(unittest.TestCase):
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 58"),
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 64"),
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 65"),
-                        UDP_HEADER.replace("module_abi = 87", "module_abi = 84"),
-                        UDP_HEADER.replace("module_abi = 87", "module_abi = 85"),
-                        UDP_HEADER.replace("module_abi = 87", "module_abi = 86"),
                         UDP_HEADER.replace("module_abi = 87", "module_abi = 88"),
                         UDP_HEADER.replace("capacity = 16", "capacity = 15"),
                         UDP_HEADER.replace("capacity = 2", "capacity = 1"),
@@ -927,9 +924,6 @@ class KernelSdkTests(unittest.TestCase):
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 58"),
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 64"),
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 65"),
-                        COMMON_HEADER.replace("module_abi = 87", "module_abi = 84"),
-                        COMMON_HEADER.replace("module_abi = 87", "module_abi = 85"),
-                        COMMON_HEADER.replace("module_abi = 87", "module_abi = 86"),
                         COMMON_HEADER.replace("module_abi = 87", "module_abi = 88"),
                         COMMON_HEADER.replace("counter_bits = 64", "counter_bits = 32"),
                         COMMON_HEADER.replace("optional-revoke-legacy-v4", "unrestricted-v1"),
@@ -1446,12 +1440,12 @@ class KernelSdkTests(unittest.TestCase):
             assemble_image(self.sdk / "image/kernel.elf", output, self.sdk, "bios-disk", Path("objcopy"))
         return output.read_bytes()
 
-    def set_extended_bios_loader(self):
+    def set_extended_bios_loader(self, capacity=EXTENDED_BIOS_PAYLOAD_CAPACITY):
         boot = bytearray((self.sdk / "boot/boot16.bin").read_bytes())
-        boot[0x1f0:0x1f8] = b"OKB2" + struct.pack("<I", EXTENDED_BIOS_PAYLOAD_CAPACITY)
+        boot[0x1f0:0x1f8] = b"OKB2" + struct.pack("<I", capacity)
         (self.sdk / "boot/boot16.bin").write_bytes(boot)
         self.manifest["files"]["boot/boot16.bin"] = hashlib.sha256(boot).hexdigest()
-        self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
+        self.manifest["bios_payload_bytes"] = capacity
         self.save()
 
     def test_bios_sector_payload_and_padding(self):
@@ -1478,6 +1472,28 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "too large"):
             self.assemble_bios(bytes(EXTENDED_BIOS_PAYLOAD_CAPACITY + 1))
 
+    def test_large_bios_manifest_admits_16mib_payload(self):
+        # The 16 MiB loader (kernel smp-scaling WP7b) takes a payload the
+        # 8 MiB one refused, up to its last byte, and refuses one byte more.
+        self.set_extended_bios_loader(LARGE_BIOS_PAYLOAD_CAPACITY)
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["bios_payload_bytes"],
+                         LARGE_BIOS_PAYLOAD_CAPACITY)
+        for size in (EXTENDED_BIOS_PAYLOAD_CAPACITY + 1, LARGE_BIOS_PAYLOAD_CAPACITY):
+            with self.subTest(size=size):
+                payload = bytes([0x5a]) * size
+                image = self.assemble_bios(payload)
+                self.assertEqual(len(image), 512 + LARGE_BIOS_PAYLOAD_CAPACITY)
+                self.assertEqual(image[512:512 + size], payload)
+        with self.assertRaisesRegex(ValueError, "too large"):
+            self.assemble_bios(bytes(LARGE_BIOS_PAYLOAD_CAPACITY + 1))
+
+    def test_reject_large_loader_with_8mib_manifest_extent(self):
+        self.set_extended_bios_loader(LARGE_BIOS_PAYLOAD_CAPACITY)
+        self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
+        self.save()
+        with self.assertRaisesRegex(ValueError, "loader and manifest"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_reject_extended_manifest_with_legacy_loader(self):
         self.manifest["bios_payload_bytes"] = EXTENDED_BIOS_PAYLOAD_CAPACITY
         self.save()
@@ -1498,7 +1514,7 @@ class KernelSdkTests(unittest.TestCase):
                 validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_reject_malformed_bios_payload_extent(self):
-        for value in (0, 4 * 1024 * 1024 + 512, 16 * 1024 * 1024, "8388608", None, True):
+        for value in (0, 4 * 1024 * 1024 + 512, 12 * 1024 * 1024, 32 * 1024 * 1024, "16777216", None, True):
             self.manifest["bios_payload_bytes"] = value
             self.save()
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, "BIOS payload extent"):
