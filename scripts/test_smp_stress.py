@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Run the static-musl SMP stress probe (tests/musl/smp_stress.c) on scratch ext4 with N vCPUs.
 
+--ext4-format journalled packages the scratch root as the journalled image
+(the default rootfs-ext4) instead of the legacy one, so the durable ext4
+writer serves the probe's file races; its OK_STORAGE line must then name
+writer=durable.
+
 The probe forks its workers together and each races file, AF_UNIX socketpair
 and fork/exec rounds, RAM filesystem metadata (open, lookup, rename,
 O_APPEND, unlink), pipe ping-pong, PTY echo and datagram socket rounds, and every
