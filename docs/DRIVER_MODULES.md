@@ -167,7 +167,13 @@ and a motion from the USB keyboard and mouse on the PCI profiles. Finally
 the rescue chord (Ctrl+Alt+Backspace) on the seat keyboard: the kernel
 reports `OK_SEAT_REVOKE ... rescue_input=returned`, the client's blocked
 read returns `LEASE_REVOKED` and presenting is refused, and ramfb shows the
-rescue console again.
+rescue console again. With `--smp N` (x86_64, aarch64 and rv64, which start
+secondary CPUs) the guest has N CPUs and the test also requires
+`OK_DRIVER_MODULE code_sync=pass online_cpus=N` and every counter of the
+`OK_SMP_KERNEL_CHECKS` report seatprobe's exit prints at 0 (`bkl_asserts`,
+`lock_violations` and `poll_audit_ready` included): the kernel keeps seat0
+under its big lock and the display, input and seat descriptor calls bail
+out to it.
 
 ## Shutdown
 
