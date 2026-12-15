@@ -220,6 +220,22 @@ class SmpStressRunnerTests(unittest.TestCase):
         match = runner.RESULT.search(b'SMP_STRESS_PASS arch=rv64 workers=6 rounds=40\r\n')
         self.assertEqual((match.group(1), match.group(2)), (b'PASS', b'rv64'))
 
+    def test_ext4_latch_names_the_cause(self):
+        # The 2026-12-14 SMP stress EIO: the Virtio disk timed out, ext4
+        # latched in io_status and the probe's next file write saw errno 5.
+        serial = (b'OK_IRQ_COMPLETIONS scope=hardware block=5767:0 entropy=1:0 transmit=0:0\r\n'
+                  b'OK_EXT4_LATCH scope=hardware site=io_status reason="Virtio block completion timed out"\r\n'
+                  b'SMP_STRESS_FAIL arch=x86_64 reason=worker-0-round-5-line-300-errno-5\r\n')
+        self.assertEqual(runner.ext4_latch(serial), {
+            'site': 'io_status', 'reason': 'Virtio block completion timed out',
+            'line': 'OK_EXT4_LATCH scope=hardware site=io_status reason="Virtio block completion timed out"'})
+        self.assertEqual(runner.ext4_latch(b'OK_EXT4_LATCH scope=hardware site=namespace_mutation '
+                                           b'reason="uncommitted namespace mutation"\n')['site'],
+                         'namespace_mutation')
+        self.assertIsNone(runner.ext4_latch(serial.replace(b'OK_EXT4_LATCH', b'OK_EXT4_OTHER')))
+        # A line cut off before its closing quote names nothing.
+        self.assertIsNone(runner.ext4_latch(b'OK_EXT4_LATCH scope=hardware site=io_status reason="Virtio\r\n'))
+
 
 if __name__ == '__main__':
     unittest.main()
