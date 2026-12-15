@@ -1,4 +1,4 @@
-/* Hosted driver for lib/okpkg (tests/tools/test_packages.py, scope=model).
+/* Hosted driver for lib/okpkg (tests/tools/test_package_manager.py, scope=model).
  *
  *   okpkg_cli sha512 FILE                   hex digest
  *   okpkg_cli verify PUBHEX SIGHEX FILE     "valid" or "invalid"

@@ -362,6 +362,34 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 
 Package format and repository, installer and recovery image, update rollback.
 
+Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, no
+kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
+[qualification/PACKAGES](qualification/PACKAGES.md)):
+- `OKPKG 1` packages (text manifest with per-file SHA-256, then the payload)
+  in local repositories whose `INDEX` is Ed25519-signed and carries a serial
+  (replays of older indexes are refused); `tools/okpkg.py` is the host
+  reference and signer, `lib/okpkg` the C parser and verifier.
+- `pkg` (static musl, `apps/pkg`) unpacks store packages under
+  `/var/pkg/store/NAME/VERSION`, switches versions by renaming the `cur`
+  symlink inside a recorded transaction, keeps `prev` for `rollback`, and
+  `recover` rolls an interrupted switch back or forward; `--packages_build`
+  stages pkg, its key and the gate repositories (`tools/build_packages.py`).
+- `recovery_image` (`OS_RECOVERY_TARGET`) boots the rescue tree with pkg and a
+  signed recovery repository and mounts the disk at `/target`; `pkg
+  bootstrap` lays the base system package down on an empty journalled
+  volume, which the ordinary kernel then boots.
+- Exit evidence (OS d8fb9cc, QEMU 10.2 TCG, debug): on all ten profiles the
+  package gate (install from a local repository onto the durable root, a
+  power cut, upgrade, rollback, refused tampered and replayed indexes, and
+  recovery of switches interrupted before and after the commit point; six
+  boots, `e2fsck -fn` clean after each) and the installer gate (recovery
+  image bootstrap onto a blank volume, then the ordinary kernel boots the
+  installed root) pass; hosted model tests 19/19.
+- Open: guest mke2fs (the installer needs a host-made blank volume until the
+  e2fsprogs guest port), dependencies, configuration outside the store,
+  network repositories, key custody and rotation, and `PATH` lookup for
+  exported commands (oksh runs `/bin/NAME` only).
+
 ### WT3.5 `feat/services-complete` (M)
 
 `devd`, `seatd`, `sessiond`, `netd` integration; log rotation; generic shutdown
