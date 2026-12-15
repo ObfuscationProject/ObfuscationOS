@@ -2,7 +2,7 @@
 -- dynamic guest programs built against it (tools/build_shared_musl_tests.py).
 -- With --shared_musl_build the full rootfs profile carries /usr/lib/libc.so,
 -- /lib/ld-musl-<arch>.so.1 and the programs; `xmake shared-musl-test` runs
--- them in QEMU (scripts/test_shared_musl.py). Default images are unchanged.
+-- them in QEMU (scripts/test_shared_musl_guest.py). Default images are unchanged.
 for _, name in ipairs({"shared_musl_build", "shared_musl_manifest_sha256"}) do
     option(name)
         set_showmenu(true)

@@ -489,7 +489,7 @@ task("shared-musl-test")
         end
         local qemu = task_qemu(config, project, spec, option.get("qemu"))
         assert(qemu and os.isfile(qemu), "QEMU executable is missing: %s", tostring(qemu))
-        os.execv("python3", {"-B", path.join(os.projectdir(), "scripts", "test_shared_musl.py"),
+        os.execv("python3", {"-B", path.join(os.projectdir(), "scripts", "test_shared_musl_guest.py"),
             "--arch", arch, "--qemu", qemu,
             "--kernel", path.join(task_builddir(config), "distro", "kernel.bin"),
             "--rootfs", path.join(task_builddir(config), "rootfs.ext4.img"),

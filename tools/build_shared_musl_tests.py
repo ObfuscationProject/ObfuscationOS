@@ -162,7 +162,7 @@ def build(args) -> dict:
                   loader_path=loader, compiler=dict(path=str(compiler), sha256=digest(compiler)),
                   sources={name: digest(SOURCES / name) for name in sorted(os.listdir(SOURCES))},
                   commands=[], elves={}, files={}, symlinks={}, target_executed=False,
-                  qualification='built-not-executed; guest execution is scripts/test_shared_musl.py')
+                  qualification='built-not-executed; guest execution is scripts/test_shared_musl_guest.py')
 
     def run(argv, label):
         with (work / (label + '.log')).open('wb') as log:
