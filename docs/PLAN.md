@@ -345,6 +345,23 @@ and `input.h`, and the exit gate. Code follows the kernel display mechanism.
 runtime (`DT_TEXTREL`) and PPC secure-PLT blockers; hosted libstdc++ for
 applications.
 
+First increment (`feat/shared-musl-loader` with kernel `feat/shared-loader-support`,
+notes in [SHARED_MUSL_LOADER](qualification/SHARED_MUSL_LOADER.md)): the gap
+survey against kernel ABI 86; the kernel admits `PT_INTERP` images on ten
+profiles and maps shared objects (`PROT_READ|PROT_EXEC`, past-EOF private
+pages); `xmake shared-musl-tests-build` builds dynamic guest programs against
+a shared musl build; `--shared_musl_build` stages `/usr/lib/libc.so`, the
+loader link and the programs in the full profile; `xmake shared-musl-test`
+runs them in QEMU. On all ten profiles a dynamically linked program, `dlopen`
+with dynamic TLS, threads with deferred cancellation and the
+missing-interpreter control pass. The MIPS `DT_TEXTREL` and PPC secure-PLT
+blockers are resolved by the retained PIC runtimes (no text relocations, no
+W+X loads). Static musl stays the default.
+Still open: C++ on hosted libstdc++ (no hosted libstdc++ in SysToolchain 0.1.0;
+needs the 0.2.0 `<arch>-linux-musl` family or a pinned libstdc++-v3 port),
+release mode, dynamic BusyBox. The kernel branch takes module ABI 89 at merge
+(after display-input's 88); this branch then requires 89.
+
 ### WT3.2 `feat/compositor` (XL)
 
 Wayland compositor (libwayland, xdg-shell, wl_shm, pixman software renderer),
