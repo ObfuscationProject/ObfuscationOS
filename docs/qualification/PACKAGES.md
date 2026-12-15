@@ -87,6 +87,11 @@ pinned e2fsprogs 1.47.2 for the images:
 | mips64 | pass | pass |
 | ppc | pass | pass (rerun: the first image build lost a python3 process to SIGSEGV, a host fault) |
 
+The whole OS hosted suite (`tests/tools`, x86_64 SDK) passes module by
+module: 152 of 153 modules exit 0 and `test_linux_stat_oracle` runs no tests
+when invoked alone; one python3 process for the whole discovery died with
+SIGSEGV twice on this host, in unrelated suites that pass alone.
+
 10/10 profiles pass both gates; `e2fsck -fn` was clean after every one of
 the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@d8fb9cc/feat/packages-installer/`.
