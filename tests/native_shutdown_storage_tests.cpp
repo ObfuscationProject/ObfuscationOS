@@ -45,6 +45,8 @@ void reset()
     journal_registry = {}; journal_attachment = {1}; run_attachment = {2};
     journal_vfs = &vfs; journal_device = &disk; journal_geometry = disk.geometry(); journal_registration = {};
     journal_constructed = journal_boot_complete = true;
+    durable_root = false; durable_vfs = nullptr; durable_device = nullptr; durable_boot_complete = false;
+    root_filesystem.durable = root_filesystem.frozen = false;
     auto *common = ::new (journal_common_storage.data()) JournalRoot::CommonStorage{};
     ::new (journal_storage.data()) JournalRoot{*common};
     storage_shutdown_phase = StorageShutdownPhase::idle; storage_shutdown_ticket = {}; storage_shutdown_failure = {};
@@ -268,11 +270,49 @@ Result<time::RealtimeSample> realtime_sample() { return Status::unsupported("hos
 Result<time::MonotonicPoint> monotonic_sample() { return Status::unsupported("hosted no clock"); }
 Status set_realtime(time::EpochTime, time::MonotonicPoint) { return Status::unsupported("hosted no realtime"); }
 }
+// The durable root (a borrowed mount): detach /run, freeze_clean the root in
+// place (commit, write-back, empty journal) and stop the device.
+void durable_controls(ok::SystemPowerAction action)
+{
+    using Code = ok::StatusCode;
+    const auto durable_reset = [] {
+        reset();
+        journal_constructed = journal_boot_complete = false; journal_attachment = {};
+        durable_root = true; durable_vfs = &vfs; durable_device = &disk;
+        durable_geometry = disk.geometry(); durable_boot_complete = true;
+        vfs.selected_mode = ok::fs::FileSystemMode::ext4_read_write;
+        root_filesystem.durable = true; root_filesystem.frozen = false;
+    };
+    durable_reset(); assert(ok_shutdown_storage_preflight(vfs, action)); untouched();
+    for (unsigned fault = 0; fault < 8; ++fault) {
+        durable_reset(); auto expected = Code::unsupported;
+        if (fault == 0) durable_boot_complete = false;
+        if (fault == 1) durable_vfs = nullptr;
+        if (fault == 2) run_attachment = {};
+        if (fault == 3) vfs.selected_mode = ok::fs::FileSystemMode::ext4_journaled;
+        if (fault == 4) root_filesystem.frozen = true;
+        if (fault == 5) disk.geometry_value.block_count--;
+        if (fault == 6) root_filesystem.durable = false;
+        if (fault == 7) transport_status = ok::Status::unsupported("unqualified transport or no FLUSH");
+        assert(ok_shutdown_storage_preflight(vfs, action).code() == expected); untouched();
+    }
+    durable_reset(); const auto selected = ticket(action); assert(seal(selected));
+    assert((storage_seam::calls == std::vector<unsigned>{1, 2, 4, 5}));
+    assert(storage_seam::freezes == 1 && storage_seam::stops == 1 && root_filesystem.frozen);
+    assert(storage_shutdown_phase == StorageShutdownPhase::sealed);
+    assert(console == "OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
+    for (unsigned failing = 1; failing <= 4; ++failing) {
+        durable_reset(); storage_seam::fail_call = failing;
+        assert(!seal(ticket(action)) && storage_shutdown_phase == StorageShutdownPhase::failed);
+    }
+    root_filesystem.durable = false;
+}
+
 int main()
 {
     action_policy();
     for (auto action : {ok::SystemPowerAction::halt, ok::SystemPowerAction::reboot, ok::SystemPowerAction::poweroff}) {
-        terminal_controls(action); preflight_controls(action); seal_controls(action);
+        terminal_controls(action); preflight_controls(action); seal_controls(action); durable_controls(action);
     }
     std::cout << "actual OS storage HALT/REBOOT/POWEROFF selected-terminal action, ownership, exact barrier, ordering and sticky failure controls passed\n";
 }

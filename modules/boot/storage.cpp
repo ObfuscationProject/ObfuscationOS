@@ -17,6 +17,17 @@ void report(const char *text)
 {
     while (*text) ok_platform_console_write_char(*text++);
 }
+void report_unsigned(ok::u32 value)
+{
+    char digits[11]{};
+    ok::usize length = 0;
+    do
+    {
+        digits[length++] = static_cast<char>('0' + value % 10);
+        value /= 10;
+    } while (value && length < 10);
+    while (length) ok_platform_console_write_char(digits[--length]);
+}
 ok::fs::Ext4FileSystem root_filesystem;
 ok::fs::DeviceFileSystem device_filesystem;
 ok::fs::CpuSysFileSystem cpu_filesystem;
@@ -34,6 +45,14 @@ ok::driver::BlockDevice *journal_device{};
 ok::driver::BlockGeometry journal_geometry{};
 JournalRoot::Registry::Registration journal_registration{};
 bool journal_boot_complete{};
+// The durable root and its device, for the clean seal. The root stays a
+// borrowed mount: the kernel's /dev beneath it is borrowed too, so the root
+// cannot be detached; the seal freezes it in place (later writes fail).
+bool durable_root{};
+ok::fs::VirtualFileSystem *durable_vfs{};
+ok::driver::BlockDevice *durable_device{};
+ok::driver::BlockGeometry durable_geometry{};
+bool durable_boot_complete{};
 enum class StorageShutdownPhase : ok::u8 { idle, detaching_run, detaching_root, freezing, resetting, sealed, failed };
 StorageShutdownPhase storage_shutdown_phase{StorageShutdownPhase::idle};
 ok::ShutdownTicket storage_shutdown_ticket{};
@@ -69,9 +88,24 @@ ok::Status admit_shutdown_action(ok::SystemPowerAction action)
     return ok::arch::preflight_terminal_power_action(action);
 }
 
+ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem &vfs)
+{
+    if (!durable_boot_complete || durable_vfs != &vfs || !durable_device || !run_attachment.valid() ||
+        vfs.mode() != ok::fs::FileSystemMode::ext4_read_write)
+        return ok::Status::unsupported("clean shutdown requires the durable root and runtime mount");
+    const auto state = root_filesystem.durable_report();
+    if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
+        return ok::Status::unsupported("durable root is not open for a clean seal");
+    const auto geometry = durable_device->geometry();
+    if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != durable_geometry.block_count)
+        return ok::Status::unsupported("durable root block geometry changed");
+    return os::drivers::preflight_virtio_block_shutdown(*durable_device);
+}
+
 ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowerAction action)
 {
     if (auto status = admit_shutdown_action(action); !status) return status;
+    if (durable_root) return admit_durable_shutdown(vfs);
     if (!journal_constructed || !journal_boot_complete || journal_vfs != &vfs || !journal_device ||
         !journal_attachment.valid() || !run_attachment.valid() || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
         return ok::Status::unsupported("clean shutdown requires the original owned journalled root and runtime mount");
@@ -190,7 +224,7 @@ bool realtime_for_root(ok::u32 last_write_seconds)
     return true;
 }
 
-ok::Status mount_journalled_root(ok::driver::BlockDevice &disk, ok::fs::VirtualFileSystem &vfs,
+[[maybe_unused]] ok::Status mount_journalled_root(ok::driver::BlockDevice &disk, ok::fs::VirtualFileSystem &vfs,
                                   ok::u32 last_write_seconds)
 {
     if (journal_constructed)
@@ -279,14 +313,20 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
             report("OK_STORAGE source=archive reason=unrecognized-media\n");
         return mount_runtime_directory(vfs);
     }
-    const ok::u32 last_write_seconds = std::to_integer<ok::u32>(super[48]) |
+    [[maybe_unused]] const ok::u32 last_write_seconds = std::to_integer<ok::u32>(super[48]) |
         (std::to_integer<ok::u32>(super[49]) << 8) |
         (std::to_integer<ok::u32>(super[50]) << 16) |
         (std::to_integer<ok::u32>(super[51]) << 24);
-    // The journal bit selects an independently validated mount. Never pass a
-    // journalled disk to the legacy writer or fall back after mount failure.
-    if ((std::to_integer<ok::u8>(super[92]) & 0x04u) != 0)
+    const bool journalled = (std::to_integer<ok::u8>(super[92]) & 0x04u) != 0;
+#ifdef OK_JOURNAL_ROOT_MOUNTED_METADATA
+    // Retained qualification lane: the Linux-activated 1 KiB image on the
+    // bounded mounted-metadata provider, with its clean-seal shutdown.
+    if (journalled)
         return mount_journalled_root(*disk.value(), vfs, last_write_seconds);
+#endif
+    // The kernel selects its writer from the volume: a journal selects the
+    // durable profile (JBD2 ordered mode, replay at mount), no journal the
+    // legacy writer. Neither falls back to the other after a mount failure.
     // The kernel answers Linux stat only for ext4 metadata whose timestamps it
     // maintains, so an image with the musl userland needs a maintained root.
     // That policy needs an active realtime sample, physical or provisional;
@@ -297,16 +337,48 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
 #else
     constexpr bool maintained = false;
 #endif
-    const ok::fs::Ext4MountOptions options{true, maintained ? ok::fs::Ext4TimestampPolicy::maintained
-                                                            : ok::fs::Ext4TimestampPolicy::unqualified};
+    ok::fs::Ext4MountOptions options{true, maintained ? ok::fs::Ext4TimestampPolicy::maintained
+                                                      : ok::fs::Ext4TimestampPolicy::unqualified};
+    // A journalled root caches file pages in kernel frames (write-back) and
+    // batches operations; sync, fsync, size and age commit them.
+    options.page_memory = ok::fs::storage_page_memory();
     if (auto status = root_filesystem.mount(*disk.value(), options); !status.ok()) return status;
     if (auto status = vfs.mount("/", *root_filesystem.root()); !status.ok()) return status;
+    if (root_filesystem.durable_report().profile == ok::fs::Ext4WriterProfile::durable)
+    {
+        durable_root = true;
+        // An idle batch commits by age from the kernel's housekeeping pass.
+        ok::fs::set_storage_housekeeping(
+            [](void *, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
+        durable_vfs = &vfs;
+        durable_device = disk.value();
+        durable_geometry = disk.value()->geometry();
+    }
     vfs.set_mode(ok::fs::FileSystemMode::ext4_read_write);
-    report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n");
+    const auto durable = root_filesystem.durable_report();
+    if (durable.profile == ok::fs::Ext4WriterProfile::durable)
+    {
+        report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable");
+        report(durable.metadata_csum ? " csum=1" : " csum=0");
+        report(durable.dir_index ? " htree=1" : " htree=0");
+        report(" replayed=");
+        report_unsigned(durable.replayed_transactions);
+        report(" orphans=");
+        report_unsigned(durable.reclaimed_orphans);
+        report(durable.write_back ? " writeback=page-cache" : " writeback=none");
+        report("\n");
+    }
+    else
+    {
+        if (journalled) return ok::Status::fault("journalled ext4 root did not select the durable writer");
+        report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n");
+    }
 #ifdef OK_MAINTAINED_ROOT
     report(maintained ? "OK_ROOT_TIMESTAMPS policy=maintained\n" : "OK_ROOT_TIMESTAMPS policy=unqualified reason=no-clock\n");
 #endif
-    return mount_runtime_directory(vfs);
+    auto runtime = mount_runtime_directory(vfs);
+    if (runtime && durable_root) durable_boot_complete = true;
+    return runtime;
 }
 
 // These callbacks are serialized by the trusted boot-CPU coordinator. Storage
@@ -342,6 +414,21 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
     if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
     if (auto status = vfs.detach(run_attachment); !status) return storage_shutdown_fail(status);
     storage_shutdown_phase = StorageShutdownPhase::detaching_root;
+    if (durable_root)
+    {
+        // Durable root: commit, write every page home, empty the journal and
+        // clear needs_recovery; the volume stays mounted and refuses writes.
+        storage_shutdown_phase = StorageShutdownPhase::freezing;
+        if (auto status = root_filesystem.freeze_clean(); !status) return storage_shutdown_fail(status);
+        if (!root_filesystem.durable_report().frozen)
+            return storage_shutdown_fail(ok::Status::fault("durable root did not publish its clean seal"));
+        storage_shutdown_phase = StorageShutdownPhase::resetting;
+        if (auto status = os::drivers::stop_virtio_block_shutdown(*durable_device); !status)
+            return storage_shutdown_fail(status);
+        storage_shutdown_phase = StorageShutdownPhase::sealed;
+        report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
+        return {};
+    }
     if (auto status = vfs.detach(journal_attachment); !status) return storage_shutdown_fail(status);
     if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
     storage_shutdown_phase = StorageShutdownPhase::freezing;
