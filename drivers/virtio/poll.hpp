@@ -4,6 +4,7 @@
 #include "ok/smp/kernel_work.hpp"
 #include <atomic>
 #include <concepts>
+#include <string_view>
 
 namespace os::drivers::detail
 {
@@ -16,17 +17,35 @@ inline constexpr bool polling_selected = true;
 #else
 inline constexpr bool polling_selected = false;
 #endif
-// How long a submitted block request may stay with the device before the
-// driver declares it lost and retires the device. QEMU completes a request
-// only when its host I/O returns (a FLUSH is a host fdatasync), and on a
+// How long a submitted request may stay with the device before the driver
+// declares it lost: a block request, an entropy request or a network transmit
+// completion. QEMU completes a request only when its host side returns (a
+// block FLUSH is a host fdatasync; an entropy request reads the host's random
+// backend; a transmit hands the frame to the host network backend), and on a
 // loaded host that can stall for seconds while the guest's monotonic clock,
-// host time under TCG, keeps running. Retiring is permanent (the static queue
-// cannot be reused while a late DMA may still land) and the mounted ext4 then
-// refuses every write with EIO, so this deadline must bound only a device that
-// has stopped, not a slow one. The former 5 s request deadline failed the SMP
-// stress probe whenever a host flush stalled past it. 120 s is the stall at
-// which Linux's hung-task detector first reports a task blocked on I/O.
-inline constexpr ok::u64 block_request_deadline_ns = 120'000'000'000;
+// host time under TCG, keeps running. This deadline must bound only a device
+// that has stopped, not a slow one. A lost block or entropy request retires
+// its device for good (its static queue cannot be reused while a late DMA may
+// still land), and a mounted ext4 then refuses every write with EIO; the
+// former 5 s block deadline failed the SMP stress probe whenever a host flush
+// stalled past it. 120 s is the stall at which Linux's hung-task detector
+// first reports a task blocked on I/O. Probe and reset handshakes poll
+// registers a live device updates at once and keep their own short deadlines.
+inline constexpr ok::u64 request_deadline_ns = 120'000'000'000;
+// What a failed wait reports, naming the device and the wait.
+struct WaitSubject
+{
+    std::string_view regressed, timed_out;
+};
+inline constexpr WaitSubject block_request{"Virtio block monotonic clock regressed",
+                                           "Virtio block completion timed out"};
+inline constexpr WaitSubject block_reset{"Virtio block monotonic clock regressed", "Virtio block reset timed out"};
+inline constexpr WaitSubject entropy_request{"Virtio RNG monotonic clock regressed",
+                                             "Virtio RNG completion timed out"};
+inline constexpr WaitSubject entropy_reset{"Virtio RNG monotonic clock regressed", "Virtio RNG reset timed out"};
+inline constexpr WaitSubject network_transmit{"Virtio net monotonic clock regressed",
+                                              "Virtio net transmit completion timed out"};
+inline constexpr WaitSubject network_reset{"Virtio net monotonic clock regressed", "Virtio net reset timed out"};
 // Serialized boot-CPU polling. Completion wins a deadline tie; a clock error
 // is explicit. Iteration count and CPU speed are not elapsed-time measures.
 // Inside a free syscall (KERNEL_FREE: no kernel lock) every pass serves this
@@ -37,7 +56,7 @@ template <typename Ready, typename Clock>
         { ready() } -> std::same_as<bool>;
         { clock() } -> std::same_as<ok::Result<ok::u64>>;
     }
-ok::Status poll_until(Ready ready, Clock clock, ok::u64 start, ok::u64 timeout)
+ok::Status poll_until(const WaitSubject &subject, Ready ready, Clock clock, ok::u64 start, ok::u64 timeout)
 {
     for (;;)
     {
@@ -48,9 +67,9 @@ ok::Status poll_until(Ready ready, Clock clock, ok::u64 start, ok::u64 timeout)
         if (!now)
             return now.status();
         if (now.value() < start)
-            return ok::Status::fault("Virtio block monotonic clock regressed");
+            return ok::Status::fault(subject.regressed);
         if (now.value() - start >= timeout)
-            return ready() ? ok::Status::success() : ok::Status::fault("Virtio block completion timed out");
+            return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
     }
 }
 // Interrupt-driven completion: ready() is checked once, then again only after
@@ -72,7 +91,8 @@ template <typename Ready, typename Signalled, typename Clock, typename Wait>
         { clock() } -> std::same_as<ok::Result<ok::u64>>;
         { wait() } -> std::same_as<bool>;
     }
-ok::Status wait_until(Ready ready, Signalled signalled, Clock clock, ok::u64 start, ok::u64 timeout, Wait wait)
+ok::Status wait_until(const WaitSubject &subject, Ready ready, Signalled signalled, Clock clock, ok::u64 start,
+                      ok::u64 timeout, Wait wait)
 {
     for (bool check = true;; check = signalled())
     {
@@ -82,11 +102,11 @@ ok::Status wait_until(Ready ready, Signalled signalled, Clock clock, ok::u64 sta
         if (!now)
             return now.status();
         if (now.value() < start)
-            return ok::Status::fault("Virtio block monotonic clock regressed");
+            return ok::Status::fault(subject.regressed);
         if (now.value() - start >= timeout)
-            return ready() ? ok::Status::success() : ok::Status::fault("Virtio block completion timed out");
+            return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
         if (!wait())
-            return poll_until(ready, clock, start, timeout);
+            return poll_until(subject, ready, clock, start, timeout);
     }
 }
 // A bottom half's "the device's line fired" flag for a waiter. A bottom half

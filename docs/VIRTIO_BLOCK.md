@@ -49,12 +49,15 @@ device failed; subsequent requests cannot reuse its queue. The deadline bounds
 a device that has stopped, not a slow one: QEMU completes a request only when
 its host I/O returns (a FLUSH is a host `fdatasync`), and the guest's
 monotonic clock, host time under TCG, keeps running through a host stall. A
-request therefore waits up to 120 s (`detail::block_request_deadline_ns`);
+request therefore waits up to 120 s (`detail::request_deadline_ns`);
 probe and reset handshakes, which only poll device registers, keep 5 s. The
 former 5 s request deadline retired the disk whenever a host flush stalled
 past it, and the mounted ext4 then failed every later write with EIO (OS
-`docs/qualification/SMP_STRESS.md`). A device is writable only when it
-also supports FLUSH. The driver does not format a disk.
+`docs/qualification/SMP_STRESS.md`). The Virtio RNG driver, whose request
+waits on the host's random backend, uses the same request deadline and, like
+this driver, retires its single static queue when a request outlives it. A
+device is writable only when it also supports FLUSH. The driver does not
+format a disk.
 
 The driver runs one queue on the boot CPU. The kernel starts its interrupt
 service before it mounts the root, so the first request, which reads the
