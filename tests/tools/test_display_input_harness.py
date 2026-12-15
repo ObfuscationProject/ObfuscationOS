@@ -76,6 +76,18 @@ class SmpTests(unittest.TestCase):
                 harness.smp_checks(serial, 4)
 
 
+class InterjectionTests(unittest.TestCase):
+    def test_a_diagnostic_inside_a_client_line_is_removed_and_the_line_rejoined(self):
+        serial = (b"OK_INPUT_CLIENT ready devices=5\r\nO\r\nOK_NATIVE scope=hardware interrupt=preempted\r\n"
+                  b"K_INPUT_CLIENT scope=hardware device=virtio-input0\r\n")
+        self.assertEqual(harness.client_view(serial), b"OK_INPUT_CLIENT ready devices=5\r\n"
+                                                      b"OK_INPUT_CLIENT scope=hardware device=virtio-input0\r\n")
+
+    def test_a_diagnostic_between_lines_keeps_the_line_break(self):
+        serial = b"OK_SEAT_CLIENT displays=2\r\nOK_NATIVE scope=hardware timer=preempted\r\nOK_INPUT_CLIENT ready\r\n"
+        self.assertEqual(harness.client_view(serial), b"OK_SEAT_CLIENT displays=2\nOK_INPUT_CLIENT ready\r\n")
+
+
 class ScreendumpTests(unittest.TestCase):
     def write(self, width, height, pixel):
         handle = tempfile.NamedTemporaryFile(suffix=".ppm", delete=False)

@@ -139,6 +139,20 @@ def quadrant_colours(path: Path) -> dict[str, tuple[int, int, int]]:
     return result
 
 
+# One-shot kernel diagnostics (OK_NATIVE interrupt=/timer=) start a line of
+# their own, so with several CPUs one can land inside a line the client is
+# writing: "O\r\nOK_NATIVE ...\r\nK_INPUT_CLIENT ...". The client's line is
+# rejoined when the text after the diagnostic does not start a line itself.
+KERNEL_INTERJECTION = re.compile(rb"\r?\nOK_NATIVE scope=hardware (?:interrupt|timer)=[a-z_]+\r?\n")
+
+
+def client_view(data: bytes) -> bytes:
+    def rejoin(match: re.Match) -> bytes:
+        rest = data[match.end():match.end() + 3]
+        return b"\n" if rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
+    return KERNEL_INTERJECTION.sub(rejoin, data)
+
+
 def smp_checks(serial: bytes, cpus: int) -> dict:
     """The SMP requirements of a passing --smp run; raises on the first problem."""
     sync = re.findall(rb"OK_DRIVER_MODULE code_sync=(\S+) online_cpus=(\d+)", serial)
@@ -205,9 +219,9 @@ def main() -> int:
             start = len(serial)
             process.stdin.write(b"seatprobe\n")
             process.stdin.flush()
-            receive_until(lambda: re.search(rb"OK_INPUT_CLIENT ready devices=\d+\r?\n", serial[start:]) is not None,
+            receive_until(lambda: re.search(rb"OK_INPUT_CLIENT ready devices=\d+\r?\n", client_view(serial[start:])) is not None,
                           "the client's input wait")
-            transcript = serial[start:].decode(errors="replace")
+            transcript = client_view(serial[start:]).decode(errors="replace")
             displays = re.findall(r"OK_DISPLAY_CLIENT scope=hardware display=(\d+) device=(\S+) mode=(\d+)x(\d+) "
                                   r"present=pass vblank=pass event=pass blocking_read=pass poll=pass sequence=(\d+)", transcript)
             result["displays"] = [{"node": f"/dev/display{d[0]}", "device": d[1], "mode": f"{d[2]}x{d[3]}",
@@ -238,7 +252,7 @@ def main() -> int:
                     raise RuntimeError(f"{device} screendump is {checks[device]['size']}, expected {expected_size[device]}")
             result["screendumps"] = checks
             if b"OK_SEAT_CLIENT isolation=pass lease_busy=pass present_refused=pass map_refused=pass poll_refused=pass" \
-                    not in serial:
+                    not in client_view(bytes(serial)):
                 raise RuntimeError("isolation markers missing")
             inputs = set(re.findall(r"OK_INPUT_CLIENT device=(\S+) node=", transcript))
             expected_inputs = ({"virtio-input0"} | ({"ps2-keyboard0", "ps2-mouse0"} if args.arch in PS2 else set()) |
@@ -271,9 +285,9 @@ def main() -> int:
                     qmp.command("input-send-event", device="gpu1", events=[key("c", down)])
             if "usb-mouse0" in inputs:
                 motion("QEMU HID Mouse", 9, 4)
-            receive_until(lambda: b"OK_SEAT_CLIENT waiting_revoke\n" in serial[start:].replace(b"\r", b""),
+            receive_until(lambda: b"OK_SEAT_CLIENT waiting_revoke\n" in client_view(serial[start:]).replace(b"\r", b""),
                           "the client's revocation wait")
-            transcript = serial[start:].decode(errors="replace")
+            transcript = client_view(serial[start:]).decode(errors="replace")
             received = {name: (int(kind), int(code)) for name, kind, code in re.findall(
                 r"OK_INPUT_CLIENT scope=hardware device=(\S+) type=(\d+) code=(\d+) value=-?\d+ input=pass", transcript)}
             wanted = {"virtio-input0": (1, 30)}
@@ -295,10 +309,10 @@ def main() -> int:
                 qmp.command("input-send-event", device="gpu0", events=[key(qcode, False)])
             # Whole lines: the client's verdict and the kernel's report.
             receive_until(lambda: re.search(rb"OK_SEAT_CLIENT revoked=\S+ event=\S+ present_refused=\S+\r?\n",
-                                            serial[start:]) is not None and
+                                            client_view(serial[start:])) is not None and
                           re.search(rb"OK_SEAT_REVOKE scope=hardware reason=rescue-chord pid=\d+ rescue_input=\S+\r?\n",
-                                    serial[start:]) is not None, "the revocation")
-            transcript = serial[start:].decode(errors="replace")
+                                    client_view(serial[start:])) is not None, "the revocation")
+            transcript = client_view(serial[start:]).decode(errors="replace")
             if "OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass" not in transcript:
                 raise RuntimeError("the client did not see its lease revoked")
             revoke = re.search(r"OK_SEAT_REVOKE scope=hardware reason=rescue-chord pid=\d+ rescue_input=(\S+)", transcript)
@@ -313,7 +327,7 @@ def main() -> int:
                 result["rescue_reclaim"] = colours != QUADRANTS
                 if colours == QUADRANTS:
                     raise RuntimeError("ramfb still shows the client's buffer after the lease was revoked")
-            receive_until(lambda: b"oksh> " in serial[start + transcript.find("revoked=pass"):], "the prompt")
+            receive_until(lambda: b"oksh> " in client_view(serial[start:])[transcript.find("revoked=pass"):], "the prompt")
             if args.smp > 1:
                 # The report seatprobe's exit printed precedes the prompt.
                 result["smp"] = smp_checks(bytes(serial), args.smp)
