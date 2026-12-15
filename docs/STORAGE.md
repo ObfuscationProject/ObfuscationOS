@@ -8,12 +8,41 @@ use the embedded archive rescue root.
 
 ## Format and platform scope
 
-`rootfs-ext4` creates ext4 with 4 KiB blocks, 256-byte inodes, initialized inode
-tables and the explicit features `extent,filetype,sparse_super,large_file`.
-The first writer does not implement JBD2 journalling, metadata checksums,
-64-bit descriptors, directory indexes or symlink traversal. It supports inline extent mutation (four physical runs), sparse holes,
-regular files, hard links, rename and ordinary directories. See the Kernel's
-`docs/modules/ext4-storage.md` for bounds and on-disk checks.
+`rootfs-ext4` creates the **journalled** image: 4 KiB blocks, 256-byte inodes,
+initialised inode tables and journal, and the explicit features
+`has_journal,extent,filetype,sparse_super,large_file,metadata_csum,dir_index`
+with a 4 MiB internal journal (32 MiB image). The kernel mounts it with its
+durable writer: every operation is one JBD2 transaction in ordered mode, a
+mount replays committed transactions and reclaims orphans, and the writer
+keeps `metadata_csum`, grows extent trees and turns large directories into
+htrees (Kernel `docs/qualification/EXT4_DURABLE_WRITER.md`).
+
+`rootfs-ext4-legacy` keeps the previous **non-journalled** image
+(`extent,filetype,sparse_super,large_file`) for the retained qualification
+lanes; `rootfs-release` and the Linux stat fixture still use it. That writer
+does not implement journalling, checksums or directory indexes, supports
+inline extent mutation (four physical runs), sparse holes, regular files, hard
+links, rename and ordinary directories, and marks the volume unclean while
+dirty (Kernel `docs/modules/ext4-storage.md`).
+
+Image tools are explicit: configure `--e2fsprogs_build=DIR
+--e2fsprogs_manifest_sha256=HEX` to use the pinned e2fsprogs 1.47.2 host
+build, made once with
+
+```sh
+python3 tools/e2fsprogs.py build --archive /path/to/e2fsprogs-1.47.2.tar.xz --out /new/e2fsprogs-1.47.2
+```
+
+(the archive must match `ports/e2fsprogs/port.json` and the ledger pin; the
+command prints the manifest SHA-256). Without that option `mke2fs`, `e2fsck`
+and `debugfs` come from `PATH`. Guest root ownership and modes are applied
+with debugfs so libext2fs rewrites the inode checksums, then `e2fsck -fn`
+checks the image. No Linux kernel is involved.
+
+The Linux-activated 1 KiB journalled image (`rootfs-ext4-journalled`, pinned
+Linux image) and its bounded mounted-metadata provider with the clean-seal
+shutdown remain a separate retained lane: build the distribution with
+`--journal_root=mounted-metadata` to route journalled disks to it.
 
 Real Virtio disk transports cover all ten profiles: i386, x86_64, ARM32,
 AArch64, RV32, RV64, LoongArch, MIPS, MIPS64 and PPC. Malta uses its PCI host
@@ -48,10 +77,28 @@ recreates the generated image; it is not an upgrade operation for a data disk.
 For an installed toolchain without bundled QEMU, invoke the Python runner with
 `--qemu /usr/bin/qemu-system-...` and the same `--persist --interactive` flags.
 
-The non-journalled filesystem marks itself unclean before mutation and clean
-after successful synchronization when no unlinked open inode remains. After
-an interrupted write/session, repair offline with `e2fsck -f image` before
-mounting again. There is no automatic repair or crash-atomic guarantee.
+On the journalled image operations are atomic and commit in batches: after
+a crash or power cut the next boot replays the journal and reclaims unlinked
+open files, and lands on an operation boundary that ended a batch; no offline
+repair is needed. A batch commits on `sync` or any fsync (Notes calls fsync),
+after 32 mutating operations, after 5 s of age (the kernel's housekeeping pass
+checks once a second, also when the system is idle), and on memory or journal
+pressure; so up to one uncommitted batch can be lost.
+File data is cached in kernel pages and written back at each commit (data of
+new blocks before the commit, overwrites after it). `sync` also empties the
+journal and clears needs_recovery, so `e2fsck -fn` on a synced image is
+clean.
+
+`service-ctl halt`, `reboot` and `poweroff` run the storage preflight and
+clean seal: detach `/run`, then freeze the durable root in place (commit,
+write back, empty the journal, clear needs_recovery; later writes fail) and
+report `OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0
+writer=durable`.
+
+The legacy non-journalled filesystem marks itself unclean before mutation and
+clean after successful synchronization when no unlinked open inode remains.
+After an interrupted write/session on it, repair offline with `e2fsck -f
+image` before mounting again; it has no crash-atomic guarantee.
 
 ## Reproduce device/filesystem acceptance
 
@@ -69,3 +116,30 @@ and read+sync. It requires the real ext4
 mount marker, runs `e2fsck -fn` after each VM, and checks the saved bytes with
 `debugfs`, including shared inode identity, link counts and removal of old names. The original rootfs image is untouched; logs and a verified copy are
 written beneath `--out`. This is QEMU execution, not physical-board validation.
+
+## Journalled root: kill and replay
+
+```sh
+python3 scripts/test_durable_ext4.py --arch x86_64 \
+  --qemu /usr/bin/qemu-system-x86_64 \
+  --kernel build/x86_64/debug/distro/kernel.bin \
+  --rootfs build/x86_64/debug/rootfs.ext4.img \
+  --out build/x86_64/debug/durable
+```
+
+The baseline boot writes files, a hard link and a symlink and syncs; each of
+three rounds then types a burst of creates and kills QEMU after a seeded
+delay without syncing; batched creates survive as a prefix up to the last
+committed batch. Another boot creates three files and idles 9 s before the
+kill: housekeeping must have committed them by age. A final boot halts with
+`service-ctl halt`, which must seal the volume clean (no needs_recovery,
+empty journal) without a `sync`. With `--cpus N` the same gate boots N vCPUs; on x86_64, aarch64 and
+rv64 every kernel report must show N CPUs online, no lock violation and
+every lock-check counter 0, while the shell's file traffic reaches the
+durable writer through free (BKL-less) syscalls. The next boot must report `OK_STORAGE ...
+writer=durable ... replayed=N`, keep the baseline, show a prefix of the burst
+(creates are atomic and ordered), and leave `e2fsck -fn` clean after `sync`;
+debugfs must agree with the guest's listing. A QEMU kill keeps every write
+QEMU had issued; losing unflushed device caches is modelled by the Kernel's
+hosted power-cut matrix, not here. This is QEMU execution, not a physical
+power cut.

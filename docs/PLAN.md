@@ -293,13 +293,39 @@ Replace `tools/mkext4_journalled.py`'s pinned Linux kernel image with e2fsprogs
 `rootfs-ext4` output once kernel WT2.4 lands. Keep the non-journalled image as
 `rootfs-ext4-legacy` for the retained qualification lanes.
 
+Status on `fix/mkfs-e2fsprogs` (paired with kernel `feat/storage-durable`,
+module ABI 86 over smp-scaling's 85 and net-config's 84; admission refuses
+84, 85 and 87; see [storage](STORAGE.md)):
+- `tools/e2fsprogs.py` builds the pinned 1.47.2 host tools from the
+  ledger-pinned archive and admits a build only by its manifest hash
+  (`--e2fsprogs_build`, `--e2fsprogs_manifest_sha256`); `ports/e2fsprogs`
+  records the guest port as planned.
+- `rootfs-ext4` is the journalled durable image (has_journal, metadata_csum,
+  dir_index; guest metadata applied through debugfs, `e2fsck -fn` checked);
+  `rootfs-ext4-legacy` keeps the non-journalled image. No Linux kernel is used.
+- Boot mounts journalled disks with the kernel's durable writer;
+  `--journal_root=mounted-metadata` keeps the Linux-activated 1 KiB image and
+  its bounded provider (still built by `rootfs-ext4-journalled` with the
+  pinned Linux image) as a retained lane.
+- `scripts/test_durable_ext4.py`: kill/replay rounds on QEMU with an atomic
+  prefix check and `e2fsck -fn`; `test_persistent_ext4.py` runs on the
+  journalled image.
+- Open: the guest e2fsprogs port (configure recipe and guest run) and moving
+  the console-login product image off the Linux-activated lane.
+
 ### WT2.5 `feat/drivers-as-modules` (M)
+
+Consumes the kernel module loader at planned module ABI 87 (86 is
+storage-durable).
 
 Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
 against the module loader from kernel WT2.5; `distro_image` stops linking them
 statically. Exit: load / unload / unload-refusal tests on ten profiles.
 
 ### WT2.6 `feat/display-input-drivers` (L)
+
+Consumes the kernel display/input UAPI at planned module ABI 88 (87 is the
+module loader).
 
 virtio-gpu, virtio-input, ramfb, PS/2 and USB HID drivers move here from the
 kernel and are exposed through the display/input UAPI from kernel WT2.6; `seatd`

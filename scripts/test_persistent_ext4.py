@@ -15,7 +15,8 @@ from qemu_distro import command_for
 
 def guest(args, disk: Path, commands, logfile: Path):
     serial = bytearray()
-    process = subprocess.Popen(command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, 'none'),
+    process = subprocess.Popen(command_for(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, 'none',
+                                           native_profile=args.arch == 'ppc'),
                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert process.stdin is not None and process.stdout is not None
     def receive(predicate):

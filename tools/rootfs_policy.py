@@ -10,8 +10,14 @@ def require(value, message):
 class Ext4:
     """Bounded byte-level reader for the freshly composed supported ext4 subset."""
 
-    def __init__(self, payload):
+    # The journalled (durable) profile adds has_journal, dir_index and
+    # metadata_csum. This reader only reads it; metadata changes go through
+    # debugfs so libext2fs keeps every checksum valid.
+    JOURNALLED_FEATURES = (0x24, 0x42, 0x403)
+
+    def __init__(self, payload, journalled=False):
         self.data = bytearray(payload)
+        self.journalled = journalled
         require(len(self.data) >= 2048 and self.u16(1080) == 61267, 'ext4 superblock magic')
         exponent = self.u32(1048)
         require(exponent == 2, 'bounded supported raw ext4 block-size exponent before shifting')
@@ -21,7 +27,12 @@ class Ext4:
         self.per_group = self.u32(1064)
         self.inode_size = self.u16(1112)
         require(self.block == 4096 and self.inode_size == 256 and (self.per_group > 0) and (self.blocks * self.block == len(self.data)), 'exact supported composed volume dimensions')
-        require(self.u32(1116) == 0 and self.u32(1120) == 66 and (self.u32(1124) == 3), 'only explicit nonjournal extent/filetype/sparse-super/large-file feature set')
+        features = (self.u32(1116), self.u32(1120), self.u32(1124))
+        if journalled:
+            require(features == self.JOURNALLED_FEATURES,
+                    'only explicit journal/dir_index/metadata_csum durable feature set')
+        else:
+            require(features == (0, 66, 3), 'only explicit nonjournal extent/filetype/sparse-super/large-file feature set')
         self.descriptors = self.block
 
     def u16(self, offset):
@@ -136,7 +147,31 @@ class Ext4:
             expected = 40960 if path in symlinks else 32768 if path in files else 16384
             require(self.metadata(number)['mode'] & 61440 == expected, 'exact intended guest inode type: ' + path)
 
+    def plan(self, paths, policy, files, symlinks=None, *, hardlink_groups=()):
+        """Checks the inventory and returns {inode: (kind, mode)} without writing."""
+        require(set(paths) == set(policy), 'exact inode path inventory for the intended rootfs policy')
+        self.verify_types(paths, files, symlinks)
+        groups = {}
+        for path, number in paths.items():
+            groups.setdefault(number, set()).add(path)
+        aliases = {frozenset(names) for names in groups.values() if len(names) > 1}
+        require(aliases == set(hardlink_groups), 'no unapproved aliased inode in composed rootfs')
+        for number, names in groups.items():
+            metadata = self.metadata(number)
+            if len(names) > 1:
+                require(names <= files.keys() and len({policy[name] for name in names}) == 1,
+                        'fixture aliases require regular files with one metadata policy')
+            if metadata['mode'] & 61440 == 32768:
+                require(metadata['links'] == len(names), 'exact regular-file link inventory')
+        result = {}
+        for path, number in paths.items():
+            kind = self.metadata(number)['mode'] & 61440
+            require(kind in (16384, 32768, 40960), 'only intended directories, regular files and fast symlinks')
+            result[number] = (kind, policy[path])
+        return result
+
     def apply(self, paths, policy, files, symlinks=None, *, hardlink_groups=()):
+        require(not self.journalled, 'raw metadata patches would break journalled checksums')
         require(set(paths) == set(policy), 'exact inode path inventory for the intended rootfs policy')
         self.verify_types(paths, files, symlinks)
         groups = {}
@@ -191,8 +226,9 @@ def linux_stat_fixture_policy(staging):
     return modes, (frozenset(('/home/stat-file', '/home/stat-alias')),)
 
 
-def normalize_bootstrap_root(payload, staging, *, profile='bootstrap'):
-    staging = Path(staging)
+def _expectations(staging, profile):
+    """The staged inventory: expected bytes (None for directories), permission
+    policy (with the profile's overrides), fast symlink targets, hard links."""
     require(staging.is_dir() and (not staging.is_symlink()), 'ordinary staged root directory')
     require(profile in ('bootstrap', 'linux-stat-fixture-v1'), 'explicit supported rootfs metadata profile')
     overrides, hardlink_groups = (linux_stat_fixture_policy(staging)
@@ -229,7 +265,10 @@ def normalize_bootstrap_root(payload, staging, *, profile='bootstrap'):
             policy[name] = 448 if name in ('/home', '/root', '/var/log') else 1023 if name == '/tmp' else 493
         else:
             policy[name] = 384 if name in ('/etc/accounts.db', '/var/log/system.log', '/var/log/system.prev') else 493 if path.stat().st_mode & 73 else 420
-    image = Ext4(payload)
+    return expected, policy, overrides, symlinks, hardlink_groups
+
+
+def _admit(image, expected, symlinks):
     paths = image.paths()
     require(set(paths) == set(expected), 'exact staged and image path inventory')
     for name, content in expected.items():
@@ -238,14 +277,58 @@ def normalize_bootstrap_root(payload, staging, *, profile='bootstrap'):
         require(metadata['mode'] & 61440 == kind, 'same staged/image inode type')
         if content is not None:
             require(image.contents(paths[name]) == content, 'exact staged bytes before guest metadata policy')
-    files = {name: content for name, content in expected.items()
-             if content is not None and name not in symlinks}
-    policy.update(overrides)
-    result = image.apply(paths, policy, files, symlinks, hardlink_groups=hardlink_groups)
-    checked = Ext4(result)
+    return paths
+
+
+def _check(checked, paths, policy, expected):
     for name, number in paths.items():
         metadata = checked.metadata(number)
         require(metadata['uid'] == metadata['gid'] == 0 and metadata['mode'] & 4095 == policy[name], 'deterministic bootstrap guest owner and permission bytes')
         if expected[name] is not None:
             require(checked.contents(number) == expected[name], 'metadata policy preserves every native file byte')
+
+
+def normalize_bootstrap_root(payload, staging, *, profile='bootstrap'):
+    expected, policy, overrides, symlinks, hardlink_groups = _expectations(Path(staging), profile)
+    image = Ext4(payload)
+    paths = _admit(image, expected, symlinks)
+    files = {name: content for name, content in expected.items()
+             if content is not None and name not in symlinks}
+    policy.update(overrides)
+    result = image.apply(paths, policy, files, symlinks, hardlink_groups=hardlink_groups)
+    _check(Ext4(result), paths, policy, expected)
     return result
+
+
+class JournalledBootstrap:
+    """The same guest metadata policy for the journalled (durable) profile.
+
+    plan() admits the composed image and returns the debugfs commands that set
+    each inode's mode and owner (libext2fs rewrites the inode checksums);
+    verify() rereads the updated image and requires the policy and every byte.
+    """
+
+    def __init__(self, staging, profile='bootstrap'):
+        self.expected, self.policy, overrides, self.symlinks, self.groups = _expectations(Path(staging), profile)
+        self.overrides = overrides
+        self.paths = None
+
+    def plan(self, payload):
+        image = Ext4(payload, journalled=True)
+        self.paths = _admit(image, self.expected, self.symlinks)
+        files = {name: content for name, content in self.expected.items()
+                 if content is not None and name not in self.symlinks}
+        self.policy.update(self.overrides)
+        inodes = image.plan(self.paths, self.policy, files, self.symlinks, hardlink_groups=self.groups)
+        commands = []
+        for number, (kind, mode) in sorted(inodes.items()):
+            for field in ('uid', 'gid', 'uid_hi', 'gid_hi'):
+                commands.append(f'set_inode_field <{number}> {field} 0')
+            commands.append(f'set_inode_field <{number}> mode 0{kind | mode:o}')
+        return commands
+
+    def verify(self, payload):
+        require(self.paths is not None, 'plan before verify')
+        checked = Ext4(payload, journalled=True)
+        require(checked.paths() == self.paths, 'debugfs metadata changes kept every inode identity')
+        _check(checked, self.paths, self.policy, self.expected)
