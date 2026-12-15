@@ -1,0 +1,456 @@
+"""Hosted tests of the WT3.4 package format and manager (scope=model: no
+guest, the host file system stands in for the durable root).
+
+- tools/okpkg.py: Ed25519 against RFC 8032 vectors (and the `cryptography`
+  module when present), package and index round trips, malformed inputs;
+- lib/okpkg in C (tests/packages/okpkg_cli.c, ASan and UBSan): SHA-512 and
+  Ed25519 against the Python reference, the same accept/refuse decisions on
+  packages, manifests, indexes, versions and paths;
+- apps/pkg built for the host: install, upgrade, rollback, remove, verify,
+  every refusal (signature, hash, untrusted key, architecture, replayed
+  serial, export conflict, downgrade), a fault at every transaction step
+  followed by `recover` with the store invariants checked, and `bootstrap`.
+
+Guest execution is scripts/test_packages.py and scripts/test_installer.py
+(docs/qualification/PACKAGES.md).
+"""
+import hashlib
+import os
+import random
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+import okpkg  # noqa: E402
+
+LIBRARY = sorted(str(p) for p in (ROOT / "lib/okpkg/src").glob("*.c")) + [str(ROOT / "lib/netproto/src/sha256.c")]
+FLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-Wconversion",
+         "-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fno-omit-frame-pointer",
+         "-I" + str(ROOT / "lib/okpkg/include"), "-I" + str(ROOT / "lib/netproto/include")]
+ARCH = "x86_64"
+
+# RFC 8032 section 7.1, tests 1-3: secret, public, message, signature.
+RFC8032 = [
+    ("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+     "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a", "",
+     "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"),
+    ("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+     "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c", "72",
+     "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"),
+    ("c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+     "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025", "af82",
+     "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"),
+]
+
+
+def make_tree(base: Path, files: dict[str, bytes | str], links: dict[str, str] = None) -> Path:
+    base.mkdir(parents=True)
+    base.chmod(0o755)
+    for relative, data in files.items():
+        path = base / relative
+        for parent in reversed(path.relative_to(base).parents[:-1]):
+            (base / parent).mkdir(exist_ok=True)
+            (base / parent).chmod(0o755)
+        path.write_bytes(data.encode() if isinstance(data, str) else data)
+        path.chmod(0o755 if relative.startswith("bin/") else 0o644)
+    for relative, target in (links or {}).items():
+        (base / relative).symlink_to(target)
+    return base
+
+
+class PythonFormat(unittest.TestCase):
+    def test_rfc8032_vectors(self):
+        for secret, public, message, signature in RFC8032:
+            secret, message = bytes.fromhex(secret), bytes.fromhex(message)
+            self.assertEqual(okpkg.public_key(secret).hex(), public)
+            self.assertEqual(okpkg.sign(secret, message).hex(), signature)
+            self.assertTrue(okpkg.verify(bytes.fromhex(public), message, bytes.fromhex(signature)))
+            self.assertFalse(okpkg.verify(bytes.fromhex(public), message + b"x", bytes.fromhex(signature)))
+
+    def test_against_cryptography_module(self):
+        try:
+            from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+        except ImportError:
+            self.skipTest("cryptography module not installed")
+        rng = random.Random(5)
+        for size in (0, 1, 63, 64, 200, 1000):
+            secret = bytes(rng.randrange(256) for _ in range(32))
+            message = bytes(rng.randrange(256) for _ in range(size))
+            self.assertEqual(okpkg.sign(secret, message), Ed25519PrivateKey.from_private_bytes(secret).sign(message))
+
+    def test_non_canonical_s_is_refused(self):
+        secret, public, message, signature = RFC8032[1]
+        signature = bytes.fromhex(signature)
+        s = int.from_bytes(signature[32:], "little") + okpkg._L
+        forged = signature[:32] + s.to_bytes(32, "little")
+        self.assertFalse(okpkg.verify(bytes.fromhex(public), bytes.fromhex(message), forged))
+
+    def test_package_round_trip(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = make_tree(Path(temp) / "t", {"bin/tool": "x", "share/tool/data": "y" * 5000},
+                             {"bin/alias": "tool"})
+            blob = okpkg.pack("tool", "1.2.3-4", ARCH, "store", tree, ["bin/tool", "bin/alias"], "a tool")
+            info = okpkg.parse(blob)
+            self.assertEqual((info["name"], info["version"], info["summary"]), ("tool", "1.2.3-4", "a tool"))
+            self.assertEqual(info["exports"], ["bin/tool", "bin/alias"])
+            self.assertEqual([e["path"] for e in info["entries"]],
+                             ["bin", "bin/alias", "bin/tool", "share", "share/tool", "share/tool/data"])
+
+    def test_pack_refusals(self):
+        with tempfile.TemporaryDirectory() as temp:
+            tree = make_tree(Path(temp) / "t", {"bin/tool": "x"}, {"bin/out": "../../etc"})
+            with self.assertRaisesRegex(ValueError, "stay inside"):
+                okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
+            os.unlink(tree / "bin/out")
+            (tree / "bin/tool").chmod(0o4755)
+            with self.assertRaisesRegex(ValueError, "file mode"):
+                okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
+            (tree / "bin/tool").chmod(0o755)
+            for name, version, export in (("Tool", "1.0", []), ("tool", "1.x", []), ("tool", "1.0", ["share/x"])):
+                with self.assertRaises(ValueError):
+                    okpkg.pack(name, version, ARCH, "store", tree, export)
+            with self.assertRaises(ValueError):
+                okpkg.pack("tool", "1.0", ARCH, "system", tree, ["bin/tool"])
+            (tree / ("x" * 32)).write_text("long")
+            with self.assertRaisesRegex(ValueError, "component"):
+                okpkg.pack("tool", "1.0", ARCH, "store", tree, [])
+
+    def test_version_order(self):
+        ordered = ["0.9", "1.0", "1.0-1", "1.0.1", "1.2", "1.10", "2", "2.0.0.1", "10.0"]
+        for a, b in zip(ordered, ordered[1:]):
+            self.assertLess(okpkg.version_key(a), okpkg.version_key(b), (a, b))
+        self.assertEqual(okpkg.version_key("1.0"), okpkg.version_key("1.0.0"))
+
+
+def build_repo(base: Path, secret: bytes, serial: int, versions: dict[str, dict], name: str = "greet",
+               arch: str = ARCH) -> Path:
+    repo = base
+    repo.mkdir(parents=True)
+    for version, spec in versions.items():
+        tree = make_tree(base.parent / f"tree-{repo.name}-{name}-{version}", spec["files"], spec.get("links"))
+        blob = okpkg.pack(name, version, arch, spec.get("layout", "store"), tree, spec.get("exports", []))
+        (repo / okpkg.package_filename(name, version)).write_bytes(blob)
+    okpkg.write_index(repo, arch, serial, secret)
+    return repo
+
+
+GREET = {
+    "1.0": {"files": {"bin/greet": "#!/bin/sh\necho greet 1.0\n", "share/greet/VERSION": "1.0\n"},
+            "exports": ["bin/greet"]},
+    "2.0": {"files": {"bin/greet": "#!/bin/sh\necho greet 2.0\n", "share/greet/VERSION": "2.0\n"},
+            "links": {"bin/greet-extra": "greet"}, "exports": ["bin/greet", "bin/greet-extra"]},
+}
+
+
+@unittest.skipUnless(shutil.which("cc"), "host C compiler required")
+class HostedPackages(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory(prefix="okpkg-")
+        base = Path(cls.temp.name)
+        cls.cli_path = base / "okpkg_cli"
+        cls.pkg = base / "pkg"
+        subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
+                       check=True)
+        subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
+                        "-o", str(cls.pkg)], check=True)
+        cls.secret = bytes(range(32))
+        cls.public = okpkg.public_key(cls.secret)
+        cls.keys = base / "keys"
+        cls.keys.mkdir()
+        (cls.keys / f"{okpkg.key_id(cls.public)}.pub").write_text(cls.public.hex() + "\n")
+        cls.repo1 = build_repo(base / "repo1", cls.secret, 1, {"1.0": GREET["1.0"]})
+        cls.repo2 = build_repo(base / "repo2", cls.secret, 2, GREET)
+        cls.repo3 = build_repo(base / "repo3", cls.secret, 3, {**GREET, "3.0": GREET["1.0"]})
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.work = Path(tempfile.mkdtemp(dir=self.temp.name))
+        self.root = self.work / "root"
+        self.root.mkdir()
+
+    def cli(self, *args) -> str:
+        return subprocess.run([str(self.cli_path), *map(str, args)], capture_output=True, text=True,
+                              check=True).stdout.strip()
+
+    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None):
+        command = [str(self.pkg), "-R", str(self.root), "-K", str(keys or self.keys)]
+        if repo:
+            command += ["-r", str(repo)]
+        result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True)
+        if ok and result.returncode:
+            self.fail(f"pkg {args} failed: {result.stdout}{result.stderr}")
+        if not ok and result.returncode == 0:
+            self.fail(f"pkg {args} unexpectedly succeeded: {result.stdout}")
+        return result
+
+    def state(self, name: str = "greet") -> tuple:
+        store = self.root / "var/pkg/store" / name
+
+        def target(link):
+            return os.readlink(store / link) if (store / link).is_symlink() else None
+        exports = sorted(p.name for p in (self.root / "usr/pkg/bin").iterdir()) if (self.root / "usr/pkg/bin").exists() else []
+        versions = sorted(p.name for p in store.iterdir() if not p.is_symlink()) if store.exists() else []
+        return target("cur"), target("prev"), exports, versions
+
+    def greet(self) -> str:
+        return (self.root / "usr/pkg/bin/greet").read_text().split()[-1]
+
+    def assert_consistent(self):
+        """No transaction left, no staging trees, verify passes, exports follow cur."""
+        self.assertFalse((self.root / "var/pkg/txn").exists())
+        cur, prev, exports, versions = self.state()
+        self.assertFalse([v for v in versions if not okpkg.VERSION.fullmatch(v)], versions)
+        self.assertEqual(sorted(v for v in (cur, prev) if v), versions)
+        if cur:
+            expected = sorted(e[4:] for e in GREET[cur]["exports"]) if cur in GREET else ["greet"]
+            self.assertEqual(exports, expected)
+            for name in exports:
+                self.assertEqual(os.readlink(self.root / "usr/pkg/bin" / name),
+                                 f"../../../var/pkg/store/greet/cur/files/bin/{name}")
+            self.assertIn("result=ok", self.run_pkg("verify").stdout)
+
+    # lib/okpkg -------------------------------------------------------------------
+
+    def test_sha512_matches_hashlib(self):
+        rng = random.Random(1)
+        for size in (0, 1, 111, 112, 127, 128, 129, 255, 1000, 70000):
+            data = bytes(rng.randrange(256) for _ in range(size))
+            path = self.work / f"d{size}"
+            path.write_bytes(data)
+            self.assertEqual(self.cli("sha512", path), hashlib.sha512(data).hexdigest(), size)
+
+    def test_ed25519_matches_reference(self):
+        rng = random.Random(2)
+        for _, public, message, signature in RFC8032:
+            path = self.work / "m"
+            path.write_bytes(bytes.fromhex(message))
+            self.assertEqual(self.cli("verify", public, signature, path), "valid")
+        for size in (0, 5, 100, 4096):
+            secret = bytes(rng.randrange(256) for _ in range(32))
+            message = bytes(rng.randrange(256) for _ in range(size))
+            public, signature = okpkg.public_key(secret), okpkg.sign(secret, message)
+            path = self.work / "m"
+            path.write_bytes(message)
+            self.assertEqual(self.cli("verify", public.hex(), signature.hex(), path), "valid")
+            for flip in (0, 31, 32, 63):
+                bad = bytearray(signature)
+                bad[flip] ^= 0x40
+                self.assertEqual(self.cli("verify", public.hex(), bytes(bad).hex(), path), "invalid")
+            if size:
+                path.write_bytes(message[:-1] + bytes([message[-1] ^ 1]))
+                self.assertEqual(self.cli("verify", public.hex(), signature.hex(), path), "invalid")
+            s = int.from_bytes(signature[32:], "little") + okpkg._L
+            if s < 2 ** 256:
+                path.write_bytes(message)
+                forged = signature[:32] + s.to_bytes(32, "little")
+                self.assertEqual(self.cli("verify", public.hex(), forged.hex(), path), "invalid")
+
+    def test_parsers_agree_with_reference(self):
+        good = (self.repo2 / "greet-2.0.okpkg").read_bytes()
+        self.assertEqual(self.cli("package", self.repo2 / "greet-2.0.okpkg"), "ok greet 2.0 6 2")
+        manifest_end = good.index(b"end\n") + 4
+        header = good.index(b"\n", len(okpkg.MAGIC)) + 1
+        text = good[header:manifest_end].decode()
+
+        def variant(new_text: str, payload: bytes = None) -> bytes:
+            body = new_text.encode()
+            return okpkg.MAGIC + f"manifest {len(body)}\n".encode() + body + (good[manifest_end:] if payload is None else payload)
+        cases = {
+            "truncated payload": variant(text, good[manifest_end:-1]),
+            "extra payload": variant(text, good[manifest_end:] + b"x"),
+            "flipped payload": variant(text, good[manifest_end:-1] + bytes([good[-1] ^ 1])),
+            "unsorted": variant(text.replace("dir bin 0755\n", "").replace("dir share 0755\n", "dir share 0755\ndir bin 0755\n")),
+            "dot-dot": variant(text.replace("share/greet/VERSION", "share/../VERSION")),
+            "escaping symlink": variant(text.replace("symlink bin/greet-extra greet", "symlink bin/greet-extra ../../x")),
+            "setuid": variant(text.replace("0755 ", "4755 ", 1).replace("file bin/greet 0755", "file bin/greet 4755")),
+            "export outside bin": variant(text.replace("export bin/greet-extra", "export share/greet/VERSION")),
+            "entry after export": variant(text.replace("end\n", "dir zz 0755\nend\n")),
+            "no end": variant(text.replace("end\n", "")),
+            "duplicate": variant(text.replace("dir share 0755\n", "dir share 0755\ndir share 0755\n")),
+            "missing parent": variant(text.replace("dir share/greet 0755\n", "")),
+            "bad magic": b"OKPKG 2\n" + good[len(okpkg.MAGIC):],
+        }
+        for label, blob in cases.items():
+            path = self.work / "bad.okpkg"
+            path.write_bytes(blob)
+            with self.assertRaises(ValueError, msg=label):
+                okpkg.parse(blob)
+            self.assertTrue(self.cli("package", path).startswith("error "), label)
+        index = (self.repo2 / "INDEX").read_text()
+        (self.work / "INDEX").write_text(index)
+        self.assertEqual(self.cli("index", self.work / "INDEX"), f"ok {ARCH} 2 2")
+        for label, bad in {"serial 0": index.replace("serial 2", "serial 0"),
+                           "file name": index.replace("greet-2.0.okpkg", "other.okpkg"),
+                           "duplicate": index.replace("end\n", index.splitlines()[3] + "\nend\n"),
+                           "no end": index.replace("end\n", "")}.items():
+            (self.work / "INDEX").write_text(bad)
+            self.assertTrue(self.cli("index", self.work / "INDEX").startswith("error "), label)
+
+    def test_versions_paths_names(self):
+        ordered = ["0.9", "1.0", "1.0-1", "1.0.1", "1.2", "1.10", "2", "2.0.0.1", "10.0"]
+        for a, b in zip(ordered, ordered[1:]):
+            self.assertEqual(self.cli("vercmp", a, b), "-1")
+            self.assertEqual(self.cli("vercmp", b, a), "1")
+        self.assertEqual(self.cli("vercmp", "1.0", "1.0.0"), "0")
+        for version in ("1", "1.2.3.4-5", "99999.0"):
+            self.assertEqual(self.cli("check-version", version), "valid")
+            self.assertTrue(okpkg.VERSION.fullmatch(version))
+        for version in ("", "1.", ".1", "1.2.3.4.5", "1-", "a", "123456", "1-12345"):
+            self.assertEqual(self.cli("check-version", version), "invalid", version)
+            self.assertFalse(okpkg.VERSION.fullmatch(version))
+        for path in ("a", "a/b.c", "x" * 31):
+            self.assertEqual(self.cli("check-path", path), "valid")
+        for path in ("/a", "a/", "a//b", "a/./b", "../a", "x" * 32, "a b", "a\\b"):
+            self.assertEqual(self.cli("check-path", path), "invalid", path)
+            with self.assertRaises(ValueError):
+                okpkg.check_path(path)
+        self.assertEqual(self.cli("check-name", "lib-c++_2"), "valid")
+        for name in ("", "Upper", "-x", "x" * 25):
+            self.assertEqual(self.cli("check-name", name), "invalid")
+
+    def test_formatter(self):
+        self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
+
+    # apps/pkg ----------------------------------------------------------------------
+
+    def test_install_upgrade_rollback_remove(self):
+        self.assertIn("version=1.0 from=- serial=1", self.run_pkg("install", "greet", repo=self.repo1).stdout)
+        self.assertEqual(self.greet(), "1.0")
+        self.assertEqual(self.state(), ("1.0", None, ["greet"], ["1.0"]))
+        self.assert_consistent()
+        self.assertIn("state=unchanged", self.run_pkg("install", "greet", repo=self.repo1).stdout)
+        self.assertIn("version=2.0 from=1.0 serial=2", self.run_pkg("upgrade", repo=self.repo2).stdout)
+        self.assertEqual(self.state(), ("2.0", "1.0", ["greet", "greet-extra"], ["1.0", "2.0"]))
+        self.assertEqual((self.root / "usr/pkg/bin/greet-extra").read_text().split()[-1], "2.0")
+        self.assert_consistent()
+        self.assertIn("state=current", self.run_pkg("upgrade", repo=self.repo2).stdout)
+        self.assertIn("version=1.0 from=2.0", self.run_pkg("rollback", "greet").stdout)
+        self.assertEqual(self.state(), ("1.0", "2.0", ["greet"], ["1.0", "2.0"]))
+        self.assert_consistent()
+        self.assertIn("version=2.0 from=1.0", self.run_pkg("rollback", "greet").stdout)
+        self.assert_consistent()
+        # Upgrading past two versions keeps only cur and prev unpacked.
+        self.run_pkg("upgrade", repo=self.repo3)
+        self.assertEqual(self.state(), ("3.0", "2.0", ["greet"], ["2.0", "3.0"]))
+        self.assert_consistent()
+        listing = self.run_pkg("list").stdout
+        self.assertIn("OK_PKG_LIST name=greet version=3.0 previous=2.0 layout=store", listing)
+        self.assertIn("previous 2.0", self.run_pkg("info", "greet").stdout)
+        self.assertIn("op=remove name=greet version=3.0", self.run_pkg("remove", "greet").stdout)
+        self.assertEqual(self.state(), (None, None, [], []))
+        self.assertEqual((self.root / "var/pkg/serial").read_text(), "3\n")
+
+    def test_refusals(self):
+        def refused(*args, repo=None, keys=None, message=""):
+            result = self.run_pkg(*args, repo=repo, ok=False, keys=keys)
+            self.assertIn(message, result.stderr)
+        bad_sig = self.work / "badsig"
+        shutil.copytree(self.repo2, bad_sig)
+        (bad_sig / "INDEX").write_text((bad_sig / "INDEX").read_text().replace("serial 2", "serial 9"))
+        refused("install", "greet", repo=bad_sig, message="index signature does not verify")
+        bad_hash = self.work / "badhash"
+        shutil.copytree(self.repo2, bad_hash)
+        blob = bytearray((bad_hash / "greet-2.0.okpkg").read_bytes())
+        blob[-1] ^= 1
+        (bad_hash / "greet-2.0.okpkg").write_bytes(bytes(blob))
+        refused("install", "greet=2.0", repo=bad_hash, message="differs from the signed index")
+        other = self.work / "otherkeys"
+        other.mkdir()
+        refused("install", "greet", repo=self.repo1, keys=other, message="untrusted key")
+        wrong_arch = build_repo(self.work / "arch", self.secret, 1, {"1.0": GREET["1.0"]}, arch="arm32")
+        refused("install", "greet", repo=wrong_arch, message="index is for arm32")
+        refused("install", "missing", repo=self.repo1, message="is not in the repository")
+        self.run_pkg("install", "greet=1.0", repo=self.repo2)
+        refused("upgrade", repo=self.repo1, message="older than the accepted serial 2")
+        self.run_pkg("upgrade", repo=self.repo2)
+        refused("install", "greet=1.0", repo=self.repo2, message="use rollback")
+        self.run_pkg("rollback", "greet")
+        self.run_pkg("remove", "greet")
+        refused("rollback", "greet", message="is not installed")
+        self.run_pkg("install", "greet=1.0", repo=self.repo2)
+        refused("rollback", "greet", message="no previous version")
+        # An export name taken by a foreign file or another package.
+        (self.root / "usr/pkg/bin/greet-extra").write_text("foreign")
+        refused("upgrade", repo=self.repo2, message="is not a package export")
+        self.assertEqual(self.state()[0], "1.0")
+        self.assert_consistent_after_foreign()
+        squatter = build_repo(self.work / "squat", self.secret, 2, {"1.0": GREET["1.0"]}, name="other")
+        refused("install", "other", repo=squatter, message="is exported by greet")
+
+    def assert_consistent_after_foreign(self):
+        self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.assertIn("result=ok", self.run_pkg("verify").stdout)
+
+    def test_fault_at_every_step_recovers(self):
+        """A fault before the commit point (the rename of cur) is undone by
+        recover, one after it is completed; the operation then repeats."""
+        operations = {
+            "install": ([], ("install", "greet"), self.repo1, (None, None), ("1.0", None)),
+            "upgrade": ([(("install", "greet=1.0"), self.repo1)], ("upgrade",), self.repo2,
+                        ("1.0", None), ("2.0", "1.0")),
+            "rollback": ([(("install", "greet=1.0"), self.repo1), (("upgrade",), self.repo2)],
+                         ("rollback", "greet"), None, ("2.0", "1.0"), ("1.0", "2.0")),
+        }
+        for label, (setup, args, repo, before, after) in operations.items():
+            for step in ("extracted", "journal", "exports", "prev", "flip", "cleanup"):
+                if label == "rollback" and step == "extracted":
+                    continue  # rollback unpacks nothing
+                with self.subTest(operation=label, step=step):
+                    shutil.rmtree(self.root)
+                    self.root.mkdir()
+                    for setup_args, setup_repo in setup:
+                        self.run_pkg(*setup_args, repo=setup_repo)
+                    self.assertEqual(self.state()[:2], before)
+                    result = self.run_pkg("--fault", step, *args, repo=repo, ok=False)
+                    self.assertIn(f"OK_PKG_FAULT step={step}", result.stdout)
+                    self.assertTrue((self.root / "var/pkg/txn").exists() or step == "extracted")
+                    recovered = self.run_pkg("recover").stdout
+                    committed = step in ("flip", "cleanup")
+                    expected = "action=forward" if committed else "state=clean" if step == "extracted" else "action=back"
+                    self.assertIn(expected, recovered)
+                    self.assertEqual(self.state()[:2], after if committed else before)
+                    if not committed:
+                        self.run_pkg(*args, repo=repo)
+                    self.assertEqual(self.state()[:2], after)
+                    self.assert_consistent()
+
+    def test_bootstrap_lays_down_system_packages(self):
+        tree = {"init": "init", "bin/sh": "shell", "etc/os-release": "NAME=test\n"}
+        system = build_repo(self.work / "system", self.secret, 4,
+                            {"0.1.0": {"files": tree, "layout": "system"}}, name="base")
+        greet = system / "greet-1.0.okpkg"
+        shutil.copyfile(self.repo1 / "greet-1.0.okpkg", greet)
+        okpkg.write_index(system, ARCH, 4, self.secret)
+        self.run_pkg("install", "greet", repo=system, ok=True)  # store packages still install normally
+        shutil.rmtree(self.root)
+        self.root.mkdir()
+        (self.root / "tmp").mkdir()
+        (self.root / "tmp").chmod(0o1777)
+        output = self.run_pkg("bootstrap", repo=system).stdout
+        self.assertIn("OK_PKG op=bootstrap name=base version=0.1.0", output)
+        self.assertEqual((self.root / "etc/os-release").read_text(), "NAME=test\n")
+        self.assertIn("OK_PKG_LIST name=base version=0.1.0 previous=- layout=system", self.run_pkg("list").stdout)
+        self.assertEqual((self.root / "var/pkg/serial").read_text(), "4\n")
+        self.run_pkg("bootstrap", repo=system, ok=False)
+        self.run_pkg("install", "greet", repo=system)
+        self.assertEqual(self.greet(), "1.0")
+        fresh = self.work / "fresh"
+        fresh.mkdir()
+        (fresh / "init").write_text("existing")
+        result = subprocess.run([str(self.pkg), "-R", str(fresh), "-K", str(self.keys), "-r", str(system),
+                                 "bootstrap"], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("create", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
