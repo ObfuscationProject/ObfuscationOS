@@ -7,6 +7,7 @@
 #ifndef OKPKG_OKPKG_H
 #define OKPKG_OKPKG_H
 
+#include <stdarg.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -102,5 +103,10 @@ int okpkg_parse_signature(const char *text, size_t size, char key_id[17], uint8_
 /* The first 8 bytes of SHA-256(public key) as 16 lower-case hex digits. */
 void okpkg_key_id(const uint8_t public_key[32], char key_id[17]);
 int okpkg_parse_hex(const char *text, size_t digits, uint8_t *out);
+
+/* snprintf for %s %c %d %u %lu %zu %% only (no stdio, no floating point):
+ * returns the full length; the output is truncated and NUL-terminated. */
+size_t okpkg_vformat(char *out, size_t capacity, const char *format, va_list args);
+size_t okpkg_format(char *out, size_t capacity, const char *format, ...);
 
 #endif

@@ -3,7 +3,6 @@
 #include <okpkg/okpkg.h>
 #include <netproto/netproto.h>
 #include <stdarg.h>
-#include <stdio.h>
 #include <string.h>
 
 static const char package_magic[] = "OKPKG 1\n";
@@ -14,7 +13,7 @@ static int fail(char *error, size_t size, const char *format, ...)
     if (error && size) {
         va_list args;
         va_start(args, format);
-        vsnprintf(error, size, format, args);
+        okpkg_vformat(error, size, format, args);
         va_end(args);
     }
     return -1;
@@ -391,7 +390,7 @@ int okpkg_parse_index(const char *text, size_t size, struct okpkg_index *index, 
             if (!strcmp(fields[2], "store")) row->layout = OKPKG_LAYOUT_STORE;
             else if (!strcmp(fields[2], "system")) row->layout = OKPKG_LAYOUT_SYSTEM;
             else return fail(error, error_size, "bad index layout on line %u", number + 1);
-            snprintf(expected, sizeof(expected), "%s-%s.okpkg", row->name, row->version);
+            okpkg_format(expected, sizeof(expected), "%s-%s.okpkg", row->name, row->version);
             if (strcmp(expected, row->file)) return fail(error, error_size, "index file name differs: %s", row->file);
             for (size_t r = 0; r < index->count; ++r)
                 if (!strcmp(index->rows[r].name, row->name) && !strcmp(index->rows[r].version, row->version))

@@ -35,7 +35,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdarg.h>
-#include <stdio.h>
+#include <stdio.h> /* rename() only: output never uses stdio */
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
@@ -59,14 +59,38 @@ static struct okpkg_index index_loaded;
 
 /* ---- utilities ------------------------------------------------------------- */
 
+static void emit(int fd, const char *prefix, const char *format, va_list args)
+{
+    char line[1024];
+    size_t used = okpkg_format(line, sizeof(line), "%s", prefix);
+    size_t length = okpkg_vformat(line + used, sizeof(line) - used, format, args);
+    used = used + length >= sizeof(line) ? sizeof(line) - 1 : used + length;
+    const char *p = line;
+    while (used) {
+        ssize_t n = write(fd, p, used);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return;
+        p += n;
+        used -= (size_t)n;
+    }
+}
+
+/* stdout lines; the package tools use no stdio (see lib/okpkg/src/text.c). */
+static void out(const char *format, ...)
+{
+    va_list args;
+    va_start(args, format);
+    emit(STDOUT_FILENO, "", format, args);
+    va_end(args);
+}
+
 static int error(const char *format, ...)
 {
     va_list args;
-    fputs("pkg: error: ", stderr);
     va_start(args, format);
-    vfprintf(stderr, format, args);
+    emit(STDERR_FILENO, "pkg: error: ", format, args);
     va_end(args);
-    fputc('\n', stderr);
+    (void)!write(STDERR_FILENO, "\n", 1);
     return -1;
 }
 
@@ -74,22 +98,20 @@ static int fault(const char *step)
 {
     if (!fault_step || strcmp(fault_step, step)) return 0;
     sync();
-    printf("OK_PKG_FAULT step=%s\n", step);
-    fflush(stdout);
+    out("OK_PKG_FAULT step=%s\n", step);
     _exit(99);
 }
 
 /* ROOT + formatted absolute path. */
-static int rpath(char *out, const char *format, ...)
+static int rpath(char *result, const char *format, ...)
 {
     char relative[PATH_CAPACITY];
     va_list args;
     va_start(args, format);
-    int n = vsnprintf(relative, sizeof(relative), format, args);
+    size_t n = okpkg_vformat(relative, sizeof(relative), format, args);
     va_end(args);
-    if (n < 0 || (size_t)n >= sizeof(relative)) return error("path too long");
-    n = snprintf(out, PATH_CAPACITY, "%s%s", root, relative);
-    if (n < 0 || n >= PATH_CAPACITY) return error("path too long");
+    if (n >= sizeof(relative)) return error("path too long");
+    if (okpkg_format(result, PATH_CAPACITY, "%s%s", root, relative) >= PATH_CAPACITY) return error("path too long");
     return 0;
 }
 
@@ -156,7 +178,7 @@ static uint8_t *read_file(const char *path, size_t limit, size_t *size)
 static int write_atomic(const char *path, const void *data, size_t size, unsigned mode)
 {
     char temporary[PATH_CAPACITY];
-    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) return error("path too long");
+    if (okpkg_format(temporary, sizeof(temporary), "%s.tmp", path) >= sizeof(temporary)) return error("path too long");
     unlink(temporary);
     int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
     if (fd < 0) return error("create %s: %s", temporary, strerror(errno));
@@ -183,7 +205,7 @@ static int read_link(const char *path, char *out, size_t capacity)
 static int set_link(const char *path, const char *target)
 {
     char temporary[PATH_CAPACITY];
-    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) return error("path too long");
+    if (okpkg_format(temporary, sizeof(temporary), "%s.tmp", path) >= sizeof(temporary)) return error("path too long");
     unlink(temporary);
     if (symlink(target, temporary)) return error("symlink %s: %s", temporary, strerror(errno));
     if (rename(temporary, path)) return error("rename %s: %s", path, strerror(errno));
@@ -285,8 +307,8 @@ static int store_serial(uint32_t serial)
     if (serial <= stored_serial()) return 0;
     char path[PATH_CAPACITY], text[16];
     if (rpath(path, "/var/pkg/serial")) return -1;
-    int n = snprintf(text, sizeof(text), "%u\n", serial);
-    return write_atomic(path, text, (size_t)n, 0644);
+    size_t n = okpkg_format(text, sizeof(text), "%u\n", serial);
+    return write_atomic(path, text, n, 0644);
 }
 
 /* ---- repository -------------------------------------------------------------- */
@@ -306,7 +328,7 @@ static int load_index(void)
     free(sig);
     if (status) { free(index); return error("malformed index signature"); }
     char key_name[24];
-    snprintf(key_name, sizeof(key_name), "%s.pub", key_id);
+    okpkg_format(key_name, sizeof(key_name), "%s.pub", key_id);
     if (join(path, key_directory, key_name)) { free(index); return -1; }
     uint8_t *key = read_file(path, 128, &key_size);
     if (!key) { free(index); return error("index signed by untrusted key %s", key_id); }
@@ -381,7 +403,7 @@ static int current_link(const char *name, const char *which, char *version, size
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg/store/%s/%s", name, which)) return -1;
     if (read_link(path, version, capacity)) {
-        snprintf(version, capacity, "-");
+        okpkg_format(version, capacity, "-");
         return 0;
     }
     if (okpkg_check_version(version)) return error("%s/%s points at an invalid version", name, which);
@@ -405,7 +427,7 @@ static int load_installed(const char *name, const char *version, struct okpkg_ma
 
 static void export_target(char *out, size_t capacity, const char *name, const char *command)
 {
-    snprintf(out, capacity, LINK_PREFIX "%s/cur/files/bin/%s", name, command);
+    okpkg_format(out, capacity, LINK_PREFIX "%s/cur/files/bin/%s", name, command);
 }
 
 /* The package owning an export link, or "" for a foreign entry. */
@@ -472,7 +494,7 @@ static int prune_exports(const char *name, const struct okpkg_manifest *keep)
         export_owner(link, owner, sizeof(owner));
         if (strcmp(owner, name)) continue;
         int kept = 0;
-        snprintf(exported, sizeof(exported), "bin/%s", entry->d_name);
+        okpkg_format(exported, sizeof(exported), "bin/%s", entry->d_name);
         for (size_t i = 0; keep && i < keep->count; ++i)
             if (keep->entries[i].exported && !strcmp(keep->entries[i].path, exported)) kept = 1;
         if (!kept && unlink(path)) status = error("unlink %s: %s", path, strerror(errno));
@@ -520,9 +542,9 @@ static int write_transaction(const struct transaction *t)
 {
     char path[PATH_CAPACITY], text[512];
     if (make_directories("/var/pkg") || rpath(path, "/var/pkg/txn")) return -1;
-    int n = snprintf(text, sizeof(text), "OKPKGTXN 1\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
+    size_t n = okpkg_format(text, sizeof(text), "OKPKGTXN 1\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
                      t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, t->fresh);
-    if (write_atomic(path, text, (size_t)n, 0644)) return -1;
+    if (write_atomic(path, text, n, 0644)) return -1;
     sync();
     return 0;
 }
@@ -546,10 +568,31 @@ static int read_transaction(struct transaction *t, int *present)
     uint8_t *data = read_file(path, 1024, &size);
     if (!data) return errno == ENOENT ? 0 : error("read %s: %s", path, strerror(errno));
     *present = 1;
-    int matched = sscanf((char *)data, "OKPKGTXN 1\nop %7s\nname %24s\nfrom %31s\nto %31s\nprev-before %31s\nprev-after %31s\nfresh %d\nend\n",
-                         t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, &t->fresh);
+    static const char *const keys[] = {"op", "name", "from", "to", "prev-before", "prev-after", "fresh"};
+    char *fields[] = {t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, NULL};
+    const size_t capacities[] = {sizeof(t->op), sizeof(t->name), sizeof(t->from), sizeof(t->to),
+                                 sizeof(t->prev_before), sizeof(t->prev_after), 2};
+    char fresh[2] = "";
+    fields[6] = fresh;
+    int matched = !strncmp((char *)data, "OKPKGTXN 1\n", 11);
+    char *line = (char *)data + 11;
+    for (size_t k = 0; matched && k < 7; ++k) {
+        size_t key = strlen(keys[k]);
+        char *end = strchr(line, '\n');
+        size_t length = end ? (size_t)(end - line) : 0;
+        if (!end || length <= key + 1 || strncmp(line, keys[k], key) || line[key] != ' ' ||
+            length - key - 1 >= capacities[k]) {
+            matched = 0;
+            break;
+        }
+        memcpy(fields[k], line + key + 1, length - key - 1);
+        fields[k][length - key - 1] = '\0';
+        line = end + 1;
+    }
+    matched = matched && !strcmp(line, "end\n") && (fresh[0] == '0' || fresh[0] == '1');
+    t->fresh = fresh[0] == '1';
     free(data);
-    if (matched != 7 || okpkg_check_name(t->name) || (strcmp(t->op, "switch") && strcmp(t->op, "remove")))
+    if (!matched || okpkg_check_name(t->name) || (strcmp(t->op, "switch") && strcmp(t->op, "remove")))
         return error("transaction record is malformed; inspect %s", path);
     return 0;
 }
@@ -606,22 +649,22 @@ static int recover(int verbose)
     int present;
     if (read_transaction(&t, &present)) return -1;
     if (!present) {
-        if (verbose) printf("OK_PKG op=recover state=clean\n");
+        if (verbose) out("OK_PKG op=recover state=clean\n");
         return 0;
     }
     if (!strcmp(t.op, "remove")) {
         if (finish_remove(t.name)) return -1;
-        printf("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
+        out("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
         return 0;
     }
     char cur[32];
     if (current_link(t.name, "cur", cur, sizeof(cur))) return -1;
     if (!strcmp(cur, t.to)) {
         if (finish_switch(&t)) return -1;
-        printf("OK_PKG op=recover action=forward txn=switch name=%s version=%s\n", t.name, t.to);
+        out("OK_PKG op=recover action=forward txn=switch name=%s version=%s\n", t.name, t.to);
     } else {
         if (undo_switch(&t)) return -1;
-        printf("OK_PKG op=recover action=back txn=switch name=%s version=%s\n", t.name, t.from);
+        out("OK_PKG op=recover action=back txn=switch name=%s version=%s\n", t.name, t.from);
     }
     return 0;
 }
@@ -688,7 +731,7 @@ static int unpack_store(const struct okpkg_manifest *manifest, const uint8_t *pa
         return 0;
     }
     char store[PATH_CAPACITY];
-    snprintf(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
+    okpkg_format(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
     if (make_directories(store) || remove_tree(staging)) return -1;
     if (join(files, staging, "files") || join(info, staging, "info")) return -1;
     if (mkdir(staging, 0755) || mkdir(files, 0755)) return error("mkdir %s: %s", staging, strerror(errno));
@@ -710,7 +753,7 @@ static int install(const char *name, const char *version, int upgrade_only)
     const struct okpkg_index_row *row = find_row(name, version, OKPKG_LAYOUT_STORE);
     if (!row) return error("%s%s%s is not in the repository", name, version ? "=" : "", version ? version : "");
     if (!strcmp(row->version, cur)) {
-        printf("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
+        out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
         return store_serial(index_loaded.serial);
     }
     if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
@@ -725,13 +768,13 @@ static int install(const char *name, const char *version, int upgrade_only)
     free(blob);
     if (fresh < 0) return -1;
     struct transaction t = {.op = "switch", .fresh = fresh};
-    snprintf(t.name, sizeof(t.name), "%s", name);
-    snprintf(t.from, sizeof(t.from), "%s", cur);
-    snprintf(t.to, sizeof(t.to), "%s", row->version);
-    snprintf(t.prev_before, sizeof(t.prev_before), "%s", prev);
-    snprintf(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
+    okpkg_format(t.name, sizeof(t.name), "%s", name);
+    okpkg_format(t.from, sizeof(t.from), "%s", cur);
+    okpkg_format(t.to, sizeof(t.to), "%s", row->version);
+    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
     if (run_switch(&t, &manifest_new) || store_serial(index_loaded.serial)) return -1;
-    printf("OK_PKG op=%s name=%s version=%s from=%s serial=%u\n", upgrade_only ? "upgrade" : "install", name,
+    out("OK_PKG op=%s name=%s version=%s from=%s serial=%u\n", upgrade_only ? "upgrade" : "install", name,
            row->version, cur, index_loaded.serial);
     return 0;
 }
@@ -783,7 +826,7 @@ static int command_upgrade(const char *name)
     } else if (for_each_installed(upgrade_one, &changed)) {
         return -1;
     }
-    if (!changed) printf("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
+    if (!changed) out("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
     return store_serial(index_loaded.serial);
 }
 
@@ -795,13 +838,13 @@ static int command_rollback(const char *name)
     if (!strcmp(prev, "-")) return error("%s has no previous version to roll back to", name);
     if (load_installed(name, prev, &manifest_new) || check_export_conflicts(&manifest_new)) return -1;
     struct transaction t = {.op = "switch", .fresh = 0};
-    snprintf(t.name, sizeof(t.name), "%s", name);
-    snprintf(t.from, sizeof(t.from), "%s", cur);
-    snprintf(t.to, sizeof(t.to), "%s", prev);
-    snprintf(t.prev_before, sizeof(t.prev_before), "%s", prev);
-    snprintf(t.prev_after, sizeof(t.prev_after), "%s", cur);
+    okpkg_format(t.name, sizeof(t.name), "%s", name);
+    okpkg_format(t.from, sizeof(t.from), "%s", cur);
+    okpkg_format(t.to, sizeof(t.to), "%s", prev);
+    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
     if (run_switch(&t, &manifest_new)) return -1;
-    printf("OK_PKG op=rollback name=%s version=%s from=%s\n", name, prev, cur);
+    out("OK_PKG op=rollback name=%s version=%s from=%s\n", name, prev, cur);
     return 0;
 }
 
@@ -811,15 +854,15 @@ static int command_remove(const char *name)
     if (current_link(name, "cur", cur, sizeof(cur))) return -1;
     if (!strcmp(cur, "-")) return error("%s is not installed", name);
     struct transaction t = {.op = "remove", .fresh = 0};
-    snprintf(t.name, sizeof(t.name), "%s", name);
-    snprintf(t.from, sizeof(t.from), "%s", cur);
-    snprintf(t.to, sizeof(t.to), "-");
-    snprintf(t.prev_before, sizeof(t.prev_before), "-");
-    snprintf(t.prev_after, sizeof(t.prev_after), "-");
+    okpkg_format(t.name, sizeof(t.name), "%s", name);
+    okpkg_format(t.from, sizeof(t.from), "%s", cur);
+    okpkg_format(t.to, sizeof(t.to), "-");
+    okpkg_format(t.prev_before, sizeof(t.prev_before), "-");
+    okpkg_format(t.prev_after, sizeof(t.prev_after), "-");
     if (write_transaction(&t)) return -1;
     fault("journal");
     if (finish_remove(name)) return -1;
-    printf("OK_PKG op=remove name=%s version=%s\n", name, cur);
+    out("OK_PKG op=remove name=%s version=%s\n", name, cur);
     return 0;
 }
 
@@ -828,7 +871,7 @@ static int list_one(const char *name, void *context)
     (void)context;
     char cur[32], prev[32];
     if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
-    if (strcmp(cur, "-")) printf("OK_PKG_LIST name=%s version=%s previous=%s layout=store\n", name, cur, prev);
+    if (strcmp(cur, "-")) out("OK_PKG_LIST name=%s version=%s previous=%s layout=store\n", name, cur, prev);
     return 0;
 }
 
@@ -848,7 +891,7 @@ static int list_system(void)
         if (!text || okpkg_parse_manifest((char *)text, size, &manifest_old, err, sizeof(err)))
             status = error("system record %s is unreadable", entry->d_name);
         else
-            printf("OK_PKG_LIST name=%s version=%s previous=- layout=system\n", manifest_old.name, manifest_old.version);
+            out("OK_PKG_LIST name=%s version=%s previous=- layout=system\n", manifest_old.name, manifest_old.version);
         free(text);
     }
     closedir(directory);
@@ -867,11 +910,11 @@ static int command_info(const char *name)
     if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
     if (!strcmp(cur, "-")) return error("%s is not installed", name);
     if (load_installed(name, cur, &manifest_old)) return -1;
-    printf("name %s\nversion %s\nprevious %s\narch %s\nsummary %s\nentries %zu\nexports", manifest_old.name,
+    out("name %s\nversion %s\nprevious %s\narch %s\nsummary %s\nentries %zu\nexports", manifest_old.name,
            manifest_old.version, prev, manifest_old.arch, manifest_old.summary, manifest_old.count);
     for (size_t i = 0; i < manifest_old.count; ++i)
-        if (manifest_old.entries[i].exported) printf(" %s", manifest_old.entries[i].path + 4);
-    printf("\n");
+        if (manifest_old.entries[i].exported) out(" %s", manifest_old.entries[i].path + 4);
+    out("\n");
     return 0;
 }
 
@@ -917,7 +960,7 @@ static int verify_one(const char *name, void *context)
         if (read_link(path, link, sizeof(link)) || strcmp(link, target)) { error("export %s is wrong", path); ++problems; }
         ++checked;
     }
-    printf("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n", name, cur, checked, problems ? "fail" : "ok");
+    out("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n", name, cur, checked, problems ? "fail" : "ok");
     *bad += problems;
     return 0;
 }
@@ -971,7 +1014,7 @@ static int command_bootstrap(char **names, int count)
         free(blob);
         if (status) return -1;
         sync();
-        printf("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n", manifest_new.name, manifest_new.version,
+        out("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n", manifest_new.name, manifest_new.version,
                manifest_new.count);
     }
     if (make_directories("/var/pkg/store") || store_serial(index_loaded.serial)) return -1;
@@ -981,9 +1024,10 @@ static int command_bootstrap(char **names, int count)
 
 static int usage(void)
 {
-    fputs("usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
-          "  install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
-          "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...]\n", stderr);
+    static const char text[] = "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
+                               "  install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
+                               "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...]\n";
+    (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
     return 2;
 }
 
@@ -1019,7 +1063,6 @@ int main(int argc, char **argv)
     int rest = argc - i;
     char **args = argv + i;
     int status;
-    setvbuf(stdout, NULL, _IOLBF, 0);
     if (!strcmp(command, "list") && !rest) status = command_list();
     else if (!strcmp(command, "info") && rest == 1) status = okpkg_check_name(args[0]) ? error("bad package name") : command_info(args[0]);
     else if (!strcmp(command, "verify") && rest <= 1) status = command_verify(rest ? args[0] : NULL);
@@ -1035,6 +1078,5 @@ int main(int argc, char **argv)
     else if (!strcmp(command, "rollback") && rest == 1) status = okpkg_check_name(args[0]) ? error("bad package name") : command_rollback(args[0]);
     else if (!strcmp(command, "remove") && rest == 1) status = okpkg_check_name(args[0]) ? error("bad package name") : command_remove(args[0]);
     else return usage();
-    fflush(stdout);
     return status ? 1 : 0;
 }
