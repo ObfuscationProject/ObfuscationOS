@@ -1,0 +1,1040 @@
+/* pkg: the ObfuscationOS package manager (decision 0005, docs/PACKAGES.md).
+ *
+ *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] install NAME[=VERSION]
+ *   pkg [-R ROOT] [-r REPO] [-K KEYDIR] upgrade [NAME]
+ *   pkg [-R ROOT] rollback NAME
+ *   pkg [-R ROOT] remove NAME
+ *   pkg [-R ROOT] list | info NAME | verify [NAME] | recover
+ *   pkg  -R ROOT  -r REPO [-K KEYDIR] bootstrap [NAME...]
+ *
+ * A repository is a directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
+ * files. The index must carry an Ed25519 signature by a key in KEYDIR
+ * (default /etc/pkg/keys, never relative to ROOT), name this build's
+ * architecture and a serial no older than the newest one this root accepted;
+ * a package is trusted only through its size and SHA-256 in that index.
+ *
+ * Store packages unpack into ROOT/var/pkg/store/NAME/VERSION and become live
+ * through the relative symlink NAME/cur; exported commands are symlinks
+ * ROOT/usr/pkg/bin/CMD -> ../../../var/pkg/store/NAME/cur/files/bin/CMD.
+ * Changing version is one rename of `cur` (the commit point) inside a
+ * transaction recorded in ROOT/var/pkg/txn, which `recover` (and every
+ * mutating command first) rolls forward or back. The previous version stays
+ * unpacked as NAME/prev, so `rollback` needs no repository. System packages
+ * (`bootstrap`, the installer) are laid down at their own paths on a fresh
+ * root and recorded in ROOT/var/pkg/system.
+ *
+ * `--fault STEP` stops the process at a transaction step after syncing, to
+ * test recovery (steps: extracted journal exports prev flip cleanup). */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
+#include <okpkg/okpkg.h>
+#include <netproto/netproto.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#ifndef OKPKG_ARCH
+#error "OKPKG_ARCH names the architecture profile this build installs packages for"
+#endif
+
+#define PATH_CAPACITY 512
+#define LINK_PREFIX "../../../var/pkg/store/"
+
+static const char *root = "";
+static const char *repository = "/var/pkg/repo";
+static const char *key_directory = "/etc/pkg/keys";
+static const char *fault_step;
+
+static struct okpkg_manifest manifest_new;
+static struct okpkg_manifest manifest_old;
+static struct okpkg_index index_loaded;
+
+/* ---- utilities ------------------------------------------------------------- */
+
+static int error(const char *format, ...)
+{
+    va_list args;
+    fputs("pkg: error: ", stderr);
+    va_start(args, format);
+    vfprintf(stderr, format, args);
+    va_end(args);
+    fputc('\n', stderr);
+    return -1;
+}
+
+static int fault(const char *step)
+{
+    if (!fault_step || strcmp(fault_step, step)) return 0;
+    sync();
+    printf("OK_PKG_FAULT step=%s\n", step);
+    fflush(stdout);
+    _exit(99);
+}
+
+/* ROOT + formatted absolute path. */
+static int rpath(char *out, const char *format, ...)
+{
+    char relative[PATH_CAPACITY];
+    va_list args;
+    va_start(args, format);
+    int n = vsnprintf(relative, sizeof(relative), format, args);
+    va_end(args);
+    if (n < 0 || (size_t)n >= sizeof(relative)) return error("path too long");
+    n = snprintf(out, PATH_CAPACITY, "%s%s", root, relative);
+    if (n < 0 || n >= PATH_CAPACITY) return error("path too long");
+    return 0;
+}
+
+/* `directory`/`name`, refusing truncation. */
+static int join(char *out, const char *directory, const char *name)
+{
+    size_t a = strlen(directory), b = strlen(name);
+    if (a + 1 + b >= PATH_CAPACITY) return error("path too long");
+    memcpy(out, directory, a);
+    out[a] = '/';
+    memcpy(out + a + 1, name, b + 1);
+    return 0;
+}
+
+static int write_all(int fd, const void *data, size_t size)
+{
+    const uint8_t *p = data;
+    while (size) {
+        ssize_t n = write(fd, p, size);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        p += n;
+        size -= (size_t)n;
+    }
+    return 0;
+}
+
+static uint8_t *read_file(const char *path, size_t limit, size_t *size)
+{
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    size_t capacity = 4096, used = 0;
+    uint8_t *data = malloc(capacity + 1);
+    while (data) {
+        if (used == capacity) {
+            if (capacity > limit) { free(data); data = NULL; errno = EFBIG; break; }
+            capacity *= 2;
+            uint8_t *grown = realloc(data, capacity + 1);
+            if (!grown) { free(data); data = NULL; break; }
+            data = grown;
+        }
+        ssize_t n = read(fd, data + used, capacity - used);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            free(data);
+            data = NULL;
+            break;
+        }
+        if (!n) break;
+        used += (size_t)n;
+    }
+    int saved = errno;
+    close(fd);
+    errno = saved;
+    if (data && used > limit) { free(data); errno = EFBIG; return NULL; }
+    if (data) { data[used] = '\0'; *size = used; }
+    return data;
+}
+
+/* Write a whole file under a temporary name, fsync it and rename it over
+ * `path`: readers see the old or the new contents. */
+static int write_atomic(const char *path, const void *data, size_t size, unsigned mode)
+{
+    char temporary[PATH_CAPACITY];
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) return error("path too long");
+    unlink(temporary);
+    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, mode);
+    if (fd < 0) return error("create %s: %s", temporary, strerror(errno));
+    if (write_all(fd, data, size) || fsync(fd)) {
+        int saved = errno;
+        close(fd);
+        return error("write %s: %s", temporary, strerror(saved));
+    }
+    if (close(fd)) return error("close %s: %s", temporary, strerror(errno));
+    if (rename(temporary, path)) return error("rename %s: %s", path, strerror(errno));
+    return 0;
+}
+
+static int read_link(const char *path, char *out, size_t capacity)
+{
+    ssize_t n = readlink(path, out, capacity - 1);
+    if (n < 0) return -1;
+    if ((size_t)n >= capacity - 1) { errno = ENAMETOOLONG; return -1; }
+    out[n] = '\0';
+    return 0;
+}
+
+/* Point the symlink `path` at `target` atomically (temporary link + rename). */
+static int set_link(const char *path, const char *target)
+{
+    char temporary[PATH_CAPACITY];
+    if (snprintf(temporary, sizeof(temporary), "%s.tmp", path) >= (int)sizeof(temporary)) return error("path too long");
+    unlink(temporary);
+    if (symlink(target, temporary)) return error("symlink %s: %s", temporary, strerror(errno));
+    if (rename(temporary, path)) return error("rename %s: %s", path, strerror(errno));
+    return 0;
+}
+
+static int clear_link(const char *path)
+{
+    if (unlink(path) && errno != ENOENT) return error("unlink %s: %s", path, strerror(errno));
+    return 0;
+}
+
+static int is_directory(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return 0;
+    close(fd);
+    return 1;
+}
+
+static int exists(const char *path)
+{
+    char target[PATH_CAPACITY];
+    if (!read_link(path, target, sizeof(target))) return 1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno != ENOENT && errno != ENOTDIR;
+    close(fd);
+    return 1;
+}
+
+static int make_directory(const char *path, unsigned mode)
+{
+    if (!mkdir(path, mode & 0777)) {
+        if ((mode & 07000) && chmod(path, mode)) return error("chmod %s: %s", path, strerror(errno));
+        return 0;
+    }
+    if (errno == EEXIST && is_directory(path)) return 0;
+    return error("mkdir %s: %s", path, strerror(errno));
+}
+
+/* mkdir -p of ROOT + `relative` (absolute, no trailing slash). */
+static int make_directories(const char *relative)
+{
+    char path[PATH_CAPACITY];
+    if (rpath(path, "%s", relative)) return -1;
+    size_t start = strlen(root) + 1;
+    for (size_t i = start; path[i]; ++i) {
+        if (path[i] != '/') continue;
+        path[i] = '\0';
+        int status = make_directory(path, 0755);
+        path[i] = '/';
+        if (status) return -1;
+    }
+    return make_directory(path, 0755);
+}
+
+static int remove_tree(const char *path)
+{
+    if (!unlink(path) || errno == ENOENT) return 0;
+    DIR *directory = opendir(path);
+    if (!directory) return error("remove %s: %s", path, strerror(errno));
+    struct dirent *entry;
+    int status = 0;
+    while (!status && (entry = readdir(directory))) {
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char child[PATH_CAPACITY];
+        status = join(child, path, entry->d_name);
+        if (!status) status = remove_tree(child);
+    }
+    closedir(directory);
+    if (!status && rmdir(path)) status = error("rmdir %s: %s", path, strerror(errno));
+    return status;
+}
+
+static void sha256(const uint8_t *data, size_t size, uint8_t digest[32])
+{
+    struct np_sha256 hash;
+    np_sha256_init(&hash);
+    np_sha256_update(&hash, data, size);
+    np_sha256_final(&hash, digest);
+}
+
+/* ---- serial ---------------------------------------------------------------- */
+
+static uint32_t stored_serial(void)
+{
+    char path[PATH_CAPACITY];
+    size_t size;
+    if (rpath(path, "/var/pkg/serial")) return 0;
+    uint8_t *data = read_file(path, 32, &size);
+    if (!data) return 0;
+    uint32_t serial = (uint32_t)strtoul((char *)data, NULL, 10);
+    free(data);
+    return serial;
+}
+
+static int store_serial(uint32_t serial)
+{
+    if (serial <= stored_serial()) return 0;
+    char path[PATH_CAPACITY], text[16];
+    if (rpath(path, "/var/pkg/serial")) return -1;
+    int n = snprintf(text, sizeof(text), "%u\n", serial);
+    return write_atomic(path, text, (size_t)n, 0644);
+}
+
+/* ---- repository -------------------------------------------------------------- */
+
+static int load_index(void)
+{
+    char path[PATH_CAPACITY], key_id[17], expected[17], err[160];
+    uint8_t signature[64], public_key[32];
+    size_t index_size, sig_size, key_size;
+    if (join(path, repository, "INDEX")) return -1;
+    uint8_t *index = read_file(path, OKPKG_INDEX_MAX, &index_size);
+    if (!index) return error("read %s: %s", path, strerror(errno));
+    if (join(path, repository, "INDEX.sig")) { free(index); return -1; }
+    uint8_t *sig = read_file(path, 512, &sig_size);
+    if (!sig) { free(index); return error("read %s: %s", path, strerror(errno)); }
+    int status = okpkg_parse_signature((char *)sig, sig_size, key_id, signature);
+    free(sig);
+    if (status) { free(index); return error("malformed index signature"); }
+    char key_name[24];
+    snprintf(key_name, sizeof(key_name), "%s.pub", key_id);
+    if (join(path, key_directory, key_name)) { free(index); return -1; }
+    uint8_t *key = read_file(path, 128, &key_size);
+    if (!key) { free(index); return error("index signed by untrusted key %s", key_id); }
+    status = key_size < 64 || okpkg_parse_hex((char *)key, 64, public_key) ||
+             (key_size > 64 && !(key_size == 65 && key[64] == '\n'));
+    free(key);
+    okpkg_key_id(public_key, expected);
+    if (status || strcmp(expected, key_id)) { free(index); return error("trusted key %s is malformed", key_id); }
+    if (okpkg_ed25519_verify(signature, index, index_size, public_key)) {
+        free(index);
+        return error("index signature does not verify");
+    }
+    status = okpkg_parse_index((char *)index, index_size, &index_loaded, err, sizeof(err));
+    free(index);
+    if (status) return error("index: %s", err);
+    if (strcmp(index_loaded.arch, OKPKG_ARCH))
+        return error("index is for %s, this system is %s", index_loaded.arch, OKPKG_ARCH);
+    uint32_t seen = stored_serial();
+    if (index_loaded.serial < seen)
+        return error("index serial %u is older than the accepted serial %u (replayed index)", index_loaded.serial, seen);
+    return 0;
+}
+
+static const struct okpkg_index_row *find_row(const char *name, const char *version, enum okpkg_layout layout)
+{
+    const struct okpkg_index_row *best = NULL;
+    for (size_t i = 0; i < index_loaded.count; ++i) {
+        const struct okpkg_index_row *row = &index_loaded.rows[i];
+        if (strcmp(row->name, name) || row->layout != layout) continue;
+        if (version) {
+            if (!strcmp(row->version, version)) return row;
+        } else if (!best || okpkg_version_compare(row->version, best->version) > 0) {
+            best = row;
+        }
+    }
+    return best;
+}
+
+/* Read a package named by the verified index and check it completely. The
+ * caller frees *blob; the manifest text is blob + *text_offset. */
+static int fetch(const struct okpkg_index_row *row, struct okpkg_manifest *manifest, uint8_t **blob,
+                 const uint8_t **payload, size_t *text_offset, size_t *text_size)
+{
+    char path[PATH_CAPACITY], err[160];
+    size_t size;
+    uint8_t digest[32];
+    if (join(path, repository, row->file)) return -1;
+    uint8_t *data = read_file(path, OKPKG_PACKAGE_MAX + OKPKG_MANIFEST_MAX + 64, &size);
+    if (!data) return error("read %s: %s", path, strerror(errno));
+    sha256(data, size, digest);
+    if (size != row->size || memcmp(digest, row->sha256, 32)) {
+        free(data);
+        return error("%s differs from the signed index (size or SHA-256)", row->file);
+    }
+    if (okpkg_parse_package(data, size, manifest, payload, text_offset, text_size, err, sizeof(err))) {
+        free(data);
+        return error("%s: %s", row->file, err);
+    }
+    if (strcmp(manifest->name, row->name) || strcmp(manifest->version, row->version) ||
+        strcmp(manifest->arch, OKPKG_ARCH) || manifest->layout != row->layout) {
+        free(data);
+        return error("%s: manifest identity differs from the index", row->file);
+    }
+    *blob = data;
+    return 0;
+}
+
+/* ---- installed state -------------------------------------------------------- */
+
+static int current_link(const char *name, const char *which, char *version, size_t capacity)
+{
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/store/%s/%s", name, which)) return -1;
+    if (read_link(path, version, capacity)) {
+        snprintf(version, capacity, "-");
+        return 0;
+    }
+    if (okpkg_check_version(version)) return error("%s/%s points at an invalid version", name, which);
+    return 0;
+}
+
+static int load_installed(const char *name, const char *version, struct okpkg_manifest *manifest)
+{
+    char path[PATH_CAPACITY], err[160];
+    size_t size;
+    if (rpath(path, "/var/pkg/store/%s/%s/info", name, version)) return -1;
+    uint8_t *text = read_file(path, OKPKG_MANIFEST_MAX, &size);
+    if (!text) return error("read %s: %s", path, strerror(errno));
+    int status = okpkg_parse_manifest((char *)text, size, manifest, err, sizeof(err));
+    free(text);
+    if (status) return error("%s: %s", path, err);
+    if (strcmp(manifest->name, name) || strcmp(manifest->version, version))
+        return error("%s: identity differs from its location", path);
+    return 0;
+}
+
+static void export_target(char *out, size_t capacity, const char *name, const char *command)
+{
+    snprintf(out, capacity, LINK_PREFIX "%s/cur/files/bin/%s", name, command);
+}
+
+/* The package owning an export link, or "" for a foreign entry. */
+static void export_owner(const char *link, char *owner, size_t capacity)
+{
+    owner[0] = '\0';
+    size_t prefix = strlen(LINK_PREFIX);
+    if (strncmp(link, LINK_PREFIX, prefix)) return;
+    const char *slash = strchr(link + prefix, '/');
+    if (!slash || strncmp(slash, "/cur/files/bin/", 15)) return;
+    size_t length = (size_t)(slash - (link + prefix));
+    if (length >= capacity) return;
+    memcpy(owner, link + prefix, length);
+    owner[length] = '\0';
+}
+
+static int check_export_conflicts(const struct okpkg_manifest *manifest)
+{
+    for (size_t i = 0; i < manifest->count; ++i) {
+        const struct okpkg_entry *entry = &manifest->entries[i];
+        if (!entry->exported) continue;
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1];
+        if (rpath(path, "/usr/pkg/%s", entry->path)) return -1;
+        if (read_link(path, link, sizeof(link))) {
+            if (exists(path)) return error("/usr/pkg/%s exists and is not a package export", entry->path);
+            continue;
+        }
+        export_owner(link, owner, sizeof(owner));
+        if (strcmp(owner, manifest->name))
+            return error("/usr/pkg/%s is exported by %s", entry->path, owner[0] ? owner : "a foreign link");
+    }
+    return 0;
+}
+
+static int add_exports(const struct okpkg_manifest *manifest)
+{
+    if (manifest->exports && make_directories("/usr/pkg/bin")) return -1;
+    for (size_t i = 0; i < manifest->count; ++i) {
+        const struct okpkg_entry *entry = &manifest->entries[i];
+        if (!entry->exported) continue;
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], target[PATH_CAPACITY];
+        if (rpath(path, "/usr/pkg/%s", entry->path)) return -1;
+        export_target(target, sizeof(target), manifest->name, entry->path + 4);
+        if (!read_link(path, link, sizeof(link)) && !strcmp(link, target)) continue;
+        if (set_link(path, target)) return -1;
+    }
+    return 0;
+}
+
+/* Remove the exports of `name` that `keep` (NULL: none) does not export. */
+static int prune_exports(const char *name, const struct okpkg_manifest *keep)
+{
+    char directory_path[PATH_CAPACITY];
+    if (rpath(directory_path, "/usr/pkg/bin")) return -1;
+    DIR *directory = opendir(directory_path);
+    if (!directory) return errno == ENOENT ? 0 : error("open %s: %s", directory_path, strerror(errno));
+    struct dirent *entry;
+    int status = 0;
+    while (!status && (entry = readdir(directory))) {
+        if (entry->d_name[0] == '.') continue;
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1], exported[PATH_CAPACITY];
+        if (strlen(entry->d_name) > OKPKG_NAME_MAX || join(path, directory_path, entry->d_name)) continue;
+        if (read_link(path, link, sizeof(link))) continue;
+        export_owner(link, owner, sizeof(owner));
+        if (strcmp(owner, name)) continue;
+        int kept = 0;
+        snprintf(exported, sizeof(exported), "bin/%s", entry->d_name);
+        for (size_t i = 0; keep && i < keep->count; ++i)
+            if (keep->entries[i].exported && !strcmp(keep->entries[i].path, exported)) kept = 1;
+        if (!kept && unlink(path)) status = error("unlink %s: %s", path, strerror(errno));
+    }
+    closedir(directory);
+    return status;
+}
+
+/* Remove unpacked versions other than cur and prev. */
+static int collect_garbage(const char *name)
+{
+    char directory_path[PATH_CAPACITY], cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
+    if (rpath(directory_path, "/var/pkg/store/%s", name)) return -1;
+    DIR *directory = opendir(directory_path);
+    if (!directory) return errno == ENOENT ? 0 : error("open %s: %s", directory_path, strerror(errno));
+    char victims[16][40];
+    size_t count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) && count < 16) {
+        const char *d = entry->d_name;
+        if (!strcmp(d, ".") || !strcmp(d, "..") || !strcmp(d, "cur") || !strcmp(d, "prev") || !strcmp(d, cur) ||
+            !strcmp(d, prev) || strlen(d) >= sizeof(victims[0]))
+            continue;
+        strcpy(victims[count++], d);
+    }
+    closedir(directory);
+    for (size_t i = 0; i < count; ++i) {
+        char path[PATH_CAPACITY];
+        if (join(path, directory_path, victims[i]) || remove_tree(path)) return -1;
+    }
+    return 0;
+}
+
+/* ---- transactions ----------------------------------------------------------- */
+
+struct transaction {
+    char op[8];
+    char name[OKPKG_NAME_MAX + 1];
+    char from[32], to[32], prev_before[32], prev_after[32];
+    int fresh;
+};
+
+static int write_transaction(const struct transaction *t)
+{
+    char path[PATH_CAPACITY], text[512];
+    if (make_directories("/var/pkg") || rpath(path, "/var/pkg/txn")) return -1;
+    int n = snprintf(text, sizeof(text), "OKPKGTXN 1\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
+                     t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, t->fresh);
+    if (write_atomic(path, text, (size_t)n, 0644)) return -1;
+    sync();
+    return 0;
+}
+
+static int clear_transaction(void)
+{
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/txn")) return -1;
+    if (unlink(path) && errno != ENOENT) return error("unlink %s: %s", path, strerror(errno));
+    sync();
+    return 0;
+}
+
+static int read_transaction(struct transaction *t, int *present)
+{
+    char path[PATH_CAPACITY];
+    size_t size;
+    memset(t, 0, sizeof(*t));
+    *present = 0;
+    if (rpath(path, "/var/pkg/txn")) return -1;
+    uint8_t *data = read_file(path, 1024, &size);
+    if (!data) return errno == ENOENT ? 0 : error("read %s: %s", path, strerror(errno));
+    *present = 1;
+    int matched = sscanf((char *)data, "OKPKGTXN 1\nop %7s\nname %24s\nfrom %31s\nto %31s\nprev-before %31s\nprev-after %31s\nfresh %d\nend\n",
+                         t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, &t->fresh);
+    free(data);
+    if (matched != 7 || okpkg_check_name(t->name) || (strcmp(t->op, "switch") && strcmp(t->op, "remove")))
+        return error("transaction record is malformed; inspect %s", path);
+    return 0;
+}
+
+static int point(const char *name, const char *which, const char *version)
+{
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/store/%s/%s", name, which)) return -1;
+    return strcmp(version, "-") ? set_link(path, version) : clear_link(path);
+}
+
+/* After the commit point: prune exports, drop old versions, end. */
+static int finish_switch(const struct transaction *t)
+{
+    if (point(t->name, "prev", t->prev_after) || load_installed(t->name, t->to, &manifest_old) ||
+        prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+        return -1;
+    fault("cleanup");
+    return clear_transaction();
+}
+
+/* Before the commit point: restore cur/prev, drop what the switch added. */
+static int undo_switch(const struct transaction *t)
+{
+    const int had_package = strcmp(t->from, "-") != 0;
+    if (point(t->name, "cur", t->from) || point(t->name, "prev", t->prev_before)) return -1;
+    if (had_package) {
+        if (load_installed(t->name, t->from, &manifest_old) || prune_exports(t->name, &manifest_old)) return -1;
+    } else if (prune_exports(t->name, NULL)) {
+        return -1;
+    }
+    char path[PATH_CAPACITY];
+    if (t->fresh) {
+        if (rpath(path, "/var/pkg/store/%s/%s", t->name, t->to) || remove_tree(path)) return -1;
+    }
+    if (rpath(path, "/var/pkg/store/%s/%s.new", t->name, t->to) || remove_tree(path)) return -1;
+    if (!had_package && !strcmp(t->prev_before, "-")) {
+        if (rpath(path, "/var/pkg/store/%s", t->name) || remove_tree(path)) return -1;
+    }
+    return clear_transaction();
+}
+
+static int finish_remove(const char *name)
+{
+    char path[PATH_CAPACITY];
+    if (prune_exports(name, NULL) || point(name, "cur", "-") || point(name, "prev", "-")) return -1;
+    if (rpath(path, "/var/pkg/store/%s", name) || remove_tree(path)) return -1;
+    return clear_transaction();
+}
+
+static int recover(int verbose)
+{
+    struct transaction t;
+    int present;
+    if (read_transaction(&t, &present)) return -1;
+    if (!present) {
+        if (verbose) printf("OK_PKG op=recover state=clean\n");
+        return 0;
+    }
+    if (!strcmp(t.op, "remove")) {
+        if (finish_remove(t.name)) return -1;
+        printf("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
+        return 0;
+    }
+    char cur[32];
+    if (current_link(t.name, "cur", cur, sizeof(cur))) return -1;
+    if (!strcmp(cur, t.to)) {
+        if (finish_switch(&t)) return -1;
+        printf("OK_PKG op=recover action=forward txn=switch name=%s version=%s\n", t.name, t.to);
+    } else {
+        if (undo_switch(&t)) return -1;
+        printf("OK_PKG op=recover action=back txn=switch name=%s version=%s\n", t.name, t.from);
+    }
+    return 0;
+}
+
+static int run_switch(const struct transaction *t, const struct okpkg_manifest *target)
+{
+    if (write_transaction(t)) return -1;
+    fault("journal");
+    if (add_exports(target)) return -1;
+    fault("exports");
+    if (point(t->name, "prev", t->prev_after)) return -1;
+    fault("prev");
+    if (point(t->name, "cur", t->to)) return -1; /* the commit point */
+    sync();
+    fault("flip");
+    return finish_switch(t);
+}
+
+/* ---- unpacking ---------------------------------------------------------------- */
+
+static int lay_down(const struct okpkg_manifest *manifest, const uint8_t *payload, const char *base, int system)
+{
+    for (size_t i = 0; i < manifest->count; ++i) {
+        const struct okpkg_entry *entry = &manifest->entries[i];
+        char path[PATH_CAPACITY];
+        if (join(path, base, entry->path)) return -1;
+        if (entry->kind == OKPKG_DIR) {
+            if (system ? make_directory(path, entry->mode) :
+                         (mkdir(path, entry->mode & 0777) ? error("mkdir %s: %s", path, strerror(errno)) : 0))
+                return -1;
+        } else if (entry->kind == OKPKG_SYMLINK) {
+            if (symlink(entry->target, path)) return error("symlink %s: %s", path, strerror(errno));
+        } else {
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, entry->mode);
+            if (fd < 0) return error("create %s: %s", path, strerror(errno));
+            if (write_all(fd, payload + entry->offset, (size_t)entry->size)) {
+                int saved = errno;
+                close(fd);
+                return error("write %s: %s", path, strerror(saved));
+            }
+            if (close(fd)) return error("close %s: %s", path, strerror(errno));
+        }
+    }
+    return 0;
+}
+
+/* Unpack a store package to NAME/VERSION.new, then rename it into place.
+ * An existing NAME/VERSION (the previous version) is reused when its
+ * manifest is byte-identical. Returns 1 when the tree is new. */
+static int unpack_store(const struct okpkg_manifest *manifest, const uint8_t *payload, const uint8_t *text,
+                        size_t text_size)
+{
+    char final[PATH_CAPACITY], staging[PATH_CAPACITY], files[PATH_CAPACITY], info[PATH_CAPACITY];
+    if (rpath(final, "/var/pkg/store/%s/%s", manifest->name, manifest->version) ||
+        rpath(staging, "/var/pkg/store/%s/%s.new", manifest->name, manifest->version))
+        return -1;
+    if (is_directory(final)) {
+        size_t size;
+        if (join(info, final, "info")) return -1;
+        uint8_t *existing = read_file(info, OKPKG_MANIFEST_MAX, &size);
+        int same = existing && size == text_size && !memcmp(existing, text, size);
+        free(existing);
+        if (!same) return error("store holds a different %s %s; remove it first", manifest->name, manifest->version);
+        return 0;
+    }
+    char store[PATH_CAPACITY];
+    snprintf(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
+    if (make_directories(store) || remove_tree(staging)) return -1;
+    if (join(files, staging, "files") || join(info, staging, "info")) return -1;
+    if (mkdir(staging, 0755) || mkdir(files, 0755)) return error("mkdir %s: %s", staging, strerror(errno));
+    if (lay_down(manifest, payload, files, 0)) return -1;
+    if (write_atomic(info, text, text_size, 0644)) return -1;
+    sync();
+    if (rename(staging, final)) return error("rename %s: %s", final, strerror(errno));
+    sync();
+    fault("extracted");
+    return 1;
+}
+
+/* ---- commands ---------------------------------------------------------------- */
+
+static int install(const char *name, const char *version, int upgrade_only)
+{
+    char cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
+    const struct okpkg_index_row *row = find_row(name, version, OKPKG_LAYOUT_STORE);
+    if (!row) return error("%s%s%s is not in the repository", name, version ? "=" : "", version ? version : "");
+    if (!strcmp(row->version, cur)) {
+        printf("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
+        return store_serial(index_loaded.serial);
+    }
+    if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
+        return error("%s %s is older than the installed %s; use rollback", name, row->version, cur);
+    if (upgrade_only && !strcmp(cur, "-")) return error("%s is not installed", name);
+    uint8_t *blob;
+    const uint8_t *payload;
+    size_t text_offset, text_size;
+    if (fetch(row, &manifest_new, &blob, &payload, &text_offset, &text_size)) return -1;
+    if (check_export_conflicts(&manifest_new)) { free(blob); return -1; }
+    int fresh = unpack_store(&manifest_new, payload, blob + text_offset, text_size);
+    free(blob);
+    if (fresh < 0) return -1;
+    struct transaction t = {.op = "switch", .fresh = fresh};
+    snprintf(t.name, sizeof(t.name), "%s", name);
+    snprintf(t.from, sizeof(t.from), "%s", cur);
+    snprintf(t.to, sizeof(t.to), "%s", row->version);
+    snprintf(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    snprintf(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
+    if (run_switch(&t, &manifest_new) || store_serial(index_loaded.serial)) return -1;
+    printf("OK_PKG op=%s name=%s version=%s from=%s serial=%u\n", upgrade_only ? "upgrade" : "install", name,
+           row->version, cur, index_loaded.serial);
+    return 0;
+}
+
+static int for_each_installed(int (*visit)(const char *name, void *context), void *context)
+{
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/store")) return -1;
+    DIR *directory = opendir(path);
+    if (!directory) return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+    char names[64][OKPKG_NAME_MAX + 1];
+    size_t count = 0;
+    struct dirent *entry;
+    while ((entry = readdir(directory)) && count < 64)
+        if (!okpkg_check_name(entry->d_name)) memcpy(names[count++], entry->d_name, strlen(entry->d_name) + 1);
+    closedir(directory);
+    /* Sorted output independent of directory order. */
+    for (size_t i = 1; i < count; ++i)
+        for (size_t j = i; j > 0 && strcmp(names[j - 1], names[j]) > 0; --j) {
+            char swap[OKPKG_NAME_MAX + 1];
+            strcpy(swap, names[j]); strcpy(names[j], names[j - 1]); strcpy(names[j - 1], swap);
+        }
+    for (size_t i = 0; i < count; ++i)
+        if (visit(names[i], context)) return -1;
+    return 0;
+}
+
+static int upgrade_one(const char *name, void *context)
+{
+    int *changed = context;
+    char cur[32];
+    if (current_link(name, "cur", cur, sizeof(cur))) return -1;
+    if (!strcmp(cur, "-")) return 0;
+    const struct okpkg_index_row *row = find_row(name, NULL, OKPKG_LAYOUT_STORE);
+    if (!row || okpkg_version_compare(row->version, cur) <= 0) return 0;
+    ++*changed;
+    return install(name, row->version, 1);
+}
+
+static int command_upgrade(const char *name)
+{
+    if (load_index()) return -1;
+    int changed = 0;
+    if (name) {
+        char cur[32];
+        if (okpkg_check_name(name) || current_link(name, "cur", cur, sizeof(cur))) return error("bad package name");
+        if (!strcmp(cur, "-")) return error("%s is not installed", name);
+        if (upgrade_one(name, &changed)) return -1;
+    } else if (for_each_installed(upgrade_one, &changed)) {
+        return -1;
+    }
+    if (!changed) printf("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
+    return store_serial(index_loaded.serial);
+}
+
+static int command_rollback(const char *name)
+{
+    char cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
+    if (!strcmp(cur, "-")) return error("%s is not installed", name);
+    if (!strcmp(prev, "-")) return error("%s has no previous version to roll back to", name);
+    if (load_installed(name, prev, &manifest_new) || check_export_conflicts(&manifest_new)) return -1;
+    struct transaction t = {.op = "switch", .fresh = 0};
+    snprintf(t.name, sizeof(t.name), "%s", name);
+    snprintf(t.from, sizeof(t.from), "%s", cur);
+    snprintf(t.to, sizeof(t.to), "%s", prev);
+    snprintf(t.prev_before, sizeof(t.prev_before), "%s", prev);
+    snprintf(t.prev_after, sizeof(t.prev_after), "%s", cur);
+    if (run_switch(&t, &manifest_new)) return -1;
+    printf("OK_PKG op=rollback name=%s version=%s from=%s\n", name, prev, cur);
+    return 0;
+}
+
+static int command_remove(const char *name)
+{
+    char cur[32];
+    if (current_link(name, "cur", cur, sizeof(cur))) return -1;
+    if (!strcmp(cur, "-")) return error("%s is not installed", name);
+    struct transaction t = {.op = "remove", .fresh = 0};
+    snprintf(t.name, sizeof(t.name), "%s", name);
+    snprintf(t.from, sizeof(t.from), "%s", cur);
+    snprintf(t.to, sizeof(t.to), "-");
+    snprintf(t.prev_before, sizeof(t.prev_before), "-");
+    snprintf(t.prev_after, sizeof(t.prev_after), "-");
+    if (write_transaction(&t)) return -1;
+    fault("journal");
+    if (finish_remove(name)) return -1;
+    printf("OK_PKG op=remove name=%s version=%s\n", name, cur);
+    return 0;
+}
+
+static int list_one(const char *name, void *context)
+{
+    (void)context;
+    char cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
+    if (strcmp(cur, "-")) printf("OK_PKG_LIST name=%s version=%s previous=%s layout=store\n", name, cur, prev);
+    return 0;
+}
+
+static int list_system(void)
+{
+    char path[PATH_CAPACITY], err[160];
+    if (rpath(path, "/var/pkg/system")) return -1;
+    DIR *directory = opendir(path);
+    if (!directory) return errno == ENOENT ? 0 : error("open %s: %s", path, strerror(errno));
+    struct dirent *entry;
+    int status = 0;
+    while (!status && (entry = readdir(directory))) {
+        if (okpkg_check_name(entry->d_name)) continue;
+        char record[PATH_CAPACITY];
+        size_t size;
+        uint8_t *text = join(record, path, entry->d_name) ? NULL : read_file(record, OKPKG_MANIFEST_MAX, &size);
+        if (!text || okpkg_parse_manifest((char *)text, size, &manifest_old, err, sizeof(err)))
+            status = error("system record %s is unreadable", entry->d_name);
+        else
+            printf("OK_PKG_LIST name=%s version=%s previous=- layout=system\n", manifest_old.name, manifest_old.version);
+        free(text);
+    }
+    closedir(directory);
+    return status;
+}
+
+static int command_list(void)
+{
+    if (list_system() || for_each_installed(list_one, NULL)) return -1;
+    return 0;
+}
+
+static int command_info(const char *name)
+{
+    char cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev))) return -1;
+    if (!strcmp(cur, "-")) return error("%s is not installed", name);
+    if (load_installed(name, cur, &manifest_old)) return -1;
+    printf("name %s\nversion %s\nprevious %s\narch %s\nsummary %s\nentries %zu\nexports", manifest_old.name,
+           manifest_old.version, prev, manifest_old.arch, manifest_old.summary, manifest_old.count);
+    for (size_t i = 0; i < manifest_old.count; ++i)
+        if (manifest_old.entries[i].exported) printf(" %s", manifest_old.entries[i].path + 4);
+    printf("\n");
+    return 0;
+}
+
+/* Re-hash every installed entry against the stored manifest. */
+static int verify_tree(const struct okpkg_manifest *manifest, const char *base, size_t *checked)
+{
+    int bad = 0;
+    for (size_t i = 0; i < manifest->count; ++i) {
+        const struct okpkg_entry *entry = &manifest->entries[i];
+        char path[PATH_CAPACITY], link[PATH_CAPACITY];
+        if (join(path, base, entry->path)) return ++bad;
+        if (entry->kind == OKPKG_DIR) {
+            if (!is_directory(path)) { error("missing directory %s", path); ++bad; }
+        } else if (entry->kind == OKPKG_SYMLINK) {
+            if (read_link(path, link, sizeof(link)) || strcmp(link, entry->target)) { error("changed symlink %s", path); ++bad; }
+        } else {
+            size_t size;
+            uint8_t digest[32];
+            uint8_t *data = read_file(path, OKPKG_PACKAGE_MAX, &size);
+            if (data) sha256(data, size, digest);
+            if (!data || size != entry->size || memcmp(digest, entry->sha256, 32)) { error("changed file %s", path); ++bad; }
+            free(data);
+        }
+        ++*checked;
+    }
+    return bad;
+}
+
+static int verify_one(const char *name, void *context)
+{
+    int *bad = context;
+    char cur[32], base[PATH_CAPACITY];
+    if (current_link(name, "cur", cur, sizeof(cur))) return -1;
+    if (!strcmp(cur, "-")) return 0;
+    if (load_installed(name, cur, &manifest_old) || rpath(base, "/var/pkg/store/%s/cur/files", name)) return -1;
+    size_t checked = 0;
+    int problems = verify_tree(&manifest_old, base, &checked);
+    for (size_t i = 0; i < manifest_old.count; ++i) {
+        if (!manifest_old.entries[i].exported) continue;
+        char path[PATH_CAPACITY], link[PATH_CAPACITY], target[PATH_CAPACITY];
+        if (rpath(path, "/usr/pkg/%s", manifest_old.entries[i].path)) return -1;
+        export_target(target, sizeof(target), name, manifest_old.entries[i].path + 4);
+        if (read_link(path, link, sizeof(link)) || strcmp(link, target)) { error("export %s is wrong", path); ++problems; }
+        ++checked;
+    }
+    printf("OK_PKG_VERIFY name=%s version=%s checked=%zu result=%s\n", name, cur, checked, problems ? "fail" : "ok");
+    *bad += problems;
+    return 0;
+}
+
+static int command_verify(const char *name)
+{
+    int bad = 0;
+    if (name) {
+        if (okpkg_check_name(name)) return error("bad package name");
+        char cur[32];
+        if (current_link(name, "cur", cur, sizeof(cur))) return -1;
+        if (!strcmp(cur, "-")) return error("%s is not installed", name);
+        if (verify_one(name, &bad)) return -1;
+    } else if (for_each_installed(verify_one, &bad)) {
+        return -1;
+    }
+    return bad ? error("%d entries differ from their manifests", bad) : 0;
+}
+
+static int command_bootstrap(char **names, int count)
+{
+    char path[PATH_CAPACITY];
+    if (!root[0]) return error("bootstrap needs -R ROOT (a fresh target root)");
+    if (rpath(path, "/var/pkg") || exists(path)) return error("%s exists: bootstrap needs a fresh root", path);
+    if (load_index()) return -1;
+    const struct okpkg_index_row *rows[OKPKG_INDEX_ROWS_MAX];
+    size_t selected = 0;
+    if (count) {
+        for (int i = 0; i < count; ++i) {
+            const struct okpkg_index_row *row = find_row(names[i], NULL, OKPKG_LAYOUT_SYSTEM);
+            if (!row) return error("system package %s is not in the repository", names[i]);
+            rows[selected++] = row;
+        }
+    } else {
+        for (size_t i = 0; i < index_loaded.count; ++i) {
+            const struct okpkg_index_row *row = &index_loaded.rows[i];
+            if (row->layout == OKPKG_LAYOUT_SYSTEM && find_row(row->name, NULL, OKPKG_LAYOUT_SYSTEM) == row)
+                rows[selected++] = row;
+        }
+    }
+    if (!selected) return error("the repository holds no system package");
+    for (size_t i = 0; i < selected; ++i) {
+        uint8_t *blob;
+        const uint8_t *payload;
+        size_t text_offset, text_size;
+        if (fetch(rows[i], &manifest_new, &blob, &payload, &text_offset, &text_size)) return -1;
+        int status = lay_down(&manifest_new, payload, root, 1);
+        if (!status) status = make_directories("/var/pkg/system");
+        if (!status) status = rpath(path, "/var/pkg/system/%s", manifest_new.name);
+        if (!status) status = write_atomic(path, blob + text_offset, text_size, 0644);
+        free(blob);
+        if (status) return -1;
+        sync();
+        printf("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n", manifest_new.name, manifest_new.version,
+               manifest_new.count);
+    }
+    if (make_directories("/var/pkg/store") || store_serial(index_loaded.serial)) return -1;
+    sync();
+    return 0;
+}
+
+static int usage(void)
+{
+    fputs("usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
+          "  install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
+          "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...]\n", stderr);
+    return 2;
+}
+
+static int parse_spec(char *spec, char **name, char **version)
+{
+    *name = spec;
+    *version = NULL;
+    char *equals = strchr(spec, '=');
+    if (equals) {
+        *equals = '\0';
+        *version = equals + 1;
+        if (okpkg_check_version(*version)) return error("bad version: %s", *version);
+    }
+    if (okpkg_check_name(*name)) return error("bad package name: %s", *name);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    int i = 1;
+    for (; i < argc && argv[i][0] == '-'; ++i) {
+        if (i + 1 >= argc) return usage();
+        if (!strcmp(argv[i], "-R")) root = argv[++i];
+        else if (!strcmp(argv[i], "-r")) repository = argv[++i];
+        else if (!strcmp(argv[i], "-K")) key_directory = argv[++i];
+        else if (!strcmp(argv[i], "--fault")) fault_step = argv[++i];
+        else return usage();
+    }
+    if (i >= argc) return usage();
+    if (strlen(root) == 1 && root[0] == '/') root = "";
+    if (root[0] && (root[0] != '/' || root[strlen(root) - 1] == '/')) return usage();
+    const char *command = argv[i++];
+    int rest = argc - i;
+    char **args = argv + i;
+    int status;
+    setvbuf(stdout, NULL, _IOLBF, 0);
+    if (!strcmp(command, "list") && !rest) status = command_list();
+    else if (!strcmp(command, "info") && rest == 1) status = okpkg_check_name(args[0]) ? error("bad package name") : command_info(args[0]);
+    else if (!strcmp(command, "verify") && rest <= 1) status = command_verify(rest ? args[0] : NULL);
+    else if (!strcmp(command, "recover") && !rest) status = recover(1);
+    else if (!strcmp(command, "bootstrap")) status = command_bootstrap(args, rest);
+    else if (recover(0)) status = -1;
+    else if (!strcmp(command, "install") && rest == 1) {
+        char *name, *version;
+        status = parse_spec(args[0], &name, &version);
+        if (!status) status = load_index();
+        if (!status) status = install(name, version, 0);
+    } else if (!strcmp(command, "upgrade") && rest <= 1) status = command_upgrade(rest ? args[0] : NULL);
+    else if (!strcmp(command, "rollback") && rest == 1) status = okpkg_check_name(args[0]) ? error("bad package name") : command_rollback(args[0]);
+    else if (!strcmp(command, "remove") && rest == 1) status = okpkg_check_name(args[0]) ? error("bad package name") : command_remove(args[0]);
+    else return usage();
+    fflush(stdout);
+    return status ? 1 : 0;
+}
