@@ -60,6 +60,11 @@ local function task_configure_args(config, mode, arch)
         table.insert(args, "--userland_build=" .. path.absolute(config.get("userland_build")))
         table.insert(args, "--userland_manifest_sha256=" .. (config.get("userland_manifest_sha256") or ""))
     end
+    if config.get("shared_musl_build") and arch == task_normalize_arch(config.get("arch")) and
+            mode == (config.get("mode") or "release") then
+        table.insert(args, "--shared_musl_build=" .. path.absolute(config.get("shared_musl_build")))
+        table.insert(args, "--shared_musl_manifest_sha256=" .. (config.get("shared_musl_manifest_sha256") or ""))
+    end
     for _, name in ipairs({"native_init_acceptance", "native_vm_acceptance", "native_udp_probe"}) do
         table.insert(args, "--" .. name .. "=" .. (config.get(name) and "y" or "n"))
     end
@@ -447,6 +452,49 @@ task("musl-shell-test")
             "--kernel", path.join(task_builddir(config), "distro", "kernel.bin"),
             "--rootfs", path.join(task_builddir(config), "rootfs.ext4.img"),
             "--suite-plan", plan, "--out", out, "--timeout", option.get("timeout") or "300"},
+            {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+    end)
+task_end()
+
+task("shared-musl-test")
+    set_menu {
+        usage = "xmake shared-musl-test [--out=DIR]",
+        description = "Run the dynamic musl guest programs (ld.so, dlopen, TLS, threads, cancellation) in QEMU",
+        options = {
+            {nil, "out", "kv", nil, "New receipt directory (default build/<arch>/<mode>/shared-musl, replaced)"},
+            {nil, "qemu", "kv", nil, "Explicit QEMU executable override"},
+            {nil, "timeout", "kv", "300", "Seconds for the boot and each program"}
+        }
+    }
+    on_run(function ()
+        import("core.base.option")
+        import("core.project.config")
+        import("core.project.project")
+        config.load()
+        local arch, spec = task_require_arch(config.get("arch") or "x86_64")
+        if not config.get("shared_musl_build") then
+            raise("shared-musl-test needs an image staged with --shared_musl_build and --shared_musl_manifest_sha256")
+        end
+        if config.get("native_console_login") == true then
+            raise("native_console_login=y makes getty the console service of every image; the test needs the maintenance oksh console")
+        end
+        os.execv("xmake", {"-y", "-b", "distro_image"})
+        os.execv("xmake", {"-y", "-b", "rootfs-ext4"})
+        local out = option.get("out")
+        if out then
+            out = path.absolute(out)
+        else
+            out = path.join(task_builddir(config), "shared-musl")
+            os.tryrm(out)
+        end
+        local qemu = task_qemu(config, project, spec, option.get("qemu"))
+        assert(qemu and os.isfile(qemu), "QEMU executable is missing: %s", tostring(qemu))
+        os.execv("python3", {"-B", path.join(os.projectdir(), "scripts", "test_shared_musl.py"),
+            "--arch", arch, "--qemu", qemu,
+            "--kernel", path.join(task_builddir(config), "distro", "kernel.bin"),
+            "--rootfs", path.join(task_builddir(config), "rootfs.ext4.img"),
+            "--shared-build", path.absolute(config.get("shared_musl_build")),
+            "--out", out, "--timeout", option.get("timeout") or "300"},
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()

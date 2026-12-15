@@ -226,3 +226,44 @@ class RootfsProfileTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SharedMuslStagingTests(unittest.TestCase):
+    """The dynamic musl loader and guest programs join the full profile only."""
+    setUp = RootfsProfileTests.setUp
+    tearDown = RootfsProfileTests.tearDown
+    run_stage = RootfsProfileTests.run_stage
+
+    def shared_build(self):
+        from test_shared_musl_tests import StagingTests
+        build = self.work / "shared"
+        build.mkdir()
+        return build, StagingTests.build(None, build)
+
+    def test_full_profile_carries_loader_and_programs_alongside_the_userland(self):
+        build, sha = self.shared_build()
+        userland, userland_sha = userland_build(self.work)
+        out = self.run_stage("shared-root", "--shared-musl-build", str(build), "--shared-musl-manifest-sha256", sha,
+                             "--userland-build", str(userland), "--userland-manifest-sha256", userland_sha,
+                             "--arch", "x86_64")
+        self.assertEqual(os.readlink(out / "lib/ld-musl-x86_64.so.1"), "../usr/lib/libc.so")
+        self.assertTrue((out / "usr/lib/libc.so").is_file())
+        self.assertTrue((out / "usr/libexec/shared-musl-tests/dyn-dlopen").is_file())
+        self.assertTrue((out / "bin/cat").exists())
+
+    def test_shared_musl_refusals(self):
+        build, sha = self.shared_build()
+        for name, extra, message in (("r", ("--profile", "rescue"), "full profile only"),
+                                     ("e", ("--profile", "release"), "full profile only"),
+                                     ("l", ("--console-login",), "full profile only")):
+            with self.assertRaisesRegex(SystemExit, message):
+                self.run_stage(name, *extra, "--shared-musl-build", str(build),
+                               "--shared-musl-manifest-sha256", sha, "--arch", "x86_64")
+        with self.assertRaisesRegex(SystemExit, "together"):
+            self.run_stage("p", "--shared-musl-build", str(build))
+        with self.assertRaisesRegex(SystemExit, "pinned"):
+            self.run_stage("h", "--shared-musl-build", str(build), "--shared-musl-manifest-sha256", "0" * 64,
+                           "--arch", "x86_64")
+        with self.assertRaisesRegex(SystemExit, "profile"):
+            self.run_stage("a", "--shared-musl-build", str(build), "--shared-musl-manifest-sha256", sha,
+                           "--arch", "arm32")
