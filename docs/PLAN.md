@@ -293,15 +293,37 @@ Replace `tools/mkext4_journalled.py`'s pinned Linux kernel image with e2fsprogs
 `rootfs-ext4` output once kernel WT2.4 lands. Keep the non-journalled image as
 `rootfs-ext4-legacy` for the retained qualification lanes.
 
+Status on `fix/mkfs-e2fsprogs` (paired with kernel `feat/storage-durable`,
+module ABI 86 over smp-scaling's 85 and net-config's 84; admission refuses
+84, 85 and 87; see [storage](STORAGE.md)):
+- `tools/e2fsprogs.py` builds the pinned 1.47.2 host tools from the
+  ledger-pinned archive and admits a build only by its manifest hash
+  (`--e2fsprogs_build`, `--e2fsprogs_manifest_sha256`); `ports/e2fsprogs`
+  records the guest port as planned.
+- `rootfs-ext4` is the journalled durable image (has_journal, metadata_csum,
+  dir_index; guest metadata applied through debugfs, `e2fsck -fn` checked);
+  `rootfs-ext4-legacy` keeps the non-journalled image. No Linux kernel is used.
+- Boot mounts journalled disks with the kernel's durable writer;
+  `--journal_root=mounted-metadata` keeps the Linux-activated 1 KiB image and
+  its bounded provider (still built by `rootfs-ext4-journalled` with the
+  pinned Linux image) as a retained lane.
+- `scripts/test_durable_ext4.py`: kill/replay rounds on QEMU with an atomic
+  prefix check and `e2fsck -fn`; `test_persistent_ext4.py` runs on the
+  journalled image.
+- Open: the guest e2fsprogs port (configure recipe and guest run) and moving
+  the console-login product image off the Linux-activated lane.
+
 ### WT2.5 `feat/drivers-as-modules` (M)
+
+Consumes the kernel module loader at planned module ABI 87 (86 is
+storage-durable).
 
 Build `drivers/virtio/*` and `drivers/net/*` as relocatable `.okmod` modules
 against the module loader from kernel WT2.5; `distro_image` stops linking them
 statically. Exit: load / unload / unload-refusal tests on ten profiles.
 
-Consumes kernel `feat/module-loader` (module ABI 87 over main's 85; it sits
-on `feat/storage-durable`'s 86, which merges first, and display-input moves
-to 88). GitHub CI's `kernel-sdk` job builds the
+Consumes kernel `feat/module-loader` (module ABI 87 over main's 86,
+storage-durable; display-input moves to 88). GitHub CI's `kernel-sdk` job builds the
 kernel's default branch, so this branch's OS CI stays red until the kernel
 branch merges. Behavior: `docs/DRIVER_MODULES.md`. Status:
 
@@ -323,6 +345,9 @@ branch merges. Behavior: `docs/DRIVER_MODULES.md`. Status:
 
 ### WT2.6 `feat/display-input-drivers` (L)
 
+Consumes the kernel display/input UAPI at planned module ABI 88 (87 is the
+module loader).
+
 virtio-gpu, virtio-input, ramfb, PS/2 and USB HID drivers move here from the
 kernel and are exposed through the display/input UAPI from kernel WT2.6; `seatd`
 hands leases to the compositor. Exit: a user-space program allocates a buffer and
@@ -334,8 +359,8 @@ virtio-input, PS/2, USB HID), the contract against the draft `ok/uapi/display.h`
 and `input.h`, and the exit gate. Code follows the kernel display mechanism.
 
 Consumes kernel `feat/display-input-uapi` (module ABI 88 over kernel
-`feat/module-loader`'s 87, on main's 85 with smp-scaling; storage-durable
-holds 86; display/input UAPI version 1, public UAPI 0.17.0). The kernel SDK
+`feat/module-loader`'s 87, on main's 86 with storage-durable; display/input
+UAPI version 1, public UAPI 0.17.0). The kernel SDK
 admission requires 88 and refuses 84 to 87 and 89.
 Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
 

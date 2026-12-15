@@ -68,6 +68,11 @@ PYTHONDONTWRITEBYTECODE=1 python3 -B scripts/test_smp_stress.py --arch ARCH --mo
   --rootfs-tree build/ARCH/debug/rootfs --probe PROBE/bootstrap.elf --musl-build MUSL --out OUT
 ```
 
+`--ext4-format journalled` packages the scratch root as the journalled image,
+so the durable ext4 writer (JBD2 batches, page-cache write-back) serves the
+probe's file races off the big kernel lock; the run then also requires the
+`OK_STORAGE ... writer=durable` line.
+
 `qemu_distro.py --smp N` (`xmake qemu-distro --smp=N`) applies the same
 `OK_SMP` rule to the ordinary boot gates.
 

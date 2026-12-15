@@ -1,6 +1,11 @@
 #!/usr/bin/env python3
 """Run the static-musl SMP stress probe (tests/musl/smp_stress.c) on scratch ext4 with N vCPUs.
 
+--ext4-format journalled packages the scratch root as the journalled image
+(the default rootfs-ext4) instead of the legacy one, so the durable ext4
+writer serves the probe's file races; its OK_STORAGE line must then name
+writer=durable.
+
 The probe forks its workers together and each races file, AF_UNIX socketpair
 and fork/exec rounds, RAM filesystem metadata (open, lookup, rename,
 O_APPEND, unlink), pipe ping-pong, PTY echo and datagram socket rounds, and every
@@ -481,6 +486,10 @@ def main():
     parser.add_argument('--user-hotplug', action='store_true',
                         help='also cycle secondary CPUs through /sys/devices/system/cpu (SMP profiles, 2+ vCPUs)')
     parser.add_argument('--timeout', type=float, default=600)
+    # journalled: the scratch root is the journalled image the durable ext4
+    # writer mounts (JBD2, batches, page-cache write-back); the probe's file
+    # races then exercise that writer off the big kernel lock.
+    parser.add_argument('--ext4-format', choices=('legacy', 'journalled'), default='legacy')
     parser.add_argument('--smp-sections', choices=('on', 'off'), default='on',
                         help='the kernel runs its unlocked syscall rows without the big kernel lock (on, the '
                              'default) or was built with smp_unlocked=n, which forces every row under it (off)')
@@ -514,8 +523,8 @@ def main():
     (root / 'bin/smp-stress').chmod(0o755)
     disk = out / 'rootfs.ext4.img'
     with (out / 'package.log').open('xb') as log:
-        subprocess.run([sys.executable, '-B', str(TOOLS / 'mkext4.py'), '--root', str(root), '--out', str(disk)],
-                       check=True, stdout=log, stderr=subprocess.STDOUT)
+        subprocess.run([sys.executable, '-B', str(TOOLS / 'mkext4.py'), '--root', str(root), '--out', str(disk),
+                        '--format', args.ext4_format], check=True, stdout=log, stderr=subprocess.STDOUT)
     kernel = out / 'kernel-input.bin'
     shutil.copy2(args.kernel.resolve(), kernel)
     # The native PPC profile is single-CPU; command_for refuses more vCPUs there.
@@ -525,6 +534,7 @@ def main():
     record = dict(schema=1, architecture=args.arch, mode=args.mode, scope='actual-static-musl-qemu-smp-stress',
                   status='running', command=command, cpus=args.smp, smp=args.smp > 1, allow_up=args.allow_up,
                   workers=args.workers, rounds=args.rounds, smp_sections=args.smp_sections,
+                  ext4_format=args.ext4_format,
                   require_hotplug=args.require_hotplug, user_hotplug=args.user_hotplug,
                   sdk_manifest_sha256=sha(args.kernel_sdk.resolve() / 'manifest.json'),
                   musl_manifest_sha256=sha(args.musl_build.resolve() / 'manifest.json'),
@@ -544,6 +554,11 @@ def main():
         if len(boot) != 1:
             raise RuntimeError(f'expected one kernel OK_SMP hardware line before the prompt, saw {len(boot)}')
         record['kernel_smp'] = boot[0].decode().strip()
+        if args.ext4_format == 'journalled':
+            storage = re.search(rb'OK_STORAGE [^\r\n]*writer=durable[^\r\n]*', serial)
+            if not storage:
+                raise RuntimeError('the journalled scratch root was not mounted by the durable writer')
+            record['storage'] = storage.group(0).decode().strip()
         fields = smp_fields(record['kernel_smp'])
         problem = smp_problem(fields, args.arch, args.smp, allow_up=args.allow_up)
         if problem:

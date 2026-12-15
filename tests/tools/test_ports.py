@@ -34,9 +34,19 @@ def archive(directory: Path, members: dict, *, top="demo-1") -> Path:
 class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
-        self.assertEqual(sorted(loaded), ["busybox", "musl"])
+        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "musl"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
+        self.assertEqual(ports.order(loaded, ["e2fsprogs"]), ["musl", "e2fsprogs"])
+
+    def test_e2fsprogs_descriptor_is_the_ledger_pin_and_planned(self):
+        import json
+        e2fsprogs = ports.load()["e2fsprogs"]
+        ledger = json.loads((ports.ROOT / "docs/plans/contracts/ledger.json").read_text())
+        reference = next(r for r in ledger["references"] if r["id"] == "e2fsprogs-secondary")
+        self.assertEqual((e2fsprogs["version"], e2fsprogs["sha256"]),
+                         (reference["version"], reference["archive_sha256"]))
+        self.assertEqual((e2fsprogs["state"], e2fsprogs["profiles"]), ("planned", []))
 
     def test_musl_descriptor_is_the_ledger_pin(self):
         from musl_source import source_pin

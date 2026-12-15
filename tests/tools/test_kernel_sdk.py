@@ -284,7 +284,7 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             validate_sdk(self.sdk, "x86_64", "debug")
 
-    def test_abi84_rehashed_profiles_refuse_stale83_and_future85(self):
+    def test_abi88_rehashed_profiles_refuse_stale84_to_87_and_future89(self):
         cases = (("include/ok/fs/ext4_mounted_common_profile.hpp", COMMON_HEADER),
                  ("include/" + UDP_PROFILE_HEADER, UDP_HEADER),
                  ("include/" + TCP_PROFILE_HEADER, TCP_HEADER),
