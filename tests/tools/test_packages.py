@@ -423,6 +423,34 @@ class HostedPackages(unittest.TestCase):
                     self.assertEqual(self.state()[:2], after)
                     self.assert_consistent()
 
+    def test_installer_from_recovery_tree(self):
+        """What the recovery image does, on the host: bootstrap the base
+        system package from the recovery repository, then a store package."""
+        import recovery_repo
+        secret = bytes(range(2, 34))
+        build, pin = fake_packages_build(self.work / "fake", secret)
+        rescue = make_tree(self.work / "rescue", {"init": "init", "bin/oksh": "sh", "etc/accounts.db": "x"})
+        (rescue / "etc/accounts.db").chmod(0o600)
+        (rescue / "tmp").mkdir()
+        (rescue / "tmp").chmod(0o1777)
+        tree = self.work / "recovery"
+        recovery_repo.stage(ARCH, build, pin, rescue, tree)
+        keys = tree / "etc/pkg/keys"
+        self.assertIn("OK_PKG op=bootstrap name=base version=0.1.0",
+                      self.run_pkg("bootstrap", repo=tree / "srv/recovery", keys=keys).stdout)
+        self.assertIn("version=2.0 from=- serial=1",
+                      self.run_pkg("install", "greet", repo=tree / "srv/recovery", keys=keys).stdout)
+        self.assertEqual((self.root / "init").read_text(), "init")
+        self.assertEqual((self.root / "tmp").stat().st_mode & 0o7777, 0o1777)
+        self.assertEqual((self.root / "etc/accounts.db").stat().st_mode & 0o777, 0o600)
+        self.assertEqual((self.root / "bin/pkg").read_bytes(), (build / "stage/bin/pkg").read_bytes())
+        self.assertTrue((self.root / f"etc/pkg/keys/{okpkg.key_id(okpkg.public_key(secret))}.pub").is_file())
+        self.assertFalse((self.root / "srv").exists())
+        listing = self.run_pkg("list").stdout
+        self.assertIn("name=base version=0.1.0 previous=- layout=system", listing)
+        self.assertIn("name=greet version=2.0 previous=- layout=store", listing)
+        self.assertIn("result=ok", self.run_pkg("verify").stdout)
+
     def test_bootstrap_lays_down_system_packages(self):
         tree = {"init": "init", "bin/sh": "shell", "etc/os-release": "NAME=test\n"}
         system = build_repo(self.work / "system", self.secret, 4,
@@ -450,6 +478,94 @@ class HostedPackages(unittest.TestCase):
                                  "bootstrap"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("create", result.stderr)
+
+
+def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
+    """A tools/build_packages.py output with a stand-in pkg (an ELF header
+    marked Linux): enough for admit() and the recovery tree, never executed."""
+    import json
+    build = base / "packages"
+    (build / "stage/bin").mkdir(parents=True)
+    (build / "stage/etc/pkg/keys").mkdir(parents=True)
+    (build / "packages").mkdir()
+    (build / "key").mkdir()
+    (build / "key/signing.key").write_text(secret.hex() + "\n")
+    public = okpkg.public_key(secret)
+    (build / "stage/bin/pkg").write_bytes(b"\x7fELF\x02\x01\x01\x03" + bytes(56))
+    (build / f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
+    packages = {}
+    for version, spec in GREET.items():
+        tree = make_tree(base / f"greet-{version}", spec["files"], spec.get("links"))
+        path = build / "packages" / okpkg.package_filename("greet", version)
+        path.write_bytes(okpkg.pack("greet", version, ARCH, "store", tree, spec["exports"]))
+        packages[f"greet-{version}"] = {"sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                                        "exports": spec["exports"]}
+    files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in (build / "stage").rglob("*") if p.is_file()}
+    manifest = {"schema_version": 1, "name": "packages", "architecture": ARCH, "mode": "debug",
+                "status": "built-not-executed", "personality": {"elf_osabi": 3, "name": "linux"},
+                "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": "generated"},
+                "repositories": [], "packages": packages, "files": files}
+    (build / "manifest.json").write_text(json.dumps(manifest))
+    return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
+
+
+class RecoveryTree(unittest.TestCase):
+    """tools/recovery_repo.py and tools/build_packages.admit on a stand-in build."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="okpkg-recovery-")
+        self.base = Path(self.temp.name)
+        self.secret = bytes(range(1, 33))
+        self.build, self.pin = fake_packages_build(self.base, self.secret)
+        self.rescue = make_tree(self.base / "rescue", {"init": "init", "bin/oksh": "sh", "etc/os-release": "ID=x\n"})
+        (self.rescue / "init").chmod(0o755)
+        for name, mode in (("tmp", 0o1777), ("root", 0o700), ("run", 0o755)):
+            (self.rescue / name).mkdir()
+            (self.rescue / name).chmod(mode)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_admit_checks_pin_and_inventory(self):
+        import build_packages
+        build_packages.admit(self.build, self.pin, ARCH)
+        with self.assertRaisesRegex(ValueError, "pinned"):
+            build_packages.admit(self.build, "0" * 64, ARCH)
+        with self.assertRaisesRegex(ValueError, "profile"):
+            build_packages.admit(self.build, self.pin, "arm32")
+        (self.build / "stage/extra").write_text("x")
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            build_packages.admit(self.build, self.pin, ARCH)
+
+    def test_recovery_tree_and_repository(self):
+        import recovery_repo
+        out = self.base / "recovery"
+        result = recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out)
+        self.assertGreater(result["base_bytes"], 0)
+        for relative in ("init", "bin/oksh", "bin/pkg", f"etc/pkg/keys/{okpkg.key_id(okpkg.public_key(self.secret))}.pub"):
+            self.assertTrue((out / relative).is_file(), relative)
+        self.assertTrue((out / "target").is_dir())
+        self.assertEqual((out / "tmp").stat().st_mode & 0o7777, 0o1777)
+        rows = okpkg.verify_repo(out / "srv/recovery", okpkg.public_key(self.secret))
+        self.assertEqual(sorted((r["name"], r["version"], r["layout"]) for r in rows),
+                         [("base", "0.1.0", "system"), ("greet", "1.0", "store"), ("greet", "2.0", "store")])
+        base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
+        paths = {e["path"]: e for e in base["entries"]}
+        self.assertEqual(paths["tmp"]["mode"], 0o1777)
+        self.assertEqual(paths["root"]["mode"], 0o700)
+        self.assertIn("bin/pkg", paths)
+        self.assertNotIn("srv", paths)
+        self.assertNotIn("target", paths)
+        # The archive packer accepts the tree (regular files and directories).
+        import mkarchive
+        mkarchive.pack(out)
+
+    def test_signing_key_must_match(self):
+        import recovery_repo
+        (self.build / "key/signing.key").write_text(bytes(32).hex() + "\n")
+        with self.assertRaisesRegex(ValueError, "signing key"):
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "recovery")
 
 
 if __name__ == "__main__":

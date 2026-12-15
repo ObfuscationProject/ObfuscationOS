@@ -20,9 +20,10 @@ the network programs. The output holds:
   manifest.json                     inputs, commands, ELF identities, file hashes
 
 `--key DIR` signs with an existing `okpkg.py keygen` key; without it a new
-key is generated under the output (`key/signing.key`, never staged). The
-recovery repository (the system package) is assembled at image time by
-tools/recovery_repo.py. `admit` rechecks a build.
+key is generated. Either way the signing key is kept as `key/signing.key`
+beside the build (mode 0600, never staged): the recovery repository, whose
+system package is assembled from the image's rescue tree, is signed with it
+at image time by tools/recovery_repo.py. `admit` rechecks a build.
 """
 from __future__ import annotations
 
@@ -129,8 +130,13 @@ def build(args) -> dict:
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
+    # The signing key stays beside the build (never staged): the recovery
+    # repository (tools/recovery_repo.py) is signed with it at image time.
     if args.key:
         secret = okpkg.read_secret(args.key.resolve() / "signing.key")
+        (out / "key").mkdir()
+        (out / "key/signing.key").write_text(secret.hex() + "\n")
+        (out / "key/signing.key").chmod(0o600)
         key_source = "supplied"
     else:
         okpkg.keygen(out / "key")

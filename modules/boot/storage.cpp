@@ -329,10 +329,24 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
     // batches operations; sync, fsync, size and age commit them.
     options.page_memory = ok::fs::storage_page_memory();
     if (auto status = root_filesystem.mount(*disk.value(), options); !status.ok()) return status;
+#ifdef OS_RECOVERY_TARGET
+    // The recovery image (docs/PACKAGES.md) keeps its boot archive as the
+    // root and mounts the disk beneath it at /target, where the installer
+    // lays down a system. Only a journalled volume (the durable writer) is
+    // accepted; the clean seal at shutdown stays a root-only path.
+    if (!journalled) return ok::Status::unsupported("the recovery target must be a journalled ext4 volume");
+    if (auto status = ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true},
+                                                "/target"); !status)
+        return status;
+    if (auto status = vfs.mount("/target", *root_filesystem.root()); !status.ok()) return status;
+#else
     if (auto status = vfs.mount("/", *root_filesystem.root()); !status.ok()) return status;
+#endif
     if (root_filesystem.durable_report().profile == ok::fs::Ext4WriterProfile::durable)
     {
+#ifndef OS_RECOVERY_TARGET
         durable_root = true;
+#endif
         // An idle batch commits by age from the kernel's housekeeping pass.
         ok::fs::set_storage_housekeeping(
             [](void *, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
@@ -361,6 +375,10 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
     }
 #ifdef OK_MAINTAINED_ROOT
     report(maintained ? "OK_ROOT_TIMESTAMPS policy=maintained\n" : "OK_ROOT_TIMESTAMPS policy=unqualified reason=no-clock\n");
+#endif
+#ifdef OS_RECOVERY_TARGET
+    if (durable.profile == ok::fs::Ext4WriterProfile::durable)
+        report("OK_RECOVERY target=/target filesystem=ext4 writer=durable\n");
 #endif
     auto runtime = mount_runtime_directory(vfs);
     if (runtime && durable_root) durable_boot_complete = true;

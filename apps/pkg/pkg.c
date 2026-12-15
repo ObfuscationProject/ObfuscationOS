@@ -94,10 +94,34 @@ static int error(const char *format, ...)
     return -1;
 }
 
+static int rpath(char *result, const char *format, ...);
+
+/* Make every completed operation durable. sync(2) commits the durable
+ * root, but a volume mounted elsewhere (the recovery image's /target) is
+ * committed only by an fsync on one of its own files; fsync of the state
+ * directory covers both. */
+static void commit(void)
+{
+    sync();
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg")) return;
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    if (fsync(fd)) {
+        close(fd);
+        /* No directory fsync: a marker file in the same volume. */
+        if (rpath(path, "/var/pkg/.commit")) return;
+        fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        if (fd < 0) return;
+        (void)!fsync(fd);
+    }
+    close(fd);
+}
+
 static int fault(const char *step)
 {
     if (!fault_step || strcmp(fault_step, step)) return 0;
-    sync();
+    commit();
     out("OK_PKG_FAULT step=%s\n", step);
     _exit(99);
 }
@@ -238,10 +262,9 @@ static int exists(const char *path)
 
 static int make_directory(const char *path, unsigned mode)
 {
-    if (!mkdir(path, mode & 0777)) {
-        if ((mode & 07000) && chmod(path, mode)) return error("chmod %s: %s", path, strerror(errno));
-        return 0;
-    }
+    /* The full mode, sticky bit included, goes to mkdir: the kernel's
+     * Linux personality has no chmod on this path (EOPNOTSUPP). */
+    if (!mkdir(path, mode & 07777)) return 0;
     if (errno == EEXIST && is_directory(path)) return 0;
     return error("mkdir %s: %s", path, strerror(errno));
 }
@@ -545,7 +568,7 @@ static int write_transaction(const struct transaction *t)
     size_t n = okpkg_format(text, sizeof(text), "OKPKGTXN 1\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
                      t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, t->fresh);
     if (write_atomic(path, text, n, 0644)) return -1;
-    sync();
+    commit();
     return 0;
 }
 
@@ -554,7 +577,7 @@ static int clear_transaction(void)
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg/txn")) return -1;
     if (unlink(path) && errno != ENOENT) return error("unlink %s: %s", path, strerror(errno));
-    sync();
+    commit();
     return 0;
 }
 
@@ -678,7 +701,7 @@ static int run_switch(const struct transaction *t, const struct okpkg_manifest *
     if (point(t->name, "prev", t->prev_after)) return -1;
     fault("prev");
     if (point(t->name, "cur", t->to)) return -1; /* the commit point */
-    sync();
+    commit();
     fault("flip");
     return finish_switch(t);
 }
@@ -737,9 +760,9 @@ static int unpack_store(const struct okpkg_manifest *manifest, const uint8_t *pa
     if (mkdir(staging, 0755) || mkdir(files, 0755)) return error("mkdir %s: %s", staging, strerror(errno));
     if (lay_down(manifest, payload, files, 0)) return -1;
     if (write_atomic(info, text, text_size, 0644)) return -1;
-    sync();
+    commit();
     if (rename(staging, final)) return error("rename %s: %s", final, strerror(errno));
-    sync();
+    commit();
     fault("extracted");
     return 1;
 }
@@ -1013,12 +1036,12 @@ static int command_bootstrap(char **names, int count)
         if (!status) status = write_atomic(path, blob + text_offset, text_size, 0644);
         free(blob);
         if (status) return -1;
-        sync();
+        commit();
         out("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n", manifest_new.name, manifest_new.version,
                manifest_new.count);
     }
     if (make_directories("/var/pkg/store") || store_serial(index_loaded.serial)) return -1;
-    sync();
+    commit();
     return 0;
 }
 
@@ -1057,6 +1080,7 @@ int main(int argc, char **argv)
         else return usage();
     }
     if (i >= argc) return usage();
+    umask(0); /* package modes are exact (the sticky /tmp of a system package) */
     if (strlen(root) == 1 && root[0] == '/') root = "";
     if (root[0] && (root[0] != '/' || root[strlen(root) - 1] == '/')) return usage();
     const char *command = argv[i++];

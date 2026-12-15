@@ -43,3 +43,115 @@ task("packages-build")
         os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()
+
+-- The recovery image: the distribution kernel whose boot archive is the
+-- recovery tree (tools/recovery_repo.py: the okcrt rescue root, pkg, its key
+-- and the signed recovery repository with the base system package), built
+-- with OS_RECOVERY_TARGET so the disk's ext4 is mounted at /target. The
+-- installer is `pkg -R /target -r /srv/recovery bootstrap`
+-- (scripts/test_installer.py). rootfs-blank is the empty journalled volume
+-- the installer fills (the guest has no mke2fs yet).
+local recovery_sdk = ok_user_kernel_sdk()
+local recovery_project = path.absolute(os.projectdir())
+local recovery_arch, recovery_spec = ok_user_require_arch(ok_user_current_arch())
+local recovery_mode = get_config("mode") or "release"
+local recovery_build = ok_user_builddir()
+local recovery_tree = path.join(recovery_build, "rootfs-recovery")
+local recovery_archive = path.join(recovery_build, "recovery", "boot.okar")
+local recovery_run_python = ok_user_run_python
+
+target("recovery-archive")
+    set_kind("phony")
+    set_default(false)
+    set_policy("build.fence", true)
+    add_deps("rootfs-rescue-stage", {inherit = false})
+    on_buildcmd(function (target, batchcmds)
+        local build = get_config("packages_build")
+        local pin = get_config("packages_manifest_sha256")
+        assert(build and pin, "the recovery image requires --packages_build and --packages_manifest_sha256")
+        recovery_run_python(batchcmds, "recovery_repo.py", {
+            "--arch", recovery_arch, "--packages-build", path.absolute(build),
+            "--packages-manifest-sha256", pin,
+            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree})
+        recovery_run_python(batchcmds, "mkarchive.py", {"--root", recovery_tree, "--out", recovery_archive})
+    end)
+target_end()
+
+target("recovery_image")
+    set_kind("binary")
+    set_default(false)
+    set_languages("c++23")
+    set_filename("kernel.elf")
+    set_targetdir(path.join(recovery_build, "recovery"))
+    add_deps("recovery-archive", {inherit = false})
+    add_ok_user_toolchain()
+    add_files(path.join(recovery_project, "modules/boot/archive.cpp"),
+              path.join(recovery_project, "modules/boot/archive.S"),
+              path.join(recovery_project, "modules/boot/storage.cpp"),
+              path.join(recovery_project, "drivers/virtio/block.cpp"),
+              path.join(recovery_project, "modules/boot/entropy.cpp"),
+              path.join(recovery_project, "drivers/virtio/rng.cpp"),
+              path.join(recovery_project, "modules/system-gui/external_module.cpp"),
+              path.join(recovery_project, "modules/system-gui/system_gui_runtime.cpp"),
+              path.join(recovery_project, "drivers/virtio/net.cpp"))
+    if is_mode("debug") then
+        add_files(path.join(recovery_project, "modules/system-gui/system_gui_tests.cpp"))
+    end
+    add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. recovery_archive .. '.inc"', "OS_RECOVERY_TARGET=1")
+    if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
+    add_includedirs(recovery_project, path.join(recovery_project, "modules/system-gui"))
+    on_load(function (target)
+        import("core.base.json")
+        os.execv("python3", {"-B", path.join(recovery_project, "tools/kernel_sdk.py"), "validate",
+            "--sdk", recovery_sdk, "--arch", recovery_arch, "--mode", recovery_mode})
+        local manifest = json.loadfile(path.join(recovery_sdk, "manifest.json"))
+        target:add("defines", "OK_KERNEL_SDK_FINGERPRINT_" .. hash.sha256(path.join(recovery_sdk, "manifest.json")))
+        target:add("includedirs", path.join(recovery_sdk, "include"))
+        target:add("cxxflags", manifest.cxxflags, {force = true})
+        target:add("asflags", manifest.asflags, {force = true})
+        target:add("defines", manifest.defines)
+        target:add("ldflags", manifest.ldflags, {force = true})
+        target:add("ldflags", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
+            "-Wl,-z,max-page-size=0x1000", "-Wl,-T," .. path.join(recovery_sdk, "boot/linker.ld"),
+            "-Wl,--start-group", "-Wl,--whole-archive", path.join(recovery_sdk, "lib/libokernel_boot.a"),
+            "-Wl,--no-whole-archive", path.join(recovery_sdk, "lib/libokernel.a"),
+            "-lgcc", "-Wl,--end-group", {force = true})
+        for _, artifact in ipairs({recovery_archive, path.join(recovery_sdk, "manifest.json"),
+                path.join(recovery_sdk, "boot/linker.ld"), path.join(recovery_sdk, "lib/libokernel_boot.a"),
+                path.join(recovery_sdk, "lib/libokernel.a")}) do
+            target:data_add("linkdepfiles", artifact)
+        end
+    end)
+    before_build(function (target)
+        os.execv("python3", {"-B", path.join(recovery_project, "tools/kernel_sdk.py"), "validate",
+            "--sdk", recovery_sdk, "--arch", recovery_arch, "--mode", recovery_mode,
+            "--compiler", (target:tool("cxx")), "--require-fat-filesystem"})
+    end)
+    after_build(function (target)
+        os.execv("python3", {"-B", path.join(recovery_project, "tools/kernel_sdk.py"), "assemble",
+            "--sdk", recovery_sdk, "--arch", recovery_arch, "--mode", recovery_mode,
+            "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
+            "--objcopy", path.join(path.directory((target:tool("cxx"))), recovery_spec.triple .. "-objcopy")})
+    end)
+target_end()
+
+target("rootfs-blank")
+    set_kind("phony")
+    set_default(false)
+    on_buildcmd(function (target, batchcmds)
+        local empty = path.join(recovery_build, "rootfs-blank")
+        batchcmds:rmdir(empty)
+        batchcmds:mkdir(empty)
+        local args = {"--root", empty, "--out", path.join(recovery_build, "rootfs.blank.img"), "--format", "journalled"}
+        local dir = get_config("e2fsprogs_build")
+        if dir then
+            local digest = get_config("e2fsprogs_manifest_sha256")
+            if not digest then raise("e2fsprogs_build requires e2fsprogs_manifest_sha256") end
+            table.insert(args, "--e2fsprogs")
+            table.insert(args, path.absolute(dir))
+            table.insert(args, "--e2fsprogs-manifest-sha256")
+            table.insert(args, digest)
+        end
+        recovery_run_python(batchcmds, "mkext4.py", args)
+    end)
+target_end()
