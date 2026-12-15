@@ -99,7 +99,9 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem &vfs)
     const auto geometry = durable_device->geometry();
     if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != durable_geometry.block_count)
         return ok::Status::unsupported("durable root block geometry changed");
-    return os::drivers::preflight_virtio_block_shutdown(*durable_device);
+    auto *driver = driver_for(durable_device);
+    if (driver == nullptr) return ok::Status::unsupported("durable root block device is not the published module device");
+    return driver->preflight_shutdown();
 }
 
 ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowerAction action)
@@ -423,7 +425,10 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
         if (!root_filesystem.durable_report().frozen)
             return storage_shutdown_fail(ok::Status::fault("durable root did not publish its clean seal"));
         storage_shutdown_phase = StorageShutdownPhase::resetting;
-        if (auto status = os::drivers::stop_virtio_block_shutdown(*durable_device); !status)
+        auto *driver = driver_for(durable_device);
+        if (driver == nullptr)
+            return storage_shutdown_fail(ok::Status::unsupported("durable root block device is not the published module device"));
+        if (auto status = driver->stop_shutdown(); !status)
             return storage_shutdown_fail(status);
         storage_shutdown_phase = StorageShutdownPhase::sealed;
         report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
