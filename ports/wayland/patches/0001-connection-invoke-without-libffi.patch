@@ -1,0 +1,201 @@
+Subject: connection: invoke listeners without libffi
+
+ObfuscationOS does not port libffi. wl_closure_invoke calls the listener
+through a function type with the same number of intptr_t parameters: every
+Wayland argument is a 32-bit integer or a pointer, and on the ten
+ObfuscationOS profiles both travel in general-purpose registers and
+word-sized stack slots. 32-bit values are sign-extended, as the RISC-V,
+LoongArch and MIPS64 ABIs require. Decoding, fd handling and the dispatcher
+path are unchanged. The guest gate (scripts/test_compositor.py) exercises
+requests and events with up to six arguments on all ten profiles.
+
+--- a/src/connection.c
++++ b/src/connection.c
+@@ -40,7 +40,6 @@
+ #include <sys/types.h>
+ #include <sys/socket.h>
+ #include <time.h>
+-#include <ffi.h>
+ 
+ #include "wayland-util.h"
+ #include "wayland-private.h"
+@@ -1149,10 +1148,28 @@
+ 	return 0;
+ }
+ 
++/*
++ * ObfuscationOS: invoke without libffi.
++ *
++ * Every Wayland argument type is a 32-bit integer (int, uint, fixed, fd and a
++ * server-side new_id) or a pointer (string, object, array and a client-side
++ * new_id); the wire protocol has no floating-point or 64-bit argument. On the
++ * ten ObfuscationOS profiles (i386, x86_64, aarch64, arm32, rv64, rv32,
++ * loongarch64, mips o32, mips64 n64, ppc32 SysV) such arguments travel in
++ * general-purpose registers and then in word-sized stack slots, so calling the
++ * listener through a function type with the same number of intptr_t
++ * parameters passes identical bits: 32-bit values are sign-extended, which is
++ * what the RISC-V, LoongArch and MIPS64 ABIs require of 32-bit integers in
++ * 64-bit registers and stack slots, and x86_64 and AArch64 ignore the upper
++ * half. This replaces ffi_prep_cif/ffi_call only; argument decoding, the fd
++ * handling and the dispatcher path are upstream's.
++ */
++typedef intptr_t wl_invoke_word;
++
+ static void
+-convert_arguments_to_ffi(const char *signature, uint32_t flags,
+-			 union wl_argument *args,
+-			 int count, ffi_type **ffi_types, void** ffi_args)
++convert_arguments_to_words(const char *signature, uint32_t flags,
++			   union wl_argument *args, int count,
++			   wl_invoke_word *words)
+ {
+ 	int i;
+ 	const char *sig_iter;
+@@ -1164,41 +1181,31 @@
+ 
+ 		switch(arg.type) {
+ 		case WL_ARG_INT:
+-			ffi_types[i] = &ffi_type_sint32;
+-			ffi_args[i] = &args[i].i;
++			words[i] = (wl_invoke_word) args[i].i;
+ 			break;
+ 		case WL_ARG_UINT:
+-			ffi_types[i] = &ffi_type_uint32;
+-			ffi_args[i] = &args[i].u;
++			words[i] = (wl_invoke_word) (int32_t) args[i].u;
+ 			break;
+ 		case WL_ARG_FIXED:
+-			ffi_types[i] = &ffi_type_sint32;
+-			ffi_args[i] = &args[i].f;
++			words[i] = (wl_invoke_word) args[i].f;
+ 			break;
+ 		case WL_ARG_STRING:
+-			ffi_types[i] = &ffi_type_pointer;
+-			ffi_args[i] = &args[i].s;
++			words[i] = (wl_invoke_word) args[i].s;
+ 			break;
+ 		case WL_ARG_OBJECT:
+-			ffi_types[i] = &ffi_type_pointer;
+-			ffi_args[i] = &args[i].o;
++			words[i] = (wl_invoke_word) args[i].o;
+ 			break;
+ 		case WL_ARG_NEW_ID:
+-			if (flags & WL_CLOSURE_INVOKE_CLIENT) {
+-				ffi_types[i] = &ffi_type_pointer;
+-				ffi_args[i] = &args[i].o;
+-			} else {
+-				ffi_types[i] = &ffi_type_uint32;
+-				ffi_args[i] = &args[i].n;
+-			}
++			if (flags & WL_CLOSURE_INVOKE_CLIENT)
++				words[i] = (wl_invoke_word) args[i].o;
++			else
++				words[i] = (wl_invoke_word) (int32_t) args[i].n;
+ 			break;
+ 		case WL_ARG_ARRAY:
+-			ffi_types[i] = &ffi_type_pointer;
+-			ffi_args[i] = &args[i].a;
++			words[i] = (wl_invoke_word) args[i].a;
+ 			break;
+ 		case WL_ARG_FD:
+-			ffi_types[i] = &ffi_type_sint32;
+-			ffi_args[i] = &args[i].h;
++			words[i] = (wl_invoke_word) args[i].h;
+ 			break;
+ 		default:
+ 			wl_abort("unknown type\n");
+@@ -1207,28 +1214,73 @@
+ 	}
+ }
+ 
++#define WL_W wl_invoke_word
++#define WL_T2 WL_W, WL_W
++#define WL_T4 WL_T2, WL_T2
++#define WL_T8 WL_T4, WL_T4
++#define WL_T16 WL_T8, WL_T8
++#define WL_A2(b) w[b], w[b + 1]
++#define WL_A4(b) WL_A2(b), WL_A2(b + 2)
++#define WL_A8(b) WL_A4(b), WL_A4(b + 4)
++#define WL_A16(b) WL_A8(b), WL_A8(b + 8)
++
++static void
++invoke_words(void (*function)(void), int count, const wl_invoke_word *w)
++{
++	switch (count) {
++	case 2: ((void (*)(WL_T2)) function)(WL_A2(0)); break;
++	case 3: ((void (*)(WL_T2, WL_W)) function)(WL_A2(0), w[2]); break;
++	case 4: ((void (*)(WL_T4)) function)(WL_A4(0)); break;
++	case 5: ((void (*)(WL_T4, WL_W)) function)(WL_A4(0), w[4]); break;
++	case 6: ((void (*)(WL_T4, WL_T2)) function)(WL_A4(0), WL_A2(4)); break;
++	case 7: ((void (*)(WL_T4, WL_T2, WL_W)) function)(WL_A4(0), WL_A2(4), w[6]); break;
++	case 8: ((void (*)(WL_T8)) function)(WL_A8(0)); break;
++	case 9: ((void (*)(WL_T8, WL_W)) function)(WL_A8(0), w[8]); break;
++	case 10: ((void (*)(WL_T8, WL_T2)) function)(WL_A8(0), WL_A2(8)); break;
++	case 11: ((void (*)(WL_T8, WL_T2, WL_W)) function)(WL_A8(0), WL_A2(8), w[10]); break;
++	case 12: ((void (*)(WL_T8, WL_T4)) function)(WL_A8(0), WL_A4(8)); break;
++	case 13: ((void (*)(WL_T8, WL_T4, WL_W)) function)(WL_A8(0), WL_A4(8), w[12]); break;
++	case 14: ((void (*)(WL_T8, WL_T4, WL_T2)) function)(WL_A8(0), WL_A4(8), WL_A2(12)); break;
++	case 15: ((void (*)(WL_T8, WL_T4, WL_T2, WL_W)) function)(WL_A8(0), WL_A4(8), WL_A2(12), w[14]); break;
++	case 16: ((void (*)(WL_T16)) function)(WL_A16(0)); break;
++	case 17: ((void (*)(WL_T16, WL_W)) function)(WL_A16(0), w[16]); break;
++	case 18: ((void (*)(WL_T16, WL_T2)) function)(WL_A16(0), WL_A2(16)); break;
++	case 19: ((void (*)(WL_T16, WL_T2, WL_W)) function)(WL_A16(0), WL_A2(16), w[18]); break;
++	case 20: ((void (*)(WL_T16, WL_T4)) function)(WL_A16(0), WL_A4(16)); break;
++	case 21: ((void (*)(WL_T16, WL_T4, WL_W)) function)(WL_A16(0), WL_A4(16), w[20]); break;
++	case 22: ((void (*)(WL_T16, WL_T4, WL_T2)) function)(WL_A16(0), WL_A4(16), WL_A2(20)); break;
++	default: wl_abort("unsupported argument count %d\n", count); break;
++	}
++}
++
++#undef WL_W
++#undef WL_T2
++#undef WL_T4
++#undef WL_T8
++#undef WL_T16
++#undef WL_A2
++#undef WL_A4
++#undef WL_A8
++#undef WL_A16
++
+ void
+ wl_closure_invoke(struct wl_closure *closure, uint32_t flags,
+ 		  struct wl_object *target, uint32_t opcode, void *data)
+ {
+ 	int count;
+-	ffi_cif cif;
+-	ffi_type *ffi_types[WL_CLOSURE_MAX_ARGS + 2];
+-	void * ffi_args[WL_CLOSURE_MAX_ARGS + 2];
++	wl_invoke_word words[WL_CLOSURE_MAX_ARGS + 2];
+ 	void (* const *implementation)(void);
+ 
+ 	count = arg_count_for_signature(closure->message->signature);
++	if (count > WL_CLOSURE_MAX_ARGS)
++		wl_abort("too many arguments (%d) for %s\n", count,
++			 closure->message->name);
+ 
+-	ffi_types[0] = &ffi_type_pointer;
+-	ffi_args[0] = &data;
+-	ffi_types[1] = &ffi_type_pointer;
+-	ffi_args[1] = &target;
+-
+-	convert_arguments_to_ffi(closure->message->signature, flags, closure->args,
+-				 count, ffi_types + 2, ffi_args + 2);
++	words[0] = (wl_invoke_word) data;
++	words[1] = (wl_invoke_word) target;
+ 
+-	ffi_prep_cif(&cif, FFI_DEFAULT_ABI,
+-		     count + 2, &ffi_type_void, ffi_types);
++	convert_arguments_to_words(closure->message->signature, flags,
++				   closure->args, count, words + 2);
+ 
+ 	implementation = target->implementation;
+ 	if (!implementation) {
+@@ -1240,7 +1292,7 @@
+ 		wl_abort("listener function for opcode %u of %s is NULL\n",
+ 			 opcode, target->interface->name);
+ 	}
+-	ffi_call(&cif, implementation[opcode], NULL, ffi_args);
++	invoke_words(implementation[opcode], count + 2, words);
+ 
+ 	wl_closure_clear_fds(closure);
+ }

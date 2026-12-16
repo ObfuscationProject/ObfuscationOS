@@ -48,6 +48,7 @@ output, labelled `build-failed` in its manifest. Nothing executes target code.
 | --- | --- |
 | `musl` | `tools/musl_source.py build-static`: static libc, startup objects and headers |
 | `kconfig` | `make allnoconfig`, merge `<config>`, then `make oldconfig` with default answers, switching every unrequested boolean back off until nothing changes (symbols forced by `select` stay on); every requested symbol must survive into `.config`; then the program and its install list are built through `tools/musl_cc.py` |
+| `sources` | the tool named by `builder` (under `tools/`) compiles an explicit source list; `tools/ports.py build` refuses it. `wayland`, `wayland-protocols` and `pixman` use `tools/build_compositor.py` (docs/COMPOSITOR.md), which admits the same archive pins and patches |
 
 `configure`, `make` and `xmake` are accepted descriptor values with no recipe yet.
 
