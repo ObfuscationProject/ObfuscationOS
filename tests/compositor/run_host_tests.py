@@ -1,0 +1,234 @@
+#!/usr/bin/env python3
+"""Hosted model test of the WT3.2 Wayland stack (scope=model).
+
+  run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
+                    [--musl-x86_64 BUILD_DIR]
+
+Builds wayland-scanner, libwayland, pixman, the epoll shim, the compositor,
+wlprobe and a seatbridge linked with the in-memory seat
+(tests/compositor/seat_fake.c) with the host C compiler, from the pinned
+archives, then runs:
+
+  shim        tests/compositor/epoll_shim_test.c against lib/epoll-shim;
+  session     seatbridge -> compositor -> wlprobe with scripted input
+              (KEY_A, motion, BTN_LEFT, KEY_ESC): the digest chain and the
+              dumped frames for patterns A, B and C, the input markers and
+              clean exits, as scripts/test_compositor.py checks in a guest;
+  revocation  a revoked lease: the compositor stops with status 3 and the
+              bridge reports release=revoked;
+  musl        (with --musl-x86_64) the session again with the cross-built
+              static musl x86_64 compositor and wlprobe from
+              tools/build_compositor.py, which the host kernel can execute.
+
+This runs no guest and no kernel code; QEMU evidence is the guest gate's.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tools"))
+from test_compositor import CLIENT_FRAME, PATTERNS, frame_checks, pattern_pixel  # noqa: E402
+
+MODE = (640, 480)
+BACKGROUND = (0x20, 0x30, 0x40)
+
+
+def run(command: list[str], log: Path, **kwargs) -> None:
+    with log.open("a") as stream:
+        stream.write("$ " + " ".join(map(str, command)) + "\n")
+        stream.flush()
+        subprocess.run(command, check=True, stdout=stream, stderr=subprocess.STDOUT, **kwargs)
+
+
+def read_ppm(path: Path) -> tuple[int, int, bytes]:
+    data = path.read_bytes()
+    fields = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)
+    if not fields:
+        raise ValueError(f"{path} is not an 8-bit PPM")
+    return int(fields.group(1)), int(fields.group(2)), data[fields.end():]
+
+
+def check_dump(path: Path, pattern: str, window: dict) -> None:
+    width, height, pixels = read_ppm(path)
+    if (width, height) != MODE:
+        raise AssertionError(f"{path.name} is {width}x{height}")
+    for y in range(window["y"], window["y"] + window["height"], 7):
+        for x in range(window["x"], window["x"] + window["width"], 7):
+            offset = (y * width + x) * 3
+            want = pattern_pixel(pattern, x - window["x"], y - window["y"], window["width"], window["height"])
+            if tuple(pixels[offset:offset + 3]) != ((want >> 16) & 255, (want >> 8) & 255, want & 255):
+                raise AssertionError(f"{path.name}: pixel {x},{y} is not pattern {pattern}")
+    if tuple(pixels[0:3]) != BACKGROUND:
+        raise AssertionError(f"{path.name}: background {tuple(pixels[0:3])}")
+
+
+class Session:
+    """seatbridge-host with the fake seat, a FIFO for input and a dump directory."""
+
+    def __init__(self, work: Path, bridge: Path, compositor: Path, client: Path, env_extra: dict | None = None):
+        self.work = work
+        work.mkdir(parents=True)
+        (work / "dump").mkdir()
+        self.fifo = work / "input"
+        os.mkfifo(self.fifo)
+        self.keep = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)  # the FIFO never reports EOF
+        env = dict(os.environ, SEATBRIDGE_FAKE_INPUT=str(self.fifo), SEATBRIDGE_FAKE_DUMP=str(work / "dump"),
+                   SEATBRIDGE_FAKE_MODE=f"{MODE[0]}x{MODE[1]}", **(env_extra or {}))
+        env.pop("WAYLAND_DISPLAY", None)
+        self.process = subprocess.Popen(
+            [str(bridge), "--", str(compositor), "--runtime-dir", str(work / "xdg"), "--exit-with-client", "--",
+             str(client)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=work)
+        self.output = bytearray()
+
+    def text(self) -> str:
+        return self.output.decode(errors="replace")
+
+    def until(self, pattern: str, timeout: float = 20) -> re.Match:
+        deadline = time.monotonic() + timeout
+        while True:
+            match = re.search(pattern, self.text())
+            if match:
+                return match
+            if time.monotonic() > deadline:
+                raise AssertionError(f"timeout waiting for {pattern!r}")
+            readable, _, _ = select.select([self.process.stdout], [], [], 0.1)
+            if readable:
+                chunk = os.read(self.process.stdout.fileno(), 65536)
+                if not chunk and self.process.poll() is not None:
+                    raise AssertionError(f"session ended while waiting for {pattern!r}")
+                self.output.extend(chunk)
+
+    def send(self, *lines: str) -> None:
+        os.write(self.keep, "".join(line + "\n" for line in lines).encode())
+
+    def finish(self, timeout: float = 20) -> int:
+        try:
+            code = self.process.wait(timeout=timeout)
+        finally:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            self.output.extend(self.process.stdout.read() or b"")
+            os.close(self.keep)
+            (self.work / "output.txt").write_bytes(self.output)
+        return code
+
+
+def scenario_session(work: Path, bridge: Path, compositor: Path, client: Path) -> dict:
+    session = Session(work, bridge, compositor, client)
+    try:
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A ")
+        mapped = session.until(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=wlprobe app_id=\S+ x=(\d+) y=(\d+) "
+                               r"width=(\d+) height=(\d+)")
+        window = dict(zip(("x", "y", "width", "height"), map(int, mapped.groups())))
+        frames = {"A": frame_checks(session.text(), "A", window)}
+        session.send("key 30 1", "key 30 0")
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=B ")
+        frames["B"] = frame_checks(session.text(), "B", window)
+        session.send("rel 6 4")
+        session.until(r"OK_WL_CLIENT pointer=motion x=166 y=124")
+        session.send("button 272 1", "button 272 0")
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=C ")
+        frames["C"] = frame_checks(session.text(), "C", window)
+        session.send("wheel 1")
+        session.until(r"OK_WL_CLIENT axis=0 value=-10")
+        session.send("key 1 1", "key 1 0")
+        session.until(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+")
+    finally:
+        code = session.finish()
+    text = session.text()
+    for required in ("OK_WL_CLIENT key=30 state=1", "OK_COMPOSITOR input=key code=30 state=1 focus=1",
+                     "OK_WL_CLIENT button=272 state=1 x=166 y=124", "OK_WL_CLIENT keyboard=enter",
+                     "OK_WL_CLIENT pointer=enter x=160 y=120", "OK_WL_CLIENT exit=0",
+                     "OK_COMPOSITOR exit=0 client_exit=0", "OK_SEAT_BRIDGE release=pass"):
+        if required not in text:
+            raise AssertionError(f"missing marker: {required}")
+    if code != 0:
+        raise AssertionError(f"seatbridge exited {code}")
+    for pattern, record in frames.items():
+        check_dump(work / "dump" / f"frame-{record['vblank_sequence']}.ppm", pattern, window)
+    return {"window": window, "frames": frames}
+
+
+def scenario_revocation(work: Path, bridge: Path, compositor: Path, client: Path) -> dict:
+    session = Session(work, bridge, compositor, client)
+    try:
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A ")
+        session.send("revoke")
+        session.until(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+")
+    finally:
+        code = session.finish()
+    text = session.text()
+    for required in ("OK_SEAT_BRIDGE revoked=pass", "OK_COMPOSITOR revoked=pass", "OK_COMPOSITOR exit=3",
+                     "OK_SEAT_BRIDGE release=revoked"):
+        if required not in text:
+            raise AssertionError(f"missing marker: {required}")
+    if code != 3:
+        raise AssertionError(f"seatbridge exited {code}, expected the compositor's 3")
+    return {"exit": code}
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--archives", type=Path, required=True)
+    parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--cc", default="cc")
+    parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--musl-x86_64", type=Path, help="tools/build_compositor.py build output for x86_64")
+    args = parser.parse_args()
+    out = args.output.resolve()
+    if out.exists():
+        raise SystemExit(f"output exists: {out}")
+    out.mkdir(parents=True)
+    log = out / "commands.log"
+    result: dict = {"scope": "model (hosted; no guest)", "results": {}}
+    status = 0
+    try:
+        tool = [sys.executable, "-B", str(ROOT / "tools/build_compositor.py")]
+        run([*tool, "scanner", "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "scanner")], log)
+        run([*tool, "host", "--scanner", str(out / "scanner"), "--archives", str(args.archives), "--cc", args.cc,
+             "--out", str(out / "build"), *(["--sanitize"] if args.sanitize else [])], log)
+        bin_dir = out / "build/stage/bin"
+        sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if args.sanitize else []
+        run([args.cc, "-std=c11", "-Wall", "-Wextra", "-Werror", *sanitize, str(ROOT / "tests/compositor/epoll_shim_test.c"),
+             str(ROOT / "lib/epoll-shim/epoll_shim.c"), "-o", str(out / "epoll_shim_test")], log)
+        shim = subprocess.run([str(out / "epoll_shim_test")], capture_output=True, text=True)
+        (out / "shim.txt").write_text(shim.stdout + shim.stderr)
+        if shim.returncode != 0:
+            raise AssertionError(f"epoll shim test failed: {shim.stderr.strip()}")
+        result["results"]["shim"] = shim.stdout.strip()
+        bridge = bin_dir / "seatbridge-host"
+        result["results"]["session"] = scenario_session(out / "session", bridge, bin_dir / "compositor",
+                                                        bin_dir / "wlprobe")
+        result["results"]["revocation"] = scenario_revocation(out / "revocation", bridge, bin_dir / "compositor",
+                                                              bin_dir / "wlprobe")
+        if args.musl_x86_64:
+            from build_compositor import admit
+            admit(args.musl_x86_64, None, "x86_64")
+            musl_bin = args.musl_x86_64.resolve() / "stage/bin"
+            result["results"]["musl"] = scenario_session(out / "musl", bridge, musl_bin / "compositor",
+                                                         musl_bin / "wlprobe")
+        result["status"] = "passed"
+        print(f"PASS scope=model compositor host tests: {', '.join(result['results'])}")
+    except (AssertionError, subprocess.CalledProcessError, ValueError, OSError) as error:
+        result["status"] = "failed"
+        result["error"] = repr(error)
+        print(f"FAIL scope=model compositor host tests: {error}")
+        status = 1
+    (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
