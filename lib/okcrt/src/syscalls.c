@@ -2,6 +2,8 @@
 #include <ok/dirent.h>
 #include <ok/syscall.h>
 #include <ok/socket.h>
+#include <ok/uapi/display.h>
+#include <ok/uapi/input.h>
 #include <ok/uapi/termios.h>
 #include <stdarg.h>
 #include <stddef.h>
@@ -36,6 +38,19 @@ int ioctl(int fd, unsigned long request, ...)
     case TCSBRK:
     case TCFLSH:
         argument = va_arg(arguments, int);
+        break;
+    /* Display, input and seat requests (ok/uapi/display.h, input.h). */
+    case OK_DISPLAY_IOC_DESTROY_BUFFER:
+    case OK_DISPLAY_IOC_SET_MODE:
+        argument = (long)va_arg(arguments, unsigned long);
+        break;
+    case OK_DISPLAY_IOC_GET_INFO:
+    case OK_DISPLAY_IOC_CREATE_BUFFER:
+    case OK_DISPLAY_IOC_PRESENT:
+    case OK_DISPLAY_IOC_WAIT_VBLANK:
+    case OK_INPUT_IOC_GET_INFO:
+    case OK_SEAT_IOC_ACQUIRE:
+        argument = (long)va_arg(arguments, void *);
         break;
     case TCGETS:
     case TCSETS:

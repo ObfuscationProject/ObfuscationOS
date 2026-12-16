@@ -358,6 +358,34 @@ Scaffold (merged to main from `feat/display-input-drivers`): `drivers/display/RE
 virtio-input, PS/2, USB HID), the contract against the draft `ok/uapi/display.h`
 and `input.h`, and the exit gate. Code follows the kernel display mechanism.
 
+Consumes kernel `feat/display-input-uapi` (module ABI 88 over kernel
+`feat/module-loader`'s 87, on main's 86 with storage-durable; display/input
+UAPI version 1, public UAPI 0.17.0). The kernel SDK
+admission requires 88 and refuses 84 to 87 and 89.
+Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
+
+- Landed: `virtio-gpu` (three modes), `ramfb`, `virtio-input` (interrupt
+  wakeups), `ps2` (keyboard and mouse), `xhci` and `usb-hid` driver modules
+  implementing the kernel's scanout and input interfaces; boot glue that
+  loads them, binds the HID class driver to the USB host and attaches their
+  devices to seat0; `apps/seatprobe` (lease, dumb buffers, draw, present,
+  vblank wait, events by blocking read and poll, mode switch, isolation of a
+  lease-less child, input from every device, lease revocation by the rescue
+  chord); `scripts/test_display_input.py`, which runs seatprobe in a guest
+  and checks QMP screendumps, QMP key and mouse input and the revocation.
+  Every profile presents through `virtio-gpu` and reads keys from
+  `virtio-input`; ramfb on the seven fw_cfg profiles, PS/2 keyboard and mouse
+  on the PC and Malta, USB keyboard and mouse on the six PCI profiles.
+- SMP: every seat device (display, input, xHCI, USB HID) is acquired by the
+  boot glue under the kernel lock, after the Ethernet driver and before the
+  code synchronization check; the kernel keeps seat0 under the lock. The
+  modules carry no private kernel lock state (the packaging check refuses
+  one), and the virtio-input interrupt handler only acknowledges the line.
+  The seat0 gate also runs with four CPUs on x86_64, aarch64 and rv64.
+- Remaining: USB on the Arm and RISC-V virt boards (the kernel maps no PCIe
+  window there), USB hubs, `seatd` handing leases to the compositor (WT3.5),
+  and unloading the display/input modules.
+
 ## P3
 
 ### WT3.1 `feat/shared-musl-loader` (L)
