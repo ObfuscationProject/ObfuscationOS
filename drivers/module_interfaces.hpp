@@ -27,6 +27,17 @@ inline constexpr std::string_view block_interface{"os.driver.block.v1"};
 inline constexpr std::string_view ethernet_module{"virtio-net"};
 inline constexpr std::string_view ethernet_device{"virtio-net0"};
 inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v1"};
+// Display and input modules publish the kernel's own interfaces
+// (ok/display/device.hpp: ok.display.scanout.v1, ok.input.device.v1); the boot
+// glue attaches their devices to seat0.
+inline constexpr std::string_view gpu_module{"virtio-gpu"};
+inline constexpr std::string_view gpu_device{"virtio-gpu0"};
+inline constexpr std::string_view ramfb_module{"ramfb"};
+inline constexpr std::string_view ramfb_device{"ramfb0"};
+inline constexpr std::string_view input_module{"virtio-input"};
+inline constexpr std::string_view ps2_module{"ps2"};
+inline constexpr std::array<std::string_view, 6> input_devices{"virtio-input0", "virtio-input1", "ps2-keyboard0",
+                                                               "ps2-mouse0", "usb-keyboard0", "usb-mouse0"};
 
 class EntropyDriver
 {
