@@ -510,6 +510,39 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
 
 
+def minimal_exec(osabi: int = 3) -> bytes:
+    """A 64-bit little-endian x86_64 ET_EXEC header with one PT_LOAD: enough
+    for musl_source.inspect_elf, never executed."""
+    import struct
+    header = b"\x7fELF" + bytes((2, 1, 1, osabi)) + bytes(8)
+    header += struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0x400000, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+    return header + struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 120, 120, 0x1000)
+
+
+def fake_e2fsprogs_build(base: Path) -> tuple[Path, str]:
+    """A tools/ports.py configure build of ports/e2fsprogs with stand-in programs."""
+    import json
+    sys.path.insert(0, str(ROOT / "tools"))
+    import ports
+    from musl_source import inspect_elf
+    port = ports.load()["e2fsprogs"]
+    build = base / "e2fsprogs"
+    (build / "stage/bin").mkdir(parents=True)
+    (build / "stage/share/licenses/e2fsprogs").mkdir(parents=True)
+    (build / "stage/share/licenses/e2fsprogs/NOTICE").write_text("notice\n")
+    elf = {}
+    for program in sorted(port["build"]["programs"]):
+        (build / "stage/bin" / program).write_bytes(minimal_exec())
+        elf[program] = inspect_elf(build / "stage/bin" / program, ARCH)
+    files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
+             for p in (build / "stage").rglob("*") if p.is_file()}
+    manifest = {"schema_version": 1, "name": "e2fsprogs", "version": port["version"], "archive_sha256": port["sha256"],
+                "architecture": ARCH, "mode": "debug", "status": "built-not-executed", "executed": False,
+                "programs": sorted(port["build"]["programs"]), "elf": elf, "files": files}
+    (build / "manifest.json").write_text(json.dumps(manifest))
+    return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
+
+
 class RecoveryTree(unittest.TestCase):
     """tools/recovery_repo.py and tools/build_packages.admit on a stand-in build."""
 
@@ -560,6 +593,24 @@ class RecoveryTree(unittest.TestCase):
         # The archive packer accepts the tree (regular files and directories).
         import mkarchive
         mkarchive.pack(out)
+
+    def test_recovery_tree_with_guest_e2fsprogs(self):
+        import ports
+        import recovery_repo
+        e2fs, e2fs_pin = fake_e2fsprogs_build(self.base)
+        self.assertEqual(ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")["programs"], ["e2fsck", "mke2fs"])
+        out = self.base / "recovery"
+        recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, e2fs, e2fs_pin)
+        for relative in ("bin/mke2fs", "bin/e2fsck", "share/licenses/e2fsprogs/NOTICE"):
+            self.assertTrue((out / relative).is_file(), relative)
+        self.assertTrue((out / "disk").is_dir())
+        base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
+        self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
+        with self.assertRaisesRegex(ValueError, "together"):
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None)
+        (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")
 
     def test_signing_key_must_match(self):
         import recovery_repo
