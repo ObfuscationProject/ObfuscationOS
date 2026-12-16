@@ -48,8 +48,10 @@ guest-formatted volume has exactly the product root's features, 4 KiB
 blocks, 256-byte inodes and the ObfuscationOS label on every profile.
 Hosted: `test_package_manager` 20/20; the whole OS hosted suite passes module
 by module (153 of 154 modules exit 0; `test_linux_stat_oracle` runs no tests
-when invoked alone). Receipts: ObfuscationEvidence
-`receipts/ObfuscationOS@6ab1116/feat/packages-installer/` and
+when invoked alone). The kernel's Linux ext4 round trip
+(`scripts/test_ext4_linux_roundtrip.py` at kernel main 92d4885, unchanged)
+passes: 29 PASS lines, `e2fsck -fn` clean at every step. Receipts:
+ObfuscationEvidence `receipts/ObfuscationOS@6ab1116/feat/packages-installer/` and
 `receipts/ObfuscationOS@e09c79b/feat/packages-installer/`.
 
 Findings of round 2:
