@@ -44,6 +44,7 @@ APPS = (
     "resolvectl",
     "chcpu",
     "seatprobe",
+    "seatbridge",
 )
 
 
