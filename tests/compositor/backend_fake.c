@@ -27,7 +27,8 @@ static struct {
     int events[2];
     int input;
     uint64_t sequence;
-} fake = {{-1, -1}, -1, 0};
+    struct wl_event_source *sources[2];
+} fake = {{-1, -1}, -1, 0, {NULL, NULL}};
 static char line[256];
 static size_t line_used;
 
@@ -119,12 +120,13 @@ int backend_open(struct comp_server *server)
     server->frame_pixels = calloc((size_t)width * height, 4);
     snprintf(server->output_name, sizeof(server->output_name), "fake-display0");
     if (!server->frame_pixels ||
-        !wl_event_loop_add_fd(server->loop, fake.events[0], WL_EVENT_READABLE, display_event, server))
+        !(fake.sources[0] = wl_event_loop_add_fd(server->loop, fake.events[0], WL_EVENT_READABLE, display_event, server)))
         return -1;
     const char *input = getenv("COMPOSITOR_FAKE_INPUT");
     if (input) {
         fake.input = open(input, O_RDWR | O_NONBLOCK | O_CLOEXEC); /* RDWR: no EOF between writers */
-        if (fake.input < 0 || !wl_event_loop_add_fd(server->loop, fake.input, WL_EVENT_READABLE, input_event, server))
+        if (fake.input < 0 ||
+            !(fake.sources[1] = wl_event_loop_add_fd(server->loop, fake.input, WL_EVENT_READABLE, input_event, server)))
             return -1;
         snprintf(server->device_names[0], sizeof(server->device_names[0]), "fake-input0");
         server->device_count = 1;
@@ -166,5 +168,10 @@ int backend_present(struct comp_server *server)
 
 void backend_close(struct comp_server *server)
 {
+    for (int index = 0; index < 2; ++index)
+        if (fake.sources[index])
+            wl_event_source_remove(fake.sources[index]);
     comp_log("OK_COMPOSITOR release=%s presents=%u\n", server->revoked ? "revoked" : "pass", server->presents);
+    free(server->frame_pixels);
+    server->frame_pixels = NULL;
 }

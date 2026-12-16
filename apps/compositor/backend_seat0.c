@@ -25,8 +25,8 @@ static struct {
     struct ok_display_buffer_request scanout;
     uint64_t pending_sequence;
     int input_fds[OK_INPUT_MAX_DEVICES];
-    unsigned inputs;
-    int released;
+    struct wl_event_source *sources[1 + OK_INPUT_MAX_DEVICES];
+    unsigned inputs, source_count;
 } seat0 = {.seat_fd = -1, .display_fd = -1};
 
 static int fail(const char *step)
@@ -143,8 +143,11 @@ int backend_open(struct comp_server *server)
     server->lease_generation = lease.generation;
     if (open_display(server) != 0)
         return -1;
-    if (!wl_event_loop_add_fd(server->loop, seat0.display_fd, WL_EVENT_READABLE, display_event, server))
+    struct wl_event_source *display_source =
+        wl_event_loop_add_fd(server->loop, seat0.display_fd, WL_EVENT_READABLE, display_event, server);
+    if (!display_source)
         return fail("display-source");
+    seat0.sources[seat0.source_count++] = display_source;
     char nodes[OK_INPUT_MAX_DEVICES][24];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
     for (unsigned index = 0; index < OK_INPUT_MAX_DEVICES && seat0.inputs < 8; ++index) {
@@ -156,11 +159,13 @@ int backend_open(struct comp_server *server)
         struct ok_input_device_info info;
         memset(&info, 0, sizeof(info));
         info.size = sizeof(info);
+        struct wl_event_source *source = NULL;
         if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0 || info.version != OK_INPUT_UAPI_VERSION ||
-            !wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, input_event, server)) {
+            !(source = wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, input_event, server))) {
             close(fd);
             continue;
         }
+        seat0.sources[seat0.source_count++] = source;
         info.name[OK_INPUT_DEVICE_NAME_CAPACITY - 1] = '\0';
         snprintf(server->device_names[seat0.inputs], sizeof(server->device_names[0]), "%s", info.name);
         memcpy(nodes[seat0.inputs], node, sizeof(node));
@@ -195,6 +200,9 @@ int backend_present(struct comp_server *server)
 
 void backend_close(struct comp_server *server)
 {
+    for (unsigned index = 0; index < seat0.source_count; ++index)
+        wl_event_source_remove(seat0.sources[index]);
+    seat0.source_count = 0;
     if (server->revoked) {
         comp_log("OK_COMPOSITOR release=revoked presents=%u\n", server->presents);
         return;

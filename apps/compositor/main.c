@@ -275,6 +275,7 @@ int main(int argc, char **argv)
         client_exit = reaped == server.client_pid && WIFEXITED(status) ? WEXITSTATUS(status) : 128;
     }
     wl_display_destroy_clients(server.display);
+    pixman_image_unref(server.frame);
     backend_close(&server);
     wl_display_destroy(server.display);
     int exit_code = server.revoked ? 3 : client_exit > 0 ? client_exit : 0;
