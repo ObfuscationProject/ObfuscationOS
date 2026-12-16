@@ -401,6 +401,27 @@ seat/session manager, greeter, panel. `modules/system-gui` rendering is disabled
 once the compositor reaches the completion marker; renderer tests stay as visual
 fixtures. Depends on WT2.6, WT3.1, WT2.2.
 
+First increment (`feat/compositor`; design, kernel gaps and the next
+increments in `docs/COMPOSITOR.md`, results in
+`docs/qualification/COMPOSITOR.md`). Consumes kernel main 92d4885 (module
+ABI 88); static linking keeps it independent of the unmerged WT3.1.
+
+- Landed: ports `wayland` 1.26.0, `wayland-protocols` 1.50 and `pixman`
+  0.46.4 (pinned, hash-checked, built by `tools/build_compositor.py` as static
+  musl libraries; host wayland-scanner; three libwayland patches: no libffi,
+  no mremap, bind with the terminator); `lib/epoll-shim` (epoll, eventfd and
+  flock for the Linux personality); `apps/seatbridge` (native lease holder:
+  seat0 lease, dumb buffer, present on vblank, input queues, revocation);
+  `apps/compositor` (wl_compositor, wl_shm, wl_output, wl_seat keyboard and
+  pointer, xdg_wm_base toplevels, pixman composition); `apps/wlprobe` (test
+  client); the compositor fixture image; the hosted model test
+  (`xmake compositor-host-test`) and the guest gate `scripts/test_compositor.py`
+  (frame digests read back from the dumb buffer, QMP screendumps, KEY_A,
+  pointer motion, BTN_LEFT and KEY_ESC round trips).
+- Not yet: the seat0 UAPI from the Linux personality (hence the bridge),
+  shared libraries, XKB keymap, cursor, popups, damage tracking, the
+  seat/session manager, greeter and panel, and disabling `modules/system-gui`.
+
 ### WT3.3 `feat/desktop-apps` (L)
 
 Terminal (PTY), Files, Editor, Settings, Tasks, Logs as separate processes;
