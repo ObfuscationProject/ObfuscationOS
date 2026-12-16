@@ -31,6 +31,10 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(harness.pattern_digest("A", 320, 240), 0x141C2FA5)
         self.assertEqual(harness.pattern_digest("B", 320, 240), 0x444CFBE5)
         self.assertEqual(harness.pattern_digest("C", 320, 240), 0x736E4BC5)
+        # wlgrow's patterns, as its C digest printed them in the hosted run.
+        self.assertEqual(harness.pattern_digest("D", 320, 240), 0xC77130A5)
+        self.assertEqual(harness.pattern_digest("E", 320, 240), 0x429F40C5)
+        self.assertEqual(harness.pattern_digest("F", 320, 240), 0x32818BC5)
 
     def test_pattern_layout(self):
         self.assertEqual(harness.pattern_pixel("A", 0, 0, 32, 24), harness.BORDER)
@@ -40,14 +44,14 @@ class DigestTests(unittest.TestCase):
         self.assertEqual(harness.pattern_pixel("B", 31, 12, 32, 24), harness.BORDER)
 
 
-def transcript(pattern="A", readback=None, match="pass", rect="160,120,320x240"):
+def transcript(pattern="A", composed=None, rect="160,120,320x240", grow=False):
     digest = f"{harness.pattern_digest(pattern, 320, 240):08x}"
-    readback = readback or digest
+    composed = composed or digest
+    client = (f"OK_WL_GROW frame=1 pattern={pattern} size=320x240 offset=307200 digest=0x{digest}\n" if grow else
+              f"OK_WL_CLIENT frame=1 pattern={pattern} size=320x240 digest=0x{digest}\n")
     return (f"OK_COMPOSITOR toplevel=mapped surface=1 title=wlprobe app_id=x x=160 y=120 width=320 height=240\n"
-            f"OK_SEAT_BRIDGE present serial=2 sequence=24 rect={rect} rect_digest=0x{readback} frame_digest=0x0000abcd\n"
-            f"OK_COMPOSITOR frame=2 sequence=24 rect={rect} rect_digest=0x{digest} frame_digest=0x0000abcd "
-            f"readback_rect=0x{readback} readback_frame=0x0000abcd match={match}\n"
-            f"OK_WL_CLIENT frame=1 pattern={pattern} size=320x240 digest=0x{digest}\n")
+            f"OK_COMPOSITOR frame=2 sequence=24 rect={rect} rect_digest=0x{composed} frame_digest=0x0000abcd\n"
+            + client)
 
 
 WINDOW = {"x": 160, "y": 120, "width": 320, "height": 240}
@@ -59,12 +63,16 @@ class FrameCheckTests(unittest.TestCase):
         self.assertEqual(record["client_digest"], "0x141c2fa5")
         self.assertEqual(record["vblank_sequence"], 24)
 
-    def test_a_readback_that_differs_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "read-back"):
-            harness.frame_checks(transcript(readback="deadbeef", match="fail"), "A", WINDOW)
+    def test_a_composed_frame_that_differs_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "no presented frame"):
+            harness.frame_checks(transcript(composed="deadbeef"), "A", WINDOW)
+
+    def test_a_grown_pool_frame_records_its_offset(self):
+        record = harness.frame_checks(transcript("E", grow=True), "E", WINDOW)
+        self.assertEqual(record["pool_offset"], 307200)
 
     def test_a_missing_pattern_or_moved_window_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "no frame with pattern B"):
+        with self.assertRaisesRegex(RuntimeError, "no client frame with pattern B"):
             harness.frame_checks(transcript(), "B", WINDOW)
         with self.assertRaisesRegex(RuntimeError, "rectangle"):
             harness.frame_checks(transcript(rect="0,0,320x240"), "A", WINDOW)
@@ -133,10 +141,10 @@ class ConfigurationTests(unittest.TestCase):
                 self.assertNotIn("TOOLCHAIN_SUPPORTS_ATTRIBUTE_CONSTRUCTOR", text)
                 self.assertIn("#define TLS __thread", text)
 
-    def test_wayland_configuration_keeps_mremap_off(self):
+    def test_wayland_configuration_uses_the_kernels_mremap(self):
         text = build_compositor.wayland_config("1.26.0")
         self.assertIn('#define PACKAGE_VERSION "1.26.0"', text)
-        self.assertNotIn("HAVE_MREMAP", text)
+        self.assertIn("#define HAVE_MREMAP 1", text)
         self.assertIn("#define HAVE_MEMFD_CREATE 1", text)
 
     def test_ctors_size_reads_readelf_output(self):
