@@ -664,6 +664,12 @@ target("rootfs-ext4")
             "--out", path.join(build, "rootfs.ext4.img"),
             "--format", "journalled",
         }
+        -- The shared musl loader, its debug libc.so (11 MiB on MIPS64) and the
+        -- C++ program do not fit the default 32 MiB root.
+        if get_config("shared_musl_build") then
+            table.insert(args, "--size")
+            table.insert(args, "64M")
+        end
         for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
         run_python(batchcmds, "mkext4.py", args)
     end)
