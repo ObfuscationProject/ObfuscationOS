@@ -188,16 +188,19 @@ a halt. `EthernetDriver::shutdown_preflight` (`os.driver.ethernet.v2`;
 `drivers/virtio/net_shutdown.hpp`) admits an unused link and a started link
 that is active, not quarantined, whose device reports DRIVER_OK without
 NEEDS_RESET, and that has no transmit descriptor the device has not used yet;
-a failed link refuses (EOPNOTSUPP) and transmit work in flight is busy.
+a failed link refuses (EOPNOTSUPP) and transmit work in flight is busy. A
+device that completed no transmit for 5 s while holding descriptors is
+stalled (a backend that never takes frames, such as a board's default NIC in
+a QEMU without user networking): the halt is admitted and the reset drops
+those frames, as an interface going down drops its queue.
 `shutdown_stop_producers` then stops the started link once through the
 published driver's `stop()`: the device reset acknowledges DMA quiescence
 before storage is sealed. The kernel's own preflight must admit a configured
 link too (ObfuscationKernel `fix/halt-after-udp`); against an older kernel the
 halt is still refused there. `scripts/test_halt_after_udp.py` runs
 `udp-probe open-close` or `send-close` and then `service-ctl halt` in a guest:
-clean with the board's default NIC and with a virtio-net whose host end takes
-frames, EBUSY while a frame a stalled backend never took keeps its transmit
-descriptor in flight.
+clean with a virtio-net whose host end takes frames; with a stalled backend
+EBUSY first and clean after the stall interval.
 
 ## Limits
 

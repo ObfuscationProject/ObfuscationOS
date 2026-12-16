@@ -3,7 +3,8 @@
 
   test_halt_after_udp.py --arch A --qemu QEMU --kernel distro/kernel.bin --rootfs rootfs.ext4.img
                          --nic default|virtio|stalled|none [--workload open-close|send-close|none]
-                         [--expect clean|refused|busy] --out DIR [--timeout T]
+                         [--expect clean|refused|busy-then-clean] [--settle S] [--retry-after S]
+                         --out DIR [--timeout T]
 
 The journalled `rootfs-ext4` root boots to the serial shell. Workload
 `open-close` runs `udp-probe open-close` (a native UDP socket, closed again:
@@ -17,8 +18,12 @@ and leaves it configured; without one the socket is refused. Then
 - refused: PREPARE is refused with EOPNOTSUPP (OK_INIT_CONTROL 1 ERROR
   code=unsupported) and nothing is sealed: a kernel SDK whose preflight still
   refuses a configured link (kernel main before fix/halt-after-udp).
-- busy: PREPARE is refused with EBUSY and nothing is sealed: a transmit the
-  device still owns is in-flight work.
+- busy-then-clean: the first PREPARE is refused with EBUSY and nothing is
+  sealed (a transmit the device still owns is in-flight work); after
+  --retry-after seconds, more than the driver's 5 s stall interval
+  (drivers/virtio/net_shutdown.hpp), the stalled descriptors no longer refuse
+  and a second `service-ctl halt` must be clean.
+--settle waits that many seconds between the workload and the halt.
 
 --nic default keeps the QEMU command of scripts/qemu_distro.command_for (the
 board's default NIC: virtio-net-pci on loongarch64 virt and ppce500, which the
@@ -29,7 +34,10 @@ has no backend that takes frames). virtio adds a modern virtio-net
 elsewhere) on a socket netdev whose host end this script drains, so the
 device completes every transmit. stalled puts the same device on a QEMU hub
 without a peer: QEMU then holds a transmitted frame and its descriptor stays
-in flight. none is `-nic none`.
+in flight. A default NIC without a backend behaves the same once the kernel
+configures the link (its neighbour and router solicitations), so a halt
+right after it is EBUSY for up to the stall interval; --settle covers that.
+none is `-nic none`.
 """
 from __future__ import annotations
 
@@ -91,14 +99,16 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=Path)
     parser.add_argument("--nic", choices=("default", "virtio", "stalled", "none"), required=True)
     parser.add_argument("--workload", choices=("open-close", "send-close", "none"), default="open-close")
-    parser.add_argument("--expect", choices=("clean", "refused", "busy"), default="clean")
+    parser.add_argument("--expect", choices=("clean", "refused", "busy-then-clean"), default="clean")
+    parser.add_argument("--settle", type=float, default=0)
+    parser.add_argument("--retry-after", type=float, default=7)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=240)
     args = parser.parse_args()
     args.out.mkdir(parents=True, exist_ok=False)
     expect = args.expect
     record = {"arch": args.arch, "nic": args.nic, "workload": args.workload, "expect": expect,
-              "scope": "hardware", "platform": "qemu"}
+              "settle": args.settle, "scope": "hardware", "platform": "qemu"}
     with tempfile.TemporaryDirectory(prefix="ok-halt-udp-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
@@ -146,14 +156,22 @@ def main() -> int:
                 probe = PROBE.search(serial[start:])
                 record["socket"] = probe[1].decode()
                 record["sent"] = int(probe[2]) if probe[2] else None
-            start = send("service-ctl halt")
-            wait_for(lambda: CLEAN in serial[start:] or b"OK_SHUTDOWN failed=" in serial[start:] or
-                     REFUSAL.search(serial[start:]))
-            tail = bytes(serial[start:])
-            refusal = REFUSAL.search(tail)
-            record["result"] = ("clean-halt" if CLEAN in tail else "shutdown-failed" if b"OK_SHUTDOWN failed=" in tail
-                                else f"refused-{refusal[1].decode()}" if refusal else "timeout")
-            record["sealed"] = SEAL in tail
+            def halt() -> tuple[str, bool]:
+                start = send("service-ctl halt")
+                wait_for(lambda: CLEAN in serial[start:] or b"OK_SHUTDOWN failed=" in serial[start:] or
+                         REFUSAL.search(serial[start:]))
+                tail = bytes(serial[start:])
+                refusal = REFUSAL.search(tail)
+                return ("clean-halt" if CLEAN in tail else "shutdown-failed" if b"OK_SHUTDOWN failed=" in tail
+                        else f"refused-{refusal[1].decode()}" if refusal else "timeout"), SEAL in tail
+
+            time.sleep(args.settle)
+            record["result"], record["sealed"] = halt()
+            if expect == "busy-then-clean":
+                record["first_result"], record["first_sealed"] = record["result"], record["sealed"]
+                if record["first_result"] == "refused-busy":
+                    time.sleep(args.retry_after)
+                    record["result"], record["sealed"] = halt()
         finally:
             process.send_signal(signal.SIGKILL)
             process.wait()
@@ -174,20 +192,21 @@ def main() -> int:
         problems = []
         if record["lock_violations"]:
             problems.append(f"lock_violations={record['lock_violations']}")
-        if expect == "clean":
+        if expect == "busy-then-clean" and (record["first_result"] != "refused-busy" or record["first_sealed"]):
+            problems.append(f"expected a first refused-busy, got {record['first_result']}")
+        if expect in ("clean", "busy-then-clean"):
             if record["result"] != "clean-halt" or not record["sealed"]:
                 problems.append(f"halt was {record['result']} sealed={record['sealed']}")
             if record["needs_recovery"] or not record["fsck_clean"]:
                 problems.append("sealed volume needs recovery or fails e2fsck -fn")
-        else:
-            wanted = "refused-unsupported" if expect == "refused" else "refused-busy"
-            if record["result"] != wanted or record["sealed"]:
-                problems.append(f"expected {wanted}, got {record['result']} sealed={record['sealed']}")
+        elif record["result"] != "refused-unsupported" or record["sealed"]:
+            problems.append(f"expected refused-unsupported, got {record['result']} sealed={record['sealed']}")
         record["status"] = "fail" if problems else "pass"
         record["problems"] = problems
         (args.out / "result.json").write_text(json.dumps(record, indent=2) + "\n")
+    first = f"{record['first_result']} then " if "first_result" in record else ""
     print(f"[halt-after-udp] {args.arch} nic={args.nic} workload={args.workload} socket={record.get('socket')} "
-          f"sent={record.get('sent')}: {record['result']} sealed={record['sealed']} expect={expect} "
+          f"sent={record.get('sent')} settle={args.settle:g}: {first}{record['result']} sealed={record['sealed']} expect={expect} "
           f"{record['status']}{(': ' + '; '.join(problems)) if problems else ''}", flush=True)
     return 1 if problems else 0
 
