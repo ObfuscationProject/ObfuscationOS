@@ -14,8 +14,12 @@ Contract: a driver publishes modes and allocates dumb buffers through the kernel
 display mechanism (`ok::display::*`, to be added by the kernel worktree); it
 never parses protocol bytes from user space and never owns scanout policy, which
 belongs to the seat lease holder (`seatd`). Drivers are built as loadable
-`.okmod` modules once `feat/module-loader` lands; until then they link into
-`distro_image` like `drivers/virtio/block.cpp`.
+`.okmod` modules against the kernel module loader, like the Virtio drivers
+(`docs/DRIVER_MODULES.md`): add a `module-<name>` entry to
+`driver_module_sources` in `xmake/targets.lua`, publish the device through
+`native_module_publish_device` with class `ModuleDeviceClass::display` and an
+interface declared next to `drivers/module_interfaces.hpp`, and acquire it from
+the boot glue or the kernel display mechanism.
 
 Exit gate (OS side): a user-space program opens `/dev/display0`, allocates a
 buffer, maps it, draws and presents; a second program cannot read the first

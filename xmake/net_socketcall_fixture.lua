@@ -38,12 +38,10 @@ target("net-socketcall-fixture-image")
     add_files(path.join(socketcall_project, "modules/boot/archive.cpp"),
               path.join(socketcall_project, "modules/boot/archive.S"),
               path.join(socketcall_project, "modules/boot/storage.cpp"),
-              path.join(socketcall_project, "drivers/virtio/block.cpp"),
+              path.join(socketcall_project, "modules/boot/driver_modules.cpp"),
               path.join(socketcall_project, "modules/boot/entropy.cpp"),
-              path.join(socketcall_project, "drivers/virtio/rng.cpp"),
               path.join(socketcall_project, "modules/system-gui/external_module.cpp"),
-              path.join(socketcall_project, "modules/system-gui/system_gui_runtime.cpp"),
-              path.join(socketcall_project, "drivers/virtio/net.cpp"))
+              path.join(socketcall_project, "modules/system-gui/system_gui_runtime.cpp"))
     if is_mode("debug") then
         add_files(path.join(socketcall_project, "modules/system-gui/system_gui_tests.cpp"))
     end

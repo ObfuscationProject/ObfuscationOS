@@ -230,18 +230,26 @@ void seal_controls(ok::SystemPowerAction action)
 }
 }
 extern "C" void ok_platform_console_write_char(char value) { console += value; }
-namespace os::drivers {
-ok::Result<ok::driver::BlockDevice *> probe_virtio_block() { return &disk; }
-ok::Status preflight_virtio_block_shutdown(const ok::driver::BlockDevice &device)
-{
-    assert(&device == &disk); ++transport_preflights; return transport_status;
+// The published Virtio disk driver module, as modules/boot/driver_modules.cpp
+// would hand it to the storage glue.
+namespace {
+class BlockModule final : public os::drivers::BlockDriver {
+  public:
+    ok::driver::BlockDevice &device() override { return disk; }
+    ok::Status preflight_shutdown() const override { ++transport_preflights; return transport_status; }
+    ok::Status stop_shutdown() override
+    {
+        ++storage_seam::stops;
+        if (auto status = storage_seam::step(5); !status) return status;
+        return stop_status;
+    }
+} block_module;
 }
-ok::Status stop_virtio_block_shutdown(const ok::driver::BlockDevice &device)
-{
-    assert(&device == &disk); ++storage_seam::stops;
-    if (auto status = storage_seam::step(5); !status) return status;
-    return stop_status;
-}
+namespace os::boot {
+ok::Status load_driver_module(std::string_view) { return {}; }
+ok::Status preload_driver_modules() { return {}; }
+ok::Result<drivers::BlockDriver *> acquire_block_driver() { return &block_module; }
+drivers::BlockDriver *block_driver() { return &block_module; }
 }
 namespace ok::arch {
 bool terminal_power_action_supported(SystemPowerAction action) noexcept
