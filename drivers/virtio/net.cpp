@@ -1,5 +1,6 @@
 #include "net.hpp"
 #include "net_queue.hpp"
+#include "net_shutdown.hpp"
 #include "net_receive.hpp"
 #include "poll.hpp"
 #include <ok/arch/clock.hpp>
@@ -494,11 +495,16 @@ Status reset()
 }
 }
 
-Status VirtioNetDevice::shutdown_preflight_unused() const
+Status VirtioNetDevice::shutdown_preflight() const
 {
-    if (active_ || retired_ || owner)
-        return Status::unsupported("clean shutdown has no qualified active or quarantined network retirement");
-    return {};
+    // Read-only: the ledger under the ring lock, the status register and the
+    // TX used index. Descriptors the device used but nobody reaped yet are
+    // not in flight; published ones it has not used are.
+    const DeviceGuard guard(device_lock);
+    const bool owned = owner == this, live = owned && active_;
+    const u16 in_flight = live ? static_cast<u16>(tx.ownership.published() - used_index(tx)) : 0;
+    return net_shutdown_admission({owned, active_, retired_ || (owner && !owned),
+                                   live && transport.status() == 15, in_flight});
 }
 
 Status VirtioNetDevice::start()
