@@ -100,15 +100,34 @@ exiting 7 while two guest lanes ran) that passes on rerun. Host crashes on the
 way (Python segfaults in `tools/kernel_sdk.py validate`) were rerun once each
 and are listed in the receipt.
 
+### Restack onto module ABI 89
+
+The branch was merged with OS main (drivers-as-modules, ABI 87) and
+`feat/display-input-drivers` (ABI 88) and requires SDK module ABI 89 from
+kernel `feat/shared-loader-support`, which carries display-input's ABI 88 and
+bumps to 89. Rerun at OS `0292b8c` and kernel `1423d77` (UAPI 0.17.0), the
+shared musl builds and probes rebuilt against the new SDKs: ten of ten
+profiles, 60 of 60 guest checks, `qemu-distro --require-native` passing on
+all ten. x86_64 and mips first timed out during boot while the host was
+loaded and passed on their rerun. The OS CI distro jobs (x86_64, arm32, ppc)
+pass. The musl-userland jobs (x86_64, arm32) time out within the CI's 300 s
+guest budget before the first sh check on this host; OS main `08d39dd` with
+kernel main `92d4885` does the same on the same host at the same time,
+and x86_64 passes with a 1500 s budget (54 sh checks, BusyBox testsuite
+pass). Receipts: ObfuscationEvidence
+`receipts/ObfuscationOS@0292b8c/feat/shared-musl-loader/` and
+`receipts/ObfuscationKernel@1423d77/feat/shared-loader-support/`.
+
 ## Not done in this increment
 
-- C++ on hosted libstdc++ is blocked: the SysToolchain 0.1.0 `*-elf` packages
-  ship a freestanding libstdc++ (`_GLIBCXX_HOSTED 0`, no C library headers),
-  so no hosted C++ program can be built. It needs the SysToolchain 0.2.0
-  `<arch>-linux-musl` family (SysToolchain `PLAN.md` section 2), or a pinned
-  libstdc++-v3 port built from GCC 14.2.0 against this shared sysroot.
+- C++ on hosted libstdc++: the SysToolchain 0.1.0 `*-elf` packages ship a
+  freestanding libstdc++ (`_GLIBCXX_HOSTED 0`), so libstdc++-v3 is built from
+  the pinned GCC 14.2.0 source against this shared sysroot on the stacked
+  branch `feat/hosted-libstdcxx` (nine profiles; i386 blocked by its
+  compiler's `size_t`).
 - Release mode, BusyBox linked dynamically, and a dynamic default `/bin`.
-- The kernel has no ASLR, at most 16 VM areas per process, and past-EOF pages
+- The kernel has no ASLR, at most 64 VM areas per process (16 before
+  `feat/shared-loader-support`), and past-EOF pages
   fault with SIGSEGV rather than SIGBUS; `dlopen`ed objects are not admitted
   by any kernel check (the PPC soft-float attribute proof covers the main
   program only).
