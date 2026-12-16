@@ -44,7 +44,8 @@ task("packages-build")
     end)
 task_end()
 
--- The recovery image: the distribution kernel whose boot archive is the
+-- The recovery image: the distribution kernel (drivers load as native
+-- modules from the boot archive, as in distro_image) whose boot archive is the
 -- recovery tree (tools/recovery_repo.py: the okcrt rescue root, pkg, its key
 -- and the signed recovery repository with the base system package), built
 -- with OS_RECOVERY_TARGET so the disk's ext4 is mounted at /target. The
@@ -88,12 +89,10 @@ target("recovery_image")
     add_files(path.join(recovery_project, "modules/boot/archive.cpp"),
               path.join(recovery_project, "modules/boot/archive.S"),
               path.join(recovery_project, "modules/boot/storage.cpp"),
-              path.join(recovery_project, "drivers/virtio/block.cpp"),
+              path.join(recovery_project, "modules/boot/driver_modules.cpp"),
               path.join(recovery_project, "modules/boot/entropy.cpp"),
-              path.join(recovery_project, "drivers/virtio/rng.cpp"),
               path.join(recovery_project, "modules/system-gui/external_module.cpp"),
-              path.join(recovery_project, "modules/system-gui/system_gui_runtime.cpp"),
-              path.join(recovery_project, "drivers/virtio/net.cpp"))
+              path.join(recovery_project, "modules/system-gui/system_gui_runtime.cpp"))
     if is_mode("debug") then
         add_files(path.join(recovery_project, "modules/system-gui/system_gui_tests.cpp"))
     end

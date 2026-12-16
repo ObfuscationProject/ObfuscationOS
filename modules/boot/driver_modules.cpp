@@ -1,0 +1,169 @@
+#include "driver_modules.hpp"
+
+#include <ok/arch/arch.hpp>
+#include <ok/arch/code_publication.hpp>
+#include <ok/core/fixed.hpp>
+#include <ok/smp/bringup.hpp>
+#include <ok/core/module_loader.hpp>
+
+extern "C" void ok_platform_console_write_char(char);
+
+namespace os::boot
+{
+namespace
+{
+template <typename Interface> struct DriverSlot
+{
+    Interface *driver{nullptr};
+    ok::ModuleDeviceRef reference{};
+    ok::Status status{ok::Status::not_initialized("driver module was not loaded")};
+    bool attempted{false};
+};
+
+DriverSlot<drivers::BlockDriver> block_slot;
+DriverSlot<drivers::EntropyDriver> entropy_slot;
+DriverSlot<drivers::EthernetDriver> ethernet_slot;
+
+template <typename Interface>
+ok::Result<Interface *> acquire(DriverSlot<Interface> &slot, std::string_view module, ok::ModuleDeviceClass device_class,
+                                std::string_view device, std::string_view interface)
+{
+    if (slot.driver != nullptr)
+        return slot.driver;
+    if (slot.attempted)
+        return slot.status;
+    slot.attempted = true;
+    if (auto status = load_driver_module(module); !status)
+        return slot.status = status;
+    auto reference = ok::native_module_loader().acquire_device(device_class, device, interface);
+    if (!reference)
+        return slot.status = reference.status();
+    slot.reference = reference.value();
+    slot.driver = static_cast<Interface *>(reference.value().object);
+    slot.status = ok::Status::success();
+    return slot.driver;
+}
+
+void report(std::string_view text)
+{
+    for (const char c : text) ok_platform_console_write_char(c);
+}
+
+[[nodiscard]] bool absent(const ok::Status &status)
+{
+    return status.code() == ok::StatusCode::not_found || status.code() == ok::StatusCode::unsupported;
+}
+
+#if defined(OK_ENABLE_TEST_POINTS)
+// The module lifecycle on a real device: unload (exit resets the Virtio RNG
+// and the module's frames are released), then load again (a fresh probe in
+// fresh memory). The unload refusal is checked once the glue holds the device
+// (modules/boot/entropy.cpp).
+ok::Status cycle_entropy_module()
+{
+    auto &loader = ok::native_module_loader();
+    const auto pages = loader.pages_in_use();
+    if (auto status = loader.unload(drivers::entropy_module); !status)
+        return status;
+    if (loader.info(drivers::entropy_module) || loader.pages_in_use() >= pages)
+        return ok::Status::fault("unloaded driver module kept its table slot or frames");
+    return load_driver_module(drivers::entropy_module);
+}
+#endif
+} // namespace
+
+ok::Status load_driver_module(std::string_view module)
+{
+    auto &loader = ok::native_module_loader();
+    if (loader.info(module))
+        return ok::Status::success();
+    ok::FixedString<96> path;
+    if (auto status = path.assign(drivers::module_directory); !status)
+        return status;
+    if (auto status = path.append(module); !status)
+        return status;
+    if (auto status = path.append(".okmod"); !status)
+        return status;
+    return loader.load_file(path.view()).status();
+}
+
+ok::Status preload_driver_modules()
+{
+    for (const auto module : {drivers::block_module, drivers::entropy_module, drivers::ethernet_module})
+    {
+        auto status = load_driver_module(module);
+#if defined(OK_ENABLE_TEST_POINTS)
+        if (status && module == drivers::entropy_module)
+        {
+            status = cycle_entropy_module();
+            if (!status)
+            {
+                report("OK_DRIVER_MODULE name=virtio-rng cycle=fail\n");
+                return status;
+            }
+        }
+#endif
+        report("OK_DRIVER_MODULE name=");
+        report(module);
+        report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed\n");
+        if (!status && !absent(status))
+            return status;
+    }
+    // The network driver is first used from a UDP or TCP call, which runs
+    // without the kernel lock; the loader's device table is kernel-lock state
+    // (check_bkl("module.acquire_device")). Acquire it here, at boot under
+    // the lock, so later seams only read the cached slot. Block and entropy
+    // are acquired by their boot glue right after this, also at boot.
+    if (auto ethernet = acquire_ethernet_driver(); !ethernet && !absent(ethernet.status()))
+        return ethernet.status();
+    // Every online CPU must see the new module code before it can run it (on
+    // x86_64, aarch64 and rv64 the kernel's publication IPI makes the other
+    // CPUs synchronize; elsewhere nothing is pending). Secondary CPUs are
+    // online by now.
+    auto pending = ok::arch::published_code_pending();
+    for (ok::u32 spin = 0; pending != 0 && spin < 50'000'000u; ++spin)
+    {
+        ok::arch::ArchOperations::spin_pause();
+        pending = ok::arch::published_code_pending();
+    }
+    report(pending == 0 ? "OK_DRIVER_MODULE code_sync=pass online_cpus=" : "OK_DRIVER_MODULE code_sync=fail online_cpus=");
+    const char digit = static_cast<char>('0' + ok::smp::cpu_count(ok::smp::online_mask()) % 10);
+    report({&digit, 1});
+    report("\n");
+    return ok::Status::success();
+}
+
+ok::Result<drivers::BlockDriver *> acquire_block_driver()
+{
+    return acquire(block_slot, drivers::block_module, ok::ModuleDeviceClass::block, drivers::block_device,
+                   drivers::block_interface);
+}
+
+ok::Result<drivers::EntropyDriver *> acquire_entropy_driver()
+{
+    return acquire(entropy_slot, drivers::entropy_module, ok::ModuleDeviceClass::entropy, drivers::entropy_device,
+                   drivers::entropy_interface);
+}
+
+ok::Result<drivers::EthernetDriver *> acquire_ethernet_driver()
+{
+    return acquire(ethernet_slot, drivers::ethernet_module, ok::ModuleDeviceClass::network, drivers::ethernet_device,
+                   drivers::ethernet_interface);
+}
+
+drivers::BlockDriver *block_driver()
+{
+    return block_slot.driver;
+}
+
+drivers::EntropyDriver *entropy_driver()
+{
+    return entropy_slot.driver;
+}
+
+drivers::EthernetDriver *ethernet_driver()
+{
+    return ethernet_slot.driver;
+}
+
+} // namespace os::boot

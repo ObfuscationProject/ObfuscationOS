@@ -252,6 +252,8 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
     pending = b""
     result = 124
     observed = set()
+    driver_states: dict[str, str] = {}
+    debug_kernel = False
 
     def inspect_line(raw: bytes) -> int | None:
         line = raw.decode(errors="replace")
@@ -270,6 +272,23 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
                 observed.add("journalled-storage")
         if line.startswith("OK_SYSTEM_GUI boot=complete"):
             observed.add("gui")
+        nonlocal debug_kernel
+        debug_kernel = debug_kernel or line.startswith("OK_MODE debug")
+        # Driver modules (modules/boot/driver_modules.cpp): loaded from the
+        # boot archive through the kernel module loader. A debug image also
+        # unloads and reloads virtio-rng and requires the in-use unload refused.
+        # code_sync=fail (a CPU never saw the new module code) fails the run.
+        if line.startswith("OK_DRIVER_MODULE "):
+            fields = dict(item.split("=", 1) for item in line.split()[1:] if "=" in item)
+            if "fail" in fields.values() or fields.get("state") == "failed":
+                return 1
+            if "state" in fields:
+                driver_states[fields.get("name", "")] = fields["state"]
+            if fields.get("unload_refusal") == "pass" and fields.get("reload") == "pass":
+                observed.add("driver-cycle")
+        if (driver_states.get("virtio-blk") == "loaded" and driver_states.get("virtio-net") == "loaded" and
+                driver_states.get("virtio-rng") in ("loaded", "absent")):
+            observed.add("driver-modules")
         if cpus > 1 and (fields := smp_fields(line)) is not None:
             problem = smp_problem(fields, arch, cpus)
             if problem:
@@ -311,6 +330,10 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
         if line.startswith("OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass"):
             observed.add("file-private-vm")
         required = {"gui", "userland", "preemption", "paths", "vm", "paged-vm", "shared-vm", "vm-quota", "fork-copy", "time", "sole-sleeper", "poll"} if require_native else {"gui"}
+        if require_native:
+            required.add("driver-modules")
+            if debug_kernel and driver_states.get("virtio-rng") == "loaded":
+                required.add("driver-cycle")
         if require_storage:
             # The release image omits posix-check, which proves file mappings.
             required.update(("storage",) if release else ("storage", "file-private-vm"))
