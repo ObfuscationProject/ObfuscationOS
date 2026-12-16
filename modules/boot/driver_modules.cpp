@@ -5,6 +5,9 @@
 #include <ok/core/fixed.hpp>
 #include <ok/smp/bringup.hpp>
 #include <ok/core/module_loader.hpp>
+#include <ok/display/seat.hpp>
+
+#include "../../drivers/usb/usb.hpp"
 
 extern "C" void ok_platform_console_write_char(char);
 
@@ -23,6 +26,8 @@ template <typename Interface> struct DriverSlot
 DriverSlot<drivers::BlockDriver> block_slot;
 DriverSlot<drivers::EntropyDriver> entropy_slot;
 DriverSlot<drivers::EthernetDriver> ethernet_slot;
+DriverSlot<drivers::usb::Host> usb_host_slot;
+DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
 template <typename Interface>
 ok::Result<Interface *> acquire(DriverSlot<Interface> &slot, std::string_view module, ok::ModuleDeviceClass device_class,
@@ -116,6 +121,9 @@ ok::Status preload_driver_modules()
     // are acquired by their boot glue right after this, also at boot.
     if (auto ethernet = acquire_ethernet_driver(); !ethernet && !absent(ethernet.status()))
         return ethernet.status();
+    // The display, input and USB modules load too, before the code check.
+    if (auto status = attach_seat_devices(); !status)
+        return status;
     // Every online CPU must see the new module code before it can run it (on
     // x86_64, aarch64 and rv64 the kernel's publication IPI makes the other
     // CPUs synchronize; elsewhere nothing is pending). Secondary CPUs are
@@ -130,6 +138,53 @@ ok::Status preload_driver_modules()
     const char digit = static_cast<char>('0' + ok::smp::cpu_count(ok::smp::online_mask()) % 10);
     report({&digit, 1});
     report("\n");
+    return ok::Status::success();
+}
+
+ok::Status attach_seat_devices()
+{
+    // Optional devices: an absent device is not reported; a driver that
+    // failed is reported and the boot goes on with the rest.
+    for (const auto module : {drivers::gpu_module, drivers::ramfb_module, drivers::input_module, drivers::ps2_module,
+                              drivers::usb::host_module, drivers::usb::hid_module})
+    {
+        const auto status = load_driver_module(module);
+        report("OK_DRIVER_MODULE name=");
+        report(module);
+        report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed\n");
+    }
+    // USB: bind the HID class driver to the xHCI host; it then publishes the
+    // keyboard and mouse it found. Both references are held for the boot.
+    if (auto host = acquire(usb_host_slot, drivers::usb::host_module, ok::ModuleDeviceClass::generic,
+                            drivers::usb::host_device, drivers::usb::host_interface))
+        if (auto hid = acquire(usb_hid_slot, drivers::usb::hid_module, ok::ModuleDeviceClass::generic,
+                               drivers::usb::hid_device, drivers::usb::class_interface))
+        {
+            const auto status = hid.value()->bind(*host.value());
+            report("OK_USB host=xhci0 devices=");
+            ok_platform_console_write_char(static_cast<char>('0' + host.value()->device_count()));
+            report(status ? " hid=bound\n" : " hid=failed\n");
+        }
+    // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
+    // the GPU wherever there is one.
+    for (const auto device : {drivers::gpu_device, drivers::ramfb_device})
+        if (auto index = ok::display::attach_module_scanout(device))
+        {
+            report("OK_SEAT_DEVICE name=");
+            report(device);
+            report(" node=/dev/display");
+            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
+            report("\n");
+        }
+    for (const auto device : drivers::input_devices)
+        if (auto index = ok::display::attach_module_input(device))
+        {
+            report("OK_SEAT_DEVICE name=");
+            report(device);
+            report(" node=/dev/input/event");
+            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
+            report("\n");
+        }
     return ok::Status::success();
 }
 

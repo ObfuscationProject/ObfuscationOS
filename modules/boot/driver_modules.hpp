@@ -20,6 +20,11 @@ ok::Status load_driver_module(std::string_view module);
 // Debug images also unload and reload virtio-rng on its real device first.
 ok::Status preload_driver_modules();
 
+// Loads the display and input modules and attaches the devices they publish
+// to the kernel's seat0 (/dev/displayN, /dev/input/eventN); part of
+// preload_driver_modules. Their failures do not stop the boot.
+ok::Status attach_seat_devices();
+
 // Acquire each published device once (loading its module if needed); later
 // calls return the first result.
 ok::Result<drivers::BlockDriver *> acquire_block_driver();

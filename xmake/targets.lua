@@ -1,4 +1,4 @@
-local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu"}
+local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu", "seatprobe"}
 
 local arch, arch_spec = ok_user_require_arch(ok_user_current_arch())
 local project = os.projectdir()
@@ -457,11 +457,17 @@ target_end()
 -- the console; it feeds only the journalled product image.
 -- The distribution's driver modules (tools/kernel_sdk.py module packages and
 -- checks each against the SDK); the rescue tree carries them in /lib/modules.
-local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng"}
+local driver_module_names = {"virtio-blk", "virtio-net", "virtio-rng", "virtio-gpu", "ramfb", "virtio-input", "ps2", "xhci", "usb-hid"}
 local driver_module_sources = {
     ["virtio-blk"] = {"drivers/virtio/block.cpp", "drivers/virtio/block_module.cpp"},
     ["virtio-net"] = {"drivers/virtio/net.cpp", "drivers/virtio/net_module.cpp"},
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
+    ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
+    ["ramfb"] = {"drivers/display/ramfb.cpp"},
+    ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
+    ["ps2"] = {"drivers/input/ps2.cpp"},
+    ["xhci"] = {"drivers/usb/xhci.cpp"},
+    ["usb-hid"] = {"drivers/usb/usb_hid.cpp"},
 }
 
 local function stage_rootfs(batchcmds, profile, out, login)
@@ -603,7 +609,9 @@ end
 -- be rejected.
 -- The driver modules load from the boot archive, never from a SimpleFS root.
 local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,service-ctl,chcpu," ..
-    "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod"
+    "lib_modules_virtio-blk.okmod,lib_modules_virtio-net.okmod,lib_modules_virtio-rng.okmod," ..
+    "lib_modules_virtio-gpu.okmod,lib_modules_ramfb.okmod,lib_modules_virtio-input.okmod,lib_modules_ps2.okmod," ..
+    "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod"
 
 target("rootfs-simplefs")
     set_kind("phony")

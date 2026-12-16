@@ -1,0 +1,118 @@
+"""The seat0 guest harness's QEMU command and screendump checks (no guest runs here)."""
+
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+scripts = Path(__file__).resolve().parents[2] / "scripts"
+sys.path.insert(0, str(scripts))
+spec = importlib.util.spec_from_file_location("display_input_harness", scripts / "test_display_input.py")
+harness = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(harness)
+
+ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
+
+
+class CommandTests(unittest.TestCase):
+    def command(self, arch):
+        return harness.guest_command(Path("/q"), arch, Path("/k.bin" if arch in ("i386", "x86_64") else "/k"),
+                                     Path("/d.img"), Path("/s.sock"), arch == "ppc")
+
+    def test_every_profile_gets_a_gpu_a_seat_keyboard_and_qmp(self):
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                command = self.command(arch)
+                bus = "device" if arch in harness.MMIO else "pci"
+                self.assertIn(f"virtio-gpu-{bus},id=gpu0", command)
+                self.assertIn(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0", command)
+                self.assertEqual(command[-2:], ["-qmp", "unix:/s.sock,server=on,wait=off"])
+                self.assertEqual("ramfb,id=ramfb0" in command, arch in harness.RAMFB)
+                self.assertEqual("qemu-xhci,id=xhci" in command, arch in harness.USB)
+                self.assertEqual("usb-kbd,bus=xhci.0,id=usbkbd,display=gpu1" in command, arch in harness.USB)
+                self.assertNotIn("ramfb", command)
+
+    def test_seat_keyboard_avoids_the_rescue_keyboard(self):
+        # virtio-mmio: first -device gets the highest address, the kernel takes
+        # the lowest keyboard. PCI: the kernel (LoongArch) takes the lowest slot.
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                command = self.command(arch)
+                seat = command.index("virtio-keyboard-device,id=seatkbd,display=gpu0" if arch in harness.MMIO
+                                     else "virtio-keyboard-pci,id=seatkbd,display=gpu0")
+                rescue = [i for i, item in enumerate(command) if item.startswith("virtio-keyboard-") and i != seat]
+                for index in rescue:
+                    self.assertEqual(seat < index, arch in harness.MMIO)
+
+
+class SmpTests(unittest.TestCase):
+    NAMES = harness.CHECK_NAMES
+
+    def report(self, cpus=4, sync=b"pass", **changed):
+        counts = {name: 0 for name in self.NAMES}
+        counts["max_lock_depth"] = 5
+        counts.update(changed)
+        fields = b"".join(b" %s=%d" % (name.encode(), counts[name]) for name in self.NAMES)
+        return (b"OK_DRIVER_MODULE code_sync=" + sync + b" online_cpus=%d\n" % cpus +
+                b"OK_SMP_KERNEL_CHECKS scope=hardware debug=1" + fields + b"\n")
+
+    def test_smp_option_reaches_qemu(self):
+        command = harness.guest_command(Path("/q"), "rv64", Path("/k"), Path("/d.img"), Path("/s.sock"), False, 4)
+        self.assertEqual(command[command.index("-smp") + 1], "4")
+        self.assertNotIn("-smp", harness.guest_command(Path("/q"), "rv64", Path("/k"), Path("/d.img"),
+                                                       Path("/s.sock"), False))
+
+    def test_clean_report_passes(self):
+        self.assertEqual(harness.smp_checks(self.report(), 4)["checks"]["bkl_asserts"], 0)
+
+    def test_any_counter_code_sync_or_cpu_count_fails(self):
+        for name in ("bkl_asserts", "lock_violations", "poll_audit_ready", "held_asserts"):
+            with self.subTest(name=name), self.assertRaisesRegex(RuntimeError, name):
+                harness.smp_checks(self.report(**{name: 1}), 4)
+        for serial in (self.report(sync=b"fail"), self.report(cpus=3), self.report(max_lock_depth=13),
+                       b"OK_DRIVER_MODULE code_sync=pass online_cpus=4\n"):
+            with self.subTest(serial=serial[-40:]), self.assertRaises(RuntimeError):
+                harness.smp_checks(serial, 4)
+
+
+class InterjectionTests(unittest.TestCase):
+    def test_a_diagnostic_inside_a_client_line_is_removed_and_the_line_rejoined(self):
+        serial = (b"OK_INPUT_CLIENT ready devices=5\r\nO\r\nOK_NATIVE scope=hardware interrupt=preempted\r\n"
+                  b"K_INPUT_CLIENT scope=hardware device=virtio-input0\r\n")
+        self.assertEqual(harness.client_view(serial), b"OK_INPUT_CLIENT ready devices=5\r\n"
+                                                      b"OK_INPUT_CLIENT scope=hardware device=virtio-input0\r\n")
+
+    def test_a_diagnostic_between_lines_keeps_the_line_break(self):
+        serial = b"OK_SEAT_CLIENT displays=2\r\nOK_NATIVE scope=hardware timer=preempted\r\nOK_INPUT_CLIENT ready\r\n"
+        self.assertEqual(harness.client_view(serial), b"OK_SEAT_CLIENT displays=2\nOK_INPUT_CLIENT ready\r\n")
+
+
+class ScreendumpTests(unittest.TestCase):
+    def write(self, width, height, pixel):
+        handle = tempfile.NamedTemporaryFile(suffix=".ppm", delete=False)
+        with handle:
+            handle.write(f"P6\n{width} {height}\n255\n".encode())
+            for y in range(height):
+                for x in range(width):
+                    handle.write(bytes(pixel(x, y)))
+        self.addCleanup(Path(handle.name).unlink)
+        return Path(handle.name)
+
+    def test_pattern_quadrants(self):
+        def pattern(x, y):
+            if y < 4:
+                return (255, 0, 0) if x < 8 else (0, 255, 0)
+            return (0, 0, 255) if x < 8 else (255, 255, 0)
+        self.assertEqual(harness.quadrant_colours(self.write(16, 8, pattern)), harness.QUADRANTS)
+
+    def test_other_image_differs_and_bad_header_refused(self):
+        self.assertNotEqual(harness.quadrant_colours(self.write(16, 8, lambda x, y: (6, 16, 24))), harness.QUADRANTS)
+        bad = self.write(2, 2, lambda x, y: (0, 0, 0))
+        bad.write_bytes(b"P5\n2 2\n255\n" + bytes(4))
+        with self.assertRaises(ValueError):
+            harness.read_ppm(bad)
+
+
+if __name__ == "__main__":
+    unittest.main()
