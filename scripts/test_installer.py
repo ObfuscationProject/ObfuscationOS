@@ -15,11 +15,14 @@ journalled ext4 volume made on the host (the guest has no mke2fs yet).
 1. Recovery boot on the blank disk: OK_RECOVERY reports the target mounted
    with the durable writer; `pkg -R /target -r /srv/recovery bootstrap` lays
    down the base system package; `pkg -R /target ... install greet` installs
-   a store package into it; `pkg -R /target verify`; `sync`; QEMU is killed.
-   `e2fsck -fn` must be clean and the volume must hold /init and the records.
+   a store package into it; `pkg -R /target verify`; `service-ctl halt` must
+   seal /target clean (OK_RECOVERY_SHUTDOWN), so the volume has no
+   needs_recovery and an empty journal; `e2fsck -fn` must be clean and the
+   volume must hold /init and the records.
 2. The ordinary distribution kernel boots the installed disk as its durable
    root: the console shell starts from the installed /init, `pkg list` shows
-   base and greet, greet runs, `pkg verify` passes; `sync`, kill, `e2fsck -fn`.
+   base and greet, greet runs, `pkg verify` passes; `service-ctl halt` seals
+   the root clean; `e2fsck -fn`.
 """
 from __future__ import annotations
 
@@ -38,6 +41,8 @@ from test_durable_ext4 import debugfs, fsck  # noqa: E402
 from test_packages import Guest  # noqa: E402
 
 RECOVERY = "OK_RECOVERY target=/target filesystem=ext4 writer=durable"
+SEAL = b"OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable"
+RECOVERY_SEAL = b"OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed"
 
 
 def main() -> int:
@@ -60,18 +65,33 @@ def main() -> int:
                                                text=True).stdout or "init" in listing.split():
             raise SystemExit("--blank must be the empty journalled rootfs-blank image")
 
-        def boot(name: str, kernel: Path, steps) -> None:
+        def boot(name: str, kernel: Path, steps, seal: list[bytes]) -> None:
+            """Run `steps`, then `service-ctl halt` (no sync): every line in
+            `seal` must report the clean seal, and the volume must come back
+            without needs_recovery and with an empty journal."""
             guest_args = argparse.Namespace(**{**vars(args), "kernel": kernel})
             guest = Guest(guest_args, disk, args.out / f"{name}.log")
             started = time.monotonic()
             try:
                 guest.wait_for(lambda: b"oksh> " in guest.serial)
                 steps(guest)
-                guest.run("sync", ["Filesystem synchronized"])
+                guest.process.stdin.write(b"service-ctl halt\n")
+                guest.process.stdin.flush()
+                guest.wait_for(lambda: b"OK_SHUTDOWN clean=1 action=halt" in guest.serial or
+                               b"OK_SHUTDOWN failed=" in guest.serial)
             finally:
                 guest.kill()
                 summary["boots"].append({"name": name, "seconds": round(time.monotonic() - started, 1),
                                          "transcript": guest.transcript})
+            missing = [line.decode() for line in seal if line not in guest.serial]
+            if missing:
+                failed = re.search(rb"OK_SHUTDOWN failed=([^\r\n]*)", guest.serial)
+                raise RuntimeError(f"{name}: halt did not seal clean (missing {missing}): " +
+                                   (failed[1].decode(errors="replace") if failed else "no shutdown verdict"))
+            header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True).stdout
+            if "needs_recovery" in header or not re.search(r"Journal start:\s+0\b", header):
+                raise RuntimeError(f"{name}: the sealed volume still needs recovery")
+            summary["boots"][-1]["sealed"] = True
             fsck(disk, name)
 
         def install(g: Guest) -> None:
@@ -96,7 +116,7 @@ def main() -> int:
             g.run("cat /etc/os-release", ["ID=obfuscationos"])
 
         try:
-            boot("1-recovery-install", args.recovery_kernel, install)
+            boot("1-recovery-install", args.recovery_kernel, install, [SEAL, RECOVERY_SEAL])
             for path in ("/init", "/bin/oksh", "/bin/pkg", "/var/pkg/system/base", "/var/pkg/store/greet/cur"):
                 if "Inode:" not in debugfs(disk, f"stat {path}"):
                     raise RuntimeError(f"the installed volume lacks {path}")
@@ -108,7 +128,7 @@ def main() -> int:
             expected = {"/tmp": "01777", "/root": "0700", "/etc/accounts.db": "0600", "/bin/pkg": "0755"}
             if modes != expected:
                 raise RuntimeError(f"installed modes {modes} differ from the base package's {expected}")
-            boot("2-installed-boot", args.kernel, installed)
+            boot("2-installed-boot", args.kernel, installed, [SEAL])
             summary["result"] = "pass"
         except (RuntimeError, subprocess.CalledProcessError) as error:
             summary["failure"] = str(error)

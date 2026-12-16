@@ -349,7 +349,7 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
     // The recovery image (docs/PACKAGES.md) keeps its boot archive as the
     // root and mounts the disk beneath it at /target, where the installer
     // lays down a system. Only a journalled volume (the durable writer) is
-    // accepted; the clean seal at shutdown stays a root-only path.
+    // accepted; halt seals it like a durable root.
     if (!journalled) return ok::Status::unsupported("the recovery target must be a journalled ext4 volume");
     if (auto status = ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true},
                                                 "/target"); !status)
@@ -360,9 +360,9 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
 #endif
     if (root_filesystem.durable_report().profile == ok::fs::Ext4WriterProfile::durable)
     {
-#ifndef OS_RECOVERY_TARGET
+        // On the recovery image the durable volume is /target, not the root;
+        // the clean seal below freezes it in place all the same.
         durable_root = true;
-#endif
         // An idle batch commits by age from the kernel's housekeeping pass.
         ok::fs::set_storage_housekeeping(
             [](void *, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
@@ -450,6 +450,9 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
             return storage_shutdown_fail(status);
         storage_shutdown_phase = StorageShutdownPhase::sealed;
         report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
+#ifdef OS_RECOVERY_TARGET
+        report("OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed\n");
+#endif
         return {};
     }
     if (auto status = vfs.detach(journal_attachment); !status) return storage_shutdown_fail(status);
