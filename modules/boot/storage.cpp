@@ -123,6 +123,10 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowe
         auto *driver = driver_for(raw_disk.device());
         if (driver == nullptr || !run_attachment.valid())
             return ok::Status::unsupported("raw recovery disk is not the published module device");
+        // Flush here, in the caller's context: the seal callback runs where a
+        // device flush cannot wait for its completion.
+        if (raw_disk.dirty())
+            if (auto status = raw_disk.flush(); !status) return status;
         return driver->preflight_shutdown();
     }
 #endif
@@ -499,11 +503,12 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
 #ifdef OS_RECOVERY_TARGET
     if (raw_disk_published)
     {
-        // The raw disk has no filesystem state: flush the device cache, then
-        // stop the driver. /disk stays mounted; its writes now fail.
+        // The raw disk has no filesystem state: everything written was
+        // flushed by fsync or the preflight; then stop the driver. /disk
+        // stays mounted; its writes now fail.
         storage_shutdown_phase = StorageShutdownPhase::freezing;
-        if (auto status = raw_disk.device()->flush(); !status && status.code() != ok::StatusCode::unsupported)
-            return storage_shutdown_fail(status);
+        if (raw_disk.dirty())
+            return storage_shutdown_fail(ok::Status::busy("raw recovery disk was written after the shutdown preflight"));
         storage_shutdown_phase = StorageShutdownPhase::resetting;
         auto *driver = driver_for(raw_disk.device());
         if (driver == nullptr)

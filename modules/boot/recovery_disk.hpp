@@ -5,7 +5,8 @@
 //
 // Reads and writes go straight to the block device in 512-byte sectors;
 // unaligned edges are read, patched and written back. The file cannot grow
-// or shrink. sync() flushes the device. Timestamps are fixed (like devfs) so
+// or shrink. sync() flushes the device and clears the dirty mark that halt
+// checks. Timestamps are fixed (like devfs) so
 // the Linux personality answers stat for it.
 #pragma once
 
@@ -39,6 +40,14 @@ class RawDiskFileSystem final
     ok::fs::Node &root() { return root_; }
     [[nodiscard]] ok::u64 sectors() const { return sectors_; }
     [[nodiscard]] ok::driver::BlockDevice *device() const { return device_; }
+    // Written since the last successful flush (fsync, or flush()).
+    [[nodiscard]] bool dirty() const { return dirty_; }
+    ok::Status flush()
+    {
+        auto status = device_->flush();
+        if (status || status.code() == ok::StatusCode::unsupported) dirty_ = false;
+        return status.code() == ok::StatusCode::unsupported ? ok::Status{} : status;
+    }
 
   private:
     static void fixed_attributes(ok::fs::FileAttributes &attributes, ok::u64 inode)
@@ -103,6 +112,7 @@ class RawDiskFileSystem final
                     if (auto status = owner_.device_->read_blocks(last - 1, window.last(sector)); !status)
                         return status;
                 for (ok::usize i = 0; i < take; ++i) window[skip + i] = data[i];
+                owner_.dirty_ = true;
                 if (auto status = owner_.device_->write_blocks(first, window); !status) return status;
                 offset += take;
                 data = data.subspan(take);
@@ -114,7 +124,7 @@ class RawDiskFileSystem final
             return length == owner_.sectors_ * sector ? ok::Status{} :
                 ok::Status::unsupported("the raw recovery disk has a fixed size");
         }
-        ok::Status sync() override { return owner_.device_->flush(); }
+        ok::Status sync() override { return owner_.flush(); }
         const void *filesystem_identity() const override { return &owner_; }
         Node *lookup(std::string_view) override { return nullptr; }
         ok::Status create(std::string_view, ok::fs::NodeType) override { return ok::Status::not_directory("raw disk"); }
@@ -174,6 +184,7 @@ class RawDiskFileSystem final
 
     ok::driver::BlockDevice *device_{};
     ok::u64 sectors_{};
+    bool dirty_{};
     // One window: 4096 bytes of data plus a partial sector at each edge.
     mutable std::array<std::byte, 4096 + 2 * sector> scratch_{};
     Disk disk_{*this};

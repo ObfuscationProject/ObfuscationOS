@@ -40,6 +40,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/random.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -1067,12 +1068,43 @@ static int run_program(char *const argv[], char *const env[])
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
 }
 
+/* A random (version 4) UUID from getrandom(2). */
+static int random_uuid(char out[37])
+{
+    uint8_t bytes[16];
+    size_t done = 0;
+    while (done < sizeof(bytes)) {
+        ssize_t n = getrandom(bytes + done, sizeof(bytes) - done, 0);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) return error("getrandom: %s", strerror(errno));
+        done += (size_t)n;
+    }
+    bytes[6] = (uint8_t)((bytes[6] & 0x0f) | 0x40);
+    bytes[8] = (uint8_t)((bytes[8] & 0x3f) | 0x80);
+    static const char digits[] = "0123456789abcdef";
+    size_t o = 0;
+    for (size_t i = 0; i < 16; ++i) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) out[o++] = '-';
+        out[o++] = digits[bytes[i] >> 4];
+        out[o++] = digits[bytes[i] & 15];
+    }
+    out[o] = '\0';
+    return 0;
+}
+
 static int command_format(const char *device)
 {
     if (device[0] != '/') return error("format needs an absolute device path");
+    /* The volume UUID and directory hash seed come from getrandom: without
+     * /dev/random libuuid would make time-based UUIDs, looking up a MAC
+     * address through a UDP socket, and a used UDP socket leaves the
+     * kernel's network producers active, which refuses a clean halt. */
+    char uuid[37], seed[37], options[96];
+    if (random_uuid(uuid) || random_uuid(seed)) return -1;
+    okpkg_format(options, sizeof(options), "lazy_itable_init=0,lazy_journal_init=0,nodiscard,hash_seed=%s", seed);
     char *const mkfs[] = {"/bin/mke2fs", "-F", "-q", "-t", "ext4", "-b", "4096", "-I", "256", "-O",
                           "none,has_journal,extent,filetype,sparse_super,large_file,metadata_csum,dir_index",
-                          "-J", "size=4", "-E", "lazy_itable_init=0,lazy_journal_init=0,nodiscard",
+                          "-J", "size=4", "-E", options, "-U", uuid,
                           "-L", "ObfuscationOS", "-m", "0", (char *)device, NULL};
     /* Without a realtime clock (a blank disk gives the recovery image no
      * provisional time) time() is not meaningful: stamp the volume with a
