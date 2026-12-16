@@ -160,3 +160,17 @@ class StagingTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class CxxProbeTests(unittest.TestCase):
+    def test_inventory_adds_the_cxx_probe_only_when_built(self):
+        plain, _ = expected_entries('/lib/ld-musl-x86_64.so.1')
+        with_cxx, _ = expected_entries('/lib/ld-musl-x86_64.so.1', cxx=True)
+        self.assertEqual(sorted(set(with_cxx) - set(plain)), [TEST_BIN + '/cxx-probe'])
+
+    def test_exec_type_is_explicit(self):
+        data = bytearray(elf('x86_64'))
+        data[16:18] = (2).to_bytes(2, 'little')
+        with self.assertRaises(ValueError):
+            elf_check(bytes(data), 'x86_64', INTERPRETER, False)
+        self.assertEqual(elf_check(bytes(data), 'x86_64', INTERPRETER, False, elf_type=2)['interpreter'], INTERPRETER)
