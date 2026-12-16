@@ -17,6 +17,8 @@ one operation. Everything below builds on that. Results per profile are in
 | pkg build and gate repositories | `tools/build_packages.py`, `xmake packages-build` | host |
 | Recovery tree and repository | `tools/recovery_repo.py` | host |
 | Recovery image | `xmake recovery_image` (`OS_RECOVERY_TARGET`) | guest kernel |
+| Raw disk node for formatting | `modules/boot/recovery_disk.hpp` | recovery image |
+| Guest mke2fs and e2fsck | `ports/e2fsprogs` (`tools/ports.py` configure recipe) | recovery image |
 
 `pkg` is built like the network programs: through `tools/musl_cc.py` against
 an admitted musl build, one build per profile, admitted by manifest hash.
@@ -92,6 +94,9 @@ srv/repo2/
 /var/pkg/system/base                      installed system package manifest
 ```
 
+oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
+installed package's commands run by name (`greet`).
+
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.
@@ -137,10 +142,34 @@ the hosted tests and the guest gate.
   every system package on a fresh root, refuses a root that has `/var/pkg`
   or any existing file) followed by ordinary `pkg -R /target install`. The
   ordinary distribution kernel then boots the disk as its durable root.
-- The disk must already hold an empty journalled ext4 volume
-  (`xmake rootfs-blank`, made on the host with the pinned e2fsprogs): the
-  guest has no mke2fs until the e2fsprogs guest port (WT2.4) exists. A crash
-  during bootstrap is not recoverable in place; rerun it on a blank volume.
+- A disk without a filesystem is published instead as the regular file
+  `/disk/vda` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
+  block device in 512-byte sectors, edge sectors read and patched; fixed
+  size; fixed timestamps so Linux `stat` answers) and reported as
+  `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
+  expose a disk.
+- `pkg format /disk/vda` runs the guest `mke2fs` (ports/e2fsprogs, staged in
+  the recovery tree with `--guest_e2fsprogs_build`) with the product root's
+  features (`tools/mkext4.py --format journalled`: 4 KiB blocks, 256-byte
+  inodes, has_journal with 4 MiB, extent, filetype, sparse_super,
+  large_file, metadata_csum, dir_index, label ObfuscationOS) and then
+  `e2fsck -fn`. Without a realtime clock (a blank disk gives the recovery
+  image no provisional time) the volume is stamped with a fixed epoch
+  (`SOURCE_DATE_EPOCH`, 2025-01-01) instead of an unset clock.
+- The full install is three boots of QEMU or hardware: the recovery image
+  on the zeroed disk formats it and halts; the recovery image boots again,
+  now mounts the new volume at `/target`, bootstraps and installs, and
+  halts; the ordinary kernel boots the installed root. There is no run-time
+  mount, so formatting and installing are separate boots.
+  `xmake rootfs-blank` (an empty volume made on the host) still serves
+  builds without the guest port. A crash during bootstrap is not
+  recoverable in place; rerun it on a reformatted volume.
+- `service-ctl halt` seals the durable volume wherever it is mounted: the
+  root on ordinary images, `/target` on the recovery image (both report
+  `OK_STORAGE_SHUTDOWN ... writer=durable`; the recovery image adds
+  `OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed`), and on the raw
+  disk it flushes the device (`OK_RECOVERY_SHUTDOWN target=raw
+  state=flushed`). Every installer boot ends with a clean halt.
 
 ## Build and run
 
@@ -154,11 +183,19 @@ xmake -b distro_image && xmake -b rootfs-ext4          # pkg, key and /srv repos
 python3 scripts/test_packages.py --arch x86_64 --qemu ... --kernel build/x86_64/debug/distro/kernel.bin \
     --rootfs build/x86_64/debug/rootfs.ext4.img --out /new/results
 xmake -b recovery_image && xmake -b rootfs-blank
+# the guest e2fsprogs port, then the recovery image formats a zeroed disk itself
+python3 tools/ports.py build --name e2fsprogs --arch x86_64 --mode debug --archive e2fsprogs-1.47.2.tar.xz \
+    --toolchain /path/to/x86_64-elf --musl-build build/ports/musl-x86_64-debug --out /new/e2fsprogs-x86_64
+xmake f ... --guest_e2fsprogs_build=/new/e2fsprogs-x86_64 \
+    --guest_e2fsprogs_manifest_sha256=$(sha256sum /new/e2fsprogs-x86_64/manifest.json | cut -c1-64)
+xmake -b recovery_image
 python3 scripts/test_installer.py --arch x86_64 --qemu ... --recovery-kernel build/x86_64/debug/recovery/kernel.bin \
-    --kernel build/x86_64/debug/distro/kernel.bin --blank build/x86_64/debug/rootfs.blank.img --out /new/installer
+    --kernel build/x86_64/debug/distro/kernel.bin --format-size 32 --out /new/installer
+# (without the guest port: xmake -b rootfs-blank and --blank build/x86_64/debug/rootfs.blank.img)
 ```
 
-ppc needs `--ppc-clang` like the other musl programs. The release tree gets
+ppc needs `--ppc-clang` like the other musl programs; the e2fsprogs port on
+mips64 needs the binary128 runtime (`--softfp-build`, tools/mips64_softfp.py). The release tree gets
 `pkg` and the key but no gate repositories; the console login product and the
 rescue tree get neither.
 
@@ -167,6 +204,5 @@ rescue tree get neither.
 - Package dependencies, configuration files outside the store, multiple
   repositories, network fetch (`fetch` exists; repositories are local
   directories), and key rotation or revocation.
-- oksh runs only `/bin/NAME`; exported commands are run by path.
-- Guest formatting (mke2fs) and partitioning; the installer needs a blank
-  journalled volume.
+- Partitioning: the installer formats the whole disk.
+- A run-time mount after formatting (install takes a reboot).
