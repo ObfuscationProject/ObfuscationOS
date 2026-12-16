@@ -411,8 +411,8 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 
 Package format and repository, installer and recovery image, update rollback.
 
-Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, no
-kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
+Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, then
+kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
 [qualification/PACKAGES](qualification/PACKAGES.md)):
 - `OKPKG 1` packages (text manifest with per-file SHA-256, then the payload)
   in local repositories whose `INDEX` is Ed25519-signed and carries a serial
@@ -434,10 +434,20 @@ kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
   boots, `e2fsck -fn` clean after each) and the installer gate (recovery
   image bootstrap onto a blank volume, then the ordinary kernel boots the
   installed root) pass; hosted model tests 19/19.
-- Open: guest mke2fs (the installer needs a host-made blank volume until the
-  e2fsprogs guest port), dependencies, configuration outside the store,
-  network repositories, key custody and rotation, and `PATH` lookup for
-  exported commands (oksh runs `/bin/NAME` only).
+- Round 2 (kernel main 92d4885, module ABI 88, after merging OS main and
+  `feat/display-input-drivers`): the guest e2fsprogs port (`ports/e2fsprogs`,
+  mke2fs and e2fsck on ten profiles) lets the recovery image format a zeroed
+  disk itself (`/disk/vda`, `pkg format`); halt seals the recovery image's
+  `/target` and flushes its raw disk, so every installer boot ends with a
+  clean halt; oksh finds installed commands in `/usr/pkg/bin`. Exit evidence
+  at e09c79b: the package gate (6 boots) and the guest-format installer gate
+  (3 boots, clean halts) pass on all ten profiles; hosted 20/20 and the OS
+  hosted suite module by module.
+- Open: dependencies, configuration outside the store, network
+  repositories, key custody and rotation, partitioning, a run-time mount
+  after formatting (installing takes a reboot), and why a used UDP socket
+  keeps the kernel's halt refused on ppc and loongarch64 (avoided by
+  `pkg format`; see the qualification note).
 
 ### WT3.5 `feat/services-complete` (M)
 

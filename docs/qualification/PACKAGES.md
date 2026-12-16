@@ -1,9 +1,78 @@
 # Packages, installer and rollback
 
-WT3.4 (`feat/packages-installer`) against kernel main ddd5c61 (module ABI 86,
-UAPI 0.17.0), consumed as the exported debug Kernel SDK of each profile. No
-kernel change. Design: [PACKAGES](../PACKAGES.md) and
-[decision 0005](../decisions/0005-package-format.md).
+WT3.4 (`feat/packages-installer`). Design: [PACKAGES](../PACKAGES.md) and
+[decision 0005](../decisions/0005-package-format.md). No kernel change in
+either round; the OS consumes each profile's exported debug Kernel SDK.
+
+## Round 2: kernel main 92d4885 (module ABI 88), guest format, clean halt
+
+The branch merged OS main c1ae377 (drivers-as-modules, ABI 87) and
+`feat/display-input-drivers` 3a12ed6 (ABI 88); the SDKs were re-exported
+from kernel main 92d4885. The recovery image follows `distro_image` and
+loads its drivers as native modules from the boot archive.
+
+New in this round:
+- **Guest mkfs.** `ports/e2fsprogs` builds `mke2fs` and `e2fsck` 1.47.2 as
+  static musl programs for all ten profiles (`tools/ports.py` configure
+  recipe: a `linux/unistd.h` shim, `lseek64` preset for musl 1.2.5, and a
+  patch that completes short `pread`/`pwrite` transfers). The recovery image
+  publishes a disk without a filesystem as the regular file `/disk/vda`
+  (`modules/boot/recovery_disk.hpp`), and `pkg format /disk/vda` runs
+  `mke2fs` with the product root's features and `e2fsck -fn`. The installer
+  gate no longer needs `rootfs-blank`.
+- **Clean halt everywhere in the installer.** `service-ctl halt` seals the
+  durable volume where it is mounted (the root, or `/target` on the recovery
+  image) and flushes the raw disk; every installer boot ends with a clean
+  halt, and the host requires no `needs_recovery`, an empty journal and a
+  clean `e2fsck -fn`.
+- **Bare command names.** oksh looks in `/usr/pkg/bin` after `/bin`; the
+  gates run `greet` and `greet-extra` by name.
+
+Results (QEMU 10.2 TCG, debug, one vCPU):
+
+| Profile | Package gate, 6 boots (6ab1116 / e09c79b) | Installer gate on a host-made blank volume, 2 boots (6ab1116) | Installer gate with guest format, 3 boots (e09c79b) |
+| --- | --- | --- | --- |
+| i386 | pass / pass | pass | pass |
+| x86_64 | pass / pass | pass | pass |
+| aarch64 | pass / pass | pass | pass |
+| arm32 | pass / pass | pass | pass |
+| rv64 | pass / pass | pass | pass |
+| rv32 | pass / pass | pass | pass |
+| loongarch64 | pass / pass | pass | pass |
+| mips | pass / pass | pass | pass |
+| mips64 | pass / pass | pass | pass |
+| ppc | pass / pass | pass | pass |
+
+20/20 at 6ab1116 (the merge with the /target seal) and 20/20 at e09c79b; the
+guest-formatted volume has exactly the product root's features, 4 KiB
+blocks, 256-byte inodes and the ObfuscationOS label on every profile.
+Hosted: `test_package_manager` 20/20; the whole OS hosted suite passes module
+by module (153 of 154 modules exit 0; `test_linux_stat_oracle` runs no tests
+when invoked alone). Receipts: ObfuscationEvidence
+`receipts/ObfuscationOS@6ab1116/feat/packages-installer/` and
+`receipts/ObfuscationOS@e09c79b/feat/packages-installer/`.
+
+Findings of round 2:
+- Global objects with virtual nodes must be constant-initialized: the
+  boot image runs no dynamic initializers, and a non-constexpr constructor
+  left the raw disk's vtables empty (a kernel fault at the first lookup).
+- Linux `write` on the raw disk node transfers at most one page per call;
+  e2fsprogs' `unix_io` treated a short `pwrite` as an error (the patch
+  completes the transfer).
+- Without a realtime clock (a blank disk gives the recovery image no
+  provisional time) `time()` is not meaningful; `pkg format` stamps the
+  volume with a fixed epoch (`SOURCE_DATE_EPOCH`, 2025-01-01) so the host
+  `e2fsck` sees no future timestamps.
+- Without `/dev/random`, libuuid makes time-based UUIDs and looks up a MAC
+  address through a UDP socket; afterwards the kernel refused the halt on
+  ppc and loongarch64 (EOPNOTSUPP, raised before the OS producer and
+  storage preflights run; this is consistent with the kernel's
+  `Kernel::shutdown_preflight_producers` check that refuses once native UDP
+  producers were active, but the refusing check was not isolated). With
+  UUIDs fixed on the command line the same boot halts clean; `pkg format`
+  now passes `mke2fs` UUIDs from `getrandom`. No kernel change was made.
+
+## Round 1: kernel main ddd5c61 (module ABI 86)
 
 ## Model tests (hosted, no guest)
 
@@ -108,7 +177,7 @@ the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
   link on MIPS64 without the binary128 runtime; the tools format without
   stdio (`lib/okpkg/src/text.c`).
 
-## Limits
+## Limits (round 1; guest formatting, the recovery halt and bare command names are lifted in round 2)
 
 - The installer needs an empty journalled volume made on the host
   (`rootfs-blank`): there is no guest mke2fs until the e2fsprogs guest port
