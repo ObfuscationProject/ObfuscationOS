@@ -408,8 +408,9 @@ blockers are resolved by the retained PIC runtimes (no text relocations, no
 W+X loads). Static musl stays the default.
 Still open: C++ on hosted libstdc++ (no hosted libstdc++ in SysToolchain 0.1.0;
 needs the 0.2.0 `<arch>-linux-musl` family or a pinned libstdc++-v3 port),
-release mode, dynamic BusyBox. The kernel branch takes module ABI 89 at merge
-(after display-input's 88); this branch then requires 89.
+release mode, dynamic BusyBox. The kernel branch takes module ABI 89 over
+display-input's 88; this branch (merged with main and
+`feat/display-input-drivers`) requires 89 and refuses 84 to 88 and 90.
 
 ### WT3.2 `feat/compositor` (XL)
 
