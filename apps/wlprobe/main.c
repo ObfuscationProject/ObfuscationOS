@@ -34,18 +34,12 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
-#include "protocol.h"
+#include "pattern.h"
 #include "xdg-shell-client-protocol.h"
 
 #define KEY_ESC 1u
 #define KEY_A 30u
 #define BTN_LEFT 0x110u
-
-static const uint32_t patterns[3][4] = {
-    {0x00ff0000u, 0x0000ff00u, 0x000000ffu, 0x00ffff00u}, /* A */
-    {0x0000ffffu, 0x00ff00ffu, 0x00808080u, 0x00ff8000u}, /* B */
-    {0x00800000u, 0x00008000u, 0x00000080u, 0x00808000u}, /* C */
-};
 
 struct buffer {
     struct wl_buffer *buffer;
@@ -94,14 +88,6 @@ static int fail(struct probe *probe, const char *step)
     say("OK_WL_CLIENT fail=%s errno=%d\n", step, errno);
     probe->failed = 1;
     return 1;
-}
-
-static uint32_t pattern_pixel(int pattern, int x, int y, int width, int height)
-{
-    if (x < 4 || y < 4 || x + 4 >= width || y + 4 >= height)
-        return 0x00ffffffu;
-    int quadrant = (y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1);
-    return patterns[pattern][quadrant];
 }
 
 /* wl_buffer */
@@ -156,10 +142,7 @@ static int draw(struct probe *probe, int pattern)
         errno = EBUSY;
         return fail(probe, "no-free-buffer");
     }
-    for (int y = 0; y < probe->height; ++y)
-        for (int x = 0; x < probe->width; ++x)
-            buffer->pixels[(size_t)y * (size_t)probe->width + (size_t)x] =
-                pattern_pixel(pattern, x, y, probe->width, probe->height);
+    pattern_draw(buffer->pixels, pattern, probe->width, probe->height);
     probe->pattern = pattern;
     buffer->busy = 1;
     wl_surface_attach(probe->surface, buffer->buffer, 0, 0);
@@ -180,10 +163,7 @@ static void frame_done(void *data, struct wl_callback *callback, uint32_t time)
     ++probe->frame;
     /* The digest of what was drawn, recomputed from the pattern definition so
      * it does not depend on which buffer is still mapped. */
-    uint32_t hash = OKSB_DIGEST_INIT;
-    for (int y = 0; y < probe->height; ++y)
-        for (int x = 0; x < probe->width; ++x)
-            hash = oksb_digest_pixel(hash, pattern_pixel(probe->pattern, x, y, probe->width, probe->height));
+    const uint32_t hash = pattern_digest(probe->pattern, probe->width, probe->height);
     say("OK_WL_CLIENT frame=%d pattern=%c size=%dx%d digest=0x%08x\n", probe->frame, 'A' + probe->pattern,
         probe->width, probe->height, hash);
     if (probe->stage == 0)
