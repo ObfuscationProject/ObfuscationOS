@@ -114,7 +114,11 @@ pass. The musl-userland jobs (x86_64, arm32) time out within the CI's 300 s
 guest budget before the first sh check on this host; OS main `08d39dd` with
 kernel main `92d4885` does the same on the same host at the same time,
 and x86_64 passes with a 1500 s budget (54 sh checks, BusyBox testsuite
-pass). Receipts: ObfuscationEvidence
+pass). arm32 does not pass locally with 1500 s either: main runs no sh check
+in two attempts; the branch passed all 54 once and then met ext4 `I/O error`
+in the BusyBox testsuite, and met it after 21 checks on another run, with
+guest timer lateness of 12-14 s. The branch changes no storage, file system
+or driver code; the GitHub CI lane is the arbiter for arm32. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@0292b8c/feat/shared-musl-loader/` and
 `receipts/ObfuscationKernel@1423d77/feat/shared-loader-support/`.
 
