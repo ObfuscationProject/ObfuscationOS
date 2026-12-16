@@ -69,12 +69,10 @@ target("native-tcp-fixture-image")
     add_files(path.join(native_tcp_project, "modules/boot/archive.cpp"),
               path.join(native_tcp_project, "modules/boot/archive.S"),
               path.join(native_tcp_project, "modules/boot/storage.cpp"),
-              path.join(native_tcp_project, "drivers/virtio/block.cpp"),
+              path.join(native_tcp_project, "modules/boot/driver_modules.cpp"),
               path.join(native_tcp_project, "modules/boot/entropy.cpp"),
-              path.join(native_tcp_project, "drivers/virtio/rng.cpp"),
               path.join(native_tcp_project, "modules/system-gui/external_module.cpp"),
-              path.join(native_tcp_project, "modules/system-gui/system_gui_runtime.cpp"),
-              path.join(native_tcp_project, "drivers/virtio/net.cpp"))
+              path.join(native_tcp_project, "modules/system-gui/system_gui_runtime.cpp"))
     if is_mode("debug") then
         add_files(path.join(native_tcp_project, "modules/system-gui/system_gui_tests.cpp"))
     end

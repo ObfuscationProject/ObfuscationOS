@@ -4,8 +4,7 @@
 #include "ok/net/native_tcp_sdk_profile.hpp"
 #include "ok/user/native_futex_wake_operation_sdk_profile.hpp"
 #include "ok/sched/process.hpp"
-#include "drivers/virtio/net.hpp"
-#include "drivers/virtio/rng.hpp"
+#include "modules/boot/driver_modules.hpp"
 
 extern "C" void ok_platform_console_write_char(char value) __attribute__((weak));
 
@@ -22,6 +21,31 @@ void gui_test_trace(Kernel &kernel, std::string_view value)
         for (char ch : value) ok_platform_console_write_char(ch);
 }
 #endif
+// The started link's driver; network_link acquired it before network_started_.
+os::drivers::EthernetDriver *ethernet()
+{
+    return os::boot::ethernet_driver();
+}
+// The published entropy driver must own exactly the source POSIX holds: a
+// missing driver admits only a missing source.
+Status preflight_entropy_shutdown(const driver::EntropySource *source)
+{
+    auto *driver = os::boot::entropy_driver();
+    if (driver == nullptr)
+        return source == nullptr ? Status{} : Status::unsupported("shutdown entropy source is not a published module device");
+    if (source != &driver->source())
+        return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    return driver->preflight_shutdown();
+}
+Status stop_entropy_shutdown(const driver::EntropySource *source)
+{
+    auto *driver = os::boot::entropy_driver();
+    if (driver == nullptr)
+        return preflight_entropy_shutdown(source);
+    if (source != &driver->source())
+        return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    return driver->stop_shutdown();
+}
 bool starts_with(std::string_view value, std::string_view prefix)
 {
     return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
@@ -256,7 +280,10 @@ bool point_hits_window_close(const gui::SurfaceInfo &surface, i32 x, i32 y)
 Result<net::NativeUdpLink> SystemGuiRuntime::network_link(Kernel &)
 {
     if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
-    auto &device = os::drivers::virtio_net_device();
+    // The NIC driver is the native module /lib/modules/virtio-net.okmod.
+    auto driver = os::boot::acquire_ethernet_driver();
+    if (!driver) return driver.status();
+    auto &device = *driver.value();
     if (!network_started_)
     {
         if (auto status = device.start(); !status) return status;
@@ -312,31 +339,31 @@ Result<usize> SystemGuiRuntime::network_receive(Kernel &, std::span<std::byte> f
 {
     if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
     if (!network_started_) return Status::not_initialized("native UDP link is inactive");
-    return os::drivers::virtio_net_device().receive(frame);
+    return ethernet()->receive(frame);
 }
 
 Status SystemGuiRuntime::network_transmit(Kernel &, std::span<const std::byte> frame)
 {
     if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
     if (!network_started_) return Status::not_initialized("native UDP link is inactive");
-    return os::drivers::virtio_net_device().transmit(frame);
+    return ethernet()->transmit(frame);
 }
 
 Status SystemGuiRuntime::network_try_transmit(Kernel &, std::span<const std::byte> frame)
 {
     if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
     if (!network_started_) return Status::not_initialized("native UDP link is inactive");
-    return os::drivers::virtio_net_device().try_transmit(frame);
+    return ethernet()->try_transmit(frame);
 }
 
 Result<net::NativeUdpTransmitState> SystemGuiRuntime::network_poll_transmit(Kernel &, usize budget)
 {
     if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
     if (!network_started_) return Status::not_initialized("native UDP link is inactive");
-    auto &device = os::drivers::virtio_net_device();
-    auto completed = device.poll_transmit(budget);
+    auto *device = ethernet();
+    auto completed = device->poll_transmit(budget);
     if (!completed) return completed.status();
-    return net::NativeUdpTransmitState{completed.value(), device.transmit_credit()};
+    return net::NativeUdpTransmitState{completed.value(), device->transmit_credit()};
 }
 
 Status SystemGuiRuntime::bind_session_context()
@@ -357,10 +384,11 @@ Status SystemGuiRuntime::shutdown_preflight(Kernel &kernel)
         return shutdown_failure_ ? Status::busy("distribution shutdown already consumed its producers") : shutdown_failure_;
     if (kernel_ != &kernel || network_started_)
         return Status::unsupported("distribution shutdown has an unknown kernel or active unqualified network owner");
-    if (auto status = os::drivers::virtio_net_device().shutdown_preflight_unused(); !status) return status;
+    if (auto *ethernet = os::boot::ethernet_driver(); ethernet != nullptr)
+        if (auto status = ethernet->shutdown_preflight_unused(); !status) return status;
     if (kernel.gui().desktop().shared_buffer_count())
         return Status::unsupported("distribution shutdown has an undeclared GUI shared-buffer owner");
-    if (auto status = os::drivers::preflight_virtio_rng_shutdown(kernel.posix().entropy_source()); !status) return status;
+    if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source()); !status) return status;
     std::array<gui::SurfaceId, max_external_gui_apps + 1> surfaces{};
     usize surface_count{};
     auto observe_surface = [&](gui::SurfaceId surface) -> Status {
@@ -403,7 +431,7 @@ Status SystemGuiRuntime::shutdown_stop_producers(Kernel &kernel)
     // closed ordinary admission; ModuleManager alone stops the desktop once.
     const auto *source = kernel.posix().entropy_source();
     kernel.posix().set_entropy_source(nullptr);
-    if (auto status = os::drivers::stop_virtio_rng_shutdown(source); !status) return fail(status);
+    if (auto status = stop_entropy_shutdown(source); !status) return fail(status);
     shutdown_stopped_ = true;
     return {};
 }
