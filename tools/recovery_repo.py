@@ -3,12 +3,16 @@
 (docs/PACKAGES.md, decision 0005); never executes target code.
 
   recovery_repo.py --arch ARCH --packages-build DIR --packages-manifest-sha256 HEX
-                   --rescue-root DIR --out NEW_DIR
+                   --rescue-root DIR [--e2fsprogs-build DIR --e2fsprogs-manifest-sha256 HEX]
+                   --out NEW_DIR
 
 The output is the okcrt rescue tree plus:
 
   bin/pkg, etc/pkg/keys/<id>.pub   the package manager and its trusted key
   target/                          where the recovery image mounts the disk
+  disk/                            where it publishes a blank disk (vda)
+  bin/mke2fs, bin/e2fsck           the guest e2fsprogs port (ports/e2fsprogs),
+                                   with --e2fsprogs-build: `pkg format /disk/vda`
   srv/recovery/                    the signed recovery repository:
       base-<version>.okpkg         system package: the rescue tree with pkg
                                    and the key (what the installer lays down)
@@ -67,7 +71,28 @@ def add_package_manager(tree: Path, build: Path, manifest: dict) -> None:
     (tree / key).chmod(0o644)
 
 
-def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path) -> dict:
+def add_e2fsprogs(tree: Path, build: Path, pin: str, arch: str) -> dict:
+    from ports import admit_programs
+    manifest = admit_programs(build, pin, arch, "e2fsprogs")
+    for program in manifest["programs"]:
+        if (tree / "bin" / program).exists():
+            raise ValueError(f"the recovery tree already holds bin/{program}")
+        shutil.copyfile(build / "stage/bin" / program, tree / "bin" / program)
+        (tree / "bin" / program).chmod(0o755)
+    licenses = tree / "share/licenses/e2fsprogs"
+    for relative in ("share", "share/licenses", "share/licenses/e2fsprogs"):
+        (tree / relative).mkdir(exist_ok=True)
+        (tree / relative).chmod(0o755)
+    for item in sorted((build / "stage/share/licenses/e2fsprogs").iterdir()):
+        shutil.copyfile(item, licenses / item.name)
+        (licenses / item.name).chmod(0o644)
+    return manifest
+
+
+def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: Path | None = None,
+          e2fsprogs_pin: str | None = None) -> dict:
+    if bool(e2fsprogs) != bool(e2fsprogs_pin):
+        raise ValueError("the e2fsprogs build and its manifest hash must be supplied together")
     manifest = admit(build, pin, arch)
     secret = okpkg.read_secret(build / "key/signing.key")
     if okpkg.public_key(secret).hex() != manifest["key"]["public"]:
@@ -82,7 +107,9 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path) -> dict:
                           "ObfuscationOS base system (okcrt root and the package manager)")
     copy_tree(rescue, out)
     add_package_manager(out, build, manifest)
-    for relative in ("target", "srv", "srv/recovery"):
+    if e2fsprogs:
+        add_e2fsprogs(out, e2fsprogs, e2fsprogs_pin, arch)
+    for relative in ("target", "disk", "srv", "srv/recovery"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
     repo = out / "srv/recovery"
@@ -108,11 +135,15 @@ def main() -> int:
     parser.add_argument("--packages-build", type=Path, required=True)
     parser.add_argument("--packages-manifest-sha256", required=True)
     parser.add_argument("--rescue-root", type=Path, required=True)
+    parser.add_argument("--e2fsprogs-build", type=Path, help="Guest e2fsprogs port build (ports.py build)")
+    parser.add_argument("--e2fsprogs-manifest-sha256")
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     try:
         result = stage(args.arch, args.packages_build.resolve(), args.packages_manifest_sha256,
-                       args.rescue_root.resolve(), args.out.resolve())
+                       args.rescue_root.resolve(), args.out.resolve(),
+                       args.e2fsprogs_build.resolve() if args.e2fsprogs_build else None,
+                       args.e2fsprogs_manifest_sha256)
     except (ValueError, OSError) as error:
         print(f"recovery_repo: {error}", file=sys.stderr)
         return 1

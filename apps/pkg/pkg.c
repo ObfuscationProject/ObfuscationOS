@@ -6,6 +6,7 @@
  *   pkg [-R ROOT] remove NAME
  *   pkg [-R ROOT] list | info NAME | verify [NAME] | recover
  *   pkg  -R ROOT  -r REPO [-K KEYDIR] bootstrap [NAME...]
+ *   pkg format DEVICE        mke2fs (product features) and e2fsck -fn
  *
  * A repository is a directory with INDEX, INDEX.sig and NAME-VERSION.okpkg
  * files. The index must carry an Ed25519 signature by a key in KEYDIR
@@ -39,6 +40,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifndef OKPKG_ARCH
@@ -47,6 +50,8 @@
 
 #define PATH_CAPACITY 512
 #define LINK_PREFIX "../../../var/pkg/store/"
+/* 2025-01-01T00:00:00Z: the volume timestamp `pkg format` uses without a clock. */
+#define PROVISIONAL_EPOCH 1735689600u
 
 static const char *root = "";
 static const char *repository = "/var/pkg/repo";
@@ -1045,11 +1050,59 @@ static int command_bootstrap(char **names, int count)
     return 0;
 }
 
+/* The installer's first step on a blank disk: the guest mke2fs with the
+ * product root's feature set (tools/mkext4.py --format journalled), then a
+ * read-only e2fsck. Programs come from /bin (ports/e2fsprogs). */
+static int run_program(char *const argv[], char *const env[])
+{
+    pid_t child = fork();
+    if (child < 0) return error("fork: %s", strerror(errno));
+    if (!child) {
+        execve(argv[0], argv, env);
+        _exit(127);
+    }
+    int status = 0;
+    while (waitpid(child, &status, 0) < 0)
+        if (errno != EINTR) return error("waitpid: %s", strerror(errno));
+    return WIFEXITED(status) ? WEXITSTATUS(status) : 128;
+}
+
+static int command_format(const char *device)
+{
+    if (device[0] != '/') return error("format needs an absolute device path");
+    char *const mkfs[] = {"/bin/mke2fs", "-F", "-q", "-t", "ext4", "-b", "4096", "-I", "256", "-O",
+                          "none,has_journal,extent,filetype,sparse_super,large_file,metadata_csum,dir_index",
+                          "-J", "size=4", "-E", "lazy_itable_init=0,lazy_journal_init=0,nodiscard",
+                          "-L", "ObfuscationOS", "-m", "0", (char *)device, NULL};
+    /* Without a realtime clock (a blank disk gives the recovery image no
+     * provisional time) time() is not meaningful: stamp the volume with a
+     * fixed epoch, which e2fsprogs takes from SOURCE_DATE_EPOCH and
+     * E2FSPROGS_FAKE_TIME, so the host e2fsck sees no future timestamps. */
+    static char epoch[48], fake[48];
+    struct timespec now;
+    const int clock_ok = !clock_gettime(CLOCK_REALTIME, &now) && now.tv_sec > 1577836800 && now.tv_sec < 0x7f000000;
+    char *env[] = {"PATH=/bin", NULL, NULL, NULL};
+    if (!clock_ok) {
+        okpkg_format(epoch, sizeof(epoch), "SOURCE_DATE_EPOCH=%lu", (unsigned long)PROVISIONAL_EPOCH);
+        okpkg_format(fake, sizeof(fake), "E2FSPROGS_FAKE_TIME=%lu", (unsigned long)PROVISIONAL_EPOCH);
+        env[1] = epoch;
+        env[2] = fake;
+    }
+    int status = run_program(mkfs, env);
+    if (status) return error("mke2fs %s exited with %d", device, status);
+    char *const check[] = {"/bin/e2fsck", "-fn", (char *)device, NULL};
+    status = run_program(check, env);
+    if (status) return error("e2fsck -fn %s exited with %d after formatting", device, status);
+    commit();
+    out("OK_PKG op=format device=%s fsck=clean clock=%s\n", device, clock_ok ? "realtime" : "provisional");
+    return 0;
+}
+
 static int usage(void)
 {
     static const char text[] = "usage: pkg [-R ROOT] [-r REPO] [-K KEYDIR] [--fault STEP] COMMAND\n"
                                "  install NAME[=VERSION] | upgrade [NAME] | rollback NAME | remove NAME\n"
-                               "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...]\n";
+                               "  list | info NAME | verify [NAME] | recover | bootstrap [NAME...] | format DEVICE\n";
     (void)!write(STDERR_FILENO, text, sizeof(text) - 1);
     return 2;
 }
@@ -1092,6 +1145,7 @@ int main(int argc, char **argv)
     else if (!strcmp(command, "verify") && rest <= 1) status = command_verify(rest ? args[0] : NULL);
     else if (!strcmp(command, "recover") && !rest) status = recover(1);
     else if (!strcmp(command, "bootstrap")) status = command_bootstrap(args, rest);
+    else if (!strcmp(command, "format") && rest == 1) status = command_format(args[0]);
     else if (recover(0)) status = -1;
     else if (!strcmp(command, "install") && rest == 1) {
         char *name, *version;

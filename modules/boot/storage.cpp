@@ -9,6 +9,9 @@
 #include <ok/fs/fat_fs.hpp>
 #include <ok/fs/ext4_mounted_common_profile.hpp>
 #include <new>
+#ifdef OS_RECOVERY_TARGET
+#include "recovery_disk.hpp"
+#endif
 
 extern "C" void ok_platform_console_write_char(char);
 namespace
@@ -53,6 +56,12 @@ ok::fs::VirtualFileSystem *durable_vfs{};
 ok::driver::BlockDevice *durable_device{};
 ok::driver::BlockGeometry durable_geometry{};
 bool durable_boot_complete{};
+#ifdef OS_RECOVERY_TARGET
+// The recovery image's blank disk, published as /disk/vda for the guest
+// mke2fs; halt flushes it and stops the driver.
+constinit os::boot::RawDiskFileSystem raw_disk;
+bool raw_disk_published{};
+#endif
 enum class StorageShutdownPhase : ok::u8 { idle, detaching_run, detaching_root, freezing, resetting, sealed, failed };
 StorageShutdownPhase storage_shutdown_phase{StorageShutdownPhase::idle};
 ok::ShutdownTicket storage_shutdown_ticket{};
@@ -108,6 +117,15 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowe
 {
     if (auto status = admit_shutdown_action(action); !status) return status;
     if (durable_root) return admit_durable_shutdown(vfs);
+#ifdef OS_RECOVERY_TARGET
+    if (raw_disk_published)
+    {
+        auto *driver = driver_for(raw_disk.device());
+        if (driver == nullptr || !run_attachment.valid())
+            return ok::Status::unsupported("raw recovery disk is not the published module device");
+        return driver->preflight_shutdown();
+    }
+#endif
     if (!journal_constructed || !journal_boot_complete || journal_vfs != &vfs || !journal_device ||
         !journal_attachment.valid() || !run_attachment.valid() || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
         return ok::Status::unsupported("clean shutdown requires the original owned journalled root and runtime mount");
@@ -259,6 +277,24 @@ bool realtime_for_root(ok::u32 last_write_seconds)
 }
 }
 
+#ifdef OS_RECOVERY_TARGET
+// A disk without a filesystem on the recovery image becomes /disk/vda, the
+// guest mke2fs target; the next boot mounts the new volume at /target.
+static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem &vfs, ok::driver::BlockDevice &device)
+{
+    if (auto status = raw_disk.attach(device); !status) return status;
+    if (auto status = ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true},
+                                                "/disk"); !status)
+        return status;
+    if (auto status = vfs.mount("/disk", raw_disk.root()); !status) return status;
+    raw_disk_published = true;
+    report("OK_RECOVERY target=raw device=/disk/vda sectors=");
+    report_unsigned(static_cast<ok::u32>(raw_disk.sectors()));
+    report("\n");
+    return {};
+}
+#endif
+
 // Ext4 supplies the system root; FAT media is mounted beneath the archive root
 // at /media with fixed mount permissions. Validation failures never format media.
 extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
@@ -312,7 +348,12 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
                 "OK_STORAGE scope=hardware source=virtio filesystem=exfat mode=rw mount=/media\n");
         }
         else
+        {
             report("OK_STORAGE source=archive reason=unrecognized-media\n");
+#ifdef OS_RECOVERY_TARGET
+            if (auto status = publish_raw_disk(vfs, *disk.value()); !status) return status;
+#endif
+        }
         return mount_runtime_directory(vfs);
     }
     [[maybe_unused]] const ok::u32 last_write_seconds = std::to_integer<ok::u32>(super[48]) |
@@ -455,6 +496,24 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
 #endif
         return {};
     }
+#ifdef OS_RECOVERY_TARGET
+    if (raw_disk_published)
+    {
+        // The raw disk has no filesystem state: flush the device cache, then
+        // stop the driver. /disk stays mounted; its writes now fail.
+        storage_shutdown_phase = StorageShutdownPhase::freezing;
+        if (auto status = raw_disk.device()->flush(); !status && status.code() != ok::StatusCode::unsupported)
+            return storage_shutdown_fail(status);
+        storage_shutdown_phase = StorageShutdownPhase::resetting;
+        auto *driver = driver_for(raw_disk.device());
+        if (driver == nullptr)
+            return storage_shutdown_fail(ok::Status::unsupported("raw recovery disk is not the published module device"));
+        if (auto status = driver->stop_shutdown(); !status) return storage_shutdown_fail(status);
+        storage_shutdown_phase = StorageShutdownPhase::sealed;
+        report("OK_RECOVERY_SHUTDOWN target=raw state=flushed\n");
+        return {};
+    }
+#endif
     if (auto status = vfs.detach(journal_attachment); !status) return storage_shutdown_fail(status);
     if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
     storage_shutdown_phase = StorageShutdownPhase::freezing;

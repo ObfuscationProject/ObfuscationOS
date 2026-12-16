@@ -9,8 +9,15 @@ image, then boot it (scope=hardware, QEMU).
 `recovery_image` is the distribution kernel whose boot archive is the
 recovery tree (tools/recovery_repo.py): the okcrt rescue root, `pkg`, its
 trusted key and the signed recovery repository in /srv/recovery. It mounts
-the Virtio disk's ext4 at /target instead of /. `rootfs-blank` is an empty
-journalled ext4 volume made on the host (the guest has no mke2fs yet).
+the Virtio disk's ext4 at /target instead of /; a disk without a filesystem
+is published as /disk/vda instead.
+
+0. With --format-size the disk starts zeroed: the recovery image publishes it
+   as /disk/vda and `pkg format /disk/vda` runs the guest mke2fs (product
+   features) and `e2fsck -fn`; `service-ctl halt` flushes the disk
+   (OK_RECOVERY_SHUTDOWN target=raw). The host then checks `e2fsck -fn` and
+   the features, block and inode size and label. With --blank the disk is
+   instead the empty journalled `rootfs-blank` volume made on the host.
 
 1. Recovery boot on the blank disk: OK_RECOVERY reports the target mounted
    with the durable writer; `pkg -R /target -r /srv/recovery bootstrap` lays
@@ -43,6 +50,10 @@ from test_packages import Guest  # noqa: E402
 RECOVERY = "OK_RECOVERY target=/target filesystem=ext4 writer=durable"
 SEAL = b"OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable"
 RECOVERY_SEAL = b"OK_RECOVERY_SHUTDOWN target=/target state=clean_sealed"
+RAW = "OK_RECOVERY target=raw device=/disk/vda"
+RAW_SEAL = b"OK_RECOVERY_SHUTDOWN target=raw state=flushed"
+# The product root's features (tools/mkext4.py --format journalled).
+FEATURES = {"has_journal", "extent", "filetype", "sparse_super", "large_file", "metadata_csum", "dir_index"}
 
 
 def main() -> int:
@@ -51,7 +62,10 @@ def main() -> int:
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--recovery-kernel", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
-    parser.add_argument("--blank", required=True, type=Path)
+    disks = parser.add_mutually_exclusive_group(required=True)
+    disks.add_argument("--blank", type=Path, help="empty journalled volume made on the host (rootfs-blank)")
+    disks.add_argument("--format-size", type=int, metavar="MIB",
+                       help="start from a zeroed disk of MIB MiB that the guest formats (pkg format)")
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
@@ -59,11 +73,16 @@ def main() -> int:
     summary = {"arch": args.arch, "scope": "hardware", "platform": "qemu", "boots": [], "result": "fail"}
     with tempfile.TemporaryDirectory(prefix="ok-installer-") as directory:
         disk = Path(directory) / "disk.img"
-        shutil.copy2(args.blank, disk)
-        listing = debugfs(disk, "ls /")
-        if "has_journal" not in subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True,
-                                               text=True).stdout or "init" in listing.split():
-            raise SystemExit("--blank must be the empty journalled rootfs-blank image")
+        if args.blank:
+            shutil.copy2(args.blank, disk)
+            listing = debugfs(disk, "ls /")
+            if "has_journal" not in subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True,
+                                                   text=True).stdout or "init" in listing.split():
+                raise SystemExit("--blank must be the empty journalled rootfs-blank image")
+        else:
+            with disk.open("wb") as stream:
+                stream.truncate(args.format_size * 1024 * 1024)
+        summary["disk"] = "host-blank" if args.blank else f"zeroed-{args.format_size}MiB"
 
         def boot(name: str, kernel: Path, steps, seal: list[bytes]) -> None:
             """Run `steps`, then `service-ctl halt` (no sync): every line in
@@ -94,6 +113,22 @@ def main() -> int:
             summary["boots"][-1]["sealed"] = True
             fsck(disk, name)
 
+        def format_disk(g: Guest) -> None:
+            if RAW not in g.serial.decode(errors="replace"):
+                raise RuntimeError("the recovery image did not publish the blank disk as /disk/vda")
+            g.run("pkg format /disk/vda", ["OK_PKG op=format device=/disk/vda fsck=clean"])
+
+        def check_format() -> None:
+            header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True,
+                                    check=True).stdout
+            features = set(re.search(r"Filesystem features:\s+(.*)", header)[1].split())
+            fields = {key: (re.search(rf"{key}:\s+(\S+)", header) or [None, None])[1]
+                      for key in ("Block size", "Inode size", "Filesystem volume name")}
+            summary["formatted"] = {"features": sorted(features), **fields}
+            if features != FEATURES or fields != {"Block size": "4096", "Inode size": "256",
+                                                  "Filesystem volume name": "ObfuscationOS"}:
+                raise RuntimeError(f"the guest-formatted volume differs from the product root: {summary['formatted']}")
+
         def install(g: Guest) -> None:
             if RECOVERY not in g.serial.decode(errors="replace"):
                 raise RuntimeError("the recovery image did not mount the target with the durable writer")
@@ -112,10 +147,14 @@ def main() -> int:
             g.run("pkg list", ["OK_PKG_LIST name=base version=0.1.0 previous=- layout=system",
                                "OK_PKG_LIST name=greet version=2.0 previous=- layout=store"])
             g.run("/usr/pkg/bin/greet", ["GREET_OK version=2.0 command=greet"])
+            g.run("greet-extra", ["GREET_OK version=2.0 command=greet-extra"])
             g.run("pkg verify", ["OK_PKG_VERIFY name=greet version=2.0", "result=ok"])
             g.run("cat /etc/os-release", ["ID=obfuscationos"])
 
         try:
+            if args.format_size:
+                boot("0-recovery-format", args.recovery_kernel, format_disk, [RAW_SEAL])
+                check_format()
             boot("1-recovery-install", args.recovery_kernel, install, [SEAL, RECOVERY_SEAL])
             for path in ("/init", "/bin/oksh", "/bin/pkg", "/var/pkg/system/base", "/var/pkg/store/greet/cur"):
                 if "Inode:" not in debugfs(disk, f"stat {path}"):
@@ -132,6 +171,7 @@ def main() -> int:
             summary["result"] = "pass"
         except (RuntimeError, subprocess.CalledProcessError) as error:
             summary["failure"] = str(error)
+            shutil.copy2(disk, args.out / "failed-disk.img")
         finally:
             (args.out / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     print(f"[installer] {args.arch}: {summary['result']} ({len(summary['boots'])} boots)"

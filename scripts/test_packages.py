@@ -12,7 +12,8 @@ be clean and debugfs must show the expected `cur`/`prev` links.
 
 1. install: a repository whose index was modified (bad signature) and one
    whose package was modified (hash mismatch) are refused; greet 1.0 installs
-   from /srv/repo1 (serial 1) and runs through /usr/pkg/bin/greet.
+   from /srv/repo1 (serial 1) and runs through /usr/pkg/bin/greet and by
+   its bare name (oksh looks in /usr/pkg/bin after /bin).
 2. reboot + update: greet 1.0 survived; `pkg upgrade` from /srv/repo2
    (serial 2) moves to 2.0, which adds the export greet-extra; replaying the
    older index (serial 1) is refused.
@@ -171,6 +172,7 @@ def main() -> int:
             g.run("pkg -r /srv/badhash install greet=2.0", ["differs from the signed index"])
             g.run("pkg -r /srv/repo1 install greet", ["OK_PKG op=install name=greet version=1.0 from=- serial=1"])
             g.run(GREET, greet("1.0"))
+            g.run("greet", greet("1.0"))  # oksh finds installed commands in /usr/pkg/bin
             g.run("pkg verify", ["OK_PKG_VERIFY name=greet version=1.0", "result=ok"])
 
         def update(g: Guest) -> None:

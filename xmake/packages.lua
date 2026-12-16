@@ -2,7 +2,8 @@
 -- and the gate repositories, built by tools/build_packages.py and staged
 -- into the full and release trees when configured with --packages_build
 -- (rootfs-stage, tools/stage_rootfs.py). Default images are unchanged.
-for _, name in ipairs({"packages_build", "packages_manifest_sha256"}) do
+for _, name in ipairs({"packages_build", "packages_manifest_sha256",
+                       "guest_e2fsprogs_build", "guest_e2fsprogs_manifest_sha256"}) do
     option(name)
         set_showmenu(true)
         set_description("Explicit admitted package manager build input: " .. name)
@@ -50,8 +51,10 @@ task_end()
 -- and the signed recovery repository with the base system package), built
 -- with OS_RECOVERY_TARGET so the disk's ext4 is mounted at /target. The
 -- installer is `pkg -R /target -r /srv/recovery bootstrap`
--- (scripts/test_installer.py). rootfs-blank is the empty journalled volume
--- the installer fills (the guest has no mke2fs yet).
+-- (scripts/test_installer.py). With --guest_e2fsprogs_build the recovery
+-- tree carries mke2fs and e2fsck and the installer formats a zeroed disk
+-- itself (`pkg format /disk/vda`); rootfs-blank, an empty journalled volume
+-- made on the host, remains for builds without the guest port.
 local recovery_sdk = ok_user_kernel_sdk()
 local recovery_project = path.absolute(os.projectdir())
 local recovery_arch, recovery_spec = ok_user_require_arch(ok_user_current_arch())
@@ -70,10 +73,22 @@ target("recovery-archive")
         local build = get_config("packages_build")
         local pin = get_config("packages_manifest_sha256")
         assert(build and pin, "the recovery image requires --packages_build and --packages_manifest_sha256")
-        recovery_run_python(batchcmds, "recovery_repo.py", {
-            "--arch", recovery_arch, "--packages-build", path.absolute(build),
+        local args = {"--arch", recovery_arch, "--packages-build", path.absolute(build),
             "--packages-manifest-sha256", pin,
-            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree})
+            "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree}
+        -- The guest e2fsprogs port lets the installer format a blank disk.
+        local e2fs = get_config("guest_e2fsprogs_build")
+        local e2fs_pin = get_config("guest_e2fsprogs_manifest_sha256")
+        if (e2fs ~= nil) ~= (e2fs_pin ~= nil) then
+            raise("guest_e2fsprogs_build and guest_e2fsprogs_manifest_sha256 must be supplied together")
+        end
+        if e2fs then
+            table.insert(args, "--e2fsprogs-build")
+            table.insert(args, path.absolute(e2fs))
+            table.insert(args, "--e2fsprogs-manifest-sha256")
+            table.insert(args, e2fs_pin)
+        end
+        recovery_run_python(batchcmds, "recovery_repo.py", args)
         recovery_run_python(batchcmds, "mkarchive.py", {"--root", recovery_tree, "--out", recovery_archive})
     end)
 target_end()
