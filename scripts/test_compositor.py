@@ -203,13 +203,17 @@ def main() -> int:
         def view() -> str:
             return client_view(bytes(serial[start:])).decode(errors="replace").replace("\r", "")
 
+        def client_line(pattern: str):
+            # A whole line: the serial console delivers it in pieces.
+            return re.search(rf"OK_WL_CLIENT frame=\d+ pattern={pattern} size=\d+x\d+ digest=0x[0-9a-f]{{8}}\n", view())
+
         try:
             qmp = Qmp(qmp_path, deadline)
             receive_until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial, "the shell")
             start = len(serial)
             process.stdin.write(COMMAND)
             process.stdin.flush()
-            receive_until(lambda: CLIENT_FRAME.search(view()) is not None, "wlprobe's first frame")
+            receive_until(lambda: client_line("A") is not None, "wlprobe's first frame")
             transcript = view()
             lease = re.search(r"OK_SEAT_BRIDGE lease=pass generation=(\d+) display=(\S+) node=(\S+) mode=(\d+)x(\d+) "
                               r"pitch=\d+ refresh_mhz=\d+ inputs=(\d+)", transcript)
@@ -247,8 +251,7 @@ def main() -> int:
                 return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}
             for down in (True, False):
                 qmp.command("input-send-event", device="gpu0", events=[key("a", down)])
-            receive_until(lambda: re.search(r"OK_WL_CLIENT frame=\d+ pattern=B ", view()) is not None,
-                          "wlprobe's pattern B after KEY_A")
+            receive_until(lambda: client_line("B") is not None, "wlprobe's pattern B after KEY_A")
             text = view()
             forward = re.search(r"OK_SEAT_BRIDGE forward device=(\S+) type=1 code=30 value=1", text)
             if not forward or "OK_COMPOSITOR input=key code=30 state=1" not in text or \
@@ -264,8 +267,7 @@ def main() -> int:
             for down in (True, False):
                 qmp.command("input-send-event", device="gpu0",
                             events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
-            receive_until(lambda: re.search(r"OK_WL_CLIENT frame=\d+ pattern=C ", view()) is not None,
-                          "wlprobe's pattern C after BTN_LEFT")
+            receive_until(lambda: client_line("C") is not None, "wlprobe's pattern C after BTN_LEFT")
             text = view()
             button = re.search(r"OK_SEAT_BRIDGE forward device=(\S+) type=1 code=272 value=1", text)
             motion = re.search(r"OK_WL_CLIENT pointer=motion x=(-?\d+) y=(-?\d+)", text)
@@ -278,7 +280,7 @@ def main() -> int:
             for down in (True, False):
                 qmp.command("input-send-event", device="gpu0", events=[key("esc", down)])
 
-            receive_until(lambda: re.search(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+", view())
+            receive_until(lambda: re.search(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+\n", view())
                           is not None, "seatbridge's release")
             text = view()
             release = re.search(r"OK_SEAT_BRIDGE release=(\S+) presents=(\d+) child_exit=(\d+)", text)

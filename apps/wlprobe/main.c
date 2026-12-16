@@ -494,6 +494,20 @@ int main(int argc, char **argv)
     xdg_toplevel_destroy(probe.toplevel);
     xdg_surface_destroy(probe.xdg_surface);
     wl_surface_destroy(probe.surface);
+    for (int index = 0; index < 2; ++index)
+        wl_buffer_destroy(probe.buffers[index].buffer);
+    /* release requests exist from wl_seat version 5 (wl_keyboard and
+     * wl_pointer from 3); older objects are only destroyed locally. */
+    int release = probe.versions[3] >= 5;
+    if (probe.keyboard)
+        release ? wl_keyboard_release(probe.keyboard) : wl_keyboard_destroy(probe.keyboard);
+    if (probe.pointer)
+        release ? wl_pointer_release(probe.pointer) : wl_pointer_destroy(probe.pointer);
+    release ? wl_seat_release(probe.seat) : wl_seat_destroy(probe.seat);
+    xdg_wm_base_destroy(probe.wm_base);
+    wl_shm_destroy(probe.shm);
+    wl_compositor_destroy(probe.compositor);
+    wl_registry_destroy(registry);
     wl_display_roundtrip(probe.display);
     wl_display_disconnect(probe.display);
     say("OK_WL_CLIENT exit=0\n");

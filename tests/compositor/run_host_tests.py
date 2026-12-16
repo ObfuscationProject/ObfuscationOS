@@ -38,7 +38,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
-from test_compositor import CLIENT_FRAME, PATTERNS, frame_checks, pattern_pixel  # noqa: E402
+from test_compositor import frame_checks, pattern_pixel  # noqa: E402
 
 MODE = (640, 480)
 BACKGROUND = (0x20, 0x30, 0x40)
@@ -128,23 +128,23 @@ class Session:
 def scenario_session(work: Path, bridge: Path, compositor: Path, client: Path) -> dict:
     session = Session(work, bridge, compositor, client)
     try:
-        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A ")
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
         mapped = session.until(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=wlprobe app_id=\S+ x=(\d+) y=(\d+) "
-                               r"width=(\d+) height=(\d+)")
+                               r"width=(\d+) height=(\d+)\n")
         window = dict(zip(("x", "y", "width", "height"), map(int, mapped.groups())))
         frames = {"A": frame_checks(session.text(), "A", window)}
         session.send("key 30 1", "key 30 0")
-        session.until(r"OK_WL_CLIENT frame=\d+ pattern=B ")
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=B size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
         frames["B"] = frame_checks(session.text(), "B", window)
         session.send("rel 6 4")
         session.until(r"OK_WL_CLIENT pointer=motion x=166 y=124")
         session.send("button 272 1", "button 272 0")
-        session.until(r"OK_WL_CLIENT frame=\d+ pattern=C ")
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=C size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
         frames["C"] = frame_checks(session.text(), "C", window)
         session.send("wheel 1")
         session.until(r"OK_WL_CLIENT axis=0 value=-10")
         session.send("key 1 1", "key 1 0")
-        session.until(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+")
+        session.until(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+\n")
     finally:
         code = session.finish()
     text = session.text()
@@ -164,9 +164,9 @@ def scenario_session(work: Path, bridge: Path, compositor: Path, client: Path) -
 def scenario_revocation(work: Path, bridge: Path, compositor: Path, client: Path) -> dict:
     session = Session(work, bridge, compositor, client)
     try:
-        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A ")
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
         session.send("revoke")
-        session.until(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+")
+        session.until(r"OK_SEAT_BRIDGE release=\S+ presents=\d+ child_exit=\d+\n")
     finally:
         code = session.finish()
     text = session.text()
