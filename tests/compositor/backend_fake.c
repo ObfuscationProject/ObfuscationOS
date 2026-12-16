@@ -1,0 +1,170 @@
+/*
+ * Hosted model of the compositor's seat backend (scope=model): an in-memory
+ * display and one scripted input device, linked instead of
+ * apps/compositor/backend_seat0.c so the real compositor and its clients run
+ * on the host (tests/compositor/run_host_tests.py).
+ *
+ * Environment:
+ *   COMPOSITOR_FAKE_MODE=WxH   display size (default 640x480)
+ *   COMPOSITOR_FAKE_INPUT=PATH a FIFO of commands, one per line:
+ *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke
+ *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
+ * A present completes at once: its vblank is queued on a pipe in the event
+ * loop, with sequence = present count. The lease markers mirror seat0's.
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "compositor.h"
+
+static struct {
+    int events[2];
+    int input;
+    uint64_t sequence;
+} fake = {{-1, -1}, -1, 0};
+static char line[256];
+static size_t line_used;
+
+struct fake_event {
+    uint32_t type; /* 1 vblank, 2 revoked */
+    uint64_t sequence;
+};
+
+static uint64_t now_ns(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
+}
+
+static int display_event(int fd, uint32_t mask, void *data)
+{
+    struct comp_server *server = data;
+    (void)mask;
+    struct fake_event event;
+    while (read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
+        if (event.type == 2)
+            comp_revoked(server);
+        else if (server->present_pending)
+            comp_frame_presented(server, event.sequence, (uint32_t)(now_ns() / 1000000u));
+    }
+    return 0;
+}
+
+static void emit(struct comp_server *server, uint32_t type, uint32_t code, int32_t value)
+{
+    comp_seat_input(server, 0, type, code, value, now_ns());
+}
+
+static void command(struct comp_server *server, const char *text)
+{
+    int a = 0, b = 0;
+    if (sscanf(text, "key %d %d", &a, &b) == 2 || sscanf(text, "button %d %d", &a, &b) == 2) {
+        emit(server, COMP_EV_KEY, (uint32_t)a, b);
+        emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (sscanf(text, "rel %d %d", &a, &b) == 2) {
+        emit(server, COMP_EV_REL, COMP_REL_X, a);
+        emit(server, COMP_EV_REL, COMP_REL_Y, b);
+        emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (sscanf(text, "wheel %d", &a) == 1) {
+        emit(server, COMP_EV_REL, COMP_REL_WHEEL, a);
+        emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (!strncmp(text, "revoke", 6)) {
+        struct fake_event event = {2, fake.sequence};
+        if (write(fake.events[1], &event, sizeof(event)) != (ssize_t)sizeof(event))
+            return;
+    }
+}
+
+static int input_event(int fd, uint32_t mask, void *data)
+{
+    (void)mask;
+    if (line_used >= sizeof(line) - 1)
+        line_used = 0; /* an overlong command line is dropped */
+    ssize_t count = read(fd, line + line_used, sizeof(line) - 1 - line_used);
+    if (count <= 0)
+        return 0;
+    line_used += (size_t)count;
+    line[line_used] = '\0';
+    char *start = line, *end;
+    while ((end = strchr(start, '\n'))) {
+        *end = '\0';
+        command(data, start);
+        start = end + 1;
+    }
+    line_used = strlen(start);
+    memmove(line, start, line_used + 1);
+    return 0;
+}
+
+int backend_open(struct comp_server *server)
+{
+    unsigned width = 640, height = 480;
+    const char *mode = getenv("COMPOSITOR_FAKE_MODE");
+    if (mode && sscanf(mode, "%ux%u", &width, &height) != 2)
+        return -1;
+    if (pipe2(fake.events, O_CLOEXEC | O_NONBLOCK) != 0)
+        return -1;
+    server->width = width;
+    server->height = height;
+    server->pitch = width * 4;
+    server->refresh_mhz = 60000;
+    server->lease_generation = 1;
+    server->frame_pixels = calloc((size_t)width * height, 4);
+    snprintf(server->output_name, sizeof(server->output_name), "fake-display0");
+    if (!server->frame_pixels ||
+        !wl_event_loop_add_fd(server->loop, fake.events[0], WL_EVENT_READABLE, display_event, server))
+        return -1;
+    const char *input = getenv("COMPOSITOR_FAKE_INPUT");
+    if (input) {
+        fake.input = open(input, O_RDWR | O_NONBLOCK | O_CLOEXEC); /* RDWR: no EOF between writers */
+        if (fake.input < 0 || !wl_event_loop_add_fd(server->loop, fake.input, WL_EVENT_READABLE, input_event, server))
+            return -1;
+        snprintf(server->device_names[0], sizeof(server->device_names[0]), "fake-input0");
+        server->device_count = 1;
+    }
+    comp_log("OK_COMPOSITOR seat lease=pass generation=1 display=fake-display0 node=/fake/display0 mode=%ux%u "
+             "pitch=%u refresh_mhz=60000 inputs=%u\n", width, height, width * 4, server->device_count);
+    if (input)
+        comp_log("OK_COMPOSITOR input index=0 device=fake-input0 node=fifo capabilities=0x00000007\n");
+    return 0;
+}
+
+static void dump(const struct comp_server *server)
+{
+    const char *directory = getenv("COMPOSITOR_FAKE_DUMP");
+    if (!directory)
+        return;
+    char path[512];
+    snprintf(path, sizeof(path), "%s/frame-%llu.ppm", directory, (unsigned long long)fake.sequence);
+    FILE *file = fopen(path, "wb");
+    if (!file)
+        return;
+    fprintf(file, "P6\n%u %u\n255\n", server->width, server->height);
+    for (uint32_t y = 0; y < server->height; ++y)
+        for (uint32_t x = 0; x < server->width; ++x) {
+            uint32_t pixel = server->frame_pixels[(size_t)y * (server->pitch / 4) + x];
+            unsigned char rgb[3] = {(unsigned char)(pixel >> 16), (unsigned char)(pixel >> 8), (unsigned char)pixel};
+            fwrite(rgb, 1, 3, file);
+        }
+    fclose(file);
+}
+
+int backend_present(struct comp_server *server)
+{
+    ++fake.sequence;
+    dump(server);
+    struct fake_event event = {1, fake.sequence};
+    return write(fake.events[1], &event, sizeof(event)) == (ssize_t)sizeof(event) ? 0 : -1;
+}
+
+void backend_close(struct comp_server *server)
+{
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", server->revoked ? "revoked" : "pass", server->presents);
+}

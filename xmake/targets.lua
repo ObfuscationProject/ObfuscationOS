@@ -1,4 +1,4 @@
-local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu", "seatprobe", "seatbridge"}
+local app_names = {"init", "oksh", "posix-check", "udp-probe", "hello", "cat", "ls", "stat", "mkdir", "rm", "mv", "ln", "pwd", "whoami", "uname", "uptime", "touch", "settings", "tasks", "notes", "about", "sync", "kmodload", "service-ctl", "logd", "logger", "timed", "timectl", "mountctl", "resolved", "resolvectl", "chcpu", "seatprobe"}
 
 local arch, arch_spec = ok_user_require_arch(ok_user_current_arch())
 local project = os.projectdir()
@@ -113,11 +113,6 @@ local function define_app(name, login)
         end
         if name == "posix-check" then
             add_files(path.join(project, "apps", "posix-check", "fat.c"))
-        end
-        if name == "seatbridge" then
-            -- The lease holder for the Wayland compositor (docs/COMPOSITOR.md).
-            add_files(path.join(project, "apps", "seatbridge", "bridge.c"),
-                      path.join(project, "apps", "seatbridge", "seat_native.c"))
         end
         if name == "init" then
             add_defines("OK_NATIVE_CONSOLE_LEASE=1")

@@ -1,8 +1,7 @@
 -- WT3.2 Wayland compositor (docs/COMPOSITOR.md): the static musl compositor
 -- and its test client built by tools/build_compositor.py, the hosted model
 -- test, and the explicit compositor fixture (the distribution with the two
--- programs in its rescue root) that scripts/test_compositor.py runs. seatbridge
--- (the native lease holder) is an ordinary okcrt app in every image. Default
+-- programs in its rescue root) that scripts/test_compositor.py runs. Default
 -- images are unchanged.
 for _, name in ipairs({"compositor_build", "compositor_manifest_sha256"}) do
     option(name)
@@ -12,7 +11,7 @@ for _, name in ipairs({"compositor_build", "compositor_manifest_sha256"}) do
 end
 
 task("compositor-build")
-    set_menu {usage = "xmake compositor-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --scanner=DIR --archives=DIR --out=DIR",
+    set_menu {usage = "xmake compositor-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --kernel-sdk=DIR --scanner=DIR --archives=DIR --out=DIR",
         description = "Build libwayland, pixman, the compositor and wlprobe as static musl programs for one profile without executing them",
         options = {
             {nil, "arch", "kv", nil, "Architecture profile"},
@@ -22,6 +21,7 @@ task("compositor-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "kernel-sdk", "kv", nil, "Explicit Kernel SDK of the profile (the seat0 UAPI headers)"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
             {nil, "archives", "kv", nil, "Directory with the pinned wayland, wayland-protocols and pixman archives"},
             {nil, "out", "kv", nil, "New output directory"}
@@ -29,11 +29,11 @@ task("compositor-build")
     on_run(function ()
         import("core.base.option")
         local args = {"-B", path.join(os.projectdir(), "tools/build_compositor.py"), "build"}
-        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "scanner", "archives", "out"}) do
+        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "kernel-sdk", "scanner", "archives", "out"}) do
             assert(option.get(name), "compositor-build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
-                               "softfp-manifest-sha256", "scanner", "archives", "out"}) do
+                               "softfp-manifest-sha256", "kernel-sdk", "scanner", "archives", "out"}) do
             local value = option.get(name)
             if value then
                 if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" then
@@ -49,7 +49,7 @@ task_end()
 
 task("compositor-host-test")
     set_menu {usage = "xmake compositor-host-test --archives=DIR --output=DIR [--sanitize]",
-        description = "Hosted model test: build the Wayland stack with the host compiler and run seatbridge (in-memory seat), the compositor and wlprobe",
+        description = "Hosted model test: build the Wayland stack with the host compiler and run the compositor (in-memory seat) with wlprobe and wlgrow",
         options = {
             {nil, "archives", "kv", nil, "Directory with the pinned wayland, wayland-protocols and pixman archives"},
             {nil, "output", "kv", nil, "New evidence directory"},

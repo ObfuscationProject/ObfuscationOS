@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Package the explicit compositor fixture: the rescue root plus the static
-musl programs /bin/compositor and /bin/wlprobe from an admitted
-tools/build_compositor.py build. /bin/seatbridge (native, okcrt) is already in
-every rescue root.
+musl programs /bin/compositor, /bin/wlprobe and /bin/wlgrow from an admitted
+tools/build_compositor.py build.
 
 The programs are staged with their debug sections removed (`--objcopy`), so
 the embedded boot archive stays small; the manifest records the hashes of the
@@ -42,8 +41,6 @@ def main() -> int:
         raise SystemExit(f"missing objcopy: {args.objcopy}")
     if not (args.rescue_root / "init").is_file():
         raise SystemExit(f"rescue root is not staged: {args.rescue_root}")
-    if not (args.rescue_root / "bin/seatbridge").is_file():
-        raise SystemExit("rescue root lacks /bin/seatbridge")
     if args.out.exists():
         shutil.rmtree(args.out)
     root = args.out / "root"
@@ -65,7 +62,6 @@ def main() -> int:
     manifest = {"schema": 1, "fixture": "compositor", "architecture": args.arch, "mode": args.mode,
                 "compositor_manifest_sha256": args.compositor_manifest_sha256,
                 "admitted_files": build["files"], "ports": build.get("ports"), "staged": staged,
-                "seatbridge_sha256": digest(root / "bin/seatbridge"),
                 "objcopy_sha256": digest(args.objcopy), "archive_sha256": digest(archive)}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"[compositor] packaged {args.arch} programs into {archive}")

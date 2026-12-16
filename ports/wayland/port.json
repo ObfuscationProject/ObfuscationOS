@@ -14,10 +14,8 @@
     "system": "sources",
     "builder": "tools/build_compositor.py",
     "patches": [
-      "patches/0001-connection-invoke-without-libffi.patch",
-      "patches/0002-shm-mremap-only-when-configured.patch",
-      "patches/0003-server-bind-with-terminator.patch"
+      "patches/0001-connection-invoke-without-libffi.patch"
     ]
   },
-  "notes": "libwayland-server and libwayland-client as static musl libraries, and wayland-scanner for the host (expat), built from an explicit source list by tools/build_compositor.py (upstream uses meson). Patch 0001 replaces libffi; 0002 keeps wl_shm off mremap, which the Linux personality lacks; 0003 binds the server socket with its terminator, which the Linux personality requires. The archive SHA-512 matches Alpine aports main/wayland (50861b0c...7ec31)."
+  "notes": "libwayland-server and libwayland-client as static musl libraries, and wayland-scanner for the host (expat), built from an explicit source list by tools/build_compositor.py (upstream uses meson). Patch 0001 replaces libffi. The archive SHA-512 matches Alpine aports main/wayland (50861b0c...7ec31)."
 }

@@ -3,6 +3,7 @@
  * renderer that composes mapped surfaces into the shared frame.
  */
 #define _GNU_SOURCE
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -390,9 +391,9 @@ void comp_repaint(struct comp_server *server)
     }
     uint32_t pitch_pixels = server->pitch / 4;
     server->pending_rect_digest =
-        rect[2] ? oksb_digest_rect(server->frame_pixels, pitch_pixels, rect[0], rect[1], rect[2], rect[3]) : 0;
-    server->pending_frame_digest = oksb_digest_rect(server->frame_pixels, pitch_pixels, 0, 0, server->width,
-                                                    server->height);
+        rect[2] ? frame_digest_rect(server->frame_pixels, pitch_pixels, rect[0], rect[1], rect[2], rect[3]) : 0;
+    server->pending_frame_digest = frame_digest_rect(server->frame_pixels, pitch_pixels, 0, 0, server->width,
+                                                     server->height);
     memcpy(server->pending_rect, rect, sizeof(rect));
     wl_list_for_each(surface, &server->surfaces, link)
     {
@@ -402,27 +403,20 @@ void comp_repaint(struct comp_server *server)
     server->repaint_needed = 0;
     server->present_pending = 1;
     ++server->frame_serial;
-    struct oksb_record record;
-    memset(&record, 0, sizeof(record));
-    record.type = OKSB_PRESENT;
-    record.serial = server->frame_serial;
-    memcpy(record.arg, rect, sizeof(rect));
-    size_t sent = 0;
-    while (sent < sizeof(record)) {
-        /* write(), not send(): the Linux personality routes send/sendto for
-         * IP sockets only. SIGPIPE is ignored (main.c). */
-        ssize_t count = write(server->bridge_fd, (const char *)&record + sent, sizeof(record) - sent);
-        if (count <= 0) {
-            comp_log("OK_COMPOSITOR fail=bridge-send\n");
-            server->quit = 1;
-            return;
-        }
-        sent += (size_t)count;
+    if (backend_present(server) != 0) {
+        comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
+        server->quit = 1;
     }
 }
 
-void comp_frame_presented(struct comp_server *server, uint32_t time_ms)
+void comp_frame_presented(struct comp_server *server, uint64_t sequence, uint32_t time_ms)
 {
+    const uint32_t *rect = server->pending_rect;
+    ++server->presents;
+    if (server->frame_serial <= 64 || server->frame_serial % 600 == 0)
+        comp_log("OK_COMPOSITOR frame=%u sequence=%llu rect=%u,%u,%ux%u rect_digest=0x%08x frame_digest=0x%08x\n",
+                 server->frame_serial, (unsigned long long)sequence, rect[0], rect[1], rect[2], rect[3],
+                 server->pending_rect_digest, server->pending_frame_digest);
     struct wl_resource *callback, *next;
     wl_resource_for_each_safe(callback, next, &server->presenting)
     {

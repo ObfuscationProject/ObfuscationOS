@@ -1,6 +1,6 @@
 /*
- * wl_seat (version 5) with a keyboard and a pointer fed by the bridge's INPUT
- * records (evdev events from every seat0 input device, merged).
+ * wl_seat (version 5) with a keyboard and a pointer fed by the backend's evdev
+ * events (every seat0 input device, merged).
  *
  * Keyboard: keys go to the focused toplevel (focus follows mapping and
  * clicks). No XKB keymap is generated yet: wl_keyboard.keymap announces
@@ -260,19 +260,19 @@ void comp_seat_input(struct comp_server *server, unsigned device, uint32_t type,
     (void)device;
     struct comp_seat *seat = &server->seat;
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
-    if (type == OKSB_EV_KEY) {
-        if (code >= OKSB_BTN_MISC && code < 0x160u)
+    if (type == COMP_EV_KEY) {
+        if (code >= COMP_BTN_MISC && code < 0x160u)
             pointer_button(server, time_ms, code, value);
         else
             keyboard_key(server, time_ms, code, value);
-    } else if (type == OKSB_EV_REL) {
-        if (code == OKSB_REL_X)
+    } else if (type == COMP_EV_REL) {
+        if (code == COMP_REL_X)
             seat->pending_dx += value;
-        else if (code == OKSB_REL_Y)
+        else if (code == COMP_REL_Y)
             seat->pending_dy += value;
-        else if (code == OKSB_REL_WHEEL)
+        else if (code == COMP_REL_WHEEL)
             seat->pending_wheel += value;
-    } else if (type == OKSB_EV_SYN && code == OKSB_SYN_REPORT) {
+    } else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT) {
         pointer_frame(server, time_ms);
     }
 }

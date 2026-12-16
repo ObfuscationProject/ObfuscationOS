@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the WT3.2 Wayland stack: libwayland (server and client), pixman, the
-epoll shim, the compositor and its test client (wlprobe).
+compositor and its test clients (wlprobe, wlgrow).
 
   build_compositor.py scanner --archives DIR [--cc CC] --out NEW_DIR
       Build wayland-scanner for the host from the pinned libwayland source
@@ -9,18 +9,21 @@ epoll shim, the compositor and its test client (wlprobe).
 
   build_compositor.py build --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                             [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
-                            --scanner DIR --archives DIR --out NEW_DIR
+                            --kernel-sdk DIR --scanner DIR --archives DIR --out NEW_DIR
       Cross-build static musl libraries (libwayland-server.a,
-      libwayland-client.a, libpixman-1.a, libepoll-shim.a) and the static
-      Linux-personality executables stage/bin/compositor and stage/bin/wlprobe
-      for one profile, through tools/musl_cc.py exactly as the other ports.
+      libwayland-client.a, libpixman-1.a) and the static Linux-personality
+      executables stage/bin/compositor, wlprobe and wlgrow for one profile,
+      through tools/musl_cc.py exactly as the other ports. The compositor's
+      seat backend (apps/compositor/backend_seat0.c) includes the kernel's
+      seat0 UAPI headers from the explicit --kernel-sdk (its manifest must
+      name the profile); nothing else of the SDK is used.
       Never executes target code. The output holds manifest.json (inputs,
       commands, hashes, ELF identities); `admit` rechecks it.
 
   build_compositor.py host --scanner DIR --archives DIR [--cc CC] [--sanitize] --out NEW_DIR
       The same sources built with the host C compiler for the hosted model test
-      (tests/compositor/run_host_tests.py), plus that test's seatbridge with the
-      in-memory seat (tests/compositor/seat_fake.c).
+      (tests/compositor/run_host_tests.py); the compositor links the in-memory
+      seat backend (tests/compositor/backend_fake.c) instead of seat0's.
 
 Archives are admitted by the SHA-256 pins in ports/{wayland,wayland-protocols,
 pixman}/port.json; `tools/ports.py fetch --name NAME --dir DIR` downloads them.
@@ -58,15 +61,17 @@ PIXMAN = ["pixman.c", "pixman-access.c", "pixman-access-accessors.c", "pixman-ar
           "pixman-matrix.c", "pixman-mips.c", "pixman-noop.c", "pixman-ppc.c", "pixman-radial-gradient.c",
           "pixman-region16.c", "pixman-region32.c", "pixman-region64f.c", "pixman-riscv.c", "pixman-solid-fill.c",
           "pixman-timer.c", "pixman-trap.c", "pixman-utils.c", "pixman-x86.c"]
-SHIM = [ROOT / "lib/epoll-shim/epoll_shim.c"]
 COMPOSITOR = [ROOT / "apps/compositor" / name for name in ("main.c", "surface.c", "xdg.c", "seat.c")]
+SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
+FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
-APP_HEADERS = [ROOT / "apps/compositor/compositor.h", ROOT / "apps/seatbridge/protocol.h"]
-PROGRAMS = ("compositor", "wlprobe")
+WLGROW = [ROOT / "apps/wlgrow/main.c"]
+APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h")] + \
+    [ROOT / "apps/wlprobe/pattern.h"]
+PROGRAMS = ("compositor", "wlprobe", "wlgrow")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
 PIXMAN_CFLAGS = ["-std=gnu99", "-DHAVE_CONFIG_H", "-O2", "-fno-strict-aliasing", "-Wno-unused-parameter"]
-SHIM_CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"]
 APP_CFLAGS = ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
 
 
@@ -125,13 +130,13 @@ def apply_patches(tree: Path, port: dict, log) -> list[dict]:
 
 
 def wayland_config(version: str) -> str:
-    # Values for musl and glibc alike. HAVE_MREMAP stays undefined: the kernel's
-    # Linux personality has no mremap, so wl_shm emulates it (patch 0002).
+    # Values for musl and glibc alike. wl_shm grows pools with mremap
+    # (MREMAP_MAYMOVE), which the kernel's Linux personality implements.
     return "\n".join([
         "/* Written by tools/build_compositor.py (upstream: meson). */",
         '#define PACKAGE "wayland"', f'#define PACKAGE_VERSION "{version}"',
         "#define HAVE_ACCEPT4 1", "#define HAVE_MKOSTEMP 1", "#define HAVE_POSIX_FALLOCATE 1",
-        "#define HAVE_MEMFD_CREATE 1", "#define HAVE_STRNDUP 1", "#define HAVE_XUCRED_CR_PID 0",
+        "#define HAVE_MEMFD_CREATE 1", "#define HAVE_MREMAP 1", "#define HAVE_STRNDUP 1", "#define HAVE_XUCRED_CR_PID 0",
         "#define HAVE_BROKEN_MSG_CMSG_CLOEXEC 0", ""])
 
 
@@ -249,8 +254,8 @@ class Builder:
         return target
 
 
-def build_stack(builder: Builder, trees: dict, generated: Path, extra_programs: dict | None = None) -> dict:
-    """Build the four libraries and the programs; returns {name: path}."""
+def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, backend_flags: list[str]) -> dict:
+    """Build the three libraries and the programs; returns {name: path}."""
     wayland, pixman = trees["wayland"], trees["pixman"]
     winc = ["-I" + str(generated), "-I" + str(wayland / "src"), "-I" + str(wayland)]
     pinc = ["-I" + str(generated / "pixman"), "-I" + str(pixman / "pixman")]
@@ -265,21 +270,19 @@ def build_stack(builder: Builder, trees: dict, generated: Path, extra_programs: 
         "libwayland-client.a": builder.archive("libwayland-client.a", client + protocol + private + util),
         "libpixman-1.a": builder.archive("libpixman-1.a", builder.objects(
             "pixman", [pixman / "pixman" / s for s in PIXMAN], PIXMAN_CFLAGS + pinc)),
-        "libepoll-shim.a": builder.archive("libepoll-shim.a", builder.objects("epoll-shim", SHIM, SHIM_CFLAGS)),
     }
-    app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(ROOT / "apps/compositor"), "-I" + str(ROOT / "apps/seatbridge")]
+    app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(ROOT / "apps/compositor"), "-I" + str(ROOT / "apps/wlprobe")]
     compositor = builder.objects("compositor", COMPOSITOR + [generated / "xdg-shell-protocol.c"], app_flags)
+    compositor += builder.objects("backend", [backend], app_flags + backend_flags)
     wlprobe = builder.objects("wlprobe", WLPROBE + [generated / "xdg-shell-protocol.c"], app_flags)
-    # The shim follows libwayland (whose epoll, eventfd and flock references it
-    # resolves) and precedes libc; main.c also references its marker symbol.
+    wlgrow = builder.objects("wlgrow", WLGROW + [generated / "xdg-shell-protocol.c"], app_flags)
     system = ["-lm"] if builder.host else []
     programs = {
         "compositor": builder.link("compositor", compositor, [libraries["libwayland-server.a"],
-                                   libraries["libpixman-1.a"], libraries["libepoll-shim.a"]], system),
+                                   libraries["libpixman-1.a"]], system),
         "wlprobe": builder.link("wlprobe", wlprobe, [libraries["libwayland-client.a"]], system),
+        "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
     }
-    for name, (sources, flags) in (extra_programs or {}).items():
-        programs[name] = builder.link(name, builder.objects(name, sources, flags), [], [])
     return {"libraries": libraries, "programs": programs}
 
 
@@ -292,7 +295,7 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*SHIM, *COMPOSITOR, *WLPROBE, *APP_HEADERS, Path(__file__).resolve(),
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, *WLPROBE, *WLGROW, *APP_HEADERS, Path(__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 
@@ -368,6 +371,11 @@ def command_build(args) -> int:
         softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": digest(archive),
                   "profile": runtime["profile"]}
     scanner = admit_scanner(args.scanner)
+    sdk = args.kernel_sdk.resolve()
+    sdk_manifest = json.loads((sdk / "manifest.json").read_text())
+    if sdk_manifest.get("arch") != args.arch or not (sdk / "include/ok/uapi/display.h").is_file() or \
+            not (sdk / "include/ok/uapi/input.h").is_file():
+        raise ValueError("--kernel-sdk is not an SDK for this profile with the seat0 UAPI")
     out = new_output(args.out)
     validate_build_path(out)
     profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
@@ -377,7 +385,9 @@ def command_build(args) -> int:
     manifest = {"schema_version": SCHEMA, "name": "compositor", "architecture": args.arch, "mode": args.mode,
                 "programs": list(PROGRAMS), "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
-                "compiler_runtime_supplement": softfp, "scanner_sha256": digest(scanner), "sources": source_hashes(),
+                "compiler_runtime_supplement": softfp, "kernel_sdk": str(sdk),
+                "kernel_sdk_manifest_sha256": digest(sdk / "manifest.json"),
+                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), "sources": source_hashes(),
                 "driver_sha256": digest(ROOT / "tools/musl_cc.py"),
                 "linker_script_sha256": digest(ports.LINKER_SCRIPT),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
@@ -390,7 +400,8 @@ def command_build(args) -> int:
             builder = Builder(driver, ar, out, log, args.mode == "debug", host=False,
                               readelf=str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-readelf"))
             generate(scanner, prepared["trees"], out / "generated", args.arch, builder.run)
-            result = build_stack(builder, prepared["trees"], out / "generated")
+            result = build_stack(builder, prepared["trees"], out / "generated", SEAT0_BACKEND,
+                                 ["-I" + str(sdk / "include")])
             manifest["commands"] = builder.commands
             for name, path in result["libraries"].items():
                 manifest["libraries"][f"lib/{name}"] = digest(path)
@@ -445,11 +456,7 @@ def command_host(args) -> int:
         builder = Builder([args.cc] + (["-fsanitize=address,undefined", "-fno-omit-frame-pointer"]
                                        if args.sanitize else []), "ar", out, log, True, host=True)
         generate(scanner, prepared["trees"], out / "generated", None, builder.run)
-        bridge_flags = ["-std=c11", "-O1", "-Wall", "-Wextra", "-Werror",
-                        "-I" + str(ROOT / "apps/seatbridge")]
-        extra = {"seatbridge-host": ([ROOT / "apps/seatbridge/bridge.c", ROOT / "tests/compositor/seat_fake.c",
-                                      ROOT / "apps/seatbridge/main.c"], bridge_flags)}
-        result = build_stack(builder, prepared["trees"], out / "generated", extra)
+        result = build_stack(builder, prepared["trees"], out / "generated", FAKE_BACKEND, [])
         manifest = {"schema_version": SCHEMA, "name": "compositor-host", "ports": prepared["records"],
                     "cc": args.cc, "sanitize": bool(args.sanitize), "sources": source_hashes(),
                     "commands": builder.commands,
@@ -475,6 +482,7 @@ def main() -> int:
     build.add_argument("--ppc-clang", type=Path)
     build.add_argument("--softfp-build", type=Path)
     build.add_argument("--softfp-manifest-sha256")
+    build.add_argument("--kernel-sdk", type=Path, required=True)
     build.add_argument("--scanner", type=Path, required=True)
     build.add_argument("--archives", type=Path, required=True)
     build.add_argument("--out", type=Path, required=True)

@@ -5,8 +5,8 @@
  * wl_compositor (5), wl_subcompositor is absent, wl_shm (libwayland's,
  * ARGB8888 and XRGB8888), wl_output (3), wl_seat (5: keyboard and pointer)
  * and xdg_wm_base (1: toplevels; popups and positioners are refused). The
- * output and input come from seatbridge over the protocol in
- * apps/seatbridge/protocol.h. docs/COMPOSITOR.md has the design and limits.
+ * output and input come from the seat backend (backend.h): the kernel's seat0
+ * UAPI in the distribution. docs/COMPOSITOR.md has the design and limits.
  */
 #ifndef OK_COMPOSITOR_H
 #define OK_COMPOSITOR_H
@@ -16,7 +16,8 @@
 #include <sys/types.h>
 #include <wayland-server.h>
 
-#include "protocol.h"
+#include "backend.h"
+#include "frame_digest.h"
 
 struct comp_server;
 
@@ -70,21 +71,17 @@ struct comp_seat {
 struct comp_server {
     struct wl_display *display;
     struct wl_event_loop *loop;
-    /* Output, from the bridge's HELLO. */
+    /* Output and input devices, from backend_open. The compositor composes
+     * into the scanout buffer itself (frame_pixels, pitch bytes per row). */
     uint32_t width, height, pitch, refresh_mhz;
-    char output_name[OKSB_NAME_CAPACITY];
+    char output_name[32];
+    const char *requested_display; /* --display NAME, or NULL: the first display */
+    uint64_t lease_generation;
     uint32_t *frame_pixels;
-    size_t frame_length;
     pixman_image_t *frame;
     uint32_t background;
-    /* Input devices, from DEVICE records. */
     unsigned device_count;
-    char device_names[8][OKSB_NAME_CAPACITY];
-    /* Bridge connection. */
-    int bridge_fd;
-    unsigned char bridge_buffer[OKSB_RECORD_SIZE * 8];
-    size_t bridge_used;
-    struct wl_event_source *bridge_source;
+    char device_names[8][32];
     /* Scene. */
     struct wl_list surfaces;
     struct wl_list stack;
@@ -96,6 +93,7 @@ struct comp_server {
     uint32_t frame_serial;
     uint32_t pending_rect[4];
     uint32_t pending_rect_digest, pending_frame_digest;
+    uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
     /* Session. */
     pid_t client_pid;
@@ -119,7 +117,10 @@ void comp_surface_unmap(struct comp_surface *surface);
 void comp_raise(struct comp_surface *surface);
 struct comp_surface *comp_surface_at(struct comp_server *server, wl_fixed_t x, wl_fixed_t y);
 void comp_repaint(struct comp_server *server);
-void comp_frame_presented(struct comp_server *server, uint32_t time_ms);
+/* Backend callbacks: a presented frame's vblank `sequence` started at
+ * `time_ms`; the kernel revoked the seat lease. */
+void comp_frame_presented(struct comp_server *server, uint64_t sequence, uint32_t time_ms);
+void comp_revoked(struct comp_server *server);
 
 /* xdg.c */
 int comp_xdg_init(struct comp_server *server);
