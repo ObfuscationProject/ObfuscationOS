@@ -4,6 +4,7 @@ No guest, cross compiler or archive is needed here; the hosted model test is
 tests/compositor/run_host_tests.py and the guest gate scripts/test_compositor.py."""
 
 import hashlib
+import importlib
 import importlib.util
 import json
 from pathlib import Path
@@ -49,12 +50,14 @@ def transcript(pattern="A", composed=None, rect="160,120,320x240", grow=False):
     composed = composed or digest
     client = (f"OK_WL_GROW frame=1 pattern={pattern} size=320x240 offset=307200 digest=0x{digest}\n" if grow else
               f"OK_WL_CLIENT frame=1 pattern={pattern} size=320x240 digest=0x{digest}\n")
-    return (f"OK_COMPOSITOR toplevel=mapped surface=1 title=wlprobe app_id=x x=160 y=120 width=320 height=240\n"
-            f"OK_COMPOSITOR frame=2 sequence=24 rect={rect} rect_digest=0x{composed} frame_digest=0x0000abcd\n"
-            + client)
+    return (f"OK_COMPOSITOR toplevel=mapped surface=1 title=wlprobe app_id=x x=160 y=120 width=320 height=240 "
+            f"decoration=server\n"
+            f"OK_COMPOSITOR content surface=1 frame=2 rect={rect} digest=0x{composed}\n"
+            f"OK_COMPOSITOR frame=2 sequence=24 damage=156,92,328x272 rects=1 damage_digest=0x0000abce "
+            f"frame_digest=0x0000abcd pointer=320,240\n" + client)
 
 
-WINDOW = {"x": 160, "y": 120, "width": 320, "height": 240}
+WINDOW = {"surface": 1, "x": 160, "y": 120, "width": 320, "height": 240}
 
 
 class FrameCheckTests(unittest.TestCase):
@@ -62,9 +65,14 @@ class FrameCheckTests(unittest.TestCase):
         record = harness.frame_checks(transcript(), "A", WINDOW)
         self.assertEqual(record["client_digest"], "0x141c2fa5")
         self.assertEqual(record["vblank_sequence"], 24)
+        self.assertEqual(record["pointer"], [320, 240])
+
+    def test_the_mapped_marker_names_the_decoration(self):
+        match = harness.MAPPED.search(transcript())
+        self.assertEqual((match.group(1), match.group(2), match.group(7)), ("1", "wlprobe", "server"))
 
     def test_a_composed_frame_that_differs_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "no presented frame"):
+        with self.assertRaisesRegex(RuntimeError, "no content line"):
             harness.frame_checks(transcript(composed="deadbeef"), "A", WINDOW)
 
     def test_a_grown_pool_frame_records_its_offset(self):
@@ -78,22 +86,36 @@ class FrameCheckTests(unittest.TestCase):
             harness.frame_checks(transcript(rect="0,0,320x240"), "A", WINDOW)
 
     def test_a_client_digest_that_is_not_the_pattern_fails(self):
-        text = transcript().replace("digest=0x141c2fa5\n", "digest=0x00000001\n")
+        text = transcript().replace("size=320x240 digest=0x141c2fa5", "size=320x240 digest=0x00000001")
         with self.assertRaisesRegex(RuntimeError, "differs from the pattern"):
             harness.frame_checks(text, "A", WINDOW)
 
+    def test_the_damage_patch_digest(self):
+        # apps/wlprobe KEY_D: 40x24 pixels of 0x123456, as the C digest printed it in the hosted run.
+        features = importlib.import_module("compositor_features")
+        self.assertEqual(features.digest_pixels([features.DAMAGE_COLOUR] * (40 * 24)), 0xACFE6BC5)
+        self.assertEqual(features.pattern_digest("D", 16, 16), 0x9C8C5065)  # the cursor surface
+        self.assertEqual(features.pattern_digest("E", 96, 48), 0xA59950C5)  # the popup
+        self.assertEqual(features.pattern_digest("F", 48, 32), 0xA5E483C5)  # the subsurface
+
 
 class ScreendumpTests(unittest.TestCase):
-    def dump(self, pattern, background=(0x20, 0x30, 0x40), size=(640, 480)):
+    def dump(self, pattern, background=(0x20, 0x30, 0x40), size=(640, 480), decorated=True):
         width, height = size
         pixels = bytearray()
+        x0, y0, w, h = WINDOW["x"], WINDOW["y"], WINDOW["width"], WINDOW["height"]
+        title = importlib.import_module("compositor_features").TITLE_FOCUSED
         for y in range(height):
             for x in range(width):
-                if WINDOW["x"] <= x < WINDOW["x"] + WINDOW["width"] and WINDOW["y"] <= y < WINDOW["y"] + WINDOW["height"]:
-                    value = harness.pattern_pixel(pattern, x - WINDOW["x"], y - WINDOW["y"], 320, 240)
-                    pixels += bytes(((value >> 16) & 255, (value >> 8) & 255, value & 255))
+                if x0 <= x < x0 + w and y0 <= y < y0 + h:
+                    value = harness.pattern_pixel(pattern, x - x0, y - y0, w, h)
+                elif decorated and x0 <= x < x0 + w and y0 - 24 <= y < y0:
+                    value = title
+                elif decorated and x0 - 4 <= x < x0 + w + 4 and y0 - 28 <= y < y0 + h + 4:
+                    value = 0x00202020
                 else:
-                    pixels += bytes(background)
+                    value = (background[0] << 16) | (background[1] << 8) | background[2]
+                pixels += bytes(((value >> 16) & 255, (value >> 8) & 255, value & 255))
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         path = Path(directory.name) / "dump.ppm"
@@ -101,16 +123,32 @@ class ScreendumpTests(unittest.TestCase):
         return path
 
     def test_the_drawn_pattern_passes(self):
-        result = harness.check_screendump(self.dump("B"), "B", WINDOW, (640, 480))
-        self.assertEqual(result["background"], (0x20, 0x30, 0x40))
+        result = harness.check_screendump(self.dump("B"), "B", WINDOW, (640, 480), True)
+        self.assertEqual(result["samples"]["background"], (0x20, 0x30, 0x40))
+        self.assertEqual(result["samples"]["title"], (0x3a, 0x6e, 0xa5))
+        harness.check_screendump(self.dump("B", decorated=False), "B", WINDOW, (640, 480), False)
 
-    def test_another_pattern_background_or_size_fails(self):
-        with self.assertRaisesRegex(RuntimeError, "expected pattern A"):
-            harness.check_screendump(self.dump("C"), "A", WINDOW, (640, 480))
+    def test_another_pattern_background_title_or_size_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "pattern A"):
+            harness.check_screendump(self.dump("C"), "A", WINDOW, (640, 480), True)
         with self.assertRaisesRegex(RuntimeError, "background"):
-            harness.check_screendump(self.dump("A", background=(0, 0, 0)), "A", WINDOW, (640, 480))
+            harness.check_screendump(self.dump("A", background=(0, 0, 0)), "A", WINDOW, (640, 480), True)
+        with self.assertRaisesRegex(RuntimeError, "title"):
+            harness.check_screendump(self.dump("A", decorated=False), "A", WINDOW, (640, 480), True)
         with self.assertRaisesRegex(RuntimeError, "expected 800x600"):
-            harness.check_screendump(self.dump("A"), "A", WINDOW, (800, 600))
+            harness.check_screendump(self.dump("A"), "A", WINDOW, (800, 600), True)
+
+    def test_points_under_the_cursor_are_skipped(self):
+        path = self.dump("A")
+        data = bytearray(path.read_bytes())
+        header = len(b"P6\n640 480\n255\n")
+        point = (WINDOW["y"] + 60) * 640 + WINDOW["x"] + 80  # the top-left quadrant's sample
+        data[header + point * 3:header + point * 3 + 3] = b"\x00\x00\x00"
+        path.write_bytes(bytes(data))
+        with self.assertRaises(RuntimeError):
+            harness.check_screendump(path, "A", WINDOW, (640, 480), True)
+        cursor = (WINDOW["x"] + 75, WINDOW["y"] + 55, WINDOW["x"] + 95, WINDOW["y"] + 75)
+        harness.check_screendump(path, "A", WINDOW, (640, 480), True, cursor)
 
 
 class CommandTests(unittest.TestCase):
@@ -158,13 +196,31 @@ class ConfigurationTests(unittest.TestCase):
         self.assertEqual(build_compositor.ctors_size(str(fake), Path("/x")), 0)
 
 
+class XkbTests(unittest.TestCase):
+    def test_xkbcommon_configuration(self):
+        text = build_compositor.xkbcommon_config("1.7.0")
+        self.assertIn('#define LIBXKBCOMMON_VERSION "1.7.0"', text)
+        self.assertIn('#define DFLT_XKB_CONFIG_ROOT "/usr/share/X11/xkb"', text)
+        self.assertIn("#define HAVE_SECURE_GETENV 1", text)
+        self.assertNotIn("HAVE_MMAP", text)  # read, not mapped: no fstat of boot-archive files
+
+    def test_the_staged_subset_fits_the_boot_archive(self):
+        # 128 RAM nodes: the rescue root, the programs, the subset and its directories.
+        directories = {str(Path(p).parent) for p in build_compositor.STAGED_XKB}
+        self.assertEqual(len(build_compositor.STAGED_XKB), 27)
+        self.assertLessEqual(len(build_compositor.STAGED_XKB) + len(directories) + 4, 40)
+        self.assertEqual(sorted(directories), ["compat", "keycodes", "symbols", "types"])
+
+
 class PortTests(unittest.TestCase):
     def test_wayland_stack_descriptors_validate_and_pin(self):
         descriptors = ports.load()
         self.assertEqual(ports.validate(descriptors), [])
         expected = {"wayland": ("1.26.0", "64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3"),
                     "wayland-protocols": ("1.50", "4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5"),
-                    "pixman": ("0.46.4", "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c")}
+                    "pixman": ("0.46.4", "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c"),
+                    "libxkbcommon": ("1.7.0", "65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247"),
+                    "xkeyboard-config": ("2.43", "460cd2fd1e880a6f223951a6cbafb67a99569f7556360151e49b43e4e60601e9")}
         for name, (version, sha256) in expected.items():
             with self.subTest(port=name):
                 self.assertEqual((descriptors[name]["version"], descriptors[name]["sha256"]), (version, sha256))
@@ -194,6 +250,11 @@ class AdmissionTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"\x7fELF\x02\x01\x01" + bytes((osabi,)) + b"\x00" * 56)
             files[f"stage/bin/{program}"] = hashlib.sha256(path.read_bytes()).hexdigest()
+        for relative in build_compositor.STAGED_XKB:
+            path = root / "stage/share/X11/xkb" / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(f"// {relative}\n")
+            files[f"stage/share/X11/xkb/{relative}"] = hashlib.sha256(path.read_bytes()).hexdigest()
         manifest = {"schema_version": 1, "name": "compositor", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_compositor.PROGRAMS), "files": files}
@@ -211,6 +272,9 @@ class AdmissionTests(unittest.TestCase):
             build_compositor.admit(root, "0" * 64, "x86_64")
         with self.assertRaisesRegex(ValueError, "profile"):
             build_compositor.admit(root, None, "rv64")
+        (root / "stage/share/X11/xkb/symbols/us").write_text("tampered")
+        with self.assertRaisesRegex(ValueError, "mismatch: stage/share/X11/xkb/symbols/us"):
+            build_compositor.admit(root, None, "x86_64")
         (root / "stage/bin/wlprobe").write_bytes(b"tampered")
         with self.assertRaisesRegex(ValueError, "mismatch"):
             build_compositor.admit(root, None, "x86_64")
