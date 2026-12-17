@@ -100,8 +100,8 @@ int comp_seat_keymap_init(struct comp_server *server)
     }
     seat->keymap_size = strlen(seat->keymap_text) + 1;
     seat->keymap_digest = bytes_digest(seat->keymap_text, seat->keymap_size);
-    comp_log("OK_COMPOSITOR keymap=xkb_v1 size=%zu digest=0x%08x keys=%u root=%s layout=%s\n", seat->keymap_size,
-             seat->keymap_digest,
+    comp_log("OK_COMPOSITOR keymap=xkb_v1 size=%lu digest=0x%08x keys=%u root=%s layout=%s\n",
+             (unsigned long)seat->keymap_size, seat->keymap_digest,
              xkb_keymap_max_keycode(seat->xkb_keymap) - xkb_keymap_min_keycode(seat->xkb_keymap) + 1,
              server->xkb_root, xkb_keymap_layout_get_name(seat->xkb_keymap, 0));
     return 0;
