@@ -430,6 +430,19 @@ Terminal (PTY), Files, Editor, Settings, Tasks, Logs as separate processes;
 toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 (login, network, copy, save, reopen, lock, shut down) passes scripted.
 
+- First increment (`feat/desktop-apps`, on `feat/compositor`;
+  docs/DESKTOP_APPS.md, docs/qualification/DESKTOP_APPS.md): the okgui
+  toolkit (label, button, entry, list, scroll view, menu; focus and pointer),
+  FreeType 2.14.3 and HarfBuzz 15.1.0 with subset Noto Sans / Noto Sans Mono
+  CJK SC (decision 0005), `wlterm` (PTY, BusyBox `sh`, VT100/xterm subset,
+  double-width cells) and `wledit` (durable save) as static musl clients.
+  Guest gate on the journalled ext4 root: terminal command output and CJK
+  cells, editor save/reopen across a power cut, every frame equal to the
+  hosted reference renderer.
+- Remaining: Files, Settings, Tasks and Logs; clipboard, selection, IME and
+  an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
+  the scripted novice workflow, which needs WT3.5 sessions.
+
 ### WT3.4 `feat/packages-installer` (L)
 
 Package format and repository, installer and recovery image, update rollback.
