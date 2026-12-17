@@ -1,0 +1,529 @@
+/*
+ * okgui window: one xdg_toplevel on wl_shm with two buffers, wl_seat
+ * keyboard and pointer, frame callbacks, and a poll loop that also watches
+ * application descriptors (a PTY master, a file). A frame is drawn only
+ * when a redraw was requested and the previous frame's callback completed,
+ * so the client draws at most one frame per compositor vblank.
+ */
+#define _GNU_SOURCE
+#include "gui.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <wayland-client.h>
+
+#include "xdg-shell-client-protocol.h"
+
+#define MAX_WATCHED 8
+
+struct shm_buffer {
+    struct wl_buffer *buffer;
+    uint32_t *pixels;
+    int busy;
+};
+
+struct gui_window {
+    struct wl_display *display;
+    struct wl_registry *registry;
+    struct wl_compositor *compositor;
+    struct wl_shm *shm;
+    struct xdg_wm_base *wm_base;
+    struct wl_seat *seat;
+    struct wl_keyboard *keyboard;
+    struct wl_pointer *pointer;
+    uint32_t seat_version;
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *toplevel;
+    void *pool_data;
+    size_t pool_size;
+    struct shm_buffer buffers[2];
+    int width, height;
+    int configured, redraw, frame_due, quit, status;
+    unsigned frames;
+    uint32_t pending_digest;
+    uint32_t mods;
+    int pointer_x, pointer_y;
+    struct pollfd watched[MAX_WATCHED];
+    int watched_count;
+    gui_window_handlers handlers;
+    void *user;
+};
+
+/* wl_buffer */
+
+static void buffer_release(void *data, struct wl_buffer *buffer)
+{
+    (void)buffer;
+    ((struct shm_buffer *)data)->busy = 0;
+}
+
+static const struct wl_buffer_listener buffer_listener = {.release = buffer_release};
+
+static int create_buffers(gui_window *window)
+{
+    size_t stride = (size_t)window->width * 4, size = stride * (size_t)window->height;
+    window->pool_size = (size * 2 + 4095u) & ~(size_t)4095u;
+    int fd = memfd_create("okgui-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (fd < 0)
+        return -1;
+    if (ftruncate(fd, (off_t)window->pool_size) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
+        close(fd);
+        return -1;
+    }
+    window->pool_data = mmap(NULL, window->pool_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (window->pool_data == MAP_FAILED) {
+        window->pool_data = NULL;
+        close(fd);
+        return -1;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(window->shm, fd, (int32_t)window->pool_size);
+    for (int index = 0; index < 2; ++index) {
+        struct shm_buffer *buffer = &window->buffers[index];
+        buffer->pixels = (uint32_t *)window->pool_data + (size / 4) * (size_t)index;
+        buffer->buffer = wl_shm_pool_create_buffer(pool, (int32_t)(size * (size_t)index), window->width,
+                                                   window->height, (int32_t)stride, WL_SHM_FORMAT_XRGB8888);
+        wl_buffer_add_listener(buffer->buffer, &buffer_listener, buffer);
+    }
+    wl_shm_pool_destroy(pool);
+    close(fd);
+    return 0;
+}
+
+/* frames */
+
+static void frame_done(void *data, struct wl_callback *callback, uint32_t time)
+{
+    (void)time;
+    gui_window *window = data;
+    wl_callback_destroy(callback);
+    window->frame_due = 0;
+    ++window->frames;
+    if (window->handlers.presented)
+        window->handlers.presented(window->user, window->frames, window->pending_digest);
+}
+
+static const struct wl_callback_listener frame_listener = {.done = frame_done};
+
+static void draw_frame(gui_window *window)
+{
+    struct shm_buffer *buffer = !window->buffers[0].busy ? &window->buffers[0]
+                                : !window->buffers[1].busy ? &window->buffers[1] : NULL;
+    if (!buffer)
+        return; /* a release will arrive; the redraw stays pending */
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, buffer->pixels, window->width, window->height, window->width);
+    window->redraw = 0;
+    if (window->handlers.draw)
+        window->handlers.draw(window->user, &canvas);
+    window->pending_digest = gui_canvas_digest(&canvas);
+    buffer->busy = 1;
+    wl_surface_attach(window->surface, buffer->buffer, 0, 0);
+    wl_surface_damage_buffer(window->surface, 0, 0, window->width, window->height);
+    struct wl_callback *callback = wl_surface_frame(window->surface);
+    wl_callback_add_listener(callback, &frame_listener, window);
+    window->frame_due = 1;
+    wl_surface_commit(window->surface);
+}
+
+/* xdg-shell */
+
+static void wm_base_ping(void *data, struct xdg_wm_base *wm_base, uint32_t serial)
+{
+    (void)data;
+    xdg_wm_base_pong(wm_base, serial);
+}
+
+static const struct xdg_wm_base_listener wm_base_listener = {.ping = wm_base_ping};
+
+static void xdg_surface_configure(void *data, struct xdg_surface *xdg_surface, uint32_t serial)
+{
+    gui_window *window = data;
+    xdg_surface_ack_configure(xdg_surface, serial);
+    window->configured = 1;
+    window->redraw = 1;
+}
+
+static const struct xdg_surface_listener xdg_surface_listener = {.configure = xdg_surface_configure};
+
+static void toplevel_configure(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height,
+                               struct wl_array *states)
+{
+    /* The window keeps its own size: the compositor accepts and ignores
+     * resizing (docs/COMPOSITOR.md). */
+    (void)data, (void)toplevel, (void)width, (void)height, (void)states;
+}
+
+static void toplevel_close(void *data, struct xdg_toplevel *toplevel)
+{
+    (void)toplevel;
+    gui_window *window = data;
+    if (window->handlers.close)
+        window->handlers.close(window->user);
+    else
+        gui_window_quit(window, 0);
+}
+
+static void toplevel_configure_bounds(void *data, struct xdg_toplevel *toplevel, int32_t width, int32_t height)
+{
+    (void)data, (void)toplevel, (void)width, (void)height;
+}
+
+static void toplevel_wm_capabilities(void *data, struct xdg_toplevel *toplevel, struct wl_array *capabilities)
+{
+    (void)data, (void)toplevel, (void)capabilities;
+}
+
+static const struct xdg_toplevel_listener toplevel_listener = {
+    .configure = toplevel_configure,
+    .close = toplevel_close,
+    .configure_bounds = toplevel_configure_bounds,
+    .wm_capabilities = toplevel_wm_capabilities,
+};
+
+/* keyboard */
+
+static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t format, int32_t fd, uint32_t size)
+{
+    /* keymap.c: the built-in US layout; an XKB keymap is not interpreted. */
+    (void)data, (void)keyboard, (void)format, (void)size;
+    close(fd);
+}
+
+static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface,
+                           struct wl_array *keys)
+{
+    (void)data, (void)keyboard, (void)serial, (void)surface, (void)keys;
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface)
+{
+    (void)keyboard, (void)serial, (void)surface;
+    ((gui_window *)data)->mods = 0;
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time, uint32_t key,
+                         uint32_t state)
+{
+    (void)keyboard, (void)serial, (void)time;
+    gui_window *window = data;
+    gui_key translated;
+    gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
+    if (window->handlers.key)
+        window->handlers.key(window->user, &translated);
+}
+
+static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t depressed,
+                               uint32_t latched, uint32_t locked, uint32_t group)
+{
+    (void)keyboard, (void)serial, (void)group;
+    /* XKB's default masks: shift 1, lock 2, control 4, mod1 (alt) 8. */
+    ((gui_window *)data)->mods = (depressed | latched | locked) & (GUI_MOD_SHIFT | GUI_MOD_CAPS | GUI_MOD_CTRL |
+                                                                  GUI_MOD_ALT);
+}
+
+static void keyboard_repeat_info(void *data, struct wl_keyboard *keyboard, int32_t rate, int32_t delay)
+{
+    (void)data, (void)keyboard, (void)rate, (void)delay;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap,
+    .enter = keyboard_enter,
+    .leave = keyboard_leave,
+    .key = keyboard_key,
+    .modifiers = keyboard_modifiers,
+    .repeat_info = keyboard_repeat_info,
+};
+
+/* pointer */
+
+static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t serial, struct wl_surface *surface,
+                          wl_fixed_t x, wl_fixed_t y)
+{
+    (void)pointer, (void)serial, (void)surface;
+    gui_window *window = data;
+    window->pointer_x = wl_fixed_to_int(x);
+    window->pointer_y = wl_fixed_to_int(y);
+}
+
+static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial, struct wl_surface *surface)
+{
+    (void)data, (void)pointer, (void)serial, (void)surface;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y)
+{
+    (void)pointer, (void)time;
+    gui_window *window = data;
+    window->pointer_x = wl_fixed_to_int(x);
+    window->pointer_y = wl_fixed_to_int(y);
+    if (window->handlers.pointer_motion)
+        window->handlers.pointer_motion(window->user, window->pointer_x, window->pointer_y);
+}
+
+static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, uint32_t time, uint32_t button,
+                           uint32_t state)
+{
+    (void)pointer, (void)serial, (void)time;
+    gui_window *window = data;
+    if (window->handlers.pointer_button)
+        window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button,
+                                        state == WL_POINTER_BUTTON_STATE_PRESSED);
+}
+
+static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time, uint32_t axis, wl_fixed_t value)
+{
+    (void)pointer, (void)time;
+    gui_window *window = data;
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value && window->handlers.wheel)
+        window->handlers.wheel(window->user, window->pointer_x, window->pointer_y, value > 0 ? 1 : -1);
+}
+
+static void pointer_frame(void *data, struct wl_pointer *pointer) { (void)data, (void)pointer; }
+
+static void pointer_axis_source(void *data, struct wl_pointer *pointer, uint32_t source)
+{
+    (void)data, (void)pointer, (void)source;
+}
+
+static void pointer_axis_stop(void *data, struct wl_pointer *pointer, uint32_t time, uint32_t axis)
+{
+    (void)data, (void)pointer, (void)time, (void)axis;
+}
+
+static void pointer_axis_discrete(void *data, struct wl_pointer *pointer, uint32_t axis, int32_t discrete)
+{
+    (void)data, (void)pointer, (void)axis, (void)discrete;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+    .frame = pointer_frame,
+    .axis_source = pointer_axis_source,
+    .axis_stop = pointer_axis_stop,
+    .axis_discrete = pointer_axis_discrete,
+};
+
+/* seat and registry */
+
+static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t capabilities)
+{
+    gui_window *window = data;
+    if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && !window->keyboard) {
+        window->keyboard = wl_seat_get_keyboard(seat);
+        wl_keyboard_add_listener(window->keyboard, &keyboard_listener, window);
+    }
+    if ((capabilities & WL_SEAT_CAPABILITY_POINTER) && !window->pointer) {
+        window->pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(window->pointer, &pointer_listener, window);
+    }
+}
+
+static void seat_name(void *data, struct wl_seat *seat, const char *name) { (void)data, (void)seat, (void)name; }
+
+static const struct wl_seat_listener seat_listener = {.capabilities = seat_capabilities, .name = seat_name};
+
+static uint32_t at_most(uint32_t offered, uint32_t wanted) { return offered < wanted ? offered : wanted; }
+
+static void registry_global(void *data, struct wl_registry *registry, uint32_t name, const char *interface,
+                            uint32_t version)
+{
+    gui_window *window = data;
+    if (!strcmp(interface, wl_compositor_interface.name)) {
+        window->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, at_most(version, 4));
+    } else if (!strcmp(interface, wl_shm_interface.name)) {
+        window->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+    } else if (!strcmp(interface, xdg_wm_base_interface.name)) {
+        window->wm_base = wl_registry_bind(registry, name, &xdg_wm_base_interface, 1);
+        xdg_wm_base_add_listener(window->wm_base, &wm_base_listener, window);
+    } else if (!strcmp(interface, wl_seat_interface.name)) {
+        window->seat_version = at_most(version, 5);
+        window->seat = wl_registry_bind(registry, name, &wl_seat_interface, window->seat_version);
+        wl_seat_add_listener(window->seat, &seat_listener, window);
+    }
+}
+
+static void registry_global_remove(void *data, struct wl_registry *registry, uint32_t name)
+{
+    (void)data, (void)registry, (void)name;
+}
+
+static const struct wl_registry_listener registry_listener = {
+    .global = registry_global,
+    .global_remove = registry_global_remove,
+};
+
+gui_window *gui_window_open(const char *title, const char *app_id, int width, int height,
+                            const gui_window_handlers *handlers, void *user)
+{
+    if (width < 16 || height < 16 || width > 4096 || height > 4096) {
+        errno = EINVAL;
+        return NULL;
+    }
+    gui_window *window = calloc(1, sizeof(*window));
+    if (!window)
+        return NULL;
+    window->width = width;
+    window->height = height;
+    window->handlers = *handlers;
+    window->user = user;
+    window->display = wl_display_connect(NULL);
+    if (!window->display)
+        goto fail;
+    window->registry = wl_display_get_registry(window->display);
+    wl_registry_add_listener(window->registry, &registry_listener, window);
+    if (wl_display_roundtrip(window->display) < 0)
+        goto fail;
+    if (!window->compositor || !window->shm || !window->wm_base || !window->seat) {
+        errno = ENOENT;
+        goto fail;
+    }
+    window->surface = wl_compositor_create_surface(window->compositor);
+    window->xdg_surface = xdg_wm_base_get_xdg_surface(window->wm_base, window->surface);
+    xdg_surface_add_listener(window->xdg_surface, &xdg_surface_listener, window);
+    window->toplevel = xdg_surface_get_toplevel(window->xdg_surface);
+    xdg_toplevel_add_listener(window->toplevel, &toplevel_listener, window);
+    xdg_toplevel_set_title(window->toplevel, title);
+    xdg_toplevel_set_app_id(window->toplevel, app_id);
+    wl_surface_commit(window->surface);
+    while (!window->configured)
+        if (wl_display_dispatch(window->display) < 0)
+            goto fail;
+    if (create_buffers(window))
+        goto fail;
+    return window;
+fail: {
+    int saved = errno;
+    gui_window_close(window);
+    errno = saved ? saved : EPROTO;
+    return NULL;
+}
+}
+
+int gui_window_watch(gui_window *window, int fd, short events)
+{
+    if (window->watched_count >= MAX_WATCHED) {
+        errno = ENOSPC;
+        return -1;
+    }
+    window->watched[window->watched_count].fd = fd;
+    window->watched[window->watched_count].events = events;
+    window->watched[window->watched_count].revents = 0;
+    ++window->watched_count;
+    return 0;
+}
+
+void gui_window_unwatch(gui_window *window, int fd)
+{
+    for (int index = 0; index < window->watched_count; ++index) {
+        if (window->watched[index].fd == fd) {
+            window->watched[index] = window->watched[--window->watched_count];
+            return;
+        }
+    }
+}
+
+void gui_window_redraw(gui_window *window) { window->redraw = 1; }
+
+void gui_window_set_title(gui_window *window, const char *title)
+{
+    xdg_toplevel_set_title(window->toplevel, title);
+}
+
+void gui_window_quit(gui_window *window, int status)
+{
+    window->quit = 1;
+    window->status = status;
+}
+
+int gui_window_run(gui_window *window)
+{
+    while (!window->quit) {
+        if (window->redraw && !window->frame_due && window->configured)
+            draw_frame(window);
+        while (wl_display_prepare_read(window->display) != 0)
+            if (wl_display_dispatch_pending(window->display) < 0)
+                return 1;
+        struct pollfd fds[1 + MAX_WATCHED];
+        fds[0].fd = wl_display_get_fd(window->display);
+        fds[0].events = POLLIN;
+        if (wl_display_flush(window->display) < 0) {
+            if (errno != EAGAIN) {
+                wl_display_cancel_read(window->display);
+                return 1;
+            }
+            fds[0].events |= POLLOUT;
+        }
+        int count = window->watched_count;
+        for (int index = 0; index < count; ++index) {
+            fds[1 + index] = window->watched[index];
+            fds[1 + index].revents = 0;
+        }
+        int ready = poll(fds, (nfds_t)(1 + count), -1);
+        if (ready < 0) {
+            wl_display_cancel_read(window->display);
+            if (errno == EINTR)
+                continue;
+            return 1;
+        }
+        if (fds[0].revents & (POLLIN | POLLERR | POLLHUP)) {
+            if (wl_display_read_events(window->display) < 0)
+                return 1;
+        } else {
+            wl_display_cancel_read(window->display);
+        }
+        if (wl_display_dispatch_pending(window->display) < 0)
+            return 1;
+        for (int index = 0; index < count && !window->quit; ++index)
+            if (fds[1 + index].revents && window->handlers.ready)
+                window->handlers.ready(window->user, fds[1 + index].fd, fds[1 + index].revents);
+    }
+    return window->status;
+}
+
+void gui_window_close(gui_window *window)
+{
+    if (!window)
+        return;
+    if (window->toplevel)
+        xdg_toplevel_destroy(window->toplevel);
+    if (window->xdg_surface)
+        xdg_surface_destroy(window->xdg_surface);
+    if (window->surface)
+        wl_surface_destroy(window->surface);
+    for (int index = 0; index < 2; ++index)
+        if (window->buffers[index].buffer)
+            wl_buffer_destroy(window->buffers[index].buffer);
+    if (window->pool_data)
+        munmap(window->pool_data, window->pool_size);
+    int release = window->seat_version >= 5;
+    if (window->keyboard)
+        release ? wl_keyboard_release(window->keyboard) : wl_keyboard_destroy(window->keyboard);
+    if (window->pointer)
+        release ? wl_pointer_release(window->pointer) : wl_pointer_destroy(window->pointer);
+    if (window->seat)
+        release ? wl_seat_release(window->seat) : wl_seat_destroy(window->seat);
+    if (window->wm_base)
+        xdg_wm_base_destroy(window->wm_base);
+    if (window->shm)
+        wl_shm_destroy(window->shm);
+    if (window->compositor)
+        wl_compositor_destroy(window->compositor);
+    if (window->registry)
+        wl_registry_destroy(window->registry);
+    if (window->display) {
+        wl_display_roundtrip(window->display);
+        wl_display_disconnect(window->display);
+    }
+    free(window);
+}

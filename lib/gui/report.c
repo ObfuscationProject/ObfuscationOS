@@ -1,0 +1,50 @@
+/* okgui reports: marker lines for the harnesses (gui.h). */
+#include "gui.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <unistd.h>
+
+void gui_report(const char *format, ...)
+{
+    char line[4097];
+    va_list arguments;
+    va_start(arguments, format);
+    int length = vsnprintf(line, sizeof(line), format, arguments);
+    va_end(arguments);
+    if (length < 0)
+        return;
+    if ((size_t)length >= sizeof(line)) {
+        length = (int)sizeof(line) - 1;
+        line[length - 1] = '\n';
+    }
+    size_t done = 0;
+    while (done < (size_t)length) {
+        ssize_t wrote = write(1, line + done, (size_t)length - done);
+        if (wrote <= 0)
+            return;
+        done += (size_t)wrote;
+    }
+}
+
+void gui_hex(char *out, const void *data, size_t length)
+{
+    static const char digits[] = "0123456789abcdef";
+    const unsigned char *bytes = data;
+    for (size_t index = 0; index < length; ++index) {
+        out[2 * index] = digits[bytes[index] >> 4];
+        out[2 * index + 1] = digits[bytes[index] & 15];
+    }
+    out[2 * length] = 0;
+}
+
+uint32_t gui_fnv1a(const void *data, size_t length)
+{
+    const unsigned char *bytes = data;
+    uint32_t hash = 0x811c9dc5u;
+    for (size_t index = 0; index < length; ++index) {
+        hash ^= bytes[index];
+        hash *= 0x01000193u;
+    }
+    return hash;
+}

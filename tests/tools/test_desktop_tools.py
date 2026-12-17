@@ -1,0 +1,199 @@
+"""WT3.3 desktop tooling: the build tool's configuration, pins and admission,
+the font code point sets, the staged-name limit, and the marker parsing the
+guest gate and the hosted session test share (scripts/desktop_session.py).
+No guest, cross compiler or archive is needed; the hosted model test is
+tests/desktop/run_host_tests.py and the guest gate scripts/test_desktop_apps.py."""
+
+import hashlib
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_desktop  # noqa: E402
+import desktop_session as ds  # noqa: E402
+import ports  # noqa: E402
+
+
+class PinTests(unittest.TestCase):
+    def test_descriptors(self):
+        loaded = ports.load()
+        expected = {
+            "freetype": ("2.14.3", "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
+                         "FTL OR GPL-2.0-or-later"),
+            "harfbuzz": ("15.1.0", "0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d",
+                         "MIT-Modern-Variant"),
+            "noto-sans": ("2026.12.01", "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823", "OFL-1.1"),
+            "noto-sans-mono-cjk": ("2.004", "ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7",
+                                   "OFL-1.1"),
+        }
+        for name, (version, sha256, licence) in expected.items():
+            port = loaded[name]
+            self.assertEqual((port["version"], port["sha256"], port["license"]), (version, sha256, licence))
+            self.assertEqual(port["build"], {"system": "sources", "builder": "tools/build_desktop.py"})
+            self.assertEqual(port["state"], "builds")
+        self.assertEqual(ports.validate(loaded), [])
+
+    def test_font_licences_are_the_ofl(self):
+        for name in build_desktop.FONT_PORTS:
+            text = (ROOT / "ports" / name / "LICENSE").read_text()
+            self.assertIn("SIL OPEN FONT LICENSE VERSION 1.1", text.upper())
+
+
+class FontSetTests(unittest.TestCase):
+    def test_code_point_sets(self):
+        sets = build_desktop.codepoint_sets()
+        latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
+        self.assertEqual(len(build_desktop.gb2312_level1()), 3755)
+        self.assertEqual(len(set(cjk)), len(cjk))
+        self.assertTrue({ord("A"), 0xE9, 0x2014} <= set(latin))
+        self.assertTrue({0x4E2D, 0x6587, 0x3042, 0x30AB, 0xFF21, 0x2500} <= set(cjk))
+        sample = (ROOT / "apps/gui/samples/cjk-sample.txt").read_text()
+        self.assertEqual({ord(c) for c in sample if c != "\n"} - set(cjk), set())
+
+    def test_staged_names_fit_the_kernel_limit(self):
+        for name in build_desktop.FONT_FILES.values():
+            self.assertLessEqual(len(name), build_desktop.COMPONENT_LIMIT)
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            (stage / "share").mkdir()
+            (stage / "share" / ("x" * 31)).write_text("")
+            build_desktop.check_components(stage)
+            (stage / "share" / ("y" * 32)).write_text("")
+            with self.assertRaises(ValueError):
+                build_desktop.check_components(stage)
+
+    def test_gui_header_names_the_staged_fonts(self):
+        header = (ROOT / "lib/gui/gui.h").read_text()
+        for name in build_desktop.FONT_FILES.values():
+            self.assertIn(f'"{name}"', header)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_freetype_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree, generated = Path(directory) / "ft", Path(directory) / "gen"
+            (tree / "include/freetype/config").mkdir(parents=True)
+            (tree / "include/freetype/config/ftoption.h").write_text("\n".join(build_desktop.FREETYPE_OFF) + "\n")
+            build_desktop.freetype_config(tree, generated)
+            options = (generated / "freetype/config/ftoption.h").read_text()
+            for line in build_desktop.FREETYPE_OFF:
+                self.assertIn("/* " + line + " */", options)
+            modules = (generated / "freetype/config/ftmodule.h").read_text()
+            self.assertIn("FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )", modules)
+            self.assertNotIn("autofit", modules)
+            (tree / "include/freetype/config/ftoption.h").write_text("/* nothing */\n")
+            with self.assertRaises(ValueError):
+                build_desktop.freetype_config(tree, Path(directory) / "gen2")
+
+    def test_cxx_shim_headers(self):
+        names = sorted(p.name for p in build_desktop.CXX_SHIM.iterdir())
+        self.assertEqual(names, ["README.md", "cassert", "cerrno", "cmath", "cstdio", "cstdlib", "cstring"])
+        self.assertIn("-fno-exceptions", build_desktop.HB_CXXFLAGS)
+        self.assertIn("-fno-rtti", build_desktop.HB_CXXFLAGS)
+        self.assertEqual(list(build_desktop.RUNTIME), ["mips64"])
+
+
+class AdmissionTests(unittest.TestCase):
+    def build(self, directory: Path, **changes) -> tuple[Path, str]:
+        stage = directory / "stage/bin"
+        stage.mkdir(parents=True)
+        files = {}
+        for program in build_desktop.PROGRAMS:
+            data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
+            (stage / program).write_bytes(data)
+            files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
+        manifest = {"schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
+                    "status": "built-not-executed", "personality": {"elf_osabi": 3},
+                    "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+
+    def test_admit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory))
+            self.assertEqual(build_desktop.admit(build, digest, "x86_64", "debug")["name"], "desktop-apps")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, "0" * 64, "x86_64")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "arm32")
+            (build / "stage/bin/wlterm").write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "x86_64")
+
+    def test_admit_refuses_a_failed_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory), status="build-failed")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "x86_64")
+
+
+TERMINAL = (
+    "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0\n"
+    "OK_TERM pty offset=0 hex=2320\n"
+    "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
+    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 digest=0x0000abcd\n"
+    "OK_TERM row=0 text=2320 wide=-\n"
+    "OK_TERM pty offset=2 hex=e4b8ad41\n"
+    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 digest=0x12345678\n"
+    "OK_TERM row=0 text=2320e4b8ad41 wide=2\n"
+)
+
+
+class MarkerTests(unittest.TestCase):
+    def test_terminal_script(self):
+        script, summary = ds.terminal_script(TERMINAL)
+        self.assertEqual(script, ["terminal 80 18 14", "pty 2320", "frame 1 2 0 0000abcd", "pty e4b8ad41",
+                                  "frame 2 6 0 12345678"])
+        self.assertEqual(summary["pty_bytes"], 6)
+        row = summary["screen"][0]
+        self.assertEqual(row, {"text": "# 中A", "wide": [2]})
+        self.assertEqual(ds.column_of(row, "A"), 4)
+        self.assertEqual(ds.compositor_matches(TERMINAL, {"0000abcd"}), {"logged": 1, "matched": 1, "unmatched": []})
+
+    def test_terminal_gap_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
+
+    def test_editor_script(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f612e747874\n"
+                "OK_EDIT io=load path=2f612e747874 result=2 bytes=0 fnv=0x811c9dc5 data=-\n"
+                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 digest=0x00000011\n"
+                "OK_EDIT ev=1 key=30 mods=0 pressed=1\n"
+                "OK_EDIT ev=2 key=30 mods=0 pressed=0\n"
+                "OK_EDIT ev=3 button=272 pressed=1 x=10 y=20\n"
+                "OK_EDIT frame=2 events=1 bytes=1 fnv=0xe40c292c dirty=1 digest=0x00000022\n"
+                "OK_EDIT ev=4 wheel=1 x=10 y=20\n"
+                "OK_EDIT io=save path=2f612e747874 result=0 bytes=1 fnv=0xe40c292c\n")
+        script, summary = ds.editor_script(text)
+        self.assertEqual(script, ["editor 560 400 15", "open 2f612e747874", "load 2 -", "frame 1 0 00000011",
+                                  "key 30 0 1", "key 30 0 0", "button 272 1 10 20", "frame 2 1 00000022",
+                                  "wheel 1 10 20", "save 0"])
+        self.assertEqual(summary["path"], "/a.txt")
+        self.assertEqual(summary["io"], [{"op": "load", "result": 2, "bytes": 0},
+                                         {"op": "save", "result": 0, "bytes": 1}])
+        with self.assertRaises(RuntimeError):
+            ds.editor_script(text.replace("ev=2 ", "ev=5 "))
+
+    def test_keys(self):
+        self.assertEqual(ds.key_strokes("a$Z\n"), [("a", False), ("4", True), ("z", True), ("ret", False)])
+        with self.assertRaises(ValueError):
+            ds.key_strokes("中")
+        for name in ("a", "ret", "shift", "ctrl", "backspace", "slash", "minus"):
+            self.assertIn(name, ds.EVDEV)
+
+    def test_compare_window(self):
+        screen = (4, 3, bytes(range(36)))
+        window = (2, 2, bytes(screen[2][(1 * 4 + 1) * 3:(1 * 4 + 3) * 3] + screen[2][(2 * 4 + 1) * 3:(2 * 4 + 3) * 3]))
+        self.assertEqual(ds.compare_window(screen, window, 1, 1), 0)
+        self.assertEqual(ds.compare_window(screen, window, 0, 0), 4)
+        self.assertEqual(ds.compare_window(screen, window, 3, 2), 4)
+        self.assertEqual(ds.fnv1a(b"a"), 0xE40C292C)
+
+
+if __name__ == "__main__":
+    unittest.main()
