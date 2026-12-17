@@ -1,0 +1,174 @@
+/* Hosted actual-code checks of the seatd broker policy and wire protocol.
+ * They never touch a kernel seat lease and are not guest evidence. */
+#include <assert.h>
+#include <errno.h>
+#include <stdio.h>
+#include <string.h>
+#include "../apps/seat/seat_broker.h"
+#include "../apps/seat/seat_protocol.h"
+
+static int has(const struct sb_actions *a, enum sb_action_kind kind, int slot)
+{
+    for (unsigned i = 0; i < a->count; ++i)
+        if (a->items[i].kind == kind && a->items[i].slot == slot) return 1;
+    return 0;
+}
+
+static uint64_t grant_of(const struct sb_actions *a, enum sb_action_kind kind, int slot)
+{
+    for (unsigned i = 0; i < a->count; ++i)
+        if (a->items[i].kind == kind && a->items[i].slot == slot) return a->items[i].grant;
+    assert(!"missing action");
+    return 0;
+}
+
+static void protocol(void)
+{
+    static const char *good[] = {
+        "OKSEAT1 OPEN\n", "OKSEAT1 ACQUIRED grant=1 generation=7\n", "OKSEAT1 ACQUIRE-FAILED grant=3 errno=16\n",
+        "OKSEAT1 DISABLED grant=18446744073709551615\n", "OKSEAT1 STATUS\n", "OKSEAT1 SWITCH id=4294967295\n",
+        "OKSEAT1 REVOKE\n", "OKSEAT1 OPENED id=1\n", "OKSEAT1 ENABLE grant=2\n", "OKSEAT1 DISABLE grant=2\n",
+        "OKSEAT1 OK\n", "OKSEAT1 ERROR code=no-client\n",
+    };
+    static const char *bad[] = {
+        "OKSEAT1 OPEN", "OKSEAT1 OPEN \n", "OKSEAT1  OPEN\n", "OKSEAT2 OPEN\n", "okseat1 OPEN\n",
+        "OKSEAT1 OPEN extra\n", "OKSEAT1 ACQUIRED grant=1\n", "OKSEAT1 ACQUIRED grant=1 generation=0\n",
+        "OKSEAT1 ACQUIRED grant=01 generation=2\n", "OKSEAT1 ACQUIRED generation=2 grant=1\n",
+        "OKSEAT1 ACQUIRE-FAILED grant=1 errno=0\n", "OKSEAT1 ACQUIRE-FAILED grant=1 errno=4096\n",
+        "OKSEAT1 DISABLED grant=0\n", "OKSEAT1 DISABLED grant=18446744073709551616\n",
+        "OKSEAT1 SWITCH id=0\n", "OKSEAT1 SWITCH id=4294967296\n", "OKSEAT1 SWITCH id=-1\n",
+        "OKSEAT1 SWITCH id=1 \n", "OKSEAT1 ERROR code=\n", "OKSEAT1 ERROR code=Bad\n",
+        "OKSEAT1 ERROR code=abcdefghijklmnopqrstuvwxyz\n", "OKSEAT1 OPEN\r\n", "OKSEAT1 UNKNOWN\n",
+    };
+    struct sp_message m;
+    char out[SP_LINE + 1];
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); ++i) {
+        assert(sp_parse(good[i], strlen(good[i]), &m) == 0);
+        size_t size = sp_encode(&m, out, sizeof(out));
+        assert(size == strlen(good[i]) && !memcmp(out, good[i], size)); /* canonical round trip */
+    }
+    for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+        assert(sp_parse(bad[i], strlen(bad[i]), &m) < 0);
+    /* Framing: incomplete, complete, oversized, control bytes. */
+    assert(sp_line("OKSEAT1 OP", 10) == 0);
+    assert(sp_line("OKSEAT1 OPEN\nX", 14) == 13);
+    char big[SP_LINE + 4];
+    memset(big, 'A', sizeof(big));
+    assert(sp_line(big, sizeof(big)) == -1);
+    assert(sp_line("OK\001\n", 4) == -1);
+    assert(sp_line("OK\0\n", 4) == -1);
+    m = (struct sp_message){.kind = SP_ENABLE, .grant = 0};
+    assert(sp_encode(&m, out, sizeof(out)) == 0); /* the encoder refuses what the parser refuses */
+    assert(!strcmp(sp_errno_code(EPERM), "permission") && !strcmp(sp_errno_code(ENOENT), "no-client"));
+}
+
+static void handover(void)
+{
+    struct sb_broker b;
+    struct sb_actions a = {0};
+    int error = 0;
+    sb_init(&b);
+    /* The first client gets the seat at once; the second waits. */
+    int one = sb_open(&b, 100, 1000, 1000, 0, &a);
+    assert(one >= 0 && has(&a, SB_SEND_ENABLE, one) && b.active == one);
+    uint64_t g1 = grant_of(&a, SB_SEND_ENABLE, one);
+    a.count = 0;
+    assert(sb_acquired(&b, one, g1, 5, 0) == 0 && b.clients[one].generation == 5);
+    assert(sb_acquired(&b, one, g1 + 1, 5, 0) < 0 && errno == ESTALE); /* stale grant */
+    int two = sb_open(&b, 200, 1001, 1001, 1, &a);
+    assert(two >= 0 && a.count == 0 && b.clients[two].state == SB_IDLE);
+    /* Switch: DISABLE the holder, nothing enabled before it acknowledged. */
+    assert(sb_switch(&b, b.clients[two].id, 10, &a, &error) == 0);
+    assert(has(&a, SB_SEND_DISABLE, one) && !has(&a, SB_SEND_ENABLE, two));
+    assert(b.clients[one].state == SB_DISABLING && b.target == two);
+    a.count = 0;
+    assert(sb_disabled(&b, one, g1 + 7, 20, &a) < 0 && errno == ESTALE && a.count == 0);
+    assert(sb_disabled(&b, one, g1, 20, &a) == 0 && has(&a, SB_SEND_ENABLE, two));
+    uint64_t g2 = grant_of(&a, SB_SEND_ENABLE, two);
+    assert(g2 > g1 && b.active == two && b.clients[one].state == SB_IDLE && b.target == -1);
+    a.count = 0;
+    /* Switching to the active client is refused; to an unknown one too. */
+    assert(sb_switch(&b, b.clients[two].id, 30, &a, &error) < 0 && error == EALREADY && a.count == 0);
+    assert(sb_switch(&b, 999, 30, &a, &error) < 0 && error == ENOENT);
+    /* Unresponsive holder: killed at the deadline, seat handed on only once it is gone. */
+    assert(sb_switch(&b, b.clients[one].id, 100, &a, &error) == 0 && has(&a, SB_SEND_DISABLE, two));
+    a.count = 0;
+    sb_tick(&b, 100 + SB_DISABLE_MS - 1, &a);
+    assert(a.count == 0);
+    sb_tick(&b, 100 + SB_DISABLE_MS, &a);
+    assert(has(&a, SB_KILL, two) && a.items[0].pid == 200 && b.clients[two].state == SB_KILLING && b.forced == 1);
+    assert(!has(&a, SB_SEND_ENABLE, one));
+    a.count = 0;
+    /* Its socket closes as it dies: still no ENABLE until it is gone. */
+    sb_closed(&b, two, 1, 2200, &a);
+    assert(a.count == 0 && b.clients[two].state == SB_KILLING);
+    sb_gone(&b, two, 2300, &a);
+    assert(has(&a, SB_SEND_ENABLE, one) && b.active == one && b.clients[two].state == SB_FREE);
+    a.count = 0;
+    /* REVOKE leaves the seat free, and no auto-enable until a SWITCH. */
+    uint64_t g3 = b.clients[one].grant;
+    assert(sb_revoke(&b, 3000, &a, &error) == 0 && has(&a, SB_SEND_DISABLE, one));
+    a.count = 0;
+    assert(sb_disabled(&b, one, g3, 3100, &a) == 0 && !has(&a, SB_SEND_ENABLE, one) && b.active == -1);
+    a.count = 0;
+    int three = sb_open(&b, 300, 0, 0, 3200, &a);
+    assert(three >= 0 && a.count == 0);
+    assert(sb_revoke(&b, 3300, &a, &error) < 0 && error == ENOENT);
+    assert(sb_switch(&b, b.clients[three].id, 3400, &a, &error) == 0 && has(&a, SB_SEND_ENABLE, three));
+    assert(b.switches == 3 && b.revocations == 1);
+}
+
+static void departures(void)
+{
+    struct sb_broker b;
+    struct sb_actions a = {0};
+    int error = 0;
+    sb_init(&b);
+    int one = sb_open(&b, 10, 0, 0, 0, &a);
+    int two = sb_open(&b, 20, 0, 0, 0, &a);
+    int three = sb_open(&b, 30, 0, 0, 0, &a);
+    a.count = 0;
+    /* The active client exits: its lease ended with it; the oldest waiting client follows. */
+    sb_closed(&b, one, 0, 5, &a);
+    assert(has(&a, SB_SEND_ENABLE, two) && b.active == two && b.clients[one].state == SB_FREE);
+    a.count = 0;
+    /* An enabled client that only closes its connection is killed (it may hold the lease). */
+    sb_closed(&b, two, 1, 6, &a);
+    assert(has(&a, SB_KILL, two) && !has(&a, SB_SEND_ENABLE, three));
+    a.count = 0;
+    /* A killed process that never disappears (an unreaped zombie) is given up on. */
+    sb_tick(&b, 6 + SB_EXIT_MS, &a);
+    assert(has(&a, SB_SEND_ENABLE, three) && b.clients[two].state == SB_FREE);
+    a.count = 0;
+    /* A pending switch target that leaves before the handover is dropped. */
+    int four = sb_open(&b, 40, 0, 0, 10, &a);
+    assert(sb_switch(&b, b.clients[four].id, 20, &a, &error) == 0 && b.target == four);
+    uint64_t g = b.clients[three].grant;
+    sb_closed(&b, four, 0, 25, &a);
+    assert(b.target == -1);
+    a.count = 0;
+    assert(sb_disabled(&b, three, g, 30, &a) == 0);
+    /* No target and the only idle client is the one that just released: it gets it back. */
+    assert(has(&a, SB_SEND_ENABLE, three));
+    /* Table limit. */
+    sb_init(&b);
+    for (int i = 0; i < SB_CLIENTS; ++i) assert(sb_open(&b, 100 + i, 0, 0, 0, &a) >= 0);
+    assert(sb_open(&b, 999, 0, 0, 0, &a) < 0 && errno == EBUSY);
+    assert(sb_open(&b, 0, 0, 0, 0, &a) < 0);
+    /* Failed ACQUIRE is recorded, not treated as a lease. */
+    sb_init(&b);
+    a.count = 0;
+    one = sb_open(&b, 7, 0, 0, 0, &a);
+    uint64_t g1 = grant_of(&a, SB_SEND_ENABLE, one);
+    assert(sb_acquired(&b, one, g1, 0, 16) == 0 && b.clients[one].acquire_error == 16 && !b.clients[one].generation);
+    assert(sb_acquired(&b, one, g1, 0, 0) < 0);
+}
+
+int main(void)
+{
+    protocol();
+    handover();
+    departures();
+    puts("seat broker policy and protocol controls passed");
+    return 0;
+}
