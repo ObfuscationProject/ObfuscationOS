@@ -21,7 +21,12 @@ the kernel runs it (use the DHCP fixture, which boots unconfigured);
 `--renew` then shortens the lease to 30 s and adds a ninth step, `netd -n 1`,
 which must renew it at T1 (a unicast REQUEST from the leased address).
 `--no-dhcp-server` leaves DHCP unanswered and requires netd's static
-fallback. This is QEMU device execution against a scripted peer, not
+fallback. `--supervised` runs a fixture built with
+`--net_services_supervised` (config/services-net.conf): PID1 starts netd as a
+service before the console, so the first step checks netd's service status
+and the configuration it reported at boot instead of running `netd -1`, and
+three more steps restart netd through PID1 and check that the new instance
+configured the interface again. This is QEMU device execution against a scripted peer, not
 physical hardware.
 """
 from __future__ import annotations
@@ -53,6 +58,47 @@ PROMPT = b"oksh> "
 
 def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def supervised(plan: list[dict], serial: bytearray, method: str | None) -> list[dict]:
+    """Swap `netd -1` for the PID1-supervised netd's status and boot report,
+    and append a restart through PID1 that must configure the link again."""
+    netd_check = plan[0]["check"]
+
+    def configured_lines() -> list[str]:
+        text = serial.decode(errors="replace").replace("\r", "")
+        return re.findall(r"netd: configured eth0 [^\n]*", text)
+
+    def status(generation: int):
+        def check(out: str, typed_at: float) -> str | None:
+            if not re.search(rf"SERVICE service=netd pid=\d+ generation={generation} phase=ready mode=simple", out):
+                return f"netd is not a ready simple service at generation {generation}"
+            lines = configured_lines()
+            if len(lines) < generation:
+                return f"{len(lines)} netd configuration reports, expected {generation}"
+            return netd_check(lines[generation - 1], typed_at)
+        return check
+
+    def restarted(out: str, _: float) -> str | None:
+        # PID1 acknowledges the generation it retires; the status step sees the new one.
+        return None if re.search(r"ACCEPTED service=netd pid=\d+ generation=1", out) else "PID1 did not restart netd"
+
+    def boot_status(out: str, typed_at: float) -> str | None:
+        text = serial.decode(errors="replace")
+        if not re.search(r"NATIVE_PID1 [^\r\n]*event=launch service=netd\b", text):
+            return "PID1 did not launch netd"
+        return status(1)(out, typed_at)
+
+    def wait_configured(out: str, typed_at: float) -> str | None:
+        return status(2)(out, typed_at)
+
+    return ([{"name": "netd-supervised", "command": "service-ctl status netd", "check": boot_status, "timeout": 60}]
+            + plan[1:] +
+            [{"name": "netd-restart", "command": "service-ctl restart netd", "check": restarted, "timeout": 60},
+             # netd reports after its DHCP exchange: the runner waits before typing.
+             {"name": "netd-reconfigured", "command": "service-ctl status netd", "check": wait_configured,
+              "timeout": 60, "delay": 8},
+             {"name": "ip-addr-after-restart", "command": "/bin/ip addr", "check": plan[1]["check"], "timeout": 60}])
 
 
 def steps(sha: str, clock_tolerance: float, method: str | None, renew: bool = False) -> list[dict]:
@@ -156,6 +202,8 @@ def main() -> int:
     dhcp.add_argument("--require-dhcp", action="store_true", help="netd must apply a DHCP lease")
     dhcp.add_argument("--no-dhcp-server", action="store_true", help="DHCP unanswered; netd must apply its static fallback")
     parser.add_argument("--renew", action="store_true", help="with --require-dhcp: a 30 s lease, renewed by netd -n 1")
+    parser.add_argument("--supervised", action="store_true",
+                        help="the fixture's PID1 supervises netd (xmake f --net_services_supervised=y)")
     parser.add_argument("--timeout", type=float, default=900.0)
     args = parser.parse_args()
     manifest_path = args.package / "manifest.json"
@@ -165,6 +213,8 @@ def main() -> int:
     manifest = json.loads(manifest_path.read_text())
     if manifest.get("fixture") != "net-services" or manifest.get("architecture") != args.arch:
         raise SystemExit("the package is not this profile's net-services fixture")
+    if bool(manifest.get("services") == "netd") != args.supervised:
+        raise SystemExit("--supervised must match the fixture's services manifest")
     args.output.mkdir(parents=True, exist_ok=False)
     if args.renew and not args.require_dhcp:
         raise SystemExit("--renew needs --require-dhcp")
@@ -172,10 +222,14 @@ def main() -> int:
                         dhcp=not args.no_dhcp_server, lease_seconds=30 if args.renew else 600)
     method = "dhcp" if args.require_dhcp else "static" if args.no_dhcp_server else None
     plan = steps(peer.payload_sha256, args.clock_tolerance, method, args.renew)
+    serial = bytearray()
+    if args.supervised:
+        if args.renew:
+            raise SystemExit("--renew runs netd -n 1 by hand; it does not combine with --supervised")
+        plan = supervised(plan, serial, method)
     inputs = {"qemu": digest(args.qemu), "kernel": digest(args.kernel), "rootfs": digest(args.rootfs),
               "package_manifest": digest(manifest_path), "runner": digest(Path(__file__)),
               "peer": digest(ROOT / "tools/net_services_peer.py"), "probe_peer": digest(ROOT / "tools/net_probe_peer.py")}
-    serial = bytearray()
     markers: list[str] = []
     results: list[dict] = []
     verdict = "timeout"
@@ -200,6 +254,7 @@ def main() -> int:
         deadline = time.monotonic() + args.timeout
         step_deadline = None
         next_step = 0
+        last_done = 0.0
         ready = False
         try:
             while time.monotonic() < deadline and verdict == "timeout":
@@ -238,23 +293,27 @@ def main() -> int:
                               f"({now - typed_at:.1f} s)", flush=True)
                         current = None
                         ready = True
+                        last_done = now
                         if problem:
                             verdict = "fail"
-                    # The first command waits for the shell prompt once the
-                    # probe passed (a marker may follow an unterminated prompt).
-                    if not ready and probe_passed and next_step == 0 and PROMPT in serial[-4096:]:
-                        ready = True
-                    if verdict == "timeout" and current is None and ready:
-                        ready = False
-                        if next_step == len(plan):
-                            verdict = "pass"
-                        else:
-                            text = plan[next_step]["command"]
-                            process.stdin.write(f"{text}\n".encode())
-                            process.stdin.flush()
-                            current = (next_step, now, len(serial))
-                            step_deadline = now + plan[next_step]["timeout"]
-                            next_step += 1
+                # The first command waits for the shell prompt once the
+                # probe passed (a marker may follow an unterminated prompt).
+                if not ready and probe_passed and next_step == 0 and PROMPT in serial[-4096:]:
+                    ready = True
+                if (verdict == "timeout" and current is None and ready and next_step < len(plan) and
+                        now < last_done + plan[next_step].get("delay", 0)):
+                    pass  # the step waits; serial and the peer keep being served
+                elif verdict == "timeout" and current is None and ready:
+                    ready = False
+                    if next_step == len(plan):
+                        verdict = "pass"
+                    else:
+                        text = plan[next_step]["command"]
+                        process.stdin.write(f"{text}\n".encode())
+                        process.stdin.flush()
+                        current = (next_step, now, len(serial))
+                        step_deadline = now + plan[next_step]["timeout"]
+                        next_step += 1
                 if current is not None and step_deadline is not None and now > step_deadline:
                     index, typed_at, offset = current
                     results.append({"step": plan[index]["name"], "command": plan[index]["command"],
@@ -290,7 +349,7 @@ def main() -> int:
                       if line.startswith("netd: dhcp: ")), None)
     result = {"schema": 1, "scope": "qemu-device-execution", "architecture": args.arch, "verdict": verdict,
               "loss_percent": args.loss, "reorder_percent": args.reorder, "payload_sha256": peer.payload_sha256,
-              "required_method": method, "renew": args.renew,
+              "required_method": method, "renew": args.renew, "supervised": args.supervised,
               "dhcp": netd_line, "steps": results, "markers": markers, "peer": peer.service_stats(),
               "fixture": manifest, "command": command, "inputs": inputs,
               "serial_sha256": digest(args.output / "serial.log")}
