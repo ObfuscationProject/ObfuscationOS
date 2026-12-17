@@ -174,15 +174,17 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
 
 
 def stage_desktop(out: Path, args, builds: dict) -> None:
-    """/bin/compositor and the desktop programs without debug sections, and
-    the fonts, licences and samples under /usr/share (docs/DESKTOP_APPS.md)."""
+    """/bin/compositor and the desktop programs without symbols or debug
+    sections (the admitted builds keep them; HarfBuzz's symbol table alone is
+    37 MB on mips64), and the fonts, licences and samples under /usr/share
+    (docs/DESKTOP_APPS.md)."""
     programs = [(args.compositor_build.resolve() / "stage/bin/compositor", "compositor")]
     if builds["desktop"]:
         build = args.desktop_build.resolve()
         programs += [(build / "stage/bin" / name, name) for name in builds["desktop"]["programs"]]
     for source, name in programs:
         target = out / "bin" / name
-        subprocess.run([str(args.objcopy), "--strip-debug", str(source), str(target)], check=True)
+        subprocess.run([str(args.objcopy), "--strip-all", str(source), str(target)], check=True)
         if target.read_bytes()[7] != 3:
             raise SystemExit(f"{name}: stripping lost the Linux personality mark")
         target.chmod(0o755)
@@ -225,7 +227,7 @@ def main() -> int:
     parser.add_argument("--desktop-build", type=Path,
                         help="full: explicit desktop applications build (tools/build_desktop.py), with the compositor")
     parser.add_argument("--desktop-manifest-sha256")
-    parser.add_argument("--objcopy", type=Path, help="The profile's objcopy, to stage desktop programs without debug sections")
+    parser.add_argument("--objcopy", type=Path, help="The profile's objcopy, to stage desktop programs without symbols")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     parser.add_argument("--driver-module", type=Path, action="append", default=[],
                         help="rescue: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
