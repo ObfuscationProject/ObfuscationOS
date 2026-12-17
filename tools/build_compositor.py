@@ -283,6 +283,8 @@ class Builder:
     def __init__(self, cc: list[str], ar: str, out: Path, log, debug: bool, host: bool, readelf: str | None = None):
         self.cc, self.ar, self.out, self.log, self.debug, self.host = cc, ar, out, log, debug, host
         self.readelf = readelf
+        self.common: list[str] = []  # flags every object of this build takes
+        self.link_common: list[str] = []  # and every link
         self.commands: list[list[str]] = []
 
     def run(self, command: list[str]) -> None:
@@ -303,7 +305,7 @@ class Builder:
             obj = directory / (stem + ".o")
             if obj.exists():
                 raise ValueError(f"object name collision in {group}: {source.name}")
-            self.run([*self.cc, *flags, *(["-g"] if self.debug else []), "-c", str(source), "-o", str(obj)])
+            self.run([*self.cc, *self.common, *flags, *(["-g"] if self.debug else []), "-c", str(source), "-o", str(obj)])
             result.append(obj)
         return result
 
@@ -316,7 +318,7 @@ class Builder:
     def link(self, name: str, objects: list[Path], libraries: list[Path], extra: list[str]) -> Path:
         target = self.out / "stage/bin" / name
         target.parent.mkdir(parents=True, exist_ok=True)
-        self.run([*self.cc, *map(str, objects), *map(str, libraries), *extra, "-o", str(target)])
+        self.run([*self.cc, *self.link_common, *map(str, objects), *map(str, libraries), *extra, "-o", str(target)])
         target.chmod(0o755)
         if self.readelf and ctors_size(self.readelf, target):
             raise ValueError(f"{name} has .ctors entries, which musl's startup never runs")
@@ -478,6 +480,13 @@ def command_build(args) -> int:
             manifest["ports"] = prepared["records"]
             builder = Builder(driver, ar, out, log, args.mode == "debug", host=False,
                               readelf=str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-readelf"))
+            # arm-none-eabi defaults to short enums; the Linux EABI's are int-sized
+            # (libxkbcommon passes enum objects as unsigned int).
+            if args.arch == "arm32":
+                builder.common = ["-fno-short-enums"]
+                # musl's objects carry the compiler's short-enum tag but no
+                # enum-typed interface: the mix the linker warns about is benign.
+                builder.link_common = ["-Wl,--no-enum-size-warning"]
             generate(scanner, prepared["trees"], out / "generated", args.arch, builder.run)
             result = build_stack(builder, prepared["trees"], out / "generated", SEAT0_BACKEND,
                                  ["-I" + str(sdk / "include")])
