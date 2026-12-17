@@ -1,0 +1,18 @@
+{
+  "name": "freetype",
+  "version": "2.14.3",
+  "archive": "freetype-2.14.3.tar.xz",
+  "url": "https://download.savannah.gnu.org/releases/freetype/freetype-2.14.3.tar.xz",
+  "sha256": "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
+  "license": "FTL OR GPL-2.0-or-later",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_desktop.py"
+  },
+  "notes": "libfreetype as a static musl library with the TrueType, CFF, SFNT, PSAux, PSHinter, PSNames and smooth-renderer modules only (no zlib, bzip2, PNG, Brotli, HarfBuzz or SVG hooks), built from an explicit source list by tools/build_desktop.py (upstream uses make, CMake or meson). Distributed under the FreeType License (docs/decisions/0005). The archive SHA-512 equals Alpine aports main/freetype 2.14.3 (43de86ea...e85d5a0)."
+}
