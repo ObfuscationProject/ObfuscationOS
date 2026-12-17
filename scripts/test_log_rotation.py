@@ -4,7 +4,7 @@
   test_log_rotation.py --arch A --qemu QEMU --kernel kernel.bin --rootfs rootfs.ext4.img --out DIR
 
 The journalled rootfs gets (offline, root-owned 0644) an /etc/services.conf
-that makes PID1 supervise logd as a notify service before the console, and an
+that makes PID1 supervise logd as a notify service beside the console, and an
 /etc/logd.conf with `limit-bytes 1024` and `keep 3`.
 
 1. First boot: logd reports the policy; 30 `logger` messages are persisted
@@ -42,9 +42,11 @@ from pathlib import Path
 from test_power_actions import SEALED, Guest, debugfs_cat, halt, sealed_volume
 from test_session_devices import install
 
+# The console does not depend on logd: where logd cannot start (the durable
+# root), the shell must still come up to observe and report it.
 SERVICES = (b'OK_SERVICE_MANIFEST 2\n'
             b'service logd notify /bin/logd - 0 0\n'
-            b'service console simple /bin/oksh logd 0 0\n')
+            b'service console simple /bin/oksh - 0 0\n')
 POLICY = b'OK_LOGD_CONFIG 1\n# small files so the test rotates often\nlimit-bytes 1024\nkeep 3\n'
 FILES = ['system.prev.3', 'system.prev.2', 'system.prev', 'system.log']
 RECORD = re.compile(r'^OKLR1 ([0-9a-f]{16}) [0-9a-f]{16} [0-9a-f]{8} [0-9a-f]{8} [0-9a-f]{8} (\d{3}) ([0-9a-f]*) #[0-9a-f]{8}$')
