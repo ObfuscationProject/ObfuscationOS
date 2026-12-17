@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Package the explicit compositor fixture: the rescue root plus the static
-musl programs /bin/compositor, /bin/wlprobe and /bin/wlgrow from an admitted
+musl programs /bin/compositor, /bin/wlprobe and /bin/wlgrow and the staged
+xkeyboard-config subset (/usr/share/X11/xkb) from an admitted
 tools/build_compositor.py build.
 
 The programs are staged with their debug sections removed (`--objcopy`), so
@@ -19,7 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-from build_compositor import PROGRAMS, admit  # noqa: E402
+from build_compositor import PROGRAMS, STAGED_XKB, admit  # noqa: E402
 
 
 def digest(path: Path) -> str:
@@ -56,6 +57,15 @@ def main() -> int:
             raise SystemExit(f"{program}: stripping lost the Linux personality mark")
         target.chmod(0o755)
         staged[f"/bin/{program}"] = digest(target)
+    # The keymap data the compositor includes (its default --xkb-root).
+    for relative in STAGED_XKB:
+        target = root / "usr/share/X11/xkb" / relative
+        if target.exists():
+            raise SystemExit(f"rescue root already has {target}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(args.compositor_build / "stage/share/X11/xkb" / relative, target)
+        target.chmod(0o644)
+        staged[f"/usr/share/X11/xkb/{relative}"] = digest(target)
     archive = args.out / "boot.okar"
     subprocess.run([sys.executable, "-B", str(ROOT / "tools/mkarchive.py"), "--root", str(root), "--out", str(archive)],
                    check=True)

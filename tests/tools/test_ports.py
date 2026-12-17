@@ -34,7 +34,8 @@ def archive(directory: Path, members: dict, *, top="demo-1") -> Path:
 class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
-        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "musl", "pixman", "wayland", "wayland-protocols"])
+        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "libxkbcommon", "musl", "pixman", "wayland",
+                                          "wayland-protocols", "xkeyboard-config"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
         self.assertEqual(ports.order(loaded, ["e2fsprogs"]), ["musl", "e2fsprogs"])
