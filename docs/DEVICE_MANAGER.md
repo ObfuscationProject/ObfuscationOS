@@ -1,0 +1,93 @@
+# Device manager: devd (WT3.5)
+
+`devd` is a native (okcrt) root notify service that keeps an inventory of
+the system's devices and applies the distribution's `/dev` policy. It is
+`apps/devd` (scan, publication, policy) over `apps/devd/inventory.c` (pure
+snapshot, difference, text and configuration model); `devctl` reads the
+inventory.
+
+## Inventory
+
+Each scan collects:
+
+- device nodes: the entries of `/dev`, `/dev/input` and `/dev/pts` with
+  type (char, block, dir), inode, mode, owner and group;
+- CPUs: every present CPU of `/sys/devices/system/cpu` with its online
+  state;
+- driver modules: the `*.okmod` files of the root's `/lib/modules`. On the
+  journalled product root this is empty: the driver modules live in the
+  boot archive, which the kernel mounts as the first root and leaves behind
+  when the ext4 root takes over.
+
+The snapshot is published atomically (write `devices.next`, rename) in
+`/run/devd/devices`:
+
+```text
+OK_DEVD_SNAPSHOT 1 generation=G count=N
+node path=/dev/seat0 type=char inode=2802 dev=unreported mode=0666 uid=0 gid=0
+node path=/dev/pts type=dir inode=2 mode=0755 uid=0 gid=0
+cpu id=1 online=1
+module name=virtio-gpu
+END
+```
+
+`dev=` is the device number when the kernel reports one. The native stat
+record (`struct ok_stat_v2`) carries none, so on this kernel every node reads
+`dev=unreported`; nodes are identified by path, type and inode.
+
+The generation increases whenever a scan differs from the previous one, and
+each difference is reported on the console:
+`OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.
+The kernel has no device event channel to user space, so hot changes are
+seen by the next rescan (`interval-ms`, default 500): a PTY pair allocated
+or released, a CPU taken offline or online through
+`/sys/devices/system/cpu/cpuN/online`, a seat device attached.
+
+`devctl list` prints the snapshot; `devctl wait GENERATION [MS]` waits until
+the generation exceeds GENERATION (a client's change notification without a
+socket); `devctl hold-pty MS` allocates a PTY pair for MS milliseconds, a hot
+device available on every profile.
+
+## Policy: /etc/devd.conf
+
+```text
+OK_DEVD_CONFIG 1
+node /dev/seat0 0 0 0600      # owner, group, octal mode a node should have
+load virtio-rng                # ask the kernel loader for /lib/modules/NAME.okmod at startup
+interval-ms 250                # rescan interval, 100..10000
+```
+
+The file is optional; when present it must be a root-owned regular file not
+writable by group or others, and any malformed line refuses the whole file
+(devd then exits and PID1 reports the failure). `node` rules are applied with
+chown/chmod whenever the node appears or changes, and the result is recorded:
+`OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
+The kernel's device filesystem currently refuses both calls (observed errno
+95), so the policy is recorded as refused. `load` lines call the kernel
+loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail errno=E`.
+
+## Evidence
+
+- Hosted (`tests/tools/test_devd_inventory.py`): sorting (numeric CPUs),
+  differences (add, remove, change including inode), the published text,
+  capacity, cpulist parsing and every configuration refusal.
+- QEMU (`scripts/test_session_devices.py`): devd under PID1 with the policy
+  above; cold inventory with the seat nodes, the refused seat0 policy, a PTY
+  pair reported added then removed, and on x86_64, aarch64 and rv64 with two
+  CPUs CPU 1 reported offline then online. Results:
+  [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md).
+
+## Kernel interfaces still missing
+
+- A device and module event channel (for example a readable
+  `/dev/devevents` or `OK_SYS_DEVICE_EVENTS` with sequence numbers), and a
+  module/device enumeration call (`OK_SYS_MODULE_INFO(slot, out)` in the
+  style of `OK_SYS_MOUNT_INFO`), so devd need not poll and can see driver
+  modules and devices that have no node.
+- chmod/chown on device nodes (`DeviceFileSystem` nodes return "device
+  nodes are fixed"), so `/dev` policy can be applied.
+- The device number in the native stat record (`ok_stat_v2`, st_rdev).
+- A user-space attach request for a device a module published after boot
+  (today only the boot glue calls `attach_module_scanout/input`), and a
+  credential check on `OK_SYS_LOAD_MODULE` (`Kernel::load_external_kernel_module`
+  has none), before devd can start driver modules on demand safely.

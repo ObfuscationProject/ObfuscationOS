@@ -417,6 +417,32 @@ Package format and repository, installer and recovery image, update rollback.
 backends (ACPI, PSCI, SBI, board) on ten profiles replacing the x86_64-only
 PC/8042 and PIIX4 backends.
 
+Status (`feat/services-complete`, kernel main 92d4885, module ABI 88; results
+and kernel gaps in [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
+
+- Shutdown backends: blocked on the kernel. The final power action is the
+  kernel's (`ok::arch::TerminalBackend`, compiled in; no module hook), and
+  only x86_64 has opt-in PC/8042 and PIIX4 backends. The OS gate
+  `scripts/test_power_actions.py` passes poweroff (QEMU exit 0) and reboot
+  (second boot of the same disk) with those opt-ins and, on every profile
+  without a backend, shows the clean EOPNOTSUPP refusal and a sealed root.
+  The per-profile mechanisms and missing kernel primitives are listed in
+  the qualification note.
+- `seatd` (seat0 lease broker with forced revocation), `sessiond` (sessions
+  bound to kernel session IDs, runtime directories, seat activation through
+  seatd) and their clients: [SEAT_SESSION](SEAT_SESSION.md), including the
+  compositor's client contract.
+- `devd` (device inventory with hot changes by rescan, `/dev` policy with
+  recorded results): [DEVICE_MANAGER](DEVICE_MANAGER.md).
+- netd under PID1 in the net-services fixture (`--net_services_supervised`,
+  `config/services-net.conf`), restart through PID1 re-acquiring the lease.
+- logd rotation generations (`/etc/logd.conf`); qualified on the retained
+  mounted-metadata lane, because the durable writer does not implement
+  `OK_SYS_SYNC_PERSISTENT`, so logd cannot start on the default root.
+- Remaining: login registering with sessiond, netd and the resolver in the
+  console-login product manifest, per-service output collection, and every
+  kernel interface listed as missing.
+
 ## P4
 
 M10 ext4 feature matrix, M11 physical reference machines, M12 ledger closure and
