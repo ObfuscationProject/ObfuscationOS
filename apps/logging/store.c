@@ -26,6 +26,42 @@ static int named(struct lg_store *s)
     if(!same(&a,&b)||!same(&a,&s->identity)) { errno=EIO; return -1; }
     return 0;
 }
+/* Process-wide rotation policy, set once by logd before the store opens. */
+static size_t lg_limit = LG_LIMIT;
+static unsigned lg_keep = 1;
+void lg_store_policy(size_t limit, unsigned keep)
+{
+    lg_limit = limit >= 1024 && limit <= LG_LIMIT ? limit : LG_LIMIT;
+    lg_keep = keep >= 1 && keep <= LG_KEEP_MAX ? keep : 1;
+}
+/* system.prev, then system.prev.2 .. system.prev.N for older generations. */
+static void generation_name(char *out, unsigned generation)
+{
+    memcpy(out, LG_PREVIOUS, sizeof(LG_PREVIOUS));
+    if (generation > 1) {
+        size_t n = sizeof(LG_PREVIOUS) - 1;
+        out[n] = '.';
+        out[n + 1] = (char)('0' + generation);
+        out[n + 2] = 0;
+    }
+}
+/* Shift older generations up by one, dropping the oldest. A generation that
+ * does not exist yet is skipped; each rename is made durable before the next.
+ * With keep == 1 nothing happens and system.prev is replaced as before. */
+static int shift_generations(struct lg_store *s)
+{
+    char from[sizeof(LG_PREVIOUS) + 3], to[sizeof(LG_PREVIOUS) + 3];
+    for (unsigned generation = lg_keep; generation >= 2; --generation) {
+        generation_name(from, generation - 1);
+        generation_name(to, generation);
+        if (renameat(s->directory, from, s->directory, to) < 0) {
+            if (errno == ENOENT) continue;
+            return -1;
+        }
+        if (ok_sync_persistent(s->directory) < 0) return -1;
+    }
+    return 0;
+}
 void lg_store_reset(struct lg_store *s) { *s=(struct lg_store){.directory=-1,.file=-1}; }
 int lg_store_close(struct lg_store *s)
 {
@@ -94,6 +130,7 @@ static int rotate(struct lg_store *s)
     if(inspect(s->directory,LG_PREVIOUS,&first,&last,&previous)<0) return -1;
     int fd=s->file; s->file=-1;
     if(close(fd)<0) return -1;
+    if(lg_keep>1&&shift_generations(s)<0) return -1;
     if(renameat(s->directory,LG_CURRENT,s->directory,LG_PREVIOUS)<0||ok_sync_persistent(s->directory)<0) return -1;
     return create_current(s);
 }
@@ -137,7 +174,7 @@ int lg_store_append(struct lg_store *s,uint64_t now,const struct ok_ucred *peer,
     length=lg_record(s->sequence+1,now,peer,payload,size,bytes);
     if(!length) {errno=EINVAL;return -1;}
     if(directory(s->directory,1)<0||named(s)<0) goto fail;
-    if((size_t)s->identity.st_size+length>LG_LIMIT&&rotate(s)<0) goto fail;
+    if((size_t)s->identity.st_size+length>lg_limit&&rotate(s)<0) goto fail;
     if(append_bytes(s,bytes,length)<0) goto fail;
     if(named(s)<0||ok_sync_persistent(s->file)<0||ok_sync_persistent(s->directory)<0) goto fail;
     ++s->sequence; *sequence=s->sequence; return 0;
