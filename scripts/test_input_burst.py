@@ -4,12 +4,16 @@ client complete and in order (scope=hardware: QEMU emulated devices).
 
 The guest boots the distribution image with the seat devices of
 scripts/test_display_input.py. On the serial shell `seatprobe
---input-burst=N --input-busy-us=U` takes the seat0 lease and reads key events
-from the keyboards, spinning U microseconds of CPU after each read, as a
-client busy rendering would. The harness then sends N key events (presses and
-releases of letters, one QMP input-send-event each, as fast as QMP takes them)
-to the seat keyboard. The client must report all N in the order sent, and the
-kernel's drop counter of the device must be 0.
+--input-burst=N --input-busy-us=U --input-read-events=R` takes the seat0 lease
+and reads key events from the keyboards, R records per read, spinning U
+microseconds of CPU after each read, as a client busy rendering would. The
+harness then sends N key events (presses and releases of letters, one QMP
+input-send-event each, as fast as QMP takes them) to the seat keyboard. The
+client must report all N in the order sent, and the kernel's drop counter of
+the device must be 0. The client also reports the most records one read
+returned (`max_read`); with a large R and a long spin the reads that drain a
+burst return more records than the kernel copies out in one chunk (64), so
+the kernel's multi-chunk read path is exercised.
 
 The Virtio input driver holds one buffer per event; QEMU drops an event that
 finds none. Before fix/virtio-input-queue the driver reposted buffers only
@@ -52,13 +56,14 @@ def main() -> int:
     parser.add_argument("--native-profile", action="store_true", help="The qualified native PPC CPU profile")
     parser.add_argument("--events", type=int, default=100)
     parser.add_argument("--busy-us", type=int, default=20000)
+    parser.add_argument("--read-events", type=int, default=16, help="Records the client asks for per read (1-512)")
     parser.add_argument("--timeout", type=float, default=300)
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     serial = bytearray()
     result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
-                    "events": args.events, "busy_us": args.busy_us}
+                    "events": args.events, "busy_us": args.busy_us, "read_events": args.read_events}
     with tempfile.TemporaryDirectory(prefix="ok-burst-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
@@ -91,7 +96,7 @@ def main() -> int:
             until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial, "the shell")
             start = len(serial)
             process.stdin.write(f"seatprobe --input-burst={args.events} --input-busy-us={args.busy_us} "
-                                f"--input-wait-ms=60000 --no-revoke\n".encode())
+                                f"--input-read-events={args.read_events} --input-wait-ms=60000 --no-revoke\n".encode())
             process.stdin.flush()
             until(lambda: b"OK_INPUT_BURST ready" in serial[start:], "the client's burst wait")
             want = expected(args.events)
@@ -101,15 +106,16 @@ def main() -> int:
                 qmp.command("input-send-event", device="gpu0", events=[
                     {"type": "key", "data": {"down": n % 2 == 0, "key": {"type": "qcode", "data": letter}}}])
             result["send_seconds"] = round(time.monotonic() - sent, 3)
-            until(lambda: re.search(rb"OK_INPUT_BURST keys=\d+ [^\n]*elapsed_ms=\d+\r?\n",
+            until(lambda: re.search(rb"OK_INPUT_BURST keys=\d+ [^\n]*elapsed_ms=\d+ max_read=\d+\r?\n",
                                     client_view(bytes(serial[start:]))) is not None, "the burst report")
             text = client_view(bytes(serial[start:])).decode(errors="replace")
             report = re.search(r"OK_INPUT_BURST keys=(\d+) device=(\S+) sequence=(\S+) dropped=(\d+) queued=(\d+) "
-                               r"elapsed_ms=(\d+)", text)
+                               r"elapsed_ms=(\d+) max_read=(\d+)", text)
             got = [] if report.group(3) == "-" else \
                 [tuple(int(part) for part in item.split(":")) for item in report.group(3).split(",")]
             result["report"] = {"keys": int(report.group(1)), "device": report.group(2), "dropped": int(report.group(4)),
-                                "queued": int(report.group(5)), "elapsed_ms": int(report.group(6))}
+                                "queued": int(report.group(5)), "elapsed_ms": int(report.group(6)),
+                                "max_read": int(report.group(7))}
             missing = len(want) - len(got)
             result["received"] = len(got)
             if got != want[:len(got)] or missing or int(report.group(4)):
@@ -120,7 +126,8 @@ def main() -> int:
             until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the lease release")
             result["status"] = "passed"
             print(f"PASS scope=hardware arch={args.arch} burst={args.events} received={len(got)} in_order=yes "
-                  f"device={report.group(2)} dropped=0 busy_us={args.busy_us} send_s={result['send_seconds']}",
+                  f"device={report.group(2)} dropped=0 busy_us={args.busy_us} read_events={args.read_events} "
+                  f"max_read={report.group(7)} send_s={result['send_seconds']}",
                   flush=True)
             return 0
         except BaseException as error:

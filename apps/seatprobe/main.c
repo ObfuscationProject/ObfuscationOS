@@ -33,9 +33,10 @@
  * lease held it reads N key events from the keyboards, spinning
  * --input-busy-us=U microseconds of CPU after each read (a client busy
  * rendering), and reports them in arrival order with each device's drop
- * counter, then releases the lease:
+ * counter and the most records one read returned, then releases the lease.
+ * Each read asks for --input-read-events=R records (1-512, default 16):
  *   OK_INPUT_BURST ready devices=N
- *   OK_INPUT_BURST keys=N device=NAME sequence=CODE:VALUE,... dropped=D queued=Q elapsed_ms=T
+ *   OK_INPUT_BURST keys=N device=NAME sequence=CODE:VALUE,... dropped=D queued=Q elapsed_ms=T max_read=M
  *   OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass   (or release=pass)
  */
 #include <errno.h>
@@ -353,7 +354,9 @@ static void spin_us(long microseconds)
     while ((now.tv_sec - start.tv_sec) * 1000000L + (now.tv_nsec - start.tv_nsec) / 1000 < microseconds);
 }
 
-static int input_burst(int wanted, long busy_us, long wait_ms)
+#define BURST_READ_MAX 512
+
+static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
 {
     char path[24];
     struct input inputs[MAX_INPUTS];
@@ -381,7 +384,8 @@ static int input_burst(int wanted, long busy_us, long wait_ms)
     static char sequence[8192];
     size_t used = 0;
     int keys = 0, source = -1;
-    struct ok_input_event events[16];
+    long max_read = 0;
+    static struct ok_input_event events[BURST_READ_MAX];
     struct timespec start;
     clock_gettime(CLOCK_MONOTONIC, &start);
     while (keys < wanted && elapsed_ms(&start) < wait_ms) {
@@ -397,9 +401,11 @@ static int input_burst(int wanted, long busy_us, long wait_ms)
         for (int at = 0; at < watched; ++at) {
             if (!(watch[at].revents & POLLIN))
                 continue;
-            ssize_t got = read(inputs[map[at]].fd, events, sizeof(events));
+            ssize_t got = read(inputs[map[at]].fd, events, (size_t)read_events * sizeof(events[0]));
             if (got < 0 && errno != EAGAIN)
                 return fail("burst-read");
+            if (got / (ssize_t)sizeof(events[0]) > max_read)
+                max_read = (long)(got / (ssize_t)sizeof(events[0]));
             for (ssize_t item = 0; item < got / (ssize_t)sizeof(events[0]); ++item) {
                 if (events[item].type != OK_INPUT_TYPE_KEY)
                     continue;
@@ -426,9 +432,9 @@ static int input_burst(int wanted, long busy_us, long wait_ms)
     info.size = sizeof(info);
     if (source >= 0 && ioctl(inputs[source].fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
         return fail("burst-info");
-    printf("OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u queued=%u elapsed_ms=%ld\n", keys,
+    printf("OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u queued=%u elapsed_ms=%ld max_read=%ld\n", keys,
            source >= 0 ? info.name : "-", used ? sequence : "-", (unsigned)info.dropped, (unsigned)info.queued,
-           elapsed_ms(&start));
+           elapsed_ms(&start), max_read);
     for (int index = 0; index < MAX_INPUTS; ++index)
         if (inputs[index].fd >= 0)
             close(inputs[index].fd);
@@ -460,7 +466,7 @@ static int await_revocation(int seat, struct display *display)
 int main(int argc, char **argv)
 {
     long wait_ms = 15000, busy_us = 0;
-    int revoke = 1, burst = 0;
+    int revoke = 1, burst = 0, read_events = 16;
     for (int index = 1; index < argc; ++index) {
         if (strncmp(argv[index], "--input-burst=", 14) == 0)
             burst = atoi(argv[index] + 14);
@@ -468,6 +474,8 @@ int main(int argc, char **argv)
             busy_us = atoi(argv[index] + 16);
         if (strncmp(argv[index], "--input-wait-ms=", 16) == 0)
             wait_ms = atoi(argv[index] + 16);
+        if (strncmp(argv[index], "--input-read-events=", 20) == 0)
+            read_events = atoi(argv[index] + 20);
         if (strcmp(argv[index], "--no-revoke") == 0)
             revoke = 0;
     }
@@ -482,7 +490,9 @@ int main(int argc, char **argv)
         return fail("acquire");
     printf("OK_SEAT_CLIENT lease=pass generation=%lu\n", (unsigned long)lease.generation);
     if (burst > 0) {
-        if (input_burst(burst, busy_us, wait_ms) != 0)
+        if (read_events < 1 || read_events > BURST_READ_MAX)
+            return fail("input-read-events");
+        if (input_burst(burst, busy_us, wait_ms, read_events) != 0)
             return 1;
         if (ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
             return fail("release");
