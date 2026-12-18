@@ -3,7 +3,9 @@
 Design and limits: `docs/DESKTOP_APPS.md`. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@b60868d/feat/desktop-apps/` (first increment) and
 `receipts/ObfuscationOS@f35b4ac/feat/desktop-apps/` (second increment),
-`receipts/ObfuscationOS@c042448/feat/desktop-apps/` (third increment).
+`receipts/ObfuscationOS@c042448/feat/desktop-apps/` (third increment),
+`receipts/ObfuscationOS@0a6b759/feat/desktop-apps/round4-plain-default/`
+(fourth increment).
 
 ## First increment
 
@@ -335,3 +337,63 @@ the border so that all 3 px show.
   compositor's decorations.
 - **Desktop background:** the compositor's background is still its own,
   not ink.
+
+## Fourth increment: plain names by default (decision 0008)
+
+### Inputs
+
+- OS `feat/desktop-apps` at 0a6b759: the registry's kinds (`app`,
+  `platform`, `reserved`), `names = plain` by default, wlsettings with
+  正常名 selected and its title following the toggle (docs/NAMING.md).
+- Gate tree: a throwaway merge of 0a6b759 with OS `fix/smp-stress-eio`
+  (9a72476), as before. Kernel SDKs: the same throwaway merge cc19d8e
+  (`feat/linux-desktop-abi` 92af464 + `fix/ext4-names-and-sockets`
+  b0838de), fonts manifest 1a2e32a4... and compositor builds as the third
+  increment. Desktop builds and images are new.
+
+### Guest gate (scope=hardware, QEMU emulated devices)
+
+The third increment's sessions run, with the names part changed:
+
+- boot 1: the fresh install's terminal is titled "Terminal". wlsettings opens
+  as "Settings" with 正常名 selected; Left chooses 整活名, saves it
+  (result 0) and retitles the window "Upsettings". The checkpoint
+  screendump, title bar included, equals the reference renderer's frame.
+  A new terminal is "Fauxminal";
+- the power cut: debugfs reads `names = fun` from the image;
+- boot 2: a terminal is still "Fauxminal". wlsettings opens as "Upsettings"
+  with 整活名 selected; Right chooses 正常名 and "Settings" (checkpoint as
+  above). A new terminal is "Terminal".
+
+| Profile | Gate | Terminal titles: fresh > after Settings > after cut > after Settings | Settings titles: boot 1, boot 2 | Settings frames (boot 1 / boot 2) | Terminal / editor frames | Compositor digests matched/logged | Replayed at boot 2 | Disk after the cut |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| i386 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 37 / 20+34+2 | 167/167 | 1 | e2fsck 0/0, names=fun yes |
+| x86_64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 4 / 4 | 35 / 25+25+2 | 164/164 | 1 | e2fsck 0/0, names=fun yes |
+| aarch64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 44 / 27+22+2 | 171/171 | 1 | e2fsck 0/0, names=fun yes |
+| arm32 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 41 / 20+39+3 | 175/175 | 1 | e2fsck 0/0, names=fun yes |
+| rv64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 39 / 25+21+2 | 163/163 | 1 | e2fsck 0/0, names=fun yes |
+| rv32 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 41 / 19+36+3 | 174/174 | 1 | e2fsck 0/0, names=fun yes |
+| loongarch64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 36 / 25+21+2 | 160/160 | 1 | e2fsck 0/0, names=fun yes |
+| mips | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 36 / 19+31+2 | 164/164 | 1 | e2fsck 0/0, names=fun yes |
+| mips64 | passed (try 2) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 36 / 28+33+2 | 175/175 | 1 | e2fsck 0/0, names=fun yes |
+| ppc | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 37 / 19+34+2 | 165/165 | 1 | e2fsck 0/0, names=fun yes |
+
+Ten of ten profiles pass. The final Settings frames are identical on all ten
+profiles and in the hosted run: 整活名 / "Upsettings" 0xcefb5cf1, 正常名 /
+"Settings" 0xc0eda37b. mips64 try 1 was a host crash, not a failure of the
+gate: qemu-system-mips64 died with SIGSEGV during the first terminal
+session. Try 2 passed. One image step (x86_64 `distro_image`) was retried
+after xmake's `execv` of python3 failed on the host.
+
+### Model (scope=model, hosted)
+
+- `tests/desktop/run_host_tests.py` at 0a6b759 passed: 384 unit checks
+  (`test_names`: plain without a settings file, platform names the same in
+  both styles, every entry in zh and en; the Settings core's default and
+  titles); terminal, editor, files and logs sessions; Settings on a fresh
+  install, Settings > Upsettings > Settings with `names = fun` then
+  `names = plain` on disk; `desktop-settings`: no file "Logs", fun
+  "Sleeptalk", plain "Logs", with `shell` and `maliang` unchanged. Under
+  ASan, UBSan and LeakSanitizer: passed.
+- `tests/tools`: the registry's kinds, zh/en fields and NAMING.md rows, and
+  the Settings titles in the reference script.

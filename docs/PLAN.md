@@ -449,6 +449,9 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   (docs/design/ART_DIRECTION.md, decision 0007), client chrome with focus,
   and `wlsettings`; the gate locks the look by digest and theme pixels on
   ten profiles.
+- Fourth increment (decision 0008): plain names by default, fun names
+  opt-in in Settings, proper names only for platform technology (画皮, 纯血,
+  混血层; 马良 reserved); guest gate on ten profiles.
 - Remaining: Tasks; a serif CJK title face; a kernel log read interface
   (kernel); compositor decorations, background and wallpaper on the same
   tokens; clipboard, selection, IME and
