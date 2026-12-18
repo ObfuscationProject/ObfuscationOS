@@ -390,8 +390,9 @@ def files_session(guest: Guest, reference: dict) -> dict:
     # notes.txt is the first file after the folder was deleted: open it.
     guest.tap("home", None, ("OK_FILES ev=", 2))
     guest.tap("ret", None, ("OK_FILES ev=", 2))
-    guest.until(lambda: io("open") and "OK_EDIT io=load" in guest.view(), "the editor started from Files")
-    load = re.search(r"OK_EDIT io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+)", guest.view())
+    loaded = re.compile(r"OK_EDIT io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+) [^\n]*\n")  # whole lines only
+    guest.until(lambda: io("open") and loaded.search(guest.view()) is not None, "the editor started from Files")
+    load = loaded.search(guest.view())
     if load.group(1) != "0" or int(load.group(2)) != len(CONTENT.encode()):
         raise RuntimeError(f"the editor opened from Files loaded {load.group(0)}")
     guest.until(lambda: "OK_EDIT frame=" in guest.view(), "the editor's frame")
