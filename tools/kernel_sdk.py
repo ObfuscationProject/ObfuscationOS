@@ -1305,6 +1305,24 @@ def signal_macro_options(flags: list[str]) -> list[tuple[str, str]]:
     return result
 
 
+# The kernel's platform power backends (ObfuscationKernel feat/platform-power,
+# docs/modules/platform-power.md): compiled in per profile, active when boot
+# discovery finds the firmware-described control. A kernel without them
+# exports "unsupported"; an SDK may name only its own profile's backend.
+PLATFORM_POWEROFF_BACKENDS = {
+    "i386": "x86-acpi-pm1-s5-v1", "x86_64": "x86-acpi-pm1-s5-v1",
+    "aarch64": "arm-psci-system-off-v1", "arm32": "arm-psci-system-off-v1",
+    "rv64": "fdt-syscon-poweroff-v1", "rv32": "fdt-syscon-poweroff-v1", "loongarch64": "fdt-syscon-poweroff-v1",
+    "mips": "malta-piix4-pm-s5-v1", "mips64": "malta-piix4-pm-s5-v1", "ppc": "e500-gpio-poweroff-v1",
+}
+PLATFORM_REBOOT_BACKENDS = {
+    "i386": "x86-acpi-reset-8042-v1", "x86_64": "x86-acpi-reset-8042-v1",
+    "aarch64": "arm-psci-system-reset-v1", "arm32": "arm-psci-system-reset-v1",
+    "rv64": "fdt-syscon-reboot-v1", "rv32": "fdt-syscon-reboot-v1", "loongarch64": "fdt-syscon-reboot-v1",
+    "mips": "malta-fpga-softres-v1", "mips64": "malta-fpga-softres-v1", "ppc": "e500-guts-rstcr-v1",
+}
+
+
 def validate_terminal_reboot_backend(manifest: dict, arch: str) -> None:
     """Bind machine-specific reset admission to one explicit exported build policy."""
     name = "OK_NATIVE_PC8042_REBOOT"
@@ -1319,8 +1337,8 @@ def validate_terminal_reboot_backend(manifest: dict, arch: str) -> None:
             raise ValueError("kernel SDK reboot backend macro override is not permitted")
     if definitions and arch != "x86_64":
         raise ValueError("kernel SDK PC/8042 reboot backend requires x86_64")
-    expected = "x86_64-pc-8042-v1" if definitions else "unsupported"
-    if manifest.get("terminal_reboot_backend") != expected:
+    expected = {"x86_64-pc-8042-v1"} if definitions else {"unsupported", PLATFORM_REBOOT_BACKENDS.get(arch)}
+    if manifest.get("terminal_reboot_backend") not in expected - {None}:
         raise ValueError("kernel SDK terminal reboot backend contradicts its exported build policy")
 
 
@@ -1338,8 +1356,8 @@ def validate_terminal_poweroff_backend(manifest: dict, arch: str) -> None:
             raise ValueError("kernel SDK poweroff backend macro override is not permitted")
     if definitions and arch != "x86_64":
         raise ValueError("kernel SDK QEMU PIIX4 PM poweroff backend requires x86_64")
-    expected = "x86_64-qemu-piix4-pm-v1" if definitions else "unsupported"
-    if manifest.get("terminal_poweroff_backend") != expected:
+    expected = {"x86_64-qemu-piix4-pm-v1"} if definitions else {"unsupported", PLATFORM_POWEROFF_BACKENDS.get(arch)}
+    if manifest.get("terminal_poweroff_backend") not in expected - {None}:
         raise ValueError("kernel SDK terminal poweroff backend contradicts its exported build policy")
 
 

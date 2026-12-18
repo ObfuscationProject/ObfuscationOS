@@ -1037,6 +1037,33 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "poweroff backend"):
             validate_sdk(self.sdk, "x86_64", "debug")
 
+    def test_platform_power_backends_are_admitted_only_for_their_profile(self):
+        import kernel_sdk
+        self.assertEqual(set(kernel_sdk.PLATFORM_POWEROFF_BACKENDS), set(ARCH_TRIPLES))
+        self.assertEqual(set(kernel_sdk.PLATFORM_REBOOT_BACKENDS), set(ARCH_TRIPLES))
+        self.manifest["terminal_poweroff_backend"] = "x86-acpi-pm1-s5-v1"
+        self.manifest["terminal_reboot_backend"] = "x86-acpi-reset-8042-v1"
+        self.save()
+        validated = validate_sdk(self.sdk, "x86_64", "debug")
+        self.assertEqual((validated["terminal_poweroff_backend"], validated["terminal_reboot_backend"]),
+                         ("x86-acpi-pm1-s5-v1", "x86-acpi-reset-8042-v1"))
+        # Another profile's backend, or a platform name under an explicit x86_64 policy, is refused.
+        for field, value, policy in (("terminal_poweroff_backend", "arm-psci-system-off-v1", None),
+                                     ("terminal_reboot_backend", "fdt-syscon-reboot-v1", None),
+                                     ("terminal_poweroff_backend", "x86-acpi-pm1-s5-v1", "OK_NATIVE_QEMU_PIIX4_POWEROFF=1"),
+                                     ("terminal_reboot_backend", "x86-acpi-reset-8042-v1", "OK_NATIVE_PC8042_REBOOT=1")):
+            self.manifest["defines"] = ["OK_NATIVE_SIGNAL_RUNTIME"] + ([policy] if policy else [])
+            self.manifest["terminal_poweroff_backend"] = "x86-acpi-pm1-s5-v1"
+            self.manifest["terminal_reboot_backend"] = "x86-acpi-reset-8042-v1"
+            self.manifest[field] = value
+            if policy == "OK_NATIVE_QEMU_PIIX4_POWEROFF=1":
+                self.manifest["terminal_reboot_backend"] = "x86-acpi-reset-8042-v1"
+            if policy == "OK_NATIVE_PC8042_REBOOT=1":
+                self.manifest["terminal_poweroff_backend"] = "x86-acpi-pm1-s5-v1"
+            self.save()
+            with self.subTest(field=field, value=value, policy=policy), self.assertRaisesRegex(ValueError, "backend"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_poweroff_backend_rejects_ambiguous_opt_in_definitions(self):
         name = "OK_NATIVE_QEMU_PIIX4_POWEROFF"
         for definitions in ([name], [name + "=0"], [name + "=true"], [name + "=1"] * 2,
