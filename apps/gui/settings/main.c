@@ -5,13 +5,13 @@
  * power cut; applications read it when they start.
  *
  *   desktop-settings show
- *   desktop-settings names fun|plain       fun (joke) or plain display names
+ *   desktop-settings names plain|fun       plain (the default) or fun app names
  *   desktop-settings locale zh|en|auto     auto: $LANG decides
  *   desktop-settings name ID               the display name of ID now
  *
  * Markers:
- *   OK_SETTINGS names=fun|plain locale=zh|en|auto path=PATH result=E
- *   OK_SETTINGS name id=ID value=HEX
+ *   OK_SETTINGS names=plain|fun locale=zh|en|auto path=PATH result=E
+ *   OK_SETTINGS name id=ID kind=app|platform|reserved|none value=HEX
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -24,7 +24,7 @@
 int main(int argc, char **argv)
 {
     if (argc < 2 || (strcmp(argv[1], "show") && argc != 3)) {
-        fprintf(stderr, "usage: desktop-settings show | names fun|plain | locale zh|en|auto | name ID\n");
+        fprintf(stderr, "usage: desktop-settings show | names plain|fun | locale zh|en|auto | name ID\n");
         return 2;
     }
     const char *path = gui_settings_path();
@@ -39,7 +39,9 @@ int main(int argc, char **argv)
         char hex[2 * 256 + 1];
         size_t size = strlen(value) < 256 ? strlen(value) : 256;
         gui_hex(hex, value, size);
-        printf("%s\nOK_SETTINGS name id=%s value=%s\n", value, argv[2], hex);
+        static const char *const kinds[] = {"app", "platform", "reserved"};
+        const int kind = gui_name_kind_of(argv[2]);
+        printf("%s\nOK_SETTINGS name id=%s kind=%s value=%s\n", value, argv[2], kind < 0 ? "none" : kinds[kind], hex);
         return 0;
     }
     if (!strcmp(argv[1], "names")) {

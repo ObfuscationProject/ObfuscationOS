@@ -361,12 +361,17 @@ int gui_sync_parent(const char *path);
 /* ---- display names (names.c, docs/NAMING.md) ------------------------------ */
 
 /* User-visible names come from the registry; binaries and identifiers stay
- * technical. The settings file picks fun (default) or plain names and the
- * locale; $OKGUI_NAMES and $OKGUI_SETTINGS replace the paths (tests). */
+ * technical. The settings file picks plain (default) or fun names for
+ * applications and the locale; platform names are proper names, the same in
+ * both styles (decision 0008). $OKGUI_NAMES and $OKGUI_SETTINGS replace the
+ * paths (tests). */
 #define GUI_NAMES_REGISTRY "/usr/share/okgui/names.tsv"
 #define GUI_SETTINGS "/etc/okgui/settings.conf"
 
-typedef enum { GUI_NAMES_FUN, GUI_NAMES_PLAIN } gui_name_style;
+typedef enum { GUI_NAMES_PLAIN, GUI_NAMES_FUN } gui_name_style; /* zero: plain */
+/* A registry entry's kind: an application (toggled), a platform proper name
+ * (fixed), or a platform name reserved for a technology with no code yet. */
+typedef enum { GUI_NAME_APP, GUI_NAME_PLATFORM, GUI_NAME_RESERVED } gui_name_kind;
 typedef enum { GUI_LOCALE_EN, GUI_LOCALE_ZH } gui_locale;
 
 /* Loads the settings and registry (NULL: the default paths or environment);
@@ -375,6 +380,15 @@ int gui_names_load(const char *registry, const char *settings);
 /* The display name of `id` in the configured style and locale, else
  * `fallback`. Loads on first use. */
 const char *gui_display_name(const char *id, const char *fallback);
+/* The same in `style` instead of the configured one. */
+const char *gui_display_name_as(const char *id, gui_name_style style, const char *fallback);
+/* The plain description (an app's plain name; for a platform name the
+ * phrase shown next to it, for example "画皮桌面"), else `fallback`. */
+const char *gui_display_description(const char *id, const char *fallback);
+/* The gui_name_kind of `id`, or -1 when the registry has no such entry. */
+int gui_name_kind_of(const char *id);
+/* The id of entry `index` in registry order, NULL past the end. */
+const char *gui_names_id(int index);
 gui_name_style gui_names_style(void);
 gui_locale gui_names_locale(void);
 /* For tests and tools: parse registry text, set the style and locale. */

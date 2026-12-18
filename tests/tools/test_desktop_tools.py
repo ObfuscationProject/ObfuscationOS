@@ -202,19 +202,34 @@ class RegistryTests(unittest.TestCase):
         lines = [line for line in build_desktop.NAMES.read_text(encoding="utf-8").splitlines()
                  if line and not line.startswith("#")]
         entries = [line.split("\t") for line in lines]
-        self.assertTrue(all(len(entry) == 5 and all(entry) for entry in entries))
+        # id, kind, name zh, name en, plain zh, plain en (decision 0008).
+        self.assertTrue(all(len(entry) == 6 and all(entry) for entry in entries))
         ids = [entry[0] for entry in entries]
         self.assertEqual(len(ids), len(set(ids)))
         self.assertTrue({"shell", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
-                         "session-switch"} <= set(ids))
+                         "session-switch", "maliang"} <= set(ids))
+        kinds = {entry[0]: entry[1] for entry in entries}
+        self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
+        # Only promoted platform technology gets a proper name; apps are plain by default.
+        self.assertEqual({i for i, k in kinds.items() if k == "platform"}, {"shell", "native", "linux"})
+        self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
         for entry in entries:
-            for field in entry[1:]:
+            # Every entry has zh and en: the zh fields carry hanzi, the en fields are ASCII.
+            for field in (entry[2], entry[4]):
+                self.assertTrue(any(ord(c) >= 0x2E80 for c in field), f"{entry[0]}: no zh in {field!r}")
+            for field in (entry[3], entry[5]):
+                self.assertTrue(field.isascii() and any(c.isalpha() for c in field), f"{entry[0]}: en {field!r}")
+            for field in entry[2:]:
                 self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
         naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
         for entry in entries:
-            self.assertIn(f"| {entry[0]} | {entry[1]} / {entry[2]} | {entry[3]} / {entry[4]} |", naming)
+            if entry[1] == "app":
+                row = f"| {entry[0]} | app | {entry[4]} / {entry[5]} | {entry[2]} / {entry[3]} |"
+            else:
+                row = f"| {entry[0]} | {entry[1]} | {entry[2]} / {entry[3]} | {entry[4]} / {entry[5]} |"
+            self.assertIn(row, naming)
 
     def test_app_script(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"
@@ -243,6 +258,14 @@ class RegistryTests(unittest.TestCase):
         script, summary = ds.app_script(prefs, "OK_PREFS")
         self.assertEqual(script, ["settings 440 320 15 5570", "style 1", "key 106 0 1", "op 0", "frame 1 1 00000003 1"])
         self.assertEqual(summary["frames"][0]["focus"], 1)
+        # With the title of each style, and a retitle report the replay does not need.
+        prefs = ("OK_PREFS ready window=440x320 font=15 style=1 title=53 titles=55,53\n"
+                 "OK_PREFS ev=1 key=105 mods=0 pressed=1\nOK_PREFS retitle=55\n"
+                 "OK_PREFS io=save path=2f61 to=- result=0\n"
+                 "OK_PREFS frame=1 events=1 names=fun locale=0 focus=1 digest=0x00000004\n")
+        script, _ = ds.app_script(prefs, "OK_PREFS")
+        self.assertEqual(script, ["settings 440 320 15 53", "style 1 55 53", "key 105 0 1", "op 0",
+                                  "frame 1 1 00000004 1"])
 
     def test_theme_header(self):
         # One shared header holds every colour token; the apps carry none.

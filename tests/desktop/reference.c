@@ -574,15 +574,30 @@ static int run_settings(const struct line_list *script, const char *font_dir)
     static gui_chrome chrome;
     if (open_app(script->lines[0], "settings", font_dir, &width, &height, &fonts, &chrome))
         return 2;
-    for (size_t index = 1; index < script->count; ++index)
-        if (sscanf(script->lines[index], "style %d", &style) == 1)
-            break;
+    /* "style N [FUNHEX PLAINHEX]": the stored choice and the window's title
+     * in each style, which the chrome shows as the toggle changes. */
+    unsigned char *titles[2] = {NULL, NULL};
+    for (size_t index = 1; index < script->count; ++index) {
+        int at = 0;
+        if (sscanf(script->lines[index], "style %d %n", &style, &at) < 1)
+            continue;
+        char fun[260], plain[260];
+        size_t length;
+        if (at && sscanf(script->lines[index] + at, "%259s %259s", fun, plain) == 2 &&
+            (unhex(fun, &titles[0], &length) || unhex(plain, &titles[1], &length)))
+            return 2;
+        break;
+    }
     struct replay replay = {.script = script};
     prefs_io io = {.save = replay_prefs_save, .context = &replay};
     static prefs_app app;
     if (prefs_init(&app, fonts, &chrome, &io, width, height))
         return 2;
     prefs_set(&app, style % 2, style / 2);
+    if (titles[0] && titles[1])
+        prefs_titles(&app, (const char *)titles[0], (const char *)titles[1]);
+    free(titles[0]);
+    free(titles[1]);
     struct target target = {.state = &app, .key = pf_key, .button = pf_button, .wheel = pf_wheel, .draw = pf_draw,
                             .describe = pf_describe, .chrome = &chrome};
     int failures = replay_events(script, &target, width, height, "settings");

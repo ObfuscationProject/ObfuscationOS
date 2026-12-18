@@ -1,24 +1,31 @@
-# Display-name registry of ObfuscationOS (哄蒙计划), docs/NAMING.md and decision 0006.
-# One entry per line, five tab-separated fields:
-#   id	fun zh	fun en	plain zh	plain en
-# Each language puns on its own plain name, so the plain name shows through.
+# Display-name registry of ObfuscationOS (哄蒙计划), docs/NAMING.md and
+# decisions 0006 and 0008. One entry per line, six tab-separated fields:
+#   id	kind	name zh	name en	plain zh	plain en
+# kind app: an application or system UI. The plain name is the default; the
+#   name fields hold its fun name (a pun on the plain name in each language),
+#   shown only when the user turns fun names on in Settings.
+# kind platform: a promoted platform technology with a proper name, shown
+#   as-is in every mode; the plain fields describe it where a description is
+#   needed next to the name.
+# kind reserved: a platform name kept for a technology that has no code yet.
 # Binaries, commands and code identifiers stay English technical names; these
 # are display strings only.
-shell	画皮	Shell Game	桌面	Desktop
-installer	装机	Setup	安装器	Installer
-recovery	回魂模式	Reincarnation	恢复模式	Recovery
-pkg	包治百病	Packacea	包管理器	Package Manager
-repo	藏库	Stash	软件仓库	Repository
-lockscreen	障眼屏	Mock Screen	锁屏	Lock Screen
-shutdown	装死	Play Dead	关机	Shut Down
-terminal	超级装端	Fauxminal	终端	Terminal
-editor	被忘录	Forgetpad	文本编辑器	Text Editor
-files	文件瞒家	Fibs	文件管理器	Files
-settings	空治中心	Upsettings	设置	Settings
-tasks	任误管理器	Task Mangler	任务管理器	Task Manager
-logs	小呓	Sleeptalk	日志	Logs
-statusbar	装态栏	Status Bluff	状态栏	Status Bar
-greeter	哄迎	Welcon	欢迎	Welcome
-native	纯血	Pureblood	原生	Native
-linux	混血层	Halfblood	Linux 兼容层	Linux Compatibility
-session-switch	溜转	Slip	切换会话	Switch Session
+shell	platform	画皮	Shell Game	画皮桌面	Shell Game desktop
+native	platform	纯血	Pureblood	纯血原生模式	Pureblood native mode
+linux	platform	混血层	Halfblood	混血层 Linux 模式	Halfblood Linux mode
+maliang	reserved	马良	Maliang	马良图形接口	Maliang graphics API
+installer	app	装机	Setup	安装器	Installer
+recovery	app	回魂模式	Reincarnation	恢复模式	Recovery
+pkg	app	包治百病	Packacea	包管理器	Package Manager
+repo	app	藏库	Stash	软件仓库	Repository
+lockscreen	app	障眼屏	Mock Screen	锁屏	Lock Screen
+shutdown	app	装死	Play Dead	关机	Shut Down
+terminal	app	超级装端	Fauxminal	终端	Terminal
+editor	app	被忘录	Forgetpad	文本编辑器	Text Editor
+files	app	文件瞒家	Fibs	文件管理器	Files
+settings	app	空治中心	Upsettings	设置	Settings
+tasks	app	任误管理器	Task Mangler	任务管理器	Task Manager
+logs	app	小呓	Sleeptalk	日志	Logs
+statusbar	app	装态栏	Status Bluff	状态栏	Status Bar
+greeter	app	哄迎	Welcon	欢迎	Welcome
+session-switch	app	溜转	Slip	切换会话	Switch Session

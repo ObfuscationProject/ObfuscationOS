@@ -1,8 +1,10 @@
 /*
  * The Settings window's core (wlsettings): the display-name style
- * (整活名 / 正常名, docs/NAMING.md) and the UI language as segmented toggles,
- * saved at once through `prefs_io`. Independent of Wayland and of the file
- * system, so the hosted reference renderer replays it like the other apps.
+ * (整活名 / 正常名, docs/NAMING.md; 正常名, plain, by default) and the UI
+ * language as segmented toggles, saved at once through `prefs_io`. The
+ * window's own title follows the style. Independent of Wayland and of the
+ * file system, so the hosted reference renderer replays it like the other
+ * apps.
  */
 #ifndef OK_PREFS_H
 #define OK_PREFS_H
@@ -25,12 +27,20 @@ typedef struct prefs_app {
     int width, height;
     gui_widget *names, *language, *done, *status;
     int plain, locale_mode, quit;
+    /* The window title in each style (fun, plain); empty: no retitle. */
+    char titles[2][128];
+    int retitled; /* the style changed the title: the caller retitles the window */
 } prefs_app;
 
 int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const prefs_io *io, int width, int height);
 void prefs_free(prefs_app *app);
 /* The stored choice, shown without saving. */
 void prefs_set(prefs_app *app, int plain, int locale_mode);
+/* The window's title with fun and with plain names; the chrome shows the
+ * one of the current style. */
+void prefs_titles(prefs_app *app, const char *fun, const char *plain);
+/* The title of the current style, or NULL without prefs_titles. */
+const char *prefs_title(const prefs_app *app);
 void prefs_key(prefs_app *app, const gui_key *key);
 void prefs_pointer_button(prefs_app *app, int x, int y, unsigned button, int pressed);
 void prefs_draw(prefs_app *app, gui_canvas *canvas);

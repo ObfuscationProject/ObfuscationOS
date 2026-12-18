@@ -18,11 +18,21 @@ static void save(prefs_app *app)
     gui_set_text(app->status, text);
 }
 
+static void show_title(prefs_app *app)
+{
+    const char *title = prefs_title(app);
+    if (!title || !app->chrome || !strcmp(app->chrome->name, title))
+        return;
+    snprintf(app->chrome->name, sizeof(app->chrome->name), "%s", title);
+    app->retitled = 1;
+}
+
 static void names_action(gui_widget *widget, int index, void *user)
 {
     (void)widget;
     prefs_app *app = user;
     app->plain = index == 1;
+    show_title(app);
     save(app);
 }
 
@@ -63,6 +73,8 @@ int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const pre
         gui_list_add(app->language, "中文") || gui_list_add(app->language, "English"))
         return -1;
     app->done->primary = 1;
+    app->plain = 1; /* 正常名 until prefs_set says otherwise */
+    app->names->selected = 1;
     app->status->visible = 0; /* drawn in the status bar */
     gui_set_text(app->status, "Changes save at once.");
     gui_focus(ui, app->names);
@@ -78,6 +90,20 @@ void prefs_set(prefs_app *app, int plain, int locale_mode)
     app->names->selected = app->plain;
     app->language->selected = app->locale_mode;
     app->ui.dirty = 1;
+    show_title(app);
+}
+
+void prefs_titles(prefs_app *app, const char *fun, const char *plain)
+{
+    snprintf(app->titles[0], sizeof(app->titles[0]), "%s", fun);
+    snprintf(app->titles[1], sizeof(app->titles[1]), "%s", plain);
+    show_title(app);
+}
+
+const char *prefs_title(const prefs_app *app)
+{
+    const char *title = app->titles[app->plain ? 1 : 0];
+    return title[0] ? title : NULL;
 }
 
 void prefs_key(prefs_app *app, const gui_key *key)
@@ -115,7 +141,7 @@ void prefs_draw(prefs_app *app, gui_canvas *canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
     heading(app, canvas, SECTION_NAMES, "Display names",
-            "Fun by default. Commands keep their technical names.");
+            "Plain by default. Commands keep their technical names.");
     heading(app, canvas, SECTION_LANGUAGE, "Language", "Auto follows $LANG. Applies to names for now.");
     gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_LANGUAGE - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
              OK_THEME_AGED_LINE);

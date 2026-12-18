@@ -332,8 +332,19 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+def prefs_titles(text: str) -> tuple[str, list[str]]:
+    """The settings window's first title and the titles it changed to."""
+    ready = re.search(r"OK_PREFS ready [^\n]* title=([0-9a-f]+) titles=([0-9a-f]+),([0-9a-f]+)\n", text)
+    if not ready:
+        raise AssertionError("no OK_PREFS ready line with the titles of both styles")
+    retitles = [bytes.fromhex(h).decode() for h in re.findall(r"OK_PREFS retitle=([0-9a-f]+)\n", text)]
+    return bytes.fromhex(ready.group(1)).decode(), retitles
+
+
 def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
-    """wlsettings: Right on the names toggle chooses 正常名 and saves."""
+    """wlsettings on a fresh install: 正常名 selected and the title
+    "Settings"; Left chooses 整活名, saves it and retitles the window
+    "Upsettings"; Right goes back to 正常名 and "Settings"."""
     work.mkdir(parents=True)
     settings = work / "settings.conf"
     run_env = dict(env, OKGUI_SETTINGS=str(settings))
@@ -341,30 +352,61 @@ def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> d
                                                      str(tools["fonts"])], run_env)
     session.until(lambda t: "OK_PREFS ready" in t and "OK_PREFS frame=" in t, "the settings window's first frame")
     session.settle(marker="OK_PREFS frame=")
-    session.tap("right")
+    first = re.search(r"OK_PREFS ready [^\n]* style=(\d+) ", session.text())
+    if int(first.group(1)) % 2 != 1 or "names=plain" not in session.text():
+        raise AssertionError(f"a fresh install's settings window does not show 正常名: {first.group(0)}")
+    mapped = ds.MAPPED.search(session.text()).group(1)
+    if mapped != "Settings":
+        raise AssertionError(f"a fresh install's settings window is titled {mapped!r}")
+    session.tap("left")
     session.until(lambda t: "OK_PREFS io=save" in t, "the save")
-    checkpoint = app_checkpoint(session, tools, "OK_PREFS", "settings")
-    text = settings.read_text()
-    if "names = plain" not in text:
-        raise AssertionError(f"settings after the toggle: {text!r}")
+    fun = app_checkpoint(session, tools, "OK_PREFS", "settings-fun")
+    fun_file = settings.read_text()
+    if "names = fun" not in fun_file:
+        raise AssertionError(f"settings after 整活名: {fun_file!r}")
+    session.tap("right")
+    session.until(lambda t: t.count("OK_PREFS io=save") >= 2, "the second save")
+    plain = app_checkpoint(session, tools, "OK_PREFS", "settings-plain")
+    plain_file = settings.read_text()
+    if "names = plain" not in plain_file:
+        raise AssertionError(f"settings after 正常名: {plain_file!r}")
+    title, retitles = prefs_titles(session.text())
+    if (title, retitles) != ("Settings", ["Upsettings", "Settings"]):
+        raise AssertionError(f"settings window titles: {title!r} then {retitles}")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_PREFS exit=0" in t, "the settings window's exit")
     if session.finish() != 0:
         raise AssertionError("settings session failed")
-    return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1), "file": text}
+    return {"fun": fun, "plain": plain, "titles": [title, *retitles], "files": [fun_file, plain_file]}
 
 
 def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
-    """desktop-settings flips fun and plain names; a new window shows them."""
+    """No settings file shows plain names; desktop-settings flips to fun and
+    back; a new window shows each. Platform names do not change."""
     work.mkdir(parents=True)
     settings = work / "settings.conf"
     titles = {}
-    for style in ("plain", "fun"):
-        run_env = dict(env, OKGUI_SETTINGS=str(settings))
-        out = subprocess.run([str(tools["bin"] / "desktop-settings"), "names", style], env=run_env,
-                             capture_output=True, text=True)
-        if out.returncode != 0 or f"OK_SETTINGS names={style}" not in out.stdout:
-            raise AssertionError(f"desktop-settings names {style}: {out.stdout}{out.stderr}")
+    run_env = dict(env, OKGUI_SETTINGS=str(settings))
+    for style in ("fresh", "fun", "plain"):
+        if style != "fresh":
+            out = subprocess.run([str(tools["bin"] / "desktop-settings"), "names", style], env=run_env,
+                                 capture_output=True, text=True)
+            if out.returncode != 0 or f"OK_SETTINGS names={style}" not in out.stdout:
+                raise AssertionError(f"desktop-settings names {style}: {out.stdout}{out.stderr}")
+        elif settings.exists():
+            raise AssertionError("the fresh case has a settings file")
+        names = {}
+        for ident in ("terminal", "shell", "maliang"):
+            out = subprocess.run([str(tools["bin"] / "desktop-settings"), "name", ident], env=run_env,
+                                 capture_output=True, text=True)
+            m = re.search(r"OK_SETTINGS name id=\S+ kind=(\S+) value=([0-9a-f]+)", out.stdout)
+            if out.returncode != 0 or not m:
+                raise AssertionError(f"desktop-settings name {ident}: {out.stdout}{out.stderr}")
+            names[ident] = (m.group(1), bytes.fromhex(m.group(2)).decode())
+        expected = {"terminal": ("app", "Fauxminal" if style == "fun" else "Terminal"),
+                    "shell": ("platform", "Shell Game"), "maliang": ("reserved", "Maliang")}
+        if names != expected:
+            raise AssertionError(f"names with {style}: {names}")
         session = Session(work / style, compositor, [str(tools["bin"] / "wllogs"), "--font-dir", str(tools["fonts"])],
                           run_env)
         session.until(lambda t: ds.MAPPED.search(t) is not None, "the mapped window")
@@ -372,7 +414,7 @@ def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict
         session.tap("q", "ctrl")
         session.until(lambda t: "OK_LOGS exit=0" in t, "the exit")
         session.finish()
-    if titles != {"plain": "Logs", "fun": "Sleeptalk"}:
+    if titles != {"fresh": "Logs", "fun": "Sleeptalk", "plain": "Logs"}:
         raise AssertionError(f"window titles by style: {titles}")
     return titles
 
@@ -428,7 +470,8 @@ def main() -> int:
               f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames, files "
               f"{result['results']['files']['checkpoint']['frames']} frames, logs "
               f"{result['results']['logs']['checkpoint']['frames']} frames, settings "
-              f"{result['results']['settings']['checkpoint']['frames']} frames, titles {result['results']['names']}")
+              f"{result['results']['settings']['plain']['frames']} frames ({' > '.join(result['results']['settings']['titles'])}), "
+              f"titles {result['results']['names']}")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError, RuntimeError) as error:
         result["status"] = "failed"
         result["error"] = repr(error)

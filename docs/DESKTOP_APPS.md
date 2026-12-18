@@ -5,8 +5,9 @@ okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0005), the terminal `wlterm`, the editor `wledit`, the file manager
 `wlfiles`, the log viewer `wllogs` and the Settings window `wlsettings`, as
 separate static musl Wayland clients of the compositor; the display-name
-registry (docs/NAMING.md, decision 0006) with its `desktop-settings`
-command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0007)
+registry (docs/NAMING.md, decisions 0006 and 0008: plain names by default,
+fun names opt-in, proper names for platform technology) with its
+`desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0007)
 from one theme header, `lib/gui/theme.h`. Results:
 docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
 workflow: login, network, copy, save, reopen, lock, shut down) needs the
@@ -155,19 +156,26 @@ rereads it when it changed, keeping the newest line in view.
 ## Display names
 
 Window titles come from the registry (`gui_display_name`) and the chrome
-draws them. The Settings window (`wlsettings`) chooses 整活名 / 正常名 and
-the language on segmented toggles, saving each change at once;
-`desktop-settings names fun|plain` and `locale zh|en|auto` do the same from
+draws them. Plain names are the default (decision 0008): a fresh install,
+with no settings file, shows "Terminal", "Settings", "Logs". The Settings
+window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
+and the language on segmented toggles, saving each change at once;
+`desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
 the command line. Both replace `/etc/okgui/settings.conf` durably
 (`gui_settings_save`); applications read it at start (docs/NAMING.md).
+Platform names (画皮, 纯血, 混血层) are the same in both modes.
 
 ## wlsettings (apps/gui/settings)
 
 `wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x320: the
 display names and the language as segmented toggles (Left/Right or a click
 chooses and saves), a primary Done button, the save result in the status
-bar. The core (`prefs.c`) is pure; markers `OK_PREFS ready ... style=N`,
-`io=save`, `ev=`, `frame=... names= locale= focus= digest=`.
+bar. The window's title follows the names toggle at once: "Settings" with
+plain names, "Upsettings" with fun names (en); the chrome redraws it and the
+xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
+`OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
+renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
+`frame=... names= locale= focus= digest=`.
 
 ## Notes for the compositor
 
@@ -180,7 +188,7 @@ bar. The core (`prefs.c`) is pure; markers `OK_PREFS ready ... style=N`,
   `--runtime-dir /run/wayland`, and for the file manager's session
   `/tmp/wayland-ext4` to exercise sockets on ext4.
 - Window titles carry display names with spaces and UTF-8 (for example
-  "Text Editor", "超级装端"); the compositor's `toplevel=mapped title=...`
+  "Text Editor", "文本编辑器"); the compositor's `toplevel=mapped title=...`
   marker prints them as they are, so its readers match up to ` app_id=`.
 
 ## Markers and the reference renderer

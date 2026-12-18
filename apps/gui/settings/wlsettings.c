@@ -1,8 +1,10 @@
 /*
  * wlsettings: the desktop's Settings window (WT3.3), a Wayland client on
  * okgui. It edits the same settings file as desktop-settings: the display
- * names (整活名 fun / 正常名 plain) and the UI language, each saved at
- * once with a durable replacement; applications read them when they start.
+ * names (整活名 fun / 正常名 plain, the default) and the UI language, each
+ * saved at once with a durable replacement; applications read them when they
+ * start. Its own title follows the choice at once ("Settings" or
+ * "Upsettings" in en).
  *
  *   wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]
  *
@@ -10,8 +12,10 @@
  * Ctrl+Q closes.
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
- *   OK_PREFS ready window=WxH font=PX style=N title=HEX   N = plain + 2 * locale mode
+ *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
+ *            N = plain + 2 * locale mode; titles: the title in each style
  *   OK_PREFS io=save path=HEX to=- result=E
+ *   OK_PREFS retitle=HEX                    the style changed the window title
  *   OK_PREFS ev=N key=... | button=... | wheel=...
  *   OK_PREFS frame=F events=N names=fun|plain locale=M focus=F digest=0x...
  *   OK_PREFS exit=0 | fail=STEP errno=E
@@ -60,6 +64,13 @@ static int real_save(void *context, int plain, int locale_mode)
 
 static void after_event(struct app *app)
 {
+    if (app->prefs.retitled) {
+        app->prefs.retitled = 0;
+        gui_window_set_title(app->window, app->chrome.name);
+        char hex[2 * 127 + 1];
+        report_hex(hex, sizeof(hex), app->chrome.name);
+        gui_report("OK_PREFS retitle=%s\n", hex);
+    }
     if (app->prefs.quit)
         gui_window_quit(app->window, 0);
     gui_window_redraw(app->window);
@@ -154,15 +165,21 @@ int main(int argc, char **argv)
     gui_settings_read(&style, &locale, &locale_set);
     int locale_mode = !locale_set ? PREFS_LOCALE_AUTO : locale == GUI_LOCALE_ZH ? PREFS_LOCALE_ZH : PREFS_LOCALE_EN;
     prefs_set(&app.prefs, style == GUI_NAMES_PLAIN, locale_mode);
+    const char *fun_title = gui_display_name_as("settings", GUI_NAMES_FUN, "Settings");
+    const char *plain_title = gui_display_name_as("settings", GUI_NAMES_PLAIN, "Settings");
+    prefs_titles(&app.prefs, fun_title, plain_title);
+    app.prefs.retitled = 0; /* the window opens with the title of the stored style */
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
                                     .presented = presented, .close = close_request, .focus = focus};
-    app.window = gui_window_open(name, "org.obfuscationos.settings", width, height, &handlers, &app);
+    app.window = gui_window_open(app.chrome.name, "org.obfuscationos.settings", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
-    char title_hex[2 * 127 + 1];
-    report_hex(title_hex, sizeof(title_hex), name);
-    gui_report("OK_PREFS ready window=%dx%d font=%d style=%d title=%s\n", width, height, size,
-               (style == GUI_NAMES_PLAIN) + 2 * locale_mode, title_hex);
+    char title_hex[2 * 127 + 1], fun_hex[2 * 127 + 1], plain_hex[2 * 127 + 1];
+    report_hex(title_hex, sizeof(title_hex), app.chrome.name);
+    report_hex(fun_hex, sizeof(fun_hex), app.prefs.titles[0]);
+    report_hex(plain_hex, sizeof(plain_hex), app.prefs.titles[1]);
+    gui_report("OK_PREFS ready window=%dx%d font=%d style=%d title=%s titles=%s,%s\n", width, height, size,
+               (style == GUI_NAMES_PLAIN) + 2 * locale_mode, title_hex, fun_hex, plain_hex);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     if (status)

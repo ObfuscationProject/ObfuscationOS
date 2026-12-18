@@ -267,7 +267,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
             ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)) "
-                             r"title=([0-9a-f]+)$", body)
+                             r"title=([0-9a-f]+)(?: titles=([0-9a-f]+),([0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
             started = True
@@ -276,7 +276,8 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             if ready.group(4) is not None:
                 lines.append(f"open {ready.group(4)}")
             elif ready.group(6) is not None:
-                lines.append(f"style {ready.group(6)}")
+                titles = f" {ready.group(8)} {ready.group(9)}" if ready.group(8) else ""
+                lines.append(f"style {ready.group(6)}{titles}")
             elif ready.group(5) != "-":
                 lines += [f"open {item}" for item in ready.group(5).split(",")]
             continue

@@ -23,10 +23,17 @@ Boot 1, on the serial shell:
              sample's path open it in the editor (UI font with CJK fallback);
              Ctrl+Q.
 
+Then Files and Logs sessions, and the display names (decision 0008): the
+fresh install's terminal is titled "Terminal"; wlsettings opens as
+"Settings" with 正常名 selected, Left chooses 整活名, saves it and retitles
+the window "Upsettings"; a new terminal is "Fauxminal".
+
 Then QEMU is killed without a shutdown (the save's fsyncs must have made the
-document durable); on the host `e2fsck -fn` must pass and debugfs must read
-the document. Boot 2 replays the journal and `wledit /root/notes.txt` loads
-the same bytes.
+document and the settings durable); on the host `e2fsck -fn` must pass and
+debugfs must read the document and `names = fun`. Boot 2 replays the journal
+and `wledit /root/notes.txt` loads the same bytes; a terminal is still
+"Fauxminal"; wlsettings opens as "Upsettings", Right chooses 正常名 and
+"Settings"; a new terminal is "Terminal" again.
 
 Every frame a client reports is replayed by the hosted reference renderer
 (tests/desktop/reference.c, --reference: a tools/build_desktop.py host
@@ -333,13 +340,13 @@ def terminal_session(guest: Guest, reference: dict) -> dict:
     if not all(width > cell[0] for width in ink):
         raise RuntimeError(f"an ideograph's ink is not wider than one cell: {ink}")
     title = session_window_title(guest.view(), "terminal")
-    if title != "Fauxminal":
-        raise RuntimeError(f"the terminal's default (fun, en) title is {title!r}")
+    if title != "Terminal":
+        raise RuntimeError(f"a fresh install's terminal is titled {title!r}, not the plain 'Terminal'")
     guest.type("exit\n", "terminal")
     guest.until(lambda: "OK_TERM child=exited status=0" in guest.view(), "the shell's exit")
     end = end_session(guest, "OK_TERM exit=0")
     return {"checkpoints": {"desk42": strip(first), "cjk": strip(second)}, "cjk_row": line, "fullwidth_row": full,
-            "ink_widths": ink, "pty_bytes": second["summary"]["pty_bytes"], **end}
+            "ink_widths": ink, "pty_bytes": second["summary"]["pty_bytes"], "title": title, **end}
 
 
 def session_window_title(text: str, app: str) -> str:
@@ -438,43 +445,63 @@ def logs_session(guest: Guest, reference: dict) -> dict:
             "kernel_log_readable": kernel_readable, "title": session_window_title(guest.view(), "logs"), **end}
 
 
-def settings_session(guest: Guest, reference: dict) -> dict:
-    """wlsettings: Right on the 整活名 / 正常名 toggle saves plain names."""
+SETTINGS_TITLES = {"plain": "Settings", "fun": "Upsettings"}
+
+
+def settings_session(guest: Guest, reference: dict, start: str) -> dict:
+    """wlsettings showing the stored style `start` (正常名 plain on a fresh
+    install) under its title; one key on the 整活名 / 正常名 toggle chooses
+    the other style, saves it and retitles the window at once."""
+    target = "fun" if start == "plain" else "plain"
     guest.shell(f"{COMPOSITOR} /bin/wlsettings")
     guest.until(lambda: "OK_PREFS ready" in guest.view() and "OK_PREFS frame=" in guest.view(), "wlsettings' first frame")
     guest.settle(marker="OK_PREFS frame=")
-    guest.tap("right", None, ("OK_PREFS ev=", 2))
+    ready = re.search(r"OK_PREFS ready [^\n]* style=(\d+) title=([0-9a-f]+) titles=([0-9a-f]+),([0-9a-f]+)\n",
+                      guest.view())
+    if not ready:
+        raise RuntimeError("wlsettings reported no ready line with both titles")
+    shown = "plain" if int(ready.group(1)) % 2 else "fun"
+    title = bytes.fromhex(ready.group(2)).decode()
+    titles = {"fun": bytes.fromhex(ready.group(3)).decode(), "plain": bytes.fromhex(ready.group(4)).decode()}
+    mapped = session_window_title(guest.view(), "settings")
+    if (shown, title, mapped, titles) != (start, SETTINGS_TITLES[start], SETTINGS_TITLES[start], SETTINGS_TITLES):
+        raise RuntimeError(f"wlsettings shows {shown} titled {title!r} (mapped {mapped!r}, titles {titles}); "
+                           f"expected {start} titled {SETTINGS_TITLES[start]!r}")
+    guest.tap("left" if target == "fun" else "right", None, ("OK_PREFS ev=", 2))
     guest.until(lambda: re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=\d+\n", guest.view()) is not None,
                 "the settings save")
     saved = re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=(\d+)\n", guest.view()).group(1)
     if saved != "0":
         raise RuntimeError(f"wlsettings saved with result {saved}")
-    toggled = checkpoint(guest, "settings", "settings-plain", reference)
+    guest.until(lambda: "OK_PREFS retitle=" in guest.view(), "the retitle")
+    retitle = bytes.fromhex(re.search(r"OK_PREFS retitle=([0-9a-f]+)\n", guest.view()).group(1)).decode()
+    if retitle != SETTINGS_TITLES[target]:
+        raise RuntimeError(f"choosing {target} retitled the window {retitle!r}")
+    # The reference draws the new title in the chrome; the screendump must show it.
+    toggled = checkpoint(guest, "settings", f"{guest.label}-settings-{target}", reference)
+    if f"names={target}" not in toggled["summary"]["frames"][-1]["state"]:
+        raise RuntimeError(f"the last settings frame shows {toggled['summary']['frames'][-1]['state']}")
     guest.tap("q", "ctrl")
     end = end_session(guest, "OK_PREFS exit=0")
-    return {"toggle": strip(toggled), "result": 0, "title": session_window_title(guest.view(), "settings"), **end}
+    return {"toggle": strip(toggled), "result": 0, "start": start, "chosen": target, "titles": [title, retitle],
+            **end}
 
 
-def names_check(guest: Guest, style: str, expected: str) -> dict:
-    """desktop-settings sets the name style (durably); a new window shows it."""
-    if style:
-        guest.shell(f"/bin/desktop-settings names {style}")
-        guest.until(lambda: re.search(r"OK_SETTINGS names=\S+ locale=\S+ path=\S+ result=\d+", guest.view())
-                    is not None, "desktop-settings")
-        setting = re.search(r"OK_SETTINGS names=(\S+) locale=\S+ path=\S+ result=(\d+)", guest.view())
-        if setting.groups() != (style, "0"):
-            raise RuntimeError(f"desktop-settings names {style}: {setting.group(0)}")
-        guest.until(lambda: guest.view().rfind("oksh> ") > guest.view().find("OK_SETTINGS"), "the prompt")
-    guest.shell(f"{COMPOSITOR} /bin/wllogs")
-    guest.until(lambda: any(m.group(2) == "org.obfuscationos.logs" for m in ds.MAPPED.finditer(guest.view())),
-                "the mapped log viewer")
-    title = session_window_title(guest.view(), "logs")
-    guest.until(lambda: "OK_LOGS frame=" in guest.view(), "its first frame")
-    guest.tap("q", "ctrl")
-    end_session(guest, "OK_LOGS exit=0")
+def names_check(guest: Guest, expected: str) -> dict:
+    """A new terminal window shows the stored style: its title is the
+    terminal's display name (plain Terminal, fun Fauxminal in en)."""
+    guest.shell(f"{COMPOSITOR} /bin/wlterm")
+    guest.until(lambda: any(m.group(2) == "org.obfuscationos.terminal" for m in ds.MAPPED.finditer(guest.view())),
+                "the mapped terminal")
+    title = session_window_title(guest.view(), "terminal")
+    guest.until(lambda: "OK_TERM ready" in guest.view() and ds.TERM_FRAME.search(guest.view()), "its first frame")
+    guest.settle(2.0)  # the shell's prompt
+    guest.type("exit\n", "terminal")
+    guest.until(lambda: "OK_TERM child=exited status=0" in guest.view(), "the shell's exit")
+    end_session(guest, "OK_TERM exit=0")
     if title != expected:
-        raise RuntimeError(f"with names={style or 'as stored'} the window title is {title!r}, expected {expected!r}")
-    return {"style": style or "stored", "title": title}
+        raise RuntimeError(f"the terminal is titled {title!r}, expected {expected!r}")
+    return {"app": "terminal", "title": title}
 
 
 def cjk_ink(path: Path, window: dict, cell: list[int]) -> list[int]:
@@ -572,7 +599,7 @@ def host_checks(disk: Path, out: Path) -> dict:
     (out / "debugfs-root.txt").write_text(listing.stdout + listing.stderr + settings.stdout + settings.stderr)
     return {"e2fsck_exit": fsck.returncode, "document_on_disk": content.stdout == CONTENT.encode(),
             "document_bytes": len(content.stdout), "long_name_on_disk": renamed.stdout == CONTENT.encode(),
-            "archive_gone": "archive" not in listing.stdout, "settings_on_disk": "names = plain" in settings.stdout}
+            "archive_gone": "archive" not in listing.stdout, "settings_on_disk": "names = fun" in settings.stdout}
 
 
 def main() -> int:
@@ -609,8 +636,9 @@ def main() -> int:
             result["boot1"]["reopen"] = reopen_session(guest, reference, cjk=True)
             result["boot1"]["files"] = files_session(guest, reference)
             result["boot1"]["logs"] = logs_session(guest, reference)
-            result["boot1"]["settings"] = settings_session(guest, reference)
-            result["boot1"]["names"] = names_check(guest, "", "Logs")
+            # A fresh install shows plain names; Settings turns fun names on.
+            result["boot1"]["settings"] = settings_session(guest, reference, "plain")
+            result["boot1"]["names"] = names_check(guest, "Fauxminal")
             guest.stop()  # a power cut: no shutdown, no sync
             guest = None
             result["host"] = host_checks(disk, out)
@@ -620,8 +648,10 @@ def main() -> int:
             guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")
             result["boot2"] = {"storage": boot(guest)}
             result["boot2"]["reopen"] = reopen_session(guest, reference, cjk=False)
-            # The plain style survived the power cut; switch back to fun.
-            result["boot2"]["names"] = [names_check(guest, "", "Logs"), names_check(guest, "fun", "Sleeptalk")]
+            # The fun style survived the power cut; Settings switches back to plain.
+            result["boot2"]["names"] = [names_check(guest, "Fauxminal")]
+            result["boot2"]["settings"] = settings_session(guest, reference, "fun")
+            result["boot2"]["names"].append(names_check(guest, "Terminal"))
             guest.stop()
             guest = None
             fsck = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True, text=True)
@@ -635,7 +665,7 @@ def main() -> int:
                   f"ink={','.join(map(str, b1['terminal']['ink_widths']))} editor=save,reopen,cjk durable=pass "
                   f"files=copy,rename-long,mkdir,delete,open logs=follow{b1['logs']['line_counts'][-1]},"
                   f"kernel-log={'yes' if b1['logs']['kernel_log_readable'] else 'unavailable'} "
-                  f"settings=toggle names=Fauxminal>Logs>Logs>Sleeptalk theme=locked "
+                  f"settings=Settings>Upsettings|cut|Upsettings>Settings names=Terminal>Fauxminal|cut|Fauxminal>Terminal theme=locked "
                   f"replayed={result['boot2']['storage']['replayed']} frames={'+'.join(map(str, frames))} "
                   f"screendumps={len([p for p in out.glob('*.ppm') if not p.name.endswith('-reference.ppm')])}", flush=True)
             return 0

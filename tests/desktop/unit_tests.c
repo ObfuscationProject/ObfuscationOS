@@ -745,29 +745,84 @@ static void test_names(const char *registry_path)
     char *text = NULL;
     size_t length = 0;
     CHECK(gui_read_file(registry_path, 65536, &text, &length) == 0);
+    /* A fresh install has no settings file: plain names (decision 0008). */
+    CHECK(gui_names_load(registry_path, "/nonexistent/okgui/settings.conf") == 0);
+    CHECK(gui_names_style() == GUI_NAMES_PLAIN);
+    CHECK(!strcmp(gui_display_name("terminal", "x"), gui_names_locale() == GUI_LOCALE_ZH ? "终端" : "Terminal"));
+    {
+        gui_name_style style = GUI_NAMES_FUN;
+        gui_locale locale;
+        int locale_set = 1;
+        setenv("OKGUI_SETTINGS", "/nonexistent/okgui/settings.conf", 1);
+        CHECK(gui_settings_read(&style, &locale, &locale_set) != 0 && style == GUI_NAMES_PLAIN && !locale_set);
+        unsetenv("OKGUI_SETTINGS");
+    }
     CHECK(gui_names_parse(text) == 0);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    CHECK(!strcmp(gui_display_name("terminal", "x"), "Terminal") && !strcmp(gui_display_name("settings", "x"), "Settings"));
+    CHECK(!strcmp(gui_display_name("tasks", "x"), "Task Manager") && !strcmp(gui_display_name("nope", "fallback"), "fallback"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    CHECK(!strcmp(gui_display_name("files", "x"), "文件管理器") && !strcmp(gui_display_name("terminal", "x"), "终端"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
     CHECK(!strcmp(gui_display_name("terminal", "x"), "超级装端") && !strcmp(gui_display_name("greeter", "x"), "哄迎"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
-    CHECK(!strcmp(gui_display_name("editor", "x"), "Forgetpad") && !strcmp(gui_display_name("shell", "x"), "Shell Game"));
-    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
-    CHECK(!strcmp(gui_display_name("files", "x"), "文件管理器") && !strcmp(gui_display_name("linux", "x"), "Linux 兼容层"));
-    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
-    CHECK(!strcmp(gui_display_name("tasks", "x"), "Task Manager") && !strcmp(gui_display_name("nope", "fallback"), "fallback"));
-    /* Every entry has five fields; every user-visible id the round names exists. */
+    CHECK(!strcmp(gui_display_name("terminal", "x"), "Fauxminal") && !strcmp(gui_display_name("settings", "x"), "Upsettings"));
+    CHECK(!strcmp(gui_display_name_as("settings", GUI_NAMES_PLAIN, "x"), "Settings"));
+    /* Platform names are proper names: the same in both styles. */
+    static const struct { const char *id, *zh, *en, *description_zh; int kind; } platform[] = {
+        {"shell", "画皮", "Shell Game", "画皮桌面", GUI_NAME_PLATFORM},
+        {"native", "纯血", "Pureblood", "纯血原生模式", GUI_NAME_PLATFORM},
+        {"linux", "混血层", "Halfblood", "混血层 Linux 模式", GUI_NAME_PLATFORM},
+        {"maliang", "马良", "Maliang", "马良图形接口", GUI_NAME_RESERVED},
+    };
+    for (size_t index = 0; index < sizeof(platform) / sizeof(platform[0]); ++index) {
+        CHECK(gui_name_kind_of(platform[index].id) == platform[index].kind);
+        for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style) {
+            gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);
+            CHECK(!strcmp(gui_display_name(platform[index].id, "x"), platform[index].zh));
+            CHECK(!strcmp(gui_display_description(platform[index].id, "x"), platform[index].description_zh));
+            gui_names_configure((gui_name_style)style, GUI_LOCALE_EN);
+            CHECK(!strcmp(gui_display_name(platform[index].id, "x"), platform[index].en));
+        }
+    }
+    CHECK(gui_name_kind_of("terminal") == GUI_NAME_APP && gui_name_kind_of("nope") == -1);
+    /* Every user-visible id the rounds name exists; every entry resolves in
+     * zh and en, in both styles; apps differ between the styles. */
     static const char *const ids[] = {"shell", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown",
                                       "terminal", "editor", "files", "settings", "tasks", "logs", "statusbar",
-                                      "greeter", "native", "linux", "session-switch"};
+                                      "greeter", "native", "linux", "session-switch", "maliang"};
     for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); ++index)
         CHECK(strcmp(gui_display_name(ids[index], "missing"), "missing"));
+    int entries = 0, apps = 0;
+    for (const char *id; (id = gui_names_id(entries)) != NULL; ++entries) {
+        const char *seen[2][2];
+        for (int locale = 0; locale < 2; ++locale)
+            for (int style = 0; style < 2; ++style) {
+                gui_names_configure((gui_name_style)style, locale ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+                seen[locale][style] = gui_display_name(id, NULL);
+                CHECK(seen[locale][style] && seen[locale][style][0]);
+            }
+        CHECK(strcmp(seen[0][0], seen[1][0]) && strcmp(seen[0][1], seen[1][1])); /* en differs from zh */
+        if (gui_name_kind_of(id) == GUI_NAME_APP) {
+            ++apps;
+            CHECK(strcmp(seen[0][GUI_NAMES_PLAIN], seen[0][GUI_NAMES_FUN]) &&
+                  strcmp(seen[1][GUI_NAMES_PLAIN], seen[1][GUI_NAMES_FUN]));
+        }
+    }
+    CHECK(entries == 19 && apps == 15);
     CHECK(gui_names_parse("bad\tline\n") != 0);
-    CHECK(gui_names_parse("id\ta\tb\tc\t\n") != 0);
+    CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
+    CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);           /* unknown kind */
+    CHECK(gui_names_parse("id\tapp\ta\tb\tc\td\nid\tapp\ta\tb\tc\td\n") != 0); /* one entry per id */
+    CHECK(gui_names_parse("id\tplatform\ta\tb\tc\td\n") == 0 && gui_name_kind_of("id") == GUI_NAME_PLATFORM);
+    CHECK(gui_names_parse(text) == 0);
     free(text);
-    gui_name_style style = GUI_NAMES_FUN;
+    gui_name_style style = GUI_NAMES_PLAIN;
     gui_locale locale = GUI_LOCALE_EN;
     int locale_set = 0;
-    CHECK(gui_settings_parse("# c\nnames = plain\n locale=zh \n", &style, &locale, &locale_set) == 0 &&
-          style == GUI_NAMES_PLAIN && locale == GUI_LOCALE_ZH && locale_set);
+    CHECK(gui_settings_parse("# c\nnames = fun\n locale=zh \n", &style, &locale, &locale_set) == 0 &&
+          style == GUI_NAMES_FUN && locale == GUI_LOCALE_ZH && locale_set);
+    CHECK(gui_settings_parse("names = plain\n", &style, &locale, &locale_set) == 0 && style == GUI_NAMES_PLAIN);
     CHECK(gui_settings_parse("names = loud\n", &style, &locale, &locale_set) != 0);
     CHECK(gui_settings_parse("other = 1\n", &style, &locale, &locale_set) == 0 && !locale_set);
 }
@@ -875,15 +930,23 @@ static void test_prefs(gui_fontset *fonts)
     static prefs_app app;
     prefs_io io = {.save = fake_prefs_save};
     CHECK(prefs_init(&app, fonts, NULL, &io, 440, 320) == 0);
-    prefs_set(&app, 0, PREFS_LOCALE_AUTO);
-    gui_key right, tab;
+    /* 正常名 (plain) is selected before any stored choice. */
+    CHECK(app.plain == 1 && app.names->selected == 1 && prefs_title(&app) == NULL);
+    prefs_titles(&app, "Upsettings", "Settings");
+    CHECK(!strcmp(prefs_title(&app), "Settings"));
+    prefs_set(&app, 1, PREFS_LOCALE_AUTO);
+    gui_key right, left, tab;
     gui_key_translate(106, 0, 1, &right);
+    gui_key_translate(105, 0, 1, &left);
     gui_key_translate(15, 0, 1, &tab);
-    prefs_key(&app, &right); /* 正常名 */
-    CHECK(prefs_saves == 1 && prefs_plain == 1 && prefs_locale == PREFS_LOCALE_AUTO && app.plain == 1);
+    prefs_key(&app, &left); /* 整活名 */
+    CHECK(prefs_saves == 1 && prefs_plain == 0 && prefs_locale == PREFS_LOCALE_AUTO && app.plain == 0);
+    CHECK(!strcmp(prefs_title(&app), "Upsettings"));
+    prefs_key(&app, &right); /* 正常名 again */
+    CHECK(prefs_saves == 2 && prefs_plain == 1 && !strcmp(prefs_title(&app), "Settings"));
     prefs_key(&app, &tab);
     prefs_key(&app, &right); /* 中文 */
-    CHECK(prefs_saves == 2 && prefs_locale == PREFS_LOCALE_ZH && prefs_plain == 1);
+    CHECK(prefs_saves == 3 && prefs_locale == PREFS_LOCALE_ZH && prefs_plain == 1);
     CHECK(strstr(app.status->text, "Saved") != NULL);
     static uint32_t pixels[440 * 320];
     gui_canvas canvas;
@@ -897,6 +960,25 @@ static void test_prefs(gui_fontset *fonts)
     prefs_key(&app, &ctrl_q);
     CHECK(app.quit == 1);
     prefs_free(&app);
+}
+
+static void test_prefs_title(gui_fontset *fonts, const char *font_dir)
+{
+    /* With a chrome, the style's title is drawn and the caller told to
+     * retitle the window. */
+    static prefs_app app;
+    static gui_chrome chrome;
+    prefs_io io = {.save = fake_prefs_save};
+    CHECK(gui_chrome_open(&chrome, font_dir, "Settings") == 0);
+    CHECK(prefs_init(&app, fonts, &chrome, &io, 440, 320) == 0);
+    prefs_titles(&app, "Upsettings", "Settings");
+    CHECK(!app.retitled && !strcmp(chrome.name, "Settings"));
+    gui_key left;
+    gui_key_translate(105, 0, 1, &left);
+    prefs_key(&app, &left);
+    CHECK(app.retitled && !strcmp(chrome.name, "Upsettings") && app.plain == 0);
+    prefs_free(&app);
+    gui_chrome_close(&chrome);
 }
 
 int main(int argc, char **argv)
@@ -924,6 +1006,7 @@ int main(int argc, char **argv)
     test_names(argv[2]);
     test_theme(ui, argv[1]);
     test_prefs(ui);
+    test_prefs_title(ui, argv[1]);
     gui_fontset_close(ui);
     gui_fontset_close(mono);
     printf("desktop unit tests: %d checks, %d failures\n", checks, failures);

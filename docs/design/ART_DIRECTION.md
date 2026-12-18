@@ -13,8 +13,9 @@ It depends on nothing, so a C or C++ program can include it alone.
 
 ## Principles
 
-- **Serious layout.** The jokes live only in the names (docs/NAMING.md),
-  the icon details and the copy. No emoji, no gradients.
+- **Serious layout.** The jokes live only in the opt-in fun names
+  (docs/NAMING.md; plain names are the default, decision 0008), the icon
+  details and the copy. No emoji, no gradients.
 - **Renderer-friendly.** Use flat fills, 1 px lines, rounded rectangles and
   hard offset shadows: an offset copy of the shape in `shadow`. No blur,
   frosted glass, translucency or alpha gradients.
@@ -103,8 +104,8 @@ decorations, and the client draws a square window with its ink border.
 - **List:** paper-hi. The selection is ink with paper text when the list
   has the focus, aged otherwise.
 - **Segmented toggle:** the selected segment is ink-filled with bold paper
-  text. Settings uses it for the display names (整活名 / 正常名) and the
-  language.
+  text. Settings uses it for the display names (整活名 / 正常名, with
+  正常名 selected by default) and the language.
 
 ## Terminal
 

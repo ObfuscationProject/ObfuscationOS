@@ -1,12 +1,15 @@
 /*
  * okgui display names (gui.h, docs/NAMING.md): the registry of user-visible
- * component names and the desktop settings that pick fun or plain names and
+ * component names and the desktop settings that pick plain or fun names and
  * the zh or en locale.
  *
- * Registry: GUI_NAMES_REGISTRY (or $OKGUI_NAMES), lines of five
- * tab-separated fields `id fun-zh fun-en plain-zh plain-en`; `#` comments.
+ * Registry: GUI_NAMES_REGISTRY (or $OKGUI_NAMES), lines of six tab-separated
+ * fields `id kind name-zh name-en plain-zh plain-en`; `#` comments. kind is
+ * `app` (plain by default, the name fields are the opt-in fun names),
+ * `platform` (a proper name shown in every mode; the plain fields describe
+ * it) or `reserved` (a platform name with no code yet).
  * Settings: GUI_SETTINGS (or $OKGUI_SETTINGS), `key = value` lines:
- * `names = fun|plain` (fun by default) and `locale = zh|en` (else $LANG:
+ * `names = plain|fun` (plain by default) and `locale = zh|en` (else $LANG:
  * zh* is zh, anything else en).
  */
 #include "gui.h"
@@ -19,9 +22,12 @@
 
 #define MAX_ENTRIES 48
 #define FIELD 96
+#define FIELDS 6
 
+/* fields: id, kind, name zh, name en, plain zh, plain en. */
 struct entry {
-    char fields[5][FIELD];
+    char fields[FIELDS][FIELD];
+    gui_name_kind kind;
 };
 
 static struct {
@@ -83,7 +89,7 @@ int gui_names_parse(const char *text)
     while (text && *text) {
         const char *end = strchr(text, '\n');
         size_t length = end ? (size_t)(end - text) : strlen(text);
-        char line[5 * FIELD + 8];
+        char line[FIELDS * FIELD + 8];
         if (length >= sizeof(line))
             return -1;
         memcpy(line, text, length);
@@ -95,18 +101,29 @@ int gui_names_parse(const char *text)
             return -1;
         struct entry *entry = &names.entries[names.count];
         char *cursor = line;
-        for (int field = 0; field < 5; ++field) {
-            char *tab = field < 4 ? strchr(cursor, '\t') : NULL;
-            if (field < 4 && !tab)
+        for (int field = 0; field < FIELDS; ++field) {
+            char *tab = field < FIELDS - 1 ? strchr(cursor, '\t') : NULL;
+            if (field < FIELDS - 1 && !tab)
                 return -1;
             if (tab)
                 *tab = 0;
             size_t size = strlen(cursor);
-            if (!size || size >= FIELD || (field == 4 && strchr(cursor, '\t')))
+            if (!size || size >= FIELD || (field == FIELDS - 1 && strchr(cursor, '\t')))
                 return -1;
             memcpy(entry->fields[field], cursor, size + 1);
             cursor = tab ? tab + 1 : cursor + size;
         }
+        if (!strcmp(entry->fields[1], "app"))
+            entry->kind = GUI_NAME_APP;
+        else if (!strcmp(entry->fields[1], "platform"))
+            entry->kind = GUI_NAME_PLATFORM;
+        else if (!strcmp(entry->fields[1], "reserved"))
+            entry->kind = GUI_NAME_RESERVED;
+        else
+            return -1;
+        for (int index = 0; index < names.count; ++index)
+            if (!strcmp(names.entries[index].fields[0], entry->fields[0]))
+                return -1; /* one entry per id */
         ++names.count;
     }
     return 0;
@@ -125,7 +142,7 @@ int gui_names_load(const char *registry, const char *settings)
     const char *settings_path = settings ? settings : getenv("OKGUI_SETTINGS");
     char *data = NULL;
     size_t length = 0;
-    gui_name_style style = GUI_NAMES_FUN;
+    gui_name_style style = GUI_NAMES_PLAIN;
     const char *lang = getenv("LANG");
     gui_locale locale = lang && !strncmp(lang, "zh", 2) ? GUI_LOCALE_ZH : GUI_LOCALE_EN;
     int locale_set = 0, error = 0;
@@ -150,15 +167,50 @@ int gui_names_load(const char *registry, const char *settings)
     return error;
 }
 
+static const struct entry *find(const char *id)
+{
+    if (!names.loaded)
+        gui_names_load(NULL, NULL);
+    for (int index = 0; index < names.count; ++index)
+        if (!strcmp(names.entries[index].fields[0], id))
+            return &names.entries[index];
+    return NULL;
+}
+
+const char *gui_display_name_as(const char *id, gui_name_style style, const char *fallback)
+{
+    const struct entry *entry = find(id);
+    if (!entry)
+        return fallback;
+    /* A platform name is a proper name: the same in both styles. */
+    const int plain = entry->kind == GUI_NAME_APP && style == GUI_NAMES_PLAIN;
+    return entry->fields[(plain ? 4 : 2) + (names.locale == GUI_LOCALE_EN ? 1 : 0)];
+}
+
 const char *gui_display_name(const char *id, const char *fallback)
 {
     if (!names.loaded)
         gui_names_load(NULL, NULL);
-    const int field = (names.style == GUI_NAMES_PLAIN ? 3 : 1) + (names.locale == GUI_LOCALE_EN ? 1 : 0);
-    for (int index = 0; index < names.count; ++index)
-        if (!strcmp(names.entries[index].fields[0], id))
-            return names.entries[index].fields[field];
-    return fallback;
+    return gui_display_name_as(id, names.style, fallback);
+}
+
+const char *gui_display_description(const char *id, const char *fallback)
+{
+    const struct entry *entry = find(id);
+    return entry ? entry->fields[4 + (names.locale == GUI_LOCALE_EN ? 1 : 0)] : fallback;
+}
+
+int gui_name_kind_of(const char *id)
+{
+    const struct entry *entry = find(id);
+    return entry ? (int)entry->kind : -1;
+}
+
+const char *gui_names_id(int index)
+{
+    if (!names.loaded)
+        gui_names_load(NULL, NULL);
+    return index >= 0 && index < names.count ? names.entries[index].fields[0] : NULL;
 }
 
 gui_name_style gui_names_style(void) { return names.style; }
@@ -172,7 +224,7 @@ const char *gui_settings_path(void)
 
 int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set)
 {
-    *style = GUI_NAMES_FUN;
+    *style = GUI_NAMES_PLAIN;
     *locale = GUI_LOCALE_EN;
     *locale_set = 0;
     char *data = NULL;
