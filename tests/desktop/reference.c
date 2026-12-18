@@ -194,6 +194,7 @@ static int run_terminal(const struct line_list *script, const char *font_dir)
            view.cell_height, view.width, view.height);
     free(pixels);
     free(stream);
+    free(default_title);
     vt_free(&term);
     gui_fontset_close(ui);
     gui_fontset_close(mono);
