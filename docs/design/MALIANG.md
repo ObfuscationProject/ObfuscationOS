@@ -1,6 +1,8 @@
 # 马良 (Maliang): the graphics API
 
-Status: design proposal, 2026-12-18; no code. In the display-name registry
+Status: design only. On 2026-12-18 the owner decided 马良 stays a document for
+now: neither the native implementation nor the DXVK-style layer is scheduled
+(GRAPHICS.md, stages G1, G2 and G5). No code. In the display-name registry
 马良 is the reserved platform name for this API (decision 0008 on the
 desktop-apps branch). Stages and gates: [GRAPHICS.md](../plans/GRAPHICS.md).
 Kernel and driver side: ObfuscationKernel `docs/plans/GPU.md`.

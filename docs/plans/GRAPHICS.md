@@ -2,6 +2,15 @@
 
 Status: design and feasibility, 2026-12-18. Nothing here is implemented.
 
+**Decisions taken on 2026-12-18 (the owner):**
+
+- **马良 stays a design document for now.** Stages G1, G2 and G5 and decision G-c are deferred. The GPU path that goes ahead is G3, G4, G6 and later G7 and G8: Linux DRM drivers through the compatibility layer, with Mesa GL/Vulkan on top. okgui keeps its own software canvas.
+- **Port xe, not i915.** Kernel GPU.md has the route.
+- **Rebuild the SysToolchain QEMU** with virglrenderer and Venus.
+- **Defer the bare-metal lane.** This also defers G7 and G8.
+- **Imported Linux code may stay in C.**
+- **`/dev/displayN` moves off major 226** so that DRM nodes can use it (display UAPI version 2, kernel K2).
+
 | Document | Covers |
 | --- | --- |
 | ObfuscationKernel `docs/plans/GPU.md` | Kernel side: the native driver interfaces, the DRM uAPI routing, virtio-gpu 3D per board, the Intel Xe licence route and firmware, the bare-metal lane, the decisions requested |
@@ -120,11 +129,11 @@ ObfuscationEvidence, never into this tree.
 
 | Stage | Content | Depends on | Guest gate |
 | --- | --- | --- | --- |
-| **G1** 马良 software | The 马良 C ABI and C++ header; the software backend (feature level 0); the conformance suite; okgui's canvas reproduced through 马良 | WT3.1 for the shared library form (a static archive works before) | A `maliang-probe` program renders the suite's level-0 scenes offscreen on all ten profiles. Each scene's SHA-256 equals the hosted reference, bit-exact, on little- and big-endian profiles alike |
-| **G2** 马良 on Vulkan (the compatibility layer) | The DXVK-style library on Vulkan 1.3, built for Linux (glibc and musl) and Windows | G1 | Hosted, not in a guest: the suite through the layer on lavapipe and on the host's real GPUs (this machine: Intel ARL iGPU and RTX 5090 under Windows; a Linux host with a GPU). Level-0 digests equal G1's where the suite marks a scene exact, and lie within its tolerance otherwise. The Windows build runs the same suite |
+| **G1** 马良 software (deferred) | The 马良 C ABI and C++ header; the software backend (feature level 0); the conformance suite; okgui's canvas reproduced through 马良 | WT3.1 for the shared library form (a static archive works before) | A `maliang-probe` program renders the suite's level-0 scenes offscreen on all ten profiles. Each scene's SHA-256 equals the hosted reference, bit-exact, on little- and big-endian profiles alike |
+| **G2** 马良 on Vulkan (the compatibility layer; deferred) | The DXVK-style library on Vulkan 1.3, built for Linux (glibc and musl) and Windows | G1 | Hosted, not in a guest: the suite through the layer on lavapipe and on the host's real GPUs (this machine: Intel ARL iGPU and RTX 5090 under Windows; a Linux host with a GPU). Level-0 digests equal G1's where the suite marks a scene exact, and lie within its tolerance otherwise. The Windows build runs the same suite |
 | **G3** Linux DRM adaptation and virtio-gpu | Kernel K1, K2 and the virtio part of K3; the compatibility layer, DRM core, dma-buf/fence/sync_file and the virtio-gpu DRM driver as modules | Kernel K1–K3 | x86_64 first, then every virgl-capable profile. A `drmprobe` program prints `driver=virtio_gpu`, `3d_features=1`, the supported capsets and the VIRGL2 caps renderer string (the form recorded in the kernel's virgl probe). It then checks: a resource exported as a dma-buf, passed to a second process over `SCM_RIGHTS`, imported and mapped with equal bytes; a timeline syncobj signalled and waited; a sync_file polled. The 2D seat0 path still passes `scripts/test_display_input.py` with the DRM stack loaded |
 | **G4** Mesa virgl GL | Mesa (virgl and softpipe), libdrm, EGL/GBM/Wayland; the compositor's GLES2 renderer | G3, WT3.1 | An `eglprobe` program prints `EGL_VENDOR=Mesa` and `GL_RENDERER=virgl (…)`, naming the host renderer. It renders a fixed GLES2 scene offscreen (surfaceless, FBO, `glReadPixels`) with a digest within the scene's tolerance of the reference. A Wayland GL client is presented by the compositor through `zwp_linux_dmabuf_v1`, and a QMP screendump shows its pattern. Profiles without virgl run the same probe on softpipe and record the result |
-| **G5** Native 马良 on virtio-gpu | The 马良 Gallium frontend in the Mesa port, on virgl | G4 | `maliang-probe` reports `backend=native driver=virgl` and passes the suite at the feature levels virgl supports, against the G1/G2 references |
+| **G5** Native 马良 on virtio-gpu (deferred) | The 马良 Gallium frontend in the Mesa port, on virgl | G4 | `maliang-probe` reports `backend=native driver=virgl` and passes the suite at the feature levels virgl supports, against the G1/G2 references |
 | **G6** Venus Vulkan | Mesa `virtio` Vulkan, Vulkan-Loader; QEMU with Venus, blob and hostmem | G3, SysToolchain QEMU, a host Vulkan driver | A `vkprobe` program prints `deviceName=Virtio-GPU Venus (…)` and renders a fixed scene headless with a digest within tolerance. `maliang-probe` with `backend=vulkan` passes the suite on Venus |
 | **G7** Xe render (bare metal) | Kernel K3 (MSI-X), K4; the xe module (render), firmware package; Mesa iris and ANV; the GOP framebuffer as seat0 scanout | G3, G4, the bare-metal lane | `scope=physical`: kernel gates X0–X2. `drmprobe` reports `driver=xe` and the engine list. `eglprobe` reports `GL_RENDERER=Mesa Intel(R) Graphics (ARL)`. `vkprobe` reports the ANV device. Offscreen digests are within tolerance of the virtio references, and `maliang-probe` passes natively on iris and through the layer on ANV |
 | **G8** Xe display | The xe display stage; the seat0 scanout bridge; DMC | G7 | Kernel gate X3: the compositor presents on the physical monitor through seat0, the scanout buffer's readback digest equals the composed frame, and the operator confirms the picture |
@@ -170,11 +179,12 @@ x86_64 and arm32, and records ppc's expected virgl result.
   host tools under an xmake task, rather than explicit source lists.
 - **G-b.** Defer the LLVM port (llvmpipe, lavapipe) until a gate needs a
   guest CPU Vulkan.
-- **G-c.** 马良's native implementation is a Mesa Gallium frontend, carried
-  as an out-of-tree patch queue and offered upstream when stable
-  (MALIANG.md, recommendation).
+- **G-c.** Deferred with 马良 (2026-12-18). If it reopens, MALIANG.md's
+  recommendation is a Mesa Gallium frontend, carried as an out-of-tree patch
+  queue.
 - **G-d.** Mesa on the big-endian profiles is best effort, gated and
-  recorded; 马良 software is their guaranteed graphics path.
+  recorded. While 马良 is deferred, okgui's software canvas is their
+  guaranteed graphics path.
 
 The kernel-side decisions (the Xe route, xe versus i915, the QEMU rebuild,
 the bare-metal lane, the firmware package, the display node major) are at
