@@ -39,6 +39,7 @@ struct gui_window {
     struct wl_pointer *pointer;
     uint32_t seat_version;
     struct wl_surface *surface;
+    struct wl_callback *frame_callback; /* the frame callback not yet done */
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
     void *pool_data;
@@ -105,6 +106,7 @@ static void frame_done(void *data, struct wl_callback *callback, uint32_t time)
     (void)time;
     gui_window *window = data;
     wl_callback_destroy(callback);
+    window->frame_callback = NULL;
     window->frame_due = 0;
     ++window->frames;
     if (window->handlers.presented)
@@ -128,8 +130,8 @@ static void draw_frame(gui_window *window)
     buffer->busy = 1;
     wl_surface_attach(window->surface, buffer->buffer, 0, 0);
     wl_surface_damage_buffer(window->surface, 0, 0, window->width, window->height);
-    struct wl_callback *callback = wl_surface_frame(window->surface);
-    wl_callback_add_listener(callback, &frame_listener, window);
+    window->frame_callback = wl_surface_frame(window->surface);
+    wl_callback_add_listener(window->frame_callback, &frame_listener, window);
     window->frame_due = 1;
     wl_surface_commit(window->surface);
 }
@@ -542,6 +544,10 @@ void gui_window_close(gui_window *window)
 {
     if (!window)
         return;
+    /* A frame still pending when the window closes never gets its done
+     * event: the callback proxy is destroyed here, not in frame_done. */
+    if (window->frame_callback)
+        wl_callback_destroy(window->frame_callback);
     if (window->toplevel)
         xdg_toplevel_destroy(window->toplevel);
     if (window->xdg_surface)
