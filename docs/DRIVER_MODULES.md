@@ -138,7 +138,11 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   100); with a throwaway kernel whose queue holds 512 records it arrives
   complete and in order with the old and the new driver alike. The driver
   change keeps the device fed when seat0 is serviced late; the queue size is
-  a kernel change (an exported header).
+  a kernel change (an exported header): ObfuscationKernel
+  `fix/seat-input-queue` (module ABI 93 at merge) holds 512 records, and with
+  it the burst arrives complete and in order on all ten profiles, also when
+  the client reads 512 records at a time
+  (`docs/qualification/VIRTIO_INPUT_QUEUE.md`, round 2).
 - `ps2`: the i8042 keyboard (scan code set 1 to evdev codes) and mouse
   (standard three-byte packets set up on activation: REL_X, REL_Y, three
   buttons) as `ps2-keyboard0` and `ps2-mouse0`. On the PC the kernel lends

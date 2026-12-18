@@ -1,7 +1,9 @@
 # virtio-input event queue (`fix/virtio-input-queue`)
 
 Design: docs/DRIVER_MODULES.md (virtio-input). Receipts: ObfuscationEvidence
-`receipts/ObfuscationOS@afaa55b/fix/virtio-input-queue/`.
+`receipts/ObfuscationOS@afaa55b/fix/virtio-input-queue/` (round 1) and
+`receipts/ObfuscationOS@9362208/fix/virtio-input-queue/round2/` (round 2,
+against kernel `fix/seat-input-queue`).
 
 ## Change
 
@@ -56,6 +58,39 @@ With a 512-record queue (a one-line throwaway change, not proposed here),
 the burst arrives complete with either driver. The gate therefore passes
 only on a kernel whose seat0 queue holds a burst. The kernel change touches
 an exported header (a module ABI step).
+
+## Round 2: kernel `fix/seat-input-queue` (scope=hardware, QEMU emulated devices)
+
+ObfuscationKernel `fix/seat-input-queue` (df5bf52, on main 92d4885) raises
+seat0's input queue to 512 records, two full service passes of 256, and
+copies input reads out through a 64-record chunk instead of a queue-deep
+stack array. It changes an exported header: validated at module ABI 88, it
+takes ABI 93 at merge; UAPI stays 0.17.0. This branch needs no driver change
+for it.
+
+seatprobe's burst client now takes `--input-read-events=R` (1-512, default
+16) and reports the most records one read returned (`max_read`);
+`scripts/test_input_burst.py --read-events` passes it. With 512-record reads
+and a 100 ms spin the reads that drain the burst return more than one
+64-record kernel chunk, so the kernel's multi-chunk read path is exercised.
+
+At 9362208 against that kernel's debug SDKs, on all ten profiles (ppc with
+`--native-profile` and `--timeout 600`); every guest run below passed on its
+first try (host python3 crashes in build steps were rerun, as the receipts
+record):
+
+| Client spin, read size | Profiles | Received in order | Records dropped by the kernel | Largest read (records) |
+| --- | --- | --- | --- | --- |
+| 20 ms, 16 records (default) | i386 x86_64 aarch64 arm32 rv64 rv32 loongarch64 mips mips64 ppc | 100 / 100 on each | 0 | 16 |
+| 0, 16 records | the same ten | 100 / 100 on each | 0 | 16 |
+| 100 ms, 512 records | the same ten | 100 / 100 on each | 0 | 110-200 |
+
+The same runs pass `scripts/test_display_input.py` (the seat0 display and
+input gate) and `xmake qemu-distro --fs=simplefs --require-native` on all ten
+profiles. A first pass at 8419b61 (before the read-size option) gave the
+same 100 / 100 with no drops for 20 ms and 0 spins on all ten profiles. The
+burst gate therefore passes once the kernel change is merged;
+against kernel main's 64 records it fails as round 1 measured.
 
 ## Distribution lane
 
