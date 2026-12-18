@@ -5,7 +5,7 @@
  * and file handling with a fake file system. Built by tools/build_desktop.py
  * host (also with ASan/UBSan); tests/desktop/run_host_tests.py runs it.
  *
- *   unit_tests FONT_DIR
+ *   unit_tests FONT_DIR NAMES_TSV
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
@@ -14,7 +14,9 @@
 #include <string.h>
 
 #include "editor.h"
+#include "files.h"
 #include "gui.h"
+#include "logs.h"
 #include "view.h"
 #include "vt.h"
 
@@ -475,10 +477,302 @@ static void test_editor(gui_fontset *fonts)
     editor_free(&ed);
 }
 
+/* ---- Files with a fake file system ---- */
+
+struct fake_tree {
+    char names[16][96];
+    char dirs[16][96]; /* parent path of each name */
+    int directory[16];
+    int count;
+    char opened[256];
+    char log[512];
+};
+
+static int fake_index(struct fake_tree *tree, const char *path)
+{
+    for (int index = 0; index < tree->count; ++index) {
+        char full[256];
+        files_join(full, sizeof(full), tree->dirs[index], tree->names[index]);
+        if (!strcmp(full, path))
+            return index;
+    }
+    return -1;
+}
+
+static void split(const char *path, char *dir, char *name)
+{
+    const char *slash = strrchr(path, '/');
+    snprintf(name, 96, "%s", slash + 1);
+    snprintf(dir, 96, "%.*s", (int)(slash == path ? 1 : slash - path), path);
+}
+
+static int fake_add(struct fake_tree *tree, const char *path, int directory)
+{
+    if (fake_index(tree, path) >= 0)
+        return EEXIST;
+    if (strlen(strrchr(path, '/') + 1) > 31)
+        return ENAMETOOLONG; /* the fake has the old kernel's limit */
+    split(path, tree->dirs[tree->count], tree->names[tree->count]);
+    tree->directory[tree->count++] = directory;
+    return 0;
+}
+
+static int fake_list(void *context, const char *path, files_entry **entries, size_t *count)
+{
+    struct fake_tree *tree = context;
+    *entries = calloc(16, sizeof(files_entry));
+    *count = 0;
+    for (int index = 0; index < tree->count; ++index)
+        if (!strcmp(tree->dirs[index], path)) {
+            files_entry *entry = &(*entries)[(*count)++];
+            snprintf(entry->name, sizeof(entry->name), "%s", tree->names[index]);
+            entry->directory = tree->directory[index];
+            entry->size = tree->directory[index] ? 4096 : strlen(tree->names[index]);
+        }
+    return 0;
+}
+static int fake_copy(void *c, const char *from, const char *to)
+{
+    struct fake_tree *tree = c;
+    strcat(tree->log, "copy;");
+    return fake_index(tree, from) < 0 ? ENOENT : fake_add(tree, to, 0);
+}
+static int fake_rename(void *c, const char *from, const char *to)
+{
+    struct fake_tree *tree = c;
+    int index = fake_index(tree, from);
+    if (index < 0)
+        return ENOENT;
+    if (fake_index(tree, to) >= 0)
+        return EEXIST;
+    char dir[96], name[96];
+    split(to, dir, name);
+    if (strlen(name) > 31)
+        return ENAMETOOLONG;
+    snprintf(tree->names[index], 96, "%s", name);
+    strcat(tree->log, "rename;");
+    return 0;
+}
+static int fake_remove(void *c, const char *path, int directory)
+{
+    struct fake_tree *tree = c;
+    int index = fake_index(tree, path);
+    if (index < 0 || tree->directory[index] != directory)
+        return ENOENT;
+    tree->directory[index] = tree->directory[tree->count - 1];
+    memcpy(tree->names[index], tree->names[tree->count - 1], 96);
+    memcpy(tree->dirs[index], tree->dirs[tree->count - 1], 96);
+    --tree->count;
+    strcat(tree->log, "remove;");
+    return 0;
+}
+static int fake_mkdir(void *c, const char *path) { return fake_add(c, path, 1); }
+static int fake_open(void *c, const char *path)
+{
+    snprintf(((struct fake_tree *)c)->opened, 256, "%s", path);
+    return 0;
+}
+
+static void press_mod(files_app *app, uint32_t code, uint32_t mods)
+{
+    gui_key key;
+    gui_key_translate(code, mods, 1, &key);
+    files_key(app, &key);
+}
+
+static void test_files(gui_fontset *fonts)
+{
+    static struct fake_tree tree;
+    fake_add(&tree, "/root/notes.txt", 0);
+    fake_add(&tree, "/root/b.txt", 0);
+    fake_add(&tree, "/root/docs", 1);
+    fake_add(&tree, "/root/docs/inner.txt", 0);
+    files_io io = {.list = fake_list, .copy = fake_copy, .rename = fake_rename, .remove = fake_remove,
+                   .mkdir = fake_mkdir, .open = fake_open, .context = &tree};
+    static files_app app;
+    CHECK(files_init(&app, fonts, &io, 560, 420) == 0);
+    files_chdir(&app, "/root");
+    /* Folders first, then names in byte order; the name field follows the selection. */
+    CHECK(app.count == 3 && !strcmp(app.entries[0].name, "docs") && !strcmp(app.entries[1].name, "b.txt") &&
+          !strcmp(app.entries[2].name, "notes.txt"));
+    CHECK(!strcmp(app.name_entry->text, "docs") && !strcmp(app.message, "3 entries"));
+    press_mod(&app, 28, 0); /* Enter opens the folder */
+    CHECK(!strcmp(app.cwd, "/root/docs") && app.count == 1);
+    press_mod(&app, 14, 0); /* Backspace: the parent */
+    CHECK(!strcmp(app.cwd, "/root") && app.count == 3);
+    press_mod(&app, 107, 0); /* End: notes.txt */
+    CHECK(!strcmp(app.name_entry->text, "notes.txt"));
+    press_mod(&app, 28, 0);
+    CHECK(!strcmp(tree.opened, "/root/notes.txt") && strstr(app.message, "in the editor"));
+    /* Copy to the name field's text. */
+    gui_set_text(app.name_entry, "copy.txt");
+    press_mod(&app, 63, 0); /* F5 */
+    CHECK(app.count == 4 && !strcmp(app.message, "Copied to copy.txt") && !strcmp(app.entries[app.list->selected].name, "copy.txt"));
+    gui_set_text(app.name_entry, "copy.txt");
+    press_mod(&app, 63, 0);
+    CHECK(!strcmp(app.message, "The new name is the same"));
+    gui_set_text(app.name_entry, "b.txt");
+    press_mod(&app, 63, 0);
+    CHECK(!strcmp(app.message, "Copy failed (errno 17)"));
+    /* Rename the selection; a name the fake refuses as too long. */
+    gui_set_text(app.name_entry, "renamed.txt");
+    press_mod(&app, 60, 0); /* F2 */
+    CHECK(!strcmp(app.message, "Renamed to renamed.txt") && fake_index(&tree, "/root/renamed.txt") >= 0);
+    gui_set_text(app.name_entry, "a-name-that-is-longer-than-31-bytes.txt");
+    press_mod(&app, 60, 0);
+    CHECK(!strcmp(app.message, "Rename failed (errno 36)"));
+    /* Delete asks once; moving the selection cancels the question. */
+    int before = tree.count;
+    press_mod(&app, 111, 0);
+    CHECK(strstr(app.message, "Press Delete again") && tree.count == before);
+    press_mod(&app, 103, 0);
+    press_mod(&app, 108, 0);
+    press_mod(&app, 111, 0);
+    CHECK(tree.count == before);
+    press_mod(&app, 111, 0);
+    CHECK(tree.count == before - 1 && !strncmp(app.message, "Deleted ", 8));
+    /* A new folder from the name field (F7); a slash is refused. */
+    gui_set_text(app.name_entry, "archive");
+    press_mod(&app, 65, 0);
+    CHECK(!strcmp(app.message, "Created folder archive") && app.entries[app.list->selected].directory);
+    gui_set_text(app.name_entry, "a/b");
+    press_mod(&app, 65, 0);
+    CHECK(strstr(app.message, "without /") != NULL);
+    char joined[16];
+    CHECK(files_join(joined, sizeof(joined), "/", "x") == 0 && !strcmp(joined, "/x"));
+    CHECK(files_join(joined, sizeof(joined), "/a-long-directory", "x") == -1);
+    uint32_t *pixels = calloc(560 * 420, 4);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 560, 420, 560);
+    files_draw(&app, &canvas);
+    uint32_t digest = gui_canvas_digest(&canvas);
+    files_draw(&app, &canvas);
+    CHECK(digest == gui_canvas_digest(&canvas));
+    press_mod(&app, 16, GUI_MOD_CTRL);
+    CHECK(app.quit);
+    free(pixels);
+    files_free(&app);
+}
+
+/* ---- Logs with fake files ---- */
+
+struct fake_logs {
+    const char *path;
+    char data[512];
+    int reads, sizes;
+};
+
+static int fake_size(void *context, const char *path, unsigned long long *size)
+{
+    struct fake_logs *logs = context;
+    ++logs->sizes;
+    if (strcmp(path, logs->path))
+        return ENOENT;
+    *size = strlen(logs->data);
+    return 0;
+}
+
+static int fake_read(void *context, const char *path, char **data, size_t *length)
+{
+    struct fake_logs *logs = context;
+    ++logs->reads;
+    if (strcmp(path, logs->path))
+        return ENOENT;
+    *length = strlen(logs->data);
+    *data = malloc(*length + 1);
+    memcpy(*data, logs->data, *length + 1);
+    return 0;
+}
+
+static void test_logs(gui_fontset *fonts)
+{
+    char out[256];
+    /* A record as apps/logging/protocol.c writes it: "hi" from pid 0x2a. */
+    const char *record = "OKLR1 0000000000000007 00000000000004d2 0000002a 00000000 00000000 002 6869 #0badc0de";
+    CHECK(logs_decode_line(record, strlen(record), out, sizeof(out)) &&
+          !strcmp(out, "#7  1.234s  pid 42: hi"));
+    const char *base = "OKLB1 0000000000000003 #01234567";
+    logs_decode_line(base, strlen(base), out, sizeof(out));
+    CHECK(!strcmp(out, "-- log continues after record #3 --"));
+    logs_decode_line("plain\ttext\x01", 11, out, sizeof(out));
+    CHECK(!strcmp(out, "plain text."));
+    static struct fake_logs fake = {.path = "/var/log/system.log"};
+    snprintf(fake.data, sizeof(fake.data), "%s\nline two\n", record);
+    logs_io io = {.size = fake_size, .read = fake_read, .context = &fake};
+    static logs_app app;
+    CHECK(logs_init(&app, fonts, &io, 600, 420) == 0);
+    CHECK(app.source_count == 3 && logs_add_file(&app, "/tmp/gate.log") == 3);
+    logs_select(&app, 0);
+    CHECK(app.line_count == 0 && strstr(app.status->text, "Kernel log unavailable") && fake.sizes == 3);
+    logs_select(&app, 1);
+    CHECK(app.line_count == 2 && !strcmp(app.lines[0], "#7  1.234s  pid 42: hi") && fake.reads == 1);
+    /* Follow: an unchanged size is not reread; growth is. */
+    logs_tick(&app);
+    CHECK(fake.reads == 1);
+    strcat(fake.data, "line three\n");
+    logs_tick(&app);
+    CHECK(fake.reads == 2 && app.line_count == 3 && !strcmp(app.lines[2], "line three"));
+    gui_key key;
+    gui_key_translate(33, GUI_MOD_CTRL, 1, &key); /* Ctrl+F: follow off */
+    logs_key(&app, &key);
+    strcat(fake.data, "line four\n");
+    logs_tick(&app);
+    CHECK(!app.follow && app.line_count == 3);
+    gui_key_translate(19, GUI_MOD_CTRL, 1, &key); /* Ctrl+R */
+    logs_key(&app, &key);
+    CHECK(app.line_count == 4);
+    /* Selecting another source in the list switches to it. */
+    gui_focus(&app.ui, app.sources);
+    gui_key_translate(108, 0, 1, &key);
+    logs_key(&app, &key);
+    CHECK(app.current == 2 && strstr(app.status->text, "not present"));
+    uint32_t *pixels = calloc(600 * 420, 4);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 600, 420, 600);
+    logs_draw(&app, &canvas);
+    uint32_t digest = gui_canvas_digest(&canvas);
+    logs_draw(&app, &canvas);
+    CHECK(digest == gui_canvas_digest(&canvas));
+    free(pixels);
+    logs_free(&app);
+}
+
+static void test_names(const char *registry_path)
+{
+    char *text = NULL;
+    size_t length = 0;
+    CHECK(gui_read_file(registry_path, 65536, &text, &length) == 0);
+    CHECK(gui_names_parse(text) == 0);
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
+    CHECK(!strcmp(gui_display_name("terminal", "x"), "超级装端") && !strcmp(gui_display_name("logs", "x"), "小呓"));
+    gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
+    CHECK(!strcmp(gui_display_name("editor", "x"), "Amnesia") && !strcmp(gui_display_name("shell", "x"), "Painted Skin"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    CHECK(!strcmp(gui_display_name("files", "x"), "文件管理器") && !strcmp(gui_display_name("linux", "x"), "Linux 兼容层"));
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    CHECK(!strcmp(gui_display_name("tasks", "x"), "Task Manager") && !strcmp(gui_display_name("nope", "fallback"), "fallback"));
+    /* Every entry has five fields; every user-visible id the round names exists. */
+    static const char *const ids[] = {"shell", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown",
+                                      "terminal", "editor", "files", "settings", "tasks", "logs", "statusbar",
+                                      "greeter", "native", "linux", "session-switch"};
+    for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); ++index)
+        CHECK(strcmp(gui_display_name(ids[index], "missing"), "missing"));
+    CHECK(gui_names_parse("bad\tline\n") != 0);
+    CHECK(gui_names_parse("id\ta\tb\tc\t\n") != 0);
+    free(text);
+    gui_name_style style = GUI_NAMES_FUN;
+    gui_locale locale = GUI_LOCALE_EN;
+    int locale_set = 0;
+    CHECK(gui_settings_parse("# c\nnames = plain\n locale=zh \n", &style, &locale, &locale_set) == 0 &&
+          style == GUI_NAMES_PLAIN && locale == GUI_LOCALE_ZH && locale_set);
+    CHECK(gui_settings_parse("names = loud\n", &style, &locale, &locale_set) != 0);
+    CHECK(gui_settings_parse("other = 1\n", &style, &locale, &locale_set) == 0 && !locale_set);
+}
+
 int main(int argc, char **argv)
 {
-    if (argc != 2) {
-        fprintf(stderr, "usage: unit_tests FONT_DIR\n");
+    if (argc != 3) {
+        fprintf(stderr, "usage: unit_tests FONT_DIR NAMES_TSV\n");
         return 2;
     }
     gui_fontset *ui = gui_open_ui_fonts(argv[1], 15), *mono = gui_open_mono_fonts(argv[1], 14);
@@ -495,6 +789,9 @@ int main(int argc, char **argv)
     test_text(ui, mono);
     test_terminal_view(ui, mono);
     test_editor(ui);
+    test_files(ui);
+    test_logs(ui);
+    test_names(argv[2]);
     gui_fontset_close(ui);
     gui_fontset_close(mono);
     printf("desktop unit tests: %d checks, %d failures\n", checks, failures);

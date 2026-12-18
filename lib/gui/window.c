@@ -11,6 +11,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -45,6 +46,8 @@ struct gui_window {
     struct shm_buffer buffers[2];
     int width, height;
     int configured, redraw, frame_due, quit, status;
+    int timer_ms;
+    struct timespec timer_due;
     unsigned frames;
     uint32_t pending_digest;
     uint32_t mods;
@@ -435,6 +438,20 @@ void gui_window_unwatch(gui_window *window, int fd)
 
 void gui_window_redraw(gui_window *window) { window->redraw = 1; }
 
+void gui_window_set_timer(gui_window *window, int interval_ms)
+{
+    window->timer_ms = interval_ms;
+    if (interval_ms <= 0)
+        return;
+    clock_gettime(CLOCK_MONOTONIC, &window->timer_due);
+    window->timer_due.tv_sec += interval_ms / 1000;
+    window->timer_due.tv_nsec += (long)(interval_ms % 1000) * 1000000L;
+    if (window->timer_due.tv_nsec >= 1000000000L) {
+        window->timer_due.tv_nsec -= 1000000000L;
+        ++window->timer_due.tv_sec;
+    }
+}
+
 void gui_window_set_title(gui_window *window, const char *title)
 {
     xdg_toplevel_set_title(window->toplevel, title);
@@ -469,7 +486,15 @@ int gui_window_run(gui_window *window)
             fds[1 + index] = window->watched[index];
             fds[1 + index].revents = 0;
         }
-        int ready = poll(fds, (nfds_t)(1 + count), -1);
+        int timeout = -1;
+        if (window->timer_ms > 0) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            long long left = (window->timer_due.tv_sec - now.tv_sec) * 1000LL +
+                             (window->timer_due.tv_nsec - now.tv_nsec) / 1000000LL;
+            timeout = left < 0 ? 0 : left > 60000 ? 60000 : (int)left;
+        }
+        int ready = poll(fds, (nfds_t)(1 + count), timeout);
         if (ready < 0) {
             wl_display_cancel_read(window->display);
             if (errno == EINTR)
@@ -487,6 +512,16 @@ int gui_window_run(gui_window *window)
         for (int index = 0; index < count && !window->quit; ++index)
             if (fds[1 + index].revents && window->handlers.ready)
                 window->handlers.ready(window->user, fds[1 + index].fd, fds[1 + index].revents);
+        if (window->timer_ms > 0 && !window->quit) {
+            struct timespec now;
+            clock_gettime(CLOCK_MONOTONIC, &now);
+            if (now.tv_sec > window->timer_due.tv_sec ||
+                (now.tv_sec == window->timer_due.tv_sec && now.tv_nsec >= window->timer_due.tv_nsec)) {
+                gui_window_set_timer(window, window->timer_ms);
+                if (window->handlers.timer)
+                    window->handlers.timer(window->user);
+            }
+        }
     }
     return window->status;
 }

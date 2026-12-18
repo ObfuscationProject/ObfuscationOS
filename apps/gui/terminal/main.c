@@ -13,7 +13,7 @@
  *
  * Markers (scripts/test_desktop_apps.py and the hosted reference renderer,
  * tests/desktop/reference.c, replay them):
- *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH
+ *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH title=HEX
  *   OK_TERM pty offset=O hex=...          every chunk read from the master
  *   OK_TERM frame=N consumed=B view=V cursor=X,Y digest=0x...
  *                                         a presented frame and the bytes it shows
@@ -49,6 +49,7 @@ struct terminal {
     int master;
     pid_t child;
     int scrollback, font_size;
+    const char *default_title; /* the registry's name for "terminal" */
     /* the frame being presented: what draw() showed */
     unsigned long long drawn_bytes;
     int drawn_view, drawn_x, drawn_y;
@@ -66,7 +67,7 @@ static int fail(const char *step)
 
 static const char *title_of(const struct terminal *terminal)
 {
-    return terminal->term.title[0] ? terminal->term.title : "Terminal";
+    return terminal->term.title[0] ? terminal->term.title : terminal->default_title;
 }
 
 static void append_report(struct terminal *terminal, const char *line)
@@ -270,10 +271,12 @@ static pid_t spawn(struct terminal *terminal, char **program)
     }
     int flags = fcntl(terminal->master, F_GETFL);
     fcntl(terminal->master, F_SETFL, flags | O_NONBLOCK);
-    gui_report("OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s\n",
+    char title_hex[2 * 96 + 1];
+    gui_hex(title_hex, terminal->default_title, strlen(terminal->default_title) < 96 ? strlen(terminal->default_title) : 96);
+    gui_report("OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s title=%s\n",
                terminal->term.cols, terminal->term.rows, terminal->font_size, terminal->view.cell_width,
                terminal->view.cell_height,
-               terminal->view.width, terminal->view.height, (int)child, program[0], name);
+               terminal->view.width, terminal->view.height, (int)child, program[0], name, title_hex);
     return child;
 }
 
@@ -317,7 +320,8 @@ int main(int argc, char **argv)
         return fail("memory");
     gui_window_handlers handlers = {.draw = draw, .key = key, .ready = ready, .presented = presented,
                                     .close = close_request};
-    terminal.window = gui_window_open("Terminal", "org.obfuscationos.terminal", terminal.view.width,
+    terminal.default_title = gui_display_name("terminal", "Terminal");
+    terminal.window = gui_window_open(terminal.default_title, "org.obfuscationos.terminal", terminal.view.width,
                                       terminal.view.height, &handlers, &terminal);
     if (!terminal.window)
         return fail("window");

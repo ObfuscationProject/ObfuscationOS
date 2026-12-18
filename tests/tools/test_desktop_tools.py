@@ -133,7 +133,8 @@ class AdmissionTests(unittest.TestCase):
 
 
 TERMINAL = (
-    "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0\n"
+    "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0 "
+    "title=506f736572\n"
     "OK_TERM pty offset=0 hex=2320\n"
     "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
     "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 digest=0x0000abcd\n"
@@ -147,7 +148,8 @@ TERMINAL = (
 class MarkerTests(unittest.TestCase):
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
-        self.assertEqual(script, ["terminal 80 18 14", "pty 2320", "frame 1 2 0 0000abcd", "pty e4b8ad41",
+        self.assertEqual(summary["title"], "Poser")
+        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd", "pty e4b8ad41",
                                   "frame 2 6 0 12345678"])
         self.assertEqual(summary["pty_bytes"], 6)
         row = summary["screen"][0]
@@ -193,6 +195,45 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(ds.compare_window(screen, window, 0, 0), 4)
         self.assertEqual(ds.compare_window(screen, window, 3, 2), 4)
         self.assertEqual(ds.fnv1a(b"a"), 0xE40C292C)
+
+
+class RegistryTests(unittest.TestCase):
+    def test_registry_entries(self):
+        lines = [line for line in build_desktop.NAMES.read_text(encoding="utf-8").splitlines()
+                 if line and not line.startswith("#")]
+        entries = [line.split("\t") for line in lines]
+        self.assertTrue(all(len(entry) == 5 and all(entry) for entry in entries))
+        ids = [entry[0] for entry in entries]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue({"shell", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
+                         "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
+                         "session-switch"} <= set(ids))
+        cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
+        for entry in entries:
+            for field in entry[1:]:
+                self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
+        naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
+        for entry in entries:
+            self.assertIn(f"| {entry[0]} | {entry[1]} / {entry[2]} | {entry[3]} / {entry[4]} |", naming)
+
+    def test_app_script(self):
+        text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74\n"
+                "OK_FILES io=list path=2f726f6f74 result=0 count=1 data=6620332061\n"
+                "OK_FILES frame=1 events=0 entries=1 selected=0 digest=0x00000001\n"
+                "OK_FILES ev=1 key=63 mods=0 pressed=1\n"
+                "OK_FILES io=copy path=2f61 to=2f62 result=0\n"
+                "OK_LOGS ev=9 tick\n")
+        script, summary = ds.app_script(text, "OK_FILES")
+        self.assertEqual(script, ["files 560 420 15", "open 2f726f6f74", "list 0 6620332061", "frame 1 0 00000001",
+                                  "key 63 0 1", "op 0"])
+        self.assertEqual(summary["io"][1], {"op": "copy", "path": "/a", "to": "/b", "result": 0})
+        logs = ("OK_LOGS ready window=600x420 font=14 files=2f61\nOK_LOGS ev=1 select=3\n"
+                "OK_LOGS io=size path=2f61 result=0 size=5\nOK_LOGS io=read path=2f61 result=0 bytes=1 data=61\n"
+                "OK_LOGS ev=2 tick\nOK_LOGS frame=1 events=2 source=3 lines=1 digest=0x00000002\n")
+        script, _ = ds.app_script(logs, "OK_LOGS")
+        self.assertEqual(script, ["logs 600 420 14", "open 2f61", "select 3", "size 0 5", "read 0 61", "tick",
+                                  "frame 1 2 00000002"])
+        self.assertEqual(ds.client_digests(text + logs), {"00000001", "00000002"})
 
 
 if __name__ == "__main__":

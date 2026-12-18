@@ -58,49 +58,13 @@ static int real_load(void *context, const char *path, char **data, size_t *lengt
     (void)context;
     char path_hex[2 * 512 + 1];
     report_path(path_hex, path);
-    int error = 0;
     char *buffer = NULL;
     size_t used = 0;
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) {
-        error = errno;
-    } else {
-        size_t capacity = 0;
-        for (;;) {
-            if (used == capacity) {
-                if (capacity >= EDITOR_MAX_DOCUMENT) {
-                    error = EFBIG;
-                    break;
-                }
-                size_t grown = capacity ? capacity * 2 : 4096;
-                char *next = realloc(buffer, grown + 1);
-                if (!next) {
-                    error = ENOMEM;
-                    break;
-                }
-                buffer = next;
-                capacity = grown;
-            }
-            ssize_t got = read(fd, buffer + used, capacity - used);
-            if (got < 0) {
-                if (errno == EINTR)
-                    continue;
-                error = errno;
-                break;
-            }
-            if (got == 0)
-                break;
-            used += (size_t)got;
-        }
-        close(fd);
-    }
+    int error = gui_read_file(path, EDITOR_MAX_DOCUMENT, &buffer, &used);
     if (error) {
-        free(buffer);
         gui_report("OK_EDIT io=load path=%s result=%d bytes=0 fnv=0x%08x data=-\n", path_hex, error, gui_fnv1a("", 0));
         return error;
     }
-    if (!buffer)
-        buffer = calloc(1, 1);
     if (used <= DATA_REPORT_LIMIT) {
         char *hex = malloc(2 * used + 1);
         if (hex) {
@@ -118,70 +82,12 @@ static int real_load(void *context, const char *path, char **data, size_t *lengt
     return 0;
 }
 
-static int write_all(int fd, const char *data, size_t length)
-{
-    while (length) {
-        ssize_t wrote = write(fd, data, length);
-        if (wrote < 0) {
-            if (errno == EINTR)
-                continue;
-            return errno;
-        }
-        data += wrote;
-        length -= (size_t)wrote;
-    }
-    return 0;
-}
-
-/* The durable save: temporary file, fsync, close, rename, directory fsync. */
-static int durable_save(const char *path, const char *data, size_t length)
-{
-    char temporary[600], directory[512];
-    if (snprintf(temporary, sizeof(temporary), "%s.wledit-tmp", path) >= (int)sizeof(temporary))
-        return ENAMETOOLONG;
-    snprintf(directory, sizeof(directory), "%s", path);
-    char *slash = strrchr(directory, '/');
-    if (!slash)
-        snprintf(directory, sizeof(directory), ".");
-    else if (slash == directory)
-        directory[1] = 0;
-    else
-        *slash = 0;
-    int fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    if (fd < 0 && errno == EEXIST) {
-        /* A temporary left by an interrupted save of this editor. */
-        if (unlink(temporary))
-            return errno;
-        fd = open(temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-    }
-    if (fd < 0)
-        return errno;
-    int error = write_all(fd, data, length);
-    if (!error && fsync(fd))
-        error = errno;
-    if (close(fd) && !error)
-        error = errno;
-    if (!error && rename(temporary, path))
-        error = errno;
-    if (error) {
-        unlink(temporary);
-        return error;
-    }
-    int dir = open(directory, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir < 0)
-        return errno;
-    if (fsync(dir))
-        error = errno;
-    close(dir);
-    return error;
-}
-
 static int real_save(void *context, const char *path, const char *data, size_t length)
 {
     (void)context;
     char path_hex[2 * 512 + 1];
     report_path(path_hex, path);
-    int error = durable_save(path, data, length);
+    int error = gui_durable_write(path, data, length);
     gui_report("OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n", path_hex, error, (unsigned long)length,
                gui_fnv1a(data, length));
     return error;
@@ -276,7 +182,7 @@ int main(int argc, char **argv)
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
                                     .presented = presented, .close = close_request};
-    app.window = gui_window_open("Editor", "org.obfuscationos.editor", width, height, &handlers, &app);
+    app.window = gui_window_open(gui_display_name("editor", "Text Editor"), "org.obfuscationos.editor", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
     char path_hex[2 * 512 + 1];

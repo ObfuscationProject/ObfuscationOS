@@ -58,6 +58,11 @@ SAMPLE = "/usr/share/desktop-apps/cjk-sample.txt"
 # AF_UNIX pathname sockets live only in the kernel's RAM namespace; on the
 # ext4 root /tmp is ext4 and /run is the RAM directory (docs/DESKTOP_APPS.md).
 COMPOSITOR = "/bin/compositor --runtime-dir /run/wayland --exit-with-client --"
+# With fix/ext4-names-and-sockets AF_UNIX sockets also bind on ext4: the file
+# manager's session puts the compositor's socket on the durable root.
+COMPOSITOR_EXT4 = "/bin/compositor --runtime-dir /tmp/wayland-ext4 --exit-with-client --"
+LONG_NAME = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
+FOLLOW_LOG = "/tmp/gate-follow.log"
 DOCUMENT = "/root/notes.txt"
 CONTENT = "Hello durable desktop\nLine 2: 42"
 SAMPLE_FIRST = "中文显示测试 ABC"
@@ -101,14 +106,18 @@ class Guest:
                 raise RuntimeError(f"timeout waiting for {what} ({self.label})")
             self.pump(0.1)
 
-    def settle(self, quiet: float = 1.5) -> None:
-        last, stamp = len(self.serial), time.monotonic()
+    def settle(self, quiet: float = 1.5, marker: str | None = None) -> None:
+        """Until no serial output (with `marker`: no new marker line; wllogs
+        reports its follow ticks forever) for `quiet` seconds."""
+        def progress() -> int:
+            return self.serial.count(marker.encode()) if marker else len(self.serial)
+        last, stamp = progress(), time.monotonic()
         while time.monotonic() - stamp < quiet:
             if time.monotonic() >= self.deadline:
                 raise RuntimeError(f"timeout settling ({self.label})")
             self.pump(0.1)
-            if len(self.serial) != last:
-                last, stamp = len(self.serial), time.monotonic()
+            if progress() != last:
+                last, stamp = progress(), time.monotonic()
 
     def shell(self, line: str) -> None:
         self.start = len(self.serial)
@@ -145,11 +154,22 @@ class Guest:
             if client == "terminal":
                 self.tap(qcode, "shift" if shift else None, ("OK_TERM key=", 1))
             else:
-                self.tap(qcode, "shift" if shift else None, ("OK_EDIT ev=", 4 if shift else 2))
+                marker = "OK_FILES ev=" if client == "files" else "OK_EDIT ev="
+                self.tap(qcode, "shift" if shift else None, (marker, 4 if shift else 2))
 
-    def chord(self, qcode: str, modifier: str) -> None:
-        """An editor shortcut (four key events)."""
-        self.tap(qcode, modifier, ("OK_EDIT ev=", 4))
+    def chord(self, qcode: str, modifier: str, client: str = "editor") -> None:
+        """A shortcut (four key events)."""
+        self.tap(qcode, modifier, ("OK_FILES ev=" if client == "files" else "OK_EDIT ev=", 4))
+
+    def pointer(self, dx: int, dy: int) -> None:
+        self.qmp.command("input-send-event", device="gpu0",
+                         events=[{"type": "rel", "data": {"axis": "x", "value": dx}},
+                                 {"type": "rel", "data": {"axis": "y", "value": dy}}])
+
+    def click(self) -> None:
+        for down in (True, False):
+            self.qmp.command("input-send-event", device="gpu0",
+                             events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
 
     def screendump(self, name: str) -> Path:
         time.sleep(0.3)  # let QEMU refresh the console surface after the flush
@@ -179,30 +199,34 @@ def boot(guest: Guest) -> dict:
     return {"replayed": int(match.group(1)), "orphans": int(match.group(2))}
 
 
-def session_window(text: str, title: str) -> dict:
-    mapped = [m for m in ds.MAPPED.finditer(text) if m.group(1) == title]
+def session_window(text: str, app: str) -> dict:
+    mapped = [m for m in ds.MAPPED.finditer(text) if m.group(2) == f"org.obfuscationos.{app}"]
     if not mapped:
-        raise RuntimeError(f"the compositor did not map the {title} window")
+        raise RuntimeError(f"the compositor did not map the {app} window")
     m = mapped[-1]
     return {"x": int(m.group(3)), "y": int(m.group(4)), "width": int(m.group(5)), "height": int(m.group(6))}
 
 
-def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str) -> dict:
+def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str | None = None) -> dict:
     """Replay the session so far; the screendump's window must equal the
-    reference's last frame and every reported frame must match."""
-    guest.settle()
+    reference's last frame and every reported frame must match. The window
+    is found by the client's app_id (its title is a display name)."""
+    marker = {"files": "OK_FILES", "logs": "OK_LOGS"}.get(kind)
+    guest.settle(marker=marker + " frame=" if marker else None)
     text = guest.view()
-    script, summary = (ds.terminal_script if kind == "terminal" else ds.editor_script)(text)
+    if marker:
+        script, summary = ds.app_script(text, marker)
+    else:
+        script, summary = (ds.terminal_script if kind == "terminal" else ds.editor_script)(text)
     replay = ds.run_reference(reference["tool"], reference["fonts"], script, guest.out, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise RuntimeError(f"{name}: reference replay: {replay['output'][-800:]}")
-    window = session_window(text, title)
+    window = session_window(text, kind)
     dump = guest.screendump(name)
     differing = ds.compare_window(read_ppm(dump), read_ppm(replay["ppm"]), window["x"], window["y"])
     if differing:
         raise RuntimeError(f"{name}: the screendump's window differs from the reference in {differing} pixels")
-    digests = {frame["digest"] for frame in summary["frames"]}
-    compositor = ds.compositor_matches(text, digests)
+    compositor = ds.compositor_matches(text, ds.client_digests(text))
     if compositor["unmatched"] or not compositor["matched"]:
         raise RuntimeError(f"{name}: compositor window digests not reported by the client: {compositor}")
     return {"frames": replay["frames"], "window": window, "screendump": dump.name, "compositor": compositor,
@@ -250,11 +274,131 @@ def terminal_session(guest: Guest, reference: dict) -> dict:
     ink = cjk_ink(guest.out / second["screendump"], second["window"], cell)
     if not all(width > cell[0] for width in ink):
         raise RuntimeError(f"an ideograph's ink is not wider than one cell: {ink}")
+    title = session_window_title(guest.view(), "terminal")
+    if title != "Poser":
+        raise RuntimeError(f"the terminal's default (fun, en) title is {title!r}")
     guest.type("exit\n", "terminal")
     guest.until(lambda: "OK_TERM child=exited status=0" in guest.view(), "the shell's exit")
     end = end_session(guest, "OK_TERM exit=0")
     return {"checkpoints": {"desk42": strip(first), "cjk": strip(second)}, "cjk_row": line, "fullwidth_row": full,
             "ink_widths": ink, "pty_bytes": second["summary"]["pty_bytes"], **end}
+
+
+def session_window_title(text: str, app: str) -> str:
+    mapped = [m for m in ds.MAPPED.finditer(text) if m.group(2) == f"org.obfuscationos.{app}"]
+    if not mapped:
+        raise RuntimeError(f"the compositor did not map the {app} window")
+    return mapped[-1].group(1)
+
+
+def files_session(guest: Guest, reference: dict) -> dict:
+    """wlfiles on /root over a compositor socket on ext4: copy notes.txt,
+    rename the copy to a 54-byte name, make and delete a folder, open
+    notes.txt in wledit (a second client) and come back."""
+    guest.shell(f"{COMPOSITOR_EXT4} /bin/wlfiles /root")
+    guest.until(lambda: "OK_FILES ready" in guest.view() and "OK_FILES frame=" in guest.view(), "wlfiles' first frame")
+    guest.settle(marker="OK_FILES frame=")
+
+    def name_field(old: str, new: str):
+        guest.chord("n", "ctrl", "files")
+        for _ in old:
+            guest.tap("backspace", None, ("OK_FILES ev=", 2))
+        guest.type(new, "files")
+
+    def io(op: str) -> list[dict]:
+        return [entry for entry in ds.app_script(guest.view(), "OK_FILES")[1]["io"] if entry["op"] == op]
+
+    name_field("notes.txt", "scratch.txt")
+    guest.tap("f5", None, ("OK_FILES ev=", 2))
+    guest.until(lambda: io("copy"), "the copy")
+    name_field("scratch.txt", LONG_NAME)
+    guest.tap("f2", None, ("OK_FILES ev=", 2))
+    guest.until(lambda: io("rename"), "the rename")
+    name_field(LONG_NAME, "archive")
+    guest.tap("f7", None, ("OK_FILES ev=", 2))
+    guest.until(lambda: io("mkdir"), "the new folder")
+    guest.tap("esc", None, ("OK_FILES ev=", 2))
+    guest.tap("home", None, ("OK_FILES ev=", 2))      # archive/ (folders first)
+    guest.tap("delete", None, ("OK_FILES ev=", 2))
+    guest.tap("delete", None, ("OK_FILES ev=", 2))
+    guest.until(lambda: io("remove"), "the delete")
+    worked = checkpoint(guest, "files", "files-operations", reference)
+    results = {op: [entry["result"] for entry in io(op)] for op in ("copy", "rename", "mkdir", "remove")}
+    if results != {"copy": [0], "rename": [0], "mkdir": [0], "remove": [0]}:
+        raise RuntimeError(f"file operations: {results}")
+    lists = [entry for entry in io("list") if entry["result"] == 0]
+    if not lists or lists[-1]["count"] != 2:
+        raise RuntimeError(f"the final listing of /root: {lists[-1:]}")
+    # notes.txt is the first file after the folder was deleted: open it.
+    guest.tap("home", None, ("OK_FILES ev=", 2))
+    guest.tap("ret", None, ("OK_FILES ev=", 2))
+    guest.until(lambda: io("open") and "OK_EDIT io=load" in guest.view(), "the editor started from Files")
+    load = re.search(r"OK_EDIT io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+)", guest.view())
+    if load.group(1) != "0" or int(load.group(2)) != len(CONTENT.encode()):
+        raise RuntimeError(f"the editor opened from Files loaded {load.group(0)}")
+    guest.until(lambda: "OK_EDIT frame=" in guest.view(), "the editor's frame")
+    guest.tap("q", "ctrl")                               # the editor has the keyboard
+    guest.until(lambda: "OK_EDIT exit=0" in guest.view(), "the editor's exit")
+    # Back to Files: the pointer to the screen's centre (inside the window), a click.
+    guest.pointer(-2000, -2000)
+    guest.pointer(320, 240)
+    before = guest.view().count("OK_FILES ev=")
+    guest.click()
+    guest.until(lambda: guest.view().count("OK_FILES ev=") >= before + 2, "the click on Files")
+    guest.tap("q", "ctrl", ("OK_FILES ev=", 0))
+    end = end_session(guest, "OK_FILES exit=0")
+    return {"operations": strip(worked), "results": results, "editor_load": int(load.group(2)),
+            "title": session_window_title(guest.view(), "files"), **end}
+
+
+def logs_session(guest: Guest, reference: dict) -> dict:
+    """wllogs following a file another process appends to, then the kernel
+    log source (not readable on this kernel: reported, not hidden)."""
+    guest.shell(f"/bin/sh -c 'i=0; while [ $i -lt 6 ]; do i=$((i+1)); echo gate-line-$i >> {FOLLOW_LOG}; "
+                f"sleep 1; done' &")
+    guest.until(lambda: "oksh> " in guest.view(), "the background writer")
+    guest.shell(f"{COMPOSITOR} /bin/wllogs --source 3 {FOLLOW_LOG}")
+    guest.until(lambda: "OK_LOGS ready" in guest.view() and "OK_LOGS frame=" in guest.view(), "wllogs' first frame")
+    guest.until(lambda: re.search(r"OK_LOGS frame=\d+ events=\d+ source=3 lines=6 ", guest.view()) is not None,
+                "all six followed lines")
+    followed = checkpoint(guest, "logs", "logs-follow", reference)
+    frames = [int(m) for m in re.findall(r"OK_LOGS frame=\d+ events=\d+ source=3 lines=(\d+) ", guest.view())]
+    # Up three times in the source list: the kernel log.
+    for _ in range(3):
+        guest.tap("up")
+        time.sleep(0.3)
+    guest.until(lambda: re.search(r"OK_LOGS frame=\d+ events=\d+ source=0 ", guest.view()) is not None,
+                "the kernel log source")
+    kernel = checkpoint(guest, "logs", "logs-kernel", reference)
+    reads = [entry for entry in ds.app_script(guest.view(), "OK_LOGS")[1]["io"] if entry["op"] == "read"]
+    kernel_readable = any(entry["result"] == 0 and entry["path"] in ("/dev/kmsg", "/proc/kmsg", "/tmp/kernel.log")
+                          for entry in reads)
+    guest.tap("q", "ctrl")
+    end = end_session(guest, "OK_LOGS exit=0")
+    return {"follow": strip(followed), "kernel": strip(kernel), "line_counts": sorted(set(frames)),
+            "kernel_log_readable": kernel_readable, "title": session_window_title(guest.view(), "logs"), **end}
+
+
+def names_check(guest: Guest, style: str, expected: str) -> dict:
+    """desktop-settings sets the name style (durably); a new window shows it."""
+    if style:
+        guest.shell(f"/bin/desktop-settings names {style}")
+        guest.until(lambda: re.search(r"OK_SETTINGS names=\S+ locale=\S+ path=\S+ result=\d+", guest.view())
+                    is not None, "desktop-settings")
+        setting = re.search(r"OK_SETTINGS names=(\S+) locale=\S+ path=\S+ result=(\d+)", guest.view())
+        if setting.groups() != (style, "0"):
+            raise RuntimeError(f"desktop-settings names {style}: {setting.group(0)}")
+        guest.until(lambda: guest.view().rfind("oksh> ") > guest.view().find("OK_SETTINGS"), "the prompt")
+    guest.shell(f"{COMPOSITOR} /bin/wllogs")
+    guest.until(lambda: any(m.group(2) == "org.obfuscationos.logs" for m in ds.MAPPED.finditer(guest.view())),
+                "the mapped log viewer")
+    title = session_window_title(guest.view(), "logs")
+    guest.until(lambda: "OK_LOGS frame=" in guest.view(), "its first frame")
+    guest.tap("q", "ctrl")
+    end_session(guest, "OK_LOGS exit=0")
+    if title != expected:
+        raise RuntimeError(f"with names={style or 'as stored'} the window title is {title!r}, expected {expected!r}")
+    return {"style": style or "stored", "title": title}
 
 
 def cjk_ink(path: Path, window: dict, cell: list[int]) -> list[int]:
@@ -341,8 +485,14 @@ def host_checks(disk: Path, out: Path) -> dict:
     # kernel replays at the next mount (boot 2), so only real errors fail.
     content = subprocess.run(["debugfs", "-R", f"cat {DOCUMENT}", str(disk)], capture_output=True)
     (out / "debugfs-notes.txt").write_bytes(content.stdout + content.stderr)
+    renamed = subprocess.run(["debugfs", "-R", f"cat /root/{LONG_NAME}", str(disk)], capture_output=True)
+    listing = subprocess.run(["debugfs", "-R", "ls -l /root", str(disk)], capture_output=True, text=True)
+    settings = subprocess.run(["debugfs", "-R", "cat /etc/okgui/settings.conf", str(disk)], capture_output=True,
+                              text=True)
+    (out / "debugfs-root.txt").write_text(listing.stdout + listing.stderr + settings.stdout + settings.stderr)
     return {"e2fsck_exit": fsck.returncode, "document_on_disk": content.stdout == CONTENT.encode(),
-            "document_bytes": len(content.stdout)}
+            "document_bytes": len(content.stdout), "long_name_on_disk": renamed.stdout == CONTENT.encode(),
+            "archive_gone": "archive" not in listing.stdout, "settings_on_disk": "names = plain" in settings.stdout}
 
 
 def main() -> int:
@@ -377,14 +527,20 @@ def main() -> int:
             result["boot1"]["terminal"] = terminal_session(guest, reference)
             result["boot1"]["write"] = write_session(guest, reference)
             result["boot1"]["reopen"] = reopen_session(guest, reference, cjk=True)
+            result["boot1"]["files"] = files_session(guest, reference)
+            result["boot1"]["logs"] = logs_session(guest, reference)
+            result["boot1"]["names"] = names_check(guest, "plain", "Logs")
             guest.stop()  # a power cut: no shutdown, no sync
             guest = None
             result["host"] = host_checks(disk, out)
-            if not result["host"]["document_on_disk"]:
+            if not all(result["host"][key] for key in ("document_on_disk", "long_name_on_disk", "archive_gone",
+                                                         "settings_on_disk")):
                 raise RuntimeError(f"debugfs does not read the saved document after the power cut: {result['host']}")
             guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")
             result["boot2"] = {"storage": boot(guest)}
             result["boot2"]["reopen"] = reopen_session(guest, reference, cjk=False)
+            # The plain style survived the power cut; switch back to fun.
+            result["boot2"]["names"] = [names_check(guest, "", "Logs"), names_check(guest, "fun", "Babble")]
             guest.stop()
             guest = None
             fsck = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True, text=True)
@@ -396,6 +552,9 @@ def main() -> int:
                       result["boot2"]["reopen"]["frames"])
             print(f"PASS scope=hardware arch={args.arch} terminal=desk42,cjk wide={b1['terminal']['cjk_row']['wide']} "
                   f"ink={','.join(map(str, b1['terminal']['ink_widths']))} editor=save,reopen,cjk durable=pass "
+                  f"files=copy,rename-long,mkdir,delete,open logs=follow{b1['logs']['line_counts'][-1]},"
+                  f"kernel-log={'yes' if b1['logs']['kernel_log_readable'] else 'unavailable'} "
+                  f"names=Poser>Logs>Logs>Babble "
                   f"replayed={result['boot2']['storage']['replayed']} frames={'+'.join(map(str, frames))} "
                   f"screendumps={len([p for p in out.glob('*.ppm') if not p.name.endswith('-reference.ppm')])}", flush=True)
             return 0

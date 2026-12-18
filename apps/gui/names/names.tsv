@@ -1,0 +1,23 @@
+# Display-name registry of ObfuscationOS (哄蒙计划), docs/NAMING.md and decision 0006.
+# One entry per line, five tab-separated fields:
+#   id	fun zh	fun en	plain zh	plain en
+# Binaries, commands and code identifiers stay English technical names; these
+# are display strings only. The English fun names are provisional.
+shell	画皮	Painted Skin	桌面	Desktop
+installer	无中生有	Ex Nihilo	安装器	Installer
+recovery	还魂模式	Revenant	恢复模式	Recovery
+pkg	暗度	Smuggler	包管理器	Package Manager
+repo	陈仓	Depot	软件仓库	Repository
+lockscreen	空城计	Empty Fort	锁屏	Lock Screen
+shutdown	走为上	Retreat	关机	Shut Down
+terminal	超级装端	Poser	终端	Terminal
+editor	被忘录	Amnesia	文本编辑器	Text Editor
+files	文件瞒家	Stash	文件管理器	Files
+settings	空治中心	Unruly	设置	Settings
+tasks	任误管理器	Shrug	任务管理器	Task Manager
+logs	小呓	Babble	日志	Logs
+statusbar	装态栏	Bluff	状态栏	Status Bar
+greeter	哄迎	Coax	登录	Login
+native	纯血	Pureblood	原生	Native
+linux	混血层	Halfblood	Linux 兼容层	Linux Compatibility
+session-switch	溜转	Slip	切换会话	Switch Session

@@ -108,7 +108,7 @@ opens the menu. The core (`editor.c`) is pure; file access goes through
 `editor_io`:
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
-- save: `PATH.wledit-tmp` created exclusively (a stale one from an
+- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
   interrupted save is removed first), written, `fsync`ed and closed, renamed
   over PATH, then the directory is opened and `fsync`ed. Success is reported
   only after all of that; a failure keeps the document modified and shows

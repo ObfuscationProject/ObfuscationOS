@@ -94,14 +94,17 @@ class Session:
                 raise AssertionError(f"timeout waiting for {what}:\n" + self.text()[-3000:])
             self.pump(0.1)
 
-    def settle(self, quiet: float = 0.8) -> None:
-        """Until no output arrived for `quiet` seconds."""
-        last = len(self.output)
+    def settle(self, quiet: float = 0.8, marker: str | None = None) -> None:
+        """Until no output (or, with `marker`, no new marker line: wllogs
+        reports its follow ticks forever) arrived for `quiet` seconds."""
+        def progress() -> int:
+            return self.output.count(marker.encode()) if marker else len(self.output)
+        last = progress()
         stamp = time.monotonic()
         while time.monotonic() - stamp < quiet:
             self.pump(0.1)
-            if len(self.output) != last:
-                last = len(self.output)
+            if progress() != last:
+                last = progress()
                 stamp = time.monotonic()
 
     def key(self, name: str, down: bool) -> None:
@@ -250,6 +253,108 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"write": first, "reopen": second, "fnv": f"0x{ds.fnv1a(content.encode()):08x}"}
 
 
+def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dict:
+    """Replay a wlfiles or wllogs session so far; the last dumped frame must
+    show the reference's last frame."""
+    session.settle(marker=marker + " frame=")
+    text = session.text()
+    script, summary = ds.app_script(text, marker)
+    replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
+    if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
+        raise AssertionError(f"{name}: replay failed: {replay['output']}")
+    window = ds.MAPPED.search(text)
+    differing = ds.compare_window(read_ppm(last_dump(session)), read_ppm(replay["ppm"]), int(window.group(3)),
+                                  int(window.group(4)))
+    if differing:
+        raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
+    return {"frames": replay["frames"], "events": summary["events"], "io": summary["io"]}
+
+
+def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    root = work / "tree"
+    (root / "docs").mkdir(parents=True)
+    (root / "notes.txt").write_text("Hello durable desktop\nLine 2: 42")
+    long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
+                                                     "--editor", str(tools["bin"] / "wledit"), str(root)], env)
+    session.until(lambda t: "OK_FILES ready" in t and "OK_FILES frame=" in t, "the file manager's first frame")
+    session.settle()
+    session.tap("end")                      # notes.txt (after the folder)
+    session.tap("n", "ctrl")
+    for _ in "notes.txt":
+        session.tap("backspace")
+    session.type("scratch.txt")
+    session.tap("f5")                       # copy
+    session.until(lambda t: "OK_FILES io=copy" in t, "the copy")
+    session.tap("n", "ctrl")
+    for _ in "scratch.txt":
+        session.tap("backspace")
+    session.type(long_name)
+    session.tap("f2")                       # rename the copy to a long name
+    session.until(lambda t: "OK_FILES io=rename" in t, "the rename")
+    session.tap("tab")
+    session.tap("tab")                      # name field -> Open ... back to the list
+    checkpoint = app_checkpoint(session, tools, "OK_FILES", "files")
+    text = session.text()
+    io = ds.app_script(text, "OK_FILES")[1]["io"]
+    if [entry["result"] for entry in io if entry["op"] in ("copy", "rename")] != [0, 0]:
+        raise AssertionError(f"files operations failed: {io}")
+    if sorted(p.name for p in root.iterdir()) != sorted(["docs", "notes.txt", long_name]) or \
+            (root / long_name).read_text() != "Hello durable desktop\nLine 2: 42":
+        raise AssertionError(f"tree after copy and rename: {sorted(p.name for p in root.iterdir())}")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_FILES exit=0" in t, "the file manager's exit")
+    code = session.finish()
+    title = ds.MAPPED.search(session.text()).group(1)
+    if code != 0:
+        raise AssertionError(f"files session ended with {code}")
+    return {"checkpoint": checkpoint, "title": title}
+
+
+def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    work.mkdir(parents=True)
+    log = work / "follow.log"
+    log.write_text("first line\n")
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wllogs"), "--font-dir", str(tools["fonts"]),
+                                                     "--interval", "200", "--source", "3", str(log)], env)
+    session.until(lambda t: "OK_LOGS ready" in t and "OK_LOGS frame=" in t, "the log viewer's first frame")
+    for index in range(2, 5):
+        with log.open("a") as stream:
+            stream.write(f"appended line {index}\n")
+        session.until(lambda t, index=index: re.search(rf"OK_LOGS frame=\d+ events=\d+ source=3 lines={index} ", t)
+                      is not None, f"line {index} followed")
+    checkpoint = app_checkpoint(session, tools, "OK_LOGS", "logs")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_LOGS exit=0" in t, "the log viewer's exit")
+    code = session.finish()
+    if code != 0:
+        raise AssertionError(f"logs session ended with {code}")
+    return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
+
+
+def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """desktop-settings flips fun and plain names; a new window shows them."""
+    work.mkdir(parents=True)
+    settings = work / "settings.conf"
+    titles = {}
+    for style in ("plain", "fun"):
+        run_env = dict(env, OKGUI_SETTINGS=str(settings))
+        out = subprocess.run([str(tools["bin"] / "desktop-settings"), "names", style], env=run_env,
+                             capture_output=True, text=True)
+        if out.returncode != 0 or f"OK_SETTINGS names={style}" not in out.stdout:
+            raise AssertionError(f"desktop-settings names {style}: {out.stdout}{out.stderr}")
+        session = Session(work / style, compositor, [str(tools["bin"] / "wllogs"), "--font-dir", str(tools["fonts"])],
+                          run_env)
+        session.until(lambda t: ds.MAPPED.search(t) is not None, "the mapped window")
+        titles[style] = ds.MAPPED.search(session.text()).group(1)
+        session.tap("q", "ctrl")
+        session.until(lambda t: "OK_LOGS exit=0" in t, "the exit")
+        session.finish()
+    if titles != {"plain": "Logs", "fun": "Babble"}:
+        raise AssertionError(f"window titles by style: {titles}")
+    return titles
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
@@ -277,21 +382,29 @@ def main() -> int:
         build = out / "build"
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference"}
-        unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"])], capture_output=True, text=True)
+        unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
+                               str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)
         (out / "unit.txt").write_text(unit.stdout + unit.stderr)
         counts = re.search(r"(\d+) checks, (\d+) failures", unit.stdout)
         if unit.returncode != 0 or not counts:
             raise AssertionError("unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
         env = {"PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
-               "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1"}
+               "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
+               "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),
+               "OKGUI_SETTINGS": str(out / "no-settings.conf")}
         compositor = out / "compositor/stage/bin/compositor"
         result["results"]["terminal"] = scenario_terminal(out / "terminal", compositor, tools, env)
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
+        result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
+        result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
         result["status"] = "passed"
         print(f"PASS scope=model desktop host tests: unit {counts.group(1)} checks, terminal "
               f"{result['results']['terminal']['frames']} frames, editor "
-              f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames")
+              f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames, files "
+              f"{result['results']['files']['checkpoint']['frames']} frames, logs "
+              f"{result['results']['logs']['checkpoint']['frames']} frames, titles {result['results']['names']}")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError, RuntimeError) as error:
         result["status"] = "failed"
         result["error"] = repr(error)

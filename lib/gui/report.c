@@ -7,7 +7,7 @@
 
 void gui_report(const char *format, ...)
 {
-    char line[4097];
+    static char line[32769];
     va_list arguments;
     va_start(arguments, format);
     int length = vsnprintf(line, sizeof(line), format, arguments);

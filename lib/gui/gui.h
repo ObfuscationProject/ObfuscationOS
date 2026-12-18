@@ -289,12 +289,49 @@ int gui_ui_wheel(gui_ui *ui, int x, int y, int steps);
 
 /* One marker line on standard output with a single write(2), so lines of
  * the compositor and its clients on the shared serial console do not
- * interleave. Lines longer than 4096 bytes are cut. */
+ * interleave. Lines longer than 32768 bytes are cut. */
 void gui_report(const char *format, ...) __attribute__((format(printf, 1, 2)));
 /* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
 void gui_hex(char *out, const void *data, size_t length);
 /* 32-bit FNV-1a of bytes (the digest of documents in reports). */
 uint32_t gui_fnv1a(const void *data, size_t length);
+
+/* ---- files (fileio.c) ---------------------------------------------------- */
+
+/* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
+ * errno value; *data is malloc'd and NUL-terminated. */
+int gui_read_file(const char *path, size_t limit, char **data, size_t *length);
+/* The durable replacement of `path`: a new PATH.okgui-tmp in the same
+ * directory, written, fsync'ed and closed, renamed over PATH, then the
+ * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
+int gui_durable_write(const char *path, const void *data, size_t length);
+/* fsync of the directory holding `path`. */
+int gui_sync_parent(const char *path);
+
+/* ---- display names (names.c, docs/NAMING.md) ------------------------------ */
+
+/* User-visible names come from the registry; binaries and identifiers stay
+ * technical. The settings file picks fun (default) or plain names and the
+ * locale; $OKGUI_NAMES and $OKGUI_SETTINGS replace the paths (tests). */
+#define GUI_NAMES_REGISTRY "/usr/share/okgui/names.tsv"
+#define GUI_SETTINGS "/etc/okgui/settings.conf"
+
+typedef enum { GUI_NAMES_FUN, GUI_NAMES_PLAIN } gui_name_style;
+typedef enum { GUI_LOCALE_EN, GUI_LOCALE_ZH } gui_locale;
+
+/* Loads the settings and registry (NULL: the default paths or environment);
+ * 0 or an errno value of the registry (names fall back then). */
+int gui_names_load(const char *registry, const char *settings);
+/* The display name of `id` in the configured style and locale, else
+ * `fallback`. Loads on first use. */
+const char *gui_display_name(const char *id, const char *fallback);
+gui_name_style gui_names_style(void);
+gui_locale gui_names_locale(void);
+/* For tests and tools: parse registry text, set the style and locale. */
+int gui_names_parse(const char *text);
+void gui_names_configure(gui_name_style style, gui_locale locale);
+/* Parse settings text; *locale_set tells whether it named a locale. */
+int gui_settings_parse(const char *text, gui_name_style *style, gui_locale *locale, int *locale_set);
 
 /* ---- the Wayland window (window.c) ------------------------------------ */
 
@@ -311,6 +348,8 @@ typedef struct gui_window_handlers {
     /* A frame drawn by `draw` was presented; its digest and serial. */
     void (*presented)(void *user, unsigned frame, uint32_t digest);
     void (*close)(void *user);
+    /* The interval set with gui_window_set_timer elapsed. */
+    void (*timer)(void *user);
 } gui_window_handlers;
 
 /* Connects, creates the toplevel and waits for its first configure. */
@@ -319,6 +358,9 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
 int gui_window_watch(gui_window *window, int fd, short events);
 void gui_window_unwatch(gui_window *window, int fd);
 void gui_window_redraw(gui_window *window);
+/* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
+ * timeout, so a tick may come late but never early. */
+void gui_window_set_timer(gui_window *window, int interval_ms);
 void gui_window_set_title(gui_window *window, const char *title);
 /* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
 int gui_window_run(gui_window *window);

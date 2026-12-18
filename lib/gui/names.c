@@ -1,0 +1,164 @@
+/*
+ * okgui display names (gui.h, docs/NAMING.md): the registry of user-visible
+ * component names and the desktop settings that pick fun or plain names and
+ * the zh or en locale.
+ *
+ * Registry: GUI_NAMES_REGISTRY (or $OKGUI_NAMES), lines of five
+ * tab-separated fields `id fun-zh fun-en plain-zh plain-en`; `#` comments.
+ * Settings: GUI_SETTINGS (or $OKGUI_SETTINGS), `key = value` lines:
+ * `names = fun|plain` (fun by default) and `locale = zh|en` (else $LANG:
+ * zh* is zh, anything else en).
+ */
+#include "gui.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define MAX_ENTRIES 48
+#define FIELD 96
+
+struct entry {
+    char fields[5][FIELD];
+};
+
+static struct {
+    int loaded;
+    struct entry entries[MAX_ENTRIES];
+    int count;
+    gui_name_style style;
+    gui_locale locale;
+} names;
+
+static char *trim(char *text)
+{
+    while (*text == ' ' || *text == '\t')
+        ++text;
+    char *end = text + strlen(text);
+    while (end > text && (end[-1] == ' ' || end[-1] == '\t' || end[-1] == '\n' || end[-1] == '\r'))
+        *--end = 0;
+    return text;
+}
+
+int gui_settings_parse(const char *text, gui_name_style *style, gui_locale *locale, int *locale_set)
+{
+    *locale_set = 0;
+    while (text && *text) {
+        const char *end = strchr(text, '\n');
+        size_t length = end ? (size_t)(end - text) : strlen(text);
+        char line[160];
+        snprintf(line, sizeof(line), "%.*s", (int)(length < sizeof(line) - 1 ? length : sizeof(line) - 1), text);
+        text = end ? end + 1 : NULL;
+        char *body = trim(line);
+        char *equals = strchr(body, '=');
+        if (!*body || *body == '#' || !equals)
+            continue;
+        *equals = 0;
+        char *key = trim(body), *value = trim(equals + 1);
+        if (!strcmp(key, "names")) {
+            if (!strcmp(value, "fun"))
+                *style = GUI_NAMES_FUN;
+            else if (!strcmp(value, "plain"))
+                *style = GUI_NAMES_PLAIN;
+            else
+                return -1;
+        } else if (!strcmp(key, "locale")) {
+            if (!strcmp(value, "zh"))
+                *locale = GUI_LOCALE_ZH;
+            else if (!strcmp(value, "en"))
+                *locale = GUI_LOCALE_EN;
+            else
+                return -1;
+            *locale_set = 1;
+        }
+    }
+    return 0;
+}
+
+int gui_names_parse(const char *text)
+{
+    names.count = 0;
+    while (text && *text) {
+        const char *end = strchr(text, '\n');
+        size_t length = end ? (size_t)(end - text) : strlen(text);
+        char line[5 * FIELD + 8];
+        if (length >= sizeof(line))
+            return -1;
+        memcpy(line, text, length);
+        line[length] = 0;
+        text = end ? end + 1 : NULL;
+        if (!line[0] || line[0] == '#')
+            continue;
+        if (names.count == MAX_ENTRIES)
+            return -1;
+        struct entry *entry = &names.entries[names.count];
+        char *cursor = line;
+        for (int field = 0; field < 5; ++field) {
+            char *tab = field < 4 ? strchr(cursor, '\t') : NULL;
+            if (field < 4 && !tab)
+                return -1;
+            if (tab)
+                *tab = 0;
+            size_t size = strlen(cursor);
+            if (!size || size >= FIELD || (field == 4 && strchr(cursor, '\t')))
+                return -1;
+            memcpy(entry->fields[field], cursor, size + 1);
+            cursor = tab ? tab + 1 : cursor + size;
+        }
+        ++names.count;
+    }
+    return 0;
+}
+
+void gui_names_configure(gui_name_style style, gui_locale locale)
+{
+    names.style = style;
+    names.locale = locale;
+    names.loaded = 1;
+}
+
+int gui_names_load(const char *registry, const char *settings)
+{
+    const char *registry_path = registry ? registry : getenv("OKGUI_NAMES");
+    const char *settings_path = settings ? settings : getenv("OKGUI_SETTINGS");
+    char *data = NULL;
+    size_t length = 0;
+    gui_name_style style = GUI_NAMES_FUN;
+    const char *lang = getenv("LANG");
+    gui_locale locale = lang && !strncmp(lang, "zh", 2) ? GUI_LOCALE_ZH : GUI_LOCALE_EN;
+    int locale_set = 0, error = 0;
+    if (!gui_read_file(settings_path ? settings_path : GUI_SETTINGS, 4096, &data, &length)) {
+        gui_name_style parsed_style = style;
+        gui_locale parsed_locale = locale;
+        if (!gui_settings_parse(data, &parsed_style, &parsed_locale, &locale_set)) {
+            style = parsed_style;
+            if (locale_set)
+                locale = parsed_locale;
+        }
+        free(data);
+    }
+    gui_names_configure(style, locale);
+    data = NULL;
+    error = gui_read_file(registry_path ? registry_path : GUI_NAMES_REGISTRY, 65536, &data, &length);
+    if (!error && gui_names_parse(data))
+        error = EINVAL;
+    if (error)
+        names.count = 0;
+    free(data);
+    return error;
+}
+
+const char *gui_display_name(const char *id, const char *fallback)
+{
+    if (!names.loaded)
+        gui_names_load(NULL, NULL);
+    const int field = (names.style == GUI_NAMES_PLAIN ? 3 : 1) + (names.locale == GUI_LOCALE_EN ? 1 : 0);
+    for (int index = 0; index < names.count; ++index)
+        if (!strcmp(names.entries[index].fields[0], id))
+            return names.entries[index].fields[field];
+    return fallback;
+}
+
+gui_name_style gui_names_style(void) { return names.style; }
+gui_locale gui_names_locale(void) { return names.locale; }
