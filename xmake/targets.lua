@@ -381,6 +381,21 @@ target("virtio-net-queue-test")
     end)
 target_end()
 
+target("virtio-input-queue-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "virtio-input-queue")
+        batchcmds:mkdir(path.directory(out))
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror", "-pthread",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/virtio_input_queue_tests.cpp"), "-o", out})
+        batchcmds:vrunv(out, {})
+    end)
+target_end()
+
 target("virtio-net-tx-queue-test")
     set_kind("phony")
     set_default(false)

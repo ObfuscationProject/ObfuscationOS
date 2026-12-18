@@ -4,11 +4,16 @@
 // The kernel rescue console keeps the first keyboard and mouse of a virt
 // board; the transport skips devices whose status is already set.
 //
-// Virtio 1.2 section 5.8. The event queue is polled when seat0 reads the
-// device: Virtio input events already use the evdev type/code/value
-// numbering of ok/uapi/input.h, so they pass through unchanged.
+// Virtio 1.2 section 5.8. Virtio input events already use the evdev
+// type/code/value numbering of ok/uapi/input.h, so they pass through
+// unchanged. The device needs a posted buffer per event and QEMU drops an
+// event that finds none, so completed buffers are reposted as soon as the
+// events arrive: by the interrupt handler once the device has a line, else
+// by poll() (virtio_input_queue.hpp). seat0 reads the events from the
+// driver's staging ring through poll().
 
 #include "../virtio/transport.hpp"
+#include "virtio_input_queue.hpp"
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
@@ -19,17 +24,15 @@ using namespace ok;
 namespace vio = os::drivers::virtio;
 
 constexpr u32 virtio_input_device = 18;
-constexpr u16 queue_size = 32;
+// QEMU's virtio-input event queue holds 64 buffers; the staging ring keeps
+// four queues' worth of events between two seat0 service passes.
+constexpr u16 queue_size = 64;
+constexpr usize staging_capacity = 256;
 constexpr usize max_devices = 2;
 constexpr u8 config_select = 0, config_subsel = 1, config_size = 2;
 constexpr u8 select_event_bits = 0x11;
 
-struct Event
-{
-    u16 type, code;
-    u32 value;
-};
-static_assert(sizeof(Event) == 8);
+using Event = os::drivers::input_detail::Event;
 
 struct alignas(4096) Queue
 {
@@ -77,28 +80,15 @@ class VirtioInput final : public display::InputDevice
     usize poll(std::span<display::InputRecord> out) override
     {
         if (!ready_) return 0;
+        // Without an interrupt line this pass harvests; the first harvest
+        // also runs before a line is bound, so a full used ring cannot
+        // leave the device without buffers (and so without interrupts).
+        if (!interrupt_bound_ && harvest()) static_cast<void>(transport_.acknowledge());
         if (!interrupt_attempted_ && interrupt::platform_irqs_started()) attach_interrupt();
         usize count = 0;
-        while (count < out.size())
-        {
-            vio::barrier();
-            if (vio::little(*reinterpret_cast<volatile u16 *>(&ring_.used.index)) == used_) break;
-            const auto element = ring_.used.ring[used_ % queue_size];
-            ++used_;
-            const auto id = static_cast<u16>(vio::little(element.id) % queue_size);
-            const auto &event = events_[id];
-            out[count++] = {vio::little(event.type), vio::little(event.code),
-                            static_cast<i32>(vio::little(event.value))};
-            ring_.available.ring[available_ % queue_size] = vio::little(id);
-            vio::barrier();
-            *reinterpret_cast<volatile u16 *>(&ring_.available.index) = vio::little(++available_);
-        }
-        if (count)
-        {
-            vio::barrier();
-            transport_.notify(0);
-            if (!interrupt_bound_) static_cast<void>(transport_.acknowledge()); // Bound: the handler reads it.
-        }
+        os::drivers::input_detail::Staged event{};
+        while (count < out.size() && staging_.pop(event))
+            out[count++] = {event.type, event.code, event.value};
         return count;
     }
     // Stops a device this instance claimed (an unclaimed transport has no registers).
@@ -134,9 +124,25 @@ class VirtioInput final : public display::InputDevice
         vio::barrier();
         interrupt_bound_ = true;
     }
+    // The top half: acknowledge, then take every completed event and give
+    // its buffer back. It takes no lock: it is the staging ring's only
+    // producer once the line is bound, and poll() only consumes.
     static void serve_interrupt(void *context, interrupt::IrqLine)
     {
-        static_cast<void>(static_cast<VirtioInput *>(context)->transport_.acknowledge());
+        auto &device = *static_cast<VirtioInput *>(context);
+        static_cast<void>(device.transport_.acknowledge());
+        if (device.ready_) static_cast<void>(device.harvest());
+    }
+    usize harvest()
+    {
+        const auto moved = os::drivers::input_detail::harvest<queue_size>(ring_, events_, used_, available_, staging_,
+                                                                           [] { vio::barrier(); });
+        if (moved)
+        {
+            vio::barrier();
+            transport_.notify(0);
+        }
+        return moved;
     }
     Status fail(Status status)
     {
@@ -147,6 +153,7 @@ class VirtioInput final : public display::InputDevice
     vio::Ring<queue_size> &ring_;
     Event *events_;
     u16 available_{0}, used_{0};
+    os::drivers::input_detail::Staging<staging_capacity> staging_{};
     u32 capabilities_{0};
     interrupt::PlatformLine line_{};
     bool interrupt_attempted_{false}, interrupt_bound_{false};

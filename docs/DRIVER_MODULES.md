@@ -115,8 +115,30 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `virtio-input`: up to two Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered
-  and pass through. Its interrupt line wakes the kernel, whose service pass
-  drains the queue.
+  and pass through. The event queue has 64 buffers (QEMU's queue size) and
+  QEMU drops an event that finds no posted buffer, so completed buffers are
+  reposted as soon as their events arrive: the interrupt handler moves every
+  completed event into a 256-event staging ring and gives the buffer back
+  (without a line, poll() does), and seat0's service pass reads the staging
+  ring through poll(). An event that finds the staging ring full is dropped
+  and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
+  test `tests/drivers/virtio_input_queue_tests.cpp`).
+
+  `scripts/test_input_burst.py` (guest) sends 100 key events to a seat0
+  client that spins between reads (`seatprobe --input-burst`). On x86_64 the
+  events lost in such bursts, and in WT3.3's desktop gate, are dropped by the
+  kernel, not by the device: the seat0 input queue holds 64 records
+  (`ok::display::input_queue_capacity`, ObfuscationKernel
+  `include/ok/display/seat.hpp:29`) and its service pass (`drain`, same file)
+  pulls up to 256 records from the driver per pass, dropping the oldest when
+  the queue is full (the device's `dropped` counter). Every key event is two
+  records (the key and its SYN), so a 100-key burst needs 200. With the
+  kernel's 64 records the burst loses 31-68 events with or without this
+  driver change (received plus kernel-dropped records always account for all
+  100); with a throwaway kernel whose queue holds 512 records it arrives
+  complete and in order with the old and the new driver alike. The driver
+  change keeps the device fed when seat0 is serviced late; the queue size is
+  a kernel change (an exported header).
 - `ps2`: the i8042 keyboard (scan code set 1 to evdev codes) and mouse
   (standard three-byte packets set up on activation: REL_X, REL_Y, three
   buttons) as `ps2-keyboard0` and `ps2-mouse0`. On the PC the kernel lends

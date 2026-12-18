@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""A burst of key events through the seat keyboard reaches a busy seat0
+client complete and in order (scope=hardware: QEMU emulated devices).
+
+The guest boots the distribution image with the seat devices of
+scripts/test_display_input.py. On the serial shell `seatprobe
+--input-burst=N --input-busy-us=U` takes the seat0 lease and reads key events
+from the keyboards, spinning U microseconds of CPU after each read, as a
+client busy rendering would. The harness then sends N key events (presses and
+releases of letters, one QMP input-send-event each, as fast as QMP takes them)
+to the seat keyboard. The client must report all N in the order sent, and the
+kernel's drop counter of the device must be 0.
+
+The Virtio input driver holds one buffer per event; QEMU drops an event that
+finds none. Before fix/virtio-input-queue the driver reposted buffers only
+when seat0 was serviced, so such a burst lost events (docs/DRIVER_MODULES.md).
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import subprocess
+import tempfile
+import time
+
+from test_display_input import Qmp, client_view, guest_command
+
+LETTERS = "abcdefghijklmnopqrstuvwxyz"
+EVDEV = {"a": 30, "b": 48, "c": 46, "d": 32, "e": 18, "f": 33, "g": 34, "h": 35, "i": 23, "j": 36, "k": 37,
+         "l": 38, "m": 50, "n": 49, "o": 24, "p": 25, "q": 16, "r": 19, "s": 31, "t": 20, "u": 22, "v": 47,
+         "w": 17, "x": 45, "y": 21, "z": 44}
+
+
+def expected(count: int) -> list[tuple[int, int]]:
+    """Event n presses (even n) or releases (odd n) letter n // 2."""
+    return [(EVDEV[LETTERS[(n // 2) % 26]], 1 - n % 2) for n in range(count)]
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
+                                                          "loongarch64", "mips", "mips64", "ppc"))
+    parser.add_argument("--qemu", required=True, type=Path)
+    parser.add_argument("--kernel", required=True, type=Path)
+    parser.add_argument("--rootfs", required=True, type=Path)
+    parser.add_argument("--out", required=True, type=Path, help="New directory for the log and result")
+    parser.add_argument("--native-profile", action="store_true", help="The qualified native PPC CPU profile")
+    parser.add_argument("--events", type=int, default=100)
+    parser.add_argument("--busy-us", type=int, default=20000)
+    parser.add_argument("--timeout", type=float, default=300)
+    args = parser.parse_args()
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    serial = bytearray()
+    result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
+                    "events": args.events, "busy_us": args.busy_us}
+    with tempfile.TemporaryDirectory(prefix="ok-burst-") as directory:
+        disk = Path(directory) / "rootfs.img"
+        shutil.copy2(args.rootfs, disk)
+        qmp_path = Path(directory) / "qmp.sock"
+        command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
+                                args.native_profile)
+        result["command"] = command
+        process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        deadline = time.monotonic() + args.timeout
+
+        def pump(timeout: float) -> None:
+            readable, _, _ = select.select([process.stdout], [], [], timeout)
+            if readable:
+                chunk = os.read(process.stdout.fileno(), 65536)
+                if not chunk:
+                    raise RuntimeError("QEMU exited")
+                serial.extend(chunk)
+                for bad in (b"OK_TEST_FAIL ", b"OK_SEAT_CLIENT fail="):
+                    if bad in serial:
+                        raise RuntimeError(f"guest failure marker {bad.decode().strip()}")
+
+        def until(predicate, what: str) -> None:
+            while not predicate():
+                if time.monotonic() >= deadline:
+                    raise RuntimeError(f"timeout waiting for {what}")
+                pump(0.1)
+
+        try:
+            qmp = Qmp(qmp_path, deadline)
+            until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial, "the shell")
+            start = len(serial)
+            process.stdin.write(f"seatprobe --input-burst={args.events} --input-busy-us={args.busy_us} "
+                                f"--input-wait-ms=60000 --no-revoke\n".encode())
+            process.stdin.flush()
+            until(lambda: b"OK_INPUT_BURST ready" in serial[start:], "the client's burst wait")
+            want = expected(args.events)
+            sent = time.monotonic()
+            for n in range(args.events):
+                letter = LETTERS[(n // 2) % 26]
+                qmp.command("input-send-event", device="gpu0", events=[
+                    {"type": "key", "data": {"down": n % 2 == 0, "key": {"type": "qcode", "data": letter}}}])
+            result["send_seconds"] = round(time.monotonic() - sent, 3)
+            until(lambda: re.search(rb"OK_INPUT_BURST keys=\d+ [^\n]*elapsed_ms=\d+\r?\n",
+                                    client_view(bytes(serial[start:]))) is not None, "the burst report")
+            text = client_view(bytes(serial[start:])).decode(errors="replace")
+            report = re.search(r"OK_INPUT_BURST keys=(\d+) device=(\S+) sequence=(\S+) dropped=(\d+) queued=(\d+) "
+                               r"elapsed_ms=(\d+)", text)
+            got = [] if report.group(3) == "-" else \
+                [tuple(int(part) for part in item.split(":")) for item in report.group(3).split(",")]
+            result["report"] = {"keys": int(report.group(1)), "device": report.group(2), "dropped": int(report.group(4)),
+                                "queued": int(report.group(5)), "elapsed_ms": int(report.group(6))}
+            missing = len(want) - len(got)
+            result["received"] = len(got)
+            if got != want[:len(got)] or missing or int(report.group(4)):
+                first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), len(got))
+                result["first_difference"] = first
+                raise RuntimeError(f"{len(got)} of {len(want)} key events in order up to {first}, "
+                                   f"kernel dropped {report.group(4)}")
+            until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the lease release")
+            result["status"] = "passed"
+            print(f"PASS scope=hardware arch={args.arch} burst={args.events} received={len(got)} in_order=yes "
+                  f"device={report.group(2)} dropped=0 busy_us={args.busy_us} send_s={result['send_seconds']}",
+                  flush=True)
+            return 0
+        except BaseException as error:
+            result["status"] = "failed"
+            result["error"] = repr(error)
+            print(f"FAIL arch={args.arch}: {error}", flush=True)
+            return 1
+        finally:
+            process.kill()
+            process.wait()
+            serial.extend(process.stdout.read() or b"")
+            (out / "serial.log").write_bytes(serial)
+            (out / "result.json").write_text(json.dumps(result, indent=2, default=list) + "\n")
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
