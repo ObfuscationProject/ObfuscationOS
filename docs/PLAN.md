@@ -422,3 +422,8 @@ PC/8042 and PIIX4 backends.
 M10 ext4 feature matrix, M11 physical reference machines, M12 ledger closure and
 release media. Each opens its own worktree; none closes a milestone gate without
 the evidence described in `plans/README.md` section 8.
+
+Next, planned only: [graphics plan](plans/GRAPHICS.md) (the Mesa port,
+EGL/Vulkan integration and the G1–G9 stages from 马良 software to Xe on bare
+metal) and the [马良 graphics API design](design/MALIANG.md); the kernel side
+is ObfuscationKernel `docs/plans/GPU.md`.
