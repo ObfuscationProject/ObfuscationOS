@@ -5,7 +5,9 @@ Design and limits: `docs/DESKTOP_APPS.md`. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@f35b4ac/feat/desktop-apps/` (second increment),
 `receipts/ObfuscationOS@c042448/feat/desktop-apps/` (third increment),
 `receipts/ObfuscationOS@0a6b759/feat/desktop-apps/round4-plain-default/`
-(fourth increment).
+(fourth increment),
+`receipts/ObfuscationOS@eb3e079/feat/desktop-apps/round5-lark-names/`
+(fifth increment).
 
 ## First increment
 
@@ -397,3 +399,87 @@ after xmake's `execv` of python3 failed on the host.
   ASan, UBSan and LeakSanitizer: passed.
 - `tests/tools`: the registry's kinds, zh/en fields and NAMING.md rows, and
   the Settings titles in the reference script.
+
+## Fifth increment: root names after HarmonyOS (decision 0009)
+
+### Inputs
+
+- OS `feat/desktop-apps` at eb3e079: 6906e25 changes only data, docs and
+  tests (the desktop entry is plain only, 桌面 / Desktop; new platform
+  entries 葫芦UI / LArkUI, 葫芦编译器 / LArk Compiler, 哄蒙内核 /
+  Obfuscation Kernel; the desktop's former proper name removed), and
+  eb3e079 fixes a leak in okgui's window (below). The fix changes shipped
+  code, so the gate ran on all ten profiles, not only a sample.
+- Gate tree: a throwaway merge of eb3e079 with OS `fix/smp-stress-eio`
+  (9a72476), as before. Kernel SDKs: the same throwaway merge cc19d8e;
+  fonts manifest 1a2e32a4... and compositor builds as before. The new
+  registry's CJK code points equal the font build's (4869 code points,
+  listing SHA-256 329480...): every new character is in GB 2312 level 1.
+  Desktop builds and images are new.
+
+### Guest gate (scope=hardware, QEMU emulated devices)
+
+The fourth increment's sessions, unchanged:
+
+| Profile | Gate | Terminal titles: fresh > after Settings > after cut > after Settings | Settings titles: boot 1, boot 2 | Settings frames (boot 1 / boot 2) | Terminal / editor frames | Compositor digests matched/logged | Replayed at boot 2 | Disk after the cut |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| i386 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 4 / 4 | 35 / 19+30+2 | 164/164 | 1 | e2fsck 0/0, names=fun yes |
+| x86_64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 33 / 24+16+2 | 147/147 | 1 | e2fsck 0/0, names=fun yes |
+| aarch64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 40 / 29+37+2 | 182/182 | 1 | e2fsck 0/0, names=fun yes |
+| arm32 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 4 / 3 | 39 / 15+35+2 | 160/160 | 1 | e2fsck 0/0, names=fun yes |
+| rv64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 38 / 29+30+2 | 172/172 | 1 | e2fsck 0/0, names=fun yes |
+| rv32 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 39 / 20+35+2 | 171/171 | 1 | e2fsck 0/0, names=fun yes |
+| loongarch64 | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 4 / 4 | 37 / 27+33+2 | 175/175 | 1 | e2fsck 0/0, names=fun yes |
+| mips | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 4 | 36 / 19+30+2 | 162/162 | 1 | e2fsck 0/0, names=fun yes |
+| mips64 | passed (try 3) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 3 | 38 / 27+32+2 | 173/173 | 1 | e2fsck 0/0, names=fun yes |
+| ppc | passed (first try) | Terminal > Fauxminal > Fauxminal > Terminal | Settings > Upsettings, Upsettings > Settings | 3 / 4 | 41 / 19+31+2 | 168/168 | 1 | e2fsck 0/0, names=fun yes |
+
+Ten of ten profiles pass. The final Settings frames are the fourth
+increment's on all ten profiles and in the hosted run (整活名 / "Upsettings"
+0xcefb5cf1, 正常名 / "Settings" 0xc0eda37b): the registry change shows
+nowhere the gate looks, as intended. mips64 tries 1 and 2 were host
+crashes, not failures of the gate: qemu-system-mips64 died with SIGBUS
+(the kernel log reports fatal signal 7), once in boot 1's editor session
+and once in boot 2. Try 3 passed. Image steps were retried when xmake failed to start
+python3 (`execv` or `runv` failed(-1)), twelve tries in all: `configure` on
+i386, aarch64, mips64 and rv32, `distro_image` on rv64, loongarch64 and
+mips64 (twice), `rootfs-ext4` on loongarch64, and the first rv32 run, which
+failed all three `distro_image` tries and was rebuilt before its gate.
+
+### Model (scope=model, hosted)
+
+- `tests/desktop/run_host_tests.py` at eb3e079 passed: 422 unit checks
+  (`test_names`: the five platform entries and the reserved one the same in
+  both styles, the plain-only desktop, 22 entries in zh and en), the
+  terminal, editor, files, logs and Settings sessions, and
+  `desktop-settings name` for `desktop` ("Desktop" in every style),
+  `okgui` ("LArkUI"), `toolchain` ("LArk Compiler"), `kernel`
+  ("Obfuscation Kernel"), `maliang` and the removed `shell` (no entry).
+  Under ASan, UBSan and LeakSanitizer: passed.
+- `tests/tools` (desktop, compositor, ports, qemu_distro,
+  display_input_harness, rootfs_policy, kernel_sdk): 205 tests OK,
+  including the registry's kinds, the plain-only convention, the 葫芦 /
+  LArk entries and LArk's capitalization, and the removed name appearing
+  only in decision records.
+
+### Findings
+
+- **okgui leaked a frame callback (fixed in eb3e079).** The sanitized
+  hosted run at 6906e25 failed once: LeakSanitizer reported wlterm's
+  `wl_surface.frame` callback (96 bytes) still allocated at exit. A window
+  that closes while a frame is in flight never gets that frame's done
+  event, and only the done handler destroyed the proxy. The window now
+  keeps the pending callback and `gui_window_close` destroys it. The leak
+  is timing dependent (the fourth increment's sanitized run did not hit
+  it); the sanitized run at eb3e079 passed.
+
+### Host incidents
+
+python3 segfaulted once in each of the two tools runs (both retried and
+passed); gcc 13 crashed with internal compiler errors (segmentation faults)
+in two sanitized host builds at 6906e25 (`apps/gui/logs/main.c`,
+HarfBuzz); qemu-system-mips64 died with SIGBUS twice; xmake could not
+start python3 in twelve image-step tries. Every crashed step was rerun and
+is recorded in the receipts; none counts as a pass. A first three-profile
+run at 6906e25 was stopped (x86_64's gate mid-run) once the leak fix
+changed shipped code; it is superseded and not counted.

@@ -455,7 +455,8 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 - Fifth increment (decision 0009): root names after HarmonyOS (葫芦 / LArk
   for Ark: 葫芦UI / LArkUI, 葫芦编译器 / LArk Compiler; 哄蒙内核 /
   Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
-  just 桌面 / Desktop. A data change; guest gate on x86_64, arm32 and ppc.
+  just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame
+  callback pending when a window closes); guest gate on ten profiles.
 - Remaining: Tasks; a serif CJK title face; a kernel log read interface
   (kernel); compositor decorations, background and wallpaper on the same
   tokens; clipboard, selection, IME and
