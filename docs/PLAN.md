@@ -445,8 +445,13 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   registry (docs/NAMING.md, decision 0006) with `desktop-settings`; guest
   gate on ten profiles with kernel `fix/ext4-names-and-sockets` (57-byte
   names and a compositor socket on ext4).
-- Remaining: Settings (the GUI over desktop-settings) and Tasks; a kernel log
-  read interface (kernel); clipboard, selection, IME and
+- Third increment: the 朱印夜墨 look from one theme header
+  (docs/design/ART_DIRECTION.md, decision 0007), client chrome with focus,
+  and `wlsettings`; the gate locks the look by digest and theme pixels on
+  ten profiles.
+- Remaining: Tasks; a serif CJK title face; a kernel log read interface
+  (kernel); compositor decorations, background and wallpaper on the same
+  tokens; clipboard, selection, IME and
   an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
   the scripted novice workflow, which needs WT3.5 sessions.
 
