@@ -56,8 +56,6 @@ void gui_chrome_draw(const gui_chrome *chrome, gui_canvas *canvas, int width, in
     uint32_t ink = chrome->focused ? OK_THEME_TEXT : OK_THEME_TITLE_INACTIVE_TEXT;
     gui_fill(canvas, 0, 0, width, title, bar);
     gui_fill(canvas, 0, title - 1, width, 1, OK_THEME_AGED_LINE);
-    if (chrome->focused)
-        gui_fill(canvas, 0, 0, width, OK_THEME_FOCUS_LINE, OK_THEME_CINNABAR);
     /* Minimise: a paper square with an ink border and a short ink bar. */
     int top = button_y(), mx = minimize_x(width), cx = close_x(width), size = OK_THEME_CLOSE_SIZE;
     gui_box(canvas, mx, top, size, size, 4, OK_THEME_PAPER_HI, OK_THEME_INK, OK_THEME_BORDER_CONTROL);
@@ -78,8 +76,11 @@ void gui_chrome_draw(const gui_chrome *chrome, gui_canvas *canvas, int width, in
         gui_draw_text(canvas, chrome->title, border + 12, baseline, text, strlen(text), ink);
         gui_canvas_unclip(canvas);
     }
-    /* The window's ink border over everything. */
+    /* The window's ink border over everything, and over its top edge the
+     * focused window's full 3 px cinnabar line. */
     gui_frame(canvas, 0, 0, width, height, border, OK_THEME_INK);
+    if (chrome->focused)
+        gui_fill(canvas, 0, 0, width, OK_THEME_FOCUS_LINE, OK_THEME_CINNABAR);
 }
 
 void gui_chrome_status(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *text)

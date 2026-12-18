@@ -277,7 +277,8 @@ def theme_checks(image: tuple, window: dict, kind: str, focused: int) -> dict:
     expected = {
         "border_left": (at(0, h // 2), THEME["ink"]),
         "border_bottom": (at(w // 2, h - 1), THEME["ink"]),
-        "focus_line": (at(w // 2, 2), THEME["cinnabar"] if focused else THEME["inactive"]),  # under the 2 px border
+        "focus_line": (at(w // 2, 0), THEME["cinnabar"] if focused else THEME["ink"]),  # over the border
+        "focus_line_3": (at(w // 2, 2), THEME["cinnabar"] if focused else THEME["inactive"]),
         "title_bar": (at(w // 2, 8), THEME["aged"] if focused else THEME["inactive"]),
         "title_rule": (at(w // 2, 31), THEME["aged_line"]),
         "close": (at(w - 2 - 6 - 24 + 2, 3 + 2 + 2), THEME["cinnabar"]),

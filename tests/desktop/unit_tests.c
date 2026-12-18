@@ -817,7 +817,8 @@ static void test_theme(gui_fontset *ui, const char *font_dir)
     chrome.focused = 1;
     gui_chrome_status(&chrome, &canvas, W, H, "Saved (probably).");
     gui_chrome_draw(&chrome, &canvas, W, H, "notes.txt");
-    CHECK(pixels[0] == OK_THEME_INK && pixels[W + 1] == OK_THEME_INK);
+    CHECK(pixels[0] == OK_THEME_CINNABAR && pixels[2 * W] == OK_THEME_CINNABAR && pixels[3 * W] == OK_THEME_INK);
+    CHECK(pixels[(H / 2) * W] == OK_THEME_INK && pixels[(H / 2) * W + 1] == OK_THEME_INK);
     CHECK(pixels[2 * W + W / 2] == OK_THEME_CINNABAR && pixels[3 * W + W / 2] == OK_THEME_AGED);
     CHECK(pixels[(OK_THEME_TITLE_HEIGHT - 1) * W + W / 2] == OK_THEME_AGED_LINE);
     int close = W - OK_THEME_BORDER_WINDOW - 6 - OK_THEME_CLOSE_SIZE;
@@ -833,7 +834,7 @@ static void test_theme(gui_fontset *ui, const char *font_dir)
     CHECK(title_ink > 100);
     chrome.focused = 0;
     gui_chrome_draw(&chrome, &canvas, W, H, NULL);
-    CHECK(pixels[2 * W + W / 2] == OK_THEME_TITLE_INACTIVE);
+    CHECK(pixels[2 * W + W / 2] == OK_THEME_TITLE_INACTIVE && pixels[W / 2] == OK_THEME_INK);
     gui_chrome_close(&chrome);
     /* Rounded boxes: square corners are cut, the shadow is offset. */
     gui_fill(&canvas, 0, 0, W, H, OK_THEME_PAPER);
