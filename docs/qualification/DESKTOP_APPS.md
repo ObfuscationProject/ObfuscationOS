@@ -2,7 +2,8 @@
 
 Design and limits: `docs/DESKTOP_APPS.md`. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@b60868d/feat/desktop-apps/` (first increment) and
-`receipts/ObfuscationOS@f35b4ac/feat/desktop-apps/` (second increment).
+`receipts/ObfuscationOS@f35b4ac/feat/desktop-apps/` (second increment),
+`receipts/ObfuscationOS@c042448/feat/desktop-apps/` (third increment).
 
 ## First increment
 
@@ -250,3 +251,87 @@ The gate traceback is now saved in result.json.
    oldest. The gate still paces keys.
 4. **The compositor's default runtime directory** belongs under /run
    (docs/DESKTOP_APPS.md, notes for the compositor).
+
+## Third increment: the 朱印夜墨 look and the Settings window
+
+### Inputs
+
+- OS `feat/desktop-apps` at c042448. The look comes from `lib/gui/theme.h`
+  and the client chrome (docs/design/ART_DIRECTION.md, decision 0007).
+  `wlsettings` is new.
+- The same gate tree (with `fix/smp-stress-eio`), kernel SDKs (cc19d8e) and
+  fonts (manifest 1a2e32a4...) as the second increment. Desktop builds and
+  images come from 4b8a09d; c042448 changes only the gate.
+
+### Guest gate (scope=hardware, QEMU emulated devices)
+
+The second increment's sessions run with these changes:
+
+- Every window carries the chrome, and every frame report carries its focus.
+- `desktop-settings names plain` is replaced by the Settings window. Right on
+  the 整活名 / 正常名 toggle saves plain names (result 0), and then a new
+  wllogs window is titled "Logs".
+- Every checkpoint screendump is also read for the theme's own pixels:
+  - the ink border, left and bottom;
+  - the 3 px focus line (cinnabar when the reported frame is focused,
+    otherwise none);
+  - the aged title bar and its aged-line rule;
+  - the cinnabar close square;
+  - the body: paper, or #1B2030 for the terminal.
+
+  That is 10 screendumps per profile, 8 points each. Every replayed frame
+  still equals the reference renderer's.
+
+| Profile | Gate | Terminal / editor frames | Files frames, operations | Logs follow lines, kernel log | Titles fun > plain > after cut > fun | Compositor digests matched/logged | Replayed at boot 2 | Disk after the cut |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| i386 | passed (first try) | 33 / 15+29+2 | 70, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 147/147 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| x86_64 | passed (first try) | 39 / 22+31+3 | 86, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 162/162 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| aarch64 | passed (first try) | 36 / 18+29+2 | 77, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 153/153 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| arm32 | passed (try 2) | 41 / 19+35+2 | 87, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 165/165 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| rv64 | passed (first try) | 34 / 18+28+2 | 76, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 150/150 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| rv32 | passed (first try) | 34 / 13+36+2 | 63, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 153/153 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| loongarch64 | passed (first try) | 32 / 17+18+2 | 63, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 137/137 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| mips | passed (first try) | 36 / 20+30+2 | 89, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 157/157 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| mips64 | passed (first try) | 39 / 24+37+2 | 97, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 169/169 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| ppc | passed (first try) | 38 / 16+33+2 | 85, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 157/157 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+
+Ten of ten profiles pass, and every checkpoint showed a focused window.
+These final frames are identical on all ten profiles:
+
+- Settings after the toggle: 0xc20160d1;
+- the kernel log source: 0x614d5069.
+
+arm32 try 1 failed on the gate, not on the apps. It searched the serial
+view for the editor's load line before the line was complete, and c042448
+waits for whole lines. An earlier full start of this round was stopped by
+hand at 4b8a09d. It had passed every check except the focus-line point,
+which was read inside the 2 px border; in 4b8a09d the line was moved over
+the border so that all 3 px show.
+
+### Model (scope=model, hosted)
+
+- `tests/desktop/run_host_tests.py` at 4b8a09d passed:
+  - 224 unit checks, adding `test_theme`, the Settings core and the
+    segmented toggle. `test_theme` covers the contrast of 14 text pairs,
+    the chrome's pixels focused and unfocused, rounded boxes and shadows;
+  - terminal 114 frames, editor 35+159, files 98, logs 5;
+  - a Settings session: the toggle saves `names = plain`, 3 frames;
+  - the title flip.
+
+  Under ASan, UBSan and LeakSanitizer: passed.
+- `tests/tools` suites: 89 tests, OK. They add the token values in
+  `theme.h`, a check that no app source has a colour literal, and the
+  Settings marker parsing.
+
+### Gaps recorded
+
+- **Titles:** no serif CJK face ships, so titles use emboldened sans.
+- **Terminal font:** 14 px, not 15, so that 80 columns fit the 640x480
+  display.
+- **Rounding:** the 1.5 px borders are drawn 2 px (windows) and 1 px
+  (controls).
+- **Status-bar text:** a darker muted step on aged keeps 4.5:1.
+- **Corners and shadows:** window corners and hard shadows wait for the
+  compositor's decorations.
+- **Desktop background:** the compositor's background is still its own,
+  not ink.
