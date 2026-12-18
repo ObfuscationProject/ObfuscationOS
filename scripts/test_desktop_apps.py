@@ -212,7 +212,27 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
     reference's last frame and every reported frame must match. The window
     is found by the client's app_id (its title is a display name)."""
     marker = {"files": "OK_FILES", "logs": "OK_LOGS"}.get(kind)
+
+    def parsed():
+        text = guest.view()
+        if marker:
+            return ds.app_script(text, marker)
+        return (ds.terminal_script if kind == "terminal" else ds.editor_script)(text)
+
+    def caught_up() -> bool:
+        # The last presented frame shows every reported input (all PTY bytes
+        # for the terminal), so the screendump shows what the replay draws.
+        _, summary = parsed()
+        if not summary["frames"]:
+            return False
+        if kind == "terminal":
+            return summary["frames"][-1]["consumed"] == summary["pty_bytes"]
+        if kind == "logs":
+            return True  # follow ticks are events that draw nothing; the callers wait for their frames
+        return summary["frames"][-1]["events"] == summary["events"]
+
     guest.settle(marker=marker + " frame=" if marker else None)
+    guest.until(caught_up, f"{name}: a frame showing every input")
     text = guest.view()
     if marker:
         script, summary = ds.app_script(text, marker)
@@ -469,7 +489,9 @@ def reopen_session(guest: Guest, reference: dict, cjk: bool) -> dict:
             for _ in DOCUMENT:
                 guest.tap("backspace", None, ("OK_EDIT ev=", 2))
             guest.type(SAMPLE + "\n", "editor")
-            guest.until(lambda: guest.view().count("OK_EDIT io=load") >= 2, "the CJK sample's load")
+            guest.until(lambda: guest.view().count("OK_EDIT io=load") >= 2 and
+                        "OK_EDIT frame=" in guest.view()[guest.view().rfind("OK_EDIT io=load"):],
+                        "the CJK sample's load and its first frame")
             sample = checkpoint(guest, "editor", f"{guest.label}-editor-cjk", reference, "Editor")
             if sample["summary"]["io"][1]["result"] != 0:
                 raise RuntimeError(f"the CJK sample did not load: {sample['summary']['io'][1]}")

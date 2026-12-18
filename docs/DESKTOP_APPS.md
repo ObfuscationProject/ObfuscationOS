@@ -2,12 +2,14 @@
 
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
-decision 0005), the terminal `wlterm` and the editor `wledit`, as separate
-static musl Wayland clients of the compositor. Results:
+decision 0005), the terminal `wlterm`, the editor `wledit`, the file manager
+`wlfiles` and the log viewer `wllogs`, as separate static musl Wayland
+clients of the compositor, and the display-name registry (docs/NAMING.md,
+decision 0006) with its `desktop-settings` command. Results:
 docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
 workflow: login, network, copy, save, reopen, lock, shut down) needs the
-WT3.5 session services and is not this increment; Files, Settings, Tasks and
-Logs follow on the same toolkit.
+WT3.5 session services and is not this increment; Settings and Tasks follow
+on the same toolkit.
 
 ## Processes
 
@@ -116,6 +118,56 @@ opens the menu. The core (`editor.c`) is pure; file access goes through
 
 Not yet: selection, clipboard, undo, search, line-ending conversion,
 autosave recovery and input methods.
+
+## wlfiles (apps/gui/files)
+
+`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]`,
+560x420: a path field with Up, the directory as a list (folders first, then
+names in byte order, file sizes), a name field and Open, Copy, Rename,
+Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
+navigates, a file starts `wledit FILE` as another client of the same
+compositor), Backspace goes to the parent, F5 copies the selection to the
+name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
+on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
+Ctrl+Q quits. A copy is a durable write (`gui_durable_write`); rename, delete
+and mkdir sync their directory. Copies of folders, recursive deletes,
+progress, undo and a trash are later work. The core (`files.c`) is pure;
+`files_io` carries the list, copy, rename, remove, mkdir and open calls.
+
+## wllogs (apps/gui/logs)
+
+`wllogs [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--source N] [FILE...]`,
+600x420: sources at the left (Kernel log, System log, Previous log, then the
+files named), the newest 400 lines of the source on the right (its last
+8 KiB), and the follow toggle. The kernel log is the first readable of
+`/dev/kmsg`, `/proc/kmsg` and `/tmp/kernel.log`; this kernel has none on the
+ext4 root (it writes `/tmp/kernel.log` into the RAM tree the root covers and
+offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. The system log
+is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
+decoded to sequence, time, PID and payload. Follow mode (on by default,
+Ctrl+F) checks the source's size every interval (okgui's window timer) and
+rereads it when it changed, keeping the newest line in view.
+
+## Display names
+
+Window titles come from the registry (`gui_display_name`); the terminal
+also draws its name in its header. `desktop-settings names fun|plain` and
+`locale zh|en|auto` write `/etc/okgui/settings.conf` durably; applications
+read it at start (docs/NAMING.md).
+
+## Notes for the compositor
+
+- On the durable root the compositor's default `--runtime-dir
+  /tmp/wayland-runtime` lies on ext4. With kernel
+  `fix/ext4-names-and-sockets` a socket binds there; without it bind fails.
+  Either way the runtime directory belongs under `/run` (the RAM namespace,
+  like Linux's `$XDG_RUNTIME_DIR` on tmpfs): the default should become
+  `/run/wayland` or `$XDG_RUNTIME_DIR`. The desktop gate passes
+  `--runtime-dir /run/wayland`, and for the file manager's session
+  `/tmp/wayland-ext4` to exercise sockets on ext4.
+- Window titles carry display names with spaces and UTF-8 (for example
+  "Text Editor", "超级装端"); the compositor's `toplevel=mapped title=...`
+  marker prints them as they are, so its readers match up to ` app_id=`.
 
 ## Markers and the reference renderer
 
