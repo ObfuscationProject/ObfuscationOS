@@ -10,7 +10,32 @@ apart: hosted controls exercise the actual policy code without a kernel, the
 guest gates boot the distribution and are emulated-device execution, not
 physical hardware.
 
-## Results
+## Round 2: kernel branches that close three gaps
+
+Against three kernel branches from main 92d4885 (module ABI 88; none
+merged yet), each validated with the kernel's build-and-test on ten profiles
+before its OS gate:
+
+| Kernel branch | Closes | OS result |
+| --- | --- | --- |
+| `fix/module-load-credentials` | `OK_SYS_LOAD_MODULE` had no credential check: the table handler now admits only an effective root (or the kernel), EPERM otherwise | drivers-as-modules boot path (`qemu-distro --fs=ext4 --require-native`) 10/10 with the module loads unchanged |
+| `fix/durable-persistent-sync` | `OK_SYS_SYNC_PERSISTENT` on the durable ext4 writer (the clean-seal barrier: commit, checkpoint, empty log, FLUSH) | `test_log_rotation.py` on the default durable root: 10/10 PASS (was 10/10 BLOCKED): logd ready under PID1 with the rotation policy, 30 messages as sequences 1 to 30, four bounded contiguous generations, the second boot continued at 31 to 33, HALT sealed the root after each boot, e2fsck -fn clean |
+| `feat/platform-power` | power-off and reset backends on all ten profiles, discovered at boot; SDK backend names | `test_power_actions.py` 10/10 PASS: power-off sealed the root and QEMU exited by itself with status 0, reboot sealed it and booted the same disk again in the same QEMU process; e2fsck -fn clean (loongarch64 on its second attempt: QEMU exited before the first boot's prompt; earlier single runs on all profiles but ppc, mips64 and rv32 also passed) |
+
+`tools/kernel_sdk.py` admits the platform backend names (each profile's own
+name only, `unsupported` for older kernels; the explicit x86_64 policies keep
+theirs). The backends per board:
+
+| Profile | Power-off | Reboot |
+| --- | --- | --- |
+| i386, x86_64 | ACPI PM1a S5 (`x86-acpi-pm1-s5-v1`) | 8042 pulse; QEMU's pc FADT declares no reset register (`x86-acpi-reset-8042-v1`) |
+| aarch64, arm32 | PSCI SYSTEM_OFF over HVC | PSCI SYSTEM_RESET |
+| rv64, rv32 | FDT syscon test finisher 0x5555 | 0x7777 |
+| loongarch64 | FDT syscon to the ACPI GED sleep control | GED reset 0x42 |
+| mips, mips64 | PIIX4 PM S5 after programming PMBA | Malta FPGA SOFTRES 0x42 |
+| ppc | e500 gpio-poweroff line | GUTS RSTCR HRESET_REQ |
+
+## Results (round 1, kernel main)
 
 Guest gates (each run boots a private copy of the image; QEMU 10.2 from
 SysToolchain 0.1.0; ppc on the native e500v2 profile):
@@ -44,7 +69,7 @@ replayed offline made logd fail its first append with errno 14 (EFAULT); the
 gate therefore boots the disk as the guest left it and replays only a copy.
 That lane is retained, not the product root.
 
-## Generic shutdown backends: blocked on the kernel
+## Generic shutdown backends: blocked on kernel main (round 1)
 
 The OS cannot supply a platform power action. PID1 reserves the action with
 `OK_SYS_POWER_PREPARE`, retires the service graph and queues it with
@@ -80,6 +105,12 @@ and `terminal_reboot_backend` (the OS `tools/kernel_sdk.py`
 | ppc | ppce500 (`--native-profile`) | reset: GUTS RSTCR (CCSR + 0xe00b0, HRESET_REQ); poweroff: the MPC8XXX GPIO line QEMU wires to its `gpio-pwr` device (device-tree `gpio-poweroff`) | a GUTS/GPIO backend and the CCSR mapping it needs |
 
 ## Other kernel interfaces still missing
+
+The persistent-sync entry, the `OK_SYS_LOAD_MODULE` credential check of the
+devfs entry and the shutdown backends above are closed on the round-2 kernel
+branches; they stay open on kernel main until those merge. The rest stays
+open (seat0 broker revoke, lease query and node access control, the devd
+event channel, devfs chmod/chown and the stat device number).
 
 - `OK_SYS_SYNC_PERSISTENT` is not implemented by the durable ext4 writer:
   `PosixService::sync_persistent` reaches the VFS default (EOPNOTSUPP) for

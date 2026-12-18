@@ -420,7 +420,7 @@ PC/8042 and PIIX4 backends.
 Status (`feat/services-complete`, kernel main 92d4885, module ABI 88; results
 and kernel gaps in [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
 
-- Shutdown backends: blocked on the kernel. The final power action is the
+- Shutdown backends (round 1, kernel main): blocked on the kernel. The final power action is the
   kernel's (`ok::arch::TerminalBackend`, compiled in; no module hook), and
   only x86_64 has opt-in PC/8042 and PIIX4 backends. The OS gate
   `scripts/test_power_actions.py` passes poweroff (QEMU exit 0) and reboot
@@ -439,9 +439,16 @@ and kernel gaps in [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
 - logd rotation generations (`/etc/logd.conf`); qualified on the retained
   mounted-metadata lane, because the durable writer does not implement
   `OK_SYS_SYNC_PERSISTENT`, so logd cannot start on the default root.
+- Round 2 (kernel branches from main 92d4885, unmerged): `fix/module-load-credentials`
+  (load_module needs an effective root), `fix/durable-persistent-sync`
+  (persistent sync on the durable root: the logd gate passes 10/10 on the
+  default root) and `feat/platform-power` (power-off and reset on all ten
+  profiles: the power gate passes 10/10, QEMU exiting by itself and reboot
+  booting the same disk); `tools/kernel_sdk.py` admits the backend names.
 - Remaining: login registering with sessiond, netd and the resolver in the
-  console-login product manifest, per-service output collection, and every
-  kernel interface listed as missing.
+  console-login product manifest, per-service output collection, the seat0
+  broker revoke, lease query and node access control, the devd event
+  channel, and the round-2 kernel branches merging.
 
 ## P4
 

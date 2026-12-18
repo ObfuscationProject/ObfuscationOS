@@ -88,6 +88,8 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
   nodes are fixed"), so `/dev` policy can be applied.
 - The device number in the native stat record (`ok_stat_v2`, st_rdev).
 - A user-space attach request for a device a module published after boot
-  (today only the boot glue calls `attach_module_scanout/input`), and a
-  credential check on `OK_SYS_LOAD_MODULE` (`Kernel::load_external_kernel_module`
-  has none), before devd can start driver modules on demand safely.
+  (today only the boot glue calls `attach_module_scanout/input`), and native
+  routing of `OK_SYS_LOAD_MODULE` (the native runtime answers ENOSYS), before
+  devd can start driver modules on demand. Kernel `fix/module-load-credentials`
+  (unmerged) adds the credential check the table handler lacked: an effective
+  root only, EPERM otherwise.
