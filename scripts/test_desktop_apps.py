@@ -314,7 +314,7 @@ def session_window_title(text: str, app: str) -> str:
 
 def files_session(guest: Guest, reference: dict) -> dict:
     """wlfiles on /root over a compositor socket on ext4: copy notes.txt,
-    rename the copy to a 54-byte name, make and delete a folder, open
+    rename the copy to a 57-byte name, make and delete a folder, open
     notes.txt in wledit (a second client) and come back."""
     guest.shell(f"{COMPOSITOR_EXT4} /bin/wlfiles /root")
     guest.until(lambda: "OK_FILES ready" in guest.view() and "OK_FILES frame=" in guest.view(), "wlfiles' first frame")

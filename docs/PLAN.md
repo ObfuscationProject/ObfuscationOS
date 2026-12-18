@@ -439,7 +439,14 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   Guest gate on the journalled ext4 root: terminal command output and CJK
   cells, editor save/reopen across a power cut, every frame equal to the
   hosted reference renderer.
-- Remaining: Files, Settings, Tasks and Logs; clipboard, selection, IME and
+- Second increment: `wlfiles` (browse, open in wledit, copy, rename,
+  delete, mkdir on the durable root), `wllogs` (kernel log when readable,
+  logd's decoded service log, files; follow mode) and the display-name
+  registry (docs/NAMING.md, decision 0006) with `desktop-settings`; guest
+  gate on ten profiles with kernel `fix/ext4-names-and-sockets` (57-byte
+  names and a compositor socket on ext4).
+- Remaining: Settings (the GUI over desktop-settings) and Tasks; a kernel log
+  read interface (kernel); clipboard, selection, IME and
   an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
   the scripted novice workflow, which needs WT3.5 sessions.
 

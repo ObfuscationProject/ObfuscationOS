@@ -1,7 +1,8 @@
 # Desktop applications qualification (WT3.3)
 
 Design and limits: `docs/DESKTOP_APPS.md`. Receipts: ObfuscationEvidence
-`receipts/ObfuscationOS@b60868d/feat/desktop-apps/`.
+`receipts/ObfuscationOS@b60868d/feat/desktop-apps/` (first increment) and
+`receipts/ObfuscationOS@f35b4ac/feat/desktop-apps/` (second increment).
 
 ## First increment
 
@@ -143,3 +144,109 @@ the same `client-exec errno=5` during concurrent cross builds; one hosted
 session test run reported its pass through a failing `tail` invocation of the
 wrapper shell (the tests themselves passed). No python3 segfault, gcc ICE or
 QEMU crash occurred in the final rounds.
+
+## Second increment: Files, Logs and display names
+
+### Inputs
+
+- OS `feat/desktop-apps` at f35b4ac: wlfiles, wllogs, desktop-settings and
+  the display-name registry (docs/NAMING.md, decision 0006); desktop builds
+  and images from f56614a (f35b4ac and 0d15b6b change only the gate's and the
+  reference renderer's host code). The gate ran from a throwaway tree with
+  OS `origin/fix/smp-stress-eio` merged in (the Virtio block 120 s deadline;
+  not part of this branch).
+- Kernel: a throwaway merge of `feat/linux-desktop-abi` 92af464 and
+  `fix/ext4-names-and-sockets` b0838de (cc19d8e), debug SDKs for the ten
+  profiles named explicitly. With it the ext4 root takes 255-byte names and
+  AF_UNIX sockets. Later commits on the kernel branch (up to 373c240) change
+  tests and one RAM lookup check only.
+- Fonts rebuilt with every registry character (manifest
+  `1a2e32a48620944c407f287031654f9937671574183d6716b4cdbc50a296888d`;
+  Noto Sans Mono CJK SC 4,686 code points: 小呓's 呓 is outside GB 2312
+  level 1).
+
+### Guest gate (scope=hardware, QEMU emulated devices)
+
+The first increment's sessions, then in boot 1:
+
+- **wlfiles** on `/root`, over a compositor socket bound on ext4
+  (`--runtime-dir /tmp/wayland-ext4`). It copies `notes.txt` to
+  `scratch.txt` (a durable write) and renames the copy to a 57-byte name.
+  It makes and deletes a folder, and opens `notes.txt` in wledit (a second
+  client, which loads 32 bytes). The pointer then clicks back into Files.
+- **wllogs** following a file that a background shell appends to once a
+  second (six lines followed), then the Kernel log source.
+- **desktop-settings names plain**, then a new wllogs window titled
+  "Logs".
+
+After the power cut, the host reads three things on the image with
+debugfs: the 57-byte name with the original content, no folder, and
+`names = plain` in `/etc/okgui/settings.conf`. Boot 2 keeps the plain
+title, and `desktop-settings names fun` turns it back to "Sleeptalk". The
+terminal's default title is "Fauxminal" (fun, en). For every client frame,
+the reference renderer replays the session with an equal digest, and the
+screendumps equal the reference's last frame pixel for pixel.
+
+| Profile | Gate | Terminal / editor frames | Files frames, operations | Logs follow lines, kernel log | Titles fun > plain > after cut > fun | Compositor digests matched/logged | Replayed at boot 2 | Disk after the cut |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| i386 | passed (first try) | 38 / 17+26+1 | 84, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 151/151 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| x86_64 | passed (first try) | 39 / 18+32+2 | 88, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 157/157 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| aarch64 | passed (first try) | 37 / 23+35+2 | 94, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 161/161 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| arm32 | passed (try 3) | 39 / 19+30+2 | 94, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 158/158 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| rv64 | passed (first try) | 39 / 20+36+2 | 90, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 163/163 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| rv32 | passed (first try) | 42 / 19+30+1 | 94, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 158/158 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| loongarch64 | passed (try 2) | 37 / 18+38+2 | 89, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 162/162 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| mips | passed (first try) | 36 / 20+32+1 | 87, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 157/157 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| mips64 | passed (first try) | 38 / 20+32+1 | 85, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 158/158 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+| ppc | passed (try 3) | 37 / 20+30+1 | 94, copy/rename/mkdir/remove 0/0/0/0 | 6, unavailable | Fauxminal > Logs > Logs > Sleeptalk | 155/155 | 1 | e2fsck 0/0, long name yes, names=plain yes |
+
+Ten of ten profiles pass. Every Files operation returned 0, and the kernel
+log source shows the same final frame on every profile (0x46da7d3f: "Kernel
+log unavailable"). Window digests logged by the compositor include frames of
+both clients of the Files session.
+
+Failed tries:
+
+- arm32 try 1: the console shell was restarted by PID1 right after boot, so
+  the gate's first command never ran.
+- loongarch64 try 1: QEMU died of SIGSEGV in boot 2 (host).
+- arm32 try 2 and ppc tries 1-2: a gate bug, fixed in f35b4ac. The Files
+  checks parsed the live serial view, which can end inside a line the
+  client is still writing.
+
+The gate traceback is now saved in result.json.
+
+### Model (scope=model, hosted)
+
+- `tests/desktop/run_host_tests.py` at 0d15b6b passed:
+  - 185 unit checks, adding Files with a fake tree, Logs (OKLR1 decoding,
+    tails, sources) and the registry and settings parsing;
+  - the terminal session (112 frames) and the editor sessions;
+  - a wlfiles session: copy, then a 57-byte rename, 97 frames, with the
+    last dump equal to the reference;
+  - a wllogs session following three appended lines;
+  - the title flip with desktop-settings (plain "Logs", fun "Sleeptalk").
+
+  Under ASan, UBSan and LeakSanitizer: passed (terminal 119, editor 34+176,
+  files 99 frames). The first sanitizer run found a leak of the terminal's
+  default title in the reference renderer (fixed in 0d15b6b).
+- `tests/tools/test_desktop_tools.py` (16 tests, adding the registry checks:
+  five fields, unique ids, every id in docs/NAMING.md and every character in
+  the CJK subset; `app_script`; partial lines). With `test_ports`,
+  `test_compositor_tools` and the rootfs and staging suites: 88 tests, OK.
+
+### Findings
+
+1. **No userland kernel log.** The kernel has no `syslog(2)`/`klogctl` and
+   no `/dev/kmsg`, and writes `/tmp/kernel.log` into the RAM tree, which the
+   ext4 root covers. wllogs therefore says the kernel log is unavailable.
+   The missing interface is a kernel read of its log ring: a `/dev/kmsg`
+   node or `syslog(SYSLOG_ACTION_READ_ALL)`.
+2. **logd cannot be launched by hand** on the maintenance image ("invalid
+   service launch"). The gate follows a file, and OKLR1 decoding is covered
+   by host tests.
+3. **Key bursts lose events in the kernel**, not in the device (see OS
+   `fix/virtio-input-queue`). seat0's queue holds 64 records and drops the
+   oldest. The gate still paces keys.
+4. **The compositor's default runtime directory** belongs under /run
+   (docs/DESKTOP_APPS.md, notes for the compositor).
