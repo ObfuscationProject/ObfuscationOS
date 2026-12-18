@@ -148,7 +148,7 @@ TERMINAL = (
 class MarkerTests(unittest.TestCase):
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
-        self.assertEqual(summary["title"], "Poser")
+        self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes
         self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd", "pty e4b8ad41",
                                   "frame 2 6 0 12345678"])
         self.assertEqual(summary["pty_bytes"], 6)

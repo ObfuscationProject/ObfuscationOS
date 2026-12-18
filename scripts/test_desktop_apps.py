@@ -295,7 +295,7 @@ def terminal_session(guest: Guest, reference: dict) -> dict:
     if not all(width > cell[0] for width in ink):
         raise RuntimeError(f"an ideograph's ink is not wider than one cell: {ink}")
     title = session_window_title(guest.view(), "terminal")
-    if title != "Poser":
+    if title != "Fauxminal":
         raise RuntimeError(f"the terminal's default (fun, en) title is {title!r}")
     guest.type("exit\n", "terminal")
     guest.until(lambda: "OK_TERM child=exited status=0" in guest.view(), "the shell's exit")
@@ -562,7 +562,7 @@ def main() -> int:
             result["boot2"] = {"storage": boot(guest)}
             result["boot2"]["reopen"] = reopen_session(guest, reference, cjk=False)
             # The plain style survived the power cut; switch back to fun.
-            result["boot2"]["names"] = [names_check(guest, "", "Logs"), names_check(guest, "fun", "Babble")]
+            result["boot2"]["names"] = [names_check(guest, "", "Logs"), names_check(guest, "fun", "Sleeptalk")]
             guest.stop()
             guest = None
             fsck = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True, text=True)
@@ -576,7 +576,7 @@ def main() -> int:
                   f"ink={','.join(map(str, b1['terminal']['ink_widths']))} editor=save,reopen,cjk durable=pass "
                   f"files=copy,rename-long,mkdir,delete,open logs=follow{b1['logs']['line_counts'][-1]},"
                   f"kernel-log={'yes' if b1['logs']['kernel_log_readable'] else 'unavailable'} "
-                  f"names=Poser>Logs>Logs>Babble "
+                  f"names=Fauxminal>Logs>Logs>Sleeptalk "
                   f"replayed={result['boot2']['storage']['replayed']} frames={'+'.join(map(str, frames))} "
                   f"screendumps={len([p for p in out.glob('*.ppm') if not p.name.endswith('-reference.ppm')])}", flush=True)
             return 0

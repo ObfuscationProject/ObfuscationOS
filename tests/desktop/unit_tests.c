@@ -744,9 +744,9 @@ static void test_names(const char *registry_path)
     CHECK(gui_read_file(registry_path, 65536, &text, &length) == 0);
     CHECK(gui_names_parse(text) == 0);
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
-    CHECK(!strcmp(gui_display_name("terminal", "x"), "超级装端") && !strcmp(gui_display_name("logs", "x"), "小呓"));
+    CHECK(!strcmp(gui_display_name("terminal", "x"), "超级装端") && !strcmp(gui_display_name("greeter", "x"), "哄迎"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
-    CHECK(!strcmp(gui_display_name("editor", "x"), "Amnesia") && !strcmp(gui_display_name("shell", "x"), "Painted Skin"));
+    CHECK(!strcmp(gui_display_name("editor", "x"), "Forgetpad") && !strcmp(gui_display_name("shell", "x"), "Shell Game"));
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
     CHECK(!strcmp(gui_display_name("files", "x"), "文件管理器") && !strcmp(gui_display_name("linux", "x"), "Linux 兼容层"));
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);

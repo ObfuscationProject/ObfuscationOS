@@ -350,7 +350,7 @@ def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict
         session.tap("q", "ctrl")
         session.until(lambda t: "OK_LOGS exit=0" in t, "the exit")
         session.finish()
-    if titles != {"plain": "Logs", "fun": "Babble"}:
+    if titles != {"plain": "Logs", "fun": "Sleeptalk"}:
         raise AssertionError(f"window titles by style: {titles}")
     return titles
 
