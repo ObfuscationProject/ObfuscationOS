@@ -12,11 +12,11 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * them):
- *   OK_LOGS ready window=WxH font=PX files=HEX,...|-
+ *   OK_LOGS ready window=WxH font=PX files=HEX,...|- title=HEX
  *   OK_LOGS io=size path=HEX result=E size=N
  *   OK_LOGS io=read path=HEX result=E bytes=N data=HEX|-
  *   OK_LOGS ev=N key=... | button=... | wheel=... | tick | select=S
- *   OK_LOGS frame=F events=N source=S lines=L digest=0x...
+ *   OK_LOGS frame=F events=N source=S lines=L focus=F digest=0x...
  *   OK_LOGS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
@@ -37,6 +37,8 @@
 #endif
 
 struct app {
+    gui_chrome chrome;
+    int drawn_focus;
     logs_app logs;
     gui_window *window;
     unsigned events, drawn_events;
@@ -131,10 +133,19 @@ static void key(void *user, const gui_key *key_event)
     after_event(app);
 }
 
+static void focus(void *user, int focused)
+{
+    struct app *app = user;
+    app->chrome.focused = focused;
+    gui_window_redraw(app->window);
+}
+
 static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
 {
     struct app *app = user;
     gui_report("OK_LOGS ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
+    if (button == 0x110u && pressed && gui_chrome_hit(app->logs.width, x, y) == GUI_CHROME_MINIMIZE)
+        gui_window_minimize(app->window);
     logs_pointer_button(&app->logs, x, y, button, pressed);
     after_event(app);
 }
@@ -167,13 +178,14 @@ static void draw(void *user, gui_canvas *canvas)
     app->drawn_events = app->events;
     app->drawn_source = app->logs.current;
     app->drawn_lines = app->logs.line_count;
+    app->drawn_focus = app->chrome.focused;
 }
 
 static void presented(void *user, unsigned frame, uint32_t digest)
 {
     struct app *app = user;
-    gui_report("OK_LOGS frame=%u events=%u source=%d lines=%d digest=0x%08x\n", frame, app->drawn_events,
-               app->drawn_source, app->drawn_lines, digest);
+    gui_report("OK_LOGS frame=%u events=%u source=%d lines=%d focus=%d digest=0x%08x\n", frame, app->drawn_events,
+               app->drawn_source, app->drawn_lines, app->drawn_focus, digest);
 }
 
 static void close_request(void *user)
@@ -185,7 +197,7 @@ static void close_request(void *user)
 int main(int argc, char **argv)
 {
     static struct app app;
-    int width = 600, height = 420, size = 14, interval = 500, source = 1;
+    int width = 600, height = 420 + GUI_CONTENT_Y, size = 14, interval = 500, source = 1;
     const char *font_dir = NULL;
     const char *files[LOGS_MAX_SOURCES];
     int file_count = 0;
@@ -210,10 +222,11 @@ int main(int argc, char **argv)
         }
     }
     gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
-    if (!fonts)
+    const char *name = gui_display_name("logs", "Logs");
+    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
         return fail("fonts");
     logs_io io = {.size = real_size, .read = real_read, .context = &app};
-    if (logs_init(&app.logs, fonts, &io, width, height)) {
+    if (logs_init(&app.logs, fonts, &app.chrome, &io, width, height)) {
         errno = ENOMEM;
         return fail("init");
     }
@@ -229,11 +242,14 @@ int main(int argc, char **argv)
         free(hex);
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .presented = presented, .close = close_request, .timer = timer};
-    app.window = gui_window_open(gui_display_name("logs", "Logs"), "org.obfuscationos.logs", width, height, &handlers, &app);
+                                    .presented = presented, .close = close_request, .timer = timer, .focus = focus};
+    app.window = gui_window_open(name, "org.obfuscationos.logs", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
-    gui_report("OK_LOGS ready window=%dx%d font=%d files=%s\n", width, height, size, *listed ? listed : "-");
+    char *title_hex = hex_of(name, strlen(name));
+    gui_report("OK_LOGS ready window=%dx%d font=%d files=%s title=%s\n", width, height, size, *listed ? listed : "-",
+               title_hex ? title_hex : "");
+    free(title_hex);
     gui_report("OK_LOGS ev=%u select=%d\n", ++app.events, source);
     logs_select(&app.logs, source);
     gui_window_set_timer(app.window, interval > 0 ? interval : 500);
@@ -243,6 +259,7 @@ int main(int argc, char **argv)
         fail("dispatch");
     gui_window_close(app.window);
     logs_free(&app.logs);
+    gui_chrome_close(&app.chrome);
     gui_fontset_close(fonts);
     gui_report("OK_LOGS exit=%d\n", status);
     return status;

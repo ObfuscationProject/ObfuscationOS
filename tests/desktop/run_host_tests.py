@@ -332,6 +332,28 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """wlsettings: Right on the names toggle chooses 正常名 and saves."""
+    work.mkdir(parents=True)
+    settings = work / "settings.conf"
+    run_env = dict(env, OKGUI_SETTINGS=str(settings))
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wlsettings"), "--font-dir",
+                                                     str(tools["fonts"])], run_env)
+    session.until(lambda t: "OK_PREFS ready" in t and "OK_PREFS frame=" in t, "the settings window's first frame")
+    session.settle(marker="OK_PREFS frame=")
+    session.tap("right")
+    session.until(lambda t: "OK_PREFS io=save" in t, "the save")
+    checkpoint = app_checkpoint(session, tools, "OK_PREFS", "settings")
+    text = settings.read_text()
+    if "names = plain" not in text:
+        raise AssertionError(f"settings after the toggle: {text!r}")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_PREFS exit=0" in t, "the settings window's exit")
+    if session.finish() != 0:
+        raise AssertionError("settings session failed")
+    return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1), "file": text}
+
+
 def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     """desktop-settings flips fun and plain names; a new window shows them."""
     work.mkdir(parents=True)
@@ -399,12 +421,14 @@ def main() -> int:
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
         result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
+        result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)
         result["status"] = "passed"
         print(f"PASS scope=model desktop host tests: unit {counts.group(1)} checks, terminal "
               f"{result['results']['terminal']['frames']} frames, editor "
               f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames, files "
               f"{result['results']['files']['checkpoint']['frames']} frames, logs "
-              f"{result['results']['logs']['checkpoint']['frames']} frames, titles {result['results']['names']}")
+              f"{result['results']['logs']['checkpoint']['frames']} frames, settings "
+              f"{result['results']['settings']['checkpoint']['frames']} frames, titles {result['results']['names']}")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError, RuntimeError) as error:
         result["status"] = "failed"
         result["error"] = repr(error)

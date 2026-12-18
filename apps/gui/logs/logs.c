@@ -10,7 +10,7 @@
 #pragma GCC diagnostic ignored "-Wformat-truncation"
 #endif
 
-#define TOP 38
+#define TOP (GUI_CONTENT_Y + 8 + 26 + 8) /* below the toolbar row */
 #define PAD 6
 
 static int line_height(const logs_app *app) { return gui_fontset_line_height(app->fonts) + 2; }
@@ -237,24 +237,30 @@ int logs_add_file(logs_app *app, const char *path)
     return app->source_count - 1;
 }
 
-int logs_init(logs_app *app, gui_fontset *fonts, const logs_io *io, int width, int height)
+int logs_init(logs_app *app, gui_fontset *fonts, gui_chrome *chrome, const logs_io *io, int width, int height)
 {
     memset(app, 0, sizeof(*app));
     app->fonts = fonts;
+    app->chrome = chrome;
     app->io = *io;
     app->width = width;
     app->height = height;
     app->follow = 1;
     gui_ui_init(&app->ui, fonts);
+    app->ui.bold = chrome ? chrome->title : NULL;
     gui_ui *ui = &app->ui;
-    app->follow_button = gui_button(ui, 8, 6, 112, 26, "Follow: on", follow_action, app);
-    app->reload_button = gui_button(ui, 126, 6, 72, 26, "Reload", reload_action, app);
-    app->title = gui_label(ui, 210, 6, width - 218, 26, "");
-    app->sources = gui_list(ui, 8, TOP + 2, 160, height - TOP - 2 - 36, source_action, app);
-    app->text = gui_scroll(ui, 174, TOP + 2, width - 182, height - TOP - 2 - 36, draw_text, app);
-    app->status = gui_label(ui, 12, height - 32, width - 24, 28, "");
+    const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
+    const int bottom = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8;
+    app->follow_button = gui_button(ui, left, top, 112, 26, "Follow: on", follow_action, app);
+    app->reload_button = gui_button(ui, left + 120, top, 72, 26, "Reload", reload_action, app);
+    app->title = gui_label(ui, left + 204, top, right - left - 204, 26, "");
+    app->sources = gui_list(ui, left, TOP, 160, bottom - TOP, source_action, app);
+    app->text = gui_scroll(ui, left + 168, TOP, right - left - 168, bottom - TOP, draw_text, app);
+    app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
+                            OK_THEME_STATUS_HEIGHT, "");
     if (!app->status)
         return -1;
+    app->status->visible = 0; /* drawn in the status bar */
     static const char *const kernel[] = {"/dev/kmsg", "/proc/kmsg", "/tmp/kernel.log"};
     static const char *const system[] = {"/var/log/system.log"};
     static const char *const previous[] = {"/var/log/system.prev"};
@@ -297,6 +303,10 @@ void logs_key(logs_app *app, const gui_key *key)
 
 void logs_pointer_button(logs_app *app, int x, int y, unsigned button, int pressed)
 {
+    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE) {
+        app->quit = 1;
+        return;
+    }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
     follow_selection(app);
 }
@@ -309,6 +319,10 @@ void logs_wheel(logs_app *app, int x, int y, int steps)
 void logs_draw(logs_app *app, gui_canvas *canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    gui_fill(canvas, 0, app->height - 36, app->width, 1, GUI_BORDER);
     gui_ui_draw(&app->ui, canvas);
+    gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
+    if (app->chrome)
+        gui_chrome_draw(app->chrome, canvas, app->width, app->height,
+                        app->current >= 0 && app->current < app->source_count
+                            ? app->source_list[app->current].label : NULL);
 }

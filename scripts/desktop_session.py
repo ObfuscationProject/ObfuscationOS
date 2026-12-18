@@ -20,14 +20,15 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
-                        r"digest=0x([0-9a-f]{8})\n")
+                        r"focus=(\d) digest=0x([0-9a-f]{8})\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
-EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+)\n")
+EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) title=([0-9a-f]+)\n")
 EDIT_LINE = re.compile(r"OK_EDIT (io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x[0-9a-f]{8} data=([0-9a-f]*|-)"
                        r"|io=save path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x[0-9a-f]{8}"
                        r"|ev=(\d+) (?:key=(\d+) mods=(\d+) pressed=(\d)|button=(\d+) pressed=(\d) x=(-?\d+) y=(-?\d+)"
                        r"|wheel=(-?\d+) x=(-?\d+) y=(-?\d+))"
-                       r"|frame=(\d+) events=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8}) dirty=(\d) digest=0x([0-9a-f]{8}))\n")
+                       r"|frame=(\d+) events=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8}) dirty=(\d) focus=(\d)"
+                       r" digest=0x([0-9a-f]{8}))\n")
 COMPOSITOR_FRAME = re.compile(r"OK_COMPOSITOR frame=(\d+) sequence=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
                               r"rect_digest=0x([0-9a-f]{8}) frame_digest=0x([0-9a-f]{8})\n")
 MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_id=(\S+) x=(-?\d+) y=(-?\d+) "
@@ -72,8 +73,8 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
         else:
             frames.append({"frame": int(match.group(1)), "consumed": int(match.group(2)),
                            "view": int(match.group(3)), "cursor": [int(match.group(4)), int(match.group(5))],
-                           "digest": match.group(6)})
-            lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(6)}")
+                           "focus": int(match.group(6)), "digest": match.group(7)})
+            lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(7)} {match.group(6)}")
     rows: dict[int, dict] = {}
     for match in TERM_ROW.finditer(text):
         rows[int(match.group(1))] = {"text": bytes.fromhex(match.group(2)).decode("utf-8", errors="replace"),
@@ -105,7 +106,7 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
-    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)}", f"open {ready.group(4)}"]
+    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(5)}", f"open {ready.group(4)}"]
     events, frames, io = 0, [], []
     for match in EDIT_LINE.finditer(text, ready.end()):
         body = match.group(1)
@@ -132,8 +133,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
         else:
             frames.append({"frame": int(match.group(18)), "events": int(match.group(19)),
                            "bytes": int(match.group(20)), "fnv": match.group(21), "dirty": int(match.group(22)),
-                           "digest": match.group(23)})
-            lines.append(f"frame {match.group(18)} {match.group(19)} {match.group(23)}")
+                           "focus": int(match.group(23)), "digest": match.group(24)})
+            lines.append(f"frame {match.group(18)} {match.group(19)} {match.group(24)} {match.group(23)}")
     summary = {"window": [int(ready.group(1)), int(ready.group(2))], "font": int(ready.group(3)),
                "path": bytes.fromhex(ready.group(4)).decode(), "events": events, "frames": frames, "io": io}
     return lines, summary
@@ -158,7 +159,7 @@ def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: 
             "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
 
 
-CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
 
 
 def client_digests(text: str) -> set[str]:
@@ -212,7 +213,8 @@ EVDEV = {"1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10
          "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38, "semicolon": 39, "apostrophe": 40,
          "grave_accent": 41, "shift": 42, "backslash": 43, "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49,
          "m": 50, "comma": 51, "dot": 52, "slash": 53, "spc": 57, "esc": 1, "f10": 68, "pgup": 104, "pgdn": 109,
-         "f2": 60, "f5": 63, "f7": 65, "delete": 111, "end": 107, "home": 102, "up": 103, "down": 108}
+         "f2": 60, "f5": 63, "f7": 65, "delete": 111, "end": 107, "home": 102, "up": 103, "down": 108,
+         "left": 105, "right": 106}
 
 
 def key_strokes(text: str) -> list[tuple[str, bool]]:
@@ -248,6 +250,9 @@ def _event_line(match: re.Match) -> str:
     return f"select {match.group(13)}"
 
 
+APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings"}
+
+
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     """The reference script of a wlfiles (marker OK_FILES) or wllogs (OK_LOGS)
     session: io results in order, events, frames. Only complete lines count:
@@ -261,14 +266,17 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
-            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+))$", body)
+            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)) "
+                             r"title=([0-9a-f]+)$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
             started = True
-            kind = "files" if marker == "OK_FILES" else "logs"
-            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)}")
+            kind = APP_KINDS[marker]
+            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(7)}")
             if ready.group(4) is not None:
                 lines.append(f"open {ready.group(4)}")
+            elif ready.group(6) is not None:
+                lines.append(f"style {ready.group(6)}")
             elif ready.group(5) != "-":
                 lines += [f"open {item}" for item in ready.group(5).split(",")]
             continue
@@ -301,10 +309,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             events += 1
             lines.append(_event_line(m))
         elif body.startswith("frame="):
-            m = re.match(r"frame=(\d+) events=(\d+) (.*) digest=0x([0-9a-f]{8})$", body)
+            m = re.match(r"frame=(\d+) events=(\d+) (.*) focus=(\d) digest=0x([0-9a-f]{8})$", body)
             frames.append({"frame": int(m.group(1)), "events": int(m.group(2)), "state": m.group(3),
-                           "digest": m.group(4)})
-            lines.append(f"frame {m.group(1)} {m.group(2)} {m.group(4)}")
+                           "focus": int(m.group(4)), "digest": m.group(5)})
+            lines.append(f"frame {m.group(1)} {m.group(2)} {m.group(5)} {m.group(4)}")
     if not started:
         raise RuntimeError(f"no {marker} ready line")
     return lines, {"events": events, "frames": frames, "io": io}

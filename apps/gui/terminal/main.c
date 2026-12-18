@@ -15,7 +15,7 @@
  * tests/desktop/reference.c, replay them):
  *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH title=HEX
  *   OK_TERM pty offset=O hex=...          every chunk read from the master
- *   OK_TERM frame=N consumed=B view=V cursor=X,Y digest=0x...
+ *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F digest=0x...
  *                                         a presented frame and the bytes it shows
  *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
  *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
@@ -43,7 +43,8 @@
 
 struct terminal {
     gui_window *window;
-    gui_fontset *ui, *mono;
+    gui_chrome chrome;
+    gui_fontset *mono;
     vt term;
     term_view view;
     int master;
@@ -52,7 +53,7 @@ struct terminal {
     const char *default_title; /* the registry's name for "terminal" */
     /* the frame being presented: what draw() showed */
     unsigned long long drawn_bytes;
-    int drawn_view, drawn_x, drawn_y;
+    int drawn_view, drawn_x, drawn_y, drawn_focus;
     char (*drawn_rows)[ROW_TEXT];
     char *row_report;
     size_t row_report_length;
@@ -70,6 +71,12 @@ static const char *title_of(const struct terminal *terminal)
     return terminal->term.title[0] ? terminal->term.title : terminal->default_title;
 }
 
+/* The title bar's document part: the program's own title, if it set one. */
+static const char *document_of(const struct terminal *terminal)
+{
+    return terminal->term.title[0] ? terminal->term.title : NULL;
+}
+
 static void append_report(struct terminal *terminal, const char *line)
 {
     size_t length = strlen(line);
@@ -84,7 +91,8 @@ static void append_report(struct terminal *terminal, const char *line)
 static void draw(void *user, gui_canvas *canvas)
 {
     struct terminal *terminal = user;
-    term_view_draw(&terminal->view, &terminal->term, terminal->scrollback, canvas, title_of(terminal));
+    term_view_draw(&terminal->view, &terminal->term, terminal->scrollback, canvas, document_of(terminal));
+    terminal->drawn_focus = terminal->chrome.focused;
     terminal->drawn_bytes = terminal->term.bytes;
     terminal->drawn_view = terminal->scrollback;
     terminal->drawn_x = terminal->term.x;
@@ -111,8 +119,9 @@ static void draw(void *user, gui_canvas *canvas)
 static void presented(void *user, unsigned frame, uint32_t digest)
 {
     struct terminal *terminal = user;
-    gui_report("OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d digest=0x%08x\n", frame, terminal->drawn_bytes,
-               terminal->drawn_view, terminal->drawn_x, terminal->drawn_y, digest);
+    gui_report("OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d digest=0x%08x\n", frame,
+               terminal->drawn_bytes, terminal->drawn_view, terminal->drawn_x, terminal->drawn_y,
+               terminal->drawn_focus, digest);
     if (terminal->row_report_length) {
         /* One write per row line. */
         char *line = terminal->row_report;
@@ -221,6 +230,29 @@ static void ready(void *user, int fd, short revents)
         child_exited(terminal);
 }
 
+static void focus(void *user, int focused)
+{
+    struct terminal *terminal = user;
+    terminal->chrome.focused = focused;
+    gui_window_redraw(terminal->window);
+}
+
+static void close_request(void *user);
+
+/* The title bar's squares: close asks the shell to hang up, minimise asks
+ * the compositor. */
+static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct terminal *terminal = user;
+    if (button != 0x110u || !pressed)
+        return;
+    switch (gui_chrome_hit(terminal->view.width, x, y)) {
+    case GUI_CHROME_CLOSE: close_request(user); break;
+    case GUI_CHROME_MINIMIZE: gui_window_minimize(terminal->window); break;
+    default: break;
+    }
+}
+
 static void close_request(void *user)
 {
     struct terminal *terminal = user;
@@ -265,6 +297,11 @@ static pid_t spawn(struct terminal *terminal, char **program)
         snprintf(lines, sizeof(lines), "%d", terminal->term.rows);
         setenv("COLUMNS", columns, 1);
         setenv("LINES", lines, 1);
+        /* The prompt in gamboge (ANSI yellow, theme.h) unless the user set
+         * one; the BusyBox shell has no line editing, so the escapes are
+         * printed as they are and cost no width. */
+        if (!getenv("PS1"))
+            setenv("PS1", geteuid() ? "\033[33m$ \033[0m" : "\033[33m# \033[0m", 1);
         signal(SIGPIPE, SIG_DFL);
         execv(program[0], program);
         _exit(127);
@@ -309,18 +346,17 @@ int main(int argc, char **argv)
         errno = EINVAL;
         return fail("size");
     }
-    terminal.ui = gui_open_ui_fonts(font_dir, 14);
+    terminal.default_title = gui_display_name("terminal", "Terminal");
     terminal.mono = gui_open_mono_fonts(font_dir, size);
     terminal.font_size = size;
-    if (!terminal.ui || !terminal.mono)
+    if (gui_chrome_open(&terminal.chrome, font_dir, terminal.default_title) || !terminal.mono)
         return fail("fonts");
-    term_view_init(&terminal.view, terminal.ui, terminal.mono, cols, rows);
+    term_view_init(&terminal.view, &terminal.chrome, terminal.mono, cols, rows);
     terminal.drawn_rows = calloc((size_t)rows, sizeof(*terminal.drawn_rows));
     if (!terminal.drawn_rows)
         return fail("memory");
     gui_window_handlers handlers = {.draw = draw, .key = key, .ready = ready, .presented = presented,
-                                    .close = close_request};
-    terminal.default_title = gui_display_name("terminal", "Terminal");
+                                    .close = close_request, .focus = focus, .pointer_button = pointer_button};
     terminal.window = gui_window_open(terminal.default_title, "org.obfuscationos.terminal", terminal.view.width,
                                       terminal.view.height, &handlers, &terminal);
     if (!terminal.window)
@@ -336,7 +372,7 @@ int main(int argc, char **argv)
     gui_window_close(terminal.window);
     close(terminal.master);
     vt_free(&terminal.term);
-    gui_fontset_close(terminal.ui);
+    gui_chrome_close(&terminal.chrome);
     gui_fontset_close(terminal.mono);
     free(terminal.drawn_rows);
     free(terminal.row_report);

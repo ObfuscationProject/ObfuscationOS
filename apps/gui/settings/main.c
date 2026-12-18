@@ -1,6 +1,6 @@
 /*
- * desktop-settings: the desktop's settings until the Settings app exists
- * (docs/NAMING.md). It edits the okgui settings file (GUI_SETTINGS, or
+ * desktop-settings: the desktop settings from the command line (docs/NAMING.md);
+ * wlsettings is the window for the same file. It edits the okgui settings file (GUI_SETTINGS, or
  * $OKGUI_SETTINGS) with a durable replacement, so the choice survives a
  * power cut; applications read it when they start.
  *
@@ -18,28 +18,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
 
 #include "gui.h"
-
-static const char *settings_path(void)
-{
-    const char *path = getenv("OKGUI_SETTINGS");
-    return path ? path : GUI_SETTINGS;
-}
-
-static int make_parent(const char *path)
-{
-    char directory[512];
-    snprintf(directory, sizeof(directory), "%s", path);
-    char *slash = strrchr(directory, '/');
-    if (!slash || slash == directory)
-        return 0;
-    *slash = 0;
-    if (mkdir(directory, 0755) == 0)
-        return gui_sync_parent(directory);
-    return errno == EEXIST ? 0 : errno;
-}
 
 int main(int argc, char **argv)
 {
@@ -47,16 +27,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "usage: desktop-settings show | names fun|plain | locale zh|en|auto | name ID\n");
         return 2;
     }
-    const char *path = settings_path();
-    gui_name_style style = GUI_NAMES_FUN;
-    gui_locale locale = GUI_LOCALE_EN;
-    int locale_set = 0;
-    char *data = NULL;
-    size_t length = 0;
-    if (!gui_read_file(path, 4096, &data, &length)) {
-        gui_settings_parse(data, &style, &locale, &locale_set);
-        free(data);
-    }
+    const char *path = gui_settings_path();
+    gui_name_style style;
+    gui_locale locale;
+    int locale_set;
+    gui_settings_read(&style, &locale, &locale_set);
     int error = 0;
     if (!strcmp(argv[1], "name")) {
         gui_names_load(NULL, NULL);
@@ -86,15 +61,8 @@ int main(int argc, char **argv)
     } else if (strcmp(argv[1], "show")) {
         return 2;
     }
-    if (strcmp(argv[1], "show")) {
-        char text[128];
-        int used = snprintf(text, sizeof(text), "# desktop-settings (docs/NAMING.md)\nnames = %s\n%s%s%s",
-                            style == GUI_NAMES_PLAIN ? "plain" : "fun", locale_set ? "locale = " : "",
-                            locale_set ? (locale == GUI_LOCALE_ZH ? "zh" : "en") : "", locale_set ? "\n" : "");
-        error = make_parent(path);
-        if (!error)
-            error = gui_durable_write(path, text, (size_t)used);
-    }
+    if (strcmp(argv[1], "show"))
+        error = gui_settings_save(style, locale_set, locale);
     printf("OK_SETTINGS names=%s locale=%s path=%s result=%d\n", style == GUI_NAMES_PLAIN ? "plain" : "fun",
            locale_set ? (locale == GUI_LOCALE_ZH ? "zh" : "en") : "auto", path, error);
     return error ? 1 : 0;

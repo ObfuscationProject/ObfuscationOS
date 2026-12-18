@@ -248,30 +248,39 @@ static void delete_action(gui_widget *widget, int index, void *user)
     delete_selected(app);
 }
 
-int files_init(files_app *app, gui_fontset *fonts, const files_io *io, int width, int height)
+int files_init(files_app *app, gui_fontset *fonts, gui_chrome *chrome, const files_io *io, int width, int height)
 {
     memset(app, 0, sizeof(*app));
     app->fonts = fonts;
+    app->chrome = chrome;
     app->io = *io;
     app->width = width;
     app->height = height;
     app->confirm_delete = -1;
     app->last_selected = -2;
     gui_ui_init(&app->ui, fonts);
+    app->ui.bold = chrome ? chrome->title : NULL;
     gui_ui *ui = &app->ui;
-    app->up_button = gui_button(ui, 8, 6, 48, 26, "Up", up_action, app);
-    app->path_entry = gui_entry(ui, 64, 6, width - 72, 26, "", path_action, app);
-    app->list = gui_list(ui, 8, 40, width - 16, height - 40 - 76, list_action, app);
-    app->name_entry = gui_entry(ui, 8, height - 68, 216, 26, "", NULL, app);
-    int x = 230, step = 64, w = 60;
-    app->open_button = gui_button(ui, x, height - 68, w, 26, "Open", open_action, app);
-    app->copy_button = gui_button(ui, x + step, height - 68, w, 26, "Copy", copy_action, app);
-    app->rename_button = gui_button(ui, x + 2 * step, height - 68, w, 26, "Rename", rename_action, app);
-    app->delete_button = gui_button(ui, x + 3 * step, height - 68, w, 26, "Delete", delete_action, app);
-    app->folder_button = gui_button(ui, x + 4 * step, height - 68, w, 26, "Folder", folder_action, app);
-    app->status = gui_label(ui, 12, height - 34, width - 24, 28, "");
+    /* Inside the chrome: the path row, the list, the action row and the
+     * status bar, on the 4 px grid with 8 px gaps (theme.h). */
+    const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
+    const int actions = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - 26;
+    app->up_button = gui_button(ui, left, top, 48, 26, "Up", up_action, app);
+    app->path_entry = gui_entry(ui, left + 56, top, right - left - 56, 26, "", path_action, app);
+    app->list = gui_list(ui, left, top + 34, right - left, actions - 8 - (top + 34), list_action, app);
+    app->name_entry = gui_entry(ui, left, actions, 180, 26, "", NULL, app);
+    int x = left + 188, step = (right - x + 6) / 5, w = step - 6;
+    app->open_button = gui_button(ui, x, actions, w, 26, "Open", open_action, app);
+    app->copy_button = gui_button(ui, x + step, actions, w, 26, "Copy", copy_action, app);
+    app->rename_button = gui_button(ui, x + 2 * step, actions, w, 26, "Rename", rename_action, app);
+    app->delete_button = gui_button(ui, x + 3 * step, actions, w, 26, "Delete", delete_action, app);
+    app->folder_button = gui_button(ui, x + 4 * step, actions, w, 26, "Folder", folder_action, app);
+    app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
+                            OK_THEME_STATUS_HEIGHT, "");
     if (!app->status || !app->folder_button)
         return -1;
+    app->open_button->primary = 1;
+    app->status->visible = 0; /* drawn in the status bar */
     gui_focus(ui, app->list);
     return 0;
 }
@@ -324,6 +333,10 @@ void files_key(files_app *app, const gui_key *key)
 
 void files_pointer_button(files_app *app, int x, int y, unsigned button, int pressed)
 {
+    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE) {
+        app->quit = 1;
+        return;
+    }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
     sync_name(app);
 }
@@ -336,6 +349,8 @@ void files_wheel(files_app *app, int x, int y, int steps)
 void files_draw(files_app *app, gui_canvas *canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    gui_fill(canvas, 0, app->height - 36, app->width, 1, GUI_BORDER);
     gui_ui_draw(&app->ui, canvas);
+    gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
+    if (app->chrome)
+        gui_chrome_draw(app->chrome, canvas, app->width, app->height, app->cwd);
 }

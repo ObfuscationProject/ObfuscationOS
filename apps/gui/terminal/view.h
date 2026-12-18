@@ -1,6 +1,7 @@
 /*
- * The terminal window's drawing: a header with the title in the UI font and
- * the cell grid in the monospaced CJK font. Pure (canvas in, pixels out), so
+ * The terminal window's drawing: the window chrome (title bar with the
+ * display name and the program's title, border) and the cell grid in the
+ * monospaced CJK font on the night-ink terminal body (theme.h). Pure (canvas in, pixels out), so
  * the guest terminal and the hosted reference renderer produce the same
  * frame for the same screen state.
  */
@@ -10,17 +11,20 @@
 #include "gui.h"
 #include "vt.h"
 
-#define TERM_HEADER 28
+#define TERM_HEADER GUI_CONTENT_Y
 #define TERM_PAD 6
 
 typedef struct term_view {
-    gui_fontset *ui, *mono;
+    gui_chrome *chrome; /* NULL: no title bar text (hosted unit tests) */
+    gui_fontset *mono;
     int cols, rows;
     int cell_width, cell_height, ascent;
     int width, height;
 } term_view;
 
-void term_view_init(term_view *view, gui_fontset *ui, gui_fontset *mono, int cols, int rows);
+void term_view_init(term_view *view, gui_chrome *chrome, gui_fontset *mono, int cols, int rows);
+/* `title` is the program's (OSC) title or NULL: the title bar shows
+ * "<display name> — <title>". */
 void term_view_draw(const term_view *view, const vt *term, int scrollback, gui_canvas *canvas, const char *title);
 
 #endif

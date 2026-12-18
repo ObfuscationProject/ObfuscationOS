@@ -23,6 +23,7 @@ typedef struct editor_io {
 typedef struct editor {
     gui_ui ui;
     gui_fontset *fonts;
+    gui_chrome *chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
@@ -33,7 +34,7 @@ typedef struct editor {
     char message[160];
 } editor;
 
-int editor_init(editor *ed, gui_fontset *fonts, const editor_io *io, int width, int height);
+int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor_io *io, int width, int height);
 void editor_free(editor *ed);
 void editor_open(editor *ed, const char *path);
 void editor_save(editor *ed);

@@ -12,3 +12,4 @@ changed only by a later record that supersedes it.
 | [0004](0004-busybox-shell-and-utilities.md) | BusyBox 1.37.0 supplies the musl `sh` and utility set; dash and toybox are not ported |
 | [0005](0005-desktop-text-stack.md) | FreeType, HarfBuzz and subset Noto Sans / Noto Sans Mono CJK SC are the desktop text stack |
 | [0006](0006-display-names.md) | Fun display names (哄蒙计划) by default, plain names as a setting; technical identifiers stay English |
+| [0007](0007-art-direction.md) | 朱印夜墨 art direction; one dependency-free theme header for every desktop surface |

@@ -14,11 +14,11 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * the events and file results):
- *   OK_FILES ready window=WxH font=PX path=HEX
+ *   OK_FILES ready window=WxH font=PX path=HEX title=HEX
  *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
  *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
  *   OK_FILES ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
- *   OK_FILES frame=F events=N entries=C selected=S digest=0x...
+ *   OK_FILES frame=F events=N entries=C selected=S focus=F digest=0x...
  *   OK_FILES exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
@@ -43,6 +43,8 @@
 #define COPY_LIMIT (16u << 20)
 
 struct app {
+    gui_chrome chrome;
+    int drawn_focus;
     files_app files;
     gui_window *window;
     const char *editor, *font_dir;
@@ -217,10 +219,19 @@ static void key(void *user, const gui_key *key_event)
     after_event(app);
 }
 
+static void focus(void *user, int focused)
+{
+    struct app *app = user;
+    app->chrome.focused = focused;
+    gui_window_redraw(app->window);
+}
+
 static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
 {
     struct app *app = user;
     gui_report("OK_FILES ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
+    if (button == 0x110u && pressed && gui_chrome_hit(app->files.width, x, y) == GUI_CHROME_MINIMIZE)
+        gui_window_minimize(app->window);
     files_pointer_button(&app->files, x, y, button, pressed);
     after_event(app);
 }
@@ -240,13 +251,14 @@ static void draw(void *user, gui_canvas *canvas)
     app->drawn_events = app->events;
     app->drawn_count = app->files.count;
     app->drawn_selected = app->files.list->selected;
+    app->drawn_focus = app->chrome.focused;
 }
 
 static void presented(void *user, unsigned frame, uint32_t digest)
 {
     struct app *app = user;
-    gui_report("OK_FILES frame=%u events=%u entries=%lu selected=%d digest=0x%08x\n", frame, app->drawn_events,
-               (unsigned long)app->drawn_count, app->drawn_selected, digest);
+    gui_report("OK_FILES frame=%u events=%u entries=%lu selected=%d focus=%d digest=0x%08x\n", frame,
+               app->drawn_events, (unsigned long)app->drawn_count, app->drawn_selected, app->drawn_focus, digest);
 }
 
 static void close_request(void *user)
@@ -258,7 +270,7 @@ static void close_request(void *user)
 int main(int argc, char **argv)
 {
     static struct app app;
-    int width = 560, height = 420, size = 15;
+    int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = "/";
     app.editor = "/bin/wledit";
     for (int index = 1; index < argc; ++index) {
@@ -282,22 +294,25 @@ int main(int argc, char **argv)
     signal(SIGCHLD, SIG_IGN);
     app.font_dir = font_dir;
     gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
-    if (!fonts)
+    const char *name = gui_display_name("files", "Files");
+    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
         return fail("fonts");
     files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename, .remove = real_remove,
                    .mkdir = real_mkdir, .open = real_open, .context = &app};
-    if (files_init(&app.files, fonts, &io, width, height)) {
+    if (files_init(&app.files, fonts, &app.chrome, &io, width, height)) {
         errno = ENOMEM;
         return fail("init");
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .presented = presented, .close = close_request};
-    app.window = gui_window_open(gui_display_name("files", "Files"), "org.obfuscationos.files", width, height, &handlers, &app);
+                                    .presented = presented, .close = close_request, .focus = focus};
+    app.window = gui_window_open(name, "org.obfuscationos.files", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
-    char *path_hex = hex_of(path, strlen(path));
-    gui_report("OK_FILES ready window=%dx%d font=%d path=%s\n", width, height, size, path_hex ? path_hex : "");
+    char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
+    gui_report("OK_FILES ready window=%dx%d font=%d path=%s title=%s\n", width, height, size, path_hex ? path_hex : "",
+               title_hex ? title_hex : "");
     free(path_hex);
+    free(title_hex);
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
@@ -305,6 +320,7 @@ int main(int argc, char **argv)
         fail("dispatch");
     gui_window_close(app.window);
     files_free(&app.files);
+    gui_chrome_close(&app.chrome);
     gui_fontset_close(fonts);
     gui_report("OK_FILES exit=%d\n", status);
     return status;

@@ -53,6 +53,79 @@ void gui_frame(gui_canvas *canvas, int x, int y, int width, int height, int thic
     gui_fill(canvas, x + width - thickness, y + thickness, thickness, height - 2 * thickness, rgb);
 }
 
+/* The inset of row `row` (0 at the top edge) of a corner of radius r: the
+ * pixel columns left of the quarter circle through pixel centres. */
+static int corner_inset(int radius, int row)
+{
+    if (radius <= 0 || row >= radius)
+        return 0;
+    /* (2r - 2row - 1)^2 + (2r - 2col - 1)^2 <= (2r)^2, in doubled
+     * coordinates: the first column whose centre lies inside the circle. */
+    int dy = 2 * radius - 2 * row - 1;
+    int inset = 0;
+    while (inset < radius) {
+        int dx = 2 * radius - 2 * inset - 1;
+        if (dx * dx + dy * dy <= 4 * radius * radius)
+            break;
+        ++inset;
+    }
+    return inset;
+}
+
+void gui_fill_round(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t rgb)
+{
+    if (width <= 0 || height <= 0)
+        return;
+    if (2 * radius > width)
+        radius = width / 2;
+    if (2 * radius > height)
+        radius = height / 2;
+    for (int row = 0; row < height; ++row) {
+        int edge = row < radius ? row : height - 1 - row;
+        int inset = corner_inset(radius, edge);
+        gui_fill(canvas, x + inset, y + row, width - 2 * inset, 1, rgb);
+    }
+}
+
+void gui_box(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t fill, uint32_t border,
+             int thickness)
+{
+    if (thickness > 0) {
+        gui_fill_round(canvas, x, y, width, height, radius, border);
+        int inner = radius - thickness;
+        gui_fill_round(canvas, x + thickness, y + thickness, width - 2 * thickness, height - 2 * thickness,
+                       inner > 0 ? inner : 0, fill);
+    } else {
+        gui_fill_round(canvas, x, y, width, height, radius, fill);
+    }
+}
+
+void gui_box_shadow(gui_canvas *canvas, int x, int y, int width, int height, int radius, int offset, uint32_t rgb)
+{
+    gui_fill_round(canvas, x + offset, y + offset, width, height, radius, rgb);
+}
+
+void gui_line(gui_canvas *canvas, int x0, int y0, int x1, int y1, int thickness, uint32_t rgb)
+{
+    /* Bresenham with a square pen: crisp at 45 degrees, no coverage. */
+    int dx = x1 > x0 ? x1 - x0 : x0 - x1, dy = y1 > y0 ? y0 - y1 : y1 - y0;
+    int sx = x0 < x1 ? 1 : -1, sy = y0 < y1 ? 1 : -1, error = dx + dy;
+    for (;;) {
+        gui_fill(canvas, x0 - thickness / 2, y0 - thickness / 2, thickness, thickness, rgb);
+        if (x0 == x1 && y0 == y1)
+            break;
+        int twice = 2 * error;
+        if (twice >= dy) {
+            error += dy;
+            x0 += sx;
+        }
+        if (twice <= dx) {
+            error += dx;
+            y0 += sy;
+        }
+    }
+}
+
 static uint32_t blend_channel(uint32_t dst, uint32_t src, uint32_t alpha)
 {
     /* Exact integer rounding of dst + (src - dst) * alpha / 255. */

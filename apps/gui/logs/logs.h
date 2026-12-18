@@ -37,6 +37,7 @@ typedef struct logs_source {
 typedef struct logs_app {
     gui_ui ui;
     gui_fontset *fonts;
+    gui_chrome *chrome; /* title bar and status bar (NULL: not drawn) */
     logs_io io;
     int width, height;
     gui_widget *follow_button, *reload_button, *title, *sources, *text, *status;
@@ -51,7 +52,7 @@ typedef struct logs_app {
     int last_selected;
 } logs_app;
 
-int logs_init(logs_app *app, gui_fontset *fonts, const logs_io *io, int width, int height);
+int logs_init(logs_app *app, gui_fontset *fonts, gui_chrome *chrome, const logs_io *io, int width, int height);
 void logs_free(logs_app *app);
 int logs_add_file(logs_app *app, const char *path);
 void logs_select(logs_app *app, int source);

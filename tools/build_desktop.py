@@ -52,7 +52,7 @@ import build_compositor as wl  # noqa: E402
 SCHEMA = 1
 LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
 FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
-PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "desktop-settings")
+PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "desktop-settings")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
@@ -76,7 +76,7 @@ FREETYPE_OFF = ["#define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES", "#define FT_C
 HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "text.c", "keymap.c", "widget.c", "report.c",
-                                             "fileio.c", "names.c")]
+                                             "fileio.c", "names.c", "chrome.c")]
 GUI_WINDOW = ROOT / "lib/gui/window.c"
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "view.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
@@ -87,9 +87,11 @@ FILES_MAIN = ROOT / "apps/gui/files/main.c"
 LOGS_CORE = [ROOT / "apps/gui/logs/logs.c"]
 LOGS_MAIN = ROOT / "apps/gui/logs/main.c"
 SETTINGS_MAIN = ROOT / "apps/gui/settings/main.c"
+PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
+PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h"]
 CXX_SHIM = ROOT / "tools/desktop/cxx"
 # libgcc helpers the profile's libgcc cannot supply (tools/desktop/runtime).
@@ -215,7 +217,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     core = builder.objects("okgui", GUI, gui_flags)
     window = builder.objects("okgui-window", [GUI_WINDOW, generated / "xdg-shell-protocol.c"], gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
-    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs")]
+    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
     terminal = builder.objects("terminal", [TERMINAL_MAIN], app_flags)
@@ -225,6 +227,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
     settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
+    prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags)
+    prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
     toolkit = [libraries[name] for name in ("libokgui.a", "libwayland-client.a", "libharfbuzz.a", "libfreetype.a")]
     if RUNTIME.get(arch):
         libraries["libokgui-runtime.a"] = builder.archive("libokgui-runtime.a", builder.objects(
@@ -236,15 +240,16 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wledit": builder.link("wledit", editor + editor_core, toolkit, system),
         "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
         "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
+        "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
     }
     if host:
         # Hosted model tests: no Wayland, the same toolkit and app cores.
         headless = [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
         tests = builder.objects("tests", HOST_TESTS + [REFERENCE], app_flags + ["-Wno-error=unused-function"])
-        programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core,
+        programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
                                               headless, ["-lm"])
-        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core,
+        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
                                              headless, ["-lm"])
         # The C++ runtime of the host is linked only where the host compiler
         # needs it for sanitizers; the target links none.
@@ -265,7 +270,7 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 
 def source_hashes() -> dict:
     files = [*GUI, GUI_WINDOW, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
-             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, NAMES, *HEADERS, FONTSUBSET,
+             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, NAMES, *HEADERS, FONTSUBSET,
              *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
              *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),

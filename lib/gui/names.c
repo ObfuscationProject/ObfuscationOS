@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 #define MAX_ENTRIES 48
 #define FIELD 96
@@ -162,3 +163,48 @@ const char *gui_display_name(const char *id, const char *fallback)
 
 gui_name_style gui_names_style(void) { return names.style; }
 gui_locale gui_names_locale(void) { return names.locale; }
+
+const char *gui_settings_path(void)
+{
+    const char *path = getenv("OKGUI_SETTINGS");
+    return path ? path : GUI_SETTINGS;
+}
+
+int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set)
+{
+    *style = GUI_NAMES_FUN;
+    *locale = GUI_LOCALE_EN;
+    *locale_set = 0;
+    char *data = NULL;
+    size_t length = 0;
+    int error = gui_read_file(gui_settings_path(), 4096, &data, &length);
+    if (!error) {
+        gui_settings_parse(data, style, locale, locale_set);
+        free(data);
+    }
+    return error;
+}
+
+static int make_parent(const char *path)
+{
+    char directory[512];
+    snprintf(directory, sizeof(directory), "%s", path);
+    char *slash = strrchr(directory, '/');
+    if (!slash || slash == directory)
+        return 0;
+    *slash = 0;
+    if (mkdir(directory, 0755) == 0)
+        return gui_sync_parent(directory);
+    return errno == EEXIST ? 0 : errno;
+}
+
+int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale)
+{
+    char text[128];
+    int used = snprintf(text, sizeof(text), "# okgui settings (docs/NAMING.md)\nnames = %s\n%s%s%s",
+                        style == GUI_NAMES_PLAIN ? "plain" : "fun", locale_set ? "locale = " : "",
+                        locale_set ? (locale == GUI_LOCALE_ZH ? "zh" : "en") : "", locale_set ? "\n" : "");
+    const char *path = gui_settings_path();
+    int error = make_parent(path);
+    return error ? error : gui_durable_write(path, text, (size_t)used);
+}

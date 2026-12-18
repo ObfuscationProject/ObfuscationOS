@@ -36,6 +36,7 @@ typedef struct files_io {
 typedef struct files_app {
     gui_ui ui;
     gui_fontset *fonts;
+    gui_chrome *chrome; /* title bar and status bar (NULL: not drawn) */
     files_io io;
     int width, height;
     gui_widget *path_entry, *up_button, *list, *name_entry, *status;
@@ -49,7 +50,7 @@ typedef struct files_app {
     char message[256];
 } files_app;
 
-int files_init(files_app *app, gui_fontset *fonts, const files_io *io, int width, int height);
+int files_init(files_app *app, gui_fontset *fonts, gui_chrome *chrome, const files_io *io, int width, int height);
 void files_free(files_app *app);
 void files_chdir(files_app *app, const char *path);
 void files_key(files_app *app, const gui_key *key);

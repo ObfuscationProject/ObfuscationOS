@@ -62,6 +62,7 @@ COMPOSITOR = "/bin/compositor --runtime-dir /run/wayland --exit-with-client --"
 # With fix/ext4-names-and-sockets AF_UNIX sockets also bind on ext4: the file
 # manager's session puts the compositor's socket on the durable root.
 COMPOSITOR_EXT4 = "/bin/compositor --runtime-dir /tmp/wayland-ext4 --exit-with-client --"
+TERM_BG = bytes.fromhex("1b2030")  # OK_THEME_TERM_BG
 LONG_NAME = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
 FOLLOW_LOG = "/tmp/gate-follow.log"
 DOCUMENT = "/root/notes.txt"
@@ -212,7 +213,7 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
     """Replay the session so far; the screendump's window must equal the
     reference's last frame and every reported frame must match. The window
     is found by the client's app_id (its title is a display name)."""
-    marker = {"files": "OK_FILES", "logs": "OK_LOGS"}.get(kind)
+    marker = {"files": "OK_FILES", "logs": "OK_LOGS", "settings": "OK_PREFS"}.get(kind)
 
     def parsed():
         text = guest.view()
@@ -230,6 +231,8 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
             return summary["frames"][-1]["consumed"] == summary["pty_bytes"]
         if kind == "logs":
             return True  # follow ticks are events that draw nothing; the callers wait for their frames
+        if kind == "settings":
+            return summary["frames"][-1]["events"] == summary["events"]
         return summary["frames"][-1]["events"] == summary["events"]
 
     guest.settle(marker=marker + " frame=" if marker else None)
@@ -250,8 +253,41 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
     compositor = ds.compositor_matches(text, ds.client_digests(text))
     if compositor["unmatched"] or not compositor["matched"]:
         raise RuntimeError(f"{name}: compositor window digests not reported by the client: {compositor}")
+    look = theme_checks(read_ppm(dump), window, kind, summary["frames"][-1].get("focus", 1))
     return {"frames": replay["frames"], "window": window, "screendump": dump.name, "compositor": compositor,
-            "summary": summary, "rows": replay["rows"]}
+            "summary": summary, "rows": replay["rows"], "theme": look}
+
+
+# 朱印夜墨 tokens (lib/gui/theme.h) the screendumps must show.
+THEME = {"ink": "161a24", "aged": "e6dcc6", "inactive": "d9cfb8", "cinnabar": "c8402a", "paper": "f4eee1",
+         "paper_hi": "fffcf5", "term_bg": "1b2030", "aged_line": "cfc3a8"}
+
+
+def theme_checks(image: tuple, window: dict, kind: str, focused: int) -> dict:
+    """The window chrome and body in the screendump, pixel by pixel: the ink
+    border, the title bar (aged with a 3 px cinnabar line when focused,
+    inactive otherwise), the cinnabar close square, the body colour."""
+    width, _, pixels = image
+
+    def at(x: int, y: int) -> str:
+        offset = ((window["y"] + y) * width + window["x"] + x) * 3
+        return pixels[offset:offset + 3].hex()
+
+    w, h = window["width"], window["height"]
+    expected = {
+        "border_left": (at(0, h // 2), THEME["ink"]),
+        "border_bottom": (at(w // 2, h - 1), THEME["ink"]),
+        "focus_line": (at(w // 2, 1), THEME["cinnabar"] if focused else THEME["inactive"]),
+        "title_bar": (at(w // 2, 8), THEME["aged"] if focused else THEME["inactive"]),
+        "title_rule": (at(w // 2, 31), THEME["aged_line"]),
+        "close": (at(w - 2 - 6 - 24 + 2, 3 + 2 + 2), THEME["cinnabar"]),
+        "body": (at(3, 33) if kind != "terminal" else at(4, 34), THEME["term_bg"] if kind == "terminal"
+                 else THEME["paper"]),
+    }
+    wrong = {name: seen for name, (seen, want) in expected.items() if seen != want}
+    if wrong:
+        raise RuntimeError(f"the {kind} window does not show the theme: {wrong} (focused={focused})")
+    return {"checked": sorted(expected), "focused": focused}
 
 
 def end_session(guest: Guest, client_exit: str) -> dict:
@@ -400,6 +436,23 @@ def logs_session(guest: Guest, reference: dict) -> dict:
             "kernel_log_readable": kernel_readable, "title": session_window_title(guest.view(), "logs"), **end}
 
 
+def settings_session(guest: Guest, reference: dict) -> dict:
+    """wlsettings: Right on the 整活名 / 正常名 toggle saves plain names."""
+    guest.shell(f"{COMPOSITOR} /bin/wlsettings")
+    guest.until(lambda: "OK_PREFS ready" in guest.view() and "OK_PREFS frame=" in guest.view(), "wlsettings' first frame")
+    guest.settle(marker="OK_PREFS frame=")
+    guest.tap("right", None, ("OK_PREFS ev=", 2))
+    guest.until(lambda: re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=\d+\n", guest.view()) is not None,
+                "the settings save")
+    saved = re.search(r"OK_PREFS io=save path=[0-9a-f]+ to=- result=(\d+)\n", guest.view()).group(1)
+    if saved != "0":
+        raise RuntimeError(f"wlsettings saved with result {saved}")
+    toggled = checkpoint(guest, "settings", "settings-plain", reference)
+    guest.tap("q", "ctrl")
+    end = end_session(guest, "OK_PREFS exit=0")
+    return {"toggle": strip(toggled), "result": 0, "title": session_window_title(guest.view(), "settings"), **end}
+
+
 def names_check(guest: Guest, style: str, expected: str) -> dict:
     """desktop-settings sets the name style (durably); a new window shows it."""
     if style:
@@ -426,9 +479,11 @@ def cjk_ink(path: Path, window: dict, cell: list[int]) -> list[int]:
     """Ink width of each of the six ideographs on the sample's first row of
     the screendump: the row is found by its ink, the cells by the grid."""
     width, height, pixels = read_ppm(path)
-    x0 = window["x"] + 6
-    top = window["y"] + 28 + 1 + 6
-    rows = (window["height"] - 28 - 1 - 12) // cell[1]
+    # The grid starts inside the 2 px window border and 32 px title bar, after
+    # the 6 px pad (apps/gui/terminal/view.h, lib/gui/theme.h).
+    x0 = window["x"] + 2 + 6
+    top = window["y"] + 32 + 6
+    rows = (window["height"] - 32 - 2 - 12) // cell[1]
     best = None
     for row in range(rows):
         y = top + row * cell[1]
@@ -436,7 +491,7 @@ def cjk_ink(path: Path, window: dict, cell: list[int]) -> list[int]:
         for glyph in range(6):
             left = x0 + glyph * 2 * cell[0]
             columns = [x for x in range(left, left + 2 * cell[0])
-                       if any(pixels[((y + dy) * width + x) * 3:((y + dy) * width + x) * 3 + 3] != b"\xff\xff\xff"
+                       if any(pixels[((y + dy) * width + x) * 3:((y + dy) * width + x) * 3 + 3] != TERM_BG
                               for dy in range(cell[1]))]
             widths.append(max(columns) - min(columns) + 1 if columns else 0)
         if all(widths) and (best is None or sum(widths) > sum(best)):
@@ -552,7 +607,8 @@ def main() -> int:
             result["boot1"]["reopen"] = reopen_session(guest, reference, cjk=True)
             result["boot1"]["files"] = files_session(guest, reference)
             result["boot1"]["logs"] = logs_session(guest, reference)
-            result["boot1"]["names"] = names_check(guest, "plain", "Logs")
+            result["boot1"]["settings"] = settings_session(guest, reference)
+            result["boot1"]["names"] = names_check(guest, "", "Logs")
             guest.stop()  # a power cut: no shutdown, no sync
             guest = None
             result["host"] = host_checks(disk, out)
@@ -577,7 +633,7 @@ def main() -> int:
                   f"ink={','.join(map(str, b1['terminal']['ink_widths']))} editor=save,reopen,cjk durable=pass "
                   f"files=copy,rename-long,mkdir,delete,open logs=follow{b1['logs']['line_counts'][-1]},"
                   f"kernel-log={'yes' if b1['logs']['kernel_log_readable'] else 'unavailable'} "
-                  f"names=Fauxminal>Logs>Logs>Sleeptalk "
+                  f"settings=toggle names=Fauxminal>Logs>Logs>Sleeptalk theme=locked "
                   f"replayed={result['boot2']['storage']['replayed']} frames={'+'.join(map(str, frames))} "
                   f"screendumps={len([p for p in out.glob('*.ppm') if not p.name.endswith('-reference.ppm')])}", flush=True)
             return 0

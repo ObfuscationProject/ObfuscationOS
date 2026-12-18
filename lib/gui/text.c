@@ -17,6 +17,7 @@
 
 #include <ft2build.h>
 #include FT_FREETYPE_H
+#include FT_OUTLINE_H
 #include <hb.h>
 
 #define GUI_MAX_FONTS 4
@@ -44,6 +45,7 @@ struct gui_fontset {
     struct gui_font fonts[GUI_MAX_FONTS];
     int count;
     int pixel_size, ascent, descent;
+    int embolden; /* outline emboldening strength, 26.6 (0: none) */
     hb_buffer_t *buffer;
     struct glyph_entry *buckets[CACHE_BUCKETS];
     unsigned cached, misses;
@@ -223,6 +225,25 @@ gui_fontset *gui_open_ui_fonts(const char *directory, int pixel_size)
     return open_named(directory ? directory : GUI_FONT_DIR, names, 2, pixel_size);
 }
 
+void gui_fontset_set_embolden(gui_fontset *fonts, int strength)
+{
+    if (fonts->embolden != strength) {
+        cache_flush(fonts);
+        fonts->embolden = strength;
+    }
+}
+
+gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size)
+{
+    gui_fontset *fonts = gui_open_ui_fonts(directory, pixel_size);
+    /* About pixel_size / 24 px of extra stroke on each side, at least 1/2 px:
+     * a heavy weight from the regular faces (no bold or serif CJK face ships;
+     * docs/design/ART_DIRECTION.md). */
+    if (fonts)
+        gui_fontset_set_embolden(fonts, pixel_size * 64 / 24 > 32 ? pixel_size * 64 / 24 : 32);
+    return fonts;
+}
+
 gui_fontset *gui_open_mono_fonts(const char *directory, int pixel_size)
 {
     static const char *const names[] = {GUI_FONT_MONO};
@@ -258,8 +279,12 @@ static const struct glyph_entry *glyph(gui_fontset *fonts, int font_index, uint3
     if (fonts->cached >= CACHE_LIMIT)
         cache_flush(fonts);
     FT_Face face = fonts->fonts[font_index].face;
-    if (FT_Load_Glyph(face, id, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP) ||
-        FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL))
+    if (FT_Load_Glyph(face, id, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP))
+        return NULL;
+    if (fonts->embolden && face->glyph->format == FT_GLYPH_FORMAT_OUTLINE &&
+        FT_Outline_Embolden(&face->glyph->outline, fonts->embolden))
+        return NULL;
+    if (FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL))
         return NULL;
     const FT_Bitmap *bitmap = &face->glyph->bitmap;
     struct glyph_entry *entry = calloc(1, sizeof(*entry));

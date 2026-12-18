@@ -7,8 +7,9 @@
  *   utf8.c     UTF-8 decoding/encoding and East Asian cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
  *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
- *   widget.c   label, button, text entry, list, scroll view, menu; focus and
- *              pointer routing
+ *   widget.c   label, button, text entry, list, scroll view, menu, segmented
+ *              toggle; focus and pointer routing
+ *   chrome.c   the window's title bar, border and status bar (theme.h)
  *   window.c   the Wayland client: wl_shm buffers, xdg_toplevel, wl_seat,
  *              frame callbacks and a poll loop with application descriptors
  *
@@ -23,6 +24,8 @@
 
 #include <stddef.h>
 #include <stdint.h>
+
+#include "theme.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -51,15 +54,25 @@ void gui_blend_mask(gui_canvas *canvas, int x, int y, const uint8_t *mask, int w
  * window and the client's digest of its buffer are the same number. */
 uint32_t gui_canvas_digest(const gui_canvas *canvas);
 
-/* Visual tokens (docs/plans/DESKTOP_APPS.md, G05). */
+/* Rounded rectangles (flat, no coverage blending), a box (fill inside a
+ * border of `thickness`), its hard offset shadow and a square-pen line. */
+void gui_fill_round(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t rgb);
+void gui_box(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t fill, uint32_t border,
+             int thickness);
+void gui_box_shadow(gui_canvas *canvas, int x, int y, int width, int height, int radius, int offset, uint32_t rgb);
+void gui_line(gui_canvas *canvas, int x0, int y0, int x1, int y1, int thickness, uint32_t rgb);
+
+/* Visual tokens: 朱印夜墨 (theme.h, docs/design/ART_DIRECTION.md). The roles
+ * the widgets use, mapped onto the shared tokens. */
 enum {
-    GUI_CANVAS_BG = 0xedf1f7,
-    GUI_SURFACE = 0xffffff,
-    GUI_TEXT = 0x24324a,
-    GUI_TEXT_SECONDARY = 0x65748b,
-    GUI_ACCENT = 0x326bd8,
-    GUI_SELECTED_BG = 0xe7eefd,
-    GUI_BORDER = 0xd6deeb,
+    GUI_CANVAS_BG = OK_THEME_PAPER,       /* window body */
+    GUI_SURFACE = OK_THEME_PAPER_HI,      /* text areas, inputs, lists */
+    GUI_TEXT = OK_THEME_TEXT,
+    GUI_TEXT_SECONDARY = OK_THEME_MUTED,
+    GUI_ACCENT = OK_THEME_CINNABAR,       /* focus, caret, primary */
+    GUI_SELECTED_BG = OK_THEME_AGED,      /* selection without focus */
+    GUI_BORDER = OK_THEME_INK,            /* control borders */
+    GUI_SEPARATOR = OK_THEME_AGED_LINE,
 };
 
 /* ---- UTF-8 and cell widths ---------------------------------------------- */
@@ -118,6 +131,11 @@ void gui_fontset_stats(const gui_fontset *fonts, unsigned *glyphs, unsigned *mis
 #define GUI_FONT_MONO "NotoSansMonoCJKsc-subset.otf"
 gui_fontset *gui_open_ui_fonts(const char *directory, int pixel_size);
 gui_fontset *gui_open_mono_fonts(const char *directory, int pixel_size);
+/* The UI faces emboldened (titles, primary buttons): FreeType outline
+ * emboldening, since no bold or serif face ships. */
+gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size);
+/* Emboldening strength in 26.6 pixels (0: none); flushes the glyph cache. */
+void gui_fontset_set_embolden(gui_fontset *fonts, int strength);
 
 /* Shaped text: a UTF-8 string split into runs by font coverage, each run
  * shaped by HarfBuzz. Positions are in 26.6 fixed point from the origin. */
@@ -209,6 +227,7 @@ enum gui_widget_kind {
     GUI_LIST,
     GUI_SCROLL,
     GUI_MENU,
+    GUI_SEGMENTED, /* a segmented toggle: items, one selected */
 };
 
 typedef struct gui_widget gui_widget;
@@ -231,6 +250,7 @@ struct gui_widget {
     char **items;
     int item_count, item_capacity, selected, top;
     int pressed;
+    int primary;       /* button: the primary action (cinnabar) */
     /* scroll view: content height and offset; the child draws through
      * `draw_content` in content coordinates. */
     int content_height, offset;
@@ -247,6 +267,7 @@ struct gui_widget {
 
 struct gui_ui {
     gui_fontset *fonts;
+    gui_fontset *bold; /* optional: primary buttons, the selected segment */
     gui_widget widgets[GUI_MAX_WIDGETS];
     int count;
     int focus;       /* index or -1 */
@@ -265,6 +286,9 @@ gui_widget *gui_entry(gui_ui *ui, int x, int y, int width, int height, const cha
 gui_widget *gui_list(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
 gui_widget *gui_scroll(gui_ui *ui, int x, int y, int width, int height,
                        void (*draw_content)(gui_widget *, gui_canvas *, int, int, void *), void *user);
+/* A segmented toggle (add items with gui_list_add; `selected` is the
+ * choice): Left/Right or a click choose and call the action at once. */
+gui_widget *gui_segmented(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
 /* A menu drawn inside the window below its anchor button (the compositor
  * refuses xdg_popup); the anchor opens and closes it. */
 gui_widget *gui_menu(gui_ui *ui, gui_widget *anchor, gui_action action, void *user);
@@ -284,6 +308,32 @@ int gui_ui_key(gui_ui *ui, const gui_key *key);
 /* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down). */
 int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed);
 int gui_ui_wheel(gui_ui *ui, int x, int y, int steps);
+
+/* ---- window chrome (chrome.c, theme.h) ----------------------------------- */
+
+/* The client-drawn title bar, border and status bar. The content area of a
+ * window of WxH is (GUI_CONTENT_X, GUI_CONTENT_Y) to (W - GUI_CONTENT_X,
+ * H - GUI_CONTENT_X), less the status bar when there is one. */
+#define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
+#define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
+
+typedef struct gui_chrome {
+    gui_fontset *title;  /* bold UI faces, OK_THEME_FONT_TITLE */
+    gui_fontset *status; /* UI faces, OK_THEME_FONT_STATUS */
+    char name[128];      /* the display name */
+    int focused;         /* the keyboard focus: cinnabar line, aged bar */
+} gui_chrome;
+
+enum { GUI_CHROME_NONE, GUI_CHROME_TITLE, GUI_CHROME_MINIMIZE, GUI_CHROME_CLOSE };
+
+int gui_chrome_open(gui_chrome *chrome, const char *font_dir, const char *name);
+void gui_chrome_close(gui_chrome *chrome);
+/* Title bar and border, drawn last (over the content's edges). */
+void gui_chrome_draw(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *document);
+/* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
+void gui_chrome_status(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *text);
+/* What a pointer press at (x, y) of a window `width` wide hits. */
+int gui_chrome_hit(int width, int x, int y);
 
 /* ---- reports (report.c) ------------------------------------------------ */
 
@@ -332,6 +382,11 @@ int gui_names_parse(const char *text);
 void gui_names_configure(gui_name_style style, gui_locale locale);
 /* Parse settings text; *locale_set tells whether it named a locale. */
 int gui_settings_parse(const char *text, gui_name_style *style, gui_locale *locale, int *locale_set);
+/* The settings file ($OKGUI_SETTINGS or GUI_SETTINGS), read (defaults when
+ * absent; returns its errno) and replaced durably (0 or an errno value). */
+const char *gui_settings_path(void);
+int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set);
+int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
 
 /* ---- the Wayland window (window.c) ------------------------------------ */
 
@@ -350,6 +405,8 @@ typedef struct gui_window_handlers {
     void (*close)(void *user);
     /* The interval set with gui_window_set_timer elapsed. */
     void (*timer)(void *user);
+    /* The keyboard focus arrived (1) or left (0). */
+    void (*focus)(void *user, int focused);
 } gui_window_handlers;
 
 /* Connects, creates the toplevel and waits for its first configure. */
@@ -362,6 +419,8 @@ void gui_window_redraw(gui_window *window);
  * timeout, so a tick may come late but never early. */
 void gui_window_set_timer(gui_window *window, int interval_ms);
 void gui_window_set_title(gui_window *window, const char *title);
+/* Ask the compositor to minimise the window (it may ignore it). */
+void gui_window_minimize(gui_window *window);
 /* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
 int gui_window_run(gui_window *window);
 void gui_window_quit(gui_window *window, int status);

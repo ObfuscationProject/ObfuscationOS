@@ -137,10 +137,10 @@ TERMINAL = (
     "title=506f736572\n"
     "OK_TERM pty offset=0 hex=2320\n"
     "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
-    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 digest=0x0000abcd\n"
+    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 digest=0x0000abcd\n"
     "OK_TERM row=0 text=2320 wide=-\n"
     "OK_TERM pty offset=2 hex=e4b8ad41\n"
-    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 digest=0x12345678\n"
+    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 digest=0x12345678\n"
     "OK_TERM row=0 text=2320e4b8ad41 wide=2\n"
 )
 
@@ -149,8 +149,8 @@ class MarkerTests(unittest.TestCase):
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
         self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes
-        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd", "pty e4b8ad41",
-                                  "frame 2 6 0 12345678"])
+        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd 1", "pty e4b8ad41",
+                                  "frame 2 6 0 12345678 0"])
         self.assertEqual(summary["pty_bytes"], 6)
         row = summary["screen"][0]
         self.assertEqual(row, {"text": "# 中A", "wide": [2]})
@@ -162,18 +162,18 @@ class MarkerTests(unittest.TestCase):
             ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
 
     def test_editor_script(self):
-        text = ("OK_EDIT ready window=560x400 font=15 path=2f612e747874\n"
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f612e747874 title=466f72676574706164\n"
                 "OK_EDIT io=load path=2f612e747874 result=2 bytes=0 fnv=0x811c9dc5 data=-\n"
-                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 digest=0x00000011\n"
+                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 focus=1 digest=0x00000011\n"
                 "OK_EDIT ev=1 key=30 mods=0 pressed=1\n"
                 "OK_EDIT ev=2 key=30 mods=0 pressed=0\n"
                 "OK_EDIT ev=3 button=272 pressed=1 x=10 y=20\n"
-                "OK_EDIT frame=2 events=1 bytes=1 fnv=0xe40c292c dirty=1 digest=0x00000022\n"
+                "OK_EDIT frame=2 events=1 bytes=1 fnv=0xe40c292c dirty=1 focus=1 digest=0x00000022\n"
                 "OK_EDIT ev=4 wheel=1 x=10 y=20\n"
                 "OK_EDIT io=save path=2f612e747874 result=0 bytes=1 fnv=0xe40c292c\n")
         script, summary = ds.editor_script(text)
-        self.assertEqual(script, ["editor 560 400 15", "open 2f612e747874", "load 2 -", "frame 1 0 00000011",
-                                  "key 30 0 1", "key 30 0 0", "button 272 1 10 20", "frame 2 1 00000022",
+        self.assertEqual(script, ["editor 560 400 15 466f72676574706164", "open 2f612e747874", "load 2 -", "frame 1 0 00000011 1",
+                                  "key 30 0 1", "key 30 0 0", "button 272 1 10 20", "frame 2 1 00000022 1",
                                   "wheel 1 10 20", "save 0"])
         self.assertEqual(summary["path"], "/a.txt")
         self.assertEqual(summary["io"], [{"op": "load", "result": 2, "bytes": 0},
@@ -217,26 +217,48 @@ class RegistryTests(unittest.TestCase):
             self.assertIn(f"| {entry[0]} | {entry[1]} / {entry[2]} | {entry[3]} / {entry[4]} |", naming)
 
     def test_app_script(self):
-        text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74\n"
+        text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"
                 "OK_FILES io=list path=2f726f6f74 result=0 count=1 data=6620332061\n"
-                "OK_FILES frame=1 events=0 entries=1 selected=0 digest=0x00000001\n"
+                "OK_FILES frame=1 events=0 entries=1 selected=0 focus=1 digest=0x00000001\n"
                 "OK_FILES ev=1 key=63 mods=0 pressed=1\n"
                 "OK_FILES io=copy path=2f61 to=2f62 result=0\n"
                 "OK_LOGS ev=9 tick\n")
         script, summary = ds.app_script(text, "OK_FILES")
-        self.assertEqual(script, ["files 560 420 15", "open 2f726f6f74", "list 0 6620332061", "frame 1 0 00000001",
+        self.assertEqual(script, ["files 560 420 15 46696273", "open 2f726f6f74", "list 0 6620332061", "frame 1 0 00000001 1",
                                   "key 63 0 1", "op 0"])
         self.assertEqual(summary["io"][1], {"op": "copy", "path": "/a", "to": "/b", "result": 0})
-        logs = ("OK_LOGS ready window=600x420 font=14 files=2f61\nOK_LOGS ev=1 select=3\n"
+        logs = ("OK_LOGS ready window=600x420 font=14 files=2f61 title=4c6f6773\nOK_LOGS ev=1 select=3\n"
                 "OK_LOGS io=size path=2f61 result=0 size=5\nOK_LOGS io=read path=2f61 result=0 bytes=1 data=61\n"
-                "OK_LOGS ev=2 tick\nOK_LOGS frame=1 events=2 source=3 lines=1 digest=0x00000002\n")
+                "OK_LOGS ev=2 tick\nOK_LOGS frame=1 events=2 source=3 lines=1 focus=0 digest=0x00000002\n")
         script, _ = ds.app_script(logs, "OK_LOGS")
-        self.assertEqual(script, ["logs 600 420 14", "open 2f61", "select 3", "size 0 5", "read 0 61", "tick",
-                                  "frame 1 2 00000002"])
+        self.assertEqual(script, ["logs 600 420 14 4c6f6773", "open 2f61", "select 3", "size 0 5", "read 0 61", "tick",
+                                  "frame 1 2 00000002 0"])
         self.assertEqual(ds.client_digests(text + logs), {"00000001", "00000002"})
         # A live view can end inside a line: it does not count yet.
         partial = text + "OK_FILES io=open path=2f72"
         self.assertEqual(ds.app_script(partial, "OK_FILES"), ds.app_script(text, "OK_FILES"))
+        prefs = ("OK_PREFS ready window=440x320 font=15 style=1 title=5570\nOK_PREFS ev=1 key=106 mods=0 pressed=1\n"
+                 "OK_PREFS io=save path=2f61 to=- result=0\n"
+                 "OK_PREFS frame=1 events=1 names=fun locale=0 focus=1 digest=0x00000003\n")
+        script, summary = ds.app_script(prefs, "OK_PREFS")
+        self.assertEqual(script, ["settings 440 320 15 5570", "style 1", "key 106 0 1", "op 0", "frame 1 1 00000003 1"])
+        self.assertEqual(summary["frames"][0]["focus"], 1)
+
+    def test_theme_header(self):
+        # One shared header holds every colour token; the apps carry none.
+        theme = (ROOT / "lib/gui/theme.h").read_text()
+        for token, value in (("INK", "161a24"), ("DAI", "222a3c"), ("PAPER", "f4eee1"), ("PAPER_HI", "fffcf5"),
+                             ("AGED", "e6dcc6"), ("AGED_LINE", "cfc3a8"), ("CINNABAR", "c8402a"),
+                             ("GAMBOGE", "e3a93b"), ("TEXT", "2a2620"), ("MUTED", "6b6358"), ("SMOKE", "8a8f9c"),
+                             ("LINE_DARK", "3a4358"), ("SHADOW", "0b0d13")):
+            self.assertRegex(theme, rf"#define OK_THEME_{token} 0x{value}u\b")
+        self.assertNotIn("#include", theme.split("#define OK_THEME_H", 1)[1])
+        import re
+        for source in sorted((ROOT / "apps/gui").rglob("*.c")):
+            if source.parent.name == "terminal" and source.name == "view.c":
+                continue  # the ANSI palette
+            self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
+                              f"{source} has a colour literal; use theme.h")
 
 
 if __name__ == "__main__":

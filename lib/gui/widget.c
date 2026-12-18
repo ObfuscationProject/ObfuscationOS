@@ -136,6 +136,17 @@ gui_widget *gui_scroll(gui_ui *ui, int x, int y, int width, int height,
     return widget;
 }
 
+gui_widget *gui_segmented(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user)
+{
+    gui_widget *widget = add(ui, GUI_SEGMENTED, x, y, width, height, NULL);
+    if (widget) {
+        widget->focusable = 1;
+        widget->action = action;
+        widget->user = user;
+    }
+    return widget;
+}
+
 gui_widget *gui_menu(gui_ui *ui, gui_widget *anchor, gui_action action, void *user)
 {
     gui_widget *widget = add(ui, GUI_MENU, anchor->x, anchor->y + anchor->height, 0, 0, NULL);
@@ -225,23 +236,33 @@ static int baseline_in(gui_ui *ui, int y, int height)
     return y + (height - line) / 2 + gui_fontset_ascent(ui->fonts);
 }
 
+/* A control's box: a hard shadow when it has one, the fill, and an ink
+ * border (a 2 px cinnabar one with the focus). */
+static void control_box(gui_canvas *canvas, const gui_widget *widget, int dx, int dy, uint32_t fill, int focused,
+                        int shadow)
+{
+    if (shadow)
+        gui_box_shadow(canvas, widget->x, widget->y, widget->width, widget->height, OK_THEME_RADIUS_CONTROL,
+                       shadow, OK_THEME_SHADOW);
+    gui_box(canvas, widget->x + dx, widget->y + dy, widget->width, widget->height, OK_THEME_RADIUS_CONTROL, fill,
+            focused ? GUI_ACCENT : GUI_BORDER, focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL);
+}
+
 static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int focused)
 {
-    gui_fill(canvas, widget->x, widget->y, widget->width, widget->height, GUI_SURFACE);
-    gui_frame(canvas, widget->x, widget->y, widget->width, widget->height, focused ? 2 : 1,
-              focused ? GUI_ACCENT : GUI_BORDER);
+    control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
     int inner = widget->width - 2 * PADDING;
     int caret = gui_text_caret_x(ui->fonts, widget->text, widget->length, widget->caret);
     if (caret - widget->scroll_x > inner)
         widget->scroll_x = caret - inner;
     if (caret < widget->scroll_x)
         widget->scroll_x = caret;
-    gui_canvas_clip(canvas, widget->x + PADDING, widget->y + 2, inner + 1, widget->height - 4);
+    gui_canvas_clip(canvas, widget->x + PADDING, widget->y + 2, inner + 2, widget->height - 4);
     int baseline = baseline_in(ui, widget->y, widget->height);
     gui_draw_text(canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, baseline, widget->text, widget->length,
                   GUI_TEXT);
     if (focused)
-        gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, baseline - gui_fontset_ascent(ui->fonts), 1,
+        gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, baseline - gui_fontset_ascent(ui->fonts), 2,
                  gui_fontset_line_height(ui->fonts), GUI_ACCENT);
     gui_canvas_unclip(canvas);
 }
@@ -256,14 +277,44 @@ static void draw_rows(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int fo
         int y = widget->y + 2 + row * height;
         uint32_t colour = GUI_TEXT;
         if (item == widget->selected) {
-            gui_fill(canvas, widget->x + 2, y, widget->width - 4, height, focused ? GUI_ACCENT : GUI_SELECTED_BG);
+            /* The selection with the focus is ink with paper text, as the
+             * selected segment of a toggle; without it, aged. */
+            gui_fill(canvas, widget->x + 2, y, widget->width - 4, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
             if (focused)
-                colour = GUI_SURFACE;
+                colour = OK_THEME_PAPER_HI;
         }
         gui_draw_text(canvas, ui->fonts, widget->x + PADDING, baseline_in(ui, y, height), widget->items[item],
                       strlen(widget->items[item]), colour);
     }
     gui_canvas_unclip(canvas);
+}
+
+static void draw_segmented(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int focused)
+{
+    control_box(canvas, widget, 0, 0, OK_THEME_PAPER_HI, focused, OK_THEME_SHADOW_BUTTON);
+    if (!widget->item_count)
+        return;
+    int inset = focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL;
+    int inner = widget->width - 2 * inset;
+    for (int item = 0; item < widget->item_count; ++item) {
+        int x0 = widget->x + inset + inner * item / widget->item_count;
+        int x1 = widget->x + inset + inner * (item + 1) / widget->item_count;
+        uint32_t colour = GUI_TEXT;
+        if (item == widget->selected) {
+            gui_fill_round(canvas, x0, widget->y + inset, x1 - x0, widget->height - 2 * inset,
+                           OK_THEME_RADIUS_CONTROL - inset, OK_THEME_INK);
+            colour = OK_THEME_PAPER_HI;
+        } else if (item > 0 && item - 1 != widget->selected) {
+            gui_fill(canvas, x0, widget->y + 6, 1, widget->height - 12, OK_THEME_AGED_LINE);
+        }
+        gui_fontset *fonts = item == widget->selected && ui->bold ? ui->bold : ui->fonts;
+        size_t length = strlen(widget->items[item]);
+        int width = gui_text_width(fonts, widget->items[item], length);
+        gui_canvas_clip(canvas, x0, widget->y + inset, x1 - x0, widget->height - 2 * inset);
+        gui_draw_text(canvas, fonts, x0 + (x1 - x0 - width) / 2, baseline_in(ui, widget->y, widget->height),
+                      widget->items[item], length, colour);
+        gui_canvas_unclip(canvas);
+    }
 }
 
 static void draw_widget(gui_ui *ui, gui_widget *widget, gui_canvas *canvas)
@@ -277,14 +328,22 @@ static void draw_widget(gui_ui *ui, gui_widget *widget, gui_canvas *canvas)
         gui_canvas_unclip(canvas);
         break;
     case GUI_BUTTON: {
-        gui_fill(canvas, widget->x, widget->y, widget->width, widget->height,
-                 widget->pressed ? GUI_SELECTED_BG : GUI_SURFACE);
-        gui_frame(canvas, widget->x, widget->y, widget->width, widget->height, focused ? 2 : 1,
-                  focused ? GUI_ACCENT : GUI_BORDER);
-        int width = gui_text_width(ui->fonts, widget->text, widget->length);
-        gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 4, widget->height - 4);
-        gui_draw_text(canvas, ui->fonts, widget->x + (widget->width - width) / 2,
-                      baseline_in(ui, widget->y, widget->height), widget->text, widget->length, GUI_TEXT);
+        /* A hard 3 px shadow; pressed, the button sits on it. Primary:
+         * cinnabar with bold paper text; secondary: paper. */
+        int shift = widget->pressed ? OK_THEME_SHADOW_BUTTON : 0;
+        if (!widget->pressed)
+            gui_box_shadow(canvas, widget->x, widget->y, widget->width, widget->height, OK_THEME_RADIUS_CONTROL,
+                           OK_THEME_SHADOW_BUTTON, OK_THEME_SHADOW);
+        uint32_t fill = widget->primary ? OK_THEME_CINNABAR : OK_THEME_PAPER_HI;
+        uint32_t border = focused ? (widget->primary ? OK_THEME_INK : GUI_ACCENT) : GUI_BORDER;
+        gui_box(canvas, widget->x + shift, widget->y + shift, widget->width, widget->height, OK_THEME_RADIUS_CONTROL,
+                fill, border, focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL);
+        gui_fontset *fonts = widget->primary && ui->bold ? ui->bold : ui->fonts;
+        int width = gui_text_width(fonts, widget->text, widget->length);
+        gui_canvas_clip(canvas, widget->x + shift + 2, widget->y + shift + 2, widget->width - 4, widget->height - 4);
+        gui_draw_text(canvas, fonts, widget->x + shift + (widget->width - width) / 2,
+                      baseline_in(ui, widget->y + shift, widget->height), widget->text, widget->length,
+                      widget->primary ? OK_THEME_PAPER_HI : GUI_TEXT);
         gui_canvas_unclip(canvas);
         break;
     }
@@ -292,15 +351,11 @@ static void draw_widget(gui_ui *ui, gui_widget *widget, gui_canvas *canvas)
         draw_entry(ui, widget, canvas, focused);
         break;
     case GUI_LIST:
-        gui_fill(canvas, widget->x, widget->y, widget->width, widget->height, GUI_SURFACE);
-        gui_frame(canvas, widget->x, widget->y, widget->width, widget->height, focused ? 2 : 1,
-                  focused ? GUI_ACCENT : GUI_BORDER);
+        control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
         draw_rows(ui, widget, canvas, focused, 0);
         break;
     case GUI_SCROLL: {
-        gui_fill(canvas, widget->x, widget->y, widget->width, widget->height, GUI_SURFACE);
-        gui_frame(canvas, widget->x, widget->y, widget->width, widget->height, focused ? 2 : 1,
-                  focused ? GUI_ACCENT : GUI_BORDER);
+        control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
         gui_canvas_clip(canvas, widget->x + 2, widget->y + 2, widget->width - 10, widget->height - 4);
         if (widget->draw_content)
             widget->draw_content(widget, canvas, widget->x + 2, widget->y + 2 - widget->offset, widget->user);
@@ -312,14 +367,19 @@ static void draw_widget(gui_ui *ui, gui_widget *widget, gui_canvas *canvas)
                 thumb = 12;
             int travel = view - thumb;
             int y = widget->y + 2 + travel * widget->offset / (widget->content_height - view);
-            gui_fill(canvas, widget->x + widget->width - 7, y, 4, thumb, GUI_TEXT_SECONDARY);
+            gui_fill_round(canvas, widget->x + widget->width - 8, y, 4, thumb, 2, GUI_TEXT_SECONDARY);
         }
         break;
     }
     case GUI_MENU:
-        gui_fill(canvas, widget->x, widget->y, widget->width, widget->height, GUI_SURFACE);
-        gui_frame(canvas, widget->x, widget->y, widget->width, widget->height, 1, GUI_TEXT_SECONDARY);
+        gui_box_shadow(canvas, widget->x, widget->y, widget->width, widget->height, OK_THEME_RADIUS_CONTROL,
+                       OK_THEME_SHADOW_BUTTON, OK_THEME_SHADOW);
+        gui_box(canvas, widget->x, widget->y, widget->width, widget->height, OK_THEME_RADIUS_CONTROL, GUI_SURFACE,
+                GUI_BORDER, OK_THEME_BORDER_CONTROL);
         draw_rows(ui, widget, canvas, 1, 1);
+        break;
+    case GUI_SEGMENTED:
+        draw_segmented(ui, widget, canvas, focused);
         break;
     }
 }
@@ -531,6 +591,17 @@ int gui_ui_key(gui_ui *ui, const gui_key *key)
     case GUI_LIST:
         used = rows_key(widget, key, visible_rows(widget));
         break;
+    case GUI_SEGMENTED: {
+        /* Left and Right choose a segment at once (no Enter needed). */
+        int step = key->sym == GUI_KEY_LEFT ? -1 : key->sym == GUI_KEY_RIGHT ? 1 : 0;
+        int next = widget->selected + step;
+        if (step && next >= 0 && next < widget->item_count) {
+            widget->selected = next;
+            activate(ui, widget, next);
+        }
+        used = step != 0;
+        break;
+    }
     case GUI_SCROLL:
         used = widget->content_key && widget->content_key(widget, key, widget->user);
         if (!used) {
@@ -608,6 +679,15 @@ int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed
                 int item = widget->top + (y - widget->y - 2) / row_height(ui);
                 if (item >= 0 && item < widget->item_count)
                     widget->selected = item;
+            }
+            break;
+        case GUI_SEGMENTED:
+            if (pressed && widget->item_count) {
+                int item = (x - widget->x) * widget->item_count / widget->width;
+                if (item >= 0 && item < widget->item_count && item != widget->selected) {
+                    widget->selected = item;
+                    activate(ui, widget, item);
+                }
             }
             break;
         case GUI_SCROLL:

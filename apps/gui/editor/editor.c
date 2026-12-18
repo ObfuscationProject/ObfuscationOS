@@ -6,8 +6,10 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define TOOLBAR 38
-#define STATUSBAR 30
+/* Inside the chrome: the toolbar row, then the text, then the status bar. */
+#define TOP (GUI_CONTENT_Y + 8)
+#define TOOLBAR (TOP + 26 + 8)
+#define STATUSBAR (OK_THEME_STATUS_HEIGHT + GUI_CONTENT_X)
 #define TEXT_PAD 6
 
 static int line_height(const editor *ed) { return gui_fontset_line_height(ed->fonts) + 2; }
@@ -259,7 +261,7 @@ void editor_save(editor *ed)
     int error = ed->io.save(ed->io.context, ed->path, ed->data, ed->length);
     if (error == 0) {
         ed->dirty = 0;
-        snprintf(message, sizeof(message), "Saved %lu bytes", (unsigned long)ed->length);
+        snprintf(message, sizeof(message), "Saved (probably). %lu bytes", (unsigned long)ed->length);
     } else {
         snprintf(message, sizeof(message), "Save failed (errno %d)", error);
     }
@@ -298,25 +300,30 @@ static void open_action(gui_widget *widget, int index, void *user)
         editor_open(ed, ed->path_entry->text);
 }
 
-int editor_init(editor *ed, gui_fontset *fonts, const editor_io *io, int width, int height)
+int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor_io *io, int width, int height)
 {
     memset(ed, 0, sizeof(*ed));
     ed->fonts = fonts;
+    ed->chrome = chrome;
     ed->io = *io;
     ed->width = width;
     ed->height = height;
     gui_ui_init(&ed->ui, fonts);
-    ed->menu_button = gui_button(&ed->ui, 8, 6, 64, 26, "File", NULL, ed);
-    ed->path_entry = gui_entry(&ed->ui, 80, 6, width - 80 - 80, 26, "", open_action, ed);
-    ed->open_button = gui_button(&ed->ui, width - 72, 6, 64, 26, "Open", open_action, ed);
-    ed->text = gui_scroll(&ed->ui, 8, TOOLBAR + 2, width - 16, height - TOOLBAR - 2 - STATUSBAR, draw_text, ed);
-    ed->status = gui_label(&ed->ui, 12, height - STATUSBAR + 3, width - 24, STATUSBAR - 6, "");
+    ed->ui.bold = chrome ? chrome->title : NULL;
+    const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8;
+    ed->menu_button = gui_button(&ed->ui, left, TOP, 64, 26, "File", NULL, ed);
+    ed->path_entry = gui_entry(&ed->ui, left + 64 + 8, TOP, right - 64 - 8 - (left + 64 + 8), 26, "", open_action, ed);
+    ed->open_button = gui_button(&ed->ui, right - 64, TOP, 64, 26, "Open", open_action, ed);
+    ed->text = gui_scroll(&ed->ui, left, TOOLBAR, right - left, height - TOOLBAR - 8 - STATUSBAR, draw_text, ed);
+    /* The status text lives in a hidden label and is drawn in the status bar. */
+    ed->status = gui_label(&ed->ui, left, height - STATUSBAR, right - left, OK_THEME_STATUS_HEIGHT, "");
     if (!ed->menu_button || !ed->path_entry || !ed->open_button || !ed->text || !ed->status)
         return -1;
     ed->menu = gui_menu(&ed->ui, ed->menu_button, menu_action, ed);
     if (!ed->menu || gui_list_add(ed->menu, "Save        Ctrl+S") || gui_list_add(ed->menu, "Reload") ||
         gui_list_add(ed->menu, "Quit        Ctrl+Q"))
         return -1;
+    ed->status->visible = 0;
     ed->text->content_key = text_key;
     ed->text->content_click = text_click;
     if (reserve(ed, 64))
@@ -356,6 +363,10 @@ void editor_key(editor *ed, const gui_key *key)
 
 void editor_pointer_button(editor *ed, int x, int y, unsigned button, int pressed)
 {
+    if (button == 0x110u && pressed && gui_chrome_hit(ed->width, x, y) == GUI_CHROME_CLOSE) {
+        request_quit(ed); /* as Ctrl+Q: unsaved changes ask first */
+        return;
+    }
     gui_ui_pointer_button(&ed->ui, x, y, button, pressed);
 }
 
@@ -367,6 +378,10 @@ void editor_wheel(editor *ed, int x, int y, int steps)
 void editor_draw(editor *ed, gui_canvas *canvas)
 {
     gui_fill(canvas, 0, 0, ed->width, ed->height, GUI_CANVAS_BG);
-    gui_fill(canvas, 0, ed->height - STATUSBAR, ed->width, 1, GUI_BORDER);
     gui_ui_draw(&ed->ui, canvas);
+    gui_chrome_status(ed->chrome, canvas, ed->width, ed->height, ed->status->text);
+    if (ed->chrome) {
+        const char *slash = strrchr(ed->path, '/');
+        gui_chrome_draw(ed->chrome, canvas, ed->width, ed->height, slash ? slash + 1 : ed->path);
+    }
 }

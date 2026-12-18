@@ -201,13 +201,19 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
 static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface,
                            struct wl_array *keys)
 {
-    (void)data, (void)keyboard, (void)serial, (void)surface, (void)keys;
+    (void)keyboard, (void)serial, (void)surface, (void)keys;
+    gui_window *window = data;
+    if (window->handlers.focus)
+        window->handlers.focus(window->user, 1);
 }
 
 static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface)
 {
     (void)keyboard, (void)serial, (void)surface;
-    ((gui_window *)data)->mods = 0;
+    gui_window *window = data;
+    window->mods = 0;
+    if (window->handlers.focus)
+        window->handlers.focus(window->user, 0);
 }
 
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time, uint32_t key,
@@ -450,6 +456,12 @@ void gui_window_set_timer(gui_window *window, int interval_ms)
         window->timer_due.tv_nsec -= 1000000000L;
         ++window->timer_due.tv_sec;
     }
+}
+
+void gui_window_minimize(gui_window *window)
+{
+    xdg_toplevel_set_minimized(window->toplevel);
+    wl_display_flush(window->display);
 }
 
 void gui_window_set_title(gui_window *window, const char *title)

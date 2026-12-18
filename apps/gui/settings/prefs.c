@@ -1,0 +1,126 @@
+/* The Settings window's core (prefs.h). */
+#include "prefs.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define SECTION_NAMES (GUI_CONTENT_Y + 16)
+#define SECTION_LANGUAGE (SECTION_NAMES + 100)
+
+static void save(prefs_app *app)
+{
+    int error = app->io.save(app->io.context, app->plain, app->locale_mode);
+    char text[160];
+    if (error)
+        snprintf(text, sizeof(text), "Not saved (errno %d). Nothing changed, as far as we know.", error);
+    else
+        snprintf(text, sizeof(text), "Saved. Apps believe it when they restart.");
+    gui_set_text(app->status, text);
+}
+
+static void names_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget;
+    prefs_app *app = user;
+    app->plain = index == 1;
+    save(app);
+}
+
+static void language_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget;
+    prefs_app *app = user;
+    app->locale_mode = index;
+    save(app);
+}
+
+static void done_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    ((prefs_app *)user)->quit = 1;
+}
+
+int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const prefs_io *io, int width, int height)
+{
+    memset(app, 0, sizeof(*app));
+    app->fonts = fonts;
+    app->chrome = chrome;
+    app->io = *io;
+    app->width = width;
+    app->height = height;
+    gui_ui_init(&app->ui, fonts);
+    app->ui.bold = chrome ? chrome->title : NULL;
+    gui_ui *ui = &app->ui;
+    const int left = GUI_CONTENT_X + 16, right = width - GUI_CONTENT_X - 16;
+    app->names = gui_segmented(ui, left, SECTION_NAMES + 44, 240, 32, names_action, app);
+    app->language = gui_segmented(ui, left, SECTION_LANGUAGE + 44, 300, 32, language_action, app);
+    app->done = gui_button(ui, right - 88, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 16 - 30, 88, 30, "Done",
+                           done_action, app);
+    app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
+                            OK_THEME_STATUS_HEIGHT, "");
+    if (!app->names || !app->language || !app->done || !app->status || gui_list_add(app->names, "整活名") ||
+        gui_list_add(app->names, "正常名") || gui_list_add(app->language, "Auto") ||
+        gui_list_add(app->language, "中文") || gui_list_add(app->language, "English"))
+        return -1;
+    app->done->primary = 1;
+    app->status->visible = 0; /* drawn in the status bar */
+    gui_set_text(app->status, "Changes save at once.");
+    gui_focus(ui, app->names);
+    return 0;
+}
+
+void prefs_free(prefs_app *app) { gui_ui_free(&app->ui); }
+
+void prefs_set(prefs_app *app, int plain, int locale_mode)
+{
+    app->plain = plain != 0;
+    app->locale_mode = locale_mode >= 0 && locale_mode <= PREFS_LOCALE_EN ? locale_mode : PREFS_LOCALE_AUTO;
+    app->names->selected = app->plain;
+    app->language->selected = app->locale_mode;
+    app->ui.dirty = 1;
+}
+
+void prefs_key(prefs_app *app, const gui_key *key)
+{
+    if (!key->pressed)
+        return;
+    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && (key->utf8[0] == 'q' || key->utf8[0] == 'Q')) {
+        app->quit = 1;
+        return;
+    }
+    gui_ui_key(&app->ui, key);
+}
+
+void prefs_pointer_button(prefs_app *app, int x, int y, unsigned button, int pressed)
+{
+    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE) {
+        app->quit = 1;
+        return;
+    }
+    gui_ui_pointer_button(&app->ui, x, y, button, pressed);
+}
+
+static void heading(prefs_app *app, gui_canvas *canvas, int y, const char *title, const char *note)
+{
+    const int left = GUI_CONTENT_X + 16;
+    gui_fontset *bold = app->chrome ? app->chrome->title : app->fonts;
+    gui_draw_text(canvas, bold, left, y + gui_fontset_ascent(bold), title, strlen(title), OK_THEME_TEXT);
+    if (app->chrome) {
+        gui_fontset *small = app->chrome->status;
+        gui_draw_text(canvas, small, left, y + 22 + gui_fontset_ascent(small), note, strlen(note), OK_THEME_MUTED);
+    }
+}
+
+void prefs_draw(prefs_app *app, gui_canvas *canvas)
+{
+    gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
+    heading(app, canvas, SECTION_NAMES, "Display names",
+            "Fun by default. Commands keep their technical names.");
+    heading(app, canvas, SECTION_LANGUAGE, "Language", "Auto follows $LANG. Applies to names for now.");
+    gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_LANGUAGE - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
+             OK_THEME_AGED_LINE);
+    gui_ui_draw(&app->ui, canvas);
+    gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
+    if (app->chrome)
+        gui_chrome_draw(app->chrome, canvas, app->width, app->height, NULL);
+}

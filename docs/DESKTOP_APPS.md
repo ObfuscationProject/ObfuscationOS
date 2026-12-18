@@ -3,13 +3,15 @@
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0005), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles` and the log viewer `wllogs`, as separate static musl Wayland
-clients of the compositor, and the display-name registry (docs/NAMING.md,
-decision 0006) with its `desktop-settings` command. Results:
+`wlfiles`, the log viewer `wllogs` and the Settings window `wlsettings`, as
+separate static musl Wayland clients of the compositor; the display-name
+registry (docs/NAMING.md, decision 0006) with its `desktop-settings`
+command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0007)
+from one theme header, `lib/gui/theme.h`. Results:
 docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
 workflow: login, network, copy, save, reopen, lock, shut down) needs the
-WT3.5 session services and is not this increment; Settings and Tasks follow
-on the same toolkit.
+WT3.5 session services and is not this increment; Tasks follows on the same
+toolkit.
 
 ## Processes
 
@@ -38,7 +40,9 @@ C11, one header (`gui.h`), no global state:
 | `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths: 2 for East Asian Wide/Fullwidth (Unicode 15.1 ranges), 0 for combining marks and format controls |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
-| `widget.c` | label, button, text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`); keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
+| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
+| `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
+| `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
 | `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors |
 | `report.c` | marker lines written with one `write(2)` each |
 
@@ -150,10 +154,20 @@ rereads it when it changed, keeping the newest line in view.
 
 ## Display names
 
-Window titles come from the registry (`gui_display_name`); the terminal
-also draws its name in its header. `desktop-settings names fun|plain` and
-`locale zh|en|auto` write `/etc/okgui/settings.conf` durably; applications
-read it at start (docs/NAMING.md).
+Window titles come from the registry (`gui_display_name`) and the chrome
+draws them. The Settings window (`wlsettings`) chooses 整活名 / 正常名 and
+the language on segmented toggles, saving each change at once;
+`desktop-settings names fun|plain` and `locale zh|en|auto` do the same from
+the command line. Both replace `/etc/okgui/settings.conf` durably
+(`gui_settings_save`); applications read it at start (docs/NAMING.md).
+
+## wlsettings (apps/gui/settings)
+
+`wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x320: the
+display names and the language as segmented toggles (Left/Right or a click
+chooses and saves), a primary Done button, the save result in the status
+bar. The core (`prefs.c`) is pure; markers `OK_PREFS ready ... style=N`,
+`io=save`, `ev=`, `frame=... names= locale= focus= digest=`.
 
 ## Notes for the compositor
 
@@ -174,7 +188,9 @@ read it at start (docs/NAMING.md).
 The clients report what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
 file result (`OK_EDIT ev=...`, `OK_EDIT io=...`), and both every presented
-frame with its digest and the input it shows. `tests/desktop/reference.c`
+frame with its digest, the input it shows and the keyboard focus its title
+bar shows (`focus=F`); the ready lines carry the display name
+(`title=HEX`) the chrome draws. `tests/desktop/reference.c`
 (host only) replays a session through the same toolkit and application cores
 and recomputes every digest; it also writes the last frame as a PPM. The
 guest gate and the hosted session test compare: client digest = reference

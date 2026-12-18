@@ -9,6 +9,7 @@
  */
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -17,6 +18,7 @@
 #include "files.h"
 #include "gui.h"
 #include "logs.h"
+#include "prefs.h"
 #include "view.h"
 #include "vt.h"
 
@@ -338,18 +340,19 @@ static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
     vt term;
     term_view view;
     CHECK(vt_init(&term, 20, 4) == 0);
-    term_view_init(&view, ui, mono, 20, 4);
-    CHECK(view.cell_width == 7 && view.width == 20 * 7 + 2 * TERM_PAD);
+    (void)ui;
+    term_view_init(&view, NULL, mono, 20, 4);
+    CHECK(view.cell_width == 7 && view.width == 20 * 7 + 2 * TERM_PAD + 2 * GUI_CONTENT_X);
     uint32_t *pixels = calloc((size_t)view.width * (size_t)view.height, 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
     feed(&term, "\xe4\xb8\xad" "A");
     term_view_draw(&view, &term, 0, &canvas, "Terminal");
     /* The ideograph's ink spans more than one cell; 'A' starts at cell 2. */
-    int y0 = TERM_HEADER + 1 + TERM_PAD, x0 = TERM_PAD, min_x = 1 << 30, max_x = -1;
+    int y0 = TERM_HEADER + TERM_PAD, x0 = GUI_CONTENT_X + TERM_PAD, min_x = 1 << 30, max_x = -1;
     for (int y = y0; y < y0 + view.cell_height; ++y)
         for (int x = x0; x < x0 + 2 * view.cell_width; ++x)
-            if (pixels[y * view.width + x] != GUI_SURFACE) {
+            if (pixels[y * view.width + x] != OK_THEME_TERM_BG) {
                 min_x = x < min_x ? x : min_x;
                 max_x = x > max_x ? x : max_x;
             }
@@ -422,7 +425,7 @@ static void test_editor(gui_fontset *fonts)
     struct fake_fs fs = {0};
     editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
     static editor ed;
-    CHECK(editor_init(&ed, fonts, &io, 400, 300) == 0);
+    CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
     editor_open(&ed, "/root/note.txt");
     CHECK(fs.loads == 1 && !strcmp(ed.message, "New file") && ed.length == 0 && !ed.dirty);
     type(&ed, "hello\nworld");
@@ -437,7 +440,7 @@ static void test_editor(gui_fontset *fonts)
     ctrl(&ed, 16); /* Ctrl+Q with changes only arms */
     CHECK(!ed.quit && ed.quit_armed);
     ctrl(&ed, 31); /* Ctrl+S */
-    CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved 10 bytes"));
+    CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved (probably). 10 bytes"));
     fs.fail_save = EIO;
     type(&ed, "x");
     ctrl(&ed, 31);
@@ -590,7 +593,7 @@ static void test_files(gui_fontset *fonts)
     files_io io = {.list = fake_list, .copy = fake_copy, .rename = fake_rename, .remove = fake_remove,
                    .mkdir = fake_mkdir, .open = fake_open, .context = &tree};
     static files_app app;
-    CHECK(files_init(&app, fonts, &io, 560, 420) == 0);
+    CHECK(files_init(&app, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y) == 0);
     files_chdir(&app, "/root");
     /* Folders first, then names in byte order; the name field follows the selection. */
     CHECK(app.count == 3 && !strcmp(app.entries[0].name, "docs") && !strcmp(app.entries[1].name, "b.txt") &&
@@ -700,7 +703,7 @@ static void test_logs(gui_fontset *fonts)
     snprintf(fake.data, sizeof(fake.data), "%s\nline two\n", record);
     logs_io io = {.size = fake_size, .read = fake_read, .context = &fake};
     static logs_app app;
-    CHECK(logs_init(&app, fonts, &io, 600, 420) == 0);
+    CHECK(logs_init(&app, fonts, NULL, &io, 600, 420 + GUI_CONTENT_Y) == 0);
     CHECK(app.source_count == 3 && logs_add_file(&app, "/tmp/gate.log") == 3);
     logs_select(&app, 0);
     CHECK(app.line_count == 0 && strstr(app.status->text, "Kernel log unavailable") && fake.sizes == 3);
@@ -769,6 +772,132 @@ static void test_names(const char *registry_path)
     CHECK(gui_settings_parse("other = 1\n", &style, &locale, &locale_set) == 0 && !locale_set);
 }
 
+/* WCAG 2 relative luminance contrast, times 100. */
+static double channel(unsigned value)
+{
+    double c = value / 255.0;
+    return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
+}
+static double luminance(uint32_t rgb)
+{
+    return 0.2126 * channel((rgb >> 16) & 0xffu) + 0.7152 * channel((rgb >> 8) & 0xffu) + 0.0722 * channel(rgb & 0xffu);
+}
+static double contrast(uint32_t a, uint32_t b)
+{
+    double x = luminance(a) + 0.05, y = luminance(b) + 0.05;
+    return x > y ? x / y : y / x;
+}
+
+static void test_theme(gui_fontset *ui, const char *font_dir)
+{
+    /* Every text pair the apps draw stays at 4.5:1 or more
+     * (docs/design/ART_DIRECTION.md). */
+    static const uint32_t pairs[][2] = {
+        {OK_THEME_TEXT, OK_THEME_PAPER}, {OK_THEME_TEXT, OK_THEME_PAPER_HI}, {OK_THEME_TEXT, OK_THEME_AGED},
+        {OK_THEME_MUTED, OK_THEME_PAPER}, {OK_THEME_MUTED_ON_AGED, OK_THEME_AGED}, {OK_THEME_MUTED, OK_THEME_PAPER_HI},
+        {OK_THEME_PAPER_HI, OK_THEME_INK}, {OK_THEME_PAPER_HI, OK_THEME_CINNABAR}, {OK_THEME_SMOKE, OK_THEME_INK},
+        {OK_THEME_TITLE_INACTIVE_TEXT, OK_THEME_TITLE_INACTIVE}, {OK_THEME_TERM_FG, OK_THEME_TERM_BG},
+        {OK_THEME_GAMBOGE, OK_THEME_TERM_BG}, {OK_THEME_TERM_BG, OK_THEME_GAMBOGE}, {OK_THEME_NOTE_TEXT, OK_THEME_DAI},
+    };
+    for (size_t index = 0; index < sizeof(pairs) / sizeof(pairs[0]); ++index) {
+        double ratio = contrast(pairs[index][0], pairs[index][1]);
+        if (ratio < 4.5)
+            printf("contrast %06x on %06x: %.2f\n", pairs[index][0], pairs[index][1], ratio);
+        CHECK(ratio >= 4.5);
+    }
+    /* The chrome: aged bar, a cinnabar focus line and close square, the ink
+     * border; unfocused, the inactive bar and no focus line. */
+    gui_chrome chrome;
+    CHECK(gui_chrome_open(&chrome, font_dir, "Fauxminal") == 0);
+    enum { W = 300, H = 120 };
+    static uint32_t pixels[W * H];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, W, H, W);
+    gui_fill(&canvas, 0, 0, W, H, OK_THEME_PAPER);
+    chrome.focused = 1;
+    gui_chrome_status(&chrome, &canvas, W, H, "Saved (probably).");
+    gui_chrome_draw(&chrome, &canvas, W, H, "notes.txt");
+    CHECK(pixels[0] == OK_THEME_INK && pixels[W + 1] == OK_THEME_INK);
+    CHECK(pixels[2 * W + W / 2] == OK_THEME_CINNABAR && pixels[3 * W + W / 2] == OK_THEME_AGED);
+    CHECK(pixels[(OK_THEME_TITLE_HEIGHT - 1) * W + W / 2] == OK_THEME_AGED_LINE);
+    int close = W - OK_THEME_BORDER_WINDOW - 6 - OK_THEME_CLOSE_SIZE;
+    CHECK(pixels[(OK_THEME_FOCUS_LINE + 5) * W + close + 3] == OK_THEME_CINNABAR);
+    CHECK(gui_chrome_hit(W, close + 3, OK_THEME_FOCUS_LINE + 5) == GUI_CHROME_CLOSE);
+    CHECK(gui_chrome_hit(W, close - 20, OK_THEME_FOCUS_LINE + 5) == GUI_CHROME_MINIMIZE);
+    CHECK(gui_chrome_hit(W, 40, 10) == GUI_CHROME_TITLE && gui_chrome_hit(W, 40, 60) == GUI_CHROME_NONE);
+    CHECK(pixels[(H - OK_THEME_BORDER_WINDOW - 3) * W + W - 10] == OK_THEME_AGED);
+    int title_ink = 0;
+    for (int y = OK_THEME_FOCUS_LINE; y < OK_THEME_TITLE_HEIGHT - 1; ++y)
+        for (int x = 10; x < 120; ++x)
+            title_ink += pixels[y * W + x] != OK_THEME_AGED;
+    CHECK(title_ink > 100);
+    chrome.focused = 0;
+    gui_chrome_draw(&chrome, &canvas, W, H, NULL);
+    CHECK(pixels[2 * W + W / 2] == OK_THEME_TITLE_INACTIVE);
+    gui_chrome_close(&chrome);
+    /* Rounded boxes: square corners are cut, the shadow is offset. */
+    gui_fill(&canvas, 0, 0, W, H, OK_THEME_PAPER);
+    gui_box_shadow(&canvas, 10, 10, 60, 30, 6, 3, OK_THEME_SHADOW);
+    gui_box(&canvas, 10, 10, 60, 30, 6, OK_THEME_PAPER_HI, OK_THEME_INK, 1);
+    CHECK(pixels[10 * W + 10] == OK_THEME_PAPER && pixels[25 * W + 10] == OK_THEME_INK);
+    CHECK(pixels[25 * W + 40] == OK_THEME_PAPER_HI && pixels[41 * W + 40] == OK_THEME_SHADOW);
+    /* A segmented toggle: Right chooses the next segment and acts at once. */
+    gui_ui toggles;
+    gui_ui_init(&toggles, ui);
+    actions = 0;
+    gui_widget *seg = gui_segmented(&toggles, 0, 0, 200, 32, count_action, NULL);
+    CHECK(seg && gui_list_add(seg, "整活名") == 0 && gui_list_add(seg, "正常名") == 0);
+    gui_focus(&toggles, seg);
+    gui_key right;
+    gui_key_translate(106, 0, 1, &right);
+    CHECK(gui_ui_key(&toggles, &right) == 1 && seg->selected == 1 && actions == 2); /* index 1 */
+    CHECK(gui_ui_key(&toggles, &right) == 1 && seg->selected == 1 && actions == 2); /* at the end: no action */
+    gui_ui_pointer_button(&toggles, 20, 10, 0x110, 1);
+    CHECK(seg->selected == 0 && actions == 3);
+    gui_ui_draw(&toggles, &canvas);
+    CHECK(pixels[16 * W + 50] == OK_THEME_INK); /* the selected segment */
+    gui_ui_free(&toggles);
+}
+
+static int prefs_saves, prefs_plain, prefs_locale;
+static int fake_prefs_save(void *context, int plain, int locale_mode)
+{
+    (void)context;
+    ++prefs_saves;
+    prefs_plain = plain;
+    prefs_locale = locale_mode;
+    return 0;
+}
+
+static void test_prefs(gui_fontset *fonts)
+{
+    static prefs_app app;
+    prefs_io io = {.save = fake_prefs_save};
+    CHECK(prefs_init(&app, fonts, NULL, &io, 440, 320) == 0);
+    prefs_set(&app, 0, PREFS_LOCALE_AUTO);
+    gui_key right, tab;
+    gui_key_translate(106, 0, 1, &right);
+    gui_key_translate(15, 0, 1, &tab);
+    prefs_key(&app, &right); /* 正常名 */
+    CHECK(prefs_saves == 1 && prefs_plain == 1 && prefs_locale == PREFS_LOCALE_AUTO && app.plain == 1);
+    prefs_key(&app, &tab);
+    prefs_key(&app, &right); /* 中文 */
+    CHECK(prefs_saves == 2 && prefs_locale == PREFS_LOCALE_ZH && prefs_plain == 1);
+    CHECK(strstr(app.status->text, "Saved") != NULL);
+    static uint32_t pixels[440 * 320];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 440, 320, 440);
+    prefs_draw(&app, &canvas);
+    uint32_t digest = gui_canvas_digest(&canvas);
+    prefs_draw(&app, &canvas);
+    CHECK(gui_canvas_digest(&canvas) == digest);
+    gui_key ctrl_q;
+    gui_key_translate(16, GUI_MOD_CTRL, 1, &ctrl_q);
+    prefs_key(&app, &ctrl_q);
+    CHECK(app.quit == 1);
+    prefs_free(&app);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -792,6 +921,8 @@ int main(int argc, char **argv)
     test_files(ui);
     test_logs(ui);
     test_names(argv[2]);
+    test_theme(ui, argv[1]);
+    test_prefs(ui);
     gui_fontset_close(ui);
     gui_fontset_close(mono);
     printf("desktop unit tests: %d checks, %d failures\n", checks, failures);
