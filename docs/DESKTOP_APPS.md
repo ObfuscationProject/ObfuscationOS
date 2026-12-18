@@ -163,7 +163,8 @@ and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
 the command line. Both replace `/etc/okgui/settings.conf` durably
 (`gui_settings_save`); applications read it at start (docs/NAMING.md).
-Platform names (画皮, 纯血, 混血层) are the same in both modes.
+Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
+the desktop is plain only: 桌面 / Desktop (decision 0009).
 
 ## wlsettings (apps/gui/settings)
 

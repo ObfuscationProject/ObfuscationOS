@@ -770,7 +770,9 @@ static void test_names(const char *registry_path)
     CHECK(!strcmp(gui_display_name_as("settings", GUI_NAMES_PLAIN, "x"), "Settings"));
     /* Platform names are proper names: the same in both styles. */
     static const struct { const char *id, *zh, *en, *description_zh; int kind; } platform[] = {
-        {"shell", "画皮", "Shell Game", "画皮桌面", GUI_NAME_PLATFORM},
+        {"kernel", "哄蒙内核", "Obfuscation Kernel", "内核", GUI_NAME_PLATFORM},
+        {"okgui", "葫芦UI", "LArkUI", "界面工具包", GUI_NAME_PLATFORM},
+        {"toolchain", "葫芦编译器", "LArk Compiler", "工具链", GUI_NAME_PLATFORM},
         {"native", "纯血", "Pureblood", "纯血原生模式", GUI_NAME_PLATFORM},
         {"linux", "混血层", "Halfblood", "混血层 Linux 模式", GUI_NAME_PLATFORM},
         {"maliang", "马良", "Maliang", "马良图形接口", GUI_NAME_RESERVED},
@@ -786,14 +788,23 @@ static void test_names(const char *registry_path)
         }
     }
     CHECK(gui_name_kind_of("terminal") == GUI_NAME_APP && gui_name_kind_of("nope") == -1);
+    /* The desktop is plain only (decision 0009): 桌面 / Desktop in both styles. */
+    CHECK(gui_name_kind_of("desktop") == GUI_NAME_APP && gui_name_kind_of("shell") == -1);
+    for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style) {
+        gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);
+        CHECK(!strcmp(gui_display_name("desktop", "x"), "桌面"));
+        gui_names_configure((gui_name_style)style, GUI_LOCALE_EN);
+        CHECK(!strcmp(gui_display_name("desktop", "x"), "Desktop"));
+    }
     /* Every user-visible id the rounds name exists; every entry resolves in
      * zh and en, in both styles; apps differ between the styles. */
-    static const char *const ids[] = {"shell", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown",
+    static const char *const ids[] = {"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown",
                                       "terminal", "editor", "files", "settings", "tasks", "logs", "statusbar",
-                                      "greeter", "native", "linux", "session-switch", "maliang"};
+                                      "greeter", "native", "linux", "session-switch", "maliang", "kernel",
+                                      "okgui", "toolchain"};
     for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); ++index)
         CHECK(strcmp(gui_display_name(ids[index], "missing"), "missing"));
-    int entries = 0, apps = 0;
+    int entries = 0, apps = 0, plain_only = 0;
     for (const char *id; (id = gui_names_id(entries)) != NULL; ++entries) {
         const char *seen[2][2];
         for (int locale = 0; locale < 2; ++locale)
@@ -805,11 +816,14 @@ static void test_names(const char *registry_path)
         CHECK(strcmp(seen[0][0], seen[1][0]) && strcmp(seen[0][1], seen[1][1])); /* en differs from zh */
         if (gui_name_kind_of(id) == GUI_NAME_APP) {
             ++apps;
-            CHECK(strcmp(seen[0][GUI_NAMES_PLAIN], seen[0][GUI_NAMES_FUN]) &&
-                  strcmp(seen[1][GUI_NAMES_PLAIN], seen[1][GUI_NAMES_FUN]));
+            /* An app has a fun name in both languages, or (plain only) in neither. */
+            const int en_same = !strcmp(seen[0][GUI_NAMES_PLAIN], seen[0][GUI_NAMES_FUN]);
+            const int zh_same = !strcmp(seen[1][GUI_NAMES_PLAIN], seen[1][GUI_NAMES_FUN]);
+            CHECK(en_same == zh_same);
+            plain_only += en_same;
         }
     }
-    CHECK(entries == 19 && apps == 15);
+    CHECK(entries == 22 && apps == 16 && plain_only == 1);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
     CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);           /* unknown kind */

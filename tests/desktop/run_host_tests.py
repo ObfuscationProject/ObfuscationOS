@@ -382,7 +382,8 @@ def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> d
 
 def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     """No settings file shows plain names; desktop-settings flips to fun and
-    back; a new window shows each. Platform names do not change."""
+    back; a new window shows each. Platform names and the plain-only desktop
+    do not change; the removed `shell` entry (decision 0009) is gone."""
     work.mkdir(parents=True)
     settings = work / "settings.conf"
     titles = {}
@@ -396,7 +397,7 @@ def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict
         elif settings.exists():
             raise AssertionError("the fresh case has a settings file")
         names = {}
-        for ident in ("terminal", "shell", "maliang"):
+        for ident in ("terminal", "desktop", "okgui", "toolchain", "kernel", "maliang", "shell"):
             out = subprocess.run([str(tools["bin"] / "desktop-settings"), "name", ident], env=run_env,
                                  capture_output=True, text=True)
             m = re.search(r"OK_SETTINGS name id=\S+ kind=(\S+) value=([0-9a-f]+)", out.stdout)
@@ -404,7 +405,9 @@ def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict
                 raise AssertionError(f"desktop-settings name {ident}: {out.stdout}{out.stderr}")
             names[ident] = (m.group(1), bytes.fromhex(m.group(2)).decode())
         expected = {"terminal": ("app", "Fauxminal" if style == "fun" else "Terminal"),
-                    "shell": ("platform", "Shell Game"), "maliang": ("reserved", "Maliang")}
+                    "desktop": ("app", "Desktop"), "okgui": ("platform", "LArkUI"),
+                    "toolchain": ("platform", "LArk Compiler"), "kernel": ("platform", "Obfuscation Kernel"),
+                    "maliang": ("reserved", "Maliang"), "shell": ("none", "shell")}
         if names != expected:
             raise AssertionError(f"names with {style}: {names}")
         session = Session(work / style, compositor, [str(tools["bin"] / "wllogs"), "--font-dir", str(tools["fonts"])],

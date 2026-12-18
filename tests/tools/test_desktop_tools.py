@@ -6,6 +6,7 @@ tests/desktop/run_host_tests.py and the guest gate scripts/test_desktop_apps.py.
 
 import hashlib
 import json
+import re
 from pathlib import Path
 import sys
 import tempfile
@@ -197,6 +198,10 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(ds.fnv1a(b"a"), 0xE40C292C)
 
 
+# The desktop's former proper name (decision 0009), spelled so that this file does not contain it.
+REMOVED_NAMES = ("\u753b\u76ae", "Shell" + " Game")
+
+
 class RegistryTests(unittest.TestCase):
     def test_registry_entries(self):
         lines = [line for line in build_desktop.NAMES.read_text(encoding="utf-8").splitlines()
@@ -206,14 +211,24 @@ class RegistryTests(unittest.TestCase):
         self.assertTrue(all(len(entry) == 6 and all(entry) for entry in entries))
         ids = [entry[0] for entry in entries]
         self.assertEqual(len(ids), len(set(ids)))
-        self.assertTrue({"shell", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
+        self.assertTrue({"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
                          "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
-                         "session-switch", "maliang"} <= set(ids))
+                         "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
-        # Only promoted platform technology gets a proper name; apps are plain by default.
-        self.assertEqual({i for i, k in kinds.items() if k == "platform"}, {"shell", "native", "linux"})
+        # Only promoted platform technology with a HarmonyOS counterpart gets a proper name (decision 0009);
+        # apps are plain by default.
+        self.assertEqual({i for i, k in kinds.items() if k == "platform"},
+                         {"kernel", "okgui", "toolchain", "native", "linux"})
         self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
+        # An app either has a fun name in both languages or is plain only (the name fields repeat the plain
+        # ones); the desktop is the one plain-only entry.
+        apps = [entry for entry in entries if entry[1] == "app"]
+        for entry in apps:
+            self.assertEqual(entry[2] == entry[4], entry[3] == entry[5], entry[0])
+        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop"})
+        self.assertEqual(kinds.get("desktop"), "app")
+        self.assertEqual(next(e for e in entries if e[0] == "desktop")[2:], ["桌面", "Desktop", "桌面", "Desktop"])
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
         for entry in entries:
             # Every entry has zh and en: the zh fields carry hanzi, the en fields are ASCII.
@@ -225,11 +240,47 @@ class RegistryTests(unittest.TestCase):
                 self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
         naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
         for entry in entries:
+            if entry[0] == "desktop":
+                self.assertIn("| desktop | app | 桌面 / Desktop | none (plain only) |", naming)
+                continue
             if entry[1] == "app":
                 row = f"| {entry[0]} | app | {entry[4]} / {entry[5]} | {entry[2]} / {entry[3]} |"
             else:
                 row = f"| {entry[0]} | {entry[1]} | {entry[2]} / {entry[3]} | {entry[4]} / {entry[5]} |"
             self.assertIn(row, naming)
+
+    def test_registry_root_names(self):
+        """Decision 0009: the desktop has no proper name any more; the Ark-family root is 葫芦 / LArk
+        (capital L and A); the kernel carries the 哄蒙 prefix."""
+        text = build_desktop.NAMES.read_text(encoding="utf-8")
+        for removed in (*REMOVED_NAMES, "shell\t"):
+            self.assertNotIn(removed, text)
+        entries = {line.split("\t")[0]: line.split("\t") for line in text.splitlines()
+                   if line and not line.startswith("#")}
+        self.assertEqual(entries["okgui"][1:], ["platform", "葫芦UI", "LArkUI", "界面工具包", "UI toolkit"])
+        self.assertEqual(entries["toolchain"][1:], ["platform", "葫芦编译器", "LArk Compiler", "工具链", "Toolchain"])
+        self.assertEqual(entries["kernel"][1:], ["platform", "哄蒙内核", "Obfuscation Kernel", "内核", "Kernel"])
+        # The English root is spelled LArk exactly, never Lark, LARK or lArk.
+        for word in re.findall(r"[A-Za-z]+", text):
+            if word.lower().startswith("lark"):
+                self.assertTrue(word.startswith("LArk"), word)
+        # Every 葫芦 name pairs with LArk, and the reverse.
+        for entry in entries.values():
+            self.assertEqual(entry[2].startswith("葫芦"), entry[3].startswith("LArk"), entry[0])
+
+    def test_removed_desktop_name_only_in_decision_records(self):
+        """Decision 0009 removed the desktop's proper name; only the decision records keep its history."""
+        found = []
+        for top in ("apps", "lib", "tests", "tools", "scripts", "docs", "ports"):
+            for path in sorted((ROOT / top).rglob("*")):
+                if not path.is_file() or path.suffix not in {".c", ".h", ".py", ".md", ".tsv", ".txt", ".json",
+                                                               ".lua", ".sh", ".in", ".conf"}:
+                    continue
+                if path.parent == ROOT / "docs/decisions":
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                found += [f"{path.relative_to(ROOT)}: {word}" for word in REMOVED_NAMES if word in text]
+        self.assertEqual(found, [])
 
     def test_app_script(self):
         text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"

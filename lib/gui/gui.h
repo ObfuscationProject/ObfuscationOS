@@ -383,7 +383,7 @@ const char *gui_display_name(const char *id, const char *fallback);
 /* The same in `style` instead of the configured one. */
 const char *gui_display_name_as(const char *id, gui_name_style style, const char *fallback);
 /* The plain description (an app's plain name; for a platform name the
- * phrase shown next to it, for example "画皮桌面"), else `fallback`. */
+ * phrase shown next to it, for example "工具链"), else `fallback`. */
 const char *gui_display_description(const char *id, const char *fallback);
 /* The gui_name_kind of `id`, or -1 when the registry has no such entry. */
 int gui_name_kind_of(const char *id);
