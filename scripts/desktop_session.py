@@ -250,7 +250,9 @@ def _event_line(match: re.Match) -> str:
 
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     """The reference script of a wlfiles (marker OK_FILES) or wllogs (OK_LOGS)
-    session: io results in order, events, frames."""
+    session: io results in order, events, frames. Only complete lines count:
+    a live view may end inside a line the client is still writing."""
+    text = text[:text.rfind("\n") + 1]
     lines: list[str] = []
     events, frames, io = 0, [], []
     started = False

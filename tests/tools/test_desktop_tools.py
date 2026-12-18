@@ -234,6 +234,9 @@ class RegistryTests(unittest.TestCase):
         self.assertEqual(script, ["logs 600 420 14", "open 2f61", "select 3", "size 0 5", "read 0 61", "tick",
                                   "frame 1 2 00000002"])
         self.assertEqual(ds.client_digests(text + logs), {"00000001", "00000002"})
+        # A live view can end inside a line: it does not count yet.
+        partial = text + "OK_FILES io=open path=2f72"
+        self.assertEqual(ds.app_script(partial, "OK_FILES"), ds.app_script(text, "OK_FILES"))
 
 
 if __name__ == "__main__":

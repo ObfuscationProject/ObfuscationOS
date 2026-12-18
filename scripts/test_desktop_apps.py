@@ -49,6 +49,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 
 import desktop_session as ds
 from test_compositor import guest_command
@@ -583,6 +584,7 @@ def main() -> int:
         except BaseException as error:
             result["status"] = "failed"
             result["error"] = repr(error)
+            result["traceback"] = traceback.format_exc()
             print(f"FAIL arch={args.arch}: {error}", flush=True)
             return 1
         finally:
