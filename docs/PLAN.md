@@ -437,13 +437,14 @@ independent of the unmerged WT3.1.
   `scripts/test_compositor.py`, 10/10. The Linux personality lacked seat0,
   epoll, eventfd, flock, mremap and other calls, bridged by a native
   `seatbridge` and user-space shims.
-- Second (paired with kernel `feat/linux-desktop-abi`, which takes module ABI
-  90 at merge and validates at 88): the compositor holds the seat0 lease
+- Second (paired with kernel `feat/linux-desktop-abi`, module ABI 90 over
+  shared-loader-support's 89; this branch requires 90 and refuses 84 to 89
+  and 91): the compositor holds the seat0 lease
   itself (`apps/compositor/backend_seat0.c`) and runs on the kernel's epoll,
   eventfd, flock and mremap; `seatbridge`, `lib/epoll-shim` and two
   libwayland patches are gone; `apps/wlgrow` grows an unsealed wl_shm pool.
 - Third (`feat/compositor-2`, paired with kernel `feat/linux-desktop-abi-2`,
-  same future module ABI 90): damage tracking, a software cursor plane and
+  inside the same module ABI 90): damage tracking, a software cursor plane and
   `wl_pointer.set_cursor`, `xdg_popup`, `wl_subcompositor`, server-side
   decorations with interactive move and resize, an XKB keymap (port
   `libxkbcommon` 1.7.0 and a staged `xkeyboard-config` 2.43 subset), key

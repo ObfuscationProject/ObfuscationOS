@@ -160,8 +160,8 @@ that are created without sealing, resized and mapped unsealed, and
 `faccessat2` with `AT_EACCESS` (libxkbcommon's include check). Clients add
 `timerfd` (key repeat), `poll`, and `MAP_PRIVATE` mappings of the keymap
 memfd (a snapshot in the kernel). These are kernel `feat/linux-desktop-abi`
-and `feat/linux-desktop-abi-2` (module ABI 90 at merge, validated at 88;
-UAPI 0.17.0); against main's kernel the compositor stops at
+and `feat/linux-desktop-abi-2` (module ABI 90, UAPI 0.17.0; validated at
+88 before the restack); against a kernel without them the compositor stops at
 `OK_COMPOSITOR fail=acquire` (no seat0 for the Linux personality). No
 fallback is kept: the OS branches merge with the kernel branches.
 
