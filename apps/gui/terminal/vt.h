@@ -1,0 +1,78 @@
+/*
+ * The terminal's screen model: a VT100/xterm subset parser over a cell grid
+ * with UTF-8 and East Asian double-width cells (docs/DESKTOP_APPS.md lists
+ * the coverage). Pure C, no I/O: the terminal feeds PTY output with
+ * vt_write and writes vt_take_response's replies (DSR, DA) back to the PTY;
+ * the hosted tests and the reference renderer drive the same code.
+ */
+#ifndef OK_TERMINAL_VT_H
+#define OK_TERMINAL_VT_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "gui.h"
+
+#define VT_MAX_COLS 256
+#define VT_MAX_ROWS 128
+#define VT_SCROLLBACK 256
+#define VT_DEFAULT 16 /* colour index of the default foreground/background */
+
+enum {
+    VT_BOLD = 1,
+    VT_UNDERLINE = 2,
+    VT_REVERSE = 4,
+};
+
+/* width: 1 or 2 for a cell that starts a character, 0 for the right half
+ * of a double-width character. */
+typedef struct vt_cell {
+    uint32_t codepoint;
+    uint8_t width, fg, bg, attrs;
+} vt_cell;
+
+typedef struct vt {
+    int cols, rows;
+    vt_cell *screen, *primary, *alternate;
+    int alternate_active;
+    int x, y, wrap_pending;
+    int saved_x, saved_y;
+    uint8_t saved_fg, saved_bg, saved_attrs;
+    uint8_t fg, bg, attrs;
+    int top, bottom; /* scroll region, inclusive rows */
+    int autowrap, cursor_visible, app_cursor, insert_mode;
+    uint8_t tabs[VT_MAX_COLS];
+    /* parser */
+    int state;
+    int params[16], param_count, param_started;
+    char private_marker, intermediate;
+    char osc[256];
+    size_t osc_length;
+    gui_utf8 utf8;
+    uint32_t last_printed;
+    char title[128];
+    /* replies for the PTY */
+    char response[128];
+    size_t response_length;
+    /* scrollback: lines scrolled off the top of the primary screen */
+    vt_cell *history;
+    int history_count, history_head;
+    unsigned long long bytes; /* bytes consumed */
+} vt;
+
+int vt_init(vt *term, int cols, int rows);
+void vt_free(vt *term);
+void vt_write(vt *term, const uint8_t *data, size_t length);
+size_t vt_take_response(vt *term, char *out, size_t capacity);
+/* Cell at (row, col) of the view `view` lines back into the scrollback
+ * (0: the live screen). */
+const vt_cell *vt_view_cell(const vt *term, int view, int row, int col);
+/* One row as UTF-8 (continuation cells skipped, trailing blanks trimmed);
+ * returns its length. `wide` receives the columns of double-width cells
+ * (up to `wide_capacity`), *wide_count their number. */
+size_t vt_row_text(const vt *term, int view, int row, char *out, size_t capacity, int *wide, int wide_capacity,
+                   int *wide_count);
+/* Bytes a key sends to the PTY (xterm conventions); returns the length. */
+size_t vt_key_bytes(const gui_key *key, int app_cursor, char out[16]);
+
+#endif

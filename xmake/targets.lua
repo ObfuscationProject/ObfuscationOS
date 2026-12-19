@@ -526,6 +526,36 @@ local function stage_rootfs(batchcmds, profile, out, login)
         table.insert(args, "--arch")
         table.insert(args, arch)
     end
+    -- The dynamic musl loader and its guest programs join the full profile
+    -- only (WT3.1); static musl stays the default userland.
+    local shared_musl = get_config("shared_musl_build")
+    local shared_musl_pin = get_config("shared_musl_manifest_sha256")
+    if (shared_musl ~= nil) ~= (shared_musl_pin ~= nil) then
+        raise("shared_musl_build and shared_musl_manifest_sha256 must be supplied together")
+    end
+    if shared_musl and profile == "full" and not (login or login_everywhere) then
+        table.insert(args, "--shared-musl-build")
+        table.insert(args, path.absolute(shared_musl))
+        table.insert(args, "--shared-musl-manifest-sha256")
+        table.insert(args, shared_musl_pin)
+        table.insert(args, "--arch")
+        table.insert(args, arch)
+    end
+    -- The package manager joins the full and release trees (WT3.4); the full
+    -- tree also carries the gate repositories under /srv.
+    local packages = get_config("packages_build")
+    local packages_pin = get_config("packages_manifest_sha256")
+    if (packages ~= nil) ~= (packages_pin ~= nil) then
+        raise("packages_build and packages_manifest_sha256 must be supplied together")
+    end
+    if packages and profile ~= "rescue" and not (login or login_everywhere) then
+        table.insert(args, "--packages-build")
+        table.insert(args, path.absolute(packages))
+        table.insert(args, "--packages-manifest-sha256")
+        table.insert(args, packages_pin)
+        table.insert(args, "--arch")
+        table.insert(args, arch)
+    end
     local managed = get_config("managed_init_build")
     local pin = get_config("managed_init_manifest_sha256")
     if (managed ~= nil) ~= (pin ~= nil) then
@@ -552,6 +582,25 @@ local function stage_rootfs(batchcmds, profile, out, login)
         table.insert(args, graph_pin)
         table.insert(args, "--arch")
         table.insert(args, arch)
+    end
+    -- The desktop (docs/DESKTOP_APPS.md): the compositor and the desktop
+    -- applications join the full maintenance tree when both are configured.
+    local compositor = get_config("compositor_build")
+    local desktop = get_config("desktop_build")
+    if desktop and profile == "full" and not (login or login_everywhere) then
+        if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
+            raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
+        end
+        local toolchain = get_config("systoolchain_dir")
+        if not toolchain then raise("the desktop staging requires --systoolchain_dir (objcopy)") end
+        for _, value in ipairs({"--compositor-build", path.absolute(compositor),
+                                "--compositor-manifest-sha256", get_config("compositor_manifest_sha256"),
+                                "--desktop-build", path.absolute(desktop),
+                                "--desktop-manifest-sha256", get_config("desktop_manifest_sha256"),
+                                "--objcopy", path.join(toolchain, "bin", arch_spec.triple .. "-objcopy"),
+                                "--arch", arch}) do
+            table.insert(args, value)
+        end
     end
     run_python(batchcmds, "stage_rootfs.py", args)
 end
@@ -661,6 +710,12 @@ target("rootfs-ext4")
             "--out", path.join(build, "rootfs.ext4.img"),
             "--format", "journalled",
         }
+        -- The shared musl loader, its debug libc.so (11 MiB on MIPS64) and the
+        -- C++ program do not fit the default 32 MiB root.
+        if get_config("shared_musl_build") then
+            table.insert(args, "--size")
+            table.insert(args, "64M")
+        end
         for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
         run_python(batchcmds, "mkext4.py", args)
     end)
@@ -808,7 +863,7 @@ target("distro_image")
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
     -- with maintained timestamps (modules/boot/storage.cpp).
-    if get_config("userland_build") then add_defines("OK_MAINTAINED_ROOT=1") end
+    if get_config("userland_build") or get_config("shared_musl_build") then add_defines("OK_MAINTAINED_ROOT=1") end
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end

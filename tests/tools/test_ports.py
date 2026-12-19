@@ -34,10 +34,14 @@ def archive(directory: Path, members: dict, *, top="demo-1") -> Path:
 class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
-        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "musl"])
+        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "freetype", "harfbuzz", "libstdcxx", "libxkbcommon",
+                                          "musl", "noto-sans", "noto-sans-mono-cjk", "pixman", "wayland",
+                                          "wayland-protocols", "xkeyboard-config"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
         self.assertEqual(ports.order(loaded, ["e2fsprogs"]), ["musl", "e2fsprogs"])
+        self.assertEqual(ports.order(loaded, ["wayland", "pixman"]), ["musl", "wayland", "pixman"])
+        self.assertEqual(ports.order(loaded, ["harfbuzz", "noto-sans"]), ["musl", "harfbuzz", "noto-sans"])
 
     def test_e2fsprogs_descriptor_is_the_ledger_pin_and_planned(self):
         import json
@@ -89,6 +93,10 @@ class PortsFrameworkTests(unittest.TestCase):
         self.assertTrue(ports.validate({"x": dict(base, profiles=["sparc"])}))
         self.assertTrue(ports.validate({"x": dict(base, state="executes", sha256="0" * 64)}))  # no profiles
         self.assertTrue(ports.validate({"x": dict(base, build={"system": "kconfig", "config": "absent"})}))
+        # A descriptor may raise the download budget for one large archive, bounded at 256 MiB.
+        self.assertEqual(ports.validate({"x": dict(base, download_limit_bytes=128 * 1024 * 1024)}), [])
+        for limit in (1, 512 * 1024 * 1024, "128", True):
+            self.assertTrue(ports.validate({"x": dict(base, download_limit_bytes=limit)}), limit)
         for patch in ("../musl/port.json", "busybox.config", "patches/absent.patch"):
             self.assertTrue(ports.validate({"busybox": dict(ports.load()["busybox"], build=dict(
                 ports.load()["busybox"]["build"], patches=[patch]))}), patch)

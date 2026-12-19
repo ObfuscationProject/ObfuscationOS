@@ -26,7 +26,8 @@ inline constexpr std::string_view block_device{"virtio-blk0"};
 inline constexpr std::string_view block_interface{"os.driver.block.v1"};
 inline constexpr std::string_view ethernet_module{"virtio-net"};
 inline constexpr std::string_view ethernet_device{"virtio-net0"};
-inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v1"};
+// v2: shutdown_preflight() admits a started, healthy link (v1 refused one).
+inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v2"};
 // Display and input modules publish the kernel's own interfaces
 // (ok/display/device.hpp: ok.display.scanout.v1, ok.input.device.v1); the boot
 // glue attaches their devices to seat0.
@@ -75,7 +76,8 @@ class EthernetDriver
     virtual ok::Result<ok::usize> receive(std::span<std::byte> frame) = 0;
     [[nodiscard]] virtual std::array<ok::u8, 6> mac() const = 0;
     [[nodiscard]] virtual bool active() const = 0;
-    [[nodiscard]] virtual ok::Status shutdown_preflight_unused() const = 0;
+    // Read-only shutdown admission; the consumer stops a started link once.
+    [[nodiscard]] virtual ok::Status shutdown_preflight() const = 0;
 
   protected:
     ~EthernetDriver() = default;

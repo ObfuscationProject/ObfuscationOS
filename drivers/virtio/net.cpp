@@ -1,5 +1,6 @@
 #include "net.hpp"
 #include "net_queue.hpp"
+#include "net_shutdown.hpp"
 #include "net_receive.hpp"
 #include "poll.hpp"
 #include <ok/arch/clock.hpp>
@@ -15,7 +16,10 @@ using namespace ok;
 using namespace net_detail;
 constexpr usize header_size = 12, frame_capacity = 1514;
 constexpr u32 mac_feature = 1u << 5;
-constexpr u64 timeout_ns = 2'000'000'000;
+// Reset handshakes poll a register a live device updates at once. Transmit
+// completions wait for the host network backend and use
+// detail::request_deadline_ns.
+constexpr u64 reset_timeout_ns = 2'000'000'000;
 
 void barrier()
 {
@@ -435,6 +439,15 @@ struct Queue
 alignas(4096) Queue rx{}, tx{};
 ReceivedPackets received{};
 VirtioNetDevice *owner{};
+// When the device last made transmit progress: the first descriptor of an
+// idle ring was published, or a completion was reaped. Zero: not sampled
+// (the clock failed), which never counts as a stall.
+u64 transmit_progress_ns{};
+void note_transmit_progress()
+{
+    const auto now = arch::monotonic_nanoseconds();
+    transmit_progress_ns = now ? (now.value() ? now.value() : 1) : 0;
+}
 // Once the kernel's interrupt service runs, RX and TX completions raise the
 // device's line: its bottom half acknowledges the device, signals a waiting
 // transmit and posts the kernel's network event source, whose loop then
@@ -489,16 +502,25 @@ Status reset()
     const auto started = arch::monotonic_nanoseconds();
     if (!started) return started.status();
     transport.status(0);
-    return detail::poll_until([] { return transport.status() == 0; },
-        [] { return arch::monotonic_nanoseconds(); }, started.value(), timeout_ns);
+    return detail::poll_until(detail::network_reset, [] { return transport.status() == 0; },
+        [] { return arch::monotonic_nanoseconds(); }, started.value(), reset_timeout_ns);
 }
 }
 
-Status VirtioNetDevice::shutdown_preflight_unused() const
+Status VirtioNetDevice::shutdown_preflight() const
 {
-    if (active_ || retired_ || owner)
-        return Status::unsupported("clean shutdown has no qualified active or quarantined network retirement");
-    return {};
+    // Read-only: the ledger under the ring lock, the status register and the
+    // TX used index. Descriptors the device used but nobody reaped yet are
+    // not in flight; published ones it has not used are.
+    const DeviceGuard guard(device_lock);
+    const bool owned = owner == this, live = owned && active_;
+    const u16 in_flight = live ? static_cast<u16>(tx.ownership.published() - used_index(tx)) : 0;
+    bool stalled = false;
+    if (in_flight && transmit_progress_ns)
+        if (const auto now = arch::monotonic_nanoseconds(); now && now.value() >= transmit_progress_ns)
+            stalled = now.value() - transmit_progress_ns >= net_shutdown_stall_ns;
+    return net_shutdown_admission({owned, active_, retired_ || (owner && !owned),
+                                   live && transport.status() == 15, in_flight, stalled});
 }
 
 Status VirtioNetDevice::start()
@@ -567,6 +589,7 @@ Status VirtioNetDevice::stop()
     if (!status) { retired_ = true; return status; }
     rx = {}; tx = {};
     received.reset();
+    transmit_progress_ns = 0;
     owner = nullptr; retired_ = false;
     return Status::success();
 }
@@ -592,6 +615,8 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
     tx.ring.descriptors[id].length = little(static_cast<u32>(header_size + frame.size()));
     if (auto status = publish(tx, id, false); !status)
     { active_ = false; retired_ = true; return status; }
+    // The first outstanding descriptor starts the transmit stall clock.
+    if (static_cast<u16>(tx.ownership.published() - used_index(tx)) == 1) note_transmit_progress();
     transport.notify(1);
     return id;
 }
@@ -626,6 +651,7 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         { active_ = false; retired_ = true; return completed.status(); }
         ++reaped;
     }
+    if (reaped) note_transmit_progress();
     if (reaped && !interrupt_bound) transport.acknowledge(); // Bound: the bottom half reads the ISR.
     return reaped;
 }
@@ -669,11 +695,18 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     const auto clock = [] { return arch::monotonic_nanoseconds(); };
     const auto signalled_now = [] { return signalled.take(); };
     const auto wait = [] { return detail::wait_for_device_line(bound_line); };
-    auto status = interrupt_bound ? detail::wait_until(ready, signalled_now, clock, started.value(), timeout_ns, wait)
-                                  : detail::poll_until(ready, clock, started.value(), timeout_ns);
+    auto status = interrupt_bound
+        ? detail::wait_until(detail::network_transmit, ready, signalled_now, clock, started.value(),
+                             detail::request_deadline_ns, wait)
+        : detail::poll_until(detail::network_transmit, ready, clock, started.value(), detail::request_deadline_ns);
     if (!completion_status) return completion_status;
-    if (!status) { active_ = false; retired_ = true; }
-    else interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
+    // A missed deadline leaves the link up. The TX ledger still owns the
+    // descriptor and its copied frame, so a late completion is reaped by a
+    // later poll_transmit() exactly as on the kernel's asynchronous path, and a
+    // device that has stopped fills the queue (would_block) without exposing a
+    // buffer the device may still read. Faults and a device that needs reset
+    // still retire the link.
+    if (status) interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
     return status;
 }
 

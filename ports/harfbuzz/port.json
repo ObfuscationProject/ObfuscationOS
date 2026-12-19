@@ -1,0 +1,18 @@
+{
+  "name": "harfbuzz",
+  "version": "15.1.0",
+  "archive": "harfbuzz-15.1.0.tar.xz",
+  "url": "https://github.com/harfbuzz/harfbuzz/releases/download/15.1.0/harfbuzz-15.1.0.tar.xz",
+  "sha256": "0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d",
+  "license": "MIT-Modern-Variant",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_desktop.py"
+  },
+  "notes": "libharfbuzz from the amalgamated src/harfbuzz.cc as a static musl library, compiled as C++11 without exceptions, RTTI or thread-safe statics and with HB_NO_MT, against musl and the freestanding libstdc++ headers plus tools/desktop/cxx; it links without libstdc++. The host build of src/harfbuzz-subset.cc subsets the fonts (tools/desktop/fontsubset.c). The archive SHA-256 equals the GitHub release asset digest and its SHA-512 equals Alpine aports main/harfbuzz 15.1.0 (c7f69c8d...fda5d0); Alpine's two post-release patches are not applied."
+}

@@ -162,6 +162,9 @@ HOTPLUG_FAIL = re.compile(rb'OK_SMP_HOTPLUG_FAIL scope=hardware failure=(\d+) cp
 TIMING_REASONS = ('tsc-absent', 'tsc-silent', 'tsc-loose', 'start-timeout')
 EIO = 5
 BROKEN = re.compile(rb'OK_SMP_AFFINITY_BROKEN pid=(\d+) tid=(\d+) cpu=(\d+)\r?\n')
+# The kernel's first ext4 latch since boot (OK_EXT4_LATCH, printed once by the
+# interrupt report): the site that quarantined the mount and the device status.
+EXT4_LATCH = re.compile(rb'OK_EXT4_LATCH scope=hardware site=([a-z_]+) reason="([^"\r\n]*)"\r?\n')
 HOTPLUG_BOOT = re.compile(rb'OK_SMP_HOTPLUG_BOOT scope=hardware cpu=1 stop=(\w+) parked_ipi=(\w+) '
                           rb'restart=(\w+) ipi=(\w+)\r?\n')
 # Messages per round in the probe; files and forks are two per round.
@@ -253,6 +256,18 @@ def kernel_checks(line):
     counts = named_counts(re.match(rb'((?: [a-z_]+=\d+)+)', match.group(2)), CHECK_NAMES, 'OK_SMP_KERNEL_CHECKS')
     counts['debug'] = int(match.group(1))
     return counts
+
+
+def ext4_latch(serial):
+    """The kernel's OK_EXT4_LATCH line as {'site', 'reason', 'line'}, or None.
+
+    A probe that fails with errno 5 on its files usually follows this latch;
+    the line says which site latched and what the device reported."""
+    match = EXT4_LATCH.search(serial)
+    if match is None:
+        return None
+    return {'site': match.group(1).decode(), 'reason': match.group(2).decode(errors='replace'),
+            'line': match.group(0).decode(errors='replace').strip()}
 
 
 def check_free(record, kernel, free_syscalls, free_families, bkl_families, bail_families, checks, online, files,
@@ -607,7 +622,9 @@ def main():
         record['result'] = result.group(0).decode().strip()
         record['transcript_bytes'] = len(serial)
         if result.group(1) != b'PASS' or result.group(2).decode() != args.arch:
-            raise RuntimeError('stress probe failed: ' + record['result'])
+            latch = ext4_latch(serial)
+            raise RuntimeError('stress probe failed: ' + record['result'] +
+                               (' after ' + latch['line'] if latch else ''))
         counts = dict(token.split('=') for token in result.group(3).decode().split())
         total = args.workers * args.rounds
         expected = dict(workers=args.workers, rounds=args.rounds, files=2 * total, messages=MESSAGES * total,
@@ -697,6 +714,9 @@ def main():
         process.stdout.close()
         (out / 'serial.log').write_bytes(serial)
         record['serial_sha256'] = sha(out / 'serial.log')
+        # Any ext4 latch, failed run or not, goes into the receipt.
+        if (latch := ext4_latch(serial)) is not None:
+            record['ext4_latch'] = latch
         (out / 'result.json').write_text(json.dumps(record, indent=2, sort_keys=True) + '\n')
     print('PASS ' + args.arch + '/' + args.mode + ' smp=' + str(args.smp) +
           (' allow-up' if args.allow_up else '') + ': ' + record['result'])

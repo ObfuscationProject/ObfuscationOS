@@ -26,6 +26,18 @@ service or a line, or with the `virtio_polling` build option, the boot CPU
 polls. A reset must acknowledge
 DMA quiescence before static queue storage is reused.
 
+A synchronous `transmit()` waits up to 120 s (`detail::request_deadline_ns`)
+for its completion; resets keep a 2 s register poll. QEMU completes a transmit
+only when the host network backend has taken the frame, and the guest's
+monotonic clock, host time under TCG, keeps running through a host stall, so
+the former 2 s completion deadline measured the host, not the device. A missed
+deadline returns `fault` but no longer retires the link: the TX ledger still
+owns the descriptor and its copied frame, a later `poll_transmit()` reaps a
+late completion as it does on the kernel's asynchronous path, and a device
+that has stopped only fills the queue, which then refuses admission with
+`would_block`. An invalid completion or a device that needs reset still
+retires the link until a reset.
+
 `xmake virtio-net-test` invokes the SDK-only probe for any of the ten retained
 profiles. It requires an explicit architecture/mode Kernel SDK and matching
 cross compiler. The native scenario uses QEMU's framed socket backend with a

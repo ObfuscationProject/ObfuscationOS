@@ -10,6 +10,8 @@ Files included from the repository `xmake.lua`, in order:
 | `contracts.lua` | Ledger, musl and qualification tasks that do not claim guest execution |
 | `ports.lua` | `port-build`: one pinned third-party port (`ports/`) for one profile |
 | `zero_truncate_fixture.lua`, `musl_udp*_fixture.lua`, `native_tcp_fixture.lua` | Fixture targets/tasks for specific qualification campaigns |
+| `net_socketcall_fixture.lua`, `net_services.lua` | Network fixtures and the musl network programs |
+| `packages.lua` | `packages-build`, `--packages_build` options, `recovery_image` and `rootfs-blank` (docs/PACKAGES.md) |
 
 Standalone fixture projects, **not** included from `xmake.lua`. Tools copy or pin
 them as the `xmake.lua` of a private build directory, which is why they define

@@ -1,61 +1,188 @@
+#include "drivers/virtio/net_queue.hpp"
 #include "drivers/virtio/poll.hpp"
 #include <cassert>
 #include <cstdio>
+#include <string_view>
 using namespace ok;
+using namespace os::drivers::detail;
 int main()
 {
     u64 count = 0;
     auto healthy = [&]() -> Result<u64> { return ++count; };
-    assert(os::drivers::detail::poll_until([] { return true; }, healthy, 0, 10));
+    assert(poll_until(block_request, [] { return true; }, healthy, 0, 10));
     assert(count == 0);
-    assert(os::drivers::detail::poll_until([&] { return count == 5; }, healthy, 0, 10));
+    assert(poll_until(block_request, [&] { return count == 5; }, healthy, 0, 10));
     count = 0;
-    auto failure = os::drivers::detail::poll_until([] { return false; }, healthy, 0, 10);
+    auto failure = poll_until(block_request, [] { return false; }, healthy, 0, 10);
     assert(!failure && count == 10);
     count = 0;
-    assert(os::drivers::detail::poll_until([&] { return count == 10; }, healthy, 0, 10));
+    assert(poll_until(block_request, [&] { return count == 10; }, healthy, 0, 10));
     auto bad = []() -> Result<u64> { return Status::io_error("clock failed"); };
-    assert(os::drivers::detail::poll_until([] { return false; }, bad, 0, 10).code() == StatusCode::io_error);
+    assert(poll_until(block_request, [] { return false; }, bad, 0, 10).code() == StatusCode::io_error);
     auto regressed = []() -> Result<u64> { return 8; };
-    assert(!os::drivers::detail::poll_until([] { return false; }, regressed, 9, 10));
+    assert(!poll_until(block_request, [] { return false; }, regressed, 9, 10));
     count = ~u64{0} - 4;
     const u64 start = count;
-    assert(!os::drivers::detail::poll_until([] { return false; }, healthy, start, 3));
+    assert(!poll_until(block_request, [] { return false; }, healthy, start, 3));
     assert(count == start + 3);
     count = 0;
     auto slow = [&]() -> Result<u64> {
         ++count;
         return count / 1000;
     };
-    assert(os::drivers::detail::poll_until([&] { return count == 5000; }, slow, 0, 10));
+    assert(poll_until(block_request, [&] { return count == 5000; }, slow, 0, 10));
     // wait_until: readiness wins before any wait; afterwards the device is
     // checked only when its own line signalled; a waiter that cannot sleep
     // falls back to polling the same deadline.
-    using os::drivers::detail::wait_until;
     count = 0;
     u64 waits = 0, checks = 0;
     auto sleeper = [&] { ++waits; return true; };
     auto always = [] { return true; };
     auto never = [] { return false; };
-    assert(wait_until([] { return true; }, always, healthy, 0, 10, sleeper) && waits == 0);
-    assert(wait_until([&] { return waits == 3; }, always, healthy, 0, 10, sleeper) && waits == 3);
+    assert(wait_until(block_request, [] { return true; }, always, healthy, 0, 10, sleeper) && waits == 0);
+    assert(wait_until(block_request, [&] { return waits == 3; }, always, healthy, 0, 10, sleeper) && waits == 3);
     // The device completed after two wakes but signalled on the fourth: the
     // tick wakes in between never touch it.
     waits = 0;
     count = 0;
-    assert(wait_until([&] { ++checks; return waits >= 2; }, [&] { return waits == 4; }, healthy, 0, 10, sleeper));
+    assert(wait_until(block_request, [&] { ++checks; return waits >= 2; }, [&] { return waits == 4; }, healthy, 0, 10, sleeper));
     assert(waits == 4 && checks == 2);
     waits = 0;
     count = 0;
-    assert(!wait_until([] { return false; }, always, healthy, 0, 10, sleeper) && waits == 9);
+    assert(!wait_until(block_request, [] { return false; }, always, healthy, 0, 10, sleeper) && waits == 9);
     // Never signalled: the first check and the deadline's final one only.
     waits = 0;
     count = 0;
     checks = 0;
-    assert(!wait_until([&] { ++checks; return false; }, never, healthy, 0, 10, sleeper) && waits == 9 && checks == 2);
+    assert(!wait_until(block_request, [&] { ++checks; return false; }, never, healthy, 0, 10, sleeper) && waits == 9 && checks == 2);
     count = 0;
     auto awake = [] { return false; };
-    assert(wait_until([&] { return count == 6; }, always, healthy, 0, 10, awake));
-    assert(wait_until([] { return false; }, always, bad, 0, 10, sleeper).code() == StatusCode::io_error);
-    puts("VIRTIO_POLL_PASS scope=model elapsed=pass deadline_tie=pass clock_error=pass overflow=pass interrupt_wait=pass signalled_wait=pass");
+    assert(wait_until(block_request, [&] { return count == 6; }, always, healthy, 0, 10, awake));
+    assert(wait_until(block_request, [] { return false; }, always, bad, 0, 10, sleeper).code() == StatusCode::io_error);
+    // A host stall: QEMU waits on a host fdatasync while the guest clock
+    // (host time under TCG) runs on, and the vCPU resumes before the device
+    // completes. The block request deadline outlasts the stall, which the
+    // former 5 s deadline turned into a retired device and EIO from ext4; a
+    // device that never completes still fails once the deadline passes.
+    {
+        constexpr u64 second = 1'000'000'000, tick = 10'000'000;
+        static_assert(request_deadline_ns >= 60 * second);
+        u64 now = 0, wakes = 0;
+        auto host_clock = [&]() -> Result<u64> { return now; };
+        // The third wake comes after a 6 s stall; the flush completes a tick later.
+        auto stalled_wake = [&] { now += ++wakes == 3 ? 6 * second : tick; return true; };
+        auto flushed = [&] { return now >= 6 * second + 3 * tick; };
+        assert(wait_until(block_request, flushed, always, host_clock, 0, request_deadline_ns, stalled_wake) && wakes == 4);
+        now = wakes = 0;
+        assert(!wait_until(block_request, flushed, always, host_clock, 0, 5 * second, stalled_wake) && wakes == 3);
+        // Polling: the third clock read follows a 30 s stall.
+        now = 0;
+        u64 reads = 0;
+        auto stalled_clock = [&]() -> Result<u64> { now += ++reads == 3 ? 30 * second : tick; return now; };
+        auto written = [&] { return now >= 30 * second + 3 * tick; };
+        assert(poll_until(block_request, written, stalled_clock, 0, request_deadline_ns) && reads == 4);
+        now = reads = 0;
+        assert(!poll_until(block_request, written, stalled_clock, 0, 5 * second) && reads == 3);
+        // A device that never completes: bounded by the deadline.
+        now = 0;
+        auto second_wake = [&] { now += second; return true; };
+        assert(!wait_until(block_request, never, always, host_clock, 0, request_deadline_ns, second_wake));
+        assert(now == request_deadline_ns);
+    }
+    // A failed wait names the device and the wait it was serving, on both
+    // the polled and the interrupt path (including a waiter that cannot
+    // sleep and falls back to polling).
+    {
+        struct Named
+        {
+            const WaitSubject &subject;
+            std::string_view device;
+            bool reset;
+        };
+        const Named subjects[] = {
+            {block_request, "Virtio block ", false},  {block_reset, "Virtio block ", true},
+            {entropy_request, "Virtio RNG ", false},  {entropy_reset, "Virtio RNG ", true},
+            {network_transmit, "Virtio net ", false}, {network_reset, "Virtio net ", true},
+        };
+        for (const auto &named : subjects)
+        {
+            const auto &subject = named.subject;
+            assert(subject.timed_out.starts_with(named.device) && subject.regressed.starts_with(named.device));
+            assert(subject.timed_out.contains("reset") == named.reset);
+            count = 0;
+            auto timed_out = poll_until(subject, never, healthy, 0, 10);
+            assert(timed_out.code() == StatusCode::fault && timed_out.message() == subject.timed_out);
+            count = 0;
+            assert(wait_until(subject, never, always, healthy, 0, 10, sleeper).message() == subject.timed_out);
+            count = 0;
+            assert(wait_until(subject, never, always, healthy, 0, 10, awake).message() == subject.timed_out);
+            assert(poll_until(subject, never, regressed, 9, 10).message() == subject.regressed);
+            assert(wait_until(subject, never, always, regressed, 9, 10, sleeper).message() == subject.regressed);
+        }
+    }
+    // Entropy and transmit requests also wait on the host (its random backend,
+    // its network backend), so they share the request deadline: a stall that
+    // the former RNG (5 s) and net TX (2 s) deadlines turned into a retired
+    // device completes, and a device that never completes is still bounded.
+    {
+        constexpr u64 second = 1'000'000'000, tick = 10'000'000;
+        u64 now = 0, wakes = 0;
+        auto host_clock = [&]() -> Result<u64> { return now; };
+        auto stalled_wake = [&] { now += ++wakes == 2 ? 7 * second : tick; return true; };
+        auto filled = [&] { return now >= 7 * second + 2 * tick; };
+        assert(wait_until(entropy_request, filled, always, host_clock, 0, request_deadline_ns, stalled_wake));
+        now = wakes = 0;
+        auto lost = wait_until(entropy_request, filled, always, host_clock, 0, 5 * second, stalled_wake);
+        assert(!lost && lost.message() == "Virtio RNG completion timed out");
+        // The RNG polls until the kernel's interrupt service starts.
+        now = 0;
+        u64 reads = 0;
+        auto stalled_clock = [&]() -> Result<u64> { now += ++reads == 2 ? 7 * second : tick; return now; };
+        assert(poll_until(entropy_request, filled, stalled_clock, 0, request_deadline_ns) && reads == 3);
+        // Transmit: the backend takes the frame after a 3 s stall.
+        now = wakes = 0;
+        auto stalled_backend = [&] { now += ++wakes == 2 ? 3 * second : tick; return true; };
+        auto sent = [&] { return now >= 3 * second + 2 * tick; };
+        assert(wait_until(network_transmit, sent, always, host_clock, 0, request_deadline_ns, stalled_backend));
+        now = wakes = 0;
+        lost = wait_until(network_transmit, sent, always, host_clock, 0, 2 * second, stalled_backend);
+        assert(!lost && lost.message() == "Virtio net transmit completion timed out");
+        now = 0;
+        auto second_wake = [&] { now += second; return true; };
+        assert(!wait_until(entropy_request, never, always, host_clock, 0, request_deadline_ns, second_wake));
+        assert(now == request_deadline_ns);
+        now = 0;
+        assert(!wait_until(network_transmit, never, always, host_clock, 0, request_deadline_ns, second_wake));
+        assert(now == request_deadline_ns);
+    }
+    // A transmit that misses its deadline keeps the link: the TX ledger still
+    // owns the descriptor (its copied frame is not reused), a later reap
+    // releases it when the late completion arrives, and a device that has
+    // stopped only fills the queue (would_block) with every frame still owned.
+    {
+        os::drivers::net_detail::Ownership tx;
+        assert(tx.publish(0, 72));
+        u64 now = 0;
+        auto host_clock = [&]() -> Result<u64> { return now; };
+        auto stalled = [&] { now += 1'000'000'000; return true; };
+        u16 device_index = 0;
+        auto reap = [&] {
+            if (device_index != tx.consumed()) assert(tx.complete_transmit(device_index, 0, 0));
+            return !tx.owns(0);
+        };
+        assert(!wait_until(network_transmit, reap, always, host_clock, 0, 2'000'000'000, stalled));
+        assert(tx.owns(0) && tx.count() == 1);
+        device_index = 1; // The late completion.
+        assert(reap() && tx.count() == 0);
+        for (u16 id = 0; id < os::drivers::net_detail::queue_size; ++id)
+        {
+            const auto free = tx.free_descriptor();
+            assert(free && tx.publish(free.value(), 72));
+        }
+        assert(tx.free_descriptor().status().code() == StatusCode::would_block);
+        for (u16 id = 0; id < os::drivers::net_detail::queue_size; ++id) assert(tx.owns(id));
+    }
+    puts("VIRTIO_POLL_PASS scope=model elapsed=pass deadline_tie=pass clock_error=pass overflow=pass interrupt_wait=pass "
+         "signalled_wait=pass host_stall=pass wait_subject=pass entropy_stall=pass transmit_stall=pass "
+         "transmit_outstanding=pass");
 }

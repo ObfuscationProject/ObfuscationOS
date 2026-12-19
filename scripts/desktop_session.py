@@ -1,0 +1,319 @@
+#!/usr/bin/env python3
+"""Shared pieces of the WT3.3 desktop harnesses (docs/DESKTOP_APPS.md).
+
+The guest gate (scripts/test_desktop_apps.py) and the hosted session test
+(tests/desktop/run_host_tests.py) both read the terminal's and the editor's
+marker lines, turn them into a script for the hosted reference renderer
+(tests/desktop/reference.c) and check the reference's digests against the
+client's. This module holds that parsing, the reference call, the screen
+model built from the terminal's row reports, and the US-layout key tables
+for QEMU QMP and for evdev codes.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import subprocess
+from pathlib import Path
+
+TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\d+)x(\d+) window=(\d+)x(\d+) "
+                        r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
+TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
+TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
+                        r"focus=(\d) digest=0x([0-9a-f]{8})\n")
+TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
+EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) title=([0-9a-f]+)\n")
+EDIT_LINE = re.compile(r"OK_EDIT (io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x[0-9a-f]{8} data=([0-9a-f]*|-)"
+                       r"|io=save path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x[0-9a-f]{8}"
+                       r"|ev=(\d+) (?:key=(\d+) mods=(\d+) pressed=(\d)|button=(\d+) pressed=(\d) x=(-?\d+) y=(-?\d+)"
+                       r"|wheel=(-?\d+) x=(-?\d+) y=(-?\d+))"
+                       r"|frame=(\d+) events=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8}) dirty=(\d) focus=(\d)"
+                       r" digest=0x([0-9a-f]{8}))\n")
+COMPOSITOR_FRAME = re.compile(r"OK_COMPOSITOR frame=(\d+) sequence=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
+                              r"rect_digest=0x([0-9a-f]{8}) frame_digest=0x([0-9a-f]{8})\n")
+MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_id=(\S+) x=(-?\d+) y=(-?\d+) "
+                    r"width=(\d+) height=(\d+)\n")
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with Path(path).open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def fnv1a(data: bytes) -> int:
+    value = 0x811C9DC5
+    for byte in data:
+        value = ((value ^ byte) * 0x01000193) & 0xFFFFFFFF
+    return value
+
+
+# ---- terminal -------------------------------------------------------------------
+
+def terminal_script(text: str) -> tuple[list[str], dict]:
+    """The reference script of one terminal session's markers, and a summary:
+    frames (number, consumed, digest), the PTY byte count and the screen rows
+    as the guest last reported them."""
+    ready = TERM_READY.search(text)
+    if not ready:
+        raise RuntimeError("no OK_TERM ready line")
+    lines = [f"terminal {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(11)}"]
+    total = 0
+    events = sorted([(m.start(), "pty", m) for m in TERM_PTY.finditer(text)] +
+                    [(m.start(), "frame", m) for m in TERM_FRAME.finditer(text)], key=lambda item: item[0])
+    frames = []
+    for _, kind, match in events:
+        if kind == "pty":
+            if int(match.group(1)) != total:
+                raise RuntimeError(f"PTY report gap: offset {match.group(1)}, expected {total}")
+            total += len(match.group(2)) // 2
+            lines.append(f"pty {match.group(2)}")
+        else:
+            frames.append({"frame": int(match.group(1)), "consumed": int(match.group(2)),
+                           "view": int(match.group(3)), "cursor": [int(match.group(4)), int(match.group(5))],
+                           "focus": int(match.group(6)), "digest": match.group(7)})
+            lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(7)} {match.group(6)}")
+    rows: dict[int, dict] = {}
+    for match in TERM_ROW.finditer(text):
+        rows[int(match.group(1))] = {"text": bytes.fromhex(match.group(2)).decode("utf-8", errors="replace"),
+                                     "wide": [] if match.group(3) == "-" else [int(v) for v in match.group(3).split(",")]}
+    summary = {"cols": int(ready.group(1)), "rows": int(ready.group(2)), "font": int(ready.group(3)),
+               "cell": [int(ready.group(4)), int(ready.group(5))], "window": [int(ready.group(6)), int(ready.group(7))],
+               "program": ready.group(9), "pty": ready.group(10), "title": bytes.fromhex(ready.group(11)).decode(),
+               "pty_bytes": total, "frames": frames,
+               "screen": {index: rows[index] for index in sorted(rows)}}
+    return lines, summary
+
+
+def column_of(row: dict, needle: str) -> int:
+    """Cell column where `needle` starts in a reported row (wide characters
+    take two columns)."""
+    text, wide = row["text"], set(row["wide"])
+    position = text.find(needle)
+    if position < 0:
+        raise RuntimeError(f"{needle!r} not in row {text!r}")
+    column = 0
+    for _ in text[:position]:
+        column += 2 if column in wide else 1
+    return column
+
+
+# ---- editor ---------------------------------------------------------------------
+
+def editor_script(text: str) -> tuple[list[str], dict]:
+    ready = EDIT_READY.search(text)
+    if not ready:
+        raise RuntimeError("no OK_EDIT ready line")
+    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(5)}", f"open {ready.group(4)}"]
+    events, frames, io = 0, [], []
+    for match in EDIT_LINE.finditer(text, ready.end()):
+        body = match.group(1)
+        if body.startswith("io=load"):
+            result, size, data = int(match.group(2)), int(match.group(3)), match.group(4)
+            if result == 0 and data == "-" and size:
+                raise RuntimeError("a loaded document too large to replay")
+            lines.append(f"load {result} {data if result == 0 else '-'}")
+            io.append({"op": "load", "result": result, "bytes": size})
+        elif body.startswith("io=save"):
+            lines.append(f"save {match.group(5)}")
+            io.append({"op": "save", "result": int(match.group(5)), "bytes": int(match.group(6))})
+        elif body.startswith("ev="):
+            number = int(match.group(7))
+            if number != events + 1:
+                raise RuntimeError(f"editor event report gap at {number}")
+            events = number
+            if match.group(8) is not None:
+                lines.append(f"key {match.group(8)} {match.group(9)} {match.group(10)}")
+            elif match.group(11) is not None:
+                lines.append(f"button {match.group(11)} {match.group(12)} {match.group(13)} {match.group(14)}")
+            else:
+                lines.append(f"wheel {match.group(15)} {match.group(16)} {match.group(17)}")
+        else:
+            frames.append({"frame": int(match.group(18)), "events": int(match.group(19)),
+                           "bytes": int(match.group(20)), "fnv": match.group(21), "dirty": int(match.group(22)),
+                           "focus": int(match.group(23)), "digest": match.group(24)})
+            lines.append(f"frame {match.group(18)} {match.group(19)} {match.group(24)} {match.group(23)}")
+    summary = {"window": [int(ready.group(1)), int(ready.group(2))], "font": int(ready.group(3)),
+               "path": bytes.fromhex(ready.group(4)).decode(), "events": events, "frames": frames, "io": io}
+    return lines, summary
+
+
+# ---- reference --------------------------------------------------------------------
+
+def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: str) -> dict:
+    """Replay a script; returns the per-frame comparison and the last frame's PPM."""
+    script_path = work / f"{name}.script"
+    script_path.write_text("\n".join(script) + "\n")
+    ppm = work / f"{name}-reference.ppm"
+    run = subprocess.run([str(tool), str(script_path), str(fonts), str(ppm)], capture_output=True, text=True)
+    (work / f"{name}-reference.txt").write_text(run.stdout + run.stderr)
+    frames = re.findall(r"^frame (\d+) reference=0x([0-9a-f]{8}) guest=0x([0-9a-f]{8}) .*?(match|MISMATCH)$",
+                        run.stdout, re.M)
+    rows = {int(r): {"text": bytes.fromhex(h).decode("utf-8", errors="replace"),
+                     "wide": [] if w == "-" else [int(v) for v in w.split(",")]}
+            for r, h, w in re.findall(r"^row (\d+) ([0-9a-f]*) wide=([0-9,]+|-)$", run.stdout, re.M)}
+    mismatched = [int(number) for number, _, _, verdict in frames if verdict != "match"]
+    return {"status": run.returncode, "frames": len(frames), "mismatched": mismatched, "rows": rows,
+            "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
+
+
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+
+
+def client_digests(text: str) -> set[str]:
+    """Every frame digest any desktop client reported (several clients may
+    share one compositor session)."""
+    return set(CLIENT_DIGEST.findall(text))
+
+
+def compositor_matches(text: str, digests: set[str]) -> dict:
+    """The compositor's presented-window digests (it logs its first 64 frames
+    and every 600th) that equal a frame the client reported."""
+    frames = [m for m in COMPOSITOR_FRAME.finditer(text) if int(m.group(5))]
+    matched = [m for m in frames if m.group(7) in digests]
+    return {"logged": len(frames), "matched": len(matched),
+            "unmatched": [m.group(7) for m in frames if m.group(7) not in digests]}
+
+
+def compare_window(screen: tuple[int, int, bytes], reference: tuple[int, int, bytes], x: int, y: int) -> int:
+    """Pixels of the reference frame that differ from the screendump at (x, y)."""
+    sw, sh, spixels = screen
+    rw, rh, rpixels = reference
+    differing = 0
+    for row in range(rh):
+        if not 0 <= y + row < sh:
+            differing += rw
+            continue
+        for column in range(rw):
+            if not 0 <= x + column < sw:
+                differing += 1
+                continue
+            s = ((y + row) * sw + x + column) * 3
+            r = (row * rw + column) * 3
+            if spixels[s:s + 3] != rpixels[r:r + 3]:
+                differing += 1
+    return differing
+
+
+# ---- keys -------------------------------------------------------------------------
+
+QCODES = {**{c: c for c in "abcdefghijklmnopqrstuvwxyz0123456789"}, " ": "spc", "\n": "ret", "-": "minus",
+          "=": "equal", "/": "slash", ".": "dot", ",": "comma", ";": "semicolon", "'": "apostrophe",
+          "`": "grave_accent", "[": "bracket_left", "]": "bracket_right", "\\": "backslash", "\t": "tab"}
+SHIFTED = {"!": "1", "@": "2", "#": "3", "$": "4", "%": "5", "^": "6", "&": "7", "*": "8", "(": "9", ")": "0",
+           "_": "minus", "+": "equal", "?": "slash", ">": "dot", "<": "comma", ":": "semicolon", '"': "apostrophe",
+           "~": "grave_accent", "{": "bracket_left", "}": "bracket_right", "|": "backslash"}
+# evdev codes of the same keys (linux/input-event-codes.h), for the hosted
+# compositor's scripted input.
+EVDEV = {"1": 2, "2": 3, "3": 4, "4": 5, "5": 6, "6": 7, "7": 8, "8": 9, "9": 10, "0": 11, "minus": 12, "equal": 13,
+         "backspace": 14, "tab": 15, "q": 16, "w": 17, "e": 18, "r": 19, "t": 20, "y": 21, "u": 22, "i": 23,
+         "o": 24, "p": 25, "bracket_left": 26, "bracket_right": 27, "ret": 28, "ctrl": 29, "a": 30, "s": 31,
+         "d": 32, "f": 33, "g": 34, "h": 35, "j": 36, "k": 37, "l": 38, "semicolon": 39, "apostrophe": 40,
+         "grave_accent": 41, "shift": 42, "backslash": 43, "z": 44, "x": 45, "c": 46, "v": 47, "b": 48, "n": 49,
+         "m": 50, "comma": 51, "dot": 52, "slash": 53, "spc": 57, "esc": 1, "f10": 68, "pgup": 104, "pgdn": 109,
+         "f2": 60, "f5": 63, "f7": 65, "delete": 111, "end": 107, "home": 102, "up": 103, "down": 108,
+         "left": 105, "right": 106}
+
+
+def key_strokes(text: str) -> list[tuple[str, bool]]:
+    """(qcode, shift) per character of US-layout text."""
+    strokes = []
+    for char in text:
+        if char in QCODES:
+            strokes.append((QCODES[char], False))
+        elif char.isascii() and char.isupper():
+            strokes.append((char.lower(), True))
+        elif char in SHIFTED:
+            strokes.append((SHIFTED[char], True))
+        else:
+            raise ValueError(f"cannot type {char!r} on the US layout")
+    return strokes
+
+
+# ---- files and logs ----------------------------------------------------------
+
+EVENT = re.compile(r"ev=(\d+) (?:key=(\d+) mods=(\d+) pressed=(\d)|button=(\d+) pressed=(\d) x=(-?\d+) y=(-?\d+)"
+                   r"|wheel=(-?\d+) x=(-?\d+) y=(-?\d+)|(tick)|select=(-?\d+))$")
+
+
+def _event_line(match: re.Match) -> str:
+    if match.group(2) is not None:
+        return f"key {match.group(2)} {match.group(3)} {match.group(4)}"
+    if match.group(5) is not None:
+        return f"button {match.group(5)} {match.group(6)} {match.group(7)} {match.group(8)}"
+    if match.group(9) is not None:
+        return f"wheel {match.group(9)} {match.group(10)} {match.group(11)}"
+    if match.group(12):
+        return "tick"
+    return f"select {match.group(13)}"
+
+
+APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings"}
+
+
+def app_script(text: str, marker: str) -> tuple[list[str], dict]:
+    """The reference script of a wlfiles (marker OK_FILES) or wllogs (OK_LOGS)
+    session: io results in order, events, frames. Only complete lines count:
+    a live view may end inside a line the client is still writing."""
+    text = text[:text.rfind("\n") + 1]
+    lines: list[str] = []
+    events, frames, io = 0, [], []
+    started = False
+    for raw in text.split("\n"):
+        if not raw.startswith(marker + " "):
+            continue
+        body = raw[len(marker) + 1:].strip()
+        if body.startswith("ready "):
+            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)) "
+                             r"title=([0-9a-f]+)(?: titles=([0-9a-f]+),([0-9a-f]+))?$", body)
+            if not ready or started:
+                raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
+            started = True
+            kind = APP_KINDS[marker]
+            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(7)}")
+            if ready.group(4) is not None:
+                lines.append(f"open {ready.group(4)}")
+            elif ready.group(6) is not None:
+                titles = f" {ready.group(8)} {ready.group(9)}" if ready.group(8) else ""
+                lines.append(f"style {ready.group(6)}{titles}")
+            elif ready.group(5) != "-":
+                lines += [f"open {item}" for item in ready.group(5).split(",")]
+            continue
+        if not started:
+            continue
+        if body.startswith("io=list "):
+            m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
+            if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):
+                raise RuntimeError("a listing too large to replay")
+            lines.append(f"list {m.group(1)} {m.group(3) if m.group(1) == '0' else '-'}")
+            io.append({"op": "list", "result": int(m.group(1)), "count": int(m.group(2))})
+        elif body.startswith("io=size "):
+            m = re.match(r"io=size path=[0-9a-f]* result=(\d+) size=(\d+)$", body)
+            lines.append(f"size {m.group(1)} {m.group(2)}")
+        elif body.startswith("io=read "):
+            m = re.match(r"io=read path=([0-9a-f]*) result=(\d+) bytes=(\d+) data=([0-9a-f]*|-)$", body)
+            lines.append(f"read {m.group(2)} {m.group(4)}")
+            io.append({"op": "read", "path": bytes.fromhex(m.group(1)).decode(errors="replace"),
+                       "result": int(m.group(2)), "bytes": int(m.group(3))})
+        elif body.startswith("io="):
+            m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(\d+)$", body)
+            lines.append(f"op {m.group(4)}")
+            io.append({"op": m.group(1), "path": bytes.fromhex(m.group(2)).decode(errors="replace"),
+                       "to": "" if m.group(3) == "-" else bytes.fromhex(m.group(3)).decode(errors="replace"),
+                       "result": int(m.group(4))})
+        elif body.startswith("ev="):
+            m = EVENT.match(body)
+            if not m or int(m.group(1)) != events + 1:
+                raise RuntimeError(f"{marker} event report gap or bad line: {body}")
+            events += 1
+            lines.append(_event_line(m))
+        elif body.startswith("frame="):
+            m = re.match(r"frame=(\d+) events=(\d+) (.*) focus=(\d) digest=0x([0-9a-f]{8})$", body)
+            frames.append({"frame": int(m.group(1)), "events": int(m.group(2)), "state": m.group(3),
+                           "focus": int(m.group(4)), "digest": m.group(5)})
+            lines.append(f"frame {m.group(1)} {m.group(2)} {m.group(5)} {m.group(4)}")
+    if not started:
+        raise RuntimeError(f"no {marker} ready line")
+    return lines, {"events": events, "frames": frames, "io": io}

@@ -8,6 +8,10 @@ All children are reaped, including after a partial pipe/fork failure. A shared
 launch barrier prevents already-created children from executing when construction
 of a later stage fails.
 
+A command name without a slash runs `/bin/NAME`, or `/usr/pkg/bin/NAME` when
+`/bin` has no such program (the commands of installed packages,
+docs/PACKAGES.md); children get `PATH=/bin:/usr/pkg/bin`.
+
 Supported forms include:
 
 ```

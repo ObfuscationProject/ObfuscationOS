@@ -1,0 +1,16 @@
+{
+  "name": "noto-sans",
+  "version": "2026.12.01",
+  "archive": "NotoSans-Regular.ttf",
+  "url": "https://raw.githubusercontent.com/notofonts/notofonts.github.io/noto-monthly-release-2026.12.01/fonts/NotoSans/hinted/ttf/NotoSans-Regular.ttf",
+  "sha256": "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823",
+  "license": "OFL-1.1",
+  "depends": [],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_desktop.py"
+  },
+  "notes": "Noto Sans Regular (hinted TrueType) from the notofonts.github.io tag noto-monthly-release-2026.12.01, the release Alpine aports community/font-noto packages. Its git blob SHA-1 f27f4ff59562d58480f1cb94194393484b8da9e9 equals the GitHub tree entry at that tag. tools/build_desktop.py subsets it to Latin-1, Latin Extended-A and general punctuation for the UI font. LICENSE is the OFL text from the same repository."
+}

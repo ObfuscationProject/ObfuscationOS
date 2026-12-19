@@ -1,0 +1,22 @@
+{
+  "name": "libxkbcommon",
+  "version": "1.7.0",
+  "archive": "libxkbcommon-1.7.0.tar.xz",
+  "url": "https://xkbcommon.org/download/libxkbcommon-1.7.0.tar.xz",
+  "sha256": "65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247",
+  "license": "MIT",
+  "depends": [
+    "musl",
+    "xkeyboard-config"
+  ],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_compositor.py",
+    "patches": [
+      "patches/0001-include-path-without-stat.patch"
+    ]
+  },
+  "notes": "libxkbcommon (keymap compiler, state machine and compose tables; no X11, registry or tools) as a static musl library linked into the compositor and its test clients, built from an explicit source list by tools/build_compositor.py (upstream uses meson); the xkbcomp grammar is generated with the host bison. Built without HAVE_MMAP (files are read, not mapped, so no fstat), and patch 0001 accepts an include directory whose stat() the kernel reports unsupported but which opens as a directory (ObfuscationKernel refuses Linux stat of boot-archive nodes, which lack timestamps). The archive SHA-512 matches Alpine aports 3.21 main/libxkbcommon (4b74a9f3...3448ba5)."
+}

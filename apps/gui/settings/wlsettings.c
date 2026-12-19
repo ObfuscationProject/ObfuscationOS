@@ -1,0 +1,193 @@
+/*
+ * wlsettings: the desktop's Settings window (WT3.3), a Wayland client on
+ * okgui. It edits the same settings file as desktop-settings: the display
+ * names (整活名 fun / 正常名 plain, the default) and the UI language, each
+ * saved at once with a durable replacement; applications read them when they
+ * start. Its own title follows the choice at once ("Settings" or
+ * "Upsettings" in en).
+ *
+ *   wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]
+ *
+ * Keys: Tab moves the focus, Left/Right choose a segment, Enter on Done or
+ * Ctrl+Q closes.
+ *
+ * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
+ *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
+ *            N = plain + 2 * locale mode; titles: the title in each style
+ *   OK_PREFS io=save path=HEX to=- result=E
+ *   OK_PREFS retitle=HEX                    the style changed the window title
+ *   OK_PREFS ev=N key=... | button=... | wheel=...
+ *   OK_PREFS frame=F events=N names=fun|plain locale=M focus=F digest=0x...
+ *   OK_PREFS exit=0 | fail=STEP errno=E
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "gui.h"
+#include "prefs.h"
+
+struct app {
+    prefs_app prefs;
+    gui_chrome chrome;
+    gui_window *window;
+    unsigned events, drawn_events;
+    int drawn_plain, drawn_locale, drawn_focus;
+};
+
+static int fail(const char *step)
+{
+    gui_report("OK_PREFS fail=%s errno=%d\n", step, errno);
+    return 1;
+}
+
+static void report_hex(char *out, size_t capacity, const char *text)
+{
+    size_t length = strlen(text);
+    if (2 * length + 1 > capacity)
+        length = (capacity - 1) / 2;
+    gui_hex(out, text, length);
+}
+
+static int real_save(void *context, int plain, int locale_mode)
+{
+    (void)context;
+    int error = gui_settings_save(plain ? GUI_NAMES_PLAIN : GUI_NAMES_FUN, locale_mode != PREFS_LOCALE_AUTO,
+                                  locale_mode == PREFS_LOCALE_ZH ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+    char path_hex[2 * 255 + 1];
+    report_hex(path_hex, sizeof(path_hex), gui_settings_path());
+    gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
+    return error;
+}
+
+static void after_event(struct app *app)
+{
+    if (app->prefs.retitled) {
+        app->prefs.retitled = 0;
+        gui_window_set_title(app->window, app->chrome.name);
+        char hex[2 * 127 + 1];
+        report_hex(hex, sizeof(hex), app->chrome.name);
+        gui_report("OK_PREFS retitle=%s\n", hex);
+    }
+    if (app->prefs.quit)
+        gui_window_quit(app->window, 0);
+    gui_window_redraw(app->window);
+}
+
+static void key(void *user, const gui_key *key_event)
+{
+    struct app *app = user;
+    gui_report("OK_PREFS ev=%u key=%u mods=%u pressed=%d\n", ++app->events, key_event->code, key_event->mods,
+               key_event->pressed);
+    prefs_key(&app->prefs, key_event);
+    after_event(app);
+}
+
+static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct app *app = user;
+    gui_report("OK_PREFS ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
+    if (button == 0x110u && pressed && gui_chrome_hit(app->prefs.width, x, y) == GUI_CHROME_MINIMIZE)
+        gui_window_minimize(app->window);
+    prefs_pointer_button(&app->prefs, x, y, button, pressed);
+    after_event(app);
+}
+
+static void wheel(void *user, int x, int y, int steps)
+{
+    struct app *app = user;
+    gui_report("OK_PREFS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
+    after_event(app);
+}
+
+static void focus(void *user, int focused)
+{
+    struct app *app = user;
+    app->chrome.focused = focused;
+    gui_window_redraw(app->window);
+}
+
+static void draw(void *user, gui_canvas *canvas)
+{
+    struct app *app = user;
+    prefs_draw(&app->prefs, canvas);
+    app->drawn_events = app->events;
+    app->drawn_plain = app->prefs.plain;
+    app->drawn_locale = app->prefs.locale_mode;
+    app->drawn_focus = app->chrome.focused;
+}
+
+static void presented(void *user, unsigned frame, uint32_t digest)
+{
+    struct app *app = user;
+    gui_report("OK_PREFS frame=%u events=%u names=%s locale=%d focus=%d digest=0x%08x\n", frame, app->drawn_events,
+               app->drawn_plain ? "plain" : "fun", app->drawn_locale, app->drawn_focus, digest);
+}
+
+static void close_request(void *user)
+{
+    struct app *app = user;
+    gui_window_quit(app->window, 0);
+}
+
+int main(int argc, char **argv)
+{
+    static struct app app;
+    int width = 440, height = 320, size = 15;
+    const char *font_dir = NULL;
+    for (int index = 1; index < argc; ++index) {
+        if (!strcmp(argv[index], "--size") && index + 1 < argc) {
+            if (sscanf(argv[++index], "%dx%d", &width, &height) != 2)
+                return 2;
+        } else if (!strcmp(argv[index], "--font-size") && index + 1 < argc) {
+            size = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+            font_dir = argv[++index];
+        } else {
+            fprintf(stderr, "usage: wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]\n");
+            return 2;
+        }
+    }
+    gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
+    const char *name = gui_display_name("settings", "Settings");
+    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+        return fail("fonts");
+    prefs_io io = {.save = real_save, .context = &app};
+    if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height)) {
+        errno = ENOMEM;
+        return fail("init");
+    }
+    gui_name_style style;
+    gui_locale locale;
+    int locale_set;
+    gui_settings_read(&style, &locale, &locale_set);
+    int locale_mode = !locale_set ? PREFS_LOCALE_AUTO : locale == GUI_LOCALE_ZH ? PREFS_LOCALE_ZH : PREFS_LOCALE_EN;
+    prefs_set(&app.prefs, style == GUI_NAMES_PLAIN, locale_mode);
+    const char *fun_title = gui_display_name_as("settings", GUI_NAMES_FUN, "Settings");
+    const char *plain_title = gui_display_name_as("settings", GUI_NAMES_PLAIN, "Settings");
+    prefs_titles(&app.prefs, fun_title, plain_title);
+    app.prefs.retitled = 0; /* the window opens with the title of the stored style */
+    gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
+                                    .presented = presented, .close = close_request, .focus = focus};
+    app.window = gui_window_open(app.chrome.name, "org.obfuscationos.settings", width, height, &handlers, &app);
+    if (!app.window)
+        return fail("window");
+    char title_hex[2 * 127 + 1], fun_hex[2 * 127 + 1], plain_hex[2 * 127 + 1];
+    report_hex(title_hex, sizeof(title_hex), app.chrome.name);
+    report_hex(fun_hex, sizeof(fun_hex), app.prefs.titles[0]);
+    report_hex(plain_hex, sizeof(plain_hex), app.prefs.titles[1]);
+    gui_report("OK_PREFS ready window=%dx%d font=%d style=%d title=%s titles=%s,%s\n", width, height, size,
+               (style == GUI_NAMES_PLAIN) + 2 * locale_mode, title_hex, fun_hex, plain_hex);
+    gui_window_redraw(app.window);
+    int status = gui_window_run(app.window);
+    if (status)
+        fail("dispatch");
+    gui_window_close(app.window);
+    prefs_free(&app.prefs);
+    gui_chrome_close(&app.chrome);
+    gui_fontset_close(fonts);
+    gui_report("OK_PREFS exit=%d\n", status);
+    return status;
+}

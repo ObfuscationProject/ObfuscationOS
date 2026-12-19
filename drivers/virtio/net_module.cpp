@@ -50,9 +50,9 @@ class Ethernet final : public os::drivers::EthernetDriver
     {
         return device().active();
     }
-    Status shutdown_preflight_unused() const override
+    Status shutdown_preflight() const override
     {
-        return device().shutdown_preflight_unused();
+        return device().shutdown_preflight();
     }
 
   private:

@@ -690,7 +690,12 @@ static int check_private_file_mapping(void)
 
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, -1, 0) == MAP_FAILED && errno == EBADF);
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, file, 1) == MAP_FAILED && errno == EINVAL);
-    CHECK(mmap(0, 2 * page, PROT_READ, MAP_PRIVATE, file, 2 * page) == MAP_FAILED);
+    /* Pages wholly beyond EOF are mapped inaccessible (a dynamic loader
+     * reserves a library's span this way); a mapping must start in the file. */
+    volatile unsigned char *beyond = mmap(0, 2 * page, PROT_READ, MAP_PRIVATE, file, 2 * page);
+    CHECK((void *)beyond != MAP_FAILED && beyond[0] == 0x72 && beyond[36] == 0x72 && beyond[37] == 0);
+    CHECK(munmap((void *)beyond, 2 * page) == 0);
+    CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, file, 3 * page) == MAP_FAILED);
     int write_only = open(path, O_WRONLY);
     CHECK(write_only >= 0);
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, write_only, 0) == MAP_FAILED && errno == EACCES);
