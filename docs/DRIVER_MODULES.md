@@ -139,7 +139,7 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   complete and in order with the old and the new driver alike. The driver
   change keeps the device fed when seat0 is serviced late; the queue size is
   a kernel change (an exported header): ObfuscationKernel
-  `fix/seat-input-queue` (module ABI 93 at merge) holds 512 records, and with
+  `fix/seat-input-queue` (module ABI 93) holds 512 records, and with
   it the burst arrives complete and in order on all ten profiles, also when
   the client reads 512 records at a time
   (`docs/qualification/VIRTIO_INPUT_QUEUE.md`, round 2).

@@ -65,8 +65,9 @@ ObfuscationKernel `fix/seat-input-queue` (df5bf52, on main 92d4885) raises
 seat0's input queue to 512 records, two full service passes of 256, and
 copies input reads out through a 64-record chunk instead of a queue-deep
 stack array. It changes an exported header: validated at module ABI 88, it
-takes ABI 93 at merge; UAPI stays 0.17.0. This branch needs no driver change
-for it.
+takes ABI 93 over ext4-names-and-sockets' 92, and this branch requires 93
+(refusing 84 to 92 and 94); UAPI stays 0.17.0. This branch needs no driver
+change for it.
 
 seatprobe's burst client now takes `--input-read-events=R` (1-512, default
 16) and reports the most records one read returned (`max_read`);
