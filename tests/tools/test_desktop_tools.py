@@ -1,0 +1,339 @@
+"""WT3.3 desktop tooling: the build tool's configuration, pins and admission,
+the font code point sets, the staged-name limit, and the marker parsing the
+guest gate and the hosted session test share (scripts/desktop_session.py).
+No guest, cross compiler or archive is needed; the hosted model test is
+tests/desktop/run_host_tests.py and the guest gate scripts/test_desktop_apps.py."""
+
+import hashlib
+import json
+import re
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(ROOT / "scripts"))
+import build_desktop  # noqa: E402
+import desktop_session as ds  # noqa: E402
+import ports  # noqa: E402
+
+
+class PinTests(unittest.TestCase):
+    def test_descriptors(self):
+        loaded = ports.load()
+        expected = {
+            "freetype": ("2.14.3", "36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f",
+                         "FTL OR GPL-2.0-or-later"),
+            "harfbuzz": ("15.1.0", "0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d",
+                         "MIT-Modern-Variant"),
+            "noto-sans": ("2026.12.01", "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823", "OFL-1.1"),
+            "noto-sans-mono-cjk": ("2.004", "ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7",
+                                   "OFL-1.1"),
+        }
+        for name, (version, sha256, licence) in expected.items():
+            port = loaded[name]
+            self.assertEqual((port["version"], port["sha256"], port["license"]), (version, sha256, licence))
+            self.assertEqual(port["build"], {"system": "sources", "builder": "tools/build_desktop.py"})
+            self.assertEqual(port["state"], "builds")
+        self.assertEqual(ports.validate(loaded), [])
+
+    def test_font_licences_are_the_ofl(self):
+        for name in build_desktop.FONT_PORTS:
+            text = (ROOT / "ports" / name / "LICENSE").read_text()
+            self.assertIn("SIL OPEN FONT LICENSE VERSION 1.1", text.upper())
+
+
+class FontSetTests(unittest.TestCase):
+    def test_code_point_sets(self):
+        sets = build_desktop.codepoint_sets()
+        latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
+        self.assertEqual(len(build_desktop.gb2312_level1()), 3755)
+        self.assertEqual(len(set(cjk)), len(cjk))
+        self.assertTrue({ord("A"), 0xE9, 0x2014} <= set(latin))
+        self.assertTrue({0x4E2D, 0x6587, 0x3042, 0x30AB, 0xFF21, 0x2500} <= set(cjk))
+        sample = (ROOT / "apps/gui/samples/cjk-sample.txt").read_text()
+        self.assertEqual({ord(c) for c in sample if c != "\n"} - set(cjk), set())
+
+    def test_staged_names_fit_the_kernel_limit(self):
+        for name in build_desktop.FONT_FILES.values():
+            self.assertLessEqual(len(name), build_desktop.COMPONENT_LIMIT)
+        with tempfile.TemporaryDirectory() as directory:
+            stage = Path(directory)
+            (stage / "share").mkdir()
+            (stage / "share" / ("x" * 31)).write_text("")
+            build_desktop.check_components(stage)
+            (stage / "share" / ("y" * 32)).write_text("")
+            with self.assertRaises(ValueError):
+                build_desktop.check_components(stage)
+
+    def test_gui_header_names_the_staged_fonts(self):
+        header = (ROOT / "lib/gui/gui.h").read_text()
+        for name in build_desktop.FONT_FILES.values():
+            self.assertIn(f'"{name}"', header)
+
+
+class ConfigTests(unittest.TestCase):
+    def test_freetype_options(self):
+        with tempfile.TemporaryDirectory() as directory:
+            tree, generated = Path(directory) / "ft", Path(directory) / "gen"
+            (tree / "include/freetype/config").mkdir(parents=True)
+            (tree / "include/freetype/config/ftoption.h").write_text("\n".join(build_desktop.FREETYPE_OFF) + "\n")
+            build_desktop.freetype_config(tree, generated)
+            options = (generated / "freetype/config/ftoption.h").read_text()
+            for line in build_desktop.FREETYPE_OFF:
+                self.assertIn("/* " + line + " */", options)
+            modules = (generated / "freetype/config/ftmodule.h").read_text()
+            self.assertIn("FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )", modules)
+            self.assertNotIn("autofit", modules)
+            (tree / "include/freetype/config/ftoption.h").write_text("/* nothing */\n")
+            with self.assertRaises(ValueError):
+                build_desktop.freetype_config(tree, Path(directory) / "gen2")
+
+    def test_cxx_shim_headers(self):
+        names = sorted(p.name for p in build_desktop.CXX_SHIM.iterdir())
+        self.assertEqual(names, ["README.md", "cassert", "cerrno", "cmath", "cstdio", "cstdlib", "cstring"])
+        self.assertIn("-fno-exceptions", build_desktop.HB_CXXFLAGS)
+        self.assertIn("-fno-rtti", build_desktop.HB_CXXFLAGS)
+        self.assertEqual(list(build_desktop.RUNTIME), ["mips64"])
+
+
+class AdmissionTests(unittest.TestCase):
+    def build(self, directory: Path, **changes) -> tuple[Path, str]:
+        stage = directory / "stage/bin"
+        stage.mkdir(parents=True)
+        files = {}
+        for program in build_desktop.PROGRAMS:
+            data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
+            (stage / program).write_bytes(data)
+            files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
+        manifest = {"schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
+                    "status": "built-not-executed", "personality": {"elf_osabi": 3},
+                    "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
+        (directory / "manifest.json").write_text(json.dumps(manifest))
+        return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+
+    def test_admit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory))
+            self.assertEqual(build_desktop.admit(build, digest, "x86_64", "debug")["name"], "desktop-apps")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, "0" * 64, "x86_64")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "arm32")
+            (build / "stage/bin/wlterm").write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "x86_64")
+
+    def test_admit_refuses_a_failed_build(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory), status="build-failed")
+            with self.assertRaises(ValueError):
+                build_desktop.admit(build, digest, "x86_64")
+
+
+TERMINAL = (
+    "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0 "
+    "title=506f736572\n"
+    "OK_TERM pty offset=0 hex=2320\n"
+    "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
+    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 digest=0x0000abcd\n"
+    "OK_TERM row=0 text=2320 wide=-\n"
+    "OK_TERM pty offset=2 hex=e4b8ad41\n"
+    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 digest=0x12345678\n"
+    "OK_TERM row=0 text=2320e4b8ad41 wide=2\n"
+)
+
+
+class MarkerTests(unittest.TestCase):
+    def test_terminal_script(self):
+        script, summary = ds.terminal_script(TERMINAL)
+        self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes
+        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd 1", "pty e4b8ad41",
+                                  "frame 2 6 0 12345678 0"])
+        self.assertEqual(summary["pty_bytes"], 6)
+        row = summary["screen"][0]
+        self.assertEqual(row, {"text": "# 中A", "wide": [2]})
+        self.assertEqual(ds.column_of(row, "A"), 4)
+        self.assertEqual(ds.compositor_matches(TERMINAL, {"0000abcd"}), {"logged": 1, "matched": 1, "unmatched": []})
+
+    def test_terminal_gap_is_refused(self):
+        with self.assertRaises(RuntimeError):
+            ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
+
+    def test_editor_script(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f612e747874 title=466f72676574706164\n"
+                "OK_EDIT io=load path=2f612e747874 result=2 bytes=0 fnv=0x811c9dc5 data=-\n"
+                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 focus=1 digest=0x00000011\n"
+                "OK_EDIT ev=1 key=30 mods=0 pressed=1\n"
+                "OK_EDIT ev=2 key=30 mods=0 pressed=0\n"
+                "OK_EDIT ev=3 button=272 pressed=1 x=10 y=20\n"
+                "OK_EDIT frame=2 events=1 bytes=1 fnv=0xe40c292c dirty=1 focus=1 digest=0x00000022\n"
+                "OK_EDIT ev=4 wheel=1 x=10 y=20\n"
+                "OK_EDIT io=save path=2f612e747874 result=0 bytes=1 fnv=0xe40c292c\n")
+        script, summary = ds.editor_script(text)
+        self.assertEqual(script, ["editor 560 400 15 466f72676574706164", "open 2f612e747874", "load 2 -", "frame 1 0 00000011 1",
+                                  "key 30 0 1", "key 30 0 0", "button 272 1 10 20", "frame 2 1 00000022 1",
+                                  "wheel 1 10 20", "save 0"])
+        self.assertEqual(summary["path"], "/a.txt")
+        self.assertEqual(summary["io"], [{"op": "load", "result": 2, "bytes": 0},
+                                         {"op": "save", "result": 0, "bytes": 1}])
+        with self.assertRaises(RuntimeError):
+            ds.editor_script(text.replace("ev=2 ", "ev=5 "))
+
+    def test_keys(self):
+        self.assertEqual(ds.key_strokes("a$Z\n"), [("a", False), ("4", True), ("z", True), ("ret", False)])
+        with self.assertRaises(ValueError):
+            ds.key_strokes("中")
+        for name in ("a", "ret", "shift", "ctrl", "backspace", "slash", "minus"):
+            self.assertIn(name, ds.EVDEV)
+
+    def test_compare_window(self):
+        screen = (4, 3, bytes(range(36)))
+        window = (2, 2, bytes(screen[2][(1 * 4 + 1) * 3:(1 * 4 + 3) * 3] + screen[2][(2 * 4 + 1) * 3:(2 * 4 + 3) * 3]))
+        self.assertEqual(ds.compare_window(screen, window, 1, 1), 0)
+        self.assertEqual(ds.compare_window(screen, window, 0, 0), 4)
+        self.assertEqual(ds.compare_window(screen, window, 3, 2), 4)
+        self.assertEqual(ds.fnv1a(b"a"), 0xE40C292C)
+
+
+# The desktop's former proper name (decision 0010), spelled so that this file does not contain it.
+REMOVED_NAMES = ("\u753b\u76ae", "Shell" + " Game")
+
+
+class RegistryTests(unittest.TestCase):
+    def test_registry_entries(self):
+        lines = [line for line in build_desktop.NAMES.read_text(encoding="utf-8").splitlines()
+                 if line and not line.startswith("#")]
+        entries = [line.split("\t") for line in lines]
+        # id, kind, name zh, name en, plain zh, plain en (decision 0009).
+        self.assertTrue(all(len(entry) == 6 and all(entry) for entry in entries))
+        ids = [entry[0] for entry in entries]
+        self.assertEqual(len(ids), len(set(ids)))
+        self.assertTrue({"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown", "terminal",
+                         "editor", "files", "settings", "tasks", "logs", "statusbar", "greeter", "native", "linux",
+                         "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
+        kinds = {entry[0]: entry[1] for entry in entries}
+        self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
+        # Only promoted platform technology with a HarmonyOS counterpart gets a proper name (decision 0010);
+        # apps are plain by default.
+        self.assertEqual({i for i, k in kinds.items() if k == "platform"},
+                         {"kernel", "okgui", "toolchain", "native", "linux"})
+        self.assertEqual({i for i, k in kinds.items() if k == "reserved"}, {"maliang"})
+        # An app either has a fun name in both languages or is plain only (the name fields repeat the plain
+        # ones); the desktop is the one plain-only entry.
+        apps = [entry for entry in entries if entry[1] == "app"]
+        for entry in apps:
+            self.assertEqual(entry[2] == entry[4], entry[3] == entry[5], entry[0])
+        self.assertEqual({entry[0] for entry in apps if entry[2:4] == entry[4:6]}, {"desktop"})
+        self.assertEqual(kinds.get("desktop"), "app")
+        self.assertEqual(next(e for e in entries if e[0] == "desktop")[2:], ["桌面", "Desktop", "桌面", "Desktop"])
+        cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
+        for entry in entries:
+            # Every entry has zh and en: the zh fields carry hanzi, the en fields are ASCII.
+            for field in (entry[2], entry[4]):
+                self.assertTrue(any(ord(c) >= 0x2E80 for c in field), f"{entry[0]}: no zh in {field!r}")
+            for field in (entry[3], entry[5]):
+                self.assertTrue(field.isascii() and any(c.isalpha() for c in field), f"{entry[0]}: en {field!r}")
+            for field in entry[2:]:
+                self.assertEqual({ord(c) for c in field if ord(c) >= 0x2E80} - cjk, set(), field)
+        naming = (ROOT / "docs/NAMING.md").read_text(encoding="utf-8")
+        for entry in entries:
+            if entry[0] == "desktop":
+                self.assertIn("| desktop | app | 桌面 / Desktop | none (plain only) |", naming)
+                continue
+            if entry[1] == "app":
+                row = f"| {entry[0]} | app | {entry[4]} / {entry[5]} | {entry[2]} / {entry[3]} |"
+            else:
+                row = f"| {entry[0]} | {entry[1]} | {entry[2]} / {entry[3]} | {entry[4]} / {entry[5]} |"
+            self.assertIn(row, naming)
+
+    def test_registry_root_names(self):
+        """Decision 0010: the desktop has no proper name any more; the Ark-family root is 葫芦 / LArk
+        (capital L and A); the kernel carries the 哄蒙 prefix."""
+        text = build_desktop.NAMES.read_text(encoding="utf-8")
+        for removed in (*REMOVED_NAMES, "shell\t"):
+            self.assertNotIn(removed, text)
+        entries = {line.split("\t")[0]: line.split("\t") for line in text.splitlines()
+                   if line and not line.startswith("#")}
+        self.assertEqual(entries["okgui"][1:], ["platform", "葫芦UI", "LArkUI", "界面工具包", "UI toolkit"])
+        self.assertEqual(entries["toolchain"][1:], ["platform", "葫芦编译器", "LArk Compiler", "工具链", "Toolchain"])
+        self.assertEqual(entries["kernel"][1:], ["platform", "哄蒙内核", "Obfuscation Kernel", "内核", "Kernel"])
+        # The English root is spelled LArk exactly, never Lark, LARK or lArk.
+        for word in re.findall(r"[A-Za-z]+", text):
+            if word.lower().startswith("lark"):
+                self.assertTrue(word.startswith("LArk"), word)
+        # Every 葫芦 name pairs with LArk, and the reverse.
+        for entry in entries.values():
+            self.assertEqual(entry[2].startswith("葫芦"), entry[3].startswith("LArk"), entry[0])
+
+    def test_removed_desktop_name_only_in_decision_records(self):
+        """Decision 0010 removed the desktop's proper name; only the decision records keep its history."""
+        found = []
+        for top in ("apps", "lib", "tests", "tools", "scripts", "docs", "ports"):
+            for path in sorted((ROOT / top).rglob("*")):
+                if not path.is_file() or path.suffix not in {".c", ".h", ".py", ".md", ".tsv", ".txt", ".json",
+                                                               ".lua", ".sh", ".in", ".conf"}:
+                    continue
+                if path.parent == ROOT / "docs/decisions":
+                    continue
+                text = path.read_text(encoding="utf-8", errors="replace")
+                found += [f"{path.relative_to(ROOT)}: {word}" for word in REMOVED_NAMES if word in text]
+        self.assertEqual(found, [])
+
+    def test_app_script(self):
+        text = ("OK_FILES ready window=560x420 font=15 path=2f726f6f74 title=46696273\n"
+                "OK_FILES io=list path=2f726f6f74 result=0 count=1 data=6620332061\n"
+                "OK_FILES frame=1 events=0 entries=1 selected=0 focus=1 digest=0x00000001\n"
+                "OK_FILES ev=1 key=63 mods=0 pressed=1\n"
+                "OK_FILES io=copy path=2f61 to=2f62 result=0\n"
+                "OK_LOGS ev=9 tick\n")
+        script, summary = ds.app_script(text, "OK_FILES")
+        self.assertEqual(script, ["files 560 420 15 46696273", "open 2f726f6f74", "list 0 6620332061", "frame 1 0 00000001 1",
+                                  "key 63 0 1", "op 0"])
+        self.assertEqual(summary["io"][1], {"op": "copy", "path": "/a", "to": "/b", "result": 0})
+        logs = ("OK_LOGS ready window=600x420 font=14 files=2f61 title=4c6f6773\nOK_LOGS ev=1 select=3\n"
+                "OK_LOGS io=size path=2f61 result=0 size=5\nOK_LOGS io=read path=2f61 result=0 bytes=1 data=61\n"
+                "OK_LOGS ev=2 tick\nOK_LOGS frame=1 events=2 source=3 lines=1 focus=0 digest=0x00000002\n")
+        script, _ = ds.app_script(logs, "OK_LOGS")
+        self.assertEqual(script, ["logs 600 420 14 4c6f6773", "open 2f61", "select 3", "size 0 5", "read 0 61", "tick",
+                                  "frame 1 2 00000002 0"])
+        self.assertEqual(ds.client_digests(text + logs), {"00000001", "00000002"})
+        # A live view can end inside a line: it does not count yet.
+        partial = text + "OK_FILES io=open path=2f72"
+        self.assertEqual(ds.app_script(partial, "OK_FILES"), ds.app_script(text, "OK_FILES"))
+        prefs = ("OK_PREFS ready window=440x320 font=15 style=1 title=5570\nOK_PREFS ev=1 key=106 mods=0 pressed=1\n"
+                 "OK_PREFS io=save path=2f61 to=- result=0\n"
+                 "OK_PREFS frame=1 events=1 names=fun locale=0 focus=1 digest=0x00000003\n")
+        script, summary = ds.app_script(prefs, "OK_PREFS")
+        self.assertEqual(script, ["settings 440 320 15 5570", "style 1", "key 106 0 1", "op 0", "frame 1 1 00000003 1"])
+        self.assertEqual(summary["frames"][0]["focus"], 1)
+        # With the title of each style, and a retitle report the replay does not need.
+        prefs = ("OK_PREFS ready window=440x320 font=15 style=1 title=53 titles=55,53\n"
+                 "OK_PREFS ev=1 key=105 mods=0 pressed=1\nOK_PREFS retitle=55\n"
+                 "OK_PREFS io=save path=2f61 to=- result=0\n"
+                 "OK_PREFS frame=1 events=1 names=fun locale=0 focus=1 digest=0x00000004\n")
+        script, _ = ds.app_script(prefs, "OK_PREFS")
+        self.assertEqual(script, ["settings 440 320 15 53", "style 1 55 53", "key 105 0 1", "op 0",
+                                  "frame 1 1 00000004 1"])
+
+    def test_theme_header(self):
+        # One shared header holds every colour token; the apps carry none.
+        theme = (ROOT / "lib/gui/theme.h").read_text()
+        for token, value in (("INK", "161a24"), ("DAI", "222a3c"), ("PAPER", "f4eee1"), ("PAPER_HI", "fffcf5"),
+                             ("AGED", "e6dcc6"), ("AGED_LINE", "cfc3a8"), ("CINNABAR", "c8402a"),
+                             ("GAMBOGE", "e3a93b"), ("TEXT", "2a2620"), ("MUTED", "6b6358"), ("SMOKE", "8a8f9c"),
+                             ("LINE_DARK", "3a4358"), ("SHADOW", "0b0d13")):
+            self.assertRegex(theme, rf"#define OK_THEME_{token} 0x{value}u\b")
+        self.assertNotIn("#include", theme.split("#define OK_THEME_H", 1)[1])
+        import re
+        for source in sorted((ROOT / "apps/gui").rglob("*.c")):
+            if source.parent.name == "terminal" and source.name == "view.c":
+                continue  # the ANSI palette
+            self.assertIsNone(re.search(r"\b0x[0-9a-fA-F]{6}u?\b", source.read_text()),
+                              f"{source} has a colour literal; use theme.h")
+
+
+if __name__ == "__main__":
+    unittest.main()

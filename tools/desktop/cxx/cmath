@@ -1,0 +1,26 @@
+/* tools/desktop/cxx/README.md: the hosted <cmath> on musl for freestanding libstdc++.
+ * musl's classification macros become std:: functions, as in libstdc++. */
+#pragma once
+#include <math.h>
+#undef isnan
+#undef isinf
+#undef isfinite
+#undef signbit
+#undef fpclassify
+#undef isnormal
+namespace std {
+inline constexpr bool isnan(float x) { return __builtin_isnan(x); }
+inline constexpr bool isnan(double x) { return __builtin_isnan(x); }
+inline constexpr bool isinf(float x) { return __builtin_isinf(x); }
+inline constexpr bool isinf(double x) { return __builtin_isinf(x); }
+inline constexpr bool isfinite(float x) { return __builtin_isfinite(x); }
+inline constexpr bool isfinite(double x) { return __builtin_isfinite(x); }
+inline constexpr bool signbit(float x) { return __builtin_signbit(x); }
+inline constexpr bool signbit(double x) { return __builtin_signbit(x); }
+using ::fabs; using ::fabsf; using ::floor; using ::floorf; using ::ceil; using ::ceilf;
+using ::round; using ::roundf; using ::trunc; using ::truncf; using ::sqrt; using ::sqrtf;
+using ::fmin; using ::fminf; using ::fmax; using ::fmaxf; using ::pow; using ::powf;
+using ::sin; using ::cos; using ::atan2; using ::atan2f; using ::sinf; using ::cosf;
+using ::exp; using ::log; using ::fmod; using ::lround; using ::lroundf; using ::ldexp;
+using ::frexp; using ::nearbyint;
+}

@@ -36,7 +36,7 @@ PORTS = ROOT / "ports"
 STATES = {"planned", "builds", "executes"}
 PROFILES = {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"}
 REQUIRED = {"name", "version", "archive", "sha256", "license", "depends", "profiles", "state", "build"}
-SYSTEMS = {"musl", "kconfig", "configure", "make", "xmake"}
+SYSTEMS = {"musl", "kconfig", "configure", "make", "xmake", "sources"}
 RECIPES = {"musl", "kconfig", "configure"}
 DEFINES = ["-D__linux__=1", "-D__linux=1", "-D__unix__=1", "-D__unix=1"]
 # The Linux personality runs vfork and CLONE_VM|CLONE_VFORK as a
@@ -88,6 +88,11 @@ def validate(ports: dict[str, dict]) -> list[str]:
             errors.append(f"{directory}: unknown build system")
         if p["build"].get("system") == "kconfig" and not (PORTS / directory / str(p["build"].get("config"))).is_file():
             errors.append(f"{directory}: kconfig build needs its config fragment")
+        if p["build"].get("system") == "sources":
+            builder = PurePosixPath(str(p["build"].get("builder")))
+            if builder.is_absolute() or ".." in builder.parts or builder.parts[:1] != ("tools",) or \
+                    not (ROOT / builder).is_file():
+                errors.append(f"{directory}: a sources build names its builder under tools/")
         for patch in p["build"].get("patches", []):
             if PurePosixPath(patch).parts[:1] != ("patches",) or ".." in PurePosixPath(patch).parts or \
                     not (PORTS / directory / patch).is_file():

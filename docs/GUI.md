@@ -3,6 +3,9 @@
 For the proposed isolated user-space compositor, toolkit and system applications,
 see the [desktop implementation plan](plans/DESKTOP_APPS.md). This document
 describes the current prelinked implementation, not that future architecture.
+The first user-space Wayland compositor increment (WT3.2) is described in
+[COMPOSITOR.md](COMPOSITOR.md); it runs beside this desktop and does not
+replace it yet.
 
 ObfuscationOS owns the system desktop. ObfuscationKernel owns the basic compositor,
 window services, platform presentation and kernel diagnostics. OS builds consume

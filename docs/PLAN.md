@@ -423,11 +423,75 @@ seat/session manager, greeter, panel. `modules/system-gui` rendering is disabled
 once the compositor reaches the completion marker; renderer tests stay as visual
 fixtures. Depends on WT2.6, WT3.1, WT2.2.
 
+Increments (`feat/compositor`; design and next steps in `docs/COMPOSITOR.md`,
+results in `docs/qualification/COMPOSITOR.md`). Static linking keeps it
+independent of the unmerged WT3.1.
+
+- First (on kernel main 92d4885, module ABI 88): ports `wayland` 1.26.0,
+  `wayland-protocols` 1.50 and `pixman` 0.46.4 (pinned, hash-checked, built
+  by `tools/build_compositor.py` as static musl libraries; host
+  wayland-scanner; libwayland without libffi); `apps/compositor`
+  (wl_compositor, wl_shm, wl_output, wl_seat keyboard and pointer,
+  xdg_wm_base toplevels, pixman composition); `apps/wlprobe`; the compositor
+  fixture image; the hosted model test and the guest gate
+  `scripts/test_compositor.py`, 10/10. The Linux personality lacked seat0,
+  epoll, eventfd, flock, mremap and other calls, bridged by a native
+  `seatbridge` and user-space shims.
+- Second (paired with kernel `feat/linux-desktop-abi`, module ABI 90 over
+  shared-loader-support's 89; this branch requires 90 and refuses 84 to 89
+  and 91): the compositor holds the seat0 lease
+  itself (`apps/compositor/backend_seat0.c`) and runs on the kernel's epoll,
+  eventfd, flock and mremap; `seatbridge`, `lib/epoll-shim` and two
+  libwayland patches are gone; `apps/wlgrow` grows an unsealed wl_shm pool.
+- Third (`feat/compositor-2`, paired with kernel `feat/linux-desktop-abi-2`,
+  inside the same module ABI 90): damage tracking, a software cursor plane and
+  `wl_pointer.set_cursor`, `xdg_popup`, `wl_subcompositor`, server-side
+  decorations with interactive move and resize, an XKB keymap (port
+  `libxkbcommon` 1.7.0 and a staged `xkeyboard-config` 2.43 subset), key
+  repeat on a timerfd in the clients, and libwayland's timerfd and signalfd
+  sources in the compositor; the guest gate checks each feature.
+- Planned (`docs/plans/DESKTOP_SESSION.md`): the greeter, panel and session
+  handoff with WT3.5's `seatd`/`sessiond`, then disabling
+  `modules/system-gui`. Not yet: shared libraries.
+
 ### WT3.3 `feat/desktop-apps` (L)
 
 Terminal (PTY), Files, Editor, Settings, Tasks, Logs as separate processes;
 toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 (login, network, copy, save, reopen, lock, shut down) passes scripted.
+
+- First increment (`feat/desktop-apps`, on `feat/compositor`;
+  docs/DESKTOP_APPS.md, docs/qualification/DESKTOP_APPS.md): the okgui
+  toolkit (label, button, entry, list, scroll view, menu; focus and pointer),
+  FreeType 2.14.3 and HarfBuzz 15.1.0 with subset Noto Sans / Noto Sans Mono
+  CJK SC (decision 0006), `wlterm` (PTY, BusyBox `sh`, VT100/xterm subset,
+  double-width cells) and `wledit` (durable save) as static musl clients.
+  Guest gate on the journalled ext4 root: terminal command output and CJK
+  cells, editor save/reopen across a power cut, every frame equal to the
+  hosted reference renderer.
+- Second increment: `wlfiles` (browse, open in wledit, copy, rename,
+  delete, mkdir on the durable root), `wllogs` (kernel log when readable,
+  logd's decoded service log, files; follow mode) and the display-name
+  registry (docs/NAMING.md, decision 0007) with `desktop-settings`; guest
+  gate on ten profiles with kernel `fix/ext4-names-and-sockets` (57-byte
+  names and a compositor socket on ext4).
+- Third increment: the 朱印夜墨 look from one theme header
+  (docs/design/ART_DIRECTION.md, decision 0008), client chrome with focus,
+  and `wlsettings`; the gate locks the look by digest and theme pixels on
+  ten profiles.
+- Fourth increment (decision 0009): plain names by default, fun names
+  opt-in in Settings, proper names only for platform technology (纯血,
+  混血层; 马良 reserved); guest gate on ten profiles.
+- Fifth increment (decision 0010): root names after HarmonyOS (葫芦 / LArk
+  for Ark: 葫芦UI / LArkUI, 葫芦编译器 / LArk Compiler; 哄蒙内核 /
+  Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
+  just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame
+  callback pending when a window closes); guest gate on ten profiles.
+- Remaining: Tasks; a serif CJK title face; a kernel log read interface
+  (kernel); compositor decorations, background and wallpaper on the same
+  tokens; clipboard, selection, IME and
+  an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
+  the scripted novice workflow, which needs WT3.5 sessions.
 
 ### WT3.4 `feat/packages-installer` (L)
 

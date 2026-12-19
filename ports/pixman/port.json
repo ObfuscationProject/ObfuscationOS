@@ -1,0 +1,18 @@
+{
+  "name": "pixman",
+  "version": "0.46.4",
+  "archive": "pixman-0.46.4.tar.gz",
+  "url": "https://cairographics.org/releases/pixman-0.46.4.tar.gz",
+  "sha256": "d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c",
+  "license": "MIT",
+  "depends": [
+    "musl"
+  ],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_compositor.py"
+  },
+  "notes": "libpixman-1 as a static musl library with the generic C paths only (no MMX/SSE/NEON/VMX/DSPr2/RVV code), built from an explicit source list by tools/build_compositor.py (upstream uses meson). The archive SHA-512 matches the upstream pixman-0.46.4.tar.gz.sha512 (10ddb88b...f27ca6c)."
+}

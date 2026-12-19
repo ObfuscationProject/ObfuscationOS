@@ -1,0 +1,3 @@
+/* tools/desktop/cxx/README.md: the hosted <cassert> on musl for freestanding libstdc++. */
+#pragma once
+#include <assert.h>

@@ -1,0 +1,447 @@
+/*
+ * okgui: the WT3.3 desktop toolkit (docs/DESKTOP_APPS.md).
+ *
+ * A small C11 library for the desktop applications:
+ *
+ *   canvas.c   XRGB8888 canvases, fills, frames and the frame digest
+ *   utf8.c     UTF-8 decoding/encoding and East Asian cell widths
+ *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
+ *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
+ *   widget.c   label, button, text entry, list, scroll view, menu, segmented
+ *              toggle; focus and pointer routing
+ *   chrome.c   the window's title bar, border and status bar (theme.h)
+ *   window.c   the Wayland client: wl_shm buffers, xdg_toplevel, wl_seat,
+ *              frame callbacks and a poll loop with application descriptors
+ *
+ * Everything except window.c is independent of Wayland, so the hosted model
+ * tests (tests/desktop) render the same widgets and terminal grids headless
+ * and compare digests with the guest. Pixels are native-endian uint32
+ * 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
+ * (apps/compositor) and its clients.
+ */
+#ifndef OK_GUI_H
+#define OK_GUI_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#include "theme.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* ---- canvas ------------------------------------------------------------ */
+
+typedef struct gui_canvas {
+    uint32_t *pixels;
+    int width, height;
+    int stride; /* in pixels */
+    /* Clip rectangle; every drawing call stays inside it. */
+    int clip_x0, clip_y0, clip_x1, clip_y1;
+} gui_canvas;
+
+void gui_canvas_init(gui_canvas *canvas, uint32_t *pixels, int width, int height, int stride);
+void gui_canvas_clip(gui_canvas *canvas, int x, int y, int width, int height);
+void gui_canvas_unclip(gui_canvas *canvas);
+void gui_fill(gui_canvas *canvas, int x, int y, int width, int height, uint32_t rgb);
+void gui_frame(gui_canvas *canvas, int x, int y, int width, int height, int thickness, uint32_t rgb);
+/* Blend `rgb` over the canvas with an 8-bit coverage mask at (x, y). */
+void gui_blend_mask(gui_canvas *canvas, int x, int y, const uint8_t *mask, int width, int height, int pitch,
+                    uint32_t rgb);
+/* 32-bit FNV-1a over every pixel masked to 0x00ffffff as four little-endian
+ * bytes: apps/compositor/frame_digest.h, so the compositor's digest of the
+ * window and the client's digest of its buffer are the same number. */
+uint32_t gui_canvas_digest(const gui_canvas *canvas);
+
+/* Rounded rectangles (flat, no coverage blending), a box (fill inside a
+ * border of `thickness`), its hard offset shadow and a square-pen line. */
+void gui_fill_round(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t rgb);
+void gui_box(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t fill, uint32_t border,
+             int thickness);
+void gui_box_shadow(gui_canvas *canvas, int x, int y, int width, int height, int radius, int offset, uint32_t rgb);
+void gui_line(gui_canvas *canvas, int x0, int y0, int x1, int y1, int thickness, uint32_t rgb);
+
+/* Visual tokens: 朱印夜墨 (theme.h, docs/design/ART_DIRECTION.md). The roles
+ * the widgets use, mapped onto the shared tokens. */
+enum {
+    GUI_CANVAS_BG = OK_THEME_PAPER,       /* window body */
+    GUI_SURFACE = OK_THEME_PAPER_HI,      /* text areas, inputs, lists */
+    GUI_TEXT = OK_THEME_TEXT,
+    GUI_TEXT_SECONDARY = OK_THEME_MUTED,
+    GUI_ACCENT = OK_THEME_CINNABAR,       /* focus, caret, primary */
+    GUI_SELECTED_BG = OK_THEME_AGED,      /* selection without focus */
+    GUI_BORDER = OK_THEME_INK,            /* control borders */
+    GUI_SEPARATOR = OK_THEME_AGED_LINE,
+};
+
+/* ---- UTF-8 and cell widths ---------------------------------------------- */
+
+#define GUI_REPLACEMENT 0xfffdu
+
+/* Incremental decoder: feed bytes; returns 1 with *codepoint set when a
+ * scalar value completes, 0 while incomplete. Malformed input yields
+ * U+FFFD per maximal subpart (Unicode 15, 3.9) and resynchronises. */
+typedef struct gui_utf8 {
+    uint32_t value;
+    uint8_t need, seen, lower, upper;
+} gui_utf8;
+
+void gui_utf8_reset(gui_utf8 *state);
+/* Returns the number of code points produced into out[0..1] (0, 1 or 2: a
+ * malformed sequence interrupted by a new lead byte yields U+FFFD and the
+ * byte is reconsidered). */
+int gui_utf8_feed(gui_utf8 *state, uint8_t byte, uint32_t out[2]);
+/* Decode one scalar from s[0..length); returns bytes consumed (>= 1). */
+size_t gui_utf8_next(const char *s, size_t length, uint32_t *codepoint);
+/* Encode; returns 1..4 bytes written (out must hold 4). */
+int gui_utf8_encode(uint32_t codepoint, char out[4]);
+/* Number of terminal cells: 0 for combining and other zero-width code
+ * points, 2 for East Asian Wide and Fullwidth (Unicode 15.1
+ * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
+int gui_wcwidth(uint32_t codepoint);
+
+/* ---- fonts and text ----------------------------------------------------- */
+
+typedef struct gui_fontset gui_fontset;
+
+/* Open fonts from files, first match wins per code point (fallback order).
+ * `pixel_size` is the em size in pixels. Returns NULL and sets errno. */
+gui_fontset *gui_fontset_open(const char *const *paths, int count, int pixel_size);
+/* The same from memory blobs the caller keeps alive (hosted tests). */
+gui_fontset *gui_fontset_open_memory(const unsigned char *const *data, const size_t *sizes, int count,
+                                     int pixel_size);
+void gui_fontset_close(gui_fontset *fonts);
+int gui_fontset_ascent(const gui_fontset *fonts);  /* pixels above the baseline */
+int gui_fontset_descent(const gui_fontset *fonts); /* pixels below the baseline */
+int gui_fontset_line_height(const gui_fontset *fonts);
+/* Advance of a code point at its nominal glyph, in pixels (rounded). */
+int gui_fontset_advance(gui_fontset *fonts, uint32_t codepoint);
+/* Which font of the set covers the code point (-1: none, drawn as a box). */
+int gui_fontset_cover(const gui_fontset *fonts, uint32_t codepoint);
+/* Glyph cache statistics. */
+void gui_fontset_stats(const gui_fontset *fonts, unsigned *glyphs, unsigned *misses);
+
+/* The distribution's font set (tools/build_desktop.py stages the subsets):
+ * the UI face, then the monospaced CJK face as its fallback; the terminal
+ * uses the monospaced CJK face alone. Names stay within the kernel's 31-byte
+ * path component limit. */
+#define GUI_FONT_DIR "/usr/share/fonts/okgui"
+#define GUI_FONT_UI "NotoSans-Regular-subset.ttf"
+#define GUI_FONT_MONO "NotoSansMonoCJKsc-subset.otf"
+gui_fontset *gui_open_ui_fonts(const char *directory, int pixel_size);
+gui_fontset *gui_open_mono_fonts(const char *directory, int pixel_size);
+/* The UI faces emboldened (titles, primary buttons): FreeType outline
+ * emboldening, since no bold or serif face ships. */
+gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size);
+/* Emboldening strength in 26.6 pixels (0: none); flushes the glyph cache. */
+void gui_fontset_set_embolden(gui_fontset *fonts, int strength);
+
+/* Shaped text: a UTF-8 string split into runs by font coverage, each run
+ * shaped by HarfBuzz. Positions are in 26.6 fixed point from the origin. */
+typedef struct gui_glyph {
+    uint16_t font;
+    uint32_t id;
+    int32_t x, y;      /* pen position + offsets, 26.6 */
+    int32_t pen;       /* pen position before the glyph, 26.6 */
+    uint32_t cluster;  /* byte offset of the cluster in the string */
+} gui_glyph;
+
+typedef struct gui_shaped {
+    gui_glyph *glyphs;
+    size_t count, capacity;
+    int32_t width; /* total advance, 26.6 */
+} gui_shaped;
+
+int gui_shape(gui_fontset *fonts, const char *utf8, size_t length, gui_shaped *out);
+void gui_shaped_free(gui_shaped *shaped);
+/* Pixel width of a shaped string (rounded up). */
+int gui_text_width(gui_fontset *fonts, const char *utf8, size_t length);
+/* Draw shaped text with its baseline at y; returns the pen advance in
+ * pixels. */
+int gui_draw_text(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, const char *utf8, size_t length,
+                  uint32_t rgb);
+/* X position (pixels from the string start) of the caret before byte
+ * offset `offset`, using cluster boundaries. */
+int gui_text_caret_x(gui_fontset *fonts, const char *utf8, size_t length, size_t offset);
+/* Byte offset of the cluster boundary nearest to pixel x. */
+size_t gui_text_offset_at(gui_fontset *fonts, const char *utf8, size_t length, int x);
+/* Draw one code point's nominal glyph (HarfBuzz cmap lookup, no shaping)
+ * centred in a box of `box_width` pixels; for terminal cells. */
+void gui_draw_codepoint(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int box_width,
+                        uint32_t codepoint, uint32_t rgb);
+
+/* ---- keys ---------------------------------------------------------------- */
+
+enum gui_keysym {
+    GUI_KEY_NONE = 0,
+    GUI_KEY_CHAR,      /* utf8 holds the text */
+    GUI_KEY_ENTER,
+    GUI_KEY_BACKSPACE,
+    GUI_KEY_TAB,
+    GUI_KEY_ESCAPE,
+    GUI_KEY_LEFT,
+    GUI_KEY_RIGHT,
+    GUI_KEY_UP,
+    GUI_KEY_DOWN,
+    GUI_KEY_HOME,
+    GUI_KEY_END,
+    GUI_KEY_PAGE_UP,
+    GUI_KEY_PAGE_DOWN,
+    GUI_KEY_INSERT,
+    GUI_KEY_DELETE,
+    GUI_KEY_F1, GUI_KEY_F2, GUI_KEY_F3, GUI_KEY_F4, GUI_KEY_F5, GUI_KEY_F6,
+    GUI_KEY_F7, GUI_KEY_F8, GUI_KEY_F9, GUI_KEY_F10, GUI_KEY_F11, GUI_KEY_F12,
+    GUI_KEY_MODIFIER,  /* shift, control, alt, caps lock themselves */
+};
+
+enum {
+    GUI_MOD_SHIFT = 1u,
+    GUI_MOD_CAPS = 2u,
+    GUI_MOD_CTRL = 4u,
+    GUI_MOD_ALT = 8u,
+};
+
+typedef struct gui_key {
+    uint32_t code;    /* evdev key code */
+    uint32_t mods;    /* GUI_MOD_* at the time of the press */
+    int sym;          /* enum gui_keysym */
+    char utf8[8];     /* NUL-terminated text for GUI_KEY_CHAR */
+    int pressed;
+} gui_key;
+
+/* Translate an evdev key code with the built-in US layout. `mods` is the
+ * XKB default modifier mask the compositor sends (shift 1, lock 2, control
+ * 4, mod1 8). */
+void gui_key_translate(uint32_t code, uint32_t mods, int pressed, gui_key *out);
+/* Track modifiers from key events when the compositor sends no modifier
+ * event for them; returns the updated mask. */
+uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
+
+/* ---- widgets ------------------------------------------------------------ */
+
+enum gui_widget_kind {
+    GUI_LABEL,
+    GUI_BUTTON,
+    GUI_ENTRY,
+    GUI_LIST,
+    GUI_SCROLL,
+    GUI_MENU,
+    GUI_SEGMENTED, /* a segmented toggle: items, one selected */
+};
+
+typedef struct gui_widget gui_widget;
+typedef struct gui_ui gui_ui;
+
+typedef void (*gui_action)(gui_widget *widget, int index, void *user);
+
+struct gui_widget {
+    enum gui_widget_kind kind;
+    int x, y, width, height;
+    int focusable, visible;
+    gui_ui *ui;
+    gui_action action; /* button press, entry Enter, list activate, menu item */
+    void *user;
+    char *text;        /* label/button caption; entry contents (UTF-8) */
+    size_t length, capacity;
+    size_t caret;      /* entry: byte offset */
+    int scroll_x;      /* entry: horizontal scroll in pixels */
+    /* list and menu */
+    char **items;
+    int item_count, item_capacity, selected, top;
+    int pressed;
+    int primary;       /* button: the primary action (cinnabar) */
+    /* scroll view: content height and offset; the child draws through
+     * `draw_content` in content coordinates. */
+    int content_height, offset;
+    void (*draw_content)(gui_widget *scroll, gui_canvas *canvas, int origin_x, int origin_y, void *user);
+    /* scroll view: keys for the content (return 1 when consumed) and a
+     * click at content coordinates. */
+    int (*content_key)(gui_widget *scroll, const gui_key *key, void *user);
+    void (*content_click)(gui_widget *scroll, int x, int y, void *user);
+    /* menu: the button that opens it */
+    gui_widget *anchor;
+};
+
+#define GUI_MAX_WIDGETS 32
+
+struct gui_ui {
+    gui_fontset *fonts;
+    gui_fontset *bold; /* optional: primary buttons, the selected segment */
+    gui_widget widgets[GUI_MAX_WIDGETS];
+    int count;
+    int focus;       /* index or -1 */
+    int menu_open;   /* index of the open menu or -1 */
+    int dirty;
+    int pointer_x, pointer_y;
+};
+
+void gui_ui_init(gui_ui *ui, gui_fontset *fonts);
+void gui_ui_free(gui_ui *ui);
+gui_widget *gui_label(gui_ui *ui, int x, int y, int width, int height, const char *text);
+gui_widget *gui_button(gui_ui *ui, int x, int y, int width, int height, const char *text, gui_action action,
+                       void *user);
+gui_widget *gui_entry(gui_ui *ui, int x, int y, int width, int height, const char *text, gui_action action,
+                      void *user);
+gui_widget *gui_list(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
+gui_widget *gui_scroll(gui_ui *ui, int x, int y, int width, int height,
+                       void (*draw_content)(gui_widget *, gui_canvas *, int, int, void *), void *user);
+/* A segmented toggle (add items with gui_list_add; `selected` is the
+ * choice): Left/Right or a click choose and call the action at once. */
+gui_widget *gui_segmented(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
+/* A menu drawn inside the window below its anchor button (the compositor
+ * refuses xdg_popup); the anchor opens and closes it. */
+gui_widget *gui_menu(gui_ui *ui, gui_widget *anchor, gui_action action, void *user);
+
+int gui_set_text(gui_widget *widget, const char *text);
+int gui_list_add(gui_widget *widget, const char *text);
+void gui_list_clear(gui_widget *widget);
+void gui_focus(gui_ui *ui, gui_widget *widget);
+gui_widget *gui_focused(gui_ui *ui);
+void gui_scroll_to(gui_widget *scroll, int offset);
+/* Open or close a menu as its anchor button would. */
+void gui_menu_toggle(gui_ui *ui, gui_widget *menu);
+
+void gui_ui_draw(gui_ui *ui, gui_canvas *canvas);
+/* Returns 1 when the UI consumed the key. Tab and Shift+Tab move the focus. */
+int gui_ui_key(gui_ui *ui, const gui_key *key);
+/* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down). */
+int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed);
+int gui_ui_wheel(gui_ui *ui, int x, int y, int steps);
+
+/* ---- window chrome (chrome.c, theme.h) ----------------------------------- */
+
+/* The client-drawn title bar, border and status bar. The content area of a
+ * window of WxH is (GUI_CONTENT_X, GUI_CONTENT_Y) to (W - GUI_CONTENT_X,
+ * H - GUI_CONTENT_X), less the status bar when there is one. */
+#define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
+#define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
+
+typedef struct gui_chrome {
+    gui_fontset *title;  /* bold UI faces, OK_THEME_FONT_TITLE */
+    gui_fontset *status; /* UI faces, OK_THEME_FONT_STATUS */
+    char name[128];      /* the display name */
+    int focused;         /* the keyboard focus: cinnabar line, aged bar */
+} gui_chrome;
+
+enum { GUI_CHROME_NONE, GUI_CHROME_TITLE, GUI_CHROME_MINIMIZE, GUI_CHROME_CLOSE };
+
+int gui_chrome_open(gui_chrome *chrome, const char *font_dir, const char *name);
+void gui_chrome_close(gui_chrome *chrome);
+/* Title bar and border, drawn last (over the content's edges). */
+void gui_chrome_draw(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *document);
+/* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
+void gui_chrome_status(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *text);
+/* What a pointer press at (x, y) of a window `width` wide hits. */
+int gui_chrome_hit(int width, int x, int y);
+
+/* ---- reports (report.c) ------------------------------------------------ */
+
+/* One marker line on standard output with a single write(2), so lines of
+ * the compositor and its clients on the shared serial console do not
+ * interleave. Lines longer than 32768 bytes are cut. */
+void gui_report(const char *format, ...) __attribute__((format(printf, 1, 2)));
+/* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
+void gui_hex(char *out, const void *data, size_t length);
+/* 32-bit FNV-1a of bytes (the digest of documents in reports). */
+uint32_t gui_fnv1a(const void *data, size_t length);
+
+/* ---- files (fileio.c) ---------------------------------------------------- */
+
+/* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
+ * errno value; *data is malloc'd and NUL-terminated. */
+int gui_read_file(const char *path, size_t limit, char **data, size_t *length);
+/* The durable replacement of `path`: a new PATH.okgui-tmp in the same
+ * directory, written, fsync'ed and closed, renamed over PATH, then the
+ * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
+int gui_durable_write(const char *path, const void *data, size_t length);
+/* fsync of the directory holding `path`. */
+int gui_sync_parent(const char *path);
+
+/* ---- display names (names.c, docs/NAMING.md) ------------------------------ */
+
+/* User-visible names come from the registry; binaries and identifiers stay
+ * technical. The settings file picks plain (default) or fun names for
+ * applications and the locale; platform names are proper names, the same in
+ * both styles (decision 0009). $OKGUI_NAMES and $OKGUI_SETTINGS replace the
+ * paths (tests). */
+#define GUI_NAMES_REGISTRY "/usr/share/okgui/names.tsv"
+#define GUI_SETTINGS "/etc/okgui/settings.conf"
+
+typedef enum { GUI_NAMES_PLAIN, GUI_NAMES_FUN } gui_name_style; /* zero: plain */
+/* A registry entry's kind: an application (toggled), a platform proper name
+ * (fixed), or a platform name reserved for a technology with no code yet. */
+typedef enum { GUI_NAME_APP, GUI_NAME_PLATFORM, GUI_NAME_RESERVED } gui_name_kind;
+typedef enum { GUI_LOCALE_EN, GUI_LOCALE_ZH } gui_locale;
+
+/* Loads the settings and registry (NULL: the default paths or environment);
+ * 0 or an errno value of the registry (names fall back then). */
+int gui_names_load(const char *registry, const char *settings);
+/* The display name of `id` in the configured style and locale, else
+ * `fallback`. Loads on first use. */
+const char *gui_display_name(const char *id, const char *fallback);
+/* The same in `style` instead of the configured one. */
+const char *gui_display_name_as(const char *id, gui_name_style style, const char *fallback);
+/* The plain description (an app's plain name; for a platform name the
+ * phrase shown next to it, for example "工具链"), else `fallback`. */
+const char *gui_display_description(const char *id, const char *fallback);
+/* The gui_name_kind of `id`, or -1 when the registry has no such entry. */
+int gui_name_kind_of(const char *id);
+/* The id of entry `index` in registry order, NULL past the end. */
+const char *gui_names_id(int index);
+gui_name_style gui_names_style(void);
+gui_locale gui_names_locale(void);
+/* For tests and tools: parse registry text, set the style and locale. */
+int gui_names_parse(const char *text);
+void gui_names_configure(gui_name_style style, gui_locale locale);
+/* Parse settings text; *locale_set tells whether it named a locale. */
+int gui_settings_parse(const char *text, gui_name_style *style, gui_locale *locale, int *locale_set);
+/* The settings file ($OKGUI_SETTINGS or GUI_SETTINGS), read (defaults when
+ * absent; returns its errno) and replaced durably (0 or an errno value). */
+const char *gui_settings_path(void);
+int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set);
+int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
+
+/* ---- the Wayland window (window.c) ------------------------------------ */
+
+typedef struct gui_window gui_window;
+
+typedef struct gui_window_handlers {
+    void (*draw)(void *user, gui_canvas *canvas);
+    void (*key)(void *user, const gui_key *key);
+    void (*pointer_button)(void *user, int x, int y, uint32_t button, int pressed);
+    void (*pointer_motion)(void *user, int x, int y);
+    void (*wheel)(void *user, int x, int y, int steps);
+    /* An application descriptor added with gui_window_watch became ready. */
+    void (*ready)(void *user, int fd, short revents);
+    /* A frame drawn by `draw` was presented; its digest and serial. */
+    void (*presented)(void *user, unsigned frame, uint32_t digest);
+    void (*close)(void *user);
+    /* The interval set with gui_window_set_timer elapsed. */
+    void (*timer)(void *user);
+    /* The keyboard focus arrived (1) or left (0). */
+    void (*focus)(void *user, int focused);
+} gui_window_handlers;
+
+/* Connects, creates the toplevel and waits for its first configure. */
+gui_window *gui_window_open(const char *title, const char *app_id, int width, int height,
+                            const gui_window_handlers *handlers, void *user);
+int gui_window_watch(gui_window *window, int fd, short events);
+void gui_window_unwatch(gui_window *window, int fd);
+void gui_window_redraw(gui_window *window);
+/* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
+ * timeout, so a tick may come late but never early. */
+void gui_window_set_timer(gui_window *window, int interval_ms);
+void gui_window_set_title(gui_window *window, const char *title);
+/* Ask the compositor to minimise the window (it may ignore it). */
+void gui_window_minimize(gui_window *window);
+/* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
+int gui_window_run(gui_window *window);
+void gui_window_quit(gui_window *window, int status);
+void gui_window_close(gui_window *window);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif

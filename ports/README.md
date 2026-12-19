@@ -48,6 +48,7 @@ output, labelled `build-failed` in its manifest. Nothing executes target code.
 | --- | --- |
 | `musl` | `tools/musl_source.py build-static`: static libc, startup objects and headers |
 | `kconfig` | `make allnoconfig`, merge `<config>`, then `make oldconfig` with default answers, switching every unrequested boolean back off until nothing changes (symbols forced by `select` stay on); every requested symbol must survive into `.config`; then the program and its install list are built through `tools/musl_cc.py` |
+| `sources` | the tool named by `builder` (under `tools/`) compiles an explicit source list; `tools/ports.py build` refuses it. `wayland`, `wayland-protocols` and `pixman` use `tools/build_compositor.py` (docs/COMPOSITOR.md), which admits the same archive pins and patches |
 
 | `configure` | autoconf cross-configure for `<linux_target>` with the musl driver as `CC` and the host gcc as `BUILD_CC`, the descriptor's make steps, then each program stripped and marked Linux into `stage/bin`; `ports.admit_programs` rechecks a build (e2fsprogs: `mke2fs` and `e2fsck` for the recovery image, docs/PACKAGES.md) |
 

@@ -1,0 +1,381 @@
+/*
+ * wlterm: the desktop terminal (WT3.3), a Wayland client on okgui.
+ *
+ *   wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM [ARGS...]]
+ *
+ * Opens a PTY pair (/dev/ptmx), starts PROGRAM (default /bin/sh, the musl
+ * BusyBox shell) as a session leader with the slave as its controlling
+ * terminal and the window's size in TIOCSWINSZ, feeds the master's output
+ * through the VT model (vt.c) and draws the grid (view.c). Keys go to the
+ * master in xterm encoding; Shift+PageUp/PageDown scroll the scrollback.
+ * The terminal exits with status 0 when the program's side of the PTY
+ * closes.
+ *
+ * Markers (scripts/test_desktop_apps.py and the hosted reference renderer,
+ * tests/desktop/reference.c, replay them):
+ *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH title=HEX
+ *   OK_TERM pty offset=O hex=...          every chunk read from the master
+ *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F digest=0x...
+ *                                         a presented frame and the bytes it shows
+ *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
+ *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
+ *   OK_TERM child=exited status=S
+ *   OK_TERM fail=STEP errno=E
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <termios.h>
+#include <unistd.h>
+
+#include "gui.h"
+#include "view.h"
+#include "vt.h"
+
+#define ROW_TEXT (VT_MAX_COLS * 4 + 1)
+
+struct terminal {
+    gui_window *window;
+    gui_chrome chrome;
+    gui_fontset *mono;
+    vt term;
+    term_view view;
+    int master;
+    pid_t child;
+    int scrollback, font_size;
+    const char *default_title; /* the registry's name for "terminal" */
+    /* the frame being presented: what draw() showed */
+    unsigned long long drawn_bytes;
+    int drawn_view, drawn_x, drawn_y, drawn_focus;
+    char (*drawn_rows)[ROW_TEXT];
+    char *row_report;
+    size_t row_report_length;
+    int failed;
+};
+
+static int fail(const char *step)
+{
+    gui_report("OK_TERM fail=%s errno=%d\n", step, errno);
+    return 1;
+}
+
+static const char *title_of(const struct terminal *terminal)
+{
+    return terminal->term.title[0] ? terminal->term.title : terminal->default_title;
+}
+
+/* The title bar's document part: the program's own title, if it set one. */
+static const char *document_of(const struct terminal *terminal)
+{
+    return terminal->term.title[0] ? terminal->term.title : NULL;
+}
+
+static void append_report(struct terminal *terminal, const char *line)
+{
+    size_t length = strlen(line);
+    char *next = realloc(terminal->row_report, terminal->row_report_length + length + 1);
+    if (!next)
+        return;
+    memcpy(next + terminal->row_report_length, line, length + 1);
+    terminal->row_report = next;
+    terminal->row_report_length += length;
+}
+
+static void draw(void *user, gui_canvas *canvas)
+{
+    struct terminal *terminal = user;
+    term_view_draw(&terminal->view, &terminal->term, terminal->scrollback, canvas, document_of(terminal));
+    terminal->drawn_focus = terminal->chrome.focused;
+    terminal->drawn_bytes = terminal->term.bytes;
+    terminal->drawn_view = terminal->scrollback;
+    terminal->drawn_x = terminal->term.x;
+    terminal->drawn_y = terminal->term.y;
+    for (int row = 0; row < terminal->term.rows; ++row) {
+        char text[ROW_TEXT], hex[2 * ROW_TEXT + 1], line[2 * ROW_TEXT + 256];
+        int wide[VT_MAX_COLS], wide_count;
+        size_t length = vt_row_text(&terminal->term, terminal->scrollback, row, text, sizeof(text), wide,
+                                    VT_MAX_COLS, &wide_count);
+        if (!strcmp(text, terminal->drawn_rows[row]))
+            continue;
+        memcpy(terminal->drawn_rows[row], text, length + 1);
+        gui_hex(hex, text, length);
+        int used = snprintf(line, sizeof(line), "OK_TERM row=%d text=%s wide=", row, hex);
+        if (!wide_count)
+            used += snprintf(line + used, sizeof(line) - (size_t)used, "-");
+        for (int index = 0; index < wide_count && used < (int)sizeof(line) - 16; ++index)
+            used += snprintf(line + used, sizeof(line) - (size_t)used, "%s%d", index ? "," : "", wide[index]);
+        snprintf(line + used, sizeof(line) - (size_t)used, "\n");
+        append_report(terminal, line);
+    }
+}
+
+static void presented(void *user, unsigned frame, uint32_t digest)
+{
+    struct terminal *terminal = user;
+    gui_report("OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d digest=0x%08x\n", frame,
+               terminal->drawn_bytes, terminal->drawn_view, terminal->drawn_x, terminal->drawn_y,
+               terminal->drawn_focus, digest);
+    if (terminal->row_report_length) {
+        /* One write per row line. */
+        char *line = terminal->row_report;
+        while (*line) {
+            char *end = strchr(line, '\n');
+            char saved = end[1];
+            end[1] = 0;
+            gui_report("%s", line);
+            end[1] = saved;
+            line = end + 1;
+        }
+        terminal->row_report_length = 0;
+        terminal->row_report[0] = 0;
+    }
+}
+
+static void send_bytes(struct terminal *terminal, const char *data, size_t length)
+{
+    while (length) {
+        ssize_t wrote = write(terminal->master, data, length);
+        if (wrote < 0) {
+            if (errno == EINTR)
+                continue;
+            if (errno == EAGAIN) {
+                struct pollfd fd = {.fd = terminal->master, .events = POLLOUT};
+                poll(&fd, 1, 100);
+                continue;
+            }
+            fail("pty-write");
+            return;
+        }
+        data += wrote;
+        length -= (size_t)wrote;
+    }
+}
+
+static void key(void *user, const gui_key *key_event)
+{
+    struct terminal *terminal = user;
+    if (!key_event->pressed)
+        return;
+    if ((key_event->mods & GUI_MOD_SHIFT) &&
+        (key_event->sym == GUI_KEY_PAGE_UP || key_event->sym == GUI_KEY_PAGE_DOWN)) {
+        int step = terminal->term.rows / 2;
+        int view = terminal->scrollback + (key_event->sym == GUI_KEY_PAGE_UP ? step : -step);
+        if (view > terminal->term.history_count)
+            view = terminal->term.history_count;
+        if (view < 0)
+            view = 0;
+        terminal->scrollback = view;
+        gui_window_redraw(terminal->window);
+        return;
+    }
+    char bytes[16];
+    size_t length = vt_key_bytes(key_event, terminal->term.app_cursor, bytes);
+    if (!length)
+        return;
+    if (terminal->scrollback) {
+        terminal->scrollback = 0;
+        gui_window_redraw(terminal->window);
+    }
+    gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
+    send_bytes(terminal, bytes, length);
+}
+
+static void child_exited(struct terminal *terminal)
+{
+    int status = 0;
+    pid_t done;
+    while ((done = waitpid(terminal->child, &status, 0)) < 0 && errno == EINTR)
+        ;
+    int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
+    gui_report("OK_TERM child=exited status=%d\n", code);
+    gui_window_unwatch(terminal->window, terminal->master);
+    gui_window_quit(terminal->window, 0);
+}
+
+static void ready(void *user, int fd, short revents)
+{
+    struct terminal *terminal = user;
+    if (fd != terminal->master)
+        return;
+    if (revents & POLLIN) {
+        uint8_t data[512];
+        char hex[2 * sizeof(data) + 1];
+        ssize_t got = read(terminal->master, data, sizeof(data));
+        if (got > 0) {
+            gui_hex(hex, data, (size_t)got);
+            gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
+            vt_write(&terminal->term, data, (size_t)got);
+            char reply[128];
+            size_t length = vt_take_response(&terminal->term, reply, sizeof(reply));
+            if (length)
+                send_bytes(terminal, reply, length);
+            gui_window_set_title(terminal->window, title_of(terminal));
+            gui_window_redraw(terminal->window);
+            return;
+        }
+        if (got < 0 && (errno == EAGAIN || errno == EINTR))
+            return;
+        /* 0 or EIO: the slave side closed. */
+        child_exited(terminal);
+        return;
+    }
+    if (revents & (POLLHUP | POLLERR))
+        child_exited(terminal);
+}
+
+static void focus(void *user, int focused)
+{
+    struct terminal *terminal = user;
+    terminal->chrome.focused = focused;
+    gui_window_redraw(terminal->window);
+}
+
+static void close_request(void *user);
+
+/* The title bar's squares: close asks the shell to hang up, minimise asks
+ * the compositor. */
+static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct terminal *terminal = user;
+    if (button != 0x110u || !pressed)
+        return;
+    switch (gui_chrome_hit(terminal->view.width, x, y)) {
+    case GUI_CHROME_CLOSE: close_request(user); break;
+    case GUI_CHROME_MINIMIZE: gui_window_minimize(terminal->window); break;
+    default: break;
+    }
+}
+
+static void close_request(void *user)
+{
+    struct terminal *terminal = user;
+    if (terminal->child > 0)
+        kill(terminal->child, SIGHUP);
+}
+
+static pid_t spawn(struct terminal *terminal, char **program)
+{
+    terminal->master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
+    if (terminal->master < 0)
+        return fail("posix_openpt"), -1;
+    if (grantpt(terminal->master) || unlockpt(terminal->master))
+        return fail("unlockpt"), -1;
+    char name[64];
+    if (ptsname_r(terminal->master, name, sizeof(name)))
+        return fail("ptsname"), -1;
+    struct winsize size = {.ws_row = (unsigned short)terminal->term.rows,
+                           .ws_col = (unsigned short)terminal->term.cols,
+                           .ws_xpixel = (unsigned short)(terminal->term.cols * terminal->view.cell_width),
+                           .ws_ypixel = (unsigned short)(terminal->term.rows * terminal->view.cell_height)};
+    if (ioctl(terminal->master, TIOCSWINSZ, &size))
+        return fail("TIOCSWINSZ"), -1;
+    pid_t child = fork();
+    if (child < 0)
+        return fail("fork"), -1;
+    if (child == 0) {
+        setsid();
+        int slave = open(name, O_RDWR);
+        if (slave < 0)
+            _exit(126);
+        if (ioctl(slave, TIOCSCTTY, 0))
+            _exit(126);
+        dup2(slave, 0);
+        dup2(slave, 1);
+        dup2(slave, 2);
+        if (slave > 2)
+            close(slave);
+        setenv("TERM", "xterm", 1);
+        char columns[16], lines[16];
+        snprintf(columns, sizeof(columns), "%d", terminal->term.cols);
+        snprintf(lines, sizeof(lines), "%d", terminal->term.rows);
+        setenv("COLUMNS", columns, 1);
+        setenv("LINES", lines, 1);
+        /* The prompt in gamboge (ANSI yellow, theme.h) unless the user set
+         * one; the BusyBox shell has no line editing, so the escapes are
+         * printed as they are and cost no width. */
+        if (!getenv("PS1"))
+            setenv("PS1", geteuid() ? "\033[33m$ \033[0m" : "\033[33m# \033[0m", 1);
+        signal(SIGPIPE, SIG_DFL);
+        execv(program[0], program);
+        _exit(127);
+    }
+    int flags = fcntl(terminal->master, F_GETFL);
+    fcntl(terminal->master, F_SETFL, flags | O_NONBLOCK);
+    char title_hex[2 * 96 + 1];
+    gui_hex(title_hex, terminal->default_title, strlen(terminal->default_title) < 96 ? strlen(terminal->default_title) : 96);
+    gui_report("OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s title=%s\n",
+               terminal->term.cols, terminal->term.rows, terminal->font_size, terminal->view.cell_width,
+               terminal->view.cell_height,
+               terminal->view.width, terminal->view.height, (int)child, program[0], name, title_hex);
+    return child;
+}
+
+int main(int argc, char **argv)
+{
+    static struct terminal terminal;
+    int cols = 80, rows = 18, size = 14;
+    const char *font_dir = NULL;
+    char *default_program[] = {"/bin/sh", NULL};
+    char **program = default_program;
+    for (int index = 1; index < argc; ++index) {
+        if (!strcmp(argv[index], "--cols") && index + 1 < argc) {
+            cols = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--rows") && index + 1 < argc) {
+            rows = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--font-size") && index + 1 < argc) {
+            size = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+            font_dir = argv[++index];
+        } else if (!strcmp(argv[index], "--") && index + 1 < argc) {
+            program = argv + index + 1;
+            break;
+        } else {
+            fprintf(stderr, "usage: wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]\n");
+            return 2;
+        }
+    }
+    signal(SIGPIPE, SIG_IGN);
+    if (vt_init(&terminal.term, cols, rows)) {
+        errno = EINVAL;
+        return fail("size");
+    }
+    terminal.default_title = gui_display_name("terminal", "Terminal");
+    terminal.mono = gui_open_mono_fonts(font_dir, size);
+    terminal.font_size = size;
+    if (gui_chrome_open(&terminal.chrome, font_dir, terminal.default_title) || !terminal.mono)
+        return fail("fonts");
+    term_view_init(&terminal.view, &terminal.chrome, terminal.mono, cols, rows);
+    terminal.drawn_rows = calloc((size_t)rows, sizeof(*terminal.drawn_rows));
+    if (!terminal.drawn_rows)
+        return fail("memory");
+    gui_window_handlers handlers = {.draw = draw, .key = key, .ready = ready, .presented = presented,
+                                    .close = close_request, .focus = focus, .pointer_button = pointer_button};
+    terminal.window = gui_window_open(terminal.default_title, "org.obfuscationos.terminal", terminal.view.width,
+                                      terminal.view.height, &handlers, &terminal);
+    if (!terminal.window)
+        return fail("window");
+    terminal.child = spawn(&terminal, program);
+    if (terminal.child < 0)
+        return 1;
+    if (gui_window_watch(terminal.window, terminal.master, POLLIN))
+        return fail("watch");
+    int status = gui_window_run(terminal.window);
+    if (status)
+        fail("dispatch");
+    gui_window_close(terminal.window);
+    close(terminal.master);
+    vt_free(&terminal.term);
+    gui_chrome_close(&terminal.chrome);
+    gui_fontset_close(terminal.mono);
+    free(terminal.drawn_rows);
+    free(terminal.row_report);
+    gui_report("OK_TERM exit=%d\n", status);
+    return status;
+}

@@ -1,0 +1,327 @@
+/*
+ * wlfiles: the desktop file manager (WT3.3), a Wayland client on okgui.
+ *
+ *   wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]
+ *
+ * Lists a directory (folders first), opens folders, opens files in the editor
+ * (a separate wledit process on the same compositor), copies a file to the
+ * name in the name field (a durable write: temporary, fsync, rename,
+ * directory fsync), renames to that name, makes a folder of that name and
+ * deletes the selection after a second Delete. Every change syncs its
+ * directory. Keys: Enter open, Backspace parent, F2 rename, F5 copy, F7 new
+ * folder, Delete (twice) delete, Ctrl+L the path field, Ctrl+N the name
+ * field, Escape the list, Ctrl+Q quit, Tab moves the focus.
+ *
+ * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
+ * the events and file results):
+ *   OK_FILES ready window=WxH font=PX path=HEX title=HEX
+ *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
+ *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
+ *   OK_FILES ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
+ *   OK_FILES frame=F events=N entries=C selected=S focus=F digest=0x...
+ *   OK_FILES exit=0 | fail=STEP errno=E
+ */
+#define _GNU_SOURCE
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "files.h"
+#include "gui.h"
+
+/* Status texts and paths are cut to their buffers on purpose. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
+
+#define COPY_LIMIT (16u << 20)
+
+struct app {
+    gui_chrome chrome;
+    int drawn_focus;
+    files_app files;
+    gui_window *window;
+    const char *editor, *font_dir;
+    unsigned events, drawn_events;
+    size_t drawn_count;
+    int drawn_selected;
+};
+
+static int fail(const char *step)
+{
+    gui_report("OK_FILES fail=%s errno=%d\n", step, errno);
+    return 1;
+}
+
+static char *hex_of(const void *data, size_t length)
+{
+    char *hex = malloc(2 * length + 1);
+    if (hex)
+        gui_hex(hex, data, length);
+    return hex;
+}
+
+static void report_pair(const char *operation, const char *path, const char *to, int result)
+{
+    char *a = hex_of(path, strlen(path)), *b = hex_of(to ? to : "", to ? strlen(to) : 0);
+    gui_report("OK_FILES io=%s path=%s to=%s result=%d\n", operation, a ? a : "", b && *b ? b : "-", result);
+    free(a);
+    free(b);
+}
+
+static int real_list(void *context, const char *path, files_entry **out, size_t *count)
+{
+    (void)context;
+    files_entry *entries = NULL;
+    size_t used = 0, capacity = 0;
+    int error = 0;
+    DIR *directory = opendir(path);
+    if (!directory)
+        error = errno;
+    while (!error) {
+        errno = 0;
+        struct dirent *entry = readdir(directory);
+        if (!entry) {
+            error = errno;
+            break;
+        }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            continue;
+        if (used == capacity) {
+            size_t grown = capacity ? capacity * 2 : 32;
+            files_entry *next = realloc(entries, grown * sizeof(*next));
+            if (!next) {
+                error = ENOMEM;
+                break;
+            }
+            entries = next;
+            capacity = grown;
+        }
+        files_entry *item = &entries[used];
+        memset(item, 0, sizeof(*item));
+        snprintf(item->name, sizeof(item->name), "%s", entry->d_name);
+        struct stat status;
+        if (fstatat(dirfd(directory), entry->d_name, &status, AT_SYMLINK_NOFOLLOW) == 0) {
+            item->directory = S_ISDIR(status.st_mode);
+            item->size = (unsigned long long)status.st_size;
+        }
+        ++used;
+    }
+    if (directory)
+        closedir(directory);
+    /* The report: one line per entry, "d|f SIZE NAME". */
+    size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
+    char *text = malloc(text_capacity);
+    if (text) {
+        for (size_t index = 0; index < used && !error; ++index)
+            text_used += (size_t)snprintf(text + text_used, text_capacity - text_used, "%c %llu %s\n",
+                                          entries[index].directory ? 'd' : 'f', entries[index].size,
+                                          entries[index].name);
+        char *hex = hex_of(text, text_used), *path_hex = hex_of(path, strlen(path));
+        gui_report("OK_FILES io=list path=%s result=%d count=%lu data=%s\n", path_hex ? path_hex : "", error,
+                   (unsigned long)(error ? 0 : used), error || !hex || !*hex ? "-" : hex);
+        free(hex);
+        free(path_hex);
+        free(text);
+    }
+    if (error) {
+        free(entries);
+        return error;
+    }
+    *out = entries;
+    *count = used;
+    return 0;
+}
+
+static int exists(const char *path)
+{
+    struct stat status;
+    return lstat(path, &status) == 0;
+}
+
+static int real_copy(void *context, const char *from, const char *to)
+{
+    (void)context;
+    int error = 0;
+    char *data = NULL;
+    size_t length = 0;
+    if (exists(to))
+        error = EEXIST;
+    if (!error)
+        error = gui_read_file(from, COPY_LIMIT, &data, &length);
+    if (!error)
+        error = gui_durable_write(to, data, length);
+    free(data);
+    report_pair("copy", from, to, error);
+    return error;
+}
+
+static int real_rename(void *context, const char *from, const char *to)
+{
+    (void)context;
+    int error = exists(to) ? EEXIST : rename(from, to) ? errno : gui_sync_parent(to);
+    report_pair("rename", from, to, error);
+    return error;
+}
+
+static int real_remove(void *context, const char *path, int directory)
+{
+    (void)context;
+    int error = (directory ? rmdir(path) : unlink(path)) ? errno : gui_sync_parent(path);
+    report_pair("remove", path, NULL, error);
+    return error;
+}
+
+static int real_mkdir(void *context, const char *path)
+{
+    (void)context;
+    int error = mkdir(path, 0755) ? errno : gui_sync_parent(path);
+    report_pair("mkdir", path, NULL, error);
+    return error;
+}
+
+static int real_open(void *context, const char *path)
+{
+    struct app *app = context;
+    int error = 0;
+    pid_t child = fork();
+    if (child < 0) {
+        error = errno;
+    } else if (child == 0) {
+        char *with_fonts[] = {(char *)"wledit", (char *)"--font-dir", (char *)app->font_dir, (char *)path, NULL};
+        char *plain[] = {(char *)"wledit", (char *)path, NULL};
+        execv(app->editor, app->font_dir ? with_fonts : plain);
+        _exit(127);
+    }
+    report_pair("open", path, NULL, error);
+    return error;
+}
+
+static void after_event(struct app *app)
+{
+    if (app->files.quit)
+        gui_window_quit(app->window, 0);
+    gui_window_redraw(app->window);
+}
+
+static void key(void *user, const gui_key *key_event)
+{
+    struct app *app = user;
+    gui_report("OK_FILES ev=%u key=%u mods=%u pressed=%d\n", ++app->events, key_event->code, key_event->mods,
+               key_event->pressed);
+    files_key(&app->files, key_event);
+    after_event(app);
+}
+
+static void focus(void *user, int focused)
+{
+    struct app *app = user;
+    app->chrome.focused = focused;
+    gui_window_redraw(app->window);
+}
+
+static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct app *app = user;
+    gui_report("OK_FILES ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
+    if (button == 0x110u && pressed && gui_chrome_hit(app->files.width, x, y) == GUI_CHROME_MINIMIZE)
+        gui_window_minimize(app->window);
+    files_pointer_button(&app->files, x, y, button, pressed);
+    after_event(app);
+}
+
+static void wheel(void *user, int x, int y, int steps)
+{
+    struct app *app = user;
+    gui_report("OK_FILES ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
+    files_wheel(&app->files, x, y, steps);
+    after_event(app);
+}
+
+static void draw(void *user, gui_canvas *canvas)
+{
+    struct app *app = user;
+    files_draw(&app->files, canvas);
+    app->drawn_events = app->events;
+    app->drawn_count = app->files.count;
+    app->drawn_selected = app->files.list->selected;
+    app->drawn_focus = app->chrome.focused;
+}
+
+static void presented(void *user, unsigned frame, uint32_t digest)
+{
+    struct app *app = user;
+    gui_report("OK_FILES frame=%u events=%u entries=%lu selected=%d focus=%d digest=0x%08x\n", frame,
+               app->drawn_events, (unsigned long)app->drawn_count, app->drawn_selected, app->drawn_focus, digest);
+}
+
+static void close_request(void *user)
+{
+    struct app *app = user;
+    gui_window_quit(app->window, 0);
+}
+
+int main(int argc, char **argv)
+{
+    static struct app app;
+    int width = 560, height = 420 + GUI_CONTENT_Y, size = 15;
+    const char *font_dir = NULL, *path = "/";
+    app.editor = "/bin/wledit";
+    for (int index = 1; index < argc; ++index) {
+        if (!strcmp(argv[index], "--size") && index + 1 < argc) {
+            if (sscanf(argv[++index], "%dx%d", &width, &height) != 2)
+                return 2;
+        } else if (!strcmp(argv[index], "--font-size") && index + 1 < argc) {
+            size = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+            font_dir = argv[++index];
+        } else if (!strcmp(argv[index], "--editor") && index + 1 < argc) {
+            app.editor = argv[++index];
+        } else if (argv[index][0] != '-') {
+            path = argv[index];
+        } else {
+            fprintf(stderr, "usage: wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]\n");
+            return 2;
+        }
+    }
+    /* Editors started from here are reaped by the kernel. */
+    signal(SIGCHLD, SIG_IGN);
+    app.font_dir = font_dir;
+    gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
+    const char *name = gui_display_name("files", "Files");
+    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+        return fail("fonts");
+    files_io io = {.list = real_list, .copy = real_copy, .rename = real_rename, .remove = real_remove,
+                   .mkdir = real_mkdir, .open = real_open, .context = &app};
+    if (files_init(&app.files, fonts, &app.chrome, &io, width, height)) {
+        errno = ENOMEM;
+        return fail("init");
+    }
+    gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
+                                    .presented = presented, .close = close_request, .focus = focus};
+    app.window = gui_window_open(name, "org.obfuscationos.files", width, height, &handlers, &app);
+    if (!app.window)
+        return fail("window");
+    char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
+    gui_report("OK_FILES ready window=%dx%d font=%d path=%s title=%s\n", width, height, size, path_hex ? path_hex : "",
+               title_hex ? title_hex : "");
+    free(path_hex);
+    free(title_hex);
+    files_chdir(&app.files, path);
+    gui_window_redraw(app.window);
+    int status = gui_window_run(app.window);
+    if (status)
+        fail("dispatch");
+    gui_window_close(app.window);
+    files_free(&app.files);
+    gui_chrome_close(&app.chrome);
+    gui_fontset_close(fonts);
+    gui_report("OK_FILES exit=%d\n", status);
+    return status;
+}
