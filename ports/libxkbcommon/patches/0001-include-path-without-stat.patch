@@ -1,0 +1,37 @@
+Accept an include directory whose stat() is unsupported but which opens as a directory.
+
+ObfuscationKernel's Linux personality refuses stat() (EOPNOTSUPP) when a node lacks
+fields it would have to invent, as for files of its boot archive; open(O_DIRECTORY)
+still tells a directory. Other errors stay errors.
+
+--- a/src/context.c
++++ b/src/context.c
+@@ -29,6 +29,7 @@
+ #include <sys/types.h>
+ #include <sys/stat.h>
+ #include <errno.h>
++#include <fcntl.h>
+ 
+ #include "xkbcommon/xkbcommon.h"
+ #include "utils.h"
+@@ -52,9 +53,18 @@
+     err = stat(path, &stat_buf);
+     if (err != 0) {
+         err = errno;
+-        goto err;
++        /* A kernel that cannot represent every stat field (ObfuscationKernel's
++         * boot archive) reports EOPNOTSUPP: a directory it opens is one. */
++        if (err != EOPNOTSUPP && err != ENOSYS)
++            goto err;
++        int dir = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
++        if (dir < 0) {
++            err = errno;
++            goto err;
++        }
++        close(dir);
+     }
+-    if (!S_ISDIR(stat_buf.st_mode)) {
++    else if (!S_ISDIR(stat_buf.st_mode)) {
+         err = ENOTDIR;
+         goto err;
+     }

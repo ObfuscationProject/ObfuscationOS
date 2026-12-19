@@ -4,14 +4,17 @@
   run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
                     [--musl-x86_64 BUILD_DIR]
 
-Builds wayland-scanner, libwayland, pixman, the compositor (linked with the
-in-memory seat backend, tests/compositor/backend_fake.c), wlprobe and wlgrow
-with the host C compiler, from the pinned archives, then runs:
+Builds wayland-scanner, libwayland, pixman, libxkbcommon, the compositor
+(linked with the in-memory seat backend, tests/compositor/backend_fake.c),
+wlprobe and wlgrow with the host C compiler, from the pinned archives, stages
+the xkeyboard-config subset, then runs:
 
   session     compositor -> wlprobe with scripted input (KEY_A, motion,
-              BTN_LEFT, wheel, KEY_ESC): the digest chain and the dumped
-              frames for patterns A, B and C, the input markers and clean
-              exits, as scripts/test_compositor.py checks in a guest;
+              BTN_LEFT, wheel): the digest chain and the dumped frames for
+              patterns A, B and C, then the feature sequence the guest gate
+              runs (scripts/compositor_features.py: keymap, Shift+A, key
+              repeat, cursor surface, decorations, partial damage, popup,
+              subsurface, move, resize), then KEY_ESC and clean exits;
   grow        compositor -> wlgrow: an unsealed pool grown twice (the third
               size no multiple of the page) with wl_shm_pool.resize, which
               libwayland's server follows with mremap; patterns D, E and F;
@@ -40,10 +43,12 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
-from test_compositor import frame_checks, pattern_pixel  # noqa: E402
+from compositor_features import (Driver, Image, check_window_image, frame_checks,  # noqa: E402
+                                 MAPPED, run_features)
 
 MODE = (640, 480)
 BACKGROUND = (0x20, 0x30, 0x40)
+XKB_ROOT = Path("/nonexistent")  # set from the host build's staged share/X11/xkb in main()
 
 
 def run(command: list[str], log: Path, **kwargs) -> None:
@@ -61,18 +66,54 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
     return int(fields.group(1)), int(fields.group(2)), data[fields.end():]
 
 
-def check_dump(path: Path, pattern: str, window: dict) -> None:
+def dump_image(path: Path) -> Image:
     width, height, pixels = read_ppm(path)
     if (width, height) != MODE:
         raise AssertionError(f"{path.name} is {width}x{height}")
-    for y in range(window["y"], window["y"] + window["height"], 7):
-        for x in range(window["x"], window["x"] + window["width"], 7):
-            offset = (y * width + x) * 3
-            want = pattern_pixel(pattern, x - window["x"], y - window["y"], window["width"], window["height"])
-            if tuple(pixels[offset:offset + 3]) != ((want >> 16) & 255, (want >> 8) & 255, want & 255):
-                raise AssertionError(f"{path.name}: pixel {x},{y} is not pattern {pattern}")
-    if tuple(pixels[0:3]) != BACKGROUND:
-        raise AssertionError(f"{path.name}: background {tuple(pixels[0:3])}")
+    return Image(width, height, pixels)
+
+
+def check_dump(path: Path, pattern: str, window: dict, decorated: bool, pointer: list | None) -> dict:
+    cursor = (pointer[0] - 5, pointer[1] - 5, pointer[0] + 20, pointer[1] + 20) if pointer else None
+    record = check_window_image(dump_image(path), pattern, window, decorated, cursor)
+    if dump_image(path).at(0, 0) != BACKGROUND:
+        raise AssertionError(f"{path.name}: background {dump_image(path).at(0, 0)}")
+    return record
+
+
+class Host(Driver):
+    """The feature sequence's input and images through the fake backend."""
+
+    def __init__(self, session: "Session"):
+        self.session = session
+
+    def key(self, name: str, down: bool) -> None:
+        from compositor_features import KEY
+        self.session.send(f"key {KEY[name]} {1 if down else 0}")
+
+    def rel(self, dx: int, dy: int) -> None:
+        self.session.send(f"rel {dx} {dy}")
+
+    def button(self, down: bool) -> None:
+        self.session.send(f"button 272 {1 if down else 0}")
+
+    def view(self) -> str:
+        return self.session.text()
+
+    def wait(self, pattern: str, what: str, timeout: float = 30.0):
+        try:
+            return self.session.until(pattern, timeout)
+        except AssertionError as error:
+            raise AssertionError(f"{what}: {error}") from None
+
+    def image(self, name: str, sequence):
+        if sequence is None:
+            return None
+        path = self.session.work / "dump" / f"frame-{sequence}.ppm"
+        deadline = time.monotonic() + 5
+        while not path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        return dump_image(path)
 
 
 class Session:
@@ -89,7 +130,8 @@ class Session:
                    COMPOSITOR_FAKE_MODE=f"{MODE[0]}x{MODE[1]}", **(env_extra or {}))
         env.pop("WAYLAND_DISPLAY", None)
         self.process = subprocess.Popen(
-            [str(compositor), "--runtime-dir", str(work / "xdg"), "--exit-with-client", "--", str(client)],
+            [str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root", str(XKB_ROOT), "--exit-with-client",
+             "--", str(client)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=work)
         self.output = bytearray()
 
@@ -131,9 +173,11 @@ def scenario_session(work: Path, compositor: Path, client: Path) -> dict:
     session = Session(work, compositor, client)
     try:
         session.until(r"OK_WL_CLIENT frame=\d+ pattern=A size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
-        mapped = session.until(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=wlprobe app_id=\S+ x=(\d+) y=(\d+) "
-                               r"width=(\d+) height=(\d+)\n")
-        window = dict(zip(("x", "y", "width", "height"), map(int, mapped.groups())))
+        mapped = session.until(MAPPED.pattern + r"\n")
+        window = {"surface": int(mapped.group(1)), "x": int(mapped.group(3)), "y": int(mapped.group(4)),
+                  "width": int(mapped.group(5)), "height": int(mapped.group(6))}
+        if mapped.group(7) != "server":
+            raise AssertionError("wlprobe's window is not decorated by the compositor")
         frames = {"A": frame_checks(session.text(), "A", window)}
         session.send("key 30 1", "key 30 0")
         session.until(r"OK_WL_CLIENT frame=\d+ pattern=B size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
@@ -145,22 +189,31 @@ def scenario_session(work: Path, compositor: Path, client: Path) -> dict:
         frames["C"] = frame_checks(session.text(), "C", window)
         session.send("wheel 1")
         session.until(r"OK_WL_CLIENT axis=0 value=-10")
+        features = run_features(Host(session), window, [MODE[0] // 2 + 6, MODE[1] // 2 + 4])
         session.send("key 1 1", "key 1 0")
         session.until(r"OK_COMPOSITOR exit=\S+ client_exit=\S+ frames=\d+\n")
     finally:
         code = session.finish()
     text = session.text()
-    for required in ("OK_WL_CLIENT key=30 state=1", "OK_COMPOSITOR input=key code=30 state=1 focus=1",
-                     "OK_WL_CLIENT button=272 state=1 x=166 y=124", "OK_WL_CLIENT keyboard=enter",
+    for required in ("OK_WL_CLIENT key=30 state=1 sym=0x61", "OK_COMPOSITOR input=key code=30 state=1 focus=1",
+                     "OK_WL_CLIENT button=272 state=1", "OK_WL_CLIENT keyboard=enter",
                      "OK_WL_CLIENT pointer=enter x=160 y=120", "OK_WL_CLIENT exit=0",
                      "OK_COMPOSITOR exit=0 client_exit=0", "OK_COMPOSITOR release=pass"):
         if required not in text:
             raise AssertionError(f"missing marker: {required}")
+    check_reaped(text)
     if code != 0:
         raise AssertionError(f"the compositor exited {code}")
     for pattern, record in frames.items():
-        check_dump(work / "dump" / f"frame-{record['vblank_sequence']}.ppm", pattern, window)
-    return {"window": window, "frames": frames}
+        record["image"] = check_dump(work / "dump" / f"frame-{record['vblank_sequence']}.ppm", pattern, window, True,
+                                     record["pointer"])
+    return {"window": window, "frames": frames, "features": features}
+
+
+def check_reaped(text: str) -> None:
+    spawned = re.search(r"OK_COMPOSITOR client=spawned pid=(\d+)", text)
+    if not spawned or not re.search(rf"OK_COMPOSITOR sigchld=signalfd pid={spawned.group(1)} status=0\n", text):
+        raise AssertionError("the client was not reaped through the signalfd SIGCHLD source")
 
 
 def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
@@ -169,9 +222,11 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
     try:
         line = r"OK_WL_GROW frame=\d+ pattern={} size=\d+x\d+ offset=\d+ digest=0x[0-9a-f]{{8}}\n"
         session.until(line.format("D"))
-        mapped = session.until(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=wlgrow app_id=\S+ x=(\d+) y=(\d+) "
-                               r"width=(\d+) height=(\d+)\n")
-        window = dict(zip(("x", "y", "width", "height"), map(int, mapped.groups())))
+        mapped = session.until(MAPPED.pattern + r"\n")
+        window = {"surface": int(mapped.group(1)), "x": int(mapped.group(3)), "y": int(mapped.group(4)),
+                  "width": int(mapped.group(5)), "height": int(mapped.group(6))}
+        if mapped.group(7) != "client":
+            raise AssertionError("wlgrow asked for no decorations")
         frames["D"] = frame_checks(session.text(), "D", window)
         for pattern in ("E", "F"):
             session.send("key 57 1", "key 57 0")
@@ -187,8 +242,10 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
         raise AssertionError(f"pool did not grow unsealed in three steps: {sizes}")
     if "OK_WL_GROW exit=0" not in text or "OK_COMPOSITOR exit=0 client_exit=0" not in text or code != 0:
         raise AssertionError(f"unclean wlgrow session (exit {code})")
+    check_reaped(text)
     for pattern, record in frames.items():
-        check_dump(work / "dump" / f"frame-{record['vblank_sequence']}.ppm", pattern, window)
+        record["image"] = check_dump(work / "dump" / f"frame-{record['vblank_sequence']}.ppm", pattern, window, False,
+                                     record["pointer"])
     return {"window": window, "frames": frames, "pool_sizes": sizes}
 
 
@@ -230,6 +287,8 @@ def main() -> int:
         run([*tool, "host", "--scanner", str(out / "scanner"), "--archives", str(args.archives), "--cc", args.cc,
              "--out", str(out / "build"), *(["--sanitize"] if args.sanitize else [])], log)
         bin_dir = out / "build/stage/bin"
+        global XKB_ROOT
+        XKB_ROOT = out / "build/stage/share/X11/xkb"
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")

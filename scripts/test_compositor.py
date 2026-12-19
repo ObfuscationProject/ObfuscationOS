@@ -14,20 +14,28 @@ loop. On the serial shell the harness runs two sessions:
     /bin/compositor --exit-with-client -- /bin/wlprobe
     /bin/compositor --exit-with-client -- /bin/wlgrow
 
-Session 1 (wlprobe, a sealed pool): for patterns A, B and C, the client's
-digest, the digest this script computes from the pattern and the
-compositor's digest of the window in the frame it presented are equal, and
-the QMP screendump shows the pattern inside the window and the background
-outside; KEY_A (wl_keyboard), a pointer motion and BTN_LEFT (wl_pointer) and
-KEY_ESC travel kernel -> compositor -> wlprobe.
+Session 1 (wlprobe, a sealed pool, server-side decorations): for patterns
+A, B and C, the client's digest, the digest this script computes from the
+pattern and the compositor's content digest of the window in a presented
+frame are equal, and the QMP screendump shows the pattern, its title bar and
+the background; KEY_A (wl_keyboard), a pointer motion and BTN_LEFT
+(wl_pointer) travel kernel -> compositor -> wlprobe. Then the third
+increment's features (scripts/compositor_features.py): the XKB keymap the
+compositor sent is the one wlprobe compiled (KEY_A is XKB_KEY_a, Shift+A
+XKB_KEY_A), a held KEY_W repeats on wlprobe's timerfd, the cursor is
+wlprobe's cursor surface, KEY_D damages and recomposes only a 40x24
+rectangle, KEY_P maps a popup where its positioner puts it, KEY_S maps a
+synchronized subsurface, the title bar moves the window and the frame's
+corner resizes it through a configure round trip. KEY_ESC ends it.
 
 Session 2 (wlgrow, an unsealed memfd pool that grows with ftruncate and
 wl_shm_pool.resize, the compositor following with mremap): the same checks
 for patterns D, E and F, each in a buffer of the grown part, advanced by
 KEY_SPACE; the third pool size is no multiple of the page.
 
-Both sessions must end with the client and the compositor exiting 0 and the
-lease released. scope=hardware here means emulated QEMU devices driven by
+Both sessions must end with the client and the compositor exiting 0, the
+compositor reaping the client through libwayland's signalfd SIGCHLD source,
+and the lease released. scope=hardware here means emulated QEMU devices driven by
 the guest; no physical machine is involved.
 """
 from __future__ import annotations
@@ -43,102 +51,24 @@ import subprocess
 import tempfile
 import time
 
+from compositor_features import (BACKGROUND, BORDER, PATTERNS, Driver, Image, check_window_image,  # noqa: F401
+                                 frame_checks, pattern_digest, pattern_pixel, run_features, MAPPED)
 from qemu_distro import command_for
 from test_display_input import MMIO, Qmp, client_view, read_ppm, seat_devices
 
 SESSIONS = (b"/bin/compositor --exit-with-client -- /bin/wlprobe\n",
             b"/bin/compositor --exit-with-client -- /bin/wlgrow\n")
-BACKGROUND = (0x20, 0x30, 0x40)  # apps/compositor/main.c default
-BORDER = 0x00ffffff
-# apps/wlprobe/pattern.h: quadrants TL, TR, BL, BR per pattern.
-PATTERNS = {
-    "A": (0x00ff0000, 0x0000ff00, 0x000000ff, 0x00ffff00),
-    "B": (0x0000ffff, 0x00ff00ff, 0x00808080, 0x00ff8000),
-    "C": (0x00800000, 0x00008000, 0x00000080, 0x00808000),
-    "D": (0x00ff8080, 0x0080ff80, 0x008080ff, 0x00ffff80),
-    "E": (0x00404040, 0x00c0c0c0, 0x00ff00c0, 0x0000c0ff),
-    "F": (0x00a0a000, 0x0000a0a0, 0x00a000a0, 0x00602000),
-}
 FAILURES = (b"OK_TEST_FAIL ", b"OK_COMPOSITOR fail=", b"OK_WL_CLIENT fail=", b"OK_WL_GROW fail=", b"state=failed")
+QCODE = {"esc": "esc", "w": "w", "p": "p", "a": "a", "s": "s", "d": "d", "shift": "shift", "spc": "spc"}
 
 
-def pattern_pixel(pattern: str, x: int, y: int, width: int, height: int) -> int:
-    if x < 4 or y < 4 or x + 4 >= width or y + 4 >= height:
-        return BORDER
-    quadrant = (0 if y < height // 2 else 2) + (0 if x < width // 2 else 1)
-    return PATTERNS[pattern][quadrant]
-
-
-def pattern_digest(pattern: str, width: int, height: int) -> int:
-    """apps/seatbridge/protocol.h: FNV-1a over 0x00RRGGBB as four little-endian bytes."""
-    hash_value = 0x811C9DC5
-    for y in range(height):
-        for x in range(width):
-            pixel = pattern_pixel(pattern, x, y, width, height) & 0x00FFFFFF
-            for shift in (0, 8, 16, 24):
-                hash_value ^= (pixel >> shift) & 0xFF
-                hash_value = (hash_value * 0x01000193) & 0xFFFFFFFF
-    return hash_value
-
-
-def rgb(pixel: int) -> tuple[int, int, int]:
-    return ((pixel >> 16) & 0xFF, (pixel >> 8) & 0xFF, pixel & 0xFF)
-
-
-def check_screendump(path: Path, pattern: str, window: dict, mode: tuple[int, int]) -> dict:
+def check_screendump(path: Path, pattern: str, window: dict, mode: tuple[int, int], decorated: bool,
+                     cursor: tuple | None = None) -> dict:
     width, height, pixels = read_ppm(path)
     if (width, height) != mode:
         raise RuntimeError(f"{path.name} is {width}x{height}, expected {mode[0]}x{mode[1]}")
-
-    def at(x: int, y: int) -> tuple[int, int, int]:
-        offset = (y * width + x) * 3
-        return tuple(pixels[offset:offset + 3])
-
-    x0, y0, w, h = window["x"], window["y"], window["width"], window["height"]
-    samples = {"top_left": (x0 + w // 4, y0 + h // 4), "top_right": (x0 + 3 * w // 4, y0 + h // 4),
-               "bottom_left": (x0 + w // 4, y0 + 3 * h // 4), "bottom_right": (x0 + 3 * w // 4, y0 + 3 * h // 4)}
-    found = {name: at(*point) for name, point in samples.items()}
-    expected = {name: rgb(colour) for name, colour in zip(samples, PATTERNS[pattern])}
-    border = at(x0 + 1, y0 + 1)
-    background = at(max(0, x0 // 2), max(0, y0 // 2))
-    if found != expected:
-        raise RuntimeError(f"{path.name}: window shows {found}, expected pattern {pattern} {expected}")
-    if border != rgb(BORDER) or background != BACKGROUND:
-        raise RuntimeError(f"{path.name}: border {border} / background {background} differ from "
-                           f"{rgb(BORDER)} / {BACKGROUND}")
-    return {"size": [width, height], "quadrants": found, "border": border, "background": background}
-
-
-FRAME = re.compile(r"OK_COMPOSITOR frame=(\d+) sequence=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
-                   r"rect_digest=0x([0-9a-f]{8}) frame_digest=0x([0-9a-f]{8})")
-CLIENT_FRAME = re.compile(r"OK_WL_(?:CLIENT|GROW) frame=(\d+) pattern=([A-F]) size=(\d+)x(\d+)"
-                          r"(?: offset=(\d+))? digest=0x([0-9a-f]{8})")
-
-
-def frame_checks(transcript: str, pattern: str, window: dict) -> dict:
-    """The digest chain for the client frame that drew `pattern`."""
-    client = [m for m in CLIENT_FRAME.finditer(transcript) if m.group(2) == pattern]
-    if not client:
-        raise RuntimeError(f"no client frame with pattern {pattern}")
-    size = (int(client[-1].group(3)), int(client[-1].group(4)))
-    if size != (window["width"], window["height"]):
-        raise RuntimeError(f"client frame size {size} differs from the mapped window")
-    client_digest = int(client[-1].group(6), 16)
-    expected = pattern_digest(pattern, *size)
-    if client_digest != expected:
-        raise RuntimeError(f"client digest {client_digest:08x} differs from the pattern's {expected:08x}")
-    frames = [m for m in FRAME.finditer(transcript) if int(m.group(7), 16) == expected]
-    if not frames:
-        raise RuntimeError(f"no presented frame shows pattern {pattern} (digest {expected:08x})")
-    frame = frames[0]
-    rect = tuple(int(frame.group(i)) for i in range(3, 7))
-    if rect != (window["x"], window["y"], window["width"], window["height"]):
-        raise RuntimeError(f"frame rectangle {rect} differs from the mapped window")
-    record = {"pattern": pattern, "expected_digest": f"0x{expected:08x}", "client_digest": f"0x{client_digest:08x}",
-              "compositor_frame": int(frame.group(1)), "vblank_sequence": int(frame.group(2)),
-              "rect_digest": f"0x{frame.group(7)}", "frame_digest": f"0x{frame.group(8)}"}
-    if client[-1].group(5) is not None:
-        record["pool_offset"] = int(client[-1].group(5))
+    record = check_window_image(Image(width, height, pixels), pattern, window, decorated, cursor)
+    record["size"] = [width, height]
     return record
 
 
@@ -162,7 +92,7 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path, help="New directory for the log, screendumps and result")
     parser.add_argument("--native-profile", action="store_true", help="The qualified native PPC CPU profile")
-    parser.add_argument("--timeout", type=float, default=360)
+    parser.add_argument("--timeout", type=float, default=600)
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
@@ -225,23 +155,34 @@ def main() -> int:
                 mode = (int(lease.group(4)), int(lease.group(5)))
                 inputs = re.findall(r"OK_COMPOSITOR input index=\d+ device=(\S+) node=(\S+) capabilities=0x[0-9a-f]+",
                                     transcript)
-                mapped = re.search(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(wlprobe|wlgrow) app_id=\S+ "
-                                   r"x=(\d+) y=(\d+) width=(\d+) height=(\d+)", transcript)
-                if not mapped:
+                mapped = MAPPED.search(transcript)
+                if not mapped or mapped.group(2) not in ("wlprobe", "wlgrow"):
                     raise RuntimeError("the compositor did not map the client's toplevel")
-                window = dict(zip(("x", "y", "width", "height"), map(int, mapped.groups()[1:])))
+                window = {"surface": int(mapped.group(1)), "x": int(mapped.group(3)), "y": int(mapped.group(4)),
+                          "width": int(mapped.group(5)), "height": int(mapped.group(6))}
+                decorated = mapped.group(7) == "server"
+                if decorated == grow:
+                    raise RuntimeError(f"decoration {mapped.group(7)} for {mapped.group(2)}")
+                pointer = [mode[0] // 2, mode[1] // 2]
                 session.update({"lease": {"display": lease.group(2), "node": lease.group(3), "mode": list(mode),
                                           "generation": int(lease.group(1))},
                                 "inputs": [{"device": d, "node": n} for d, n in inputs], "window": window})
                 if not {"virtio-input0", "virtio-input1"} <= {d for d, _ in inputs}:
                     raise RuntimeError(f"the seat keyboard and mouse (virtio-input0/1) are not both open: {inputs}")
 
+                def cursor_box():
+                    return (pointer[0] - 5, pointer[1] - 5, pointer[0] + 20, pointer[1] + 20)
+
+                def screendump(name: str) -> Path:
+                    time.sleep(0.3)  # the flush has completed; let QEMU refresh the console surface
+                    dump = out / f"session{index + 1}-{name}.ppm"
+                    qmp.command("screendump", filename=str(dump), device="gpu0")
+                    return dump
+
                 def verify(pattern: str):
                     session["frames"][pattern] = frame_checks(view(), pattern, window)
-                    time.sleep(0.3)  # the flush has completed; let QEMU refresh the console surface
-                    dump = out / f"virtio-gpu0-{pattern}.ppm"
-                    qmp.command("screendump", filename=str(dump), device="gpu0")
-                    session["screendumps"][pattern] = check_screendump(dump, pattern, window, mode)
+                    session["screendumps"][pattern] = check_screendump(screendump(pattern), pattern, window, mode,
+                                                                       decorated, cursor_box())
 
                 def key(qcode, down):
                     return {"type": "key", "data": {"down": down, "key": {"type": "qcode", "data": qcode}}}
@@ -249,6 +190,31 @@ def main() -> int:
                 def tap(qcode):
                     for down in (True, False):
                         qmp.command("input-send-event", device="gpu0", events=[key(qcode, down)])
+
+                class Guest(Driver):
+                    def key(self, name: str, down: bool) -> None:
+                        qmp.command("input-send-event", device="gpu0", events=[key(QCODE[name], down)])
+
+                    def rel(self, dx: int, dy: int) -> None:
+                        qmp.command("input-send-event", device="gpu0",
+                                    events=[{"type": "rel", "data": {"axis": "x", "value": dx}},
+                                            {"type": "rel", "data": {"axis": "y", "value": dy}}])
+
+                    def button(self, down: bool) -> None:
+                        qmp.command("input-send-event", device="gpu0",
+                                    events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+
+                    def view(self) -> str:
+                        return view()
+
+                    def wait(self, pattern: str, what: str, timeout: float = 30.0):
+                        found = []
+                        receive_until(lambda: found.append(re.search(pattern, view())) or found[-1] is not None, what)
+                        return found[-1]
+
+                    def image(self, name: str, sequence):
+                        width, height, pixels = read_ppm(screendump(name))
+                        return Image(width, height, pixels)
 
                 verify(first)
                 if not grow:
@@ -259,9 +225,9 @@ def main() -> int:
                         raise RuntimeError("KEY_A did not travel compositor -> wlprobe")
                     session["keyboard"] = {"code": 30}
                     verify("B")
-                    qmp.command("input-send-event", device="gpu0",
-                                events=[{"type": "rel", "data": {"axis": "x", "value": 6}},
-                                        {"type": "rel", "data": {"axis": "y", "value": 4}}])
+                    Guest().rel(6, 4)
+                    pointer[0] += 6
+                    pointer[1] += 4
                     receive_until(lambda: "OK_WL_CLIENT pointer=motion" in view(), "wl_pointer motion at wlprobe")
                     for down in (True, False):
                         qmp.command("input-send-event", device="gpu0",
@@ -274,6 +240,7 @@ def main() -> int:
                         raise RuntimeError("the pointer motion and BTN_LEFT did not travel compositor -> wlprobe")
                     session["pointer"] = {"button": 272, "motion": [int(motion.group(1)), int(motion.group(2))]}
                     verify("C")
+                    session["features"] = run_features(Guest(), window, pointer)
                 else:
                     for pattern in ("E", "F"):
                         tap("spc")
@@ -288,6 +255,11 @@ def main() -> int:
                 receive_until(lambda: re.search(r"OK_COMPOSITOR exit=\S+ client_exit=\S+ frames=\d+\n", view())
                               is not None, f"the end of session {index + 1}")
                 text = view()
+                spawned = re.search(r"OK_COMPOSITOR client=spawned pid=(\d+)", text)
+                if not spawned or not re.search(rf"OK_COMPOSITOR sigchld=signalfd pid={spawned.group(1)} status=0\n",
+                                                text):
+                    raise RuntimeError(f"session {index + 1}: the client was not reaped through the signalfd source")
+                session["sigchld"] = {"pid": int(spawned.group(1)), "source": "signalfd"}
                 release = re.search(r"OK_COMPOSITOR release=(\S+) presents=(\d+)", text)
                 client_exit = "OK_WL_GROW exit=0" if grow else "OK_WL_CLIENT exit=0"
                 if not release or release.group(1) != "pass" or client_exit not in text or \
@@ -297,8 +269,12 @@ def main() -> int:
                 receive_until(lambda: view().rfind("oksh> ") > view().find("OK_COMPOSITOR exit="), "the prompt")
             result["status"] = "passed"
             first, second = result["sessions"]
+            features = first["features"]
             print(f"PASS scope=hardware arch={args.arch} display=virtio-gpu0 mode={first['lease']['mode'][0]}x"
                   f"{first['lease']['mode'][1]} frames=A,B,C,D,E,F keyboard=pass pointer=pass "
+                  f"keymap={features['keymap']['size']} repeat={features['repeat']['count']} cursor=pass damage=pass "
+                  f"popup=pass subsurface=pass decoration=server_side move=pass "
+                  f"resize={features['resize']['size'][0]}x{features['resize']['size'][1]} sigchld=signalfd "
                   f"pool_sizes={','.join(map(str, second['pool_sizes']))} presents={first['presents']}+{second['presents']}",
                   flush=True)
             return 0
