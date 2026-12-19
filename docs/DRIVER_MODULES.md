@@ -35,6 +35,16 @@ when the importing module names it with `OK_MODULE_REQUIRES`. Packaging still
 checks every undefined symbol against `module/exports.txt` alone, so no driver
 here imports from another module yet.
 
+Since module ABI 95 (ObfuscationKernel `feat/gpu-k2`, GPU plan stage K2,
+kernel `docs/modules/module-files.md`) the SDK also exports module files:
+character device regions with `/dev` nodes (the DRM major 226 is free for
+them), copies from and to the calling process, anonymous file descriptors
+and the sysfs description of a module device. The display UAPI is version 2
+(public UAPI 0.18.0): `/dev/displayN` moved from 226:N to 240:N
+(`OK_DISPLAY_NODE_MAJOR`); the seat0 records and requests did not change, so
+the compositor, `seatprobe` and `devd` need only the rebuild (they compare
+`OK_DISPLAY_UAPI_VERSION` at compile time and name nodes by path).
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
