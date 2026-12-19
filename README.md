@@ -100,7 +100,7 @@ artifact. See [docs/CI.md](docs/CI.md).
 
 ## Toolchain
 
-By default both projects resolve `systoolchain 0.1.0` from ObfuscationRepo,
+By default both projects resolve `systoolchain 0.1.1` from ObfuscationRepo,
 which downloads the checksum-verified SysToolchain release archive; the packaged
 QEMU needs the host GLib, Pixman and SDL2 shared libraries. For an already
 installed toolchain, configure both projects with the explicit opt-in:
