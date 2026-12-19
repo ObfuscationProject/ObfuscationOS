@@ -1,0 +1,106 @@
+#ifndef OK_SEAT_BROKER_H
+#define OK_SEAT_BROKER_H
+
+/*
+ * seat0 lease broker policy (docs/SEAT_SESSION.md).
+ *
+ * The kernel lease (/dev/seat0, OK_SEAT_IOC_ACQUIRE) belongs to the process
+ * that acquired it; nobody can hand it to another process, and only the
+ * holder's RELEASE, its exit or the kernel rescue chord end it. The broker
+ * therefore arbitrates which registered client may hold the lease at a time:
+ * it ENABLEs one client, which then acquires the lease itself, and before it
+ * ENABLEs another it DISABLEs the current one and waits until that client
+ * released the lease (it acknowledges DISABLED) or is gone. A client that
+ * does not acknowledge within SB_DISABLE_MS is killed: its exit makes the
+ * kernel release the lease. The broker never assumes a lease ended before
+ * the acknowledgement or the holder's death.
+ *
+ * Pure state machine: no system calls. The transport (apps/seatd) feeds it
+ * events and carries out the actions it returns.
+ */
+
+#include "seat_protocol.h"
+#include <stdint.h>
+
+enum {
+    SB_CLIENTS = 4,
+    SB_DISABLE_MS = 2000, /* a DISABLEd client must acknowledge within this */
+    SB_EXIT_MS = 3000,    /* a killed holder must be gone within this */
+    SB_ACTIONS = 8,
+};
+
+enum sb_state {
+    SB_FREE,      /* unused slot */
+    SB_IDLE,      /* registered, not enabled */
+    SB_ACTIVE,    /* enabled: may hold the lease */
+    SB_DISABLING, /* DISABLE sent, acknowledgement pending */
+    SB_KILLING,   /* SIGKILL sent; the slot stays until the process is gone */
+};
+
+enum sb_action_kind {
+    SB_SEND_ENABLE,  /* send "ENABLE grant=G" to slot */
+    SB_SEND_DISABLE, /* send "DISABLE grant=G" to slot */
+    SB_KILL,         /* kill(pid, SIGKILL) */
+    SB_LOG,          /* log an event (text is static) */
+};
+
+struct sb_action {
+    enum sb_action_kind kind;
+    int slot;
+    uint32_t id;
+    int32_t pid;
+    uint64_t grant;
+    const char *event;
+};
+
+struct sb_actions {
+    unsigned count;
+    struct sb_action items[SB_ACTIONS];
+};
+
+struct sb_client {
+    enum sb_state state;
+    uint32_t id;         /* nonzero, unique for the broker's lifetime */
+    int32_t pid;         /* SO_PEERCRED at connect */
+    uint32_t uid, gid;
+    int connected;       /* the transport still has its socket */
+    uint64_t grant;      /* the ENABLE this client holds or held last */
+    uint64_t generation; /* kernel lease generation it reported, 0 if none */
+    int acquire_error;   /* errno it reported for a failed ACQUIRE */
+    uint64_t deadline;   /* DISABLING / KILLING deadline, milliseconds */
+};
+
+struct sb_broker {
+    struct sb_client clients[SB_CLIENTS];
+    int active;          /* slot holding the seat (ACTIVE, DISABLING or KILLING), -1 if none */
+    int target;          /* slot to enable once the active one is gone, -1 if none */
+    int hold;            /* after REVOKE: do not enable anyone until a SWITCH */
+    uint32_t next_id;
+    uint64_t next_grant;
+    uint64_t enables, switches, revocations, forced;
+};
+
+void sb_init(struct sb_broker *broker);
+
+/* Registration of a connected client. Returns the slot, or -1 (EBUSY: table full). */
+int sb_open(struct sb_broker *broker, int32_t pid, uint32_t uid, uint32_t gid, uint64_t now,
+            struct sb_actions *actions);
+/* The client reports the kernel lease it acquired (or the errno of a failed ACQUIRE). */
+int sb_acquired(struct sb_broker *broker, int slot, uint64_t grant, uint64_t generation, int error);
+/* The client released the lease after DISABLE (grant must match). */
+int sb_disabled(struct sb_broker *broker, int slot, uint64_t grant, uint64_t now, struct sb_actions *actions);
+/* The client's socket closed. alive: the process still exists. */
+void sb_closed(struct sb_broker *broker, int slot, int alive, uint64_t now, struct sb_actions *actions);
+/* A killed client's process is gone. */
+void sb_gone(struct sb_broker *broker, int slot, uint64_t now, struct sb_actions *actions);
+/* Control: give the seat to client `id`. Returns 0, or -1 with *error (ENOENT, EALREADY). */
+int sb_switch(struct sb_broker *broker, uint32_t id, uint64_t now, struct sb_actions *actions, int *error);
+/* Control: take the seat from the active client and keep it free. */
+int sb_revoke(struct sb_broker *broker, uint64_t now, struct sb_actions *actions, int *error);
+/* Deadlines. */
+void sb_tick(struct sb_broker *broker, uint64_t now, struct sb_actions *actions);
+
+const char *sb_state_name(enum sb_state state);
+int sb_find(const struct sb_broker *broker, uint32_t id);
+
+#endif

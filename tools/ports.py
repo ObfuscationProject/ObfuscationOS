@@ -36,8 +36,8 @@ PORTS = ROOT / "ports"
 STATES = {"planned", "builds", "executes"}
 PROFILES = {"i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"}
 REQUIRED = {"name", "version", "archive", "sha256", "license", "depends", "profiles", "state", "build"}
-SYSTEMS = {"musl", "kconfig", "configure", "make", "xmake"}
-RECIPES = {"musl", "kconfig"}
+SYSTEMS = {"musl", "kconfig", "configure", "make", "xmake", "sources"}
+RECIPES = {"musl", "kconfig", "configure"}
 DEFINES = ["-D__linux__=1", "-D__linux=1", "-D__unix__=1", "-D__unix=1"]
 # The Linux personality runs vfork and CLONE_VM|CLONE_VFORK as a
 # copy-on-write fork, so ports keep upstream's vfork calls.
@@ -81,10 +81,18 @@ def validate(ports: dict[str, dict]) -> list[str]:
         for dep in p["depends"]:
             if dep not in ports:
                 errors.append(f"{directory}: unknown dependency {dep}")
+        limit = p.get("download_limit_bytes", FETCH_LIMIT)
+        if type(limit) is not int or not FETCH_LIMIT <= limit <= FETCH_LIMIT_MAX:
+            errors.append(f"{directory}: download_limit_bytes must be an integer from 64 to 256 MiB")
         if p["build"].get("system") not in SYSTEMS:
             errors.append(f"{directory}: unknown build system")
         if p["build"].get("system") == "kconfig" and not (PORTS / directory / str(p["build"].get("config"))).is_file():
             errors.append(f"{directory}: kconfig build needs its config fragment")
+        if p["build"].get("system") == "sources":
+            builder = PurePosixPath(str(p["build"].get("builder")))
+            if builder.is_absolute() or ".." in builder.parts or builder.parts[:1] != ("tools",) or \
+                    not (ROOT / builder).is_file():
+                errors.append(f"{directory}: a sources build names its builder under tools/")
         for patch in p["build"].get("patches", []):
             if PurePosixPath(patch).parts[:1] != ("patches",) or ".." in PurePosixPath(patch).parts or \
                     not (PORTS / directory / patch).is_file():
@@ -204,8 +212,10 @@ def admit_archive(path: Path, port: dict) -> str:
     with tarfile.open(path, "r:*") as archive:
         for member in archive:
             name = PurePosixPath(member.name)
+            # A descriptor may name symlinks it tolerates; extraction skips them.
+            skipped = member.issym() and member.name in port.get("build", {}).get("skip_symlinks", [])
             if (name.is_absolute() or ".." in name.parts or "\\" in member.name or not name.parts or
-                    name.parts[0] != top or not (member.isfile() or member.isdir()) or member.name in seen):
+                    name.parts[0] != top or not (member.isfile() or member.isdir() or skipped) or member.name in seen):
                 raise ValueError(f"unsafe or duplicate {port['name']} archive member: {member.name}")
             seen.add(member.name)
             total += member.size
@@ -222,6 +232,8 @@ def extract(path: Path, directory: Path) -> None:
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
                 continue
+            if member.issym():
+                continue  # admitted only through the descriptor's skip_symlinks
             target.parent.mkdir(parents=True, exist_ok=True)
             with archive.extractfile(member) as source, target.open("xb") as output:
                 shutil.copyfileobj(source, output)
@@ -413,6 +425,165 @@ def build_kconfig(port: dict, args) -> dict:
     return manifest
 
 
+def build_configure(port: dict, args) -> dict:
+    """An autoconf port cross-configured for `<linux_target>` with the musl
+    driver as CC; the descriptor names the make steps, the programs to stage
+    and an optional include directory of Linux UAPI shims (musl ships none)."""
+    from build_musl_probe import admit_musl_build
+    from musl_source import inspect_elf, ppc_frontend, validate_build_path
+    from mips64_softfp import admit as admit_softfp
+    import musl_cc
+    if args.musl_build is None:
+        raise ValueError(f"{port['name']} needs --musl-build with the admitted musl sysroot")
+    musl = args.musl_build.resolve()
+    musl_manifest = admit_musl_build(musl, args.arch)
+    if musl_manifest["mode"] != args.mode:
+        raise ValueError("musl build mode differs from the requested port mode")
+    toolchain = fallback_toolchain(args.toolchain, args.arch)
+    if musl_manifest["tool_sha256"]["gcc"] != toolchain["tool_sha256"]["gcc"]:
+        raise ValueError("port compiler differs from the compiler that built the admitted musl sysroot")
+    frontend = ppc_frontend(args.arch, args.ppc_clang, required=True)
+    if bool(args.softfp_build) != bool(args.softfp_manifest_sha256):
+        raise ValueError("soft-fp build and manifest hash must be supplied together")
+    if (args.arch == "mips64") != bool(args.softfp_build):
+        raise ValueError("MIPS64 ports need --softfp-build; other profiles refuse it")
+    supplements, softfp = [], None
+    if args.softfp_build:
+        archive, runtime = admit_softfp(args.softfp_build, args.softfp_manifest_sha256, args.arch,
+                                        args.mode, Path(toolchain["compiler"]))
+        supplements = [str(archive)]
+        softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": digest(archive),
+                  "profile": runtime["profile"]}
+    recipe = port["build"]
+    patches = [PORTS / port["name"] / patch for patch in recipe.get("patches", [])]
+    include = PORTS / port["name"] / recipe["include"] if recipe.get("include") else None
+    shims = sorted(p for p in include.rglob("*") if p.is_file()) if include else []
+    output = args.out.resolve()
+    if output.exists() or output.is_symlink():
+        raise ValueError(f"output already exists; choose a new --out directory: {output}")
+    validate_build_path(output)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    host_cc = shutil.which("gcc")
+    if host_cc is None:
+        raise ValueError("configure ports need a host gcc for their build-time generators")
+    work = Path(tempfile.mkdtemp(prefix=f".{port['name']}-stage-", dir=output.parent))
+    commands: list[list[str]] = []
+    manifest = {"schema_version": 1, "name": port["name"], "version": port["version"], "license": port["license"],
+                "archive_sha256": port["sha256"], "descriptor_sha256": digest(PORTS / port["name"] / "port.json"),
+                "architecture": args.arch, "mode": args.mode, "toolchain": toolchain, "frontend": frontend,
+                "musl_manifest_sha256": digest(musl / "manifest.json"), "musl_build": str(musl),
+                "compiler_runtime_supplement": softfp, "configure": recipe["configure"],
+                "cppflags": recipe.get("cppflags", []), "configure_cache": recipe.get("configure_cache", {}),
+                "shims": {p.relative_to(PORTS).as_posix(): digest(p) for p in shims},
+                "patches": {p.relative_to(PORTS).as_posix(): digest(p) for p in patches},
+                "linker_script_sha256": digest(LINKER_SCRIPT), "driver_sha256": digest(Path(musl_cc.__file__)),
+                "host_compiler": {"path": host_cc, "sha256": digest(Path(host_cc))},
+                "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
+                "commands": commands, "status": "building", "executed": False, "files": {}, "elf": {},
+                "programs": sorted(recipe["programs"])}
+    env = clean_env()
+    env.update(PATH="/usr/bin:/bin")
+
+    def run(command: list[str], log: str, cwd: Path) -> None:
+        commands.append(command)
+        with (work / log).open("a") as stream:
+            if subprocess.run(command, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=stream,
+                              stderr=subprocess.STDOUT).returncode:
+                raise ValueError(f"{log} failed")
+
+    try:
+        copy = work / port["archive"]
+        shutil.copyfile(args.archive, copy)
+        source = work / "source" / admit_archive(copy, port)
+        extract(copy, work / "source")
+        for patch in patches:
+            run(["patch", "-p1", "--forward", "--batch", "--no-backup-if-mismatch", "-d", str(source),
+                 "-i", str(patch)], "patch.log", work)
+        driver = work / "driver"
+        driver.mkdir()
+        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+        (driver / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
+        shim = driver / "cc"
+        shim.write_text(f'#!/bin/sh\nexec {sys.executable} -B {musl_cc.__file__} {driver / "profile.json"} "$@"\n')
+        shim.chmod(0o755)
+        build = work / "build"
+        build.mkdir()
+        prefix = f"{toolchain['bindir']}/{toolchain['triple']}-"
+        variables = [f"CC={shim}", f"BUILD_CC={host_cc}", f"AR={prefix}ar", f"RANLIB={prefix}ranlib",
+                     f"STRIP={prefix}strip", "CFLAGS=" + ("-g -O2" if args.mode == "debug" else "-O2")]
+        # musl 1.2.5 has lseek64 only as a macro (_LARGEFILE64_SOURCE), so a
+        # descriptor may preset configure's link-test results.
+        cppflags = ([f"-I{include}"] if include else []) + recipe.get("cppflags", [])
+        if cppflags:
+            variables.append("CPPFLAGS=" + " ".join(cppflags))
+        variables += [f"{key}={value}" for key, value in sorted(recipe.get("configure_cache", {}).items())]
+        run(["env", *variables, str(source / "configure"), f"--host={toolchain['linux_target']}",
+             "--build=x86_64-pc-linux-gnu", "--prefix=/usr", *recipe["configure"]], "configure.log", build)
+        for step in recipe["make"]:
+            run(["make", f"-j{args.jobs}", *step], "build.log", build)
+        stage = work / "stage"
+        (stage / "bin").mkdir(parents=True)
+        for name, relative in sorted(recipe["programs"].items()):
+            program = build / relative
+            musl_cc.mark_linux(program, profile)
+            target = stage / "bin" / name
+            # Staged programs are stripped; the build tree keeps the debug ELF.
+            subprocess.run([f"{prefix}strip", "-o", str(target), str(program)], check=True, env=env)
+            musl_cc.mark_linux(target, profile)
+            target.chmod(0o755)
+            manifest["elf"][name] = inspect_elf(target, args.arch)
+        licenses = stage / "share/licenses" / port["name"]
+        licenses.mkdir(parents=True)
+        for license_file in recipe.get("licenses", []):
+            shutil.copy2(source / license_file, licenses / license_file)
+        manifest["status"] = "built-not-executed"
+    except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
+        manifest["status"] = "build-failed"
+        manifest["failure"] = str(exc)
+    finally:
+        for path in sorted((work / "stage").rglob("*")) if (work / "stage").is_dir() else []:
+            if path.is_file():
+                manifest["files"][path.relative_to(work).as_posix()] = digest(path)
+        (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+        work.rename(output)
+    if manifest["status"] != "built-not-executed":
+        raise ValueError(f"{manifest['failure']}; failure record preserved in {output}")
+    return manifest
+
+
+def admit_programs(build: Path, manifest_sha256: str, arch: str, name: str, mode: str | None = None) -> dict:
+    """Admit one finished configure port build (its staged programs) for image staging."""
+    from musl_source import inspect_elf
+    build = build.resolve()
+    path = build / "manifest.json"
+    if not re.fullmatch(r"[0-9a-f]{64}", manifest_sha256 or "") or digest(path) != manifest_sha256:
+        raise ValueError("port build manifest hash mismatch")
+    manifest = json.loads(path.read_text())
+    port = load().get(name, {})
+    if (manifest.get("schema_version") != 1 or manifest.get("name") != name or
+            manifest.get("status") != "built-not-executed" or manifest.get("executed") is not False or
+            manifest.get("architecture") != arch or (mode is not None and manifest.get("mode") != mode) or
+            port.get("build", {}).get("system") != "configure" or manifest.get("version") != port.get("version") or
+            manifest.get("archive_sha256") != port.get("sha256") or
+            manifest.get("programs") != sorted(port["build"]["programs"])):
+        raise ValueError("port build is not a finished build of the pinned descriptor for this profile")
+    files = manifest.get("files")
+    if not isinstance(files, dict):
+        raise ValueError("port build has no file inventory")
+    for relative, expected in files.items():
+        target = build / relative
+        pure = PurePosixPath(relative)
+        if (pure.is_absolute() or ".." in pure.parts or target.is_symlink() or not target.is_file() or
+                digest(target) != expected):
+            raise ValueError("port build artifact mismatch: " + relative)
+    for program in manifest["programs"]:
+        target = build / "stage/bin" / program
+        if f"stage/bin/{program}" not in files or inspect_elf(target, arch) != manifest["elf"].get(program) or \
+                target.read_bytes()[7] != 3:
+            raise ValueError(f"port program {program} differs from its manifest")
+    return manifest
+
+
 def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None) -> dict:
     """Admit one finished kconfig port build for image staging."""
     from musl_source import inspect_elf
@@ -447,6 +618,7 @@ def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None)
 
 
 FETCH_LIMIT = 64 * 1024 * 1024
+FETCH_LIMIT_MAX = 256 * 1024 * 1024
 
 
 FETCH_ATTEMPTS = 3
@@ -473,6 +645,8 @@ def fetch(port: dict, directory: Path, opener=urllib.request.urlopen, pause=time
         if target.is_symlink() or not target.is_file() or digest(target) != port["sha256"]:
             raise ValueError(f"{target} exists and differs from the {port['name']} descriptor pin")
         return target
+    # A descriptor may raise the budget for one large archive (GCC), bounded.
+    limit = port.get("download_limit_bytes", FETCH_LIMIT)
     directory.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, FETCH_ATTEMPTS + 1):
         print(f"[ports] fetching {name} from {url} (attempt {attempt}/{FETCH_ATTEMPTS})", file=sys.stderr)
@@ -482,7 +656,7 @@ def fetch(port: dict, directory: Path, opener=urllib.request.urlopen, pause=time
             with os.fdopen(handle, "wb") as output, opener(url, timeout=60) as response:
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)
-                    if total > FETCH_LIMIT:
+                    if total > limit:
                         raise ValueError(f"{port['name']} archive exceeds the download budget")
                     h.update(chunk)
                     output.write(chunk)
@@ -517,7 +691,9 @@ def build_port(args) -> dict:
     system = port["build"]["system"]
     if system not in RECIPES:
         raise ValueError(f"build system {system} has no recipe yet")
-    return build_musl(port, args) if system == "musl" else build_kconfig(port, args)
+    if system == "musl":
+        return build_musl(port, args)
+    return build_kconfig(port, args) if system == "kconfig" else build_configure(port, args)
 
 
 def main(argv: list[str]) -> int:

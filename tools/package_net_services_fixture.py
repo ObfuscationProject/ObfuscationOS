@@ -24,6 +24,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from build_net_services import PROGRAMS, admit  # noqa: E402
 
 CONFIG = ROOT / "config/netd.conf"
+SUPERVISED = ROOT / "config/services-net.conf"
 
 
 def digest(path: Path) -> str:
@@ -39,6 +40,8 @@ def main() -> int:
     parser.add_argument("--objcopy", type=Path, required=True)
     parser.add_argument("--rescue-root", type=Path, required=True)
     parser.add_argument("--out", type=Path, required=True)
+    parser.add_argument("--supervised", action="store_true",
+                        help="install config/services-net.conf as /etc/services.conf: PID1 supervises netd")
     args = parser.parse_args()
     build = admit(args.net_services_build, args.net_services_manifest_sha256, args.arch, args.mode)
     if not args.objcopy.is_file():
@@ -64,12 +67,20 @@ def main() -> int:
         raise SystemExit("the fixture must not carry /etc/resolv.conf")
     shutil.copyfile(CONFIG, root / "etc/netd.conf")
     (root / "etc/netd.conf").chmod(0o644)
+    if args.supervised:
+        sys.path.insert(0, str(ROOT / "tools"))
+        from service_manifest_config import snapshot as service_config_snapshot  # noqa: E402
+        service_config_snapshot(SUPERVISED)  # the staging validator refuses a malformed manifest
+        shutil.copyfile(SUPERVISED, root / "etc/services.conf")
+        (root / "etc/services.conf").chmod(0o644)
     archive = args.out / "boot.okar"
     subprocess.run([sys.executable, "-B", str(ROOT / "tools/mkarchive.py"), "--root", str(root), "--out", str(archive)],
                    check=True)
     manifest = {"schema": 1, "fixture": "net-services", "architecture": args.arch, "mode": args.mode,
                 "net_services_manifest_sha256": args.net_services_manifest_sha256,
                 "admitted_files": build["files"], "staged": staged, "netd_conf_sha256": digest(CONFIG),
+                "services": "netd" if args.supervised else None,
+                "services_conf_sha256": digest(SUPERVISED) if args.supervised else None,
                 "objcopy_sha256": digest(args.objcopy), "archive_sha256": digest(archive)}
     (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(f"[net-services] packaged {args.arch} programs into {archive}")

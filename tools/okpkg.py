@@ -1,0 +1,478 @@
+#!/usr/bin/env python3
+"""ObfuscationOS package format (decision 0005, docs/PACKAGES.md): host side.
+
+  okpkg.py keygen  --out DIR                         new Ed25519 signing key pair
+  okpkg.py pack    --name N --version V --arch A --layout store|system --root DIR
+                   [--export PATH]... [--summary TEXT] --out FILE.okpkg
+  okpkg.py index   --repo DIR --arch A --serial N --key DIR/signing.key
+                   (writes DIR/INDEX and DIR/INDEX.sig over every DIR/*.okpkg)
+  okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
+  okpkg.py inspect FILE.okpkg                        print the manifest
+
+A package is `OKPKG 1\\n`, `manifest <length>\\n`, the manifest text and the
+file payloads in manifest order. The repository index lists every package
+with its size and SHA-256 and is signed with Ed25519 (RFC 8032); the guest
+tool `pkg` (apps/pkg) trusts a package only through a verified index. This
+module never executes target code.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+
+FORMAT = 1
+MAGIC = b"OKPKG 1\n"
+INDEX_MAGIC = "OKPKGINDEX 1"
+LAYOUTS = ("store", "system")
+# The kernel VFS names are at most 31 bytes (kernel EXT4_DURABLE_WRITER.md).
+COMPONENT_MAX = 31
+PATH_MAX = 200
+NAME = re.compile(r"[a-z0-9][a-z0-9+_-]{0,23}")
+VERSION = re.compile(r"[0-9]{1,5}(\.[0-9]{1,5}){0,3}(-[0-9]{1,4})?")
+ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
+FILE_MODES = (0o755, 0o644, 0o700, 0o600, 0o555, 0o444)
+DIR_MODES = (0o755, 0o700, 0o1777)
+MANIFEST_MAX = 64 * 1024
+FILES_MAX = 256
+
+# --------------------------------------------------------------------------
+# Ed25519 (RFC 8032 section 5.1), pure Python so the host tools need no
+# third-party module. Signing runs on the host only; the guest verifies in C.
+
+_P = 2 ** 255 - 19
+_L = 2 ** 252 + 27742317777372353535851937790883648493
+_D = -121665 * pow(121666, _P - 2, _P) % _P
+_I = pow(2, (_P - 1) // 4, _P)
+
+
+def _recover_x(y: int, sign: int) -> int | None:
+    if y >= _P:
+        return None
+    x2 = (y * y - 1) * pow(_D * y * y + 1, _P - 2, _P)
+    if x2 == 0:
+        return None if sign else 0
+    x = pow(x2, (_P + 3) // 8, _P)
+    if (x * x - x2) % _P:
+        x = x * _I % _P
+    if (x * x - x2) % _P:
+        return None
+    if (x & 1) != sign:
+        x = _P - x
+    return x
+
+
+_GY = 4 * pow(5, _P - 2, _P) % _P
+_G = (_recover_x(_GY, 0), _GY, 1, _recover_x(_GY, 0) * _GY % _P)
+
+
+def _add(a, b):
+    A = (a[1] - a[0]) * (b[1] - b[0]) % _P
+    B = (a[1] + a[0]) * (b[1] + b[0]) % _P
+    C = 2 * a[3] * b[3] * _D % _P
+    D = 2 * a[2] * b[2] % _P
+    E, F, G, H = B - A, D - C, D + C, B + A
+    return (E * F % _P, G * H % _P, F * G % _P, E * H % _P)
+
+
+def _mul(s: int, point):
+    q = (0, 1, 1, 0)
+    while s:
+        if s & 1:
+            q = _add(q, point)
+        point = _add(point, point)
+        s >>= 1
+    return q
+
+
+def _equal(a, b) -> bool:
+    return (a[0] * b[2] - b[0] * a[2]) % _P == 0 and (a[1] * b[2] - b[1] * a[2]) % _P == 0
+
+
+def _compress(point) -> bytes:
+    zinv = pow(point[2], _P - 2, _P)
+    x, y = point[0] * zinv % _P, point[1] * zinv % _P
+    return int.to_bytes(y | ((x & 1) << 255), 32, "little")
+
+
+def _decompress(data: bytes):
+    if len(data) != 32:
+        return None
+    y = int.from_bytes(data, "little")
+    sign = y >> 255
+    y &= (1 << 255) - 1
+    x = _recover_x(y, sign)
+    return None if x is None else (x, y, 1, x * y % _P)
+
+
+def _expand(secret: bytes) -> tuple[int, bytes]:
+    if len(secret) != 32:
+        raise ValueError("an Ed25519 secret key is 32 bytes")
+    h = hashlib.sha512(secret).digest()
+    a = int.from_bytes(h[:32], "little")
+    a &= (1 << 254) - 8
+    a |= 1 << 254
+    return a, h[32:]
+
+
+def public_key(secret: bytes) -> bytes:
+    a, _ = _expand(secret)
+    return _compress(_mul(a, _G))
+
+
+def sign(secret: bytes, message: bytes) -> bytes:
+    a, prefix = _expand(secret)
+    public = _compress(_mul(a, _G))
+    r = int.from_bytes(hashlib.sha512(prefix + message).digest(), "little") % _L
+    big_r = _compress(_mul(r, _G))
+    h = int.from_bytes(hashlib.sha512(big_r + public + message).digest(), "little") % _L
+    return big_r + int.to_bytes((r + h * a) % _L, 32, "little")
+
+
+def verify(public: bytes, message: bytes, signature: bytes) -> bool:
+    if len(public) != 32 or len(signature) != 64:
+        return False
+    a = _decompress(public)
+    r = _decompress(signature[:32])
+    s = int.from_bytes(signature[32:], "little")
+    if a is None or r is None or s >= _L:
+        return False
+    h = int.from_bytes(hashlib.sha512(signature[:32] + public + message).digest(), "little") % _L
+    return _equal(_mul(s, _G), _add(r, _mul(h, a)))
+
+
+def key_id(public: bytes) -> str:
+    """The first 8 bytes of the public key's SHA-256, as 16 hex digits."""
+    return hashlib.sha256(public).hexdigest()[:16]
+
+
+# --------------------------------------------------------------------------
+# Package format
+
+
+def check_path(path: str) -> None:
+    if not path or len(path) > PATH_MAX or path.startswith("/") or path.endswith("/"):
+        raise ValueError(f"invalid package path: {path!r}")
+    for part in path.split("/"):
+        if part in ("", ".", "..") or len(part) > COMPONENT_MAX or not re.fullmatch(r"[A-Za-z0-9._+-]+", part):
+            raise ValueError(f"invalid package path component in {path!r}")
+
+
+def check_identity(name: str, version: str, arch: str, layout: str) -> None:
+    if not NAME.fullmatch(name):
+        raise ValueError(f"invalid package name: {name!r}")
+    if not VERSION.fullmatch(version):
+        raise ValueError(f"invalid package version: {version!r}")
+    if arch not in ARCHES:
+        raise ValueError(f"unknown architecture: {arch!r}")
+    if layout not in LAYOUTS:
+        raise ValueError(f"unknown layout: {layout!r}")
+
+
+def version_key(version: str) -> tuple:
+    if not VERSION.fullmatch(version):
+        raise ValueError(f"invalid package version: {version!r}")
+    base, _, release = version.partition("-")
+    parts = [int(p) for p in base.split(".")]
+    return tuple(parts + [0] * (4 - len(parts))) + (int(release or 0),)
+
+
+def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: list[str],
+         summary: str = "") -> bytes:
+    """Build a package from a staged tree. Directories, regular files and
+    relative symlinks inside the tree are recorded; anything else is refused."""
+    check_identity(name, version, arch, layout)
+    if "\n" in summary or len(summary) > 120:
+        raise ValueError("summary must be one line of at most 120 characters")
+    root = root.resolve()
+    if not root.is_dir():
+        raise ValueError(f"package root is not a directory: {root}")
+    lines = [f"name {name}", f"version {version}", f"arch {arch}", f"layout {layout}"]
+    if summary:
+        lines.append(f"summary {summary}")
+    payload = bytearray()
+    entries = sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix())
+    if len(entries) > FILES_MAX:
+        raise ValueError("package holds too many entries")
+    kinds: dict[str, str] = {}
+    for entry in entries:
+        relative = entry.relative_to(root).as_posix()
+        check_path(relative)
+        mode = entry.lstat().st_mode
+        if stat.S_ISLNK(mode):
+            target = os.readlink(entry)
+            if not _contained(relative, target):
+                raise ValueError(f"package symlinks must be relative and stay inside the package: {relative}")
+            lines.append(f"symlink {relative} {target}")
+            kinds[relative] = "symlink"
+        elif stat.S_ISDIR(mode):
+            if stat.S_IMODE(mode) not in DIR_MODES:
+                raise ValueError(f"unsupported directory mode {stat.S_IMODE(mode):o}: {relative}")
+            lines.append(f"dir {relative} {stat.S_IMODE(mode):04o}")
+            kinds[relative] = "dir"
+        elif stat.S_ISREG(mode):
+            data = entry.read_bytes()
+            file_mode = stat.S_IMODE(mode)
+            if file_mode not in FILE_MODES:
+                raise ValueError(f"unsupported file mode {file_mode:o}: {relative}")
+            lines.append(f"file {relative} {file_mode:04o} {len(data)} {hashlib.sha256(data).hexdigest()}")
+            payload.extend(data)
+            kinds[relative] = "file"
+        else:
+            raise ValueError(f"unsupported package entry: {relative}")
+    if layout == "system" and exports:
+        raise ValueError("system packages have no exports")
+    for export in exports:
+        check_path(export)
+        if not export.startswith("bin/") or export.count("/") != 1 or kinds.get(export) not in ("file", "symlink"):
+            raise ValueError(f"exports name a bin/<command> file of the package: {export}")
+        lines.append(f"export {export}")
+    lines.append("end")
+    manifest = ("\n".join(lines) + "\n").encode("ascii")
+    if len(manifest) > MANIFEST_MAX:
+        raise ValueError("package manifest is too large")
+    return MAGIC + f"manifest {len(manifest)}\n".encode() + manifest + bytes(payload)
+
+
+def _mode(text: str) -> int:
+    return int(text, 8) if re.fullmatch(r"[0-7]{4}", text) else -1
+
+
+def _contained(path: str, target: str) -> bool:
+    """A relative symlink target that stays inside the package tree."""
+    if not target or target.startswith("/") or len(target) > PATH_MAX:
+        return False
+    depth = path.count("/")
+    for part in target.split("/"):
+        if part == "":
+            return False
+        if part == "..":
+            depth -= 1
+            if depth < 0:
+                return False
+        elif part != ".":
+            if not re.fullmatch(r"[A-Za-z0-9._+-]+", part):
+                return False
+            depth += 1
+    return True
+
+
+def parse(blob: bytes) -> dict:
+    """Parse and check a package; the same rules as apps/pkg/format.c."""
+    if not blob.startswith(MAGIC):
+        raise ValueError("not an OKPKG 1 package")
+    rest = blob[len(MAGIC):]
+    header, sep, rest = rest.partition(b"\n")
+    match = re.fullmatch(rb"manifest ([1-9][0-9]{0,5})", header)
+    if not sep or not match or int(match[1]) > MANIFEST_MAX or int(match[1]) > len(rest):
+        raise ValueError("bad package manifest header")
+    size = int(match[1])
+    text = rest[:size].decode("ascii")
+    payload = rest[size:]
+    if not text.endswith("end\n"):
+        raise ValueError("package manifest is not terminated")
+    info: dict = {"entries": [], "exports": [], "summary": ""}
+    offset = 0
+    seen: dict[str, str] = {}
+    ended = False
+    for number, line in enumerate(text.splitlines()):
+        if ended:
+            raise ValueError("data after the manifest end")
+        key, _, value = line.partition(" ")
+        if number < 4:
+            if key != ("name", "version", "arch", "layout")[number]:
+                raise ValueError("manifest must start with name, version, arch, layout")
+            info[key] = value
+            if number == 3:
+                check_identity(info["name"], info["version"], info["arch"], info["layout"])
+            continue
+        if key == "summary" and number == 4:
+            info["summary"] = value
+            continue
+        fields = value.split(" ")
+        if key in ("dir", "file", "symlink"):
+            path = fields[0]
+            check_path(path)
+            if path in seen:
+                raise ValueError(f"duplicate package path: {path}")
+            parent = path.rpartition("/")[0]
+            if parent and seen.get(parent) != "dir":
+                raise ValueError(f"package path precedes its directory: {path}")
+            if info["entries"] and path <= info["entries"][-1]["path"]:
+                raise ValueError("package entries are not sorted")
+        if key in ("dir", "file", "symlink") and info["exports"]:
+            raise ValueError("entries follow the exports")
+        if key == "dir" and len(fields) == 2 and _mode(fields[1]) in DIR_MODES:
+            info["entries"].append({"kind": "dir", "path": fields[0], "mode": int(fields[1], 8)})
+        elif key == "file" and len(fields) == 4 and _mode(fields[1]) in FILE_MODES and re.fullmatch(
+                r"0|[1-9][0-9]{0,9}", fields[2]) and re.fullmatch(r"[0-9a-f]{64}", fields[3]):
+            length = int(fields[2])
+            data = payload[offset:offset + length]
+            if len(data) != length or hashlib.sha256(data).hexdigest() != fields[3]:
+                raise ValueError(f"package payload mismatch: {fields[0]}")
+            info["entries"].append({"kind": "file", "path": fields[0], "mode": int(fields[1], 8), "size": length,
+                                    "sha256": fields[3], "data": data})
+            offset += length
+        elif key == "symlink" and len(fields) == 2 and _contained(fields[0], fields[1]):
+            info["entries"].append({"kind": "symlink", "path": fields[0], "target": fields[1]})
+        elif key == "export" and len(fields) == 1:
+            if info["layout"] != "store" or seen.get(fields[0]) not in ("file", "symlink") or \
+                    not fields[0].startswith("bin/") or fields[0].count("/") != 1:
+                raise ValueError(f"bad export: {fields[0]}")
+            info["exports"].append(fields[0])
+            continue
+        elif key == "end" and not value:
+            ended = True
+            continue
+        else:
+            raise ValueError(f"bad manifest line: {line!r}")
+        seen[fields[0]] = info["entries"][-1]["kind"]
+    if not ended or offset != len(payload):
+        raise ValueError("package payload length differs from its manifest")
+    if len(info["entries"]) > FILES_MAX:
+        raise ValueError("package holds too many entries")
+    return info
+
+
+def package_filename(name: str, version: str) -> str:
+    return f"{name}-{version}.okpkg"
+
+
+def index_text(repo: Path, arch: str, serial: int) -> str:
+    if not 1 <= serial <= 0xFFFFFFFF:
+        raise ValueError("index serial must be a positive 32-bit integer")
+    lines = [INDEX_MAGIC, f"arch {arch}", f"serial {serial}"]
+    packages = sorted(repo.glob("*.okpkg"))
+    if not packages:
+        raise ValueError(f"repository holds no packages: {repo}")
+    seen = set()
+    for path in packages:
+        blob = path.read_bytes()
+        info = parse(blob)
+        if info["arch"] != arch:
+            raise ValueError(f"{path.name}: architecture {info['arch']} differs from the repository's {arch}")
+        if path.name != package_filename(info["name"], info["version"]):
+            raise ValueError(f"{path.name}: file name differs from its manifest identity")
+        if (info["name"], info["version"]) in seen:
+            raise ValueError(f"duplicate package {info['name']} {info['version']}")
+        seen.add((info["name"], info["version"]))
+        lines.append(f"pkg {info['name']} {info['version']} {info['layout']} {path.name} {len(blob)} "
+                     f"{hashlib.sha256(blob).hexdigest()}")
+    lines.append("end")
+    return "\n".join(lines) + "\n"
+
+
+def signature_text(secret: bytes, message: bytes) -> str:
+    public = public_key(secret)
+    return f"ed25519 {key_id(public)} {sign(secret, message).hex()}\n"
+
+
+def read_secret(path: Path) -> bytes:
+    text = path.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        raise ValueError(f"not an okpkg signing key: {path}")
+    return bytes.fromhex(text)
+
+
+def read_public(path: Path) -> bytes:
+    text = path.read_text().strip()
+    if not re.fullmatch(r"[0-9a-f]{64}", text):
+        raise ValueError(f"not an okpkg public key: {path}")
+    return bytes.fromhex(text)
+
+
+def write_index(repo: Path, arch: str, serial: int, secret: bytes) -> dict:
+    text = index_text(repo, arch, serial).encode("ascii")
+    (repo / "INDEX").write_bytes(text)
+    (repo / "INDEX.sig").write_text(signature_text(secret, text))
+    return {"index_sha256": hashlib.sha256(text).hexdigest(), "key_id": key_id(public_key(secret))}
+
+
+def verify_repo(repo: Path, public: bytes) -> list[dict]:
+    text = (repo / "INDEX").read_bytes()
+    sig = (repo / "INDEX.sig").read_text().split()
+    if len(sig) != 3 or sig[0] != "ed25519" or sig[1] != key_id(public) or \
+            not verify(public, text, bytes.fromhex(sig[2])):
+        raise ValueError("repository index signature does not verify")
+    lines = text.decode("ascii").splitlines()
+    if lines[0] != INDEX_MAGIC or lines[-1] != "end":
+        raise ValueError("bad index framing")
+    rows = []
+    for line in lines[3:-1]:
+        _, name, version, layout, filename, size, sha = line.split(" ")
+        blob = (repo / filename).read_bytes()
+        if len(blob) != int(size) or hashlib.sha256(blob).hexdigest() != sha:
+            raise ValueError(f"{filename}: differs from the index")
+        parse(blob)
+        rows.append({"name": name, "version": version, "layout": layout, "file": filename})
+    return rows
+
+
+def keygen(out: Path) -> bytes:
+    out.mkdir(parents=True, exist_ok=False)
+    secret = os.urandom(32)
+    (out / "signing.key").write_text(secret.hex() + "\n")
+    (out / "signing.key").chmod(0o600)
+    public = public_key(secret)
+    (out / "signing.pub").write_text(public.hex() + "\n")
+    return public
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = parser.add_subparsers(dest="command", required=True)
+    p = sub.add_parser("keygen")
+    p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("pack")
+    p.add_argument("--name", required=True)
+    p.add_argument("--version", required=True)
+    p.add_argument("--arch", required=True, choices=ARCHES)
+    p.add_argument("--layout", required=True, choices=LAYOUTS)
+    p.add_argument("--root", type=Path, required=True)
+    p.add_argument("--export", action="append", default=[])
+    p.add_argument("--summary", default="")
+    p.add_argument("--out", type=Path, required=True)
+    p = sub.add_parser("index")
+    p.add_argument("--repo", type=Path, required=True)
+    p.add_argument("--arch", required=True, choices=ARCHES)
+    p.add_argument("--serial", type=int, required=True)
+    p.add_argument("--key", type=Path, required=True)
+    p = sub.add_parser("verify")
+    p.add_argument("--repo", type=Path, required=True)
+    p.add_argument("--pub", type=Path, required=True)
+    p = sub.add_parser("inspect")
+    p.add_argument("package", type=Path)
+    args = parser.parse_args()
+    try:
+        if args.command == "keygen":
+            public = keygen(args.out)
+            print(f"[okpkg] key {key_id(public)}: {args.out}")
+        elif args.command == "pack":
+            blob = pack(args.name, args.version, args.arch, args.layout, args.root, args.export, args.summary)
+            if args.out.exists():
+                raise ValueError(f"output exists: {args.out}")
+            args.out.write_bytes(blob)
+            print(f"[okpkg] {args.out.name}: {len(blob)} bytes {hashlib.sha256(blob).hexdigest()}")
+        elif args.command == "index":
+            result = write_index(args.repo, args.arch, args.serial, read_secret(args.key))
+            print(f"[okpkg] index {result['index_sha256']} signed by {result['key_id']}")
+        elif args.command == "verify":
+            rows = verify_repo(args.repo, read_public(args.pub))
+            print(f"[okpkg] {len(rows)} packages verified")
+        else:
+            info = parse(args.package.read_bytes())
+            print(f"{info['name']} {info['version']} {info['arch']} {info['layout']}")
+            for entry in info["entries"]:
+                print(f"  {entry['kind']} {entry['path']}")
+    except (ValueError, OSError) as error:
+        print(f"okpkg: {error}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

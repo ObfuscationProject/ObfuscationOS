@@ -103,3 +103,49 @@ int lg_scan(const unsigned char *p, size_t n, uint64_t *first, uint64_t *last)
     }
     return 0;
 }
+
+static int lg_config_number(const char *bytes, size_t size, uint64_t low, uint64_t high, uint64_t *value)
+{
+    uint64_t result = 0;
+    if (!size || size > 6 || (size > 1 && bytes[0] == '0')) return -1;
+    for (size_t i = 0; i < size; ++i) {
+        if (bytes[i] < '0' || bytes[i] > '9') return -1;
+        result = result * 10 + (uint64_t)(bytes[i] - '0');
+    }
+    if (result < low || result > high) return -1;
+    *value = result;
+    return 0;
+}
+
+int lg_config_parse(const char *bytes, size_t size, size_t *limit, unsigned *keep)
+{
+    static const char header[] = "OK_LOGD_CONFIG 1\n";
+    uint64_t parsed_limit = LG_LIMIT, parsed_keep = 1, value;
+    int seen_limit = 0, seen_keep = 0;
+    if (size > LG_CONFIG_BYTES || size < sizeof(header) - 1 || memcmp(bytes, header, sizeof(header) - 1) ||
+        bytes[size - 1] != '\n') return -1;
+    for (size_t offset = sizeof(header) - 1; offset < size;) {
+        size_t end = offset;
+        while (bytes[end] != '\n') ++end;
+        const char *line = bytes + offset;
+        size_t length = end - offset;
+        offset = end + 1;
+        for (size_t i = 0; i < length; ++i)
+            if ((unsigned char)line[i] < 32 || (unsigned char)line[i] > 126) return -1;
+        if (!length || line[0] == '#') continue;
+        if (length > 12 && !memcmp(line, "limit-bytes ", 12) && !seen_limit &&
+            !lg_config_number(line + 12, length - 12, 1024, LG_LIMIT, &value)) {
+            parsed_limit = value;
+            seen_limit = 1;
+        } else if (length > 5 && !memcmp(line, "keep ", 5) && !seen_keep &&
+                   !lg_config_number(line + 5, length - 5, 1, LG_KEEP_MAX, &value)) {
+            parsed_keep = value;
+            seen_keep = 1;
+        } else {
+            return -1;
+        }
+    }
+    *limit = (size_t)parsed_limit;
+    *keep = (unsigned)parsed_keep;
+    return 0;
+}

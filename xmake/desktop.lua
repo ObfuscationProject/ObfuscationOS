@@ -1,0 +1,92 @@
+-- WT3.3 desktop applications (docs/DESKTOP_APPS.md): FreeType, HarfBuzz, the
+-- okgui toolkit, wlterm and wledit built by tools/build_desktop.py, the font
+-- subsets, and the hosted model test. With --desktop_build (and the
+-- compositor build) the full maintenance tree, and so rootfs-ext4, carries
+-- them (xmake/targets.lua); default images are unchanged.
+for _, name in ipairs({"desktop_build", "desktop_manifest_sha256"}) do
+    option(name)
+        set_showmenu(true)
+        set_description("Explicit admitted desktop applications build input: " .. name)
+    option_end()
+end
+
+local function run_desktop_tool(tool, command, names, absolute)
+    import("core.base.option")
+    local args = {"-B", path.join(os.projectdir(), tool)}
+    if command then table.insert(args, command) end
+    for _, name in ipairs(names) do
+        local value = option.get(name)
+        if value == true then
+            table.insert(args, "--" .. name)
+        elseif value then
+            table.insert(args, "--" .. name)
+            table.insert(args, absolute[name] and path.absolute(value) or value)
+        end
+    end
+    os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+end
+
+task("desktop-fonts")
+    set_menu {usage = "xmake desktop-fonts --archives=DIR --out=DIR",
+        description = "Subset the pinned Noto fonts with a host build of the pinned HarfBuzz's hb-subset",
+        options = {
+            {nil, "archives", "kv", nil, "Directory with the pinned harfbuzz, noto-sans and noto-sans-mono-cjk files"},
+            {nil, "out", "kv", nil, "New output directory"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        assert(option.get("archives") and option.get("out"), "desktop-fonts requires --archives and --out")
+        run_desktop_tool("tools/build_desktop.py", "fonts", {"archives", "out"}, {archives = true, out = true})
+    end)
+task_end()
+
+task("desktop-build")
+    set_menu {usage = "xmake desktop-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --scanner=DIR --archives=DIR --fonts=DIR --fonts-manifest-sha256=HEX --out=DIR",
+        description = "Build FreeType, HarfBuzz, okgui, wlterm and wledit as static musl programs for one profile without executing them",
+        options = {
+            {nil, "arch", "kv", nil, "Architecture profile"},
+            {nil, "mode", "kv", nil, "debug or release"},
+            {nil, "musl-build", "kv", nil, "Admitted static musl build (xmake port-build --name=musl)"},
+            {nil, "toolchain", "kv", nil, "Explicit cross toolchain directory (the one that built musl)"},
+            {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
+            {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
+            {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
+            {nil, "archives", "kv", nil, "Directory with the pinned archives"},
+            {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
+            {nil, "fonts-manifest-sha256", "kv", nil, "Exact font manifest hash"},
+            {nil, "out", "kv", nil, "New output directory"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "scanner", "archives", "fonts",
+                               "fonts-manifest-sha256", "out"}) do
+            assert(option.get(name), "desktop-build requires --%s", name)
+        end
+        local absolute = {["musl-build"] = true, toolchain = true, ["ppc-clang"] = true, ["softfp-build"] = true,
+                          scanner = true, archives = true, fonts = true, out = true}
+        run_desktop_tool("tools/build_desktop.py", "build", {"arch", "mode", "musl-build", "toolchain", "ppc-clang",
+            "softfp-build", "softfp-manifest-sha256", "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"},
+            absolute)
+    end)
+task_end()
+
+task("desktop-host-test")
+    set_menu {usage = "xmake desktop-host-test --archives=DIR --fonts=DIR --scanner=DIR --output=DIR [--sanitize]",
+        description = "Hosted model test: the toolkit and application unit tests, and wlterm and wledit sessions on the host compositor",
+        options = {
+            {nil, "archives", "kv", nil, "Directory with the pinned archives"},
+            {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
+            {nil, "scanner", "kv", nil, "Host wayland-scanner build"},
+            {nil, "output", "kv", nil, "New evidence directory"},
+            {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        for _, name in ipairs({"archives", "fonts", "scanner", "output"}) do
+            assert(option.get(name), "desktop-host-test requires --%s", name)
+        end
+        run_desktop_tool("tests/desktop/run_host_tests.py", nil, {"archives", "fonts", "scanner", "output", "sanitize"},
+            {archives = true, fonts = true, scanner = true, output = true})
+    end)
+task_end()

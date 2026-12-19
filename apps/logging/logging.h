@@ -23,6 +23,16 @@ size_t lg_record(uint64_t sequence, uint64_t monotonic_ms, const struct ok_ucred
 /* Parse complete records and a syntactically valid incomplete final record.
  * Returns 0 complete, 1 incomplete tail, -1 corruption. */
 int lg_scan(const unsigned char *bytes, size_t size, uint64_t *first, uint64_t *last);
+/* Rotation policy (/etc/logd.conf, docs/PERSISTENT_SERVICES.md):
+ *   OK_LOGD_CONFIG 1
+ *   limit-bytes N     rotate before system.log would exceed N (1024..LG_LIMIT)
+ *   keep N            previous generations: system.prev, system.prev.2 .. N (1..LG_KEEP_MAX)
+ * The defaults (LG_LIMIT, 1) are the original single-generation store. */
+#define LG_KEEP_MAX 8u
+#define LG_CONFIG_PATH "/etc/logd.conf"
+#define LG_CONFIG_BYTES 256u
+int lg_config_parse(const char *bytes, size_t size, size_t *limit, unsigned *keep);
+void lg_store_policy(size_t limit, unsigned keep);
 struct lg_store { int directory, file, ready; uint64_t sequence; struct stat identity; };
 void lg_store_reset(struct lg_store *store);
 int lg_store_open(struct lg_store *store);

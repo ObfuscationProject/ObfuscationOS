@@ -1,0 +1,241 @@
+# Desktop applications (WT3.3)
+
+`feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
+okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
+decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
+`wlfiles`, the log viewer `wllogs` and the Settings window `wlsettings`, as
+separate static musl Wayland clients of the compositor; the display-name
+registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
+fun names opt-in, proper names for platform technology) with its
+`desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0008)
+from one theme header, `lib/gui/theme.h`. Results:
+docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
+workflow: login, network, copy, save, reopen, lock, shut down) needs the
+WT3.5 session services and is not this increment; Tasks follows on the same
+toolkit.
+
+## Processes
+
+```
+ /bin/compositor --runtime-dir /run/wayland --exit-with-client -- CLIENT
+   |  Wayland over AF_UNIX ($XDG_RUNTIME_DIR/wayland-0), wl_shm buffers
+   +-- /bin/wlterm ---- PTY master /dev/ptmx
+   |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
+   +-- /bin/wledit PATH  (durable save: temporary, fsync, rename, directory fsync)
+```
+
+Every program is a static Linux-personality musl executable; the compositor
+holds the seat0 lease. On the durable (ext4) root the compositor needs
+`--runtime-dir` under `/run`: the kernel creates AF_UNIX pathname sockets
+only in its RAM namespace, which `/run` is and the ext4 `/tmp` is not (the
+compositor's default `/tmp/wayland-runtime` works on the boot-archive root
+only).
+
+## okgui (lib/gui)
+
+C11, one header (`gui.h`), no global state:
+
+| File | Content |
+| --- | --- |
+| `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths: 2 for East Asian Wide/Fullwidth (Unicode 15.1 ranges), 0 for combining marks and format controls |
+| `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
+| `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
+| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
+| `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
+| `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
+| `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors |
+| `report.c` | marker lines written with one `write(2)` each |
+
+Widgets dispatch on their kind in one `switch` (a closed set), with no
+per-widget function tables. A window draws a frame only when a redraw was
+requested and the previous frame callback completed, so a client draws at
+most one frame per compositor vblank. Everything except `window.c` is
+independent of Wayland, so the hosted tests and the reference renderer draw
+the same pixels headless.
+
+## Text stack
+
+FreeType is compiled from an explicit source list with a generated
+`ftoption.h` (no zlib, LZW, SVG, environment properties, Mac fonts or
+incremental loading) and `ftmodule.h` (TrueType, CFF, SFNT, PSAux, PSHinter,
+PSNames, smooth). HarfBuzz is the amalgamated `src/harfbuzz.cc`, C++11
+without exceptions, RTTI, thread-safe statics or `__cxa_atexit`, with
+`HB_NO_MT`. The `*-elf` toolchains ship only freestanding libstdc++ headers;
+`tools/desktop/cxx` adds the hosted `<cassert>`, `<cerrno>`, `<cmath>`,
+`<cstdio>`, `<cstring>` and `<cstdlib>` on musl's C headers. The objects need
+no libstdc++ and contain no `.ctors`. On mips64, whose `mips64-elf` libgcc is
+built for another ABI, `tools/desktop/runtime/popcount.c` supplies the two
+popcount helpers HarfBuzz's sets use.
+
+Fonts: `/usr/share/fonts/okgui/NotoSans-Regular-subset.ttf` and
+`NotoSansMonoCJKsc-subset.otf` (names within the kernel's 31-byte path
+component limit), licences under `/usr/share/licenses`, sample text under
+`/usr/share/desktop-apps`. HarfBuzz positions glyphs in its own OpenType
+tables at a 26.6 scale; FreeType rasterizes them. Both compute in integer or
+fixed point on these paths, which is why the guest's frames equal the host
+reference's frames bit for bit on every profile.
+
+## wlterm (apps/gui/terminal)
+
+`wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
+default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
+
+- PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
+  master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
+  with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
+  polled with the Wayland descriptor. EOF or EIO from the master (the slave
+  closed) ends the terminal after `waitpid`.
+- The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
+  charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
+  a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
+  modes, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
+  first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
+  DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
+  hold a code point, width (1, 2, or 0 for the right half of a wide
+  character), colours and attributes; writing over either half of a wide
+  character clears both; a wide character at the last column wraps whole;
+  autowrap uses the pending-wrap rule. 256 lines of scrollback
+  (Shift+PageUp/PageDown) and an alternate screen.
+- Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
+  Backspace DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
+  cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
+- Not yet: combining marks (dropped), 256/true colour (mapped to the
+  default), mouse reporting, selection and clipboard (no
+  `wl_data_device_manager` in the compositor), resizing (the compositor
+  ignores it), key repeat.
+
+## wledit (apps/gui/editor)
+
+`wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
+15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
+a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
+the path field, Ctrl+Q quits (asks once more with unsaved changes), F10
+opens the menu. The core (`editor.c`) is pure; file access goes through
+`editor_io`:
+
+- load: the whole file (at most 1 MiB); a missing file is a new document;
+- save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
+  interrupted save is removed first), written, `fsync`ed and closed, renamed
+  over PATH, then the directory is opened and `fsync`ed. Success is reported
+  only after all of that; a failure keeps the document modified and shows
+  the errno.
+
+Not yet: selection, clipboard, undo, search, line-ending conversion,
+autosave recovery and input methods.
+
+## wlfiles (apps/gui/files)
+
+`wlfiles [--size WxH] [--font-size PX] [--font-dir DIR] [--editor PATH] [DIRECTORY]`,
+560x420: a path field with Up, the directory as a list (folders first, then
+names in byte order, file sizes), a name field and Open, Copy, Rename,
+Delete and Folder buttons, and a status line. Keys: Enter opens (a folder
+navigates, a file starts `wledit FILE` as another client of the same
+compositor), Backspace goes to the parent, F5 copies the selection to the
+name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
+on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
+Ctrl+Q quits. A copy is a durable write (`gui_durable_write`); rename, delete
+and mkdir sync their directory. Copies of folders, recursive deletes,
+progress, undo and a trash are later work. The core (`files.c`) is pure;
+`files_io` carries the list, copy, rename, remove, mkdir and open calls.
+
+## wllogs (apps/gui/logs)
+
+`wllogs [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--source N] [FILE...]`,
+600x420: sources at the left (Kernel log, System log, Previous log, then the
+files named), the newest 400 lines of the source on the right (its last
+8 KiB), and the follow toggle. The kernel log is the first readable of
+`/dev/kmsg`, `/proc/kmsg` and `/tmp/kernel.log`; this kernel has none on the
+ext4 root (it writes `/tmp/kernel.log` into the RAM tree the root covers and
+offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. The system log
+is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
+decoded to sequence, time, PID and payload. Follow mode (on by default,
+Ctrl+F) checks the source's size every interval (okgui's window timer) and
+rereads it when it changed, keeping the newest line in view.
+
+## Display names
+
+Window titles come from the registry (`gui_display_name`) and the chrome
+draws them. Plain names are the default (decision 0009): a fresh install,
+with no settings file, shows "Terminal", "Settings", "Logs". The Settings
+window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
+and the language on segmented toggles, saving each change at once;
+`desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
+the command line. Both replace `/etc/okgui/settings.conf` durably
+(`gui_settings_save`); applications read it at start (docs/NAMING.md).
+Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
+the desktop is plain only: 桌面 / Desktop (decision 0010).
+
+## wlsettings (apps/gui/settings)
+
+`wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x320: the
+display names and the language as segmented toggles (Left/Right or a click
+chooses and saves), a primary Done button, the save result in the status
+bar. The window's title follows the names toggle at once: "Settings" with
+plain names, "Upsettings" with fun names (en); the chrome redraws it and the
+xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
+`OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
+renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
+`frame=... names= locale= focus= digest=`.
+
+## Notes for the compositor
+
+- On the durable root the compositor's default `--runtime-dir
+  /tmp/wayland-runtime` lies on ext4. With kernel
+  `fix/ext4-names-and-sockets` a socket binds there; without it bind fails.
+  Either way the runtime directory belongs under `/run` (the RAM namespace,
+  like Linux's `$XDG_RUNTIME_DIR` on tmpfs): the default should become
+  `/run/wayland` or `$XDG_RUNTIME_DIR`. The desktop gate passes
+  `--runtime-dir /run/wayland`, and for the file manager's session
+  `/tmp/wayland-ext4` to exercise sockets on ext4.
+- Window titles carry display names with spaces and UTF-8 (for example
+  "Text Editor", "文本编辑器"); the compositor's `toplevel=mapped title=...`
+  marker prints them as they are, so its readers match up to ` app_id=`.
+
+## Markers and the reference renderer
+
+The clients report what determines their pixels: wlterm every chunk read
+from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
+file result (`OK_EDIT ev=...`, `OK_EDIT io=...`), and both every presented
+frame with its digest, the input it shows and the keyboard focus its title
+bar shows (`focus=F`); the ready lines carry the display name
+(`title=HEX`) the chrome draws. `tests/desktop/reference.c`
+(host only) replays a session through the same toolkit and application cores
+and recomputes every digest; it also writes the last frame as a PPM. The
+guest gate and the hosted session test compare: client digest = reference
+digest for every frame, the compositor's window digest (its first 64 frames)
+is a client digest, and the window in the QMP screendump (or the hosted
+compositor's frame dump) equals the reference's frame pixel for pixel.
+wlterm also reports the rows that changed in each frame (UTF-8 and the
+columns of wide cells), which the gates read for the screen contents.
+`scripts/desktop_session.py` holds the parsing shared by both harnesses.
+
+## Build and tests
+
+```sh
+python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
+                                                             # wayland, wayland-protocols, pixman, busybox
+xmake desktop-fonts --archives=ARCHIVES --out=FONTS
+xmake desktop-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
+    [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] --scanner=SCANNER --archives=ARCHIVES \
+    --fonts=FONTS --fonts-manifest-sha256=$(sha256sum FONTS/manifest.json | cut -d' ' -f1) --out=DESKTOP
+xmake f -c -y -m debug -a A --systoolchain_dir=STC --kernel_sdk=SDK \
+    --userland_build=BUSYBOX --userland_manifest_sha256=HEX \
+    --compositor_build=COMPOSITOR --compositor_manifest_sha256=HEX \
+    --desktop_build=DESKTOP --desktop_manifest_sha256=HEX
+xmake -y -b distro_image && xmake -y -b rootfs-ext4
+python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out REFERENCE
+python3 scripts/test_desktop_apps.py --arch A --qemu QEMU --kernel build/A/debug/distro/kernel.bin \
+    --rootfs build/A/debug/rootfs.ext4.img --reference REFERENCE --out OUT [--native-profile]
+xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --output=OUT2 [--sanitize]
+```
+
+`--desktop_build` stages `/bin/compositor`, `/bin/wlterm` and `/bin/wledit`
+(symbols and debug sections removed with `objcopy --strip-all`; the admitted
+builds keep them) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
+into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries
+them; default images are unchanged. Model tests (scope=model): the unit tests
+and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan
+and UBSan, and `tests/tools/test_desktop_tools.py` (build configuration,
+pins, code point sets, the shared marker parsing). Guest test
+(scope=hardware, QEMU devices): `scripts/test_desktop_apps.py`.

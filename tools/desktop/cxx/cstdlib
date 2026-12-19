@@ -1,0 +1,4 @@
+/* tools/desktop/cxx/README.md: musl's <stdlib.h> before the freestanding <cstdlib>. */
+#pragma once
+#include <stdlib.h>
+#include_next <cstdlib>

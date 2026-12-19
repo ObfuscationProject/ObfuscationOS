@@ -9,6 +9,7 @@ separate ObfuscationEvidence repository.
 
 | File | Subject |
 | --- | --- |
+| [HOSTED_LIBSTDCXX.md](HOSTED_LIBSTDCXX.md) | Hosted libstdc++ over dynamic musl: C++ programs in the guest on nine profiles |
 | [JOURNALLED_BOOTSTRAP_METADATA.md](JOURNALLED_BOOTSTRAP_METADATA.md) | Journalled bootstrap metadata |
 | [KERNEL_SDK31.md](KERNEL_SDK31.md) | Kernel SDK31 consumer boundary |
 | [KERNEL_SDK32_INIT.md](KERNEL_SDK32_INIT.md) | Kernel SDK32 designated init contract |
@@ -58,6 +59,7 @@ separate ObfuscationEvidence repository.
 | [NOTES_SAVE.md](NOTES_SAVE.md) | Default Notes save behavior |
 | [OBJECT_PRESSURE.md](OBJECT_PRESSURE.md) | Actual userland object-pressure qualification |
 | [SHARED_MUSL_BUILD.md](SHARED_MUSL_BUILD.md) | Shared musl build artifacts |
+| [SHARED_MUSL_LOADER.md](SHARED_MUSL_LOADER.md) | Dynamic musl in the guest: ld.so, dlopen, TLS, cancellation on ten profiles |
 | [SMP_STRESS.md](SMP_STRESS.md) | Concurrent stress on several vCPUs |
 | [STATIC_IPV4_UDP.md](STATIC_IPV4_UDP.md) | Static ARP/IPv4/UDP service |
 | [native-signal-production.md](native-signal-production.md) | Ordinary signal qualification |

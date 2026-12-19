@@ -1,0 +1,103 @@
+unix_io: transfer the rest of a short pread/pwrite instead of failing.
+
+POSIX allows a partial transfer on a regular file; the ObfuscationOS
+recovery image publishes its blank disk as such a file (/disk/vda) and
+transfers one page per call. Licensed like the file it changes.
+
+--- a/lib/ext2fs/unix_io.c
++++ b/lib/ext2fs/unix_io.c
+@@ -179,6 +179,58 @@
+ /*
+  * Here are the raw I/O functions
+  */
++#if defined(HAVE_PREAD64) || defined(HAVE_PREAD)
++/*
++ * POSIX lets pread(2) and pwrite(2) on a regular file transfer fewer bytes
++ * than asked; ObfuscationOS's raw recovery disk does (one page per call).
++ * Transfer the rest instead of failing the block with a short read/write.
++ */
++static ssize_t full_pread(int fd, void *buf, size_t size, ext2_loff_t location)
++{
++	size_t done = 0;
++
++	while (done < size) {
++#ifdef HAVE_PREAD64
++		ssize_t n = pread64(fd, (char *) buf + done, size - done,
++				    location + done);
++#else
++		ssize_t n = pread(fd, (char *) buf + done, size - done,
++				  location + done);
++#endif
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return done ? (ssize_t) done : n;
++		done += n;
++	}
++	return done;
++}
++#endif
++
++#if defined(HAVE_PWRITE64) || defined(HAVE_PWRITE)
++static ssize_t full_pwrite(int fd, const void *buf, size_t size,
++			   ext2_loff_t location)
++{
++	size_t done = 0;
++
++	while (done < size) {
++#ifdef HAVE_PWRITE64
++		ssize_t n = pwrite64(fd, (const char *) buf + done,
++				     size - done, location + done);
++#else
++		ssize_t n = pwrite(fd, (const char *) buf + done,
++				   size - done, location + done);
++#endif
++		if (n < 0 && errno == EINTR)
++			continue;
++		if (n <= 0)
++			return done ? (ssize_t) done : n;
++		done += n;
++	}
++	return done;
++}
++#endif
++
+ static errcode_t raw_read_blk(io_channel channel,
+ 			      struct unix_private_data *data,
+ 			      unsigned long long block,
+@@ -208,7 +260,7 @@
+ 	    (IS_ALIGNED(buf, channel->align) &&
+ 	     IS_ALIGNED(location, channel->align) &&
+ 	     IS_ALIGNED(size, channel->align))) {
+-		actual = pread64(data->dev, buf, size, location);
++		actual = full_pread(data->dev, buf, size, location);
+ 		if (actual == size)
+ 			return 0;
+ 		actual = 0;
+@@ -220,7 +272,7 @@
+ 	     (IS_ALIGNED(buf, channel->align) &&
+ 	      IS_ALIGNED(location, channel->align) &&
+ 	      IS_ALIGNED(size, channel->align)))) {
+-		actual = pread(data->dev, buf, size, location);
++		actual = full_pread(data->dev, buf, size, location);
+ 		if (actual == size)
+ 			return 0;
+ 		actual = 0;
+@@ -347,7 +399,7 @@
+ 	    (IS_ALIGNED(buf, channel->align) &&
+ 	     IS_ALIGNED(location, channel->align) &&
+ 	     IS_ALIGNED(size, channel->align))) {
+-		actual = pwrite64(data->dev, buf, size, location);
++		actual = full_pwrite(data->dev, buf, size, location);
+ 		if (actual == size)
+ 			return 0;
+ 	}
+@@ -358,7 +410,7 @@
+ 	     (IS_ALIGNED(buf, channel->align) &&
+ 	      IS_ALIGNED(location, channel->align) &&
+ 	      IS_ALIGNED(size, channel->align)))) {
+-		actual = pwrite(data->dev, buf, size, location);
++		actual = full_pwrite(data->dev, buf, size, location);
+ 		if (actual == size)
+ 			return 0;
+ 	}

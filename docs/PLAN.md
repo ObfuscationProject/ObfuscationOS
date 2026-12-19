@@ -394,6 +394,28 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
 runtime (`DT_TEXTREL`) and PPC secure-PLT blockers; hosted libstdc++ for
 applications.
 
+First increment (`feat/shared-musl-loader` with kernel `feat/shared-loader-support`,
+notes in [SHARED_MUSL_LOADER](qualification/SHARED_MUSL_LOADER.md)): the gap
+survey against kernel ABI 86; the kernel admits `PT_INTERP` images on ten
+profiles and maps shared objects (`PROT_READ|PROT_EXEC`, past-EOF private
+pages); `xmake shared-musl-tests-build` builds dynamic guest programs against
+a shared musl build; `--shared_musl_build` stages `/usr/lib/libc.so`, the
+loader link and the programs in the full profile; `xmake shared-musl-test`
+runs them in QEMU. On all ten profiles a dynamically linked program, `dlopen`
+with dynamic TLS, threads with deferred cancellation and the
+missing-interpreter control pass. The MIPS `DT_TEXTREL` and PPC secure-PLT
+blockers are resolved by the retained PIC runtimes (no text relocations, no
+W+X loads). Static musl stays the default.
+Hosted libstdc++ (`feat/hosted-libstdcxx`, stacked; notes in
+[HOSTED_LIBSTDCXX](qualification/HOSTED_LIBSTDCXX.md)): libstdc++-v3 from the
+pinned GCC 14.2.0 source against the shared musl, and a C++ guest program
+(exceptions, iostream, `std::thread`, futures) on nine profiles as a dynamic
+ET_EXEC over musl's `libc.so`. i386 is blocked by the `i386-elf` compiler's
+`size_t`/`ptrdiff_t` types; a shared `libstdc++.so` waits for a PIC unwinder
+(SysToolchain 0.2.0). Still open: release mode, dynamic BusyBox. The kernel branch takes module ABI 89 over
+display-input's 88; this branch (merged with main and
+`feat/display-input-drivers`) requires 89 and refuses 84 to 88 and 90.
+
 ### WT3.2 `feat/compositor` (XL)
 
 Wayland compositor (libwayland, xdg-shell, wl_shm, pixman software renderer),
@@ -401,21 +423,158 @@ seat/session manager, greeter, panel. `modules/system-gui` rendering is disabled
 once the compositor reaches the completion marker; renderer tests stay as visual
 fixtures. Depends on WT2.6, WT3.1, WT2.2.
 
+Increments (`feat/compositor`; design and next steps in `docs/COMPOSITOR.md`,
+results in `docs/qualification/COMPOSITOR.md`). Static linking keeps it
+independent of the unmerged WT3.1.
+
+- First (on kernel main 92d4885, module ABI 88): ports `wayland` 1.26.0,
+  `wayland-protocols` 1.50 and `pixman` 0.46.4 (pinned, hash-checked, built
+  by `tools/build_compositor.py` as static musl libraries; host
+  wayland-scanner; libwayland without libffi); `apps/compositor`
+  (wl_compositor, wl_shm, wl_output, wl_seat keyboard and pointer,
+  xdg_wm_base toplevels, pixman composition); `apps/wlprobe`; the compositor
+  fixture image; the hosted model test and the guest gate
+  `scripts/test_compositor.py`, 10/10. The Linux personality lacked seat0,
+  epoll, eventfd, flock, mremap and other calls, bridged by a native
+  `seatbridge` and user-space shims.
+- Second (paired with kernel `feat/linux-desktop-abi`, module ABI 90 over
+  shared-loader-support's 89; this branch requires 90 and refuses 84 to 89
+  and 91): the compositor holds the seat0 lease
+  itself (`apps/compositor/backend_seat0.c`) and runs on the kernel's epoll,
+  eventfd, flock and mremap; `seatbridge`, `lib/epoll-shim` and two
+  libwayland patches are gone; `apps/wlgrow` grows an unsealed wl_shm pool.
+- Third (`feat/compositor-2`, paired with kernel `feat/linux-desktop-abi-2`,
+  inside the same module ABI 90): damage tracking, a software cursor plane and
+  `wl_pointer.set_cursor`, `xdg_popup`, `wl_subcompositor`, server-side
+  decorations with interactive move and resize, an XKB keymap (port
+  `libxkbcommon` 1.7.0 and a staged `xkeyboard-config` 2.43 subset), key
+  repeat on a timerfd in the clients, and libwayland's timerfd and signalfd
+  sources in the compositor; the guest gate checks each feature.
+- Planned (`docs/plans/DESKTOP_SESSION.md`): the greeter, panel and session
+  handoff with WT3.5's `seatd`/`sessiond`, then disabling
+  `modules/system-gui`. Not yet: shared libraries.
+
 ### WT3.3 `feat/desktop-apps` (L)
 
 Terminal (PTY), Files, Editor, Settings, Tasks, Logs as separate processes;
 toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 (login, network, copy, save, reopen, lock, shut down) passes scripted.
 
+- First increment (`feat/desktop-apps`, on `feat/compositor`;
+  docs/DESKTOP_APPS.md, docs/qualification/DESKTOP_APPS.md): the okgui
+  toolkit (label, button, entry, list, scroll view, menu; focus and pointer),
+  FreeType 2.14.3 and HarfBuzz 15.1.0 with subset Noto Sans / Noto Sans Mono
+  CJK SC (decision 0006), `wlterm` (PTY, BusyBox `sh`, VT100/xterm subset,
+  double-width cells) and `wledit` (durable save) as static musl clients.
+  Guest gate on the journalled ext4 root: terminal command output and CJK
+  cells, editor save/reopen across a power cut, every frame equal to the
+  hosted reference renderer.
+- Second increment: `wlfiles` (browse, open in wledit, copy, rename,
+  delete, mkdir on the durable root), `wllogs` (kernel log when readable,
+  logd's decoded service log, files; follow mode) and the display-name
+  registry (docs/NAMING.md, decision 0007) with `desktop-settings`; guest
+  gate on ten profiles with kernel `fix/ext4-names-and-sockets` (57-byte
+  names and a compositor socket on ext4).
+- Third increment: the 朱印夜墨 look from one theme header
+  (docs/design/ART_DIRECTION.md, decision 0008), client chrome with focus,
+  and `wlsettings`; the gate locks the look by digest and theme pixels on
+  ten profiles.
+- Fourth increment (decision 0009): plain names by default, fun names
+  opt-in in Settings, proper names only for platform technology (纯血,
+  混血层; 马良 reserved); guest gate on ten profiles.
+- Fifth increment (decision 0010): root names after HarmonyOS (葫芦 / LArk
+  for Ark: 葫芦UI / LArkUI, 葫芦编译器 / LArk Compiler; 哄蒙内核 /
+  Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
+  just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame
+  callback pending when a window closes); guest gate on ten profiles.
+- Remaining: Tasks; a serif CJK title face; a kernel log read interface
+  (kernel); compositor decorations, background and wallpaper on the same
+  tokens; clipboard, selection, IME and
+  an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
+  the scripted novice workflow, which needs WT3.5 sessions.
+
 ### WT3.4 `feat/packages-installer` (L)
 
 Package format and repository, installer and recovery image, update rollback.
+
+Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, then
+kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
+[qualification/PACKAGES](qualification/PACKAGES.md)):
+- `OKPKG 1` packages (text manifest with per-file SHA-256, then the payload)
+  in local repositories whose `INDEX` is Ed25519-signed and carries a serial
+  (replays of older indexes are refused); `tools/okpkg.py` is the host
+  reference and signer, `lib/okpkg` the C parser and verifier.
+- `pkg` (static musl, `apps/pkg`) unpacks store packages under
+  `/var/pkg/store/NAME/VERSION`, switches versions by renaming the `cur`
+  symlink inside a recorded transaction, keeps `prev` for `rollback`, and
+  `recover` rolls an interrupted switch back or forward; `--packages_build`
+  stages pkg, its key and the gate repositories (`tools/build_packages.py`).
+- `recovery_image` (`OS_RECOVERY_TARGET`) boots the rescue tree with pkg and a
+  signed recovery repository and mounts the disk at `/target`; `pkg
+  bootstrap` lays the base system package down on an empty journalled
+  volume, which the ordinary kernel then boots.
+- Exit evidence (OS d8fb9cc, QEMU 10.2 TCG, debug): on all ten profiles the
+  package gate (install from a local repository onto the durable root, a
+  power cut, upgrade, rollback, refused tampered and replayed indexes, and
+  recovery of switches interrupted before and after the commit point; six
+  boots, `e2fsck -fn` clean after each) and the installer gate (recovery
+  image bootstrap onto a blank volume, then the ordinary kernel boots the
+  installed root) pass; hosted model tests 19/19.
+- Round 2 (kernel main 92d4885, module ABI 88, after merging OS main and
+  `feat/display-input-drivers`): the guest e2fsprogs port (`ports/e2fsprogs`,
+  mke2fs and e2fsck on ten profiles) lets the recovery image format a zeroed
+  disk itself (`/disk/vda`, `pkg format`); halt seals the recovery image's
+  `/target` and flushes its raw disk, so every installer boot ends with a
+  clean halt; oksh finds installed commands in `/usr/pkg/bin`. Exit evidence
+  at e09c79b: the package gate (6 boots) and the guest-format installer gate
+  (3 boots, clean halts) pass on all ten profiles; hosted 20/20 and the OS
+  hosted suite module by module.
+- Open: dependencies, configuration outside the store, network
+  repositories, key custody and rotation, partitioning, a run-time mount
+  after formatting (installing takes a reboot), and why a used UDP socket
+  keeps the kernel's halt refused on ppc and loongarch64 (avoided by
+  `pkg format`; see the qualification note).
 
 ### WT3.5 `feat/services-complete` (M)
 
 `devd`, `seatd`, `sessiond`, `netd` integration; log rotation; generic shutdown
 backends (ACPI, PSCI, SBI, board) on ten profiles replacing the x86_64-only
 PC/8042 and PIIX4 backends.
+
+Status (`feat/services-complete`, validated on kernel main 92d4885 at module
+ABI 88; with kernel `feat/platform-power` it requires module ABI 91 over
+linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
+[SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
+
+- Shutdown backends (round 1, kernel main): blocked on the kernel. The final power action is the
+  kernel's (`ok::arch::TerminalBackend`, compiled in; no module hook), and
+  only x86_64 has opt-in PC/8042 and PIIX4 backends. The OS gate
+  `scripts/test_power_actions.py` passes poweroff (QEMU exit 0) and reboot
+  (second boot of the same disk) with those opt-ins and, on every profile
+  without a backend, shows the clean EOPNOTSUPP refusal and a sealed root.
+  The per-profile mechanisms and missing kernel primitives are listed in
+  the qualification note.
+- `seatd` (seat0 lease broker with forced revocation), `sessiond` (sessions
+  bound to kernel session IDs, runtime directories, seat activation through
+  seatd) and their clients: [SEAT_SESSION](SEAT_SESSION.md), including the
+  compositor's client contract.
+- `devd` (device inventory with hot changes by rescan, `/dev` policy with
+  recorded results): [DEVICE_MANAGER](DEVICE_MANAGER.md).
+- netd under PID1 in the net-services fixture (`--net_services_supervised`,
+  `config/services-net.conf`), restart through PID1 re-acquiring the lease.
+- logd rotation generations (`/etc/logd.conf`); qualified on the retained
+  mounted-metadata lane, because the durable writer does not implement
+  `OK_SYS_SYNC_PERSISTENT`, so logd cannot start on the default root.
+- Round 2 (kernel branches from main 92d4885, unmerged): `fix/module-load-credentials`
+  (load_module needs an effective root), `fix/durable-persistent-sync`
+  (persistent sync on the durable root: the logd gate passes 10/10 on the
+  default root) and `feat/platform-power` (power-off and reset on all ten
+  profiles: the power gate passes 10/10, QEMU exiting by itself and reboot
+  booting the same disk); `tools/kernel_sdk.py` admits the backend names.
+- Remaining: login registering with sessiond, netd and the resolver in the
+  console-login product manifest, per-service output collection, the seat0
+  broker revoke, lease query and node access control, the devd event
+  channel, and the round-2 kernel branches merging.
 
 ## P4
 

@@ -10,6 +10,13 @@ for _, name in ipairs({"net_services_build", "net_services_manifest_sha256"}) do
     option_end()
 end
 
+-- The fixture's PID1 supervises netd (config/services-net.conf, WT3.5).
+option("net_services_supervised")
+    set_default(false)
+    set_showmenu(true)
+    set_description("Net-services fixture: PID1 supervises netd instead of starting only the console")
+option_end()
+
 task("net-services-build")
     set_menu {usage = "xmake net-services-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --out=DIR",
         description = "Build the static musl network programs for one profile without executing them",
@@ -68,7 +75,7 @@ target("net-services-fixture-archive")
             "--net-services-build", path.absolute(build), "--net-services-manifest-sha256", pin,
             "--objcopy", path.join(toolchain, "bin", services_spec.triple .. "-objcopy"),
             "--rescue-root", path.join(services_build, "rootfs-rescue"),
-            "--out", services_package})
+            "--out", services_package, get_config("net_services_supervised") and "--supervised" or nil})
     end)
 target_end()
 

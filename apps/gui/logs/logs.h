@@ -1,0 +1,68 @@
+/*
+ * The log viewer's core (WT3.3): log sources, their decoded lines, follow
+ * mode and the okgui widgets, independent of Wayland and of the file system
+ * (`logs_io`), so the hosted reference renderer replays what the guest read.
+ *
+ * Sources: the kernel log (the first readable of /dev/kmsg, /proc/kmsg and
+ * /tmp/kernel.log), the service log /var/log/system.log and its rotated
+ * /var/log/system.prev (logd's OKLR1 records, apps/logging/protocol.c, are
+ * decoded), and files named on the command line (plain text).
+ */
+#ifndef OK_LOGS_H
+#define OK_LOGS_H
+
+#include <stddef.h>
+
+#include "gui.h"
+
+#define LOGS_MAX_SOURCES 8
+#define LOGS_MAX_LINES 400
+#define LOGS_TAIL_BYTES 8192u
+
+typedef struct logs_io {
+    /* 0 or an errno value. */
+    int (*size)(void *context, const char *path, unsigned long long *size);
+    /* The last LOGS_TAIL_BYTES bytes (or all of a shorter file), malloc'd. */
+    int (*read)(void *context, const char *path, char **data, size_t *length);
+    void *context;
+} logs_io;
+
+typedef struct logs_source {
+    char label[64];
+    char paths[3][128]; /* alternatives, first readable wins */
+    int path_count;
+    int decode; /* OKLR1 records */
+} logs_source;
+
+typedef struct logs_app {
+    gui_ui ui;
+    gui_fontset *fonts;
+    gui_chrome *chrome; /* title bar and status bar (NULL: not drawn) */
+    logs_io io;
+    int width, height;
+    gui_widget *follow_button, *reload_button, *title, *sources, *text, *status;
+    logs_source source_list[LOGS_MAX_SOURCES];
+    int source_count, current, follow;
+    char *lines[LOGS_MAX_LINES];
+    int line_count;
+    unsigned long long size;
+    int known_size;
+    char path[128];
+    int quit;
+    int last_selected;
+} logs_app;
+
+int logs_init(logs_app *app, gui_fontset *fonts, gui_chrome *chrome, const logs_io *io, int width, int height);
+void logs_free(logs_app *app);
+int logs_add_file(logs_app *app, const char *path);
+void logs_select(logs_app *app, int source);
+void logs_tick(logs_app *app);
+void logs_key(logs_app *app, const gui_key *key);
+void logs_pointer_button(logs_app *app, int x, int y, unsigned button, int pressed);
+void logs_wheel(logs_app *app, int x, int y, int steps);
+void logs_draw(logs_app *app, gui_canvas *canvas);
+/* Decode one line for display: an OKLR1 record or OKLB1 checkpoint of logd,
+ * else the text itself. Returns the length written to out. */
+size_t logs_decode_line(const char *line, size_t length, char *out, size_t capacity);
+
+#endif

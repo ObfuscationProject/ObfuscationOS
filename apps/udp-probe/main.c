@@ -95,8 +95,30 @@ static void check_source(const struct ok_sockaddr_in *source, unsigned int lengt
           "source-address");
 }
 
-int main(void)
+/* `udp-probe open-close` opens a socket and closes it (libuuid's MAC lookup
+ * does no more); `udp-probe send-close` also sends one datagram to the static
+ * peer. Without a link the socket is refused. Either leaves a configured link
+ * behind, which a later `service-ctl halt` must retire
+ * (scripts/test_halt_after_udp.py). The probe always exits 0. */
+static int socket_close(const char *mode, int send)
 {
+    long fd = ok_syscall3(OK_SYS_SOCKET, OK_AF_INET, OK_SOCK_DGRAM, 0);
+    if (fd < 0) {
+        printf("OK_NATIVE_UDP mode=%s socket=%ld\n", mode, fd);
+        return 0;
+    }
+    const char request[] = "HALT";
+    long sent = send ? ok_syscall6(OK_SYS_SENDTO, fd, (long)request, 4, 0, (long)&peer, sizeof(peer)) : 0;
+    long closed = close((int)fd);
+    printf("OK_NATIVE_UDP mode=%s socket=pass sent=%ld close=%ld\n", mode, sent, closed);
+    return 0;
+}
+
+int main(int argc, char **argv)
+{
+    if (argc == 2 && strcmp(argv[1], "open-close") == 0) return socket_close("open-close", 0);
+    if (argc == 2 && strcmp(argv[1], "send-close") == 0) return socket_close("send-close", 1);
+    check(argc == 1, "usage");
     marker("OK_NATIVE_UDP profile=" OK_NATIVE_UDP_MODE " arch=" OK_NATIVE_UDP_ARCH "\n");
     long blocking = ok_syscall3(OK_SYS_SOCKET, OK_AF_INET, OK_SOCK_DGRAM, 0);
     check(blocking >= 3, "blocking-admission");

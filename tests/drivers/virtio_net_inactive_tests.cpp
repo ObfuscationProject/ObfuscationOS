@@ -1,5 +1,6 @@
 #include "drivers/virtio/net.hpp"
 #include <ok/arch/clock.hpp>
+#include <ok/interrupt/platform.hpp>
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
@@ -20,6 +21,21 @@ Result<u64> monotonic_nanoseconds()
     ++clock_calls;
     return Status::not_initialized("hosted inactive-device test has no device clock");
 }
+}
+// The kernel's platform interrupt service, which an inactive device must not
+// reach: every entry counts a call the test requires to stay zero.
+namespace ok::interrupt
+{
+usize irq_calls{};
+bool platform_irqs_started() { ++irq_calls; return false; }
+Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void *) { ++irq_calls; return Status::unsupported(); }
+usize drain_platform_irqs() { ++irq_calls; return 0; }
+bool wait_for_line(IrqLine) { ++irq_calls; return false; }
+void drive_events(EventSource) { ++irq_calls; }
+void post_event(EventSource) { ++irq_calls; }
+void count_device_wait(DeviceWait, bool) { ++irq_calls; }
+Result<PlatformLine> virtio_mmio_line(usize) { ++irq_calls; return Status::unsupported(); }
+Result<PlatformLine> pci_intx_line(u8, u8, u8) { ++irq_calls; return Status::unsupported(); }
 }
 int main()
 {
@@ -44,8 +60,9 @@ int main()
         check(device.poll_receive(0).status().code() == ok::StatusCode::invalid_argument);
         check(device.poll_receive(9).status().code() == ok::StatusCode::invalid_argument);
         check(device.receive_pending() == 0 && device.receive_credit() == 0);
+        check(device.shutdown_preflight().ok());
         check(device.stop().code() == ok::StatusCode::not_initialized);
-        check(!device.active() && device.transmit_credit() == 0 && !clock_calls);
+        check(!device.active() && device.transmit_credit() == 0 && !clock_calls && !ok::interrupt::irq_calls);
     }
     std::printf("NET_INACTIVE_PASS scope=hosted-inactive-production checks=%zu clock_calls=%zu\n", checks, clock_calls);
 }
