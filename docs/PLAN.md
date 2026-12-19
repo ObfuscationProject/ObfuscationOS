@@ -541,6 +541,41 @@ kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES
 backends (ACPI, PSCI, SBI, board) on ten profiles replacing the x86_64-only
 PC/8042 and PIIX4 backends.
 
+Status (`feat/services-complete`, validated on kernel main 92d4885 at module
+ABI 88; with kernel `feat/platform-power` it requires module ABI 91 over
+linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
+[SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
+
+- Shutdown backends (round 1, kernel main): blocked on the kernel. The final power action is the
+  kernel's (`ok::arch::TerminalBackend`, compiled in; no module hook), and
+  only x86_64 has opt-in PC/8042 and PIIX4 backends. The OS gate
+  `scripts/test_power_actions.py` passes poweroff (QEMU exit 0) and reboot
+  (second boot of the same disk) with those opt-ins and, on every profile
+  without a backend, shows the clean EOPNOTSUPP refusal and a sealed root.
+  The per-profile mechanisms and missing kernel primitives are listed in
+  the qualification note.
+- `seatd` (seat0 lease broker with forced revocation), `sessiond` (sessions
+  bound to kernel session IDs, runtime directories, seat activation through
+  seatd) and their clients: [SEAT_SESSION](SEAT_SESSION.md), including the
+  compositor's client contract.
+- `devd` (device inventory with hot changes by rescan, `/dev` policy with
+  recorded results): [DEVICE_MANAGER](DEVICE_MANAGER.md).
+- netd under PID1 in the net-services fixture (`--net_services_supervised`,
+  `config/services-net.conf`), restart through PID1 re-acquiring the lease.
+- logd rotation generations (`/etc/logd.conf`); qualified on the retained
+  mounted-metadata lane, because the durable writer does not implement
+  `OK_SYS_SYNC_PERSISTENT`, so logd cannot start on the default root.
+- Round 2 (kernel branches from main 92d4885, unmerged): `fix/module-load-credentials`
+  (load_module needs an effective root), `fix/durable-persistent-sync`
+  (persistent sync on the durable root: the logd gate passes 10/10 on the
+  default root) and `feat/platform-power` (power-off and reset on all ten
+  profiles: the power gate passes 10/10, QEMU exiting by itself and reboot
+  booting the same disk); `tools/kernel_sdk.py` admits the backend names.
+- Remaining: login registering with sessiond, netd and the resolver in the
+  console-login product manifest, per-service output collection, the seat0
+  broker revoke, lease query and node access control, the devd event
+  channel, and the round-2 kernel branches merging.
+
 ## P4
 
 M10 ext4 feature matrix, M11 physical reference machines, M12 ledger closure and

@@ -93,6 +93,18 @@ exclusively and persists its checkpoint plus directory before appending.
 Rename and create are separate transactions. Two files retain at most 16 KiB;
 older acknowledged records deliberately expire through rotation.
 
+WT3.5 adds an optional rotation policy, `/etc/logd.conf` (root-owned, not
+writable by group or others; a malformed file stops logd):
+`OK_LOGD_CONFIG 1`, `limit-bytes N` (1024..8192) and `keep N` (1..8). With
+`keep` above 1, each rotation first shifts `system.prev.(K-1)` to
+`system.prev.K` down to `system.prev` to `system.prev.2` (a missing
+generation is skipped, the oldest is replaced, the directory is synced after
+each rename), then renames current over previous as before. Startup still
+inspects only `system.log` and `system.prev`; older generations are archive
+only. Without the file (the default and the console-login product), the
+store and its system-call sequence are unchanged. See
+[SERVICES_COMPLETE](SERVICES_COMPLETE.md) for the hosted and guest results.
+
 Startup checks at most two bounded files and recovers the largest complete
 sequence/checkpoint. Missing current with valid previous creates current;
 both missing initializes sequence 0. A valid incomplete final record is

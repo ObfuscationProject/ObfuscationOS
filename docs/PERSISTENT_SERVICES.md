@@ -47,3 +47,24 @@ Hosted parser, loader, actor and packaging controls do not qualify guest
 execution. Fresh exact SDK-only production builds and config-driven QEMU
 workflows are separate gates. No full M7, authenticated service IPC, durable
 configuration update, Internet networking, desktop or physical claim follows.
+
+## WT3.5 services
+
+The production PID1 (`apps/init/native_supervisor.c`) runs these manifests;
+each new service is a native notify service whose readiness is a listening
+socket or a first published state:
+
+| Service | Program | Readiness | Document |
+| --- | --- | --- | --- |
+| `devd` | `/bin/devd` | first inventory published in `/run/devd/devices` | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
+| `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
+| `sessiond` | `/bin/sessiond` | `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
+| `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
+| `netd` | `/bin/netd` (static musl) | simple: PID1's fixed 3 s readiness bound is shorter than a DHCP exchange with retransmissions; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
+
+A desktop manifest orders them `devd`, `seatd` (after devd), `sessiond`
+(after seatd), then the console or greeter; scripts/test_session_devices.py
+uses exactly that graph. The console must not depend on a service an
+operator restarts: `service-ctl restart` restarts dependents, so
+`config/services-net.conf` keeps the console independent of netd. With eight
+services the graph capacity (`SG_CAPACITY`) is full.
