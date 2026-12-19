@@ -28,6 +28,15 @@
  *   OK_INPUT_CLIENT scope=hardware device=NAME type=2 code=C value=V input=pass blocking=0      (pointers)
  *   OK_INPUT_CLIENT device=NAME input=timeout                  (a device that delivered nothing)
  *   OK_SEAT_CLIENT waiting_revoke
+ *
+ * --input-burst=N (scripts/test_input_burst.py) replaces steps 2-5: with the
+ * lease held it reads N key events from the keyboards, spinning
+ * --input-busy-us=U microseconds of CPU after each read (a client busy
+ * rendering), and reports them in arrival order with each device's drop
+ * counter and the most records one read returned, then releases the lease.
+ * Each read asks for --input-read-events=R records (1-512, default 16):
+ *   OK_INPUT_BURST ready devices=N
+ *   OK_INPUT_BURST keys=N device=NAME sequence=CODE:VALUE,... dropped=D queued=Q elapsed_ms=T max_read=M
  *   OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass   (or release=pass)
  */
 #include <errno.h>
@@ -317,6 +326,121 @@ static int read_input(long wait_ms)
     return 0;
 }
 
+static long elapsed_ms(const struct timespec *start)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return (long)(now.tv_sec - start->tv_sec) * 1000 + (now.tv_nsec - start->tv_nsec) / 1000000;
+}
+
+static size_t append_number(char *out, size_t used, unsigned value)
+{
+    char digits[12];
+    int count = 0;
+    do
+        digits[count++] = (char)('0' + value % 10);
+    while ((value /= 10) != 0);
+    while (count)
+        out[used++] = digits[--count];
+    return used;
+}
+
+static void spin_us(long microseconds)
+{
+    struct timespec start, now;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    do
+        clock_gettime(CLOCK_MONOTONIC, &now);
+    while ((now.tv_sec - start.tv_sec) * 1000000L + (now.tv_nsec - start.tv_nsec) / 1000 < microseconds);
+}
+
+#define BURST_READ_MAX 512
+
+static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
+{
+    char path[24];
+    struct input inputs[MAX_INPUTS];
+    int count = 0;
+    for (int index = 0; index < MAX_INPUTS; ++index) {
+        memcpy(path, "/dev/input/event", 16);
+        path[16] = (char)('0' + index);
+        path[17] = '\0';
+        inputs[index].fd = open(path, O_RDONLY | O_NONBLOCK);
+        if (inputs[index].fd < 0)
+            continue;
+        memset(&inputs[index].info, 0, sizeof(inputs[index].info));
+        inputs[index].info.size = sizeof(inputs[index].info);
+        if (ioctl(inputs[index].fd, OK_INPUT_IOC_GET_INFO, &inputs[index].info) != 0)
+            return fail("input-info");
+        if (!((inputs[index].info.capabilities >> OK_INPUT_TYPE_KEY) & 1) ||
+            ((inputs[index].info.capabilities >> OK_INPUT_TYPE_REL) & 1)) {
+            close(inputs[index].fd);
+            inputs[index].fd = -1;
+            continue;
+        }
+        ++count;
+    }
+    printf("OK_INPUT_BURST ready devices=%d\n", count);
+    static char sequence[8192];
+    size_t used = 0;
+    int keys = 0, source = -1;
+    long max_read = 0;
+    static struct ok_input_event events[BURST_READ_MAX];
+    struct timespec start;
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    while (keys < wanted && elapsed_ms(&start) < wait_ms) {
+        struct pollfd watch[MAX_INPUTS];
+        int map[MAX_INPUTS], watched = 0;
+        for (int index = 0; index < MAX_INPUTS; ++index)
+            if (inputs[index].fd >= 0) {
+                watch[watched] = (struct pollfd){inputs[index].fd, POLLIN, 0};
+                map[watched++] = index;
+            }
+        if (poll(watch, (nfds_t)watched, 200) < 0)
+            return fail("burst-poll");
+        for (int at = 0; at < watched; ++at) {
+            if (!(watch[at].revents & POLLIN))
+                continue;
+            ssize_t got = read(inputs[map[at]].fd, events, (size_t)read_events * sizeof(events[0]));
+            if (got < 0 && errno != EAGAIN)
+                return fail("burst-read");
+            if (got / (ssize_t)sizeof(events[0]) > max_read)
+                max_read = (long)(got / (ssize_t)sizeof(events[0]));
+            for (ssize_t item = 0; item < got / (ssize_t)sizeof(events[0]); ++item) {
+                if (events[item].type != OK_INPUT_TYPE_KEY)
+                    continue;
+                if (source < 0)
+                    source = map[at];
+                if (map[at] != source || keys >= wanted)
+                    continue;
+                if (used + 16 < sizeof(sequence)) {
+                    if (keys)
+                        sequence[used++] = ',';
+                    used = append_number(sequence, used, events[item].code);
+                    sequence[used++] = ':';
+                    used = append_number(sequence, used, (unsigned)events[item].value);
+                    sequence[used] = '\0';
+                }
+                ++keys;
+            }
+            if (got > 0 && busy_us > 0)
+                spin_us(busy_us);
+        }
+    }
+    struct ok_input_device_info info;
+    memset(&info, 0, sizeof(info));
+    info.size = sizeof(info);
+    if (source >= 0 && ioctl(inputs[source].fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
+        return fail("burst-info");
+    printf("OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u queued=%u elapsed_ms=%ld max_read=%ld\n", keys,
+           source >= 0 ? info.name : "-", used ? sequence : "-", (unsigned)info.dropped, (unsigned)info.queued,
+           elapsed_ms(&start), max_read);
+    for (int index = 0; index < MAX_INPUTS; ++index)
+        if (inputs[index].fd >= 0)
+            close(inputs[index].fd);
+    return 0;
+}
+
 static int await_revocation(int seat, struct display *display)
 {
     uint64_t sequence = 0;
@@ -341,11 +465,17 @@ static int await_revocation(int seat, struct display *display)
 
 int main(int argc, char **argv)
 {
-    long wait_ms = 15000;
-    int revoke = 1;
+    long wait_ms = 15000, busy_us = 0;
+    int revoke = 1, burst = 0, read_events = 16;
     for (int index = 1; index < argc; ++index) {
+        if (strncmp(argv[index], "--input-burst=", 14) == 0)
+            burst = atoi(argv[index] + 14);
+        if (strncmp(argv[index], "--input-busy-us=", 16) == 0)
+            busy_us = atoi(argv[index] + 16);
         if (strncmp(argv[index], "--input-wait-ms=", 16) == 0)
             wait_ms = atoi(argv[index] + 16);
+        if (strncmp(argv[index], "--input-read-events=", 20) == 0)
+            read_events = atoi(argv[index] + 20);
         if (strcmp(argv[index], "--no-revoke") == 0)
             revoke = 0;
     }
@@ -359,6 +489,16 @@ int main(int argc, char **argv)
     if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
         return fail("acquire");
     printf("OK_SEAT_CLIENT lease=pass generation=%lu\n", (unsigned long)lease.generation);
+    if (burst > 0) {
+        if (read_events < 1 || read_events > BURST_READ_MAX)
+            return fail("input-read-events");
+        if (input_burst(burst, busy_us, wait_ms, read_events) != 0)
+            return 1;
+        if (ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
+            return fail("release");
+        printf("OK_SEAT_CLIENT release=pass\n");
+        return 0;
+    }
 
     static const char *paths[MAX_DISPLAYS] = {"/dev/display0", "/dev/display1", "/dev/display2", "/dev/display3"};
     struct display displays[MAX_DISPLAYS];

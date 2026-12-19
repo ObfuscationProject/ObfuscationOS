@@ -48,7 +48,7 @@ limits listed below keep the complete BusyBox test suite from running.
 | `execve` copies at most 16 argv and 16 envp strings, each under 256 bytes | `xargs` with long input and any long environment variable fail | Patch 0002 keeps the test harness within it |
 | `execve` of a non-ELF file returns EINVAL, not ENOEXEC; no `#!` | `./script` fails; ash's ENOEXEC fallback never runs | Scripts start as `sh script`; patch 0001 |
 | The ext4 writer caches at most 128 inodes per mount and never evicts | After about 110 new files every lookup, create and exec returns ENOMEM | Patch 0003; the gate runs 13 applets per boot |
-| Path components of 32 bytes or more return ENAMETOOLONG | Old-style test output files and two test directories fail | Reviewed failures in the gate plan |
+| Path components of 32 bytes or more returned ENAMETOOLONG before kernel module ABI 92 (`fix/ext4-names-and-sockets`: 255-byte names on ext4) | Old-style test output files failed; they pass on the ext4 root since ABI 92 | The seven old-style entries left the gate plan with ABI 93; the two test directories remain a reviewed failure |
 | No device nodes (`/dev/zero`, `/dev/null`) | Tests reading `/dev/zero` fail; `>/dev/null` creates a file | Reviewed failure |
 | `CLONE_VM\|CLONE_VFORK` returns ENOSYS | `vfork`, `posix_spawn`, `system`, `popen` fail | Ports build with `-Dvfork=fork` |
 | MIPS o32/n64 signal delivery stops the guest when it cannot verify resuming a user handler | ash's SIGCHLD handler halts mips and mips64 guests | None in the OS; kernel work |
