@@ -1,5 +1,6 @@
 #include "net.hpp"
 #include "net_queue.hpp"
+#include "net_shutdown.hpp"
 #include "net_receive.hpp"
 #include "poll.hpp"
 #include <ok/arch/clock.hpp>
@@ -435,6 +436,15 @@ struct Queue
 alignas(4096) Queue rx{}, tx{};
 ReceivedPackets received{};
 VirtioNetDevice *owner{};
+// When the device last made transmit progress: the first descriptor of an
+// idle ring was published, or a completion was reaped. Zero: not sampled
+// (the clock failed), which never counts as a stall.
+u64 transmit_progress_ns{};
+void note_transmit_progress()
+{
+    const auto now = arch::monotonic_nanoseconds();
+    transmit_progress_ns = now ? (now.value() ? now.value() : 1) : 0;
+}
 // Once the kernel's interrupt service runs, RX and TX completions raise the
 // device's line: its bottom half acknowledges the device, signals a waiting
 // transmit and posts the kernel's network event source, whose loop then
@@ -494,11 +504,20 @@ Status reset()
 }
 }
 
-Status VirtioNetDevice::shutdown_preflight_unused() const
+Status VirtioNetDevice::shutdown_preflight() const
 {
-    if (active_ || retired_ || owner)
-        return Status::unsupported("clean shutdown has no qualified active or quarantined network retirement");
-    return {};
+    // Read-only: the ledger under the ring lock, the status register and the
+    // TX used index. Descriptors the device used but nobody reaped yet are
+    // not in flight; published ones it has not used are.
+    const DeviceGuard guard(device_lock);
+    const bool owned = owner == this, live = owned && active_;
+    const u16 in_flight = live ? static_cast<u16>(tx.ownership.published() - used_index(tx)) : 0;
+    bool stalled = false;
+    if (in_flight && transmit_progress_ns)
+        if (const auto now = arch::monotonic_nanoseconds(); now && now.value() >= transmit_progress_ns)
+            stalled = now.value() - transmit_progress_ns >= net_shutdown_stall_ns;
+    return net_shutdown_admission({owned, active_, retired_ || (owner && !owned),
+                                   live && transport.status() == 15, in_flight, stalled});
 }
 
 Status VirtioNetDevice::start()
@@ -567,6 +586,7 @@ Status VirtioNetDevice::stop()
     if (!status) { retired_ = true; return status; }
     rx = {}; tx = {};
     received.reset();
+    transmit_progress_ns = 0;
     owner = nullptr; retired_ = false;
     return Status::success();
 }
@@ -592,6 +612,8 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
     tx.ring.descriptors[id].length = little(static_cast<u32>(header_size + frame.size()));
     if (auto status = publish(tx, id, false); !status)
     { active_ = false; retired_ = true; return status; }
+    // The first outstanding descriptor starts the transmit stall clock.
+    if (static_cast<u16>(tx.ownership.published() - used_index(tx)) == 1) note_transmit_progress();
     transport.notify(1);
     return id;
 }
@@ -626,6 +648,7 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         { active_ = false; retired_ = true; return completed.status(); }
         ++reaped;
     }
+    if (reaped) note_transmit_progress();
     if (reaped && !interrupt_bound) transport.acknowledge(); // Bound: the bottom half reads the ISR.
     return reaped;
 }
