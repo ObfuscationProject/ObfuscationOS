@@ -213,6 +213,9 @@ def main() -> int:
     parser.add_argument("--net-services-build", type=Path,
                         help="Explicit static musl network programs build (tools/build_net_services.py)")
     parser.add_argument("--net-services-manifest-sha256")
+    parser.add_argument("--shared-musl-build", type=Path,
+                        help="Explicit dynamic musl loader and guest programs (tools/build_shared_musl_tests.py)")
+    parser.add_argument("--shared-musl-manifest-sha256")
     parser.add_argument("--packages-build", type=Path,
                         help="Explicit package manager build (tools/build_packages.py)")
     parser.add_argument("--packages-manifest-sha256")
@@ -236,6 +239,10 @@ def main() -> int:
         raise SystemExit("the rescue profile carries okcrt programs only")
     if args.console_login and args.net_services_build:
         raise SystemExit("the console login product admits an exact program inventory without network programs")
+    if bool(args.shared_musl_build) != bool(args.shared_musl_manifest_sha256):
+        raise SystemExit("shared musl build and exact manifest hash must be supplied together")
+    if args.shared_musl_build and (args.profile != "full" or args.console_login):
+        raise SystemExit("the shared musl loader and its guest programs join the full profile only")
     if bool(args.packages_build) != bool(args.packages_manifest_sha256):
         raise SystemExit("packages build and exact manifest hash must be supplied together")
     if args.profile == "rescue" and args.packages_build:
@@ -286,6 +293,15 @@ def main() -> int:
         taken = sorted(set(net_services["programs"]) & (set(userland["applets"] if userland else ()) | set(APPS)))
         if taken:
             raise SystemExit("network programs would replace existing programs: " + ", ".join(taken))
+    shared_musl = None
+    if args.shared_musl_build:
+        from build_shared_musl_tests import admit as admit_shared_musl
+        if not args.arch:
+            raise SystemExit("shared musl requires an explicit architecture")
+        try:
+            shared_musl = admit_shared_musl(args.shared_musl_build, args.shared_musl_manifest_sha256, args.arch)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
     packages = None
     if args.packages_build:
         from build_packages import admit as admit_packages
@@ -398,6 +414,9 @@ def main() -> int:
         shutil.copyfile(project / "config/netd.conf", etc_dir / "netd.conf")
         (etc_dir / "netd.conf").chmod(0o644)
 
+    if shared_musl:
+        from build_shared_musl_tests import stage as stage_shared_musl
+        stage_shared_musl(args.shared_musl_build, shared_musl, out)
     if packages:
         stage_packages(out, args.packages_build.resolve(), packages, fixtures=args.profile == "full")
 
@@ -424,6 +443,7 @@ def main() -> int:
         shutil.copy2(module, out / "lib" / "modules" / module.name)
         (out / "lib" / "modules" / module.name).chmod(0o644)
     extras = [name for name, present in (("musl userland", userland), ("network programs", net_services),
+                                         ("the shared musl loader", shared_musl),
                                          ("package manager", packages)) if present]
     print(f"[rootfs] staged {args.profile} profile{' with ' + ' and '.join(extras) if extras else ''}: {out}")
     return 0

@@ -168,6 +168,8 @@ def dependencies(dep: Path, original: Path) -> list[str]:
     used = set()
     for name in content.split(":", 1)[1].split():
         path = Path(name).resolve()
+        # The recorded root may now sit behind a symlink (build/ -> ObfuscationEvidence/archive/).
+        original = original.resolve()
         if not path.is_relative_to(original):
             raise RuntimeError(f"compiler read an unretained source: {path}")
         used.add(path.relative_to(original).as_posix())

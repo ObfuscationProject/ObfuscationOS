@@ -81,6 +81,9 @@ def validate(ports: dict[str, dict]) -> list[str]:
         for dep in p["depends"]:
             if dep not in ports:
                 errors.append(f"{directory}: unknown dependency {dep}")
+        limit = p.get("download_limit_bytes", FETCH_LIMIT)
+        if type(limit) is not int or not FETCH_LIMIT <= limit <= FETCH_LIMIT_MAX:
+            errors.append(f"{directory}: download_limit_bytes must be an integer from 64 to 256 MiB")
         if p["build"].get("system") not in SYSTEMS:
             errors.append(f"{directory}: unknown build system")
         if p["build"].get("system") == "kconfig" and not (PORTS / directory / str(p["build"].get("config"))).is_file():
@@ -610,6 +613,7 @@ def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None)
 
 
 FETCH_LIMIT = 64 * 1024 * 1024
+FETCH_LIMIT_MAX = 256 * 1024 * 1024
 
 
 FETCH_ATTEMPTS = 3
@@ -636,6 +640,8 @@ def fetch(port: dict, directory: Path, opener=urllib.request.urlopen, pause=time
         if target.is_symlink() or not target.is_file() or digest(target) != port["sha256"]:
             raise ValueError(f"{target} exists and differs from the {port['name']} descriptor pin")
         return target
+    # A descriptor may raise the budget for one large archive (GCC), bounded.
+    limit = port.get("download_limit_bytes", FETCH_LIMIT)
     directory.mkdir(parents=True, exist_ok=True)
     for attempt in range(1, FETCH_ATTEMPTS + 1):
         print(f"[ports] fetching {name} from {url} (attempt {attempt}/{FETCH_ATTEMPTS})", file=sys.stderr)
@@ -645,7 +651,7 @@ def fetch(port: dict, directory: Path, opener=urllib.request.urlopen, pause=time
             with os.fdopen(handle, "wb") as output, opener(url, timeout=60) as response:
                 while chunk := response.read(1024 * 1024):
                     total += len(chunk)
-                    if total > FETCH_LIMIT:
+                    if total > limit:
                         raise ValueError(f"{port['name']} archive exceeds the download budget")
                     h.update(chunk)
                     output.write(chunk)

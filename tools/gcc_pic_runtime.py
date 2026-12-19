@@ -222,15 +222,18 @@ def dependency_paths(path: Path, original_root: Path) -> list[str]:
     if ":" not in data:
         raise RuntimeError(f"invalid dependency file: {path}")
     names = [token.rstrip(":") for token in data.split(":", 1)[1].split()]
+    # The recorded root may now sit behind a symlink (build/ -> ObfuscationEvidence/archive/);
+    # compare resolved paths on both sides.
+    resolved_root = os.path.realpath(original_root) + "/"
     result = set()
     for name in names:
         if not name or name == "\\":
             continue
         candidate = Path(name)
-        absolute = (candidate if candidate.is_absolute() else original_root / "build" / candidate).resolve()
-        if not absolute.is_relative_to(original_root):
+        absolute = os.path.realpath(name if candidate.is_absolute() else original_root / "build" / candidate)
+        if not absolute.startswith(resolved_root):
             raise RuntimeError(f"compiler read an unretained file: {name}")
-        result.add(absolute.relative_to(original_root).as_posix())
+        result.add(absolute[len(resolved_root):])
     return sorted(result)
 
 

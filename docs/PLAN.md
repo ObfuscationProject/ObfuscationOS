@@ -394,6 +394,28 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
 runtime (`DT_TEXTREL`) and PPC secure-PLT blockers; hosted libstdc++ for
 applications.
 
+First increment (`feat/shared-musl-loader` with kernel `feat/shared-loader-support`,
+notes in [SHARED_MUSL_LOADER](qualification/SHARED_MUSL_LOADER.md)): the gap
+survey against kernel ABI 86; the kernel admits `PT_INTERP` images on ten
+profiles and maps shared objects (`PROT_READ|PROT_EXEC`, past-EOF private
+pages); `xmake shared-musl-tests-build` builds dynamic guest programs against
+a shared musl build; `--shared_musl_build` stages `/usr/lib/libc.so`, the
+loader link and the programs in the full profile; `xmake shared-musl-test`
+runs them in QEMU. On all ten profiles a dynamically linked program, `dlopen`
+with dynamic TLS, threads with deferred cancellation and the
+missing-interpreter control pass. The MIPS `DT_TEXTREL` and PPC secure-PLT
+blockers are resolved by the retained PIC runtimes (no text relocations, no
+W+X loads). Static musl stays the default.
+Hosted libstdc++ (`feat/hosted-libstdcxx`, stacked; notes in
+[HOSTED_LIBSTDCXX](qualification/HOSTED_LIBSTDCXX.md)): libstdc++-v3 from the
+pinned GCC 14.2.0 source against the shared musl, and a C++ guest program
+(exceptions, iostream, `std::thread`, futures) on nine profiles as a dynamic
+ET_EXEC over musl's `libc.so`. i386 is blocked by the `i386-elf` compiler's
+`size_t`/`ptrdiff_t` types; a shared `libstdc++.so` waits for a PIC unwinder
+(SysToolchain 0.2.0). Still open: release mode, dynamic BusyBox. The kernel branch takes module ABI 89 over
+display-input's 88; this branch (merged with main and
+`feat/display-input-drivers`) requires 89 and refuses 84 to 88 and 90.
+
 ### WT3.2 `feat/compositor` (XL)
 
 Wayland compositor (libwayland, xdg-shell, wl_shm, pixman software renderer),

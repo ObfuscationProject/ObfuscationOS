@@ -54,3 +54,7 @@ static/shared headers, compiler-runtime ABI, symbol/TLS relocation behavior,
 dynamic application startup, dlopen, pthread cancellation and OS syscall
 semantics need separate qualification. This build task alone does not satisfy
 M5 or prove POSIX conformance.
+
+Guest execution of these artifacts (the dynamic programs built by
+`xmake shared-musl-tests-build`, staged with `--shared_musl_build` and run by
+`xmake shared-musl-test`) is recorded in [SHARED_MUSL_LOADER](SHARED_MUSL_LOADER.md).
