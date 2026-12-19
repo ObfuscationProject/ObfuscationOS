@@ -64,7 +64,7 @@ image with native acceptance, and `xmake musl-shell-test` runs
 `ports/busybox/testsuite-gate.txt`: a failure the plan does not list, or a listed
 failure that passes, fails the job. The port build manifests and the guest
 receipt are uploaded as `musl-userland-<arch>-debug`. ppc is not in this job:
-the SysToolchain 0.1.0 `powerpc-eabi` archive is `--disable-multilib`, has no
+the SysToolchain 0.1.1 `powerpc-eabi` archive is `--disable-multilib`, has no
 soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
 okcrt lane only.

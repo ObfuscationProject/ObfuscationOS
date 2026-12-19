@@ -77,7 +77,7 @@ receipts in ObfuscationEvidence `receipts/ObfuscationOS@213d2e4/feat/musl-primar
   descriptor pin is corrected to the ledger archive hash.
 - `xmake port-build` builds musl and BusyBox on all ten profiles through the
   freestanding-GCC fallback driver `tools/musl_cc.py`. ppc needs a `nof`
-  soft-float multilib `powerpc-eabi` GCC (the SysToolchain 0.1.0 archive has
+  soft-float multilib `powerpc-eabi` GCC (the SysToolchain 0.1.1 archive has
   none) and the pinned clang; mips64 needs the binary128 supplement.
 - Rootfs profiles `full` (`rootfs-ext4`), `rescue` (`rootfs-simplefs` and the
   boot archive, okcrt only) and `release` (`rootfs-release`,

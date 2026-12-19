@@ -14,7 +14,7 @@ on:
 #
 # The static musl userland (BusyBox on musl as /bin, docs/qualification/
 # MUSL_USERLAND.md) runs in `musl-userland` on x86_64 and arm32 only. ppc runs
-# the okcrt lane alone: the SysToolchain 0.1.0 powerpc-eabi archive is built
+# the okcrt lane alone: the SysToolchain 0.1.1 powerpc-eabi archive is built
 # --disable-multilib, so it has no soft-float `nof` libgcc and tools/ports.py
 # refuses it for ports (SysToolchain issue #1, ObfuscationOS issue #7).
 jobs:
@@ -40,7 +40,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.0-${{ runner.os }}-${{ matrix.arch }}
+          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
       - name: Build independent kernel SDK
         run: |
           xmake f -y -m debug -a ${{ matrix.arch }}
@@ -70,7 +70,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.0-${{ runner.os }}-${{ matrix.arch }}
+          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
       - name: Install host dependencies
         run: |
           sudo apt-get update
@@ -113,7 +113,7 @@ jobs:
       - name: Static musl userland not built on ppc
         if: matrix.arch == 'ppc'
         run: |
-          echo "::notice title=ppc musl userland::ppc runs the okcrt lane only. The SysToolchain 0.1.0 powerpc-eabi archive has no soft-float nof multilib (SysToolchain#1), which ppc ports need; the musl-userland job covers x86_64 and arm32."
+          echo "::notice title=ppc musl userland::ppc runs the okcrt lane only. The SysToolchain 0.1.1 powerpc-eabi archive has no soft-float nof multilib (SysToolchain#1), which ppc ports need; the musl-userland job covers x86_64 and arm32."
   musl-userland:
     # Pinned musl 1.2.5 and BusyBox 1.37.0 built for the profile, staged as the
     # /bin of the full ext4 root, booted with native acceptance, then the guest
@@ -140,7 +140,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.xmake/packages/s/systoolchain
-          key: systoolchain-0.1.0-${{ runner.os }}-${{ matrix.arch }}
+          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
       - name: Cache pinned port archives
         # Keyed on the descriptors that pin each archive's URL and SHA-256;
         # tools/ports.py fetch re-verifies cached bytes before any use.
