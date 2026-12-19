@@ -420,9 +420,16 @@ independent of the unmerged WT3.1.
   itself (`apps/compositor/backend_seat0.c`) and runs on the kernel's epoll,
   eventfd, flock and mremap; `seatbridge`, `lib/epoll-shim` and two
   libwayland patches are gone; `apps/wlgrow` grows an unsealed wl_shm pool.
-- Not yet: shared libraries, XKB keymap, cursor, popups, damage tracking,
-  the seat/session manager, greeter and panel, and disabling
-  `modules/system-gui`.
+- Third (`feat/compositor-2`, paired with kernel `feat/linux-desktop-abi-2`,
+  same future module ABI 90): damage tracking, a software cursor plane and
+  `wl_pointer.set_cursor`, `xdg_popup`, `wl_subcompositor`, server-side
+  decorations with interactive move and resize, an XKB keymap (port
+  `libxkbcommon` 1.7.0 and a staged `xkeyboard-config` 2.43 subset), key
+  repeat on a timerfd in the clients, and libwayland's timerfd and signalfd
+  sources in the compositor; the guest gate checks each feature.
+- Planned (`docs/plans/DESKTOP_SESSION.md`): the greeter, panel and session
+  handoff with WT3.5's `seatd`/`sessiond`, then disabling
+  `modules/system-gui`. Not yet: shared libraries.
 
 ### WT3.3 `feat/desktop-apps` (L)
 

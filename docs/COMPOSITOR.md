@@ -1,8 +1,9 @@
 # Wayland compositor (WT3.2)
 
-`feat/compositor`: a Wayland compositor process on seat0, built from pinned
-libwayland and pixman, with two test clients and a guest gate that checks
-presented frames, input round trips and growing wl_shm pools. The prelinked
+`feat/compositor` and `feat/compositor-2`: a Wayland compositor process on
+seat0, built from pinned libwayland, pixman and libxkbcommon, with two test
+clients and a guest gate that checks presented frames, input round trips,
+growing wl_shm pools and the window-system features below. The prelinked
 desktop in `modules/system-gui` (docs/GUI.md) is unchanged and still renders;
 it is disabled only when the compositor reaches the completion marker of the
 plan (docs/PLAN.md, WT3.2). Results: docs/qualification/COMPOSITOR.md.
@@ -11,12 +12,20 @@ Increments:
 
 1. The stack on ten profiles with a native lease holder (`seatbridge`) and
    user-space shims for what the Linux personality lacked.
-2. (This state.) The kernel's `feat/linux-desktop-abi` closed those gaps
-   (kernel `docs/modules/desktop-abi.md`): the compositor holds the seat0
-   lease itself, libwayland runs on the kernel's epoll, eventfd, flock and
-   mremap, and clients use ordinary resizable memfds. `seatbridge`,
-   `lib/epoll-shim` and libwayland patches 2 (no mremap) and 3 (bind with the
-   terminator) are gone.
+2. The kernel's `feat/linux-desktop-abi` closed those gaps (kernel
+   `docs/modules/desktop-abi.md`): the compositor holds the seat0 lease
+   itself, libwayland runs on the kernel's epoll, eventfd, flock and mremap,
+   and clients use ordinary resizable memfds. `seatbridge`, `lib/epoll-shim`
+   and libwayland patches 2 (no mremap) and 3 (bind with the terminator) are
+   gone.
+3. (This state, `feat/compositor-2` on kernel `feat/linux-desktop-abi-2`.)
+   Damage tracking, a software cursor plane and `wl_pointer.set_cursor`,
+   `xdg_popup` and `wl_subcompositor`, server-side decorations
+   (xdg-decoration) with interactive move and resize, an XKB keymap from
+   libxkbcommon and a staged xkeyboard-config subset, clients repeating keys
+   on a timerfd, and the compositor's own timerfd and signalfd sources. The
+   greeter, panel and session handoff are planned in
+   `docs/plans/DESKTOP_SESSION.md`.
 
 ## Processes
 
@@ -26,26 +35,41 @@ Increments:
         |
  compositor  (static musl, Linux)     apps/compositor
    seat backend (backend_seat0.c): lease, dumb buffer, present + vblank, input
-   libwayland-server, pixman, xdg-shell, wl_shm, wl_seat
+   libwayland-server, pixman, libxkbcommon, xdg-shell, xdg-decoration
         |  $XDG_RUNTIME_DIR/wayland-0
  clients     (static musl, Linux)     apps/wlprobe, apps/wlgrow (test clients)
 ```
 
-`compositor [OPTIONS] [-- CLIENT ARGS...]` takes the lease, opens the first
-display (or `--display NAME`) and every input device, creates
-`/tmp/wayland-runtime/wayland-0` (`--runtime-dir`, `--socket`), starts CLIENT
-with `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`, and with `--exit-with-client`
-ends when the client disconnects, releasing the lease (the kernel rescue
-console takes the display back) and returning the client's status. A lease
-revoked by the rescue chord ends it with status 3.
+`compositor [OPTIONS] [-- CLIENT ARGS...]` compiles its keymap from the
+xkeyboard-config tree (`--xkb-root`, default `/usr/share/X11/xkb`) before it
+takes the lease, opens the first display (or `--display NAME`) and every
+input device, creates `/tmp/wayland-runtime/wayland-0` (`--runtime-dir`,
+`--socket`), starts CLIENT with `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`, and
+with `--exit-with-client` ends once the client disconnected and its SIGCHLD
+arrived through libwayland's signalfd source (3 s at most, a timerfd),
+releasing the lease and returning the client's status. A lease revoked by
+the rescue chord ends it with status 3. `--repeat RATE,DELAY` sets the key
+repeat clients are told (default 25 per second after 400 ms).
 
 The seat backend is chosen at link time (`apps/compositor/backend.h`):
 `backend_seat0.c` in the distribution, `tests/compositor/backend_fake.c` (an
-in-memory display and scripted input) in the hosted model test. The
-compositor composes directly into the mapped dumb buffer and presents it with
-a vblank event; it sends the next frame after that vblank started, and frame
-callbacks complete then. The display descriptor (vblank, lease revoked) and
-the input descriptors are sources of libwayland's event loop.
+in-memory display and scripted input) in the hosted model test.
+
+## Rendering
+
+Every commit copies only the damaged part of the client's buffer (all of it
+when its size changes) into the surface's image, so the client gets
+`wl_buffer.release` at once, and adds that part at the surface's position to
+the output damage; mapping, unmapping, moving, restacking and focus changes
+add the window's outer box. A repaint composes an offscreen scene image
+inside the damage only: the background, then every toplevel bottom to top
+(its server-side frame, subsurfaces below it, itself, subsurfaces above it)
+and the popups. The damaged part of the scene plus the cursor's old and new
+rectangles is copied to the leased dumb buffer and the cursor drawn on top:
+a software cursor plane, so the scene (and the digests the gate compares)
+never contain the cursor. The frame is presented with a vblank event; frame
+callbacks of the commits it shows complete at that vblank, and the next
+repaint waits for it (a 1 s timerfd watchdog recovers a lost vblank).
 
 ## Compositor
 
@@ -54,21 +78,28 @@ pixman.
 
 | Global | Version | State |
 | --- | --- | --- |
-| `wl_compositor` | 5 | surfaces with attach, damage (whole-surface repaint), frame callbacks, commit; regions accepted and ignored; buffer scale 1 and the normal transform only |
-| `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888; sealed or unsealed pools, grown with `wl_shm_pool.resize` (libwayland remaps with `mremap`); the buffer is copied at commit and released at once |
+| `wl_compositor` | 5 | surfaces with attach, damage and damage_buffer (both tracked), frame callbacks, commit; regions accepted (input regions not honoured); buffer scale 1 and the normal transform only |
+| `wl_subcompositor` | 1 | subsurfaces with position, place_above/below, synchronized (state cached until the parent commits) and desynchronized modes |
+| `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
 | `wl_output` | 3 | the leased display's mode |
-| `wl_seat` | 5 | keyboard and pointer from every seat0 input device; no touch |
-| `xdg_wm_base` | 1 | toplevels, centred and stacked, click to focus and raise, `activated` state; move, resize, maximize and fullscreen requests are accepted and ignored; positioners are accepted, popups refused with a protocol error |
+| `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
+| `xdg_wm_base` | 1 | toplevels (centred, stacked, click to focus and raise, `activated` and `resizing` states, configure sizes from interactive resizes, `move`/`resize` requests on a button press) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
+| `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it: a 24-pixel title bar in the focus colour, a 4-pixel border, a close box; the title bar moves the window, the bottom-right corner resizes it |
 
-Keyboard: no XKB keymap yet (`wl_keyboard.keymap` announces `no_keymap`), so
-clients see evdev key codes; modifiers carry the XKB default masks. Pointer:
-relative devices and the wheel; absolute devices (tablets) are not routed;
-no cursor image is drawn. Markers are listed in `apps/compositor/main.c`.
+Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
+and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
+explicit components (no rules files: xkeyboard-config generates them at
+install, and they are not staged) and sent to every keyboard as a memfd.
+Pointer: relative devices and the wheel; absolute devices (tablets) are not
+routed. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):
 
-- `wlprobe`: a sealed pool; patterns A, B (on KEY_A) and C (on BTN_LEFT),
-  exits on KEY_ESC.
+- `wlprobe`: a sealed pool, server-side decorations; patterns A, B (on
+  KEY_A) and C (on BTN_LEFT); then KEY_D (partial redraw of 40x24), KEY_P
+  (a popup), KEY_S (a subsurface); it compiles the keymap, repeats held keys
+  on a timerfd, sets a 16x16 cursor surface and redraws at configured sizes;
+  KEY_ESC exits.
 - `wlgrow`: an ordinary memfd (no `MFD_ALLOW_SEALING`, no seals) that grows
   with `ftruncate` and `wl_shm_pool.resize` by one buffer per KEY_SPACE, the
   third time to a size that is no multiple of the page; patterns D, E and F
@@ -79,8 +110,10 @@ Test clients (patterns in `apps/wlprobe/pattern.h`):
 | Port | Version | Archive SHA-256 | Independent check | Build |
 | --- | --- | --- | --- | --- |
 | `wayland` | 1.26.0 | `64176eaa46e4969903e286f8e5ef8331affc17fdf03ac9b58381d2b23162b7a3` | SHA-512 equals Alpine aports `main/wayland` | libwayland-server, libwayland-client, host wayland-scanner (expat) |
-| `wayland-protocols` | 1.50 | `4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5` | SHA-512 equals Alpine aports `main/wayland-protocols` | `stable/xdg-shell/xdg-shell.xml` |
+| `wayland-protocols` | 1.50 | `4460c20cfcf68b994a5ee206ed15fc19ad312f16c96075186e83b0e3f4aa48a5` | SHA-512 equals Alpine aports `main/wayland-protocols` | `stable/xdg-shell/xdg-shell.xml`, `unstable/xdg-decoration/xdg-decoration-unstable-v1.xml` |
 | `pixman` | 0.46.4 | `d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c` | SHA-512 equals upstream `pixman-0.46.4.tar.gz.sha512` | libpixman-1, generic C paths only |
+| `libxkbcommon` | 1.7.0 | `65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247` | SHA-512 equals Alpine aports 3.21 `main/libxkbcommon` | libxkbcommon (keymap compiler and state; no X11, registry or tools) |
+| `xkeyboard-config` | 2.43 | `460cd2fd1e880a6f223951a6cbafb67a99569f7556360151e49b43e4e60601e9` | SHA-512 equals Alpine aports 3.21 `main/xkeyboard-config` (same GitLab archive) | data: the 27 files the keymap includes, staged at `share/X11/xkb` |
 
 `tools/build_compositor.py` (task `xmake compositor-build`) builds them from
 explicit source lists (upstream uses meson) through `tools/musl_cc.py`, like
@@ -93,11 +126,22 @@ used and no kernel source is compiled. wayland-scanner runs on the host and
 only generates C. mips64 links the binary128 runtime
 (`tools/mips64_softfp.py`; musl's printf needs it); ppc compiles with the
 pinned clang frontend. The build refuses a program with `.ctors` entries.
+libxkbcommon's xkbcomp grammar is generated with the host bison (its version
+is recorded in the manifest), as wayland-scanner generates the protocol C;
+the build stages the xkeyboard-config files the keymap includes and the
+fixture packages them at `/usr/share/X11/xkb` (the boot archive holds 128
+nodes, so the subset is exactly what libxkbcommon opened compiling the
+keymap against the whole tree).
 
 One libwayland patch remains (`ports/wayland/patches`): `connection.c`
 invokes listeners without libffi -- every Wayland argument is a 32-bit
 integer or a pointer, passed as sign-extended `intptr_t` words, which is the
-calling convention of all ten profiles for such arguments. pixman's
+calling convention of all ten profiles for such arguments. One libxkbcommon
+patch (`ports/libxkbcommon/patches`) accepts an include directory whose
+`stat()` the kernel reports unsupported but which opens as a directory
+(ObfuscationKernel refuses Linux stat of boot-archive nodes, which carry no
+timestamps); libxkbcommon is built without `HAVE_MMAP`, so it reads keymap
+files with stdio and never `fstat`s them. pixman's
 configuration omits `TOOLCHAIN_SUPPORTS_ATTRIBUTE_CONSTRUCTOR`: the
 freestanding `*-elf` GCCs put constructors in `.ctors`, which musl's startup
 never runs, and pixman then chooses its implementation lazily.
@@ -107,43 +151,62 @@ never runs, and pixman then chooses its implementation lazily.
 The compositor needs, from the Linux personality: the seat0 ioctls, display
 `mmap` and `read`, input `read` and `poll` of those nodes; `epoll_create1`,
 `epoll_ctl`, `epoll_pwait`/`epoll_wait` (libwayland-server's event loop),
-`eventfd2` (`wl_display`), `flock` (the socket lock file), `mremap` (wl_shm
-pool growth), AF_UNIX `bind`/`connect` with the address length excluding the
-NUL, `sendmsg`/`recvmsg` with `SCM_RIGHTS`, `getsockopt(SO_PEERCRED)`, and
-memfds that are created without sealing, resized and mapped unsealed. All are
-kernel `feat/linux-desktop-abi` (module ABI 90 at merge, validated at 88;
-UAPI 0.17.0); against main's kernel (ABI 88) the compositor stops at
-`OK_COMPOSITOR fail=acquire` (the Linux personality has no seat0 there). No
-fallback is kept: the OS branch merges with the kernel branch.
+`eventfd2` (`wl_display`), `timerfd_create`/`timerfd_settime` (libwayland's
+timer sources: the present watchdog, the reap timeout), `signalfd4` (its
+SIGCHLD source), `flock` (the socket lock file), `mremap` (wl_shm pool
+growth), AF_UNIX `bind`/`connect` with the address length excluding the NUL,
+`sendmsg`/`recvmsg` with `SCM_RIGHTS`, `getsockopt(SO_PEERCRED)`, memfds
+that are created without sealing, resized and mapped unsealed, and
+`faccessat2` with `AT_EACCESS` (libxkbcommon's include check). Clients add
+`timerfd` (key repeat), `poll`, and `MAP_PRIVATE` mappings of the keymap
+memfd (a snapshot in the kernel). These are kernel `feat/linux-desktop-abi`
+and `feat/linux-desktop-abi-2` (module ABI 90 at merge, validated at 88;
+UAPI 0.17.0); against main's kernel the compositor stops at
+`OK_COMPOSITOR fail=acquire` (no seat0 for the Linux personality). No
+fallback is kept: the OS branches merge with the kernel branches.
 
 Kernel limits the stack lives with (`desktop-abi.md`, "Not implemented"):
-level-triggered epoll only (libwayland uses no `EPOLLET`), no nested epoll,
-a memfd shrink that would drop a mapped page is refused, `sendto`/`recvfrom`
-with flags never park.
+Linux `stat`/`fstat` of boot-archive nodes is `EOPNOTSUPP` (hence the
+libxkbcommon patch and configuration), signalfd readiness is re-checked
+every 10 ms, a memfd shrink that would drop a mapped page is refused, and
+flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
 
 ## Tests
 
 - Model (scope=model, no guest): `tests/tools/test_compositor_tools.py`
-  (artifact-test discovery: build configuration, admission, port pins, the
-  harness's digest, frame and screendump checks) and
-  `tests/compositor/run_host_tests.py` (`xmake compositor-host-test`): the
-  compositor with the in-memory seat, wlprobe and wlgrow built with the host
-  compiler from the same pinned sources -- scripted input, frame dumps, the
+  (artifact-test discovery: build configuration, admission of programs and
+  staged keymap files, port pins, the harness's digest, frame and screendump
+  checks) and `tests/compositor/run_host_tests.py`
+  (`xmake compositor-host-test`): the compositor with the in-memory seat,
+  wlprobe and wlgrow built with the host compiler from the same pinned
+  sources -- scripted input, frame dumps, the feature sequence below, the
   growing unsealed pool, a revocation -- and, given `--musl-x86_64`, the
-  cross-built static musl x86_64 clients against it.
+  cross-built static musl x86_64 clients against it; once more with ASan,
+  UBSan and LeakSanitizer.
 - Guest (scope=hardware, QEMU devices): `scripts/test_compositor.py` boots the
   compositor fixture (`xmake compositor-fixture-image`, the distribution image
-  whose boot archive also carries `/bin/compositor`, `/bin/wlprobe` and
-  `/bin/wlgrow`) with a virtio-gpu and a seat keyboard and mouse bound to its
-  console and runs two sessions on the serial shell: wlprobe (patterns A, B,
-  C; KEY_A, pointer motion, BTN_LEFT, KEY_ESC) and wlgrow (patterns D, E, F
-  in a pool grown twice, KEY_SPACE, KEY_ESC). For every pattern the client's
-  digest equals the pattern's and the compositor's digest of the window in
-  the frame it presented, and the QMP screendump shows it; both sessions end
-  with exit status 0 and the lease released.
+  whose boot archive also carries `/bin/compositor`, `/bin/wlprobe`,
+  `/bin/wlgrow` and `/usr/share/X11/xkb`) with a virtio-gpu and a seat
+  keyboard and mouse bound to its console and runs two sessions on the
+  serial shell: wlprobe (patterns A, B, C with KEY_A, pointer motion and
+  BTN_LEFT, then the features) and wlgrow (patterns D, E, F in a pool grown
+  twice). For every pattern the client's digest equals the pattern's and the
+  compositor's content digest of the window in a presented frame, and the QMP
+  screendump shows it with its title bar. The features
+  (`scripts/compositor_features.py`, shared with the hosted test): the keymap
+  the compositor sent is the one wlprobe compiled (size and digest; KEY_A is
+  XKB_KEY_a, Shift+A XKB_KEY_A), a held KEY_W repeats at least five times on
+  wlprobe's timerfd, the cursor image is wlprobe's cursor surface, the
+  decoration is server-side, KEY_D's frame recomposes exactly the 40x24
+  rectangle with the client's digest, the popup lands where its positioner
+  puts it with its content, the subsurface lands at its position with its
+  content, a title-bar drag moves the window by the drag and a corner drag
+  resizes it through a configure round trip to the client's redraw. Both
+  sessions end with exit status 0, the client reaped through the signalfd
+  SIGCHLD source, and the lease released.
 
 ```sh
-python3 tools/ports.py fetch --name wayland --dir ARCHIVES        # also wayland-protocols, pixman
+python3 tools/ports.py fetch --name wayland --dir ARCHIVES  # also wayland-protocols, pixman, libxkbcommon, xkeyboard-config
 python3 tools/build_compositor.py scanner --archives ARCHIVES --out SCANNER
 xmake compositor-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC --kernel-sdk=SDK \
     [--ppc-clang=/usr/lib/llvm-18/bin/clang] [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] \
@@ -159,24 +222,16 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
 
 ## Next increments
 
-1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server
-   and pixman as shared objects; clients link libwayland-client dynamically.
-2. Compositor breadth: an XKB keymap (xkbcommon for clients, a generated
-   keymap file from the compositor), a cursor image and `wl_pointer.set_cursor`,
-   damage tracking (repaint only damaged regions), `xdg_popup` and
-   positioners, `wl_subcompositor`, `wl_data_device_manager` (clipboard),
-   xdg-decoration and server-side window chrome, interactive move and resize,
-   absolute pointers and touch, `wl_output` hot plug and several displays,
-   mode selection, and `zwp_linux_dmabuf` only if a GPU path appears.
-3. Session: a seat and session manager (seatd hands the lease or the device
-   descriptors to the session; sessiond tracks the logind-like session and
-   VT/rescue switching, WT3.5); a greeter as a Wayland client that
-   authenticates through WT2.2's account policy and starts the user session;
-   a panel (launcher, clock, network and session status) as a layer-shell-like
-   client; then `modules/system-gui` rendering is disabled once the session
-   reports its completion marker, keeping its renderer tests as visual
-   fixtures.
-4. Kernel follow-ups that toolkits will want: edge-triggered and nested
-   epoll, `timerfd` and `signalfd` (libwayland's timer and signal sources),
-   and a memfd shrink while mapped (with a file-fault path).
+1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
+   pixman and libxkbcommon as shared objects.
+2. The graphical session (`docs/plans/DESKTOP_SESSION.md`): the compositor's
+   control socket and per-session sockets, a private shell protocol, the
+   greeter and the panel, against WT3.5's `seatd` and `sessiond`; then
+   `modules/system-gui` stops at boot.
+3. Compositor breadth: input regions, `wl_data_device_manager` (clipboard),
+   text input, absolute pointers and touch, `wl_output` hot plug and several
+   displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
+   GPU path appears.
+4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
+   for signalfd, and a memfd shrink while mapped (with a file-fault path).
 5. Desktop applications on the toolkit (WT3.3).

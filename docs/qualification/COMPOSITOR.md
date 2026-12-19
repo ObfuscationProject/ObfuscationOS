@@ -2,6 +2,106 @@
 
 Design and limits: `docs/COMPOSITOR.md`.
 
+## Third increment: window-system features
+
+Receipts: ObfuscationEvidence `receipts/ObfuscationOS@42f48ce/feat/compositor-2/`
+and `receipts/ObfuscationKernel@348db20/feat/linux-desktop-abi-2/`.
+
+### Inputs
+
+- Kernel `feat/linux-desktop-abi-2` 348db20 (stacked on `feat/linux-desktop-abi`;
+  the same future module ABI 90, validated at 88; UAPI 0.17.0), its debug
+  SDKs for the ten profiles, named explicitly.
+- New pins: `libxkbcommon` 1.7.0 (`65782f0a...4b247`) and `xkeyboard-config`
+  2.43 (`460cd2fd...601e9`), both with SHA-512 equal to Alpine aports 3.21;
+  host bison 3.8.2 for the xkbcomp grammar. The rest as the second increment.
+
+### Guest gate (scope=hardware, QEMU emulated devices)
+
+`scripts/test_compositor.py` at OS 42f48ce. Session 1 (wlprobe, server-side
+decorations) checks patterns A, B and C as before, then
+`scripts/compositor_features.py`: the compositor's keymap (65132 bytes,
+digest 0xbdc3bae2, 700 keycodes) is the one wlprobe received and compiled,
+KEY_A is XKB_KEY_a and Shift+A XKB_KEY_A; KEY_W held for 1.2 s repeats on
+wlprobe's timerfd (25 per second after 400 ms); the cursor image is
+wlprobe's 16x16 surface (digest 0x9c8c5065); KEY_D's frame recomposes
+exactly the 40x24 rectangle at the window's 16,16 with the client's digest
+0xacfe6bc5 and the screendump shows it; the popup (positioner: anchor
+rectangle 40,40,20x20, bottom-right anchor and gravity, offset 4,2) maps at
+64,62 of its parent with content digest 0xa59950c5; the synchronized
+subsurface maps at 200,16 with digest 0xa5e483c5; a title-bar drag moves the
+window by +30,+20 and a corner drag resizes it to 360x260 through a
+configure round trip, the client's redraw (0x8f56c2c5) shown in a presented
+frame and the screendump. Session 2 (wlgrow) is unchanged. Both sessions end
+with exit status 0, the client reaped through the compositor's signalfd
+SIGCHLD source, and the lease released.
+
+| Profile | Machine | Gate | Repeats (KEY_W, 1.2 s) | Popup at | Damage frame | Resized to | Presents (wlprobe + wlgrow) |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| i386 | pc | passed (first try) | 20 | 224,182 | 7 | 360x260 | 16 + 5 |
+| x86_64 | pc | passed (first try) | 20 | 224,182 | 7 | 360x260 | 15 + 5 |
+| aarch64 | virt | passed (first try) | 20 | 224,182 | 7 | 360x260 | 15 + 5 |
+| arm32 | virt | passed (first try) | 20 | 224,182 | 7 | 360x260 | 16 + 5 |
+| rv64 | virt | passed (first try) | 20 | 224,182 | 7 | 360x260 | 14 + 5 |
+| rv32 | virt | passed (first try) | 20 | 224,182 | 7 | 360x260 | 14 + 5 |
+| loongarch64 | virt | passed (first try) | 20 | 224,182 | 7 | 360x260 | 15 + 5 |
+| mips | malta | passed (first try) | 24 | 224,182 | 7 | 360x260 | 14 + 5 |
+| mips64 | malta | passed (first try) | 20 | 224,182 | 7 | 360x260 | 14 + 5 |
+| ppc | ppce500 (native profile) | passed (first try) | 20 | 224,182 | 7 | 360x260 | 14 + 5 |
+
+Ten of ten profiles pass, each on its first run, with identical keymap,
+cursor, damage, popup, subsurface and resize digests on every profile.
+
+### Model (scope=model, hosted)
+
+- `tests/compositor/run_host_tests.py` at 42f48ce: the same feature sequence
+  through the fake backend (session, grow, revocation, and the cross-built
+  musl x86_64 wlprobe and wlgrow against the host compositor); once more
+  with ASan, UBSan and LeakSanitizer.
+- `tests/tools/test_compositor_tools.py` and `tests/tools/test_ports.py`:
+  42 tests (the harness's damage, cursor, popup and subsurface digests pinned
+  to the C clients' values; staged keymap files in the admission check).
+- CI's distro lane on x86_64, arm32 and ppc against the 348db20 SDKs:
+  kernel-sdk-check, uapi-test, libc-test, compat-test (x86_64),
+  distro_image, linux-driver-compat, rootfs-simplefs, rootfs-ext4,
+  qemu-distro, tty-sessions and persistent ext4 (x86_64) pass, 32 of 32
+  steps (one rerun, below). Its artifact-test step (the unittest discovery
+  of `tests/tools` with the profile's SDK), run directly with visible
+  output: 1468 tests, OK with 35 skipped, on each of x86_64, arm32 and ppc
+  (x86_64 in one run; arm32 and ppc per test module, below).
+
+### Found on the way
+
+- The kernel refused `MAP_PRIVATE` mappings of a memfd (wlprobe maps the
+  keymap privately, as toolkits do): kernel 2c9a145 makes them snapshots.
+- A process held 16 VM areas; on the 32-bit profiles the compositor's
+  mappings exceeded it, its mmap of a client pool failed with `ENOMEM`, and
+  the client was disconnected (the first gate run failed on rv32, mips and
+  ppc with an inactive display): kernel 348db20 allows 128.
+- Linux `stat` of boot-archive nodes is `EOPNOTSUPP` (the kernel invents no
+  timestamps): libxkbcommon is patched to accept an include directory that
+  opens as one, and reads keymap files without `fstat`.
+- arm-none-eabi defaults to short enums, which libxkbcommon's enum-as-unsigned
+  arguments do not survive: every arm32 object is built with
+  `-fno-short-enums`, as the Linux EABI.
+
+### Host incidents
+
+- python3 crashed inside xmake (`execv(python3 tools/kernel_sdk.py ...)
+  failed`, WSL crash captures) once during the mips fixture build and once
+  in the arm32 `qemu-distro` step; both reran and passed.
+- python3 died with SIGSEGV in pure-Python code at varying places throughout
+  the arm32 and ppc artifact discoveries (twice each in whole runs, with
+  other agents' python3 crashing alongside and the data disk saturated:
+  account-store tests waited in `jbd2_log_wait_commit` for minutes). They
+  ran per test module instead, a module whose interpreter died by a signal
+  rerunning: three arm32 and one ppc module needed a fourth run (without
+  `-X faulthandler`), all then passed.
+- The kernel hosted suite ran with a 7200 s per-runner timeout
+  (`test_ext4_durable.py` exceeds 3600 s under host load).
+- A run of the kernel hosted suite was stopped and restarted at 348db20
+  after the VM-area change, so all eight shards come from the final head.
+
 ## Second increment: on the kernel desktop ABI
 
 Receipts: ObfuscationEvidence `receipts/ObfuscationOS@4c3c85f/feat/compositor/`
