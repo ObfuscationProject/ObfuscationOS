@@ -16,7 +16,10 @@ using namespace ok;
 using namespace net_detail;
 constexpr usize header_size = 12, frame_capacity = 1514;
 constexpr u32 mac_feature = 1u << 5;
-constexpr u64 timeout_ns = 2'000'000'000;
+// Reset handshakes poll a register a live device updates at once. Transmit
+// completions wait for the host network backend and use
+// detail::request_deadline_ns.
+constexpr u64 reset_timeout_ns = 2'000'000'000;
 
 void barrier()
 {
@@ -499,8 +502,8 @@ Status reset()
     const auto started = arch::monotonic_nanoseconds();
     if (!started) return started.status();
     transport.status(0);
-    return detail::poll_until([] { return transport.status() == 0; },
-        [] { return arch::monotonic_nanoseconds(); }, started.value(), timeout_ns);
+    return detail::poll_until(detail::network_reset, [] { return transport.status() == 0; },
+        [] { return arch::monotonic_nanoseconds(); }, started.value(), reset_timeout_ns);
 }
 }
 
@@ -692,11 +695,18 @@ Status VirtioNetDevice::transmit(std::span<const std::byte> frame)
     const auto clock = [] { return arch::monotonic_nanoseconds(); };
     const auto signalled_now = [] { return signalled.take(); };
     const auto wait = [] { return detail::wait_for_device_line(bound_line); };
-    auto status = interrupt_bound ? detail::wait_until(ready, signalled_now, clock, started.value(), timeout_ns, wait)
-                                  : detail::poll_until(ready, clock, started.value(), timeout_ns);
+    auto status = interrupt_bound
+        ? detail::wait_until(detail::network_transmit, ready, signalled_now, clock, started.value(),
+                             detail::request_deadline_ns, wait)
+        : detail::poll_until(detail::network_transmit, ready, clock, started.value(), detail::request_deadline_ns);
     if (!completion_status) return completion_status;
-    if (!status) { active_ = false; retired_ = true; }
-    else interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
+    // A missed deadline leaves the link up. The TX ledger still owns the
+    // descriptor and its copied frame, so a late completion is reaped by a
+    // later poll_transmit() exactly as on the kernel's asynchronous path, and a
+    // device that has stopped fills the queue (would_block) without exposing a
+    // buffer the device may still read. Faults and a device that needs reset
+    // still retire the link.
+    if (status) interrupt::count_device_wait(interrupt::DeviceWait::transmit, interrupt_bound);
     return status;
 }
 

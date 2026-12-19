@@ -17,6 +17,8 @@ constexpr usize queue_size = 8;
 constexpr usize transfer_size = 4096;
 constexpr u32 feature_readonly = 1u << 5;
 constexpr u32 feature_flush = 1u << 9;
+// Probe and reset handshakes poll registers a live device updates at once.
+// Requests wait for host I/O and use detail::request_deadline_ns.
 constexpr u64 io_timeout_ns = 5'000'000'000;
 
 void barrier()
@@ -525,7 +527,7 @@ template <typename Transport> class VirtioBlock final : public driver::BlockDevi
         if (!started)
             return started.status();
         transport_.status(0);
-        if (auto status = detail::poll_until([&] { return transport_.status() == 0; },
+        if (auto status = detail::poll_until(detail::block_reset, [&] { return transport_.status() == 0; },
                 [] { return arch::monotonic_nanoseconds(); }, started.value(), io_timeout_ns); !status)
             return status;
         transport_.status(3);
@@ -640,7 +642,7 @@ template <typename Transport> class VirtioBlock final : public driver::BlockDevi
         else
         {
             transport_.status(0);
-            shutdown_status_ = detail::poll_until([&] { return transport_.status() == 0; },
+            shutdown_status_ = detail::poll_until(detail::block_reset, [&] { return transport_.status() == 0; },
                 [] { return arch::monotonic_nanoseconds(); }, started.value(), io_timeout_ns);
         }
         // A failed or uncertain reset is terminal. Static queue memory cannot
@@ -708,9 +710,10 @@ template <typename Transport> class VirtioBlock final : public driver::BlockDevi
         const auto clock = [] { return arch::monotonic_nanoseconds(); };
         const auto signalled = [&] { return signalled_.take(); };
         const auto wait = [&] { return detail::wait_for_device_line(line_); };
-        const auto completed = interrupt_bound_ ? detail::wait_until(ready, signalled, clock, started.value(),
-                                                                     io_timeout_ns, wait)
-                                                : detail::poll_until(ready, clock, started.value(), io_timeout_ns);
+        const auto completed = interrupt_bound_
+            ? detail::wait_until(detail::block_request, ready, signalled, clock, started.value(),
+                                 detail::request_deadline_ns, wait)
+            : detail::poll_until(detail::block_request, ready, clock, started.value(), detail::request_deadline_ns);
         barrier();
         busy_ = false;
         // A failed wait retires this device. Queue memory remains static and
