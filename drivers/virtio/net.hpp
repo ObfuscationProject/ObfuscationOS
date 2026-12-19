@@ -40,7 +40,10 @@ class VirtioNetDevice final
     ok::Result<ok::usize> receive(std::span<std::byte> frame);
     [[nodiscard]] std::array<ok::u8, 6> mac() const { return mac_; }
     [[nodiscard]] bool active() const { return active_; }
-    [[nodiscard]] ok::Status shutdown_preflight_unused() const;
+    // Read-only shutdown admission (net_shutdown.hpp): an unused or started,
+    // healthy link with no transmit descriptor owned by the device. stop()
+    // then retires a started link with a device reset.
+    [[nodiscard]] ok::Status shutdown_preflight() const;
   private:
     friend VirtioNetDevice &virtio_net_device();
     // Only the boot-lifetime instance can exist. Device DMA and a quarantined

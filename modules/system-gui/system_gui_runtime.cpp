@@ -382,10 +382,15 @@ Status SystemGuiRuntime::shutdown_preflight(Kernel &kernel)
 {
     if (shutdown_started_)
         return shutdown_failure_ ? Status::busy("distribution shutdown already consumed its producers") : shutdown_failure_;
-    if (kernel_ != &kernel || network_started_)
-        return Status::unsupported("distribution shutdown has an unknown kernel or active unqualified network owner");
-    if (auto *ethernet = os::boot::ethernet_driver(); ethernet != nullptr)
-        if (auto status = ethernet->shutdown_preflight_unused(); !status) return status;
+    if (kernel_ != &kernel)
+        return Status::unsupported("distribution shutdown has an unknown kernel");
+    // A started link is admitted while its published driver reports it
+    // healthy and idle; shutdown_stop_producers stops it once.
+    auto *ethernet = os::boot::ethernet_driver();
+    if (network_started_ && ethernet == nullptr)
+        return Status::unsupported("distribution shutdown lost its started network driver");
+    if (ethernet != nullptr)
+        if (auto status = ethernet->shutdown_preflight(); !status) return status;
     if (kernel.gui().desktop().shared_buffer_count())
         return Status::unsupported("distribution shutdown has an undeclared GUI shared-buffer owner");
     if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source()); !status) return status;
@@ -432,6 +437,10 @@ Status SystemGuiRuntime::shutdown_stop_producers(Kernel &kernel)
     const auto *source = kernel.posix().entropy_source();
     kernel.posix().set_entropy_source(nullptr);
     if (auto status = stop_entropy_shutdown(source); !status) return fail(status);
+    // The kernel closed its link poller with admission; the device reset
+    // retires the NIC's DMA before storage is sealed.
+    if (network_started_)
+        if (auto status = ethernet()->stop(); !status) return fail(status);
     shutdown_stopped_ = true;
     return {};
 }

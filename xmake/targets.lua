@@ -530,6 +530,21 @@ local function stage_rootfs(batchcmds, profile, out, login)
         table.insert(args, "--arch")
         table.insert(args, arch)
     end
+    -- The package manager joins the full and release trees (WT3.4); the full
+    -- tree also carries the gate repositories under /srv.
+    local packages = get_config("packages_build")
+    local packages_pin = get_config("packages_manifest_sha256")
+    if (packages ~= nil) ~= (packages_pin ~= nil) then
+        raise("packages_build and packages_manifest_sha256 must be supplied together")
+    end
+    if packages and profile ~= "rescue" and not (login or login_everywhere) then
+        table.insert(args, "--packages-build")
+        table.insert(args, path.absolute(packages))
+        table.insert(args, "--packages-manifest-sha256")
+        table.insert(args, packages_pin)
+        table.insert(args, "--arch")
+        table.insert(args, arch)
+    end
     local managed = get_config("managed_init_build")
     local pin = get_config("managed_init_manifest_sha256")
     if (managed ~= nil) ~= (pin ~= nil) then

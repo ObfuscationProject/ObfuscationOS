@@ -11,7 +11,59 @@
   "profiles": [],
   "state": "planned",
   "build": {
-    "system": "configure"
+    "system": "configure",
+    "configure": [
+      "--disable-nls",
+      "--disable-fsck",
+      "--disable-uuidd",
+      "--disable-fuse2fs",
+      "--disable-e2initrd-helper",
+      "--disable-imager",
+      "--disable-defrag",
+      "--without-libarchive",
+      "--disable-elf-shlibs",
+      "--disable-bsd-shlibs",
+      "--disable-debugfs",
+      "--disable-tls",
+      "--disable-rpath",
+      "--without-pthread"
+    ],
+    "include": "include",
+    "make": [
+      [
+        "libs"
+      ],
+      [
+        "-C",
+        "misc",
+        "mke2fs"
+      ],
+      [
+        "-C",
+        "e2fsck",
+        "e2fsck",
+        "RDYNAMIC="
+      ]
+    ],
+    "programs": {
+      "mke2fs": "misc/mke2fs",
+      "e2fsck": "e2fsck/e2fsck"
+    },
+    "licenses": [
+      "NOTICE"
+    ],
+    "skip_symlinks": [
+      "e2fsprogs-1.47.2/RELEASE-NOTES"
+    ],
+    "cppflags": [
+      "-D_LARGEFILE64_SOURCE"
+    ],
+    "configure_cache": {
+      "ac_cv_func_lseek64": "yes"
+    },
+    "patches": [
+      "patches/0001-unix_io-retry-partial-transfers.patch"
+    ]
   },
-  "notes": "mke2fs, e2fsck, tune2fs, debugfs and dumpe2fs. The archive pin is the ledger e2fsprogs-secondary reference. Host tools for image creation build today through tools/e2fsprogs.py (xmake --e2fsprogs_build); the guest port waits for the configure recipe and a guest run, so profiles stay empty."
+  "notes": "mke2fs and e2fsck for the guest (the recovery image formats a blank disk, docs/PACKAGES.md), built by the configure recipe of tools/ports.py with a linux/unistd.h shim; debugfs stays host-only. Host tools for image creation build through tools/e2fsprogs.py (xmake --e2fsprogs_build)."
 }
