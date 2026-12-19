@@ -541,8 +541,10 @@ kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES
 backends (ACPI, PSCI, SBI, board) on ten profiles replacing the x86_64-only
 PC/8042 and PIIX4 backends.
 
-Status (`feat/services-complete`, kernel main 92d4885, module ABI 88; results
-and kernel gaps in [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
+Status (`feat/services-complete`, validated on kernel main 92d4885 at module
+ABI 88; with kernel `feat/platform-power` it requires module ABI 91 over
+linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
+[SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md)):
 
 - Shutdown backends (round 1, kernel main): blocked on the kernel. The final power action is the
   kernel's (`ok::arch::TerminalBackend`, compiled in; no module hook), and

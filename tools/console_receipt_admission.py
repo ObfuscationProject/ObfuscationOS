@@ -313,7 +313,7 @@ def check_unittest_log(data, row):
 
 def check_completion(value):
     fields(value, dict(schema=2, status='qualified-and-promoted-bounded-native-console-control',
-        code_source_paths=91, documentation_paths=2, sdk_tuples=20, installed_module_abi=73,
+        code_source_paths=92, documentation_paths=2, sdk_tuples=20, installed_module_abi=73,
         installed_uapi='0.15.0', standalone_debug_architectures=10, native_guest_boots=2,
         native_authenticated_uid0_sessions=4, native_console_records=136, linux_console_records=12,
         supplied_musl_build_profiles=4, original_sdk_directories_retained=True,
