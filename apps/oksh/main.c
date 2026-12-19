@@ -773,11 +773,24 @@ static void execute(struct command *command, int previous_status)
     }
     char path[LINE_CAPACITY];
     const char *name = command->argv[0];
-    if (strlen(name) + (strchr(name, '/') ? 1u : 6u) > sizeof(path)) _Exit(126);
-    if (strchr(name, '/')) strcpy(path, name);
-    else { strcpy(path, "/bin/"); strcpy(path + 5, name); }
-    char *env[] = {"PATH=/bin", NULL};
-    execve(path, command->argv, env);
+    /* A bare name is looked up in /bin, then in /usr/pkg/bin, where pkg
+     * publishes the commands of installed packages (docs/PACKAGES.md). */
+    static const char *const directories[] = {"/bin/", "/usr/pkg/bin/"};
+    char *env[] = {"PATH=/bin:/usr/pkg/bin", NULL};
+    if (strlen(name) + sizeof("/usr/pkg/bin/") > sizeof(path)) _Exit(126);
+    if (strchr(name, '/')) {
+        strcpy(path, name);
+        execve(path, command->argv, env);
+    } else {
+        for (size_t i = 0; i < sizeof(directories) / sizeof(directories[0]); ++i) {
+            size_t prefix = strlen(directories[i]);
+            memcpy(path, directories[i], prefix);
+            strcpy(path + prefix, name);
+            execve(path, command->argv, env);
+            if (errno != ENOENT) break;
+        }
+        if (errno == ENOENT) { strcpy(path, "/bin/"); strcpy(path + 5, name); }
+    }
     int status = errno == ENOENT ? 127 : 126;
     perror(path);
     flush_streams();

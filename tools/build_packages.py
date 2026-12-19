@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""Build the WT3.4 package manager and its gate repositories for one profile;
+never execute target code.
+
+  build_packages.py --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
+                    [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
+                    [--key DIR] --out NEW_DIR
+
+`pkg` (apps/pkg/pkg.c over lib/okpkg and the netproto SHA-256) and the
+demonstration program `greet` (two versions) are static musl C programs for
+the Linux personality (decision 0001), compiled through tools/musl_cc.py like
+the network programs. The output holds:
+
+  stage/bin/pkg                     the package manager
+  stage/etc/pkg/keys/<id>.pub       the trusted repository key
+  stage/srv/repo1                   serial 1: greet 1.0
+  stage/srv/repo2                   serial 2: greet 1.0 and 2.0
+  stage/srv/badhash                 repo2 with a modified greet 2.0 (index unchanged)
+  stage/srv/badsig                  repo2 with a modified index (signature unchanged)
+  manifest.json                     inputs, commands, ELF identities, file hashes
+
+`--key DIR` signs with an existing `okpkg.py keygen` key; without it a new
+key is generated. Either way the signing key is kept as `key/signing.key`
+beside the build (mode 0600, never staged): the recovery repository, whose
+system package is assembled from the image's rescue tree, is signed with it
+at image time by tools/recovery_repo.py. `admit` rechecks a build.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import okpkg  # noqa: E402
+
+LIBRARY = sorted((ROOT / "lib/okpkg/src").glob("*.c")) + [ROOT / "lib/netproto/src/sha256.c"]
+HEADERS = [ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
+PKG = ROOT / "apps/pkg/pkg.c"
+GREET = ROOT / "apps/pkg/greet.c"
+GREET_VERSIONS = ("1.0", "2.0")
+CFLAGS = ["-std=c11", "-D_GNU_SOURCE", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-stack-protector",
+          "-I" + str(ROOT / "lib/okpkg/include"), "-I" + str(ROOT / "lib/netproto/include")]
+REPOSITORIES = ("repo1", "repo2", "badhash", "badsig")
+SCHEMA = 1
+
+
+def digest(path: Path) -> str:
+    from musl_source import digest as sha256
+    return sha256(path)
+
+
+def package_tree(tree: Path, program: Path, version: str) -> list[str]:
+    """greet's package root; 2.0 adds an exported alias. Returns the exports."""
+    (tree / "bin").mkdir(parents=True)
+    (tree / "share/greet").mkdir(parents=True)
+    for directory in (tree, tree / "bin", tree / "share", tree / "share/greet"):
+        directory.chmod(0o755)
+    shutil.copyfile(program, tree / "bin/greet")
+    (tree / "bin/greet").chmod(0o755)
+    (tree / "share/greet/VERSION").write_text(version + "\n")
+    (tree / "share/greet/VERSION").chmod(0o644)
+    exports = ["bin/greet"]
+    if version != GREET_VERSIONS[0]:
+        (tree / "bin/greet-extra").symlink_to("greet")
+        exports.append("bin/greet-extra")
+    return exports
+
+
+def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: bytes) -> None:
+    srv = stage / "srv"
+    for name in REPOSITORIES:
+        (srv / name).mkdir(parents=True)
+    shutil.copyfile(packages["1.0"], srv / "repo1" / packages["1.0"].name)
+    okpkg.write_index(srv / "repo1", arch, 1, secret)
+    for version in GREET_VERSIONS:
+        for name in ("repo2", "badhash", "badsig"):
+            shutil.copyfile(packages[version], srv / name / packages[version].name)
+    okpkg.write_index(srv / "repo2", arch, 2, secret)
+    for name in ("badhash", "badsig"):
+        for item in ("INDEX", "INDEX.sig"):
+            shutil.copyfile(srv / "repo2" / item, srv / name / item)
+    # A modified payload byte: the package no longer matches the signed index.
+    target = srv / "badhash" / packages["2.0"].name
+    data = bytearray(target.read_bytes())
+    data[-1] ^= 0x01
+    target.write_bytes(bytes(data))
+    # A modified index: the signature no longer verifies.
+    index = srv / "badsig" / "INDEX"
+    index.write_text(index.read_text().replace("serial 2\n", "serial 3\n"))
+    for path in srv.rglob("*"):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    srv.chmod(0o755)
+
+
+def build(args) -> dict:
+    import ports
+    from build_musl_probe import admit_musl_build
+    from mips64_softfp import admit as admit_softfp
+    from musl_source import inspect_elf, ppc_frontend, validate_build_path
+    musl = args.musl_build.resolve()
+    musl_manifest = admit_musl_build(musl, args.arch)
+    if musl_manifest["mode"] != args.mode:
+        raise ValueError("musl build mode differs from the requested mode")
+    toolchain = ports.fallback_toolchain(args.toolchain, args.arch)
+    if musl_manifest["tool_sha256"]["gcc"] != toolchain["tool_sha256"]["gcc"]:
+        raise ValueError("compiler differs from the compiler that built the admitted musl sysroot")
+    frontend = ppc_frontend(args.arch, args.ppc_clang, required=True)
+    if bool(args.softfp_build) != bool(args.softfp_manifest_sha256):
+        raise ValueError("soft-fp build and manifest hash must be supplied together")
+    supplements, softfp = [], None
+    if args.softfp_build:
+        archive, runtime = admit_softfp(args.softfp_build, args.softfp_manifest_sha256, args.arch, args.mode,
+                                        Path(toolchain["compiler"]))
+        supplements = [str(archive)]
+        softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": digest(archive),
+                  "profile": runtime["profile"]}
+    out = args.out.resolve()
+    if out.exists() or out.is_symlink():
+        raise ValueError(f"output already exists; choose a new --out directory: {out}")
+    validate_build_path(out)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    for directory in ("objects", "programs", "trees", "stage/bin", "stage/etc/pkg/keys"):
+        (out / directory).mkdir(parents=True)
+    (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
+    driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
+    debug = ["-g"] if args.mode == "debug" else []
+    # The signing key stays beside the build (never staged): the recovery
+    # repository (tools/recovery_repo.py) is signed with it at image time.
+    if args.key:
+        secret = okpkg.read_secret(args.key.resolve() / "signing.key")
+        (out / "key").mkdir()
+        (out / "key/signing.key").write_text(secret.hex() + "\n")
+        (out / "key/signing.key").chmod(0o600)
+        key_source = "supplied"
+    else:
+        okpkg.keygen(out / "key")
+        secret = okpkg.read_secret(out / "key/signing.key")
+        key_source = "generated"
+    public = okpkg.public_key(secret)
+    commands: list[list[str]] = []
+    manifest = {"schema_version": SCHEMA, "name": "packages", "architecture": args.arch, "mode": args.mode,
+                "programs": ["pkg"], "musl_manifest_sha256": digest(musl / "manifest.json"),
+                "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
+                "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
+                "sources": {str(p.relative_to(ROOT)): digest(p) for p in [*LIBRARY, *HEADERS, PKG, GREET]},
+                "driver_sha256": digest(ROOT / "tools/musl_cc.py"), "linker_script_sha256": digest(ports.LINKER_SCRIPT),
+                "okpkg_sha256": digest(ROOT / "tools/okpkg.py"),
+                "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
+                "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": key_source},
+                "repositories": list(REPOSITORIES), "packages": {}, "commands": commands,
+                "status": "building", "executed": False, "files": {}, "elf": {}}
+    try:
+        with (out / "build.log").open("w") as log:
+            def run(command: list[str]) -> None:
+                commands.append(command)
+                log.write(" ".join(command) + "\n")
+                log.flush()
+                subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
+
+            objects = []
+            for source in LIBRARY:
+                obj = out / "objects" / (source.relative_to(ROOT).as_posix().replace("/", "_")[:-2] + ".o")
+                run([*driver, *CFLAGS, *debug, "-c", str(source), "-o", str(obj)])
+                objects.append(str(obj))
+            pkg_obj = out / "objects/apps_pkg_pkg.o"
+            run([*driver, *CFLAGS, *debug, f'-DOKPKG_ARCH="{args.arch}"', "-c", str(PKG), "-o", str(pkg_obj)])
+            run([*driver, *objects, str(pkg_obj), "-o", str(out / "stage/bin/pkg")])
+            (out / "stage/bin/pkg").chmod(0o755)
+            manifest["elf"]["pkg"] = inspect_elf(out / "stage/bin/pkg", args.arch)
+            packages: dict[str, Path] = {}
+            (out / "packages").mkdir()
+            for version in GREET_VERSIONS:
+                program = out / "programs" / f"greet-{version}"
+                obj = out / "objects" / f"greet-{version}.o"
+                run([*driver, *CFLAGS, *debug, f'-DGREET_VERSION="{version}"', "-c", str(GREET), "-o", str(obj)])
+                run([*driver, str(obj), "-o", str(program)])
+                manifest["elf"][f"greet-{version}"] = inspect_elf(program, args.arch)
+                tree = out / "trees" / f"greet-{version}"
+                exports = package_tree(tree, program, version)
+                blob = okpkg.pack("greet", version, args.arch, "store", tree, exports,
+                                  f"package gate demonstration program {version}")
+                packages[version] = out / "packages" / okpkg.package_filename("greet", version)
+                packages[version].write_bytes(blob)
+                manifest["packages"][f"greet-{version}"] = {"sha256": digest(packages[version]), "exports": exports}
+            repositories(out / "stage", packages, args.arch, secret)
+            key_file = out / "stage/etc/pkg/keys" / f"{okpkg.key_id(public)}.pub"
+            key_file.write_text(public.hex() + "\n")
+            key_file.chmod(0o644)
+            for directory in ("stage/etc", "stage/etc/pkg", "stage/etc/pkg/keys"):
+                (out / directory).chmod(0o755)
+        for path in sorted((out / "stage").rglob("*")):
+            if path.is_file():
+                manifest["files"][path.relative_to(out).as_posix()] = digest(path)
+        okpkg.verify_repo(out / "stage/srv/repo1", public)
+        okpkg.verify_repo(out / "stage/srv/repo2", public)
+        manifest["status"] = "built-not-executed"
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        manifest["status"] = "build-failed"
+        manifest["failure"] = str(exc)
+        raise
+    finally:
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    return manifest
+
+
+def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | None = None) -> dict:
+    """Recheck a build: manifest pin (when given), profile, status and every staged file."""
+    build_dir = build_dir.resolve()
+    path = build_dir / "manifest.json"
+    if manifest_sha256 is not None and digest(path) != manifest_sha256:
+        raise ValueError("packages manifest differs from the pinned SHA-256")
+    manifest = json.loads(path.read_text())
+    if manifest.get("schema_version") != SCHEMA or manifest.get("name") != "packages":
+        raise ValueError("not a packages build manifest")
+    if manifest.get("architecture") != arch or (mode is not None and manifest.get("mode") != mode):
+        raise ValueError("packages build profile differs from the image profile")
+    if manifest.get("status") != "built-not-executed" or manifest.get("personality", {}).get("elf_osabi") != 3:
+        raise ValueError("packages build is not a completed Linux-personality build")
+    files = manifest.get("files", {})
+    staged = {p.relative_to(build_dir).as_posix() for p in (build_dir / "stage").rglob("*") if p.is_file()}
+    if staged != set(files) or "stage/bin/pkg" not in files:
+        raise ValueError("packages stage differs from its manifest inventory")
+    for name, expected in files.items():
+        target = build_dir / name
+        if target.is_symlink() or digest(target) != expected:
+            raise ValueError(f"packages artifact mismatch: {name}")
+    key = manifest.get("key", {})
+    if files.get(f"stage/etc/pkg/keys/{key.get('id')}.pub") is None or \
+            okpkg.key_id(bytes.fromhex(key.get("public", ""))) != key.get("id"):
+        raise ValueError("packages build lacks its trusted key")
+    data = (build_dir / "stage/bin/pkg").read_bytes()[:9]
+    if data[:4] != b"\x7fELF" or data[7] != 3:
+        raise ValueError("pkg is not marked Linux")
+    return manifest
+
+
+def main() -> int:
+    from kernel_sdk import ARCH_TRIPLES
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arch", choices=sorted(ARCH_TRIPLES), required=True)
+    parser.add_argument("--mode", choices=("debug", "release"), required=True)
+    parser.add_argument("--musl-build", type=Path, required=True)
+    parser.add_argument("--toolchain", type=Path, required=True)
+    parser.add_argument("--ppc-clang", type=Path)
+    parser.add_argument("--softfp-build", type=Path)
+    parser.add_argument("--softfp-manifest-sha256")
+    parser.add_argument("--key", type=Path, help="Existing okpkg.py keygen directory")
+    parser.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    manifest = build(args)
+    print(f"[packages] {args.arch}/{args.mode}: built pkg and greet {', '.join(GREET_VERSIONS)}; key "
+          f"{manifest['key']['id']}; manifest {digest(args.out.resolve() / 'manifest.json')}")
+    return 0 if manifest["status"] == "built-not-executed" else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
