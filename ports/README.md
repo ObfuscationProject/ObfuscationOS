@@ -16,7 +16,7 @@ Descriptor fields:
 | `depends` | Ports that must be built first |
 | `profiles` | Architecture profiles the port is qualified for; `[]` until the first guest run |
 | `state` | `planned`, `builds`, `executes` (hosted vs guest execution are recorded separately in the ledger) |
-| `build` | `system` selects the recipe; `kconfig` ports also name `config`, `program`, `testsuite`, optional `patches` (applied in order) and `clang_cflags` (added only when the ppc clang frontend compiles) |
+| `build` | `system` selects the recipe; `kconfig` ports also name `config`, `program`, `testsuite`, optional `patches` (applied in order) and `clang_cflags` (added only when the ppc clang frontend compiles); `configure` ports name `configure` (arguments), `make` (steps), `programs` (staged name to build path), and optionally `include` (a directory of Linux UAPI shims, since musl ships none), `cppflags`, `configure_cache` (preset link-test results), `patches`, `licenses` and `skip_symlinks` (archive symlinks admitted but not extracted) |
 
 A port's `state` is never advanced by a successful build alone; `executes` needs
 guest execution evidence in ObfuscationEvidence.
@@ -50,7 +50,9 @@ output, labelled `build-failed` in its manifest. Nothing executes target code.
 | `kconfig` | `make allnoconfig`, merge `<config>`, then `make oldconfig` with default answers, switching every unrequested boolean back off until nothing changes (symbols forced by `select` stay on); every requested symbol must survive into `.config`; then the program and its install list are built through `tools/musl_cc.py` |
 | `sources` | the tool named by `builder` (under `tools/`) compiles an explicit source list; `tools/ports.py build` refuses it. `wayland`, `wayland-protocols` and `pixman` use `tools/build_compositor.py` (docs/COMPOSITOR.md), which admits the same archive pins and patches |
 
-`configure`, `make` and `xmake` are accepted descriptor values with no recipe yet.
+| `configure` | autoconf cross-configure for `<linux_target>` with the musl driver as `CC` and the host gcc as `BUILD_CC`, the descriptor's make steps, then each program stripped and marked Linux into `stage/bin`; `ports.admit_programs` rechecks a build (e2fsprogs: `mke2fs` and `e2fsck` for the recovery image, docs/PACKAGES.md) |
+
+`make` and `xmake` are accepted descriptor values with no recipe yet.
 
 ## Toolchain: freestanding-GCC fallback
 

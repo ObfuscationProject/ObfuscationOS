@@ -18,6 +18,8 @@ using namespace ok;
 
 constexpr usize queue_size = 8;
 constexpr usize request_bytes = 256;
+// Reset handshakes poll a register a live device updates at once. Requests
+// wait for the host's random backend and use detail::request_deadline_ns.
 constexpr u64 io_timeout_ns = 5'000'000'000;
 
 void barrier()
@@ -498,10 +500,15 @@ class VirtioRng final : public driver::EntropySource
             const auto clock = [] { return arch::monotonic_nanoseconds(); };
             const auto signalled = [&] { return signalled_.take(); };
             const auto wait = [&] { return detail::wait_for_device_line(line_); };
-            auto waited = interrupt_bound_ ? detail::wait_until(ready, signalled, clock, started.value(), io_timeout_ns,
-                                                                wait)
-                                           : detail::poll_until(ready, clock, started.value(), io_timeout_ns);
+            auto waited = interrupt_bound_
+                ? detail::wait_until(detail::entropy_request, ready, signalled, clock, started.value(),
+                                     detail::request_deadline_ns, wait)
+                : detail::poll_until(detail::entropy_request, ready, clock, started.value(),
+                                     detail::request_deadline_ns);
             barrier();
+            // A lost request retires the source for good: its one descriptor
+            // still names the static DMA buffer, and a late completion could
+            // land in the next request's bytes and ring slot.
             if (!waited) { busy_ = false; return fail(waited.message()); }
             interrupt::count_device_wait(interrupt::DeviceWait::entropy, interrupt_bound_);
             const u16 observed = little(*reinterpret_cast<volatile u16 *>(&queue_.used.index));
@@ -547,7 +554,7 @@ class VirtioRng final : public driver::EntropySource
         else
         {
             transport_.status(0);
-            shutdown_status_ = detail::poll_until([&] { return transport_.status() == 0; },
+            shutdown_status_ = detail::poll_until(detail::entropy_reset, [&] { return transport_.status() == 0; },
                 [] { return arch::monotonic_nanoseconds(); }, started.value(), io_timeout_ns);
         }
         ready_ = false;

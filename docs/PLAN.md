@@ -394,6 +394,28 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
 runtime (`DT_TEXTREL`) and PPC secure-PLT blockers; hosted libstdc++ for
 applications.
 
+First increment (`feat/shared-musl-loader` with kernel `feat/shared-loader-support`,
+notes in [SHARED_MUSL_LOADER](qualification/SHARED_MUSL_LOADER.md)): the gap
+survey against kernel ABI 86; the kernel admits `PT_INTERP` images on ten
+profiles and maps shared objects (`PROT_READ|PROT_EXEC`, past-EOF private
+pages); `xmake shared-musl-tests-build` builds dynamic guest programs against
+a shared musl build; `--shared_musl_build` stages `/usr/lib/libc.so`, the
+loader link and the programs in the full profile; `xmake shared-musl-test`
+runs them in QEMU. On all ten profiles a dynamically linked program, `dlopen`
+with dynamic TLS, threads with deferred cancellation and the
+missing-interpreter control pass. The MIPS `DT_TEXTREL` and PPC secure-PLT
+blockers are resolved by the retained PIC runtimes (no text relocations, no
+W+X loads). Static musl stays the default.
+Hosted libstdc++ (`feat/hosted-libstdcxx`, stacked; notes in
+[HOSTED_LIBSTDCXX](qualification/HOSTED_LIBSTDCXX.md)): libstdc++-v3 from the
+pinned GCC 14.2.0 source against the shared musl, and a C++ guest program
+(exceptions, iostream, `std::thread`, futures) on nine profiles as a dynamic
+ET_EXEC over musl's `libc.so`. i386 is blocked by the `i386-elf` compiler's
+`size_t`/`ptrdiff_t` types; a shared `libstdc++.so` waits for a PIC unwinder
+(SysToolchain 0.2.0). Still open: release mode, dynamic BusyBox. The kernel branch takes module ABI 89 over
+display-input's 88; this branch (merged with main and
+`feat/display-input-drivers`) requires 89 and refuses 84 to 88 and 90.
+
 ### WT3.2 `feat/compositor` (XL)
 
 Wayland compositor (libwayland, xdg-shell, wl_shm, pixman software renderer),
@@ -473,6 +495,44 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 ### WT3.4 `feat/packages-installer` (L)
 
 Package format and repository, installer and recovery image, update rollback.
+
+Status (`feat/packages-installer`, kernel main ddd5c61 SDK, module ABI 86, then
+kernel main 92d4885, module ABI 88; no kernel change; design [PACKAGES](PACKAGES.md), decision 0005, results
+[qualification/PACKAGES](qualification/PACKAGES.md)):
+- `OKPKG 1` packages (text manifest with per-file SHA-256, then the payload)
+  in local repositories whose `INDEX` is Ed25519-signed and carries a serial
+  (replays of older indexes are refused); `tools/okpkg.py` is the host
+  reference and signer, `lib/okpkg` the C parser and verifier.
+- `pkg` (static musl, `apps/pkg`) unpacks store packages under
+  `/var/pkg/store/NAME/VERSION`, switches versions by renaming the `cur`
+  symlink inside a recorded transaction, keeps `prev` for `rollback`, and
+  `recover` rolls an interrupted switch back or forward; `--packages_build`
+  stages pkg, its key and the gate repositories (`tools/build_packages.py`).
+- `recovery_image` (`OS_RECOVERY_TARGET`) boots the rescue tree with pkg and a
+  signed recovery repository and mounts the disk at `/target`; `pkg
+  bootstrap` lays the base system package down on an empty journalled
+  volume, which the ordinary kernel then boots.
+- Exit evidence (OS d8fb9cc, QEMU 10.2 TCG, debug): on all ten profiles the
+  package gate (install from a local repository onto the durable root, a
+  power cut, upgrade, rollback, refused tampered and replayed indexes, and
+  recovery of switches interrupted before and after the commit point; six
+  boots, `e2fsck -fn` clean after each) and the installer gate (recovery
+  image bootstrap onto a blank volume, then the ordinary kernel boots the
+  installed root) pass; hosted model tests 19/19.
+- Round 2 (kernel main 92d4885, module ABI 88, after merging OS main and
+  `feat/display-input-drivers`): the guest e2fsprogs port (`ports/e2fsprogs`,
+  mke2fs and e2fsck on ten profiles) lets the recovery image format a zeroed
+  disk itself (`/disk/vda`, `pkg format`); halt seals the recovery image's
+  `/target` and flushes its raw disk, so every installer boot ends with a
+  clean halt; oksh finds installed commands in `/usr/pkg/bin`. Exit evidence
+  at e09c79b: the package gate (6 boots) and the guest-format installer gate
+  (3 boots, clean halts) pass on all ten profiles; hosted 20/20 and the OS
+  hosted suite module by module.
+- Open: dependencies, configuration outside the store, network
+  repositories, key custody and rotation, partitioning, a run-time mount
+  after formatting (installing takes a reboot), and why a used UDP socket
+  keeps the kernel's halt refused on ppc and loongarch64 (avoided by
+  `pkg format`; see the qualification note).
 
 ### WT3.5 `feat/services-complete` (M)
 

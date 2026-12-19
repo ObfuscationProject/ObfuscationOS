@@ -129,6 +129,8 @@ def dependencies(dep: Path, root: Path) -> list[str]:
         raise RuntimeError(f"invalid dependency file: {dep}")
     names = content.split(":", 1)[1].split()
     result = set()
+    # The recorded root may now sit behind a symlink (build/ -> ObfuscationEvidence/archive/).
+    root = root.resolve()
     for name in names:
         path = Path(name).resolve()
         if not path.is_relative_to(root):
@@ -460,7 +462,8 @@ def admit(build_dir: Path, manifest_sha256: str, arch: str, mode: str,
                 or not Path(override["source_assembler_path"]).is_absolute()
                 or retained_as != root / "tools/assembler/as"):
             raise RuntimeError("Linux assembler source manifest changed")
-        expected_as = str(original / "tools/assembler/as")
+        # Logged program paths are resolved; so is the recorded original root.
+        expected_as = str((original / "tools/assembler/as").resolve())
     else:
         if "assembler_override" in manifest:
             raise RuntimeError("unexpected assembler override")
@@ -480,7 +483,8 @@ def admit(build_dir: Path, manifest_sha256: str, arch: str, mode: str,
                 or item["command"] != expected_argv or item["exit_status"] != 0):
             raise RuntimeError(f"unexpected compile recipe for {name}")
         selected = actual_compiler_programs(log)
-        if (selected != item["actual_programs"]
+        recorded = {key: str(Path(value).resolve()) for key, value in item["actual_programs"].items()}
+        if (selected != recorded
                 or selected["cc1"] != tools["cc1"]["path"]
                 or selected["as"] != expected_as):
             raise RuntimeError(f"actual compiler tool selection changed for {name}")

@@ -202,6 +202,28 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
         else:
             shutil.copyfile(source, target)
             target.chmod(0o644)
+def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
+    """The package manager and its trusted key; the full profile also gets
+    the gate repositories under /srv (docs/PACKAGES.md). Package state
+    (/var/pkg, /usr/pkg) is created by pkg itself."""
+    shutil.copyfile(build / "stage/bin/pkg", out / "bin/pkg")
+    (out / "bin/pkg").chmod(0o755)
+    for relative in ("etc/pkg", "etc/pkg/keys"):
+        (out / relative).mkdir()
+        (out / relative).chmod(0o755)
+    key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
+    shutil.copyfile(build / "stage" / key, out / key)
+    (out / key).chmod(0o644)
+    if not fixtures:
+        return
+    (out / "srv").mkdir()
+    (out / "srv").chmod(0o755)
+    for repository in manifest["repositories"]:
+        (out / "srv" / repository).mkdir()
+        (out / "srv" / repository).chmod(0o755)
+        for item in sorted((build / "stage/srv" / repository).iterdir()):
+            shutil.copyfile(item, out / "srv" / repository / item.name)
+            (out / "srv" / repository / item.name).chmod(0o644)
 
 
 def main() -> int:
@@ -228,6 +250,12 @@ def main() -> int:
                         help="full: explicit desktop applications build (tools/build_desktop.py), with the compositor")
     parser.add_argument("--desktop-manifest-sha256")
     parser.add_argument("--objcopy", type=Path, help="The profile's objcopy, to stage desktop programs without symbols")
+    parser.add_argument("--shared-musl-build", type=Path,
+                        help="Explicit dynamic musl loader and guest programs (tools/build_shared_musl_tests.py)")
+    parser.add_argument("--shared-musl-manifest-sha256")
+    parser.add_argument("--packages-build", type=Path,
+                        help="Explicit package manager build (tools/build_packages.py)")
+    parser.add_argument("--packages-manifest-sha256")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     parser.add_argument("--driver-module", type=Path, action="append", default=[],
                         help="rescue: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
@@ -255,6 +283,16 @@ def main() -> int:
         raise SystemExit("the desktop applications are staged with the compositor they run under")
     if args.compositor_build and (args.profile != "full" or args.console_login or not args.arch or not args.objcopy):
         raise SystemExit("the desktop is staged in the full maintenance tree only, with --arch and --objcopy")
+    if bool(args.shared_musl_build) != bool(args.shared_musl_manifest_sha256):
+        raise SystemExit("shared musl build and exact manifest hash must be supplied together")
+    if args.shared_musl_build and (args.profile != "full" or args.console_login):
+        raise SystemExit("the shared musl loader and its guest programs join the full profile only")
+    if bool(args.packages_build) != bool(args.packages_manifest_sha256):
+        raise SystemExit("packages build and exact manifest hash must be supplied together")
+    if args.profile == "rescue" and args.packages_build:
+        raise SystemExit("the rescue profile carries okcrt programs only")
+    if args.console_login and args.packages_build:
+        raise SystemExit("the console login product admits an exact program inventory without the package manager")
     if args.profile == "release" and args.acceptance:
         raise SystemExit("the release profile omits the acceptance programs that startup acceptance runs")
 
@@ -315,6 +353,28 @@ def main() -> int:
         if taken:
             raise SystemExit("desktop programs would replace existing programs: " + ", ".join(taken))
         desktop = {"compositor": compositor, "desktop": desktop}
+    shared_musl = None
+    if args.shared_musl_build:
+        from build_shared_musl_tests import admit as admit_shared_musl
+        if not args.arch:
+            raise SystemExit("shared musl requires an explicit architecture")
+        try:
+            shared_musl = admit_shared_musl(args.shared_musl_build, args.shared_musl_manifest_sha256, args.arch)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+    packages = None
+    if args.packages_build:
+        from build_packages import admit as admit_packages
+        if not args.arch:
+            raise SystemExit("packages require an explicit architecture")
+        try:
+            packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        taken = sorted({"pkg"} & (set(userland["applets"] if userland else ()) | set(APPS) |
+                                  set(net_services["programs"] if net_services else ())))
+        if taken:
+            raise SystemExit("the package manager would replace existing programs: " + ", ".join(taken))
     managed_elf = None
     if args.managed_init_build:
         if not args.arch:
@@ -416,6 +476,11 @@ def main() -> int:
 
     if desktop:
         stage_desktop(out, args, desktop)
+    if shared_musl:
+        from build_shared_musl_tests import stage as stage_shared_musl
+        stage_shared_musl(args.shared_musl_build, shared_musl, out)
+    if packages:
+        stage_packages(out, args.packages_build.resolve(), packages, fixtures=args.profile == "full")
 
     if managed_elf:
         shutil.copy2(managed_elf, out / "init")
@@ -439,7 +504,9 @@ def main() -> int:
     for module in args.driver_module:
         shutil.copy2(module, out / "lib" / "modules" / module.name)
         (out / "lib" / "modules" / module.name).chmod(0o644)
-    extras = [name for name, present in (("musl userland", userland), ("network programs", net_services)) if present]
+    extras = [name for name, present in (("musl userland", userland), ("network programs", net_services),
+                                         ("the shared musl loader", shared_musl),
+                                         ("package manager", packages)) if present]
     print(f"[rootfs] staged {args.profile} profile{' with ' + ' and '.join(extras) if extras else ''}: {out}")
     return 0
 

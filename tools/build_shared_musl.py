@@ -122,17 +122,22 @@ def admit_linker(directory: Path | None, expected_sha256: str | None, arch: str)
         raise ValueError('linker build architecture, source or qualification mismatch')
     linker = directory / 'prefix/bin' / (targets[arch] + '-ld')
     adapter = directory / 'compiler-adapter'
-    if record.get('linker_path') != str(linker) or digest(linker) != record.get('linker_sha256'):
+
+    def same(recorded, actual: Path) -> bool:
+        # The artifact may have moved behind a symlink (build/ -> ObfuscationEvidence/archive/):
+        # the recorded path must name the same file, whose bytes are checked separately.
+        return isinstance(recorded, str) and Path(recorded).resolve() == actual.resolve()
+    if not same(record.get('linker_path'), linker) or digest(linker) != record.get('linker_sha256'):
         raise ValueError('linker executable differs from the explicit artifact')
     aliases = ['ld', ARCH_TRIPLES[arch] + '-ld']
     assembler = None
     if 'assembler_path' in record:
         if arch not in ('mips', 'mips64'): raise ValueError('assembler override is restricted to explicit MIPS profiles')
         assembler = directory / 'prefix/bin' / (targets[arch] + '-as')
-        if record['assembler_path'] != str(assembler) or digest(assembler) != record.get('assembler_sha256'):
+        if not same(record['assembler_path'], assembler) or digest(assembler) != record.get('assembler_sha256'):
             raise ValueError('assembler executable differs from the explicit artifact')
         aliases += ['as', ARCH_TRIPLES[arch] + '-as']
-    if record.get('compiler_adapter_path') != str(adapter) or record.get('adapter_aliases') != aliases:
+    if not same(record.get('compiler_adapter_path'), adapter) or record.get('adapter_aliases') != aliases:
         raise ValueError('linker compiler adapter mismatch')
     for name in record['adapter_aliases']:
         alias = adapter / name
