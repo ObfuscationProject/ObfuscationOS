@@ -28,6 +28,12 @@ strips debug information, and refuses the module unless its `.ok_module`
 descriptor carries the expected name and the SDK's ABI and every undefined
 symbol is in the SDK's `module/exports.txt`. A driver that needs a kernel
 function the kernel does not export fails here, at build time, not at boot.
+Since module ABI 94 (ObfuscationKernel `feat/gpu-k1`) the SDK also exports
+the kernel memory, kernel mapping and blocking-context services
+(`native_module_*`), and the kernel resolves an import from another module
+when the importing module names it with `OK_MODULE_REQUIRES`. Packaging still
+checks every undefined symbol against `module/exports.txt` alone, so no driver
+here imports from another module yet.
 
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
