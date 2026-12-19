@@ -1,4 +1,4 @@
-# 0005: FreeType, HarfBuzz and subset Noto fonts for the desktop text stack
+# 0006: FreeType, HarfBuzz and subset Noto fonts for the desktop text stack
 
 Date: 2026-12-17. Status: accepted.
 

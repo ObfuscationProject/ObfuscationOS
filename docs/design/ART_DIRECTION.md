@@ -1,6 +1,6 @@
 # Art direction: 朱印夜墨 (Cinnabar seal on night ink)
 
-Approved by the project owner for the desktop. Decision 0007.
+Approved by the project owner for the desktop. Decision 0008.
 
 **Tokens:** `lib/gui/theme.h`, the one header every desktop surface
 includes:
@@ -14,7 +14,7 @@ It depends on nothing, so a C or C++ program can include it alone.
 ## Principles
 
 - **Serious layout.** The jokes live only in the opt-in fun names
-  (docs/NAMING.md; plain names are the default, decision 0008), the icon
+  (docs/NAMING.md; plain names are the default, decision 0009), the icon
   details and the copy. No emoji, no gradients.
 - **Renderer-friendly.** Use flat fills, 1 px lines, rounded rectangles and
   hard offset shadows: an offset copy of the shape in `shadow`. No blur,

@@ -1,7 +1,7 @@
-# 0009: Root names after HarmonyOS; no name for the desktop
+# 0010: Root names after HarmonyOS; no name for the desktop
 
 Date: 2026-12-18. Status: accepted (the project owner's direction of
-2026-12-18). Amends 0006 and 0008.
+2026-12-18). Amends 0007 and 0009.
 
 ## Decision
 
@@ -32,7 +32,7 @@ Date: 2026-12-18. Status: accepted (the project owner's direction of
   for the personalities, and 马良 reserved for the graphics API. 马良
   parodies ArkGraphics but stays a separate proper name, the way 仓颉 sits
   outside the Ark family. The applications keep their plain default and
-  their opt-in fun names (0008).
+  their opt-in fun names (0009).
 
 ## Why
 

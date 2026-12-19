@@ -363,7 +363,7 @@ int gui_sync_parent(const char *path);
 /* User-visible names come from the registry; binaries and identifiers stay
  * technical. The settings file picks plain (default) or fun names for
  * applications and the locale; platform names are proper names, the same in
- * both styles (decision 0008). $OKGUI_NAMES and $OKGUI_SETTINGS replace the
+ * both styles (decision 0009). $OKGUI_NAMES and $OKGUI_SETTINGS replace the
  * paths (tests). */
 #define GUI_NAMES_REGISTRY "/usr/share/okgui/names.tsv"
 #define GUI_SETTINGS "/etc/okgui/settings.conf"

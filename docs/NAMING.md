@@ -4,7 +4,7 @@ The project's Chinese name, 哄蒙计划, renders "ObfuscationProject" as a plan
 to coax (哄) and hoodwink (蒙). The desktop names things the way HarmonyOS
 (鸿蒙) does: applications and system UI show their ordinary names, a few
 promoted platform technologies carry proper names, and those proper names
-reuse a small set of root names (decisions 0008 and 0009, amending 0006).
+reuse a small set of root names (decisions 0009 and 0010, amending 0007).
 The joke names of the applications stay available: the user turns them on
 in Settings (整活名). Binaries, commands and code identifiers stay English
 technical names (`wlterm`, `wledit`, `pkg`), as AGENTS.md requires; these
@@ -113,7 +113,7 @@ current settings resolve it, with its kind.
 
 | id | Kind | Plain, the default (zh / en) | Fun, opt-in (zh / en) | Origin of the fun name |
 | --- | --- | --- | --- | --- |
-| desktop | app | 桌面 / Desktop | none (plain only) | No fun name and no proper name: HarmonyOS's desktop is just 桌面 (decision 0009). |
+| desktop | app | 桌面 / Desktop | none (plain only) | No fun name and no proper name: HarmonyOS's desktop is just 桌面 (decision 0010). |
 | installer | app | 安装器 / Installer | 装机 / Setup | 装机 ("install a machine") also reads 装, "put on an act"; "Setup" is both the installer and a set-up (a frame job). |
 | recovery | app | 恢复模式 / Recovery | 回魂模式 / Reincarnation | 回魂 ("the soul returns") shares 回 with 恢复; "Reincarnation": recovery brings a broken system back in a new body. |
 | pkg | app | 包管理器 / Package Manager | 包治百病 / Packacea | 包治百病 ("cures every ill", a quack's boast) starts with 包, package; "Packacea" = package + panacea. |

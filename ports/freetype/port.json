@@ -14,5 +14,5 @@
     "system": "sources",
     "builder": "tools/build_desktop.py"
   },
-  "notes": "libfreetype as a static musl library with the TrueType, CFF, SFNT, PSAux, PSHinter, PSNames and smooth-renderer modules only (no zlib, bzip2, PNG, Brotli, HarfBuzz or SVG hooks), built from an explicit source list by tools/build_desktop.py (upstream uses make, CMake or meson). Distributed under the FreeType License (docs/decisions/0005). The archive SHA-512 equals Alpine aports main/freetype 2.14.3 (43de86ea...e85d5a0)."
+  "notes": "libfreetype as a static musl library with the TrueType, CFF, SFNT, PSAux, PSHinter, PSNames and smooth-renderer modules only (no zlib, bzip2, PNG, Brotli, HarfBuzz or SVG hooks), built from an explicit source list by tools/build_desktop.py (upstream uses make, CMake or meson). Distributed under the FreeType License (docs/decisions/0006). The archive SHA-512 equals Alpine aports main/freetype 2.14.3 (43de86ea...e85d5a0)."
 }

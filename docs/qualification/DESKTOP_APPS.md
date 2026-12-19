@@ -155,7 +155,7 @@ QEMU crash occurred in the final rounds.
 ### Inputs
 
 - OS `feat/desktop-apps` at f35b4ac: wlfiles, wllogs, desktop-settings and
-  the display-name registry (docs/NAMING.md, decision 0006); desktop builds
+  the display-name registry (docs/NAMING.md, decision 0007); desktop builds
   and images from f56614a (f35b4ac and 0d15b6b change only the gate's and the
   reference renderer's host code). The gate ran from a throwaway tree with
   OS `origin/fix/smp-stress-eio` merged in (the Virtio block 120 s deadline;
@@ -261,7 +261,7 @@ The gate traceback is now saved in result.json.
 ### Inputs
 
 - OS `feat/desktop-apps` at c042448. The look comes from `lib/gui/theme.h`
-  and the client chrome (docs/design/ART_DIRECTION.md, decision 0007).
+  and the client chrome (docs/design/ART_DIRECTION.md, decision 0008).
   `wlsettings` is new.
 - The same gate tree (with `fix/smp-stress-eio`), kernel SDKs (cc19d8e) and
   fonts (manifest 1a2e32a4...) as the second increment. Desktop builds and
@@ -340,7 +340,7 @@ the border so that all 3 px show.
 - **Desktop background:** the compositor's background is still its own,
   not ink.
 
-## Fourth increment: plain names by default (decision 0008)
+## Fourth increment: plain names by default (decision 0009)
 
 ### Inputs
 
@@ -400,7 +400,7 @@ after xmake's `execv` of python3 failed on the host.
 - `tests/tools`: the registry's kinds, zh/en fields and NAMING.md rows, and
   the Settings titles in the reference script.
 
-## Fifth increment: root names after HarmonyOS (decision 0009)
+## Fifth increment: root names after HarmonyOS (decision 0010)
 
 ### Inputs
 

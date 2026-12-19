@@ -23,7 +23,7 @@ Boot 1, on the serial shell:
              sample's path open it in the editor (UI font with CJK fallback);
              Ctrl+Q.
 
-Then Files and Logs sessions, and the display names (decision 0008): the
+Then Files and Logs sessions, and the display names (decision 0009): the
 fresh install's terminal is titled "Terminal"; wlsettings opens as
 "Settings" with 正常名 selected, Left chooses 整活名, saves it and retitles
 the window "Upsettings"; a new terminal is "Fauxminal".

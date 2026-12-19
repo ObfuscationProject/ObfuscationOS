@@ -198,7 +198,7 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(ds.fnv1a(b"a"), 0xE40C292C)
 
 
-# The desktop's former proper name (decision 0009), spelled so that this file does not contain it.
+# The desktop's former proper name (decision 0010), spelled so that this file does not contain it.
 REMOVED_NAMES = ("\u753b\u76ae", "Shell" + " Game")
 
 
@@ -207,7 +207,7 @@ class RegistryTests(unittest.TestCase):
         lines = [line for line in build_desktop.NAMES.read_text(encoding="utf-8").splitlines()
                  if line and not line.startswith("#")]
         entries = [line.split("\t") for line in lines]
-        # id, kind, name zh, name en, plain zh, plain en (decision 0008).
+        # id, kind, name zh, name en, plain zh, plain en (decision 0009).
         self.assertTrue(all(len(entry) == 6 and all(entry) for entry in entries))
         ids = [entry[0] for entry in entries]
         self.assertEqual(len(ids), len(set(ids)))
@@ -216,7 +216,7 @@ class RegistryTests(unittest.TestCase):
                          "session-switch", "maliang", "kernel", "okgui", "toolchain"} <= set(ids))
         kinds = {entry[0]: entry[1] for entry in entries}
         self.assertTrue(set(kinds.values()) <= {"app", "platform", "reserved"})
-        # Only promoted platform technology with a HarmonyOS counterpart gets a proper name (decision 0009);
+        # Only promoted platform technology with a HarmonyOS counterpart gets a proper name (decision 0010);
         # apps are plain by default.
         self.assertEqual({i for i, k in kinds.items() if k == "platform"},
                          {"kernel", "okgui", "toolchain", "native", "linux"})
@@ -250,7 +250,7 @@ class RegistryTests(unittest.TestCase):
             self.assertIn(row, naming)
 
     def test_registry_root_names(self):
-        """Decision 0009: the desktop has no proper name any more; the Ark-family root is 葫芦 / LArk
+        """Decision 0010: the desktop has no proper name any more; the Ark-family root is 葫芦 / LArk
         (capital L and A); the kernel carries the 哄蒙 prefix."""
         text = build_desktop.NAMES.read_text(encoding="utf-8")
         for removed in (*REMOVED_NAMES, "shell\t"):
@@ -269,7 +269,7 @@ class RegistryTests(unittest.TestCase):
             self.assertEqual(entry[2].startswith("葫芦"), entry[3].startswith("LArk"), entry[0])
 
     def test_removed_desktop_name_only_in_decision_records(self):
-        """Decision 0009 removed the desktop's proper name; only the decision records keep its history."""
+        """Decision 0010 removed the desktop's proper name; only the decision records keep its history."""
         found = []
         for top in ("apps", "lib", "tests", "tools", "scripts", "docs", "ports"):
             for path in sorted((ROOT / top).rglob("*")):

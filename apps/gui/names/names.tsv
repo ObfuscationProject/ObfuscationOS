@@ -1,5 +1,5 @@
 # Display-name registry of ObfuscationOS (哄蒙计划), docs/NAMING.md and
-# decisions 0006, 0008 and 0009. One entry per line, six tab-separated fields:
+# decisions 0007, 0009 and 0010. One entry per line, six tab-separated fields:
 #   id	kind	name zh	name en	plain zh	plain en
 # kind app: an application or system UI. The plain name is the default; the
 #   name fields hold its fun name (a pun on the plain name in each language),

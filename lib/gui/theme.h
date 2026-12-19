@@ -1,6 +1,6 @@
 /*
  * 朱印夜墨 (Cinnabar seal on night ink): the desktop's visual tokens
- * (docs/design/ART_DIRECTION.md, decision 0007).
+ * (docs/design/ART_DIRECTION.md, decision 0008).
  *
  * One header for every surface that draws the desktop: the okgui
  * applications today, the compositor's server-side decorations, panel,

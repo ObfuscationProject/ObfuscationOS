@@ -383,7 +383,7 @@ def scenario_settings(work: Path, compositor: Path, tools: dict, env: dict) -> d
 def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     """No settings file shows plain names; desktop-settings flips to fun and
     back; a new window shows each. Platform names and the plain-only desktop
-    do not change; the removed `shell` entry (decision 0009) is gone."""
+    do not change; the removed `shell` entry (decision 0010) is gone."""
     work.mkdir(parents=True)
     settings = work / "settings.conf"
     titles = {}

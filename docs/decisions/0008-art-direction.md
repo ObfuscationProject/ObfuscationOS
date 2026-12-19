@@ -1,4 +1,4 @@
-# 0007: 朱印夜墨, one theme header for every desktop surface
+# 0008: 朱印夜墨, one theme header for every desktop surface
 
 Date: 2026-12-18. Status: accepted (the project owner approved the art
 direction).

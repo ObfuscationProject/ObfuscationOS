@@ -463,7 +463,7 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   docs/DESKTOP_APPS.md, docs/qualification/DESKTOP_APPS.md): the okgui
   toolkit (label, button, entry, list, scroll view, menu; focus and pointer),
   FreeType 2.14.3 and HarfBuzz 15.1.0 with subset Noto Sans / Noto Sans Mono
-  CJK SC (decision 0005), `wlterm` (PTY, BusyBox `sh`, VT100/xterm subset,
+  CJK SC (decision 0006), `wlterm` (PTY, BusyBox `sh`, VT100/xterm subset,
   double-width cells) and `wledit` (durable save) as static musl clients.
   Guest gate on the journalled ext4 root: terminal command output and CJK
   cells, editor save/reopen across a power cut, every frame equal to the
@@ -471,17 +471,17 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
 - Second increment: `wlfiles` (browse, open in wledit, copy, rename,
   delete, mkdir on the durable root), `wllogs` (kernel log when readable,
   logd's decoded service log, files; follow mode) and the display-name
-  registry (docs/NAMING.md, decision 0006) with `desktop-settings`; guest
+  registry (docs/NAMING.md, decision 0007) with `desktop-settings`; guest
   gate on ten profiles with kernel `fix/ext4-names-and-sockets` (57-byte
   names and a compositor socket on ext4).
 - Third increment: the 朱印夜墨 look from one theme header
-  (docs/design/ART_DIRECTION.md, decision 0007), client chrome with focus,
+  (docs/design/ART_DIRECTION.md, decision 0008), client chrome with focus,
   and `wlsettings`; the gate locks the look by digest and theme pixels on
   ten profiles.
-- Fourth increment (decision 0008): plain names by default, fun names
+- Fourth increment (decision 0009): plain names by default, fun names
   opt-in in Settings, proper names only for platform technology (纯血,
   混血层; 马良 reserved); guest gate on ten profiles.
-- Fifth increment (decision 0009): root names after HarmonyOS (葫芦 / LArk
+- Fifth increment (decision 0010): root names after HarmonyOS (葫芦 / LArk
   for Ark: 葫芦UI / LArkUI, 葫芦编译器 / LArk Compiler; 哄蒙内核 /
   Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
   just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame

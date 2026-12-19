@@ -745,7 +745,7 @@ static void test_names(const char *registry_path)
     char *text = NULL;
     size_t length = 0;
     CHECK(gui_read_file(registry_path, 65536, &text, &length) == 0);
-    /* A fresh install has no settings file: plain names (decision 0008). */
+    /* A fresh install has no settings file: plain names (decision 0009). */
     CHECK(gui_names_load(registry_path, "/nonexistent/okgui/settings.conf") == 0);
     CHECK(gui_names_style() == GUI_NAMES_PLAIN);
     CHECK(!strcmp(gui_display_name("terminal", "x"), gui_names_locale() == GUI_LOCALE_ZH ? "终端" : "Terminal"));
@@ -788,7 +788,7 @@ static void test_names(const char *registry_path)
         }
     }
     CHECK(gui_name_kind_of("terminal") == GUI_NAME_APP && gui_name_kind_of("nope") == -1);
-    /* The desktop is plain only (decision 0009): 桌面 / Desktop in both styles. */
+    /* The desktop is plain only (decision 0010): 桌面 / Desktop in both styles. */
     CHECK(gui_name_kind_of("desktop") == GUI_NAME_APP && gui_name_kind_of("shell") == -1);
     for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style) {
         gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);

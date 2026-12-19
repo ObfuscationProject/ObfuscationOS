@@ -1,4 +1,4 @@
-# 0006: Fun display names by default, plain names as a setting
+# 0007: Fun display names by default, plain names as a setting
 
 Date: 2026-12-18. Status: accepted (decided by the project owner).
 

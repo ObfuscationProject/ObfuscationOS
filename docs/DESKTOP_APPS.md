@@ -2,12 +2,12 @@
 
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
-decision 0005), the terminal `wlterm`, the editor `wledit`, the file manager
+decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
 `wlfiles`, the log viewer `wllogs` and the Settings window `wlsettings`, as
 separate static musl Wayland clients of the compositor; the display-name
-registry (docs/NAMING.md, decisions 0006 and 0008: plain names by default,
+registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
-`desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0007)
+`desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0008)
 from one theme header, `lib/gui/theme.h`. Results:
 docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
 workflow: login, network, copy, save, reopen, lock, shut down) needs the
@@ -156,7 +156,7 @@ rereads it when it changed, keeping the newest line in view.
 ## Display names
 
 Window titles come from the registry (`gui_display_name`) and the chrome
-draws them. Plain names are the default (decision 0008): a fresh install,
+draws them. Plain names are the default (decision 0009): a fresh install,
 with no settings file, shows "Terminal", "Settings", "Logs". The Settings
 window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
 and the language on segmented toggles, saving each change at once;
@@ -164,7 +164,7 @@ and the language on segmented toggles, saving each change at once;
 the command line. Both replace `/etc/okgui/settings.conf` durably
 (`gui_settings_save`); applications read it at start (docs/NAMING.md).
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
-the desktop is plain only: 桌面 / Desktop (decision 0009).
+the desktop is plain only: 桌面 / Desktop (decision 0010).
 
 ## wlsettings (apps/gui/settings)
 

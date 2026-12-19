@@ -1,7 +1,7 @@
-# 0008: Plain names by default; proper names only for platform technology
+# 0009: Plain names by default; proper names only for platform technology
 
 Date: 2026-12-18. Status: accepted (the project owner's direction of
-2026-12-18). Amends 0006.
+2026-12-18). Amends 0007.
 
 ## Decision
 
@@ -21,7 +21,7 @@ Date: 2026-12-18. Status: accepted (the project owner's direction of
 - The Settings window's toggle keeps both modes with 正常名 selected by
   default, saves durably, and its title follows the choice ("Settings",
   "Upsettings").
-- 0006 otherwise stands: one registry, zh and en for every name, technical
+- 0007 otherwise stands: one registry, zh and en for every name, technical
   identifiers in English.
 
 ## Why
