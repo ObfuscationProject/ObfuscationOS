@@ -542,6 +542,25 @@ local function stage_rootfs(batchcmds, profile, out, login)
         table.insert(args, "--arch")
         table.insert(args, arch)
     end
+    -- The desktop (docs/DESKTOP_APPS.md): the compositor and the desktop
+    -- applications join the full maintenance tree when both are configured.
+    local compositor = get_config("compositor_build")
+    local desktop = get_config("desktop_build")
+    if desktop and profile == "full" and not (login or login_everywhere) then
+        if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
+            raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
+        end
+        local toolchain = get_config("systoolchain_dir")
+        if not toolchain then raise("the desktop staging requires --systoolchain_dir (objcopy)") end
+        for _, value in ipairs({"--compositor-build", path.absolute(compositor),
+                                "--compositor-manifest-sha256", get_config("compositor_manifest_sha256"),
+                                "--desktop-build", path.absolute(desktop),
+                                "--desktop-manifest-sha256", get_config("desktop_manifest_sha256"),
+                                "--objcopy", path.join(toolchain, "bin", arch_spec.triple .. "-objcopy"),
+                                "--arch", arch}) do
+            table.insert(args, value)
+        end
+    end
     run_python(batchcmds, "stage_rootfs.py", args)
 end
 

@@ -1,0 +1,266 @@
+/*
+ * wllogs: the desktop log viewer (WT3.3), a Wayland client on okgui.
+ *
+ *   wllogs [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--source N] [FILE...]
+ *
+ * Shows the kernel log, logd's service log (/var/log/system.log, decoded
+ * OKLR1 records) and its rotated file, and every FILE given; --source picks
+ * the one shown first (0 kernel, 1 system, 2 previous, 3.. the files). In
+ * follow mode (the default; Ctrl+F or the button toggles it) the shown
+ * source is checked every --interval ms (500) and reread when its size
+ * changed, keeping the newest lines in view. Ctrl+R rereads, Ctrl+Q quits.
+ *
+ * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
+ * them):
+ *   OK_LOGS ready window=WxH font=PX files=HEX,...|- title=HEX
+ *   OK_LOGS io=size path=HEX result=E size=N
+ *   OK_LOGS io=read path=HEX result=E bytes=N data=HEX|-
+ *   OK_LOGS ev=N key=... | button=... | wheel=... | tick | select=S
+ *   OK_LOGS frame=F events=N source=S lines=L focus=F digest=0x...
+ *   OK_LOGS exit=0 | fail=STEP errno=E
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "gui.h"
+#include "logs.h"
+
+/* Status texts and paths are cut to their buffers on purpose. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
+
+struct app {
+    gui_chrome chrome;
+    int drawn_focus;
+    logs_app logs;
+    gui_window *window;
+    unsigned events, drawn_events;
+    int drawn_source, drawn_lines;
+};
+
+static int fail(const char *step)
+{
+    gui_report("OK_LOGS fail=%s errno=%d\n", step, errno);
+    return 1;
+}
+
+static char *hex_of(const void *data, size_t length)
+{
+    char *hex = malloc(2 * length + 1);
+    if (hex)
+        gui_hex(hex, data, length);
+    return hex;
+}
+
+static int real_size(void *context, const char *path, unsigned long long *size)
+{
+    (void)context;
+    struct stat status;
+    int error = stat(path, &status) ? errno : 0;
+    *size = error ? 0 : (unsigned long long)status.st_size;
+    char *path_hex = hex_of(path, strlen(path));
+    gui_report("OK_LOGS io=size path=%s result=%d size=%llu\n", path_hex ? path_hex : "", error, *size);
+    free(path_hex);
+    return error;
+}
+
+static int real_read(void *context, const char *path, char **data, size_t *length)
+{
+    (void)context;
+    int error = 0;
+    char *buffer = malloc(LOGS_TAIL_BYTES + 1);
+    size_t used = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (!buffer)
+        error = ENOMEM;
+    else if (fd < 0)
+        error = errno;
+    else {
+        /* The tail: devices such as /dev/kmsg are read from their start. */
+        struct stat status;
+        if (fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > (off_t)LOGS_TAIL_BYTES)
+            lseek(fd, status.st_size - (off_t)LOGS_TAIL_BYTES, SEEK_SET);
+        while (used < LOGS_TAIL_BYTES) {
+            ssize_t got = read(fd, buffer + used, LOGS_TAIL_BYTES - used);
+            if (got < 0) {
+                if (errno == EINTR)
+                    continue;
+                error = errno;
+                break;
+            }
+            if (got == 0)
+                break;
+            used += (size_t)got;
+        }
+    }
+    if (fd >= 0)
+        close(fd);
+    char *path_hex = hex_of(path, strlen(path)), *hex = error ? NULL : hex_of(buffer, used);
+    gui_report("OK_LOGS io=read path=%s result=%d bytes=%lu data=%s\n", path_hex ? path_hex : "", error,
+               (unsigned long)used, hex && *hex ? hex : "-");
+    free(path_hex);
+    free(hex);
+    if (error) {
+        free(buffer);
+        return error;
+    }
+    buffer[used] = 0;
+    *data = buffer;
+    *length = used;
+    return 0;
+}
+
+static void after_event(struct app *app)
+{
+    if (app->logs.quit)
+        gui_window_quit(app->window, 0);
+    gui_window_redraw(app->window);
+}
+
+static void key(void *user, const gui_key *key_event)
+{
+    struct app *app = user;
+    gui_report("OK_LOGS ev=%u key=%u mods=%u pressed=%d\n", ++app->events, key_event->code, key_event->mods,
+               key_event->pressed);
+    logs_key(&app->logs, key_event);
+    after_event(app);
+}
+
+static void focus(void *user, int focused)
+{
+    struct app *app = user;
+    app->chrome.focused = focused;
+    gui_window_redraw(app->window);
+}
+
+static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct app *app = user;
+    gui_report("OK_LOGS ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
+    if (button == 0x110u && pressed && gui_chrome_hit(app->logs.width, x, y) == GUI_CHROME_MINIMIZE)
+        gui_window_minimize(app->window);
+    logs_pointer_button(&app->logs, x, y, button, pressed);
+    after_event(app);
+}
+
+static void wheel(void *user, int x, int y, int steps)
+{
+    struct app *app = user;
+    gui_report("OK_LOGS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
+    logs_wheel(&app->logs, x, y, steps);
+    after_event(app);
+}
+
+static void timer(void *user)
+{
+    struct app *app = user;
+    if (!app->logs.follow)
+        return;
+    gui_report("OK_LOGS ev=%u tick\n", ++app->events);
+    const int lines = app->logs.line_count;
+    const unsigned long long size = app->logs.size;
+    logs_tick(&app->logs);
+    if (lines != app->logs.line_count || size != app->logs.size)
+        gui_window_redraw(app->window);
+}
+
+static void draw(void *user, gui_canvas *canvas)
+{
+    struct app *app = user;
+    logs_draw(&app->logs, canvas);
+    app->drawn_events = app->events;
+    app->drawn_source = app->logs.current;
+    app->drawn_lines = app->logs.line_count;
+    app->drawn_focus = app->chrome.focused;
+}
+
+static void presented(void *user, unsigned frame, uint32_t digest)
+{
+    struct app *app = user;
+    gui_report("OK_LOGS frame=%u events=%u source=%d lines=%d focus=%d digest=0x%08x\n", frame, app->drawn_events,
+               app->drawn_source, app->drawn_lines, app->drawn_focus, digest);
+}
+
+static void close_request(void *user)
+{
+    struct app *app = user;
+    gui_window_quit(app->window, 0);
+}
+
+int main(int argc, char **argv)
+{
+    static struct app app;
+    int width = 600, height = 420 + GUI_CONTENT_Y, size = 14, interval = 500, source = 1;
+    const char *font_dir = NULL;
+    const char *files[LOGS_MAX_SOURCES];
+    int file_count = 0;
+    for (int index = 1; index < argc; ++index) {
+        if (!strcmp(argv[index], "--size") && index + 1 < argc) {
+            if (sscanf(argv[++index], "%dx%d", &width, &height) != 2)
+                return 2;
+        } else if (!strcmp(argv[index], "--font-size") && index + 1 < argc) {
+            size = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+            font_dir = argv[++index];
+        } else if (!strcmp(argv[index], "--interval") && index + 1 < argc) {
+            interval = atoi(argv[++index]);
+        } else if (!strcmp(argv[index], "--source") && index + 1 < argc) {
+            source = atoi(argv[++index]);
+        } else if (argv[index][0] != '-' && file_count < LOGS_MAX_SOURCES - 3) {
+            files[file_count++] = argv[index];
+        } else {
+            fprintf(stderr, "usage: wllogs [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] "
+                            "[--source N] [FILE...]\n");
+            return 2;
+        }
+    }
+    gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
+    const char *name = gui_display_name("logs", "Logs");
+    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+        return fail("fonts");
+    logs_io io = {.size = real_size, .read = real_read, .context = &app};
+    if (logs_init(&app.logs, fonts, &app.chrome, &io, width, height)) {
+        errno = ENOMEM;
+        return fail("init");
+    }
+    char listed[LOGS_MAX_SOURCES * 260] = "";
+    for (int index = 0; index < file_count; ++index) {
+        logs_add_file(&app.logs, files[index]);
+        char *hex = hex_of(files[index], strlen(files[index]));
+        if (hex && strlen(listed) + strlen(hex) + 2 < sizeof(listed)) {
+            if (index)
+                strcat(listed, ",");
+            strcat(listed, hex);
+        }
+        free(hex);
+    }
+    gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
+                                    .presented = presented, .close = close_request, .timer = timer, .focus = focus};
+    app.window = gui_window_open(name, "org.obfuscationos.logs", width, height, &handlers, &app);
+    if (!app.window)
+        return fail("window");
+    char *title_hex = hex_of(name, strlen(name));
+    gui_report("OK_LOGS ready window=%dx%d font=%d files=%s title=%s\n", width, height, size, *listed ? listed : "-",
+               title_hex ? title_hex : "");
+    free(title_hex);
+    gui_report("OK_LOGS ev=%u select=%d\n", ++app.events, source);
+    logs_select(&app.logs, source);
+    gui_window_set_timer(app.window, interval > 0 ? interval : 500);
+    gui_window_redraw(app.window);
+    int status = gui_window_run(app.window);
+    if (status)
+        fail("dispatch");
+    gui_window_close(app.window);
+    logs_free(&app.logs);
+    gui_chrome_close(&app.chrome);
+    gui_fontset_close(fonts);
+    gui_report("OK_LOGS exit=%d\n", status);
+    return status;
+}

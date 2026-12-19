@@ -5,6 +5,7 @@ import json
 import re
 import shutil
 import struct
+import subprocess
 from pathlib import Path
 from service_manifest_config import snapshot as service_config_snapshot
 from console_login_disk import CHECKPOINT0, SERVICES as CONSOLE_SERVICES, hosts_snapshot
@@ -172,6 +173,37 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
         target.chmod(0o644)
 
 
+def stage_desktop(out: Path, args, builds: dict) -> None:
+    """/bin/compositor and the desktop programs without symbols or debug
+    sections (the admitted builds keep them; HarfBuzz's symbol table alone is
+    37 MB on mips64), and the fonts, licences and samples under /usr/share
+    (docs/DESKTOP_APPS.md)."""
+    programs = [(args.compositor_build.resolve() / "stage/bin/compositor", "compositor")]
+    if builds["desktop"]:
+        build = args.desktop_build.resolve()
+        programs += [(build / "stage/bin" / name, name) for name in builds["desktop"]["programs"]]
+    for source, name in programs:
+        target = out / "bin" / name
+        subprocess.run([str(args.objcopy), "--strip-all", str(source), str(target)], check=True)
+        if target.read_bytes()[7] != 3:
+            raise SystemExit(f"{name}: stripping lost the Linux personality mark")
+        target.chmod(0o755)
+    if not builds["desktop"]:
+        return
+    share = args.desktop_build.resolve() / "stage/share"
+    for directory in ("usr", "usr/share", "usr/share/licenses"):
+        (out / directory).mkdir(exist_ok=True)
+        (out / directory).chmod(0o755)
+    for source in sorted(share.rglob("*")):
+        target = out / "usr/share" / source.relative_to(share)
+        if source.is_dir():
+            target.mkdir(exist_ok=True)
+            target.chmod(0o755)
+        else:
+            shutil.copyfile(source, target)
+            target.chmod(0o644)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--apps-dir", required=True)
@@ -189,6 +221,13 @@ def main() -> int:
     parser.add_argument("--net-services-build", type=Path,
                         help="Explicit static musl network programs build (tools/build_net_services.py)")
     parser.add_argument("--net-services-manifest-sha256")
+    parser.add_argument("--compositor-build", type=Path,
+                        help="full: explicit compositor build (tools/build_compositor.py), staged as /bin/compositor")
+    parser.add_argument("--compositor-manifest-sha256")
+    parser.add_argument("--desktop-build", type=Path,
+                        help="full: explicit desktop applications build (tools/build_desktop.py), with the compositor")
+    parser.add_argument("--desktop-manifest-sha256")
+    parser.add_argument("--objcopy", type=Path, help="The profile's objcopy, to stage desktop programs without symbols")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     parser.add_argument("--driver-module", type=Path, action="append", default=[],
                         help="rescue: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
@@ -209,6 +248,13 @@ def main() -> int:
         raise SystemExit("the rescue profile carries okcrt programs only")
     if args.console_login and args.net_services_build:
         raise SystemExit("the console login product admits an exact program inventory without network programs")
+    if bool(args.compositor_build) != bool(args.compositor_manifest_sha256) or \
+            bool(args.desktop_build) != bool(args.desktop_manifest_sha256):
+        raise SystemExit("compositor and desktop builds need their exact manifest hashes")
+    if args.desktop_build and not args.compositor_build:
+        raise SystemExit("the desktop applications are staged with the compositor they run under")
+    if args.compositor_build and (args.profile != "full" or args.console_login or not args.arch or not args.objcopy):
+        raise SystemExit("the desktop is staged in the full maintenance tree only, with --arch and --objcopy")
     if args.profile == "release" and args.acceptance:
         raise SystemExit("the release profile omits the acceptance programs that startup acceptance runs")
 
@@ -253,6 +299,22 @@ def main() -> int:
         taken = sorted(set(net_services["programs"]) & (set(userland["applets"] if userland else ()) | set(APPS)))
         if taken:
             raise SystemExit("network programs would replace existing programs: " + ", ".join(taken))
+    desktop = None
+    if args.compositor_build:
+        from build_compositor import admit as admit_compositor
+        from build_desktop import admit as admit_desktop
+        try:
+            compositor = admit_compositor(args.compositor_build, args.compositor_manifest_sha256, args.arch)
+            desktop = admit_desktop(args.desktop_build, args.desktop_manifest_sha256, args.arch) \
+                if args.desktop_build else None
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        programs = ["compositor"] + (desktop["programs"] if desktop else [])
+        taken = sorted(set(programs) & (set(userland["applets"] if userland else ()) | set(APPS) |
+                                        set(net_services["programs"] if net_services else ())))
+        if taken:
+            raise SystemExit("desktop programs would replace existing programs: " + ", ".join(taken))
+        desktop = {"compositor": compositor, "desktop": desktop}
     managed_elf = None
     if args.managed_init_build:
         if not args.arch:
@@ -351,6 +413,9 @@ def main() -> int:
             (bin_dir / program).chmod(0o755)
         shutil.copyfile(project / "config/netd.conf", etc_dir / "netd.conf")
         (etc_dir / "netd.conf").chmod(0o644)
+
+    if desktop:
+        stage_desktop(out, args, desktop)
 
     if managed_elf:
         shutil.copy2(managed_elf, out / "init")

@@ -1,0 +1,581 @@
+#!/usr/bin/env python3
+"""Build the WT3.3 desktop applications: FreeType, HarfBuzz, libwayland-client,
+the okgui toolkit (lib/gui), the terminal (wlterm) and the editor (wledit),
+and the subset font set they use.
+
+  build_desktop.py fonts --archives DIR [--cc CC] [--cxx CXX] --out NEW_DIR
+      Build the host font subsetter (tools/desktop/fontsubset.c on the pinned
+      HarfBuzz's hb-subset) and subset Noto Sans and Noto Sans Mono CJK SC to
+      the code point sets below. The output (share/fonts/okgui, the OFL
+      licences, manifest.json) is the same for every profile.
+
+  build_desktop.py build --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
+                         [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
+                         --scanner DIR --archives DIR --fonts DIR --fonts-manifest-sha256 HEX
+                         --out NEW_DIR
+      Cross-build static musl libraries (libfreetype.a, libharfbuzz.a,
+      libwayland-client.a, libokgui.a) and the static Linux-personality
+      programs stage/bin/wlterm and stage/bin/wledit through tools/musl_cc.py,
+      as the other ports, and stage the fonts, licences and sample text under
+      stage/share. HarfBuzz is C++: it is compiled without exceptions, RTTI or
+      thread-safe statics against musl, the toolchain's freestanding libstdc++
+      headers and tools/desktop/cxx, and links without libstdc++. Never
+      executes target code; manifest.json records inputs, commands and hashes
+      and `admit` rechecks it.
+
+  build_desktop.py host --scanner DIR --archives DIR --fonts DIR [--cc CC] [--cxx CXX]
+                        [--sanitize] --out NEW_DIR
+      The same sources with the host compilers for the hosted model tests
+      (tests/desktop/run_host_tests.py): the libraries, wlterm and wledit, the
+      unit tests and the reference renderer (tests/desktop).
+
+Archives are admitted by the SHA-256 pins in ports/{freetype,harfbuzz,
+noto-sans,noto-sans-mono-cjk,wayland,wayland-protocols}/port.json;
+`tools/ports.py fetch --name NAME --dir DIR` downloads them. Libraries are
+static because the shared musl loader (WT3.1) is not merged.
+"""
+from __future__ import annotations
+
+import argparse
+import codecs
+import json
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import build_compositor as wl  # noqa: E402
+
+SCHEMA = 1
+LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
+FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
+PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "desktop-settings")
+# Layout features kept in the CJK subset: composition and positioning only
+# (no vertical, localized or alternate forms).
+FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
+FONT_FILES = {"noto-sans": "NotoSans-Regular-subset.ttf", "noto-sans-mono-cjk": "NotoSansMonoCJKsc-subset.otf"}
+
+FREETYPE = ["src/base/ftsystem.c", "src/base/ftinit.c", "src/base/ftdebug.c", "src/base/ftbase.c",
+            "src/base/ftbbox.c", "src/base/ftbitmap.c", "src/base/ftglyph.c", "src/base/ftmm.c",
+            "src/truetype/truetype.c", "src/cff/cff.c", "src/sfnt/sfnt.c", "src/smooth/smooth.c",
+            "src/psaux/psaux.c", "src/pshinter/pshinter.c", "src/psnames/psnames.c"]
+FREETYPE_MODULES = [("FT_Driver_ClassRec", "tt_driver_class"), ("FT_Driver_ClassRec", "cff_driver_class"),
+                    ("FT_Module_Class", "psaux_module_class"), ("FT_Module_Class", "psnames_module_class"),
+                    ("FT_Module_Class", "pshinter_module_class"), ("FT_Module_Class", "sfnt_module_class"),
+                    ("FT_Renderer_Class", "ft_smooth_renderer_class")]
+# ftoption.h lines switched off: no zlib/LZW (no compressed fonts or WOFF),
+# no SVG hooks, no environment properties (the same rendering everywhere),
+# no Mac resource forks, no incremental loading.
+FREETYPE_OFF = ["#define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES", "#define FT_CONFIG_OPTION_USE_LZW",
+                "#define FT_CONFIG_OPTION_USE_ZLIB", "#define FT_CONFIG_OPTION_MAC_FONTS",
+                "#define FT_CONFIG_OPTION_GUESSING_EMBEDDED_RFORK", "#define FT_CONFIG_OPTION_INCREMENTAL",
+                "#define FT_CONFIG_OPTION_SVG"]
+HARFBUZZ = ["src/harfbuzz.cc"]
+HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
+GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "text.c", "keymap.c", "widget.c", "report.c",
+                                             "fileio.c", "names.c", "chrome.c")]
+GUI_WINDOW = ROOT / "lib/gui/window.c"
+TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "view.c")]
+TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
+EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
+EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
+FILES_CORE = [ROOT / "apps/gui/files/files.c"]
+FILES_MAIN = ROOT / "apps/gui/files/main.c"
+LOGS_CORE = [ROOT / "apps/gui/logs/logs.c"]
+LOGS_MAIN = ROOT / "apps/gui/logs/main.c"
+SETTINGS_MAIN = ROOT / "apps/gui/settings/main.c"
+PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
+PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
+# The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
+NAMES = ROOT / "apps/gui/names/names.tsv"
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h"]
+CXX_SHIM = ROOT / "tools/desktop/cxx"
+# libgcc helpers the profile's libgcc cannot supply (tools/desktop/runtime).
+RUNTIME = {"mips64": [ROOT / "tools/desktop/runtime/popcount.c"]}
+FONTSUBSET = ROOT / "tools/desktop/fontsubset.c"
+SAMPLES = ROOT / "apps/gui/samples"
+HOST_TESTS = [ROOT / "tests/desktop/unit_tests.c"]
+REFERENCE = ROOT / "tests/desktop/reference.c"
+
+FT_CFLAGS = ["-std=gnu99", "-O2", "-DFT2_BUILD_LIBRARY", "-Wno-unused-parameter"]
+HB_CXXFLAGS = ["-std=c++11", "-O2", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
+               "-fno-use-cxa-atexit", "-DHB_NO_MT", "-Wno-unused-parameter"]
+APP_CFLAGS = ["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+
+
+def ranges(*pairs: tuple[int, int]) -> list[int]:
+    return [code for first, last in pairs for code in range(first, last + 1)]
+
+
+def gb2312_level1() -> list[int]:
+    """The 3755 level-1 hanzi of GB 2312 (rows 16-55), from Python's codec."""
+    result = []
+    for row in range(0xB0, 0xD8):
+        for cell in range(0xA1, 0xFF):
+            if row == 0xD7 and cell > 0xF9:
+                break
+            result.append(ord(codecs.decode(bytes((row, cell)), "gb2312")))
+    if len(result) != 3755:
+        raise ValueError(f"GB 2312 level 1 has {len(result)} characters, expected 3755")
+    return result
+
+
+def codepoint_sets() -> dict[str, list[int]]:
+    latin = ranges((0x20, 0x7E), (0xA0, 0x17F), (0x2010, 0x2027), (0x2030, 0x203A), (0x20AC, 0x20AC),
+                   (0x2122, 0x2122), (0x2190, 0x2193), (0x2212, 0x2212))
+    # Every character of the display-name registry is covered too.
+    registry = [ord(c) for c in NAMES.read_text(encoding="utf-8") if ord(c) >= 0x2E80]
+    cjk = sorted(set(latin + ranges((0x2500, 0x259F), (0x25A0, 0x25FF), (0x3000, 0x303F), (0x3040, 0x309F),
+                                    (0x30A0, 0x30FF), (0xFF00, 0xFFEF)) + gb2312_level1() + registry))
+    return {"noto-sans": latin, "noto-sans-mono-cjk": cjk}
+
+
+def descriptors() -> dict[str, dict]:
+    import ports
+    found = ports.load()
+    errors = ports.validate(found)
+    if errors:
+        raise ValueError("\n".join(errors))
+    return found
+
+
+def admit_file(archives: Path, port: dict) -> Path:
+    path = (archives / port["archive"]).resolve()
+    if not path.is_file() or wl.digest(path) != port["sha256"]:
+        raise ValueError(f"{port['archive']}: missing or differs from the ports/{port['name']} pin")
+    return path
+
+
+def record(port: dict) -> dict:
+    return {"version": port["version"], "archive": port["archive"], "sha256": port["sha256"], "url": port["url"],
+            "license": port["license"]}
+
+
+def prepare(archives: Path, work: Path, log) -> dict:
+    found = descriptors()
+    trees, records = {}, {}
+    for name in LIB_PORTS:
+        port = found[name]
+        trees[name] = wl.extract(admit_file(archives, port), port, work / "src")
+        records[name] = record(port) | {"patches": wl.apply_patches(trees[name], port, log)}
+    return {"trees": trees, "records": records}
+
+
+def freetype_config(tree: Path, generated: Path) -> None:
+    config = generated / "freetype/config"
+    config.mkdir(parents=True)
+    text = (tree / "include/freetype/config/ftoption.h").read_text()
+    for line in FREETYPE_OFF:
+        if text.count(line) != 1:
+            raise ValueError(f"ftoption.h: expected exactly one '{line}'")
+        text = text.replace(line, "/* tools/build_desktop.py: off */ /* " + line + " */")
+    (config / "ftoption.h").write_text(text)
+    (config / "ftmodule.h").write_text("/* Written by tools/build_desktop.py. */\n" + "".join(
+        f"FT_USE_MODULE( {kind}, {name} )\n" for kind, name in FREETYPE_MODULES))
+
+
+def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
+    generated.mkdir(parents=True)
+    wayland, protocols = trees["wayland"], trees["wayland-protocols"]
+    core = wayland / "protocol/wayland.xml"
+    xdg = protocols / "stable/xdg-shell/xdg-shell.xml"
+    for mode, source, target in (("client-header", core, "wayland-client-protocol.h"),
+                                 ("public-code", core, "wayland-protocol.c"),
+                                 ("client-header", xdg, "xdg-shell-client-protocol.h"),
+                                 ("private-code", xdg, "xdg-shell-protocol.c")):
+        run([str(scanner), "-s", mode, str(source), str(generated / target)])
+    version = json.loads((ROOT / "ports/wayland/port.json").read_text())["version"]
+    major, minor, micro = version.split(".")
+    (generated / "wayland-version.h").write_text(wl.substitute(wayland / "src/wayland-version.h.in", {
+        "WAYLAND_VERSION_MAJOR": major, "WAYLAND_VERSION_MINOR": minor, "WAYLAND_VERSION_MICRO": micro,
+        "WAYLAND_VERSION": version}))
+    (wayland / "config.h").write_text(wl.wayland_config(version))
+    freetype_config(trees["freetype"], generated)
+
+
+def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: list[str], host: bool,
+              sanitize: bool = False, arch: str | None = None) -> dict:
+    wayland, freetype, harfbuzz = trees["wayland"], trees["freetype"], trees["harfbuzz"]
+    winc = ["-I" + str(generated), "-I" + str(wayland / "src"), "-I" + str(wayland)]
+    ftinc = ["-I" + str(generated), "-I" + str(freetype / "include")]
+    hbinc = ["-I" + str(harfbuzz / "src")]
+    wflags = wl.WAYLAND_CFLAGS + winc
+    libraries = {
+        "libwayland-client.a": builder.archive("libwayland-client.a", builder.objects(
+            "wayland-client", [wayland / s for s in wl.WAYLAND_CLIENT + wl.WAYLAND_PRIVATE + wl.WAYLAND_UTIL] +
+            [generated / "wayland-protocol.c"], wflags)),
+        "libfreetype.a": builder.archive("libfreetype.a", builder.objects(
+            "freetype", [freetype / s for s in FREETYPE], FT_CFLAGS + ftinc)),
+        "libharfbuzz.a": builder.archive("libharfbuzz.a", builder.objects(
+            "harfbuzz", [harfbuzz / s for s in HARFBUZZ], HB_CXXFLAGS + cxx_includes + hbinc)),
+    }
+    gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
+    core = builder.objects("okgui", GUI, gui_flags)
+    window = builder.objects("okgui-window", [GUI_WINDOW, generated / "xdg-shell-protocol.c"], gui_flags)
+    libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
+    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings")]
+    terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
+    editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
+    terminal = builder.objects("terminal", [TERMINAL_MAIN], app_flags)
+    editor = builder.objects("editor", [EDITOR_MAIN], app_flags)
+    files_core = builder.objects("files-core", FILES_CORE, app_flags)
+    logs_core = builder.objects("logs-core", LOGS_CORE, app_flags)
+    files = builder.objects("files", [FILES_MAIN], app_flags)
+    logs = builder.objects("logs", [LOGS_MAIN], app_flags)
+    settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
+    prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags)
+    prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
+    toolkit = [libraries[name] for name in ("libokgui.a", "libwayland-client.a", "libharfbuzz.a", "libfreetype.a")]
+    if RUNTIME.get(arch):
+        libraries["libokgui-runtime.a"] = builder.archive("libokgui-runtime.a", builder.objects(
+            "runtime", RUNTIME[arch], ["-std=c11", "-O2", "-fno-builtin", "-Wall", "-Werror"]))
+        toolkit.append(libraries["libokgui-runtime.a"])
+    system = ["-lm"] if host else []
+    programs = {
+        "wlterm": builder.link("wlterm", terminal + terminal_core, toolkit, system),
+        "wledit": builder.link("wledit", editor + editor_core, toolkit, system),
+        "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
+        "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
+        "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
+        "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
+    }
+    if host:
+        # Hosted model tests: no Wayland, the same toolkit and app cores.
+        headless = [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
+        tests = builder.objects("tests", HOST_TESTS + [REFERENCE], app_flags + ["-Wno-error=unused-function"])
+        programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
+                                              headless, ["-lm"])
+        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
+                                             headless, ["-lm"])
+        # The C++ runtime of the host is linked only where the host compiler
+        # needs it for sanitizers; the target links none.
+    return {"libraries": libraries, "programs": programs}
+
+
+def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str]) -> list[str]:
+    """tools/desktop/cxx, then the toolchain's freestanding libstdc++ headers
+    (the multilib's c++config.h directory when there is one)."""
+    root = Path(toolchain["bindir"]).parent / toolchain["triple"] / "include/c++" / toolchain["version"]
+    target = root / toolchain["triple"]
+    multi = subprocess.check_output([toolchain["compiler"], *abi_flags, "-print-multi-directory"], text=True).strip()
+    bits = target / multi if multi != "." and (target / multi / "bits/c++config.h").is_file() else target
+    if not (root / "type_traits").is_file() or not (bits / "bits/c++config.h").is_file():
+        raise ValueError(f"no freestanding libstdc++ headers under {root}")
+    return ["-isystem", str(CXX_SHIM), "-isystem", str(root), "-isystem", str(bits)]
+
+
+def source_hashes() -> dict:
+    files = [*GUI, GUI_WINDOW, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, NAMES, *HEADERS, FONTSUBSET,
+             *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
+             *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE,
+             Path(__file__).resolve(), Path(wl.__file__).resolve(),
+             *[ROOT / "ports" / name / "port.json" for name in LIB_PORTS + FONT_PORTS]]
+    return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}
+
+
+# ---- fonts ------------------------------------------------------------------
+
+def command_fonts(args) -> int:
+    out = wl.new_output(args.out)
+    found = descriptors()
+    archives = args.archives.resolve()
+    with (out / "build.log").open("w") as log:
+        harfbuzz = found["harfbuzz"]
+        tree = wl.extract(admit_file(archives, harfbuzz), harfbuzz, out / "work")
+        tool = out / "bin/fontsubset"
+        tool.parent.mkdir()
+        builder = wl.Builder([args.cxx], "ar", out, log, False, host=True)
+        # harfbuzz-subset.cc is the whole library plus the subsetter.
+        objects = builder.objects("harfbuzz", [tree / s for s in HARFBUZZ_SUBSET],
+                                  ["-std=c++11", "-O2", "-fno-exceptions", "-fno-rtti", "-DHB_NO_MT",
+                                   "-I" + str(tree / "src")])
+        builder.cc = [args.cc]
+        objects += builder.objects("fontsubset", [FONTSUBSET], ["-std=c11", "-O2", "-I" + str(tree / "src")])
+        builder.run([args.cxx, *map(str, objects), "-lm", "-o", str(tool)])
+        share = out / "share/fonts/okgui"
+        share.mkdir(parents=True)
+        licenses = out / "share/licenses"
+        sets = codepoint_sets()
+        results = {}
+        for name in FONT_PORTS:
+            port = found[name]
+            source = admit_file(archives, port)
+            listing = out / f"{name}.codepoints"
+            listing.write_text("".join(f"{code:x}\n" for code in sets[name]))
+            target = share / FONT_FILES[name]
+            features = [FONT_FEATURES[name]] if FONT_FEATURES[name] else []
+            report = subprocess.run([str(tool), str(source), str(listing), str(target), *features], check=True,
+                                    capture_output=True, text=True).stdout.strip()
+            log.write(report + "\n")
+            (licenses / name).mkdir(parents=True)
+            shutil.copyfile(ROOT / "ports" / name / "LICENSE", licenses / name / "LICENSE")
+            results[name] = record(port) | {
+                "codepoints": len(sets[name]), "codepoints_sha256": wl.digest(listing), "subsetter": report,
+                "file": f"share/fonts/okgui/{FONT_FILES[name]}", "size": target.stat().st_size,
+                "layout_features": FONT_FEATURES[name] or "hb-subset default",
+                "license_file_sha256": wl.digest(ROOT / "ports" / name / "LICENSE")}
+    files = {str(path.relative_to(out)): wl.digest(path) for path in sorted((out / "share").rglob("*"))
+             if path.is_file()}
+    manifest = {"schema_version": SCHEMA, "name": "desktop-fonts", "harfbuzz": record(found["harfbuzz"]),
+                "host_cc": args.cc, "host_cxx": args.cxx,
+                "host_cxx_version": subprocess.check_output([args.cxx, "--version"], text=True).splitlines()[0],
+                "commands": builder.commands, "fonts": results, "files": files,
+                "sources": {str(FONTSUBSET.relative_to(ROOT)): wl.digest(FONTSUBSET),
+                            str(NAMES.relative_to(ROOT)): wl.digest(NAMES),
+                            str(Path(__file__).resolve().relative_to(ROOT)): wl.digest(Path(__file__).resolve())}}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    shutil.rmtree(out / "work")
+    sizes = ", ".join(f"{name} {result['size']} bytes" for name, result in results.items())
+    print(f"[desktop] fonts: {sizes}; manifest {wl.digest(out / 'manifest.json')}")
+    return 0
+
+
+def admit_fonts(directory: Path, manifest_sha256: str | None) -> dict:
+    directory = directory.resolve()
+    path = directory / "manifest.json"
+    if manifest_sha256 is not None and wl.digest(path) != manifest_sha256:
+        raise ValueError("font manifest differs from the pinned SHA-256")
+    manifest = json.loads(path.read_text())
+    if manifest.get("schema_version") != SCHEMA or manifest.get("name") != "desktop-fonts":
+        raise ValueError("not a desktop font build")
+    found = descriptors()
+    for name in FONT_PORTS:
+        if manifest["fonts"].get(name, {}).get("sha256") != found[name]["sha256"]:
+            raise ValueError(f"font build is not from the ports/{name} pin")
+    for name, expected in manifest["files"].items():
+        target = directory / name
+        if not target.is_file() or target.is_symlink() or wl.digest(target) != expected:
+            raise ValueError(f"font artifact mismatch: {name}")
+    return manifest
+
+
+# The kernel resolves path components of at most 31 bytes (ENAMETOOLONG
+# beyond; ObfuscationKernel docs/modules/filesystem.md), so every staged name
+# must fit.
+COMPONENT_LIMIT = 31
+
+
+def check_components(stage: Path) -> None:
+    for path in stage.rglob("*"):
+        name = path.name
+        if len(name.encode()) > COMPONENT_LIMIT:
+            raise ValueError(f"staged name longer than {COMPONENT_LIMIT} bytes: {path.relative_to(stage)}")
+
+
+def stage_share(out: Path, fonts_dir: Path, trees: dict) -> None:
+    share = out / "stage/share"
+    shutil.copytree(fonts_dir / "share", share)
+    licenses = share / "licenses"
+    (licenses / "freetype").mkdir()
+    for name in ("LICENSE.TXT", "docs/FTL.TXT", "docs/GPLv2.TXT"):
+        shutil.copyfile(trees["freetype"] / name, licenses / "freetype" / Path(name).name)
+    (licenses / "harfbuzz").mkdir()
+    shutil.copyfile(trees["harfbuzz"] / "COPYING", licenses / "harfbuzz/COPYING")
+    shutil.copytree(SAMPLES, share / "desktop-apps")
+    (share / "okgui").mkdir()
+    shutil.copyfile(NAMES, share / "okgui/names.tsv")
+    check_components(out / "stage")
+
+
+# ---- target build -------------------------------------------------------------
+
+def command_build(args) -> int:
+    import ports
+    from build_musl_probe import admit_musl_build
+    from musl_source import inspect_elf, ppc_frontend, validate_build_path
+    musl = args.musl_build.resolve()
+    musl_manifest = admit_musl_build(musl, args.arch)
+    if musl_manifest["mode"] != args.mode:
+        raise ValueError("musl build mode differs from the requested mode")
+    toolchain = ports.fallback_toolchain(args.toolchain, args.arch)
+    if musl_manifest["tool_sha256"]["gcc"] != toolchain["tool_sha256"]["gcc"]:
+        raise ValueError("compiler differs from the compiler that built the admitted musl sysroot")
+    frontend = ppc_frontend(args.arch, args.ppc_clang, required=True)
+    if bool(args.softfp_build) != bool(args.softfp_manifest_sha256):
+        raise ValueError("soft-fp build and manifest hash must be supplied together")
+    if args.arch == "mips64" and not args.softfp_build:
+        raise ValueError("mips64 needs --softfp-build and --softfp-manifest-sha256 (tools/mips64_softfp.py)")
+    supplements, softfp = [], None
+    if args.softfp_build:
+        from mips64_softfp import admit as admit_softfp
+        archive, runtime = admit_softfp(args.softfp_build, args.softfp_manifest_sha256, args.arch, args.mode,
+                                        Path(toolchain["compiler"]))
+        supplements = [str(archive)]
+        softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": wl.digest(archive),
+                  "profile": runtime["profile"]}
+    scanner = wl.admit_scanner(args.scanner)
+    fonts = admit_fonts(args.fonts, args.fonts_manifest_sha256)
+    out = wl.new_output(args.out)
+    validate_build_path(out)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
+    driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
+    ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
+    manifest = {"schema_version": SCHEMA, "name": "desktop-apps", "architecture": args.arch, "mode": args.mode,
+                "programs": list(PROGRAMS), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
+                "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
+                "compiler_runtime_supplement": softfp, "scanner_sha256": wl.digest(scanner),
+                "fonts_manifest_sha256": wl.digest(args.fonts.resolve() / "manifest.json"),
+                "fonts": fonts["fonts"], "sources": source_hashes(),
+                "driver_sha256": wl.digest(ROOT / "tools/musl_cc.py"),
+                "linker_script_sha256": wl.digest(ports.LINKER_SCRIPT),
+                "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
+                "qualification": "cross-build-only", "status": "building", "executed": False,
+                "files": {}, "elf": {}, "libraries": {}}
+    try:
+        with (out / "build.log").open("w") as log:
+            prepared = prepare(args.archives.resolve(), out / "work", log)
+            manifest["ports"] = prepared["records"]
+            builder = wl.Builder(driver, ar, out, log, args.mode == "debug", host=False,
+                                 readelf=str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-readelf"))
+            generate(scanner, prepared["trees"], out / "generated", builder.run)
+            result = build_all(builder, prepared["trees"], out / "generated",
+                               cxx_include_dirs(toolchain, frontend, profile["abi_flags"]), host=False, arch=args.arch)
+            stage_share(out, args.fonts.resolve(), prepared["trees"])
+            manifest["commands"] = builder.commands
+            for name, path in result["libraries"].items():
+                manifest["libraries"][f"lib/{name}"] = wl.digest(path)
+            for name, path in result["programs"].items():
+                manifest["elf"][name] = inspect_elf(path, args.arch)
+            for path in sorted((out / "stage").rglob("*")):
+                if path.is_file():
+                    manifest["files"][str(path.relative_to(out))] = wl.digest(path)
+        manifest["status"] = "built-not-executed"
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        manifest["status"] = "build-failed"
+        manifest["failure"] = str(exc)
+        raise
+    finally:
+        (out / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
+    shutil.rmtree(out / "work")
+    print(f"[desktop] {args.arch}/{args.mode}: built {', '.join(PROGRAMS)}; manifest {wl.digest(out / 'manifest.json')}")
+    return 0
+
+
+def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | None = None) -> dict:
+    """Recheck a cross build: manifest pin (when given), profile, status and every staged file."""
+    build_dir = build_dir.resolve()
+    path = build_dir / "manifest.json"
+    if manifest_sha256 is not None and wl.digest(path) != manifest_sha256:
+        raise ValueError("desktop-apps manifest differs from the pinned SHA-256")
+    manifest = json.loads(path.read_text())
+    if manifest.get("schema_version") != SCHEMA or manifest.get("name") != "desktop-apps":
+        raise ValueError("not a desktop-apps build manifest")
+    if manifest.get("architecture") != arch or (mode is not None and manifest.get("mode") != mode):
+        raise ValueError("desktop-apps build profile differs from the image profile")
+    if manifest.get("status") != "built-not-executed" or manifest.get("personality", {}).get("elf_osabi") != 3:
+        raise ValueError("desktop-apps build is not a completed Linux-personality build")
+    if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
+        raise ValueError("desktop-apps build lacks a program")
+    files = manifest.get("files", {})
+    for name, expected in files.items():
+        target = build_dir / name
+        if not name.startswith("stage/") or not target.is_file() or target.is_symlink() or \
+                wl.digest(target) != expected:
+            raise ValueError(f"desktop-apps artifact mismatch: {name}")
+    for program in PROGRAMS:
+        name = f"stage/bin/{program}"
+        if name not in files:
+            raise ValueError(f"desktop-apps build lacks {name}")
+        data = (build_dir / name).read_bytes()[:9]
+        if data[:4] != b"\x7fELF" or data[7] != 3:
+            raise ValueError(f"desktop-apps program is not marked Linux: {name}")
+    return manifest
+
+
+# ---- host build ---------------------------------------------------------------
+
+def command_host(args) -> int:
+    scanner = wl.admit_scanner(args.scanner)
+    admit_fonts(args.fonts, None)
+    out = wl.new_output(args.out)
+    sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined"] \
+        if args.sanitize else []
+    with (out / "build.log").open("w") as log:
+        prepared = prepare(args.archives.resolve(), out / "work", log)
+        builder = wl.Builder([args.cc, *sanitize], "ar", out, log, True, host=True)
+        generate(scanner, prepared["trees"], out / "generated", builder.run)
+        # One driver per language: the C++ objects need the C++ compiler; the
+        # links use it too so the sanitizer runtimes resolve.
+        original = builder.objects
+
+        def objects(group, sources, flags):
+            if any(str(source).endswith(".cc") for source in sources):
+                saved = builder.cc
+                builder.cc = [args.cxx, *sanitize]
+                try:
+                    return original(group, sources, flags)
+                finally:
+                    builder.cc = saved
+            return original(group, sources, flags)
+
+        builder.objects = objects
+        original_link = builder.link
+
+        def link(name, objs, libraries, extra):
+            saved = builder.cc
+            builder.cc = [args.cxx, *sanitize]
+            try:
+                return original_link(name, objs, libraries, extra)
+            finally:
+                builder.cc = saved
+
+        builder.link = link
+        result = build_all(builder, prepared["trees"], out / "generated", [], host=True, sanitize=args.sanitize)
+        stage_share(out, args.fonts.resolve(), prepared["trees"])
+    manifest = {"schema_version": SCHEMA, "name": "desktop-apps-host", "ports": prepared["records"],
+                "cc": args.cc, "cxx": args.cxx, "sanitize": bool(args.sanitize), "sources": source_hashes(),
+                "fonts_manifest_sha256": wl.digest(args.fonts.resolve() / "manifest.json"),
+                "commands": builder.commands,
+                "programs": {name: str(path) for name, path in result["programs"].items()}}
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
+    shutil.rmtree(out / "work")
+    print(f"[desktop] host build in {out / 'stage/bin'}")
+    return 0
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    fonts = commands.add_parser("fonts")
+    fonts.add_argument("--archives", type=Path, required=True)
+    fonts.add_argument("--cc", default="cc")
+    fonts.add_argument("--cxx", default="c++")
+    fonts.add_argument("--out", type=Path, required=True)
+    build = commands.add_parser("build")
+    from kernel_sdk import ARCH_TRIPLES
+    build.add_argument("--arch", choices=sorted(ARCH_TRIPLES), required=True)
+    build.add_argument("--mode", choices=("debug", "release"), required=True)
+    build.add_argument("--musl-build", type=Path, required=True)
+    build.add_argument("--toolchain", type=Path, required=True)
+    build.add_argument("--ppc-clang", type=Path)
+    build.add_argument("--softfp-build", type=Path)
+    build.add_argument("--softfp-manifest-sha256")
+    build.add_argument("--scanner", type=Path, required=True)
+    build.add_argument("--archives", type=Path, required=True)
+    build.add_argument("--fonts", type=Path, required=True)
+    build.add_argument("--fonts-manifest-sha256", required=True)
+    build.add_argument("--out", type=Path, required=True)
+    host = commands.add_parser("host")
+    host.add_argument("--scanner", type=Path, required=True)
+    host.add_argument("--archives", type=Path, required=True)
+    host.add_argument("--fonts", type=Path, required=True)
+    host.add_argument("--cc", default="cc")
+    host.add_argument("--cxx", default="c++")
+    host.add_argument("--sanitize", action="store_true")
+    host.add_argument("--out", type=Path, required=True)
+    args = parser.parse_args()
+    try:
+        return {"fonts": command_fonts, "build": command_build, "host": command_host}[args.command](args)
+    except (ValueError, OSError, subprocess.CalledProcessError) as exc:
+        print(f"build_desktop: {exc}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

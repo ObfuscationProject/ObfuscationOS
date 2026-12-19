@@ -34,12 +34,14 @@ def archive(directory: Path, members: dict, *, top="demo-1") -> Path:
 class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
-        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "libxkbcommon", "musl", "pixman", "wayland",
+        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "freetype", "harfbuzz", "libxkbcommon", "musl",
+                                          "noto-sans", "noto-sans-mono-cjk", "pixman", "wayland",
                                           "wayland-protocols", "xkeyboard-config"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
         self.assertEqual(ports.order(loaded, ["e2fsprogs"]), ["musl", "e2fsprogs"])
         self.assertEqual(ports.order(loaded, ["wayland", "pixman"]), ["musl", "wayland", "pixman"])
+        self.assertEqual(ports.order(loaded, ["harfbuzz", "noto-sans"]), ["musl", "harfbuzz", "noto-sans"])
 
     def test_e2fsprogs_descriptor_is_the_ledger_pin_and_planned(self):
         import json

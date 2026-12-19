@@ -1,0 +1,37 @@
+# Display-name registry of ObfuscationOS (哄蒙计划), docs/NAMING.md and
+# decisions 0006, 0008 and 0009. One entry per line, six tab-separated fields:
+#   id	kind	name zh	name en	plain zh	plain en
+# kind app: an application or system UI. The plain name is the default; the
+#   name fields hold its fun name (a pun on the plain name in each language),
+#   shown only when the user turns fun names on in Settings. A plain-only app
+#   (no fun name, like the desktop) repeats its plain name in the name fields,
+#   so it reads the same in both modes.
+# kind platform: a promoted platform technology with a proper name, shown
+#   as-is in every mode; the plain fields describe it where a description is
+#   needed next to the name. A proper name parodies a HarmonyOS counterpart
+#   (no counterpart, no name); the 葫芦 / LArk root parodies 方舟 / Ark.
+# kind reserved: a platform name kept for a technology that has no code yet.
+# Binaries, commands and code identifiers stay English technical names; these
+# are display strings only.
+kernel	platform	哄蒙内核	Obfuscation Kernel	内核	Kernel
+okgui	platform	葫芦UI	LArkUI	界面工具包	UI toolkit
+toolchain	platform	葫芦编译器	LArk Compiler	工具链	Toolchain
+native	platform	纯血	Pureblood	纯血原生模式	Pureblood native mode
+linux	platform	混血层	Halfblood	混血层 Linux 模式	Halfblood Linux mode
+maliang	reserved	马良	Maliang	马良图形接口	Maliang graphics API
+desktop	app	桌面	Desktop	桌面	Desktop
+installer	app	装机	Setup	安装器	Installer
+recovery	app	回魂模式	Reincarnation	恢复模式	Recovery
+pkg	app	包治百病	Packacea	包管理器	Package Manager
+repo	app	藏库	Stash	软件仓库	Repository
+lockscreen	app	障眼屏	Mock Screen	锁屏	Lock Screen
+shutdown	app	装死	Play Dead	关机	Shut Down
+terminal	app	超级装端	Fauxminal	终端	Terminal
+editor	app	被忘录	Forgetpad	文本编辑器	Text Editor
+files	app	文件瞒家	Fibs	文件管理器	Files
+settings	app	空治中心	Upsettings	设置	Settings
+tasks	app	任误管理器	Task Mangler	任务管理器	Task Manager
+logs	app	小呓	Sleeptalk	日志	Logs
+statusbar	app	装态栏	Status Bluff	状态栏	Status Bar
+greeter	app	哄迎	Welcon	欢迎	Welcome
+session-switch	app	溜转	Slip	切换会话	Switch Session
