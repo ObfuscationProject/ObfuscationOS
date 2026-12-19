@@ -9,6 +9,8 @@ From the native console shell the harness runs, each as its own process:
   dyn-dlopen   dlopen of a shared object: PROT_EXEC file mappings, constructor,
                symbols, dynamic TLS in two threads, dladdr, a missing object
   dyn-pthread  threads, per-thread TLS, deferred cancellation and cleanup
+  cxx-probe    (when staged) C++ on hosted libstdc++: exceptions, iostream,
+               std::thread, futures
   dyn-missing  negative control: its PT_INTERP names no file, so execve fails
                with ENOENT before commit and the shell continues
 
@@ -41,6 +43,9 @@ CHECKS = (
                              rb"thread_tls=pass dladdr=pass missing=pass"),
     ("pthread", "dyn-pthread", rb"OK_SHARED_MUSL_PTHREAD threads=pass join=pass tls=pass cancel=pass cleanup=pass"),
 )
+# With a hosted libstdc++ build staged: a C++ program over musl's libc.so.
+CXX_CHECK = ("cxx", "cxx-probe", rb"OK_SHARED_MUSL_CXX exceptions=pass iostream=pass threads=pass futures=pass "
+                                 rb"library=pass")
 
 
 def digest(path: Path) -> str:
@@ -121,7 +126,7 @@ def main() -> int:
         record["root_timestamps"] = policy.group(1).decode() if policy else None
         if record["root_timestamps"] != "maintained":
             raise RuntimeError("root timestamps are not maintained: build distro_image with --shared_musl_build")
-        for key, name, marker in CHECKS:
+        for key, name, marker in (*CHECKS, *([CXX_CHECK] if manifest.get("cxx") else [])):
             program(name, marker, key)
         # Negative control: the exec fails before commit and the shell survives.
         text = run((TESTS + "dyn-missing").encode(), args.timeout)

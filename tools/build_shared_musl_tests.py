@@ -61,13 +61,14 @@ def admit_shared(directory: Path, expected: str, arch: str, mode: str) -> dict:
     return manifest
 
 
-def elf_check(data: bytes, arch: str, interpreter: str | None, shared_object: bool) -> dict:
-    """Header, program and dynamic-table checks of one produced ELF."""
+def elf_check(data: bytes, arch: str, interpreter: str | None, shared_object: bool, elf_type: int = 3) -> dict:
+    """Header, program and dynamic-table checks of one produced ELF (ET_DYN unless told ET_EXEC)."""
     elf_class, order, machine = PROFILES[arch]
     endian = '<' if order == 1 else '>'
     word = 'I' if elf_class == 1 else 'Q'
-    if data[:6] != b'\x7fELF' + bytes((elf_class, order)) or struct.unpack_from(endian + 'HH', data, 16) != (3, machine):
-        raise ValueError('produced ELF is not an ET_DYN for the profile')
+    if data[:6] != b'\x7fELF' + bytes((elf_class, order)) or \
+            struct.unpack_from(endian + 'HH', data, 16) != (elf_type, machine):
+        raise ValueError('produced ELF is not an ' + ('ET_DYN' if elf_type == 3 else 'ET_EXEC') + ' for the profile')
     if elf_class == 1:
         phoff, = struct.unpack_from(endian + 'I', data, 28)
         phentsize, phnum = struct.unpack_from(endian + 'HH', data, 42)
@@ -120,6 +121,50 @@ def mark_linux(path: Path, arch: str) -> None:
     path.write_bytes(bytes(data))
 
 
+# A non-PIE executable's link address inside each profile's user window
+# (user_begin + 4 MiB), below the kernel's ET_DYN main and interpreter biases.
+EXEC_BASE = {'aarch64': 0x10400000, 'arm32': 0x10400000}
+
+
+def build_cxx_probe(args, cxx: dict, compiler: Path, profile: list[str], program: Path, loader: str,
+                    eabi: list[str], run, work: Path) -> dict:
+    """cxx-probe: hosted libstdc++ (static) over musl's libc.so, a dynamic ET_EXEC.
+
+    The compiler's libgcc (the unwinder) is not position independent, so the
+    program is not a PIE; it is still linked against libc.so through ld.so.
+    """
+    stage = args.libstdcxx_build.resolve() / 'stage/usr'
+    shared = args.shared_build.resolve()
+    sysroot = shared / 'sysroot'
+    headers = stage / 'include/c++/14.2.0'
+    host = cxx['host']
+    builtin = Path(cxx['runtime']['include'])
+    obj = work / 'cxx-probe.o'
+    gxx = compiler.with_name(compiler.name[:-3] + 'g++')
+    # Our begin/end objects, named as the linker scripts expect for .ctors order.
+    crt = work / 'cxx-crt'
+    crt.mkdir()
+    for name, macro in (('crtbegin.o', 'CXX_CRT_BEGIN'), ('crtend.o', 'CXX_CRT_END')):
+        run([str(compiler), *profile, '-O2', '-D' + macro, '-fno-asynchronous-unwind-tables', '-fno-unwind-tables',
+             '-fno-exceptions', '-c', str(SOURCES / 'cxx_crt.c'), '-o', str(crt / name)], 'compile-cxx-' + name[:-2])
+    run([str(gxx), *profile, '-O2', '-std=c++20', '-D_GNU_SOURCE', '-nostdinc', '-nostdinc++',
+         '-isystem', str(headers), '-isystem', str(headers / host), '-isystem', str(sysroot / 'usr/include'),
+         '-isystem', str(builtin), '-Wall', '-Werror', '-c', str(SOURCES / 'cxx_probe.cpp'), '-o', str(obj)],
+        'compile-cxx-probe')
+    runtime = cxx['runtime']
+    shared_object = ['-mshlib', '-Wl,--secure-plt'] if args.arch == 'ppc' else []
+    hash_style = ['-Wl,--hash-style=sysv'] if args.arch in ('mips', 'mips64') else ['-Wl,--hash-style=both']
+    run([str(gxx), *profile, '-nostdlib', '-no-pie', *shared_object, *hash_style,
+         '-Wl,-Ttext-segment=' + hex(EXEC_BASE.get(args.arch, 0x40400000)), '-Wl,--dynamic-linker=' + loader,
+         '-Wl,-z,max-page-size=4096', '-Wl,-z,noexecstack', '-Wl,-z,now', '-Wl,-z,relro', '-Wl,--build-id=none',
+         '-Wl,--strip-debug', str(sysroot / 'usr/lib/crt1.o'), str(sysroot / 'usr/lib/crti.o'), str(crt / 'crtbegin.o'),
+         str(obj), *eabi, str(args.libstdcxx_build.resolve() / cxx['library_dir'] / 'libstdc++.a'),
+         *runtime['link_libraries'], str(sysroot / 'usr/lib/libc.so'), *runtime['link_libraries'], str(crt / 'crtend.o'),
+         str(sysroot / 'usr/lib/crtn.o'), '-o', str(program)], 'link-cxx-probe')
+    mark_linux(program, args.arch)
+    return elf_check(program.read_bytes(), args.arch, loader, False, elf_type=2)
+
+
 def build(args) -> dict:
     output = args.out.resolve()
     if args.out.is_symlink() or output.exists():
@@ -157,6 +202,11 @@ def build(args) -> dict:
     root = output / 'root'
     for directory in (work, root / TEST_BIN, root / TEST_LIB, root / 'lib', root / 'usr/lib'):
         directory.mkdir(parents=True, exist_ok=True)
+    cxx = None
+    if args.libstdcxx_build:
+        from build_libstdcxx import admit as admit_libstdcxx
+        cxx = admit_libstdcxx(args.libstdcxx_build, args.libstdcxx_manifest_sha256, args.arch,
+                              args.shared_manifest_sha256)
     record = dict(schema=1, status='building', architecture=args.arch, mode=args.mode,
                   recipe_sha256=digest(Path(__file__)), shared_manifest_sha256=args.shared_manifest_sha256,
                   loader_path=loader, compiler=dict(path=str(compiler), sha256=digest(compiler)),
@@ -203,6 +253,10 @@ def build(args) -> dict:
             mark_linux(program, args.arch)
             record['elves'][str(program.relative_to(root))] = elf_check(program.read_bytes(), args.arch,
                                                                          interpreter, False)
+        if args.libstdcxx_build:
+            record['cxx'] = True
+            record['elves'][TEST_BIN + '/cxx-probe'] = build_cxx_probe(
+                args, cxx, compiler, profile, root / TEST_BIN / 'cxx-probe', loader, eabi, run, work)
         inspection = subprocess.run([str(readelf), '-h', '-l', '-d', *sorted(
             str(root / name) for name in record['elves'])], env=env, capture_output=True, text=True, check=True)
         (work / 'readelf.log').write_text(inspection.stdout)
@@ -230,10 +284,10 @@ def build(args) -> dict:
     return record
 
 
-def expected_entries(loader: str) -> tuple[list[str], dict[str, str]]:
+def expected_entries(loader: str, cxx: bool = False) -> tuple[list[str], dict[str, str]]:
     """The exact staged inventory: regular files and the one loader symlink."""
     files = ['usr/lib/libc.so', TEST_LIB + '/libdlprobe.so',
-             *(TEST_BIN + '/' + name for name in (*PROGRAMS, 'dyn-missing'))]
+             *(TEST_BIN + '/' + name for name in (*PROGRAMS, 'dyn-missing', *(['cxx-probe'] if cxx else [])))]
     return sorted(files), {loader.lstrip('/'): '../usr/lib/libc.so'}
 
 
@@ -248,7 +302,7 @@ def admit(build_dir: Path, manifest_sha256: str, arch: str) -> dict:
             manifest.get('status') != 'built-not-executed' or manifest.get('target_executed') is not False or
             not str(manifest.get('loader_path', '')).startswith('/lib/ld-musl-')):
         raise ValueError('shared musl tests build is not a completed build for this profile')
-    files, symlinks = expected_entries(manifest['loader_path'])
+    files, symlinks = expected_entries(manifest['loader_path'], bool(manifest.get('cxx')))
     if sorted(manifest.get('files', {})) != files or manifest.get('symlinks') != symlinks:
         raise ValueError('shared musl tests build inventory differs from the expected entries')
     root = build_dir / 'root'
@@ -259,7 +313,7 @@ def admit(build_dir: Path, manifest_sha256: str, arch: str) -> dict:
     for name, link in symlinks.items():
         if not (root / name).is_symlink() or os.readlink(root / name) != link:
             raise ValueError('shared musl loader link mismatch: ' + name)
-    for name in (*PROGRAMS, 'dyn-missing'):
+    for name in (*PROGRAMS, 'dyn-missing', *(['cxx-probe'] if manifest.get('cxx') else [])):
         if (root / TEST_BIN / name).read_bytes()[7] != 3:
             raise ValueError('shared musl test program is not marked Linux: ' + name)
     return manifest
@@ -267,7 +321,7 @@ def admit(build_dir: Path, manifest_sha256: str, arch: str) -> dict:
 
 def stage(build_dir: Path, manifest: dict, out: Path) -> None:
     """Copy the admitted entries into a staged root tree with explicit modes."""
-    files, symlinks = expected_entries(manifest['loader_path'])
+    files, symlinks = expected_entries(manifest['loader_path'], bool(manifest.get('cxx')))
     root = build_dir.resolve() / 'root'
 
     def parents(name: str) -> None:
@@ -293,7 +347,11 @@ def main() -> int:
     parser.add_argument('--shared-manifest-sha256', required=True)
     parser.add_argument('--toolchain', type=Path, required=True)
     parser.add_argument('--out', type=Path, required=True)
+    parser.add_argument('--libstdcxx-build', type=Path, help='Admitted hosted libstdc++ build (tools/build_libstdcxx.py)')
+    parser.add_argument('--libstdcxx-manifest-sha256')
     args = parser.parse_args()
+    if bool(args.libstdcxx_build) != bool(args.libstdcxx_manifest_sha256):
+        parser.error('--libstdcxx-build and --libstdcxx-manifest-sha256 go together')
     try:
         record = build(args)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

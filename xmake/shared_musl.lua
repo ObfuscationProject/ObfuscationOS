@@ -20,7 +20,9 @@ task("shared-musl-tests-build")
             {nil, "shared-build", "kv", nil, "Admitted shared musl build (xmake musl-shared-build)"},
             {nil, "shared-manifest-sha256", "kv", nil, "Exact shared musl manifest hash"},
             {nil, "toolchain", "kv", nil, "Explicit cross toolchain directory (the one that built the shared musl)"},
-            {nil, "out", "kv", nil, "New output directory"}
+            {nil, "out", "kv", nil, "New output directory"},
+            {nil, "libstdcxx-build", "kv", nil, "Optional hosted libstdc++ build (xmake libstdcxx-build): adds cxx-probe"},
+            {nil, "libstdcxx-manifest-sha256", "kv", nil, "Exact libstdc++ manifest hash"}
         }}
     on_run(function ()
         import("core.base.option")
@@ -29,6 +31,43 @@ task("shared-musl-tests-build")
             local value = option.get(name)
             assert(value, "shared-musl-tests-build requires --%s", name)
             if name == "shared-build" or name == "toolchain" or name == "out" then value = path.absolute(value) end
+            table.insert(args, "--" .. name)
+            table.insert(args, value)
+        end
+        if option.get("libstdcxx-build") then
+            table.insert(args, "--libstdcxx-build")
+            table.insert(args, path.absolute(option.get("libstdcxx-build")))
+            table.insert(args, "--libstdcxx-manifest-sha256")
+            table.insert(args, option.get("libstdcxx-manifest-sha256") or "")
+        end
+        os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+    end)
+task_end()
+
+task("libstdcxx-build")
+    set_menu {usage = "xmake libstdcxx-build --arch=ARCH --mode=MODE --archive=FILE --shared-build=DIR "
+                   .. "--shared-manifest-sha256=SHA --toolchain=DIR --out=DIR",
+        description = "Build hosted libstdc++ from the pinned GCC 14.2.0 source against one shared musl build",
+        options = {
+            {nil, "arch", "kv", nil, "Architecture profile"},
+            {nil, "mode", "kv", nil, "debug or release"},
+            {nil, "archive", "kv", nil, "Pinned gcc-14.2.0.tar.xz (python3 tools/ports.py fetch --name libstdcxx)"},
+            {nil, "shared-build", "kv", nil, "Admitted shared musl build (xmake musl-shared-build)"},
+            {nil, "shared-manifest-sha256", "kv", nil, "Exact shared musl manifest hash"},
+            {nil, "toolchain", "kv", nil, "The cross toolchain that built the shared musl"},
+            {nil, "out", "kv", nil, "New output directory"},
+            {nil, "jobs", "kv", "8", "Build jobs, from 1 through 64"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        local args = {"-B", path.join(os.projectdir(), "tools/build_libstdcxx.py")}
+        for _, name in ipairs({"arch", "mode", "archive", "shared-build", "shared-manifest-sha256", "toolchain",
+                               "out", "jobs"}) do
+            local value = option.get(name)
+            assert(value, "libstdcxx-build requires --%s", name)
+            if name == "archive" or name == "shared-build" or name == "toolchain" or name == "out" then
+                value = path.absolute(value)
+            end
             table.insert(args, "--" .. name)
             table.insert(args, value)
         end
