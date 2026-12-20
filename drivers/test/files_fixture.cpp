@@ -61,6 +61,7 @@ struct OpenState
     ModuleFile *file{nullptr};
     u32 readable{0}; // 1 while the wake byte waits to be read.
     u32 armed{0};    // 1 from ARM_WAKE until the work item ran.
+    ok_files_fixture_scratch scratch{}; // What write and read saw (positioned and vector I/O).
 };
 static_assert(__builtin_offsetof(OpenState, work) == 0);
 
@@ -87,21 +88,32 @@ class Anonymous final : public ModuleFileOperations
 Anonymous anonymous;
 
 #if defined(OK_MODULE_FILE_MAPPINGS)
-// The buffer object user processes map: a run of two module pages.
+// The buffer object user processes map: two runs of two module pages. An
+// evict "moves" the buffer as TTM does: under the object's mutex it zaps
+// every mapping, writes the next generation's pattern into the other run and
+// makes that run current, so a translation that survived the zap on any CPU
+// would show the previous generation. A fault takes the same mutex to pick
+// the current run (the reservation lock of a DRM driver).
 struct BufferObject
 {
-    memory::PhysicalFrame head{};
+    memory::PhysicalFrame runs[2]{};
+    u32 current{0};
     u32 generation{0};
+    KernelMutex lock{};
 };
 BufferObject buffer;
 
-void write_pattern(u32 generation)
+volatile u8 *current_bytes()
 {
-    auto *bytes = reinterpret_cast<volatile u8 *>(buffer.head.address);
+    return reinterpret_cast<volatile u8 *>(buffer.runs[__atomic_load_n(&buffer.current, __ATOMIC_ACQUIRE)].address);
+}
+
+void write_pattern(u32 run, u32 generation)
+{
+    auto *bytes = reinterpret_cast<volatile u8 *>(buffer.runs[run].address);
     for (u32 page = 0; page < OK_FILES_FIXTURE_MAP_PAGES; ++page)
         for (u32 offset = 0; offset < OK_FILES_FIXTURE_PAGE; ++offset)
             bytes[page * OK_FILES_FIXTURE_PAGE + offset] = ok_files_fixture_pattern(generation, page, offset);
-    __atomic_store_n(&buffer.generation, generation, __ATOMIC_RELEASE);
 }
 #endif
 
@@ -183,6 +195,11 @@ class Device final : public ModuleFileOperations
             }
             return 0;
         }
+        case OK_FILES_FIXTURE_SCRATCH:
+        {
+            auto *state = static_cast<OpenState *>(file.private_data);
+            return native_module_copy_to_user(call, argument, &state->scratch, sizeof(state->scratch)) ? 0 : e_fault;
+        }
         case OK_FILES_FIXTURE_COUNTS:
         {
             ok_files_fixture_counts copy{};
@@ -203,17 +220,28 @@ class Device final : public ModuleFileOperations
             ok_files_fixture_peek peek{};
             if (!native_module_copy_from_user(call, &peek, argument, sizeof(peek))) return e_fault;
             if (peek.page >= OK_FILES_FIXTURE_MAP_PAGES || peek.offset >= OK_FILES_FIXTURE_PAGE) return e_invalid;
-            const auto *bytes = reinterpret_cast<const volatile u8 *>(buffer.head.address);
-            return bytes[peek.page * OK_FILES_FIXTURE_PAGE + peek.offset];
+            if (!native_module_mutex_lock(buffer.lock)) return e_invalid;
+            const u8 byte = current_bytes()[peek.page * OK_FILES_FIXTURE_PAGE + peek.offset];
+            static_cast<void>(native_module_mutex_unlock(buffer.lock));
+            return byte;
         }
         case OK_FILES_FIXTURE_EVICT:
         {
-            // Zap first: no process may keep seeing the old pages while the
-            // pattern changes. Every next touch faults again.
-            if (!native_module_unmap_mapping_range(module_context, &buffer, 0, 0)) return e_invalid;
+            // Zap first, then move: no process may keep seeing the old run.
+            if (!native_module_mutex_lock(buffer.lock)) return e_invalid;
+            if (!native_module_unmap_mapping_range(module_context, &buffer, 0, 0))
+            {
+                static_cast<void>(native_module_mutex_unlock(buffer.lock));
+                return e_invalid;
+            }
             count(counters.evictions);
             const u32 next = load(buffer.generation) + 1U;
-            write_pattern(next);
+            const u32 other = 1U - load(buffer.current);
+            // The next generation's pattern (stores to the old run are not kept).
+            write_pattern(other, next);
+            __atomic_store_n(&buffer.current, other, __ATOMIC_RELEASE);
+            __atomic_store_n(&buffer.generation, next, __ATOMIC_RELEASE);
+            static_cast<void>(native_module_mutex_unlock(buffer.lock));
             return static_cast<i64>(next);
         }
 #else
@@ -227,9 +255,21 @@ class Device final : public ModuleFileOperations
         }
     }
 
-    i64 read(ModuleFile &file, const ModuleCall &call, uptr destination, usize size, u64 &) override
+    i64 write(ModuleFile &file, const ModuleCall &call, uptr source, usize size, u64 &position) override
     {
         auto *state = static_cast<OpenState *>(file.private_data);
+        const usize at = static_cast<usize>(position % sizeof(state->scratch.data));
+        const usize count = size < sizeof(state->scratch.data) - at ? size : sizeof(state->scratch.data) - at;
+        if (count && !native_module_copy_from_user(call, state->scratch.data + at, source, count)) return e_fault;
+        state->scratch.last_write_position = position;
+        ++state->scratch.writes;
+        return static_cast<i64>(count);
+    }
+
+    i64 read(ModuleFile &file, const ModuleCall &call, uptr destination, usize size, u64 &position) override
+    {
+        auto *state = static_cast<OpenState *>(file.private_data);
+        state->scratch.last_read_position = position;
         if (!size) return 0;
         if (!__atomic_exchange_n(&state->readable, 0U, __ATOMIC_ACQ_REL))
         {
@@ -267,8 +307,11 @@ class Device final : public ModuleFileOperations
     i64 fault(ModuleFile &, void *object, u64 page, ModuleFault &result) override
     {
         if (object != &buffer || page >= OK_FILES_FIXTURE_MAP_PAGES) return e_fault;
+        if (!native_module_mutex_lock(buffer.lock)) return e_fault;
         // The run's head for page 0; the tail frame's own handle otherwise.
-        auto frame = native_module_page_of(buffer.head.address + static_cast<uptr>(page) * OK_FILES_FIXTURE_PAGE);
+        auto frame = native_module_page_of(reinterpret_cast<uptr>(current_bytes()) +
+                                           static_cast<uptr>(page) * OK_FILES_FIXTURE_PAGE);
+        static_cast<void>(native_module_mutex_unlock(buffer.lock));
         if (!frame) return e_fault;
         result.frame = frame.value();
         result.attribute = MappingAttribute::cached;
@@ -295,11 +338,12 @@ Status teardown()
         queue = nullptr;
     }
 #if defined(OK_MODULE_FILE_MAPPINGS)
-    if (buffer.head.address)
-    {
-        if (auto status = native_module_put_pages(buffer.head); !status) return status;
-        buffer.head = {};
-    }
+    for (auto &run : buffer.runs)
+        if (run.address)
+        {
+            if (auto status = native_module_put_pages(run); !status) return status;
+            run = {};
+        }
 #endif
     return Status::success();
 }
@@ -309,10 +353,17 @@ Status init(NativeModuleContext &context)
     module_context = context;
 #if defined(OK_MODULE_FILE_MAPPINGS)
     counters.mmap_built = 1;
-    auto pages = native_module_allocate_pages(context, 1);
-    if (!pages) return pages.status();
-    buffer.head = pages.value();
-    write_pattern(0);
+    for (auto &run : buffer.runs)
+    {
+        auto pages = native_module_allocate_pages(context, 1);
+        if (!pages)
+        {
+            static_cast<void>(teardown());
+            return pages.status();
+        }
+        run = pages.value();
+    }
+    write_pattern(0, 0);
 #endif
     auto created = native_module_workqueue_create(context, "okfixture-files", WorkQueueKind::ordered, 1);
     if (!created)

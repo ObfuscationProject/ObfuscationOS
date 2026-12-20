@@ -56,9 +56,10 @@ DETAIL = re.compile(rb"OK_MODULE_FILES_DETAIL [^\r\n]*")
 COUNTS = re.compile(rb"OK_MODULE_FILES_COUNTS [^\r\n]*")
 # Fields each probe must report as pass; the others may read n/a.
 REQUIRED = {
-    "native": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "anon", "scm_rights", "close"),
+    "native": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "anon", "scm_rights", "pio",
+               "anon_stat", "close"),
     "musl": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "epoll", "anon", "scm_rights",
-             "threads", "close"),
+             "threads", "pio", "anon_stat", "close"),
 }
 NOT_APPLICABLE = {"native": {"epoll": "n/a", "threads": "n/a"}, "musl": {}}
 

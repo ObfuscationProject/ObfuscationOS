@@ -246,9 +246,16 @@ booted guest, in both personalities, before any DRM code exists.
   `mmap` at a fake offset (`MAP_SHARED` only; the offset selects the first
   object page), `fault` answering each page's frame
   (`native_module_page_of` for the tail page, cached), `map_open` and
-  `map_close` counted, and an evict request that calls
-  `native_module_unmap_mapping_range` for the whole object and rewrites the
-  pattern. Against an SDK without them the mapping requests are `ENODEV`.
+  `map_close` counted, and an evict request that moves the buffer as TTM
+  does: under the object's module mutex it calls
+  `native_module_unmap_mapping_range` for the whole object, writes the next
+  pattern into a second page run and makes that run current, so a
+  translation that survived the zap on any CPU would show the previous
+  pattern (`fault` takes the same mutex, a DRM driver's reservation lock).
+  Against an SDK without them the mapping requests are `ENODEV`.
+- `write` stores what it is given at `position % 16` of a per-open scratch
+  and records the position, and `read` records its position too
+  (`OK_FILES_FIXTURE_SCRATCH`), for positioned and vector I/O.
 - `tests/native/module_files_probe.c` is one probe source built twice: the
   okcrt build `/bin/module-files-native` (native personality; the native ABI
   has no epoll and okcrt no threads, so those fields read `n/a`) and the
@@ -263,7 +270,15 @@ booted guest, in both personalities, before any DRM code exists.
   when the kernel allows it (pattern, a store the module sees, private
   mappings refused, evict and refault, fork, a mapping of the second page
   alone, `munmap`, exit with a mapping alive, each checked against the
-  `map_open`/`map_close`/fault counters), closes everything and requires
+  `map_open`/`map_close`/fault counters; the musl probe also has three
+  threads read the mapping while the evicting thread moves the buffer 24
+  times, and no read may see a generation older than the last evict that
+  returned), checks positioned and vector I/O (`pwrite` and `pread` reach the
+  module with their offset, a blocking `pread` is woken by the module,
+  `writev` makes one write per segment with the position advancing, `readv`
+  returns what its first segment read), `lseek` (0, `EINVAL` for a bad
+  whence) and `fstat` of an anonymous file (mode 0600 with no file type, and
+  for musl the shared inode), closes everything and requires
   every file released exactly once (open and release deltas, anonymous
   creates equal releases, mappings created plus duplicated equal mappings
   closed). The musl probe also runs four threads doing 200 ioctl echoes and
@@ -272,7 +287,7 @@ booted guest, in both personalities, before any DRM code exists.
   4 x 200 + 5 + 1 ioctls and 5 wakes and reads. A probe prints
   `OK_MODULE_FILES_COUNTS ...` and one
   `OK_MODULE_FILES_GATE probe=native|musl open=pass ... result=pass` line
-  (and `OK_MODULE_FILES_DETAIL ... step=...` for its first failure).
+  (and `OK_MODULE_FILES_DETAIL ... step=...` for its first eight failures).
 - `xmake module-files-fixture-image` is the distribution image whose boot
   archive is the rescue tree plus `/lib/modules/files-fixture.okmod` and the
   two probes (`tools/package_module_files_fixture.py`), and whose boot glue
@@ -283,7 +298,8 @@ booted guest, in both personalities, before any DRM code exists.
   (ObfuscationKernel `src/user/runtime/entry.cpp` routes only an allow-list
   of generic numbers to the syscall table).
 - The gate requires the module loaded at boot, both probes' lines with
-  `result=pass`, the native probe's `epoll=n/a threads=n/a`, and
+  `result=pass` (`pio` and `anon_stat` included), the native probe's
+  `epoll=n/a threads=n/a`, and
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that
   cannot map a module frame); `--require-mmap` refuses `absent`. With

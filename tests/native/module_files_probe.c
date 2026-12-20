@@ -32,6 +32,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -44,11 +45,11 @@
 #define PROBE_NAME "native"
 #else
 #include <pthread.h>
+#include <sched.h>
 #include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/sysmacros.h>
-#include <sys/uio.h>
 #define PROBE_NAME "musl"
 #endif
 
@@ -58,11 +59,11 @@
 
 enum field {
     F_OPEN, F_IOCTL, F_EFAULT, F_READ_EAGAIN, F_READ_WAKE, F_POLL, F_EPOLL, F_ANON, F_SCM_RIGHTS,
-    F_THREADS, F_MMAP, F_CLOSE, F_COUNT
+    F_THREADS, F_PIO, F_ANON_STAT, F_MMAP, F_CLOSE, F_COUNT
 };
 static const char *const field_names[F_COUNT] = {
     "open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "epoll", "anon", "scm_rights",
-    "threads", "mmap", "close",
+    "threads", "pio", "anon_stat", "mmap", "close",
 };
 static const char *field_values[F_COUNT];
 static int failed;
@@ -120,7 +121,7 @@ static const char *mmap_module;
 
 static void detail(const char *step, long value)
 {
-    if (failed++) return; /* Report the first failure only. */
+    if (failed++ >= 8) return; /* Report the first eight failures. */
     int error = errno;
     struct line line = {.used = 0};
     put(&line, "OK_MODULE_FILES_DETAIL probe=" PROBE_NAME " step=");
@@ -422,6 +423,7 @@ static void step_anon(int fd, int nonblocking)
 
 /* ---- mmap (GPU plan row 15) -------------------------------------------- */
 
+
 static int pattern_matches(const volatile uint8_t *bytes, uint32_t generation, uint32_t first_page, uint32_t pages)
 {
     for (uint32_t page = 0; page < pages; ++page)
@@ -447,6 +449,144 @@ static long peek(int fd, uint32_t page, uint32_t offset)
         expect(F_MMAP, ok_, name, (long)(value));                                                            \
     } while (0)
 
+/* ---- Positioned and vector I/O, lseek, fstat (K2 small items) ---------- */
+
+static int scratch(int fd, struct ok_files_fixture_scratch *out)
+{
+    memset(out, 0, sizeof *out);
+    return fixture_ioctl(fd, OK_FILES_FIXTURE_SCRATCH, (uintptr_t)out) == 0 ? 0 : -1;
+}
+
+static void step_pio(int fd)
+{
+    struct ok_files_fixture_scratch seen;
+    /* pwrite: the module's write sees the offset; the stream position stays. */
+    ssize_t n = pwrite(fd, "abcd", 4, 1000);
+    expect(F_PIO, n == 4, "pwrite", (long)n);
+    expect(F_PIO, scratch(fd, &seen) == 0 && seen.last_write_position == 1000 && !memcmp(seen.data + 8, "abcd", 4),
+           "pwrite-position", (long)seen.last_write_position);
+    /* writev: one module write per segment, the position advancing. */
+    char x[2] = {'x', 'y'}, z[1] = {'z'};
+    struct iovec out[2] = {{x, 2}, {z, 1}};
+    n = writev(fd, out, 2);
+    expect(F_PIO, n == 3, "writev", (long)n);
+    expect(F_PIO, scratch(fd, &seen) == 0 && !memcmp(seen.data, "xyz", 3) && seen.last_write_position == 2,
+           "writev-segments", (long)seen.last_write_position);
+    /* pread: a blocking positioned read parks until the module's wake. */
+    char byte = 0;
+    expect(F_PIO, fixture_ioctl(fd, OK_FILES_FIXTURE_ARM_WAKE, 20) == 0, "pread-arm", 0);
+    n = pread(fd, &byte, 1, 77);
+    expect(F_PIO, n == 1 && (uint8_t)byte == OK_FILES_FIXTURE_WAKE_BYTE, "pread", (long)n);
+    expect(F_PIO, scratch(fd, &seen) == 0 && seen.last_read_position == 77, "pread-position",
+           (long)seen.last_read_position);
+    /* readv: the first segment parks; the second meets an empty device and
+     * the call returns what the first transferred. */
+    char a = 0, b = 0;
+    struct iovec in[2] = {{&a, 1}, {&b, 1}};
+    expect(F_PIO, fixture_ioctl(fd, OK_FILES_FIXTURE_ARM_WAKE, 20) == 0, "readv-arm", 0);
+    n = readv(fd, in, 2);
+    expect(F_PIO, n == 1 && (uint8_t)a == OK_FILES_FIXTURE_WAKE_BYTE && b == 0, "readv", (long)n);
+    /* lseek: noop_llseek, as DRM's. */
+    off_t at = lseek(fd, 0, SEEK_CUR);
+    expect(F_PIO, at == 0, "lseek", (long)at);
+    at = lseek(fd, 5, SEEK_SET);
+    expect(F_PIO, at == 0, "lseek-set", (long)at);
+    errno = 0;
+    at = lseek(fd, 0, 9);
+    expect(F_PIO, at == -1 && errno == EINVAL, "lseek-whence", (long)errno);
+    /* fstat of an anonymous module file: anon_inode style. */
+    long anon = fixture_ioctl(fd, OK_FILES_FIXTURE_MAKE_ANON, 1);
+    if (expect(F_ANON_STAT, anon >= 0, "anon-stat-make", anon)) {
+        struct stat st;
+        memset(&st, 0, sizeof st);
+        const int r = fstat((int)anon, &st);
+        expect(F_ANON_STAT, r == 0 && (st.st_mode & 0170000) == 0 && (st.st_mode & 0777) == 0600, "anon-stat-mode",
+               (long)st.st_mode);
+#ifndef OK_MODULE_FILES_NATIVE
+        expect(F_ANON_STAT, st.st_ino == 0x0a110000 && st.st_size == 0 && st.st_uid == 0, "anon-stat-ino",
+               (long)st.st_ino);
+#endif
+        expect(F_ANON_STAT, close((int)anon) == 0, "anon-stat-close", 0);
+    }
+}
+
+#ifndef OK_MODULE_FILES_NATIVE
+/* Threads reading one mapping on several CPUs while the module moves the
+ * buffer: after an evict returned, no thread may see an older generation
+ * (a translation that survived the zap would show the previous run). Each
+ * read snapshots the published generation first; it may see that one or
+ * the next (an evict in progress), never an older one. The evicting thread
+ * waits until every reader has read under the current generation before it
+ * evicts again, so two evictions never pass one read. */
+#define MAP_READERS 3
+#define MAP_EVICTIONS 24
+
+struct map_reader {
+    pthread_t thread;
+    const volatile uint8_t *map;
+    unsigned index;
+    uint32_t seen;    /* the floor of the last completed read */
+    unsigned reads;
+    unsigned stale;
+};
+static uint32_t map_published;
+static int map_stop;
+
+static void *map_reader_main(void *argument)
+{
+    struct map_reader *self = argument;
+    unsigned cursor = self->index * 977u;
+    while (!__atomic_load_n(&map_stop, __ATOMIC_ACQUIRE)) {
+        const uint32_t floor = __atomic_load_n(&map_published, __ATOMIC_ACQUIRE);
+        cursor = (cursor + 4099u) % (2u * PAGE);
+        const uint8_t value = self->map[cursor];
+        const uint32_t page = cursor / PAGE, offset = cursor % PAGE;
+        if (value != ok_files_fixture_pattern(floor, page, offset) &&
+            value != ok_files_fixture_pattern(floor + 1, page, offset))
+            ++self->stale;
+        ++self->reads;
+        __atomic_store_n(&self->seen, floor, __ATOMIC_RELEASE);
+    }
+    return NULL;
+}
+
+/* Returns the generation after the race (the evictions it made). */
+static uint32_t map_race(int fd, const volatile uint8_t *map, uint32_t generation)
+{
+    struct map_reader readers[MAP_READERS];
+    unsigned started = 0, stale = 0, reads = 0, bad_evicts = 0;
+    __atomic_store_n(&map_published, generation, __ATOMIC_RELEASE);
+    __atomic_store_n(&map_stop, 0, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < MAP_READERS; ++i) {
+        readers[i] = (struct map_reader){.map = map, .index = i, .seen = generation - 1};
+        if (pthread_create(&readers[i].thread, NULL, map_reader_main, &readers[i]) == 0) ++started;
+        else break;
+    }
+    for (unsigned round = 0; round < MAP_EVICTIONS && started == MAP_READERS; ++round) {
+        for (unsigned i = 0; i < MAP_READERS; ++i)
+            while (__atomic_load_n(&readers[i].seen, __ATOMIC_ACQUIRE) != generation) sched_yield();
+        const long next = fixture_ioctl(fd, OK_FILES_FIXTURE_EVICT, 0);
+        if (next != (long)generation + 1) {
+            ++bad_evicts;
+            break;
+        }
+        generation = (uint32_t)next;
+        __atomic_store_n(&map_published, generation, __ATOMIC_RELEASE);
+    }
+    for (unsigned i = 0; i < MAP_READERS && started == MAP_READERS; ++i)
+        while (__atomic_load_n(&readers[i].seen, __ATOMIC_ACQUIRE) != generation) sched_yield();
+    __atomic_store_n(&map_stop, 1, __ATOMIC_RELEASE);
+    for (unsigned i = 0; i < started; ++i) {
+        pthread_join(readers[i].thread, NULL);
+        stale += readers[i].stale;
+        reads += readers[i].reads;
+    }
+    MAP_CHECK("map_threads", started == MAP_READERS && !bad_evicts && !stale && reads >= MAP_EVICTIONS,
+              stale ? (long)stale : (long)started);
+    return generation;
+}
+#endif
+
 static void step_mmap(int fd)
 {
     struct ok_files_fixture_counts before, after;
@@ -454,6 +594,9 @@ static void step_mmap(int fd)
         expect(F_MMAP, 0, "mmap-counts", 0);
         return;
     }
+    /* Start from a freshly written run: an earlier probe's stores stay in
+     * the run it left current. ENODEV without the mapping interface. */
+    fixture_ioctl(fd, OK_FILES_FIXTURE_EVICT, 0);
     struct ok_files_fixture_map_info info;
     memset(&info, 0, sizeof info);
     long have_info = fixture_ioctl(fd, OK_FILES_FIXTURE_MAP_INFO, (uintptr_t)&info);
@@ -494,6 +637,9 @@ static void step_mmap(int fd)
     MAP_CHECK("map_evict", pattern_matches(map, generation, 0, 2), generation);
     counts(fd, &after);
     MAP_CHECK("map_refault", after.faults - mid.faults >= 1, after.faults - mid.faults);
+#ifndef OK_MODULE_FILES_NATIVE
+    generation = map_race(fd, map, generation);
+#endif
     /* Fork: the child sees the same pages and its store reaches the parent. */
     counts(fd, &mid);
     pid_t child = fork();
@@ -625,6 +771,7 @@ int main(void)
             step_reads(fd, nonblocking);
             step_anon(fd, nonblocking);
         }
+        step_pio(fd);
 #ifndef OK_MODULE_FILES_NATIVE
         step_threads();
 #else
@@ -659,7 +806,8 @@ int main(void)
             expect(F_CLOSE, last.releases - first.releases == opened, "close-releases",
                    last.releases - first.releases);
             expect(F_CLOSE, last.opens - last.releases == 1, "close-open-files", last.opens - last.releases);
-            expect(F_CLOSE, last.anon_creates - first.anon_creates == 1 && last.anon_creates == last.anon_releases,
+            /* One anonymous file from step_anon, one from step_pio's fstat. */
+            expect(F_CLOSE, last.anon_creates - first.anon_creates == 2 && last.anon_creates == last.anon_releases,
                    "close-anon", last.anon_releases - first.anon_releases);
             expect(F_CLOSE, last.mmaps + last.map_opens == last.map_closes, "close-maps", last.map_closes);
             expect(F_CLOSE, close(check) == 0, "close-check", 0);

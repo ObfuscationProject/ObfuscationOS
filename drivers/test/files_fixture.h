@@ -30,7 +30,8 @@
 #define OK_FILES_FIXTURE_ANON_VALUE 0x4f460006u  /* on an anonymous file: its token */
 #define OK_FILES_FIXTURE_MAP_INFO 0x4f460007u    /* arg: struct ok_files_fixture_map_info *; -ENODEV without mmap */
 #define OK_FILES_FIXTURE_MAP_PEEK 0x4f460008u    /* arg: struct ok_files_fixture_peek *; returns the byte */
-#define OK_FILES_FIXTURE_EVICT 0x4f460009u       /* zap every mapping, rewrite the pattern; returns the generation */
+#define OK_FILES_FIXTURE_SCRATCH 0x4f46000au     /* arg: struct ok_files_fixture_scratch *: this open's write scratch */
+#define OK_FILES_FIXTURE_EVICT 0x4f460009u       /* zap every mapping, move to the other run with the next pattern; returns the generation */
 
 /* The byte a read returns after the module's wake. */
 #define OK_FILES_FIXTURE_WAKE_BYTE 0x5au
@@ -67,6 +68,17 @@ struct ok_files_fixture_counts {
     uint32_t faults;         /* pages supplied */
     uint32_t evictions;      /* evict requests that zapped */
     uint32_t mmap_built;     /* 1 when the module was built with the kernel's mapping interface */
+    uint32_t reserved;
+};
+
+/* What this open's write and read saw: write stores min(size, 16 - p % 16)
+ * bytes at scratch[p % 16] for position p (pwrite's offset, or the stream
+ * position a writev segment starts at) and returns that count. */
+struct ok_files_fixture_scratch {
+    uint8_t data[16];
+    uint64_t last_write_position;
+    uint64_t last_read_position;
+    uint32_t writes;
     uint32_t reserved;
 };
 
