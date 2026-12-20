@@ -77,7 +77,7 @@ class UapiFieldsTests(unittest.TestCase):
         values = parse_defines((sdk / 'include/ok/uapi/syscall.h').read_text())
         self.assertEqual(values['OK_AT_FDCWD'], -100)
         self.assertEqual([values['OK_UAPI_VERSION_' + component] for component in ('MAJOR', 'MINOR', 'PATCH')],
-                         [0, 17, 0])
+                         [0, 18, 0])
         self.assertEqual([values[name] for name in ('OK_SYS_PTY_PAIR', 'OK_NATIVE_PTY_PAIR_VERSION',
                          'OK_NATIVE_PTY_NONBLOCK', 'OK_NATIVE_PTY_CLOEXEC')], [1035, 1, 0x0800, 0x080000])
         result = subprocess.run([sys.executable, '-I', '-B', str(ROOT / 'tools/check_uapi.py'),
