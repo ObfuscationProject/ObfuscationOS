@@ -19,6 +19,20 @@
  * provides it (else mmap=absent); close everything and check through the
  * module's counters that every file was released exactly once.
  *
+ * Signals (ObfuscationKernel module-files.md "Signals", when the module was
+ * built with OK_MODULE_FILE_SIGNALS; else signal_read=absent and
+ * signal_wait=absent). A forked signaller child watches the module's counters
+ * so its signal lands while the caller is inside the call:
+ *   - musl: a parked blocking read interrupted by a caught signal (EINTR
+ *     without SA_RESTART; with it the read restarts, parks again and gets
+ *     the byte the signaller then arms); an in-place interruptible wait for a
+ *     completion (EINTR; with SA_RESTART the restarted ioctl gets the
+ *     completion); an interruptible mutex lock (EINTR even with SA_RESTART);
+ *     SIGTERM killing a child inside the wait;
+ *   - native (no caught handlers): SIGTERM killing a child parked in a read
+ *     and a child inside the in-place wait; an ignored SIGHUP that does not
+ *     end the wait.
+ *
  * It prints one line:
  *   OK_MODULE_FILES_GATE probe=native|musl open=pass ioctl=pass ... result=pass|fail
  * and, on the first failed check, OK_MODULE_FILES_DETAIL probe=... step=... errno=N.
@@ -27,6 +41,8 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
@@ -59,11 +75,11 @@
 
 enum field {
     F_OPEN, F_IOCTL, F_EFAULT, F_READ_EAGAIN, F_READ_WAKE, F_POLL, F_EPOLL, F_ANON, F_SCM_RIGHTS,
-    F_THREADS, F_PIO, F_ANON_STAT, F_MMAP, F_CLOSE, F_COUNT
+    F_THREADS, F_PIO, F_ANON_STAT, F_SIGNAL_READ, F_SIGNAL_WAIT, F_MMAP, F_CLOSE, F_COUNT
 };
 static const char *const field_names[F_COUNT] = {
     "open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "epoll", "anon", "scm_rights",
-    "threads", "pio", "anon_stat", "mmap", "close",
+    "threads", "pio", "anon_stat", "signal_read", "signal_wait", "mmap", "close",
 };
 static const char *field_values[F_COUNT];
 static int failed;
@@ -534,6 +550,193 @@ static void step_pio(int fd)
     }
 }
 
+/* ---- Signals (module-files.md "Signals") ------------------------------- */
+
+/* Waits until the counter at `offset` reaches `at_least` (5 s at most). */
+static int wait_count(int fd, size_t offset, uint32_t at_least)
+{
+    for (unsigned waited = 0; waited < 5000; waited += 2) {
+        struct ok_files_fixture_counts now;
+        if (counts(fd, &now)) return -1;
+        uint32_t value;
+        memcpy(&value, (const char *)&now + offset, sizeof value);
+        if (value >= at_least) return 0;
+        sleep_ms(2);
+    }
+    return -1;
+}
+
+#define COUNT_AT(field) offsetof(struct ok_files_fixture_counts, field)
+
+#ifndef OK_MODULE_FILES_NATIVE
+/* A forked child that sends `signal` to `target` once the counter at
+ * `offset` reaches `at_least`, then, when `then_request` is given, issues it
+ * (argument 1) once the counter at `then_offset` reaches `then_at_least`.
+ * It exits 0, or 30 when a counter never got there. */
+static pid_t signaller(int fd, size_t offset, uint32_t at_least, pid_t target, int signal, size_t then_offset,
+                       uint32_t then_at_least, uint32_t then_request)
+{
+    pid_t child = fork();
+    if (child) return child;
+    int code = wait_count(fd, offset, at_least) ? 30 : 0;
+    if (!code) {
+        sleep_ms(10); /* Into the wait proper. */
+        if (kill(target, signal)) code = 31;
+    }
+    if (!code && then_request) {
+        if (wait_count(fd, then_offset, then_at_least)) code = 32;
+        else if (fixture_ioctl(fd, then_request, 1)) code = 33;
+    }
+    _Exit(code);
+}
+#endif
+
+static int reaped_with(pid_t child, int exit_code)
+{
+    int status = 0;
+    if (child <= 0 || waitpid(child, &status, 0) != child) return 0;
+    return WIFEXITED(status) && WEXITSTATUS(status) == exit_code;
+}
+
+static int killed_by(pid_t child, int signal)
+{
+    int status = 0;
+    if (child <= 0 || waitpid(child, &status, 0) != child) return 0;
+    return WIFSIGNALED(status) && WTERMSIG(status) == signal;
+}
+
+#ifndef OK_MODULE_FILES_NATIVE
+static volatile sig_atomic_t handled;
+static void on_signal(int number) { (void)number; ++handled; }
+
+static int catch_signal(int number, int restart)
+{
+    struct sigaction action;
+    memset(&action, 0, sizeof action);
+    action.sa_handler = on_signal;
+    action.sa_flags = restart ? SA_RESTART : 0;
+    sigemptyset(&action.sa_mask);
+    handled = 0;
+    return sigaction(number, &action, NULL);
+}
+#endif
+
+static void step_signals(int fd)
+{
+    struct ok_files_fixture_counts before, after;
+    if (counts(fd, &before) || !before.signals_built) {
+        field_values[F_SIGNAL_READ] = "absent";
+        field_values[F_SIGNAL_WAIT] = "absent";
+        return;
+    }
+    char byte = 0;
+#ifndef OK_MODULE_FILES_NATIVE
+    const pid_t self = getpid();
+    /* A parked read and a caught signal: EINTR. */
+    expect(F_SIGNAL_READ, catch_signal(SIGUSR1, 0) == 0, "read-sigaction", 0);
+    pid_t child = signaller(fd, COUNT_AT(eagain), before.eagain + 2, self, SIGUSR1, 0, 0, 0);
+    errno = 0;
+    ssize_t got = read(fd, &byte, 1);
+    expect(F_SIGNAL_READ, got == -1 && errno == EINTR && handled == 1, "read-eintr", (long)got);
+    expect(F_SIGNAL_READ, reaped_with(child, 0), "read-eintr-signaller", 0);
+    /* With SA_RESTART the read restarts, parks again (two more -EAGAIN) and
+     * gets the byte the signaller arms then. */
+    counts(fd, &before);
+    expect(F_SIGNAL_READ, catch_signal(SIGUSR1, 1) == 0, "restart-sigaction", 0);
+    child = signaller(fd, COUNT_AT(eagain), before.eagain + 2, self, SIGUSR1, COUNT_AT(eagain), before.eagain + 4,
+                      OK_FILES_FIXTURE_ARM_WAKE);
+    got = read(fd, &byte, 1);
+    counts(fd, &after);
+    expect(F_SIGNAL_READ, got == 1 && (uint8_t)byte == OK_FILES_FIXTURE_WAKE_BYTE && handled == 1, "read-restart",
+           (long)got);
+    expect(F_SIGNAL_READ, after.eagain - before.eagain >= 4, "read-restart-parked", after.eagain - before.eagain);
+    expect(F_SIGNAL_READ, reaped_with(child, 0), "read-restart-signaller", 0);
+
+    /* An in-place wait for a completion: -ERESTARTSYS becomes EINTR. */
+    counts(fd, &before);
+    expect(F_SIGNAL_WAIT, catch_signal(SIGUSR1, 0) == 0, "wait-sigaction", 0);
+    child = signaller(fd, COUNT_AT(waits), before.waits + 1, self, SIGUSR1, 0, 0, 0);
+    errno = 0;
+    long r = fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0);
+    counts(fd, &after);
+    expect(F_SIGNAL_WAIT, r == -1 && errno == EINTR && handled == 1, "wait-eintr", r);
+    expect(F_SIGNAL_WAIT, after.interrupted - before.interrupted == 1, "wait-eintr-interrupted",
+           after.interrupted - before.interrupted);
+    expect(F_SIGNAL_WAIT, reaped_with(child, 0), "wait-eintr-signaller", 0);
+    /* With SA_RESTART the ioctl restarts and takes the completion the
+     * signaller gives once the restarted call waits. */
+    counts(fd, &before);
+    expect(F_SIGNAL_WAIT, catch_signal(SIGUSR1, 1) == 0, "wait-restart-sigaction", 0);
+    child = signaller(fd, COUNT_AT(waits), before.waits + 1, self, SIGUSR1, COUNT_AT(waits), before.waits + 2,
+                      OK_FILES_FIXTURE_ARM_COMPLETE);
+    r = fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0);
+    counts(fd, &after);
+    expect(F_SIGNAL_WAIT, r == 0 && handled == 1, "wait-restart", r);
+    expect(F_SIGNAL_WAIT, after.waits - before.waits == 2 && after.interrupted - before.interrupted == 1,
+           "wait-restart-counts", after.waits - before.waits);
+    expect(F_SIGNAL_WAIT, reaped_with(child, 0), "wait-restart-signaller", 0);
+    /* An interruptible mutex another context holds: EINTR even with SA_RESTART. */
+    counts(fd, &before);
+    expect(F_SIGNAL_WAIT, fixture_ioctl(fd, OK_FILES_FIXTURE_HOLD_MUTEX, 3000) == 0 &&
+                              wait_count(fd, COUNT_AT(held), 1) == 0, "mutex-hold", 0);
+    handled = 0;
+    child = signaller(fd, COUNT_AT(waits), before.waits + 1, self, SIGUSR1, 0, 0, 0);
+    errno = 0;
+    r = fixture_ioctl(fd, OK_FILES_FIXTURE_LOCK_MUTEX, 0);
+    counts(fd, &after);
+    expect(F_SIGNAL_WAIT, r == -1 && errno == EINTR && handled == 1 && after.held == 1, "mutex-eintr", r);
+    expect(F_SIGNAL_WAIT, reaped_with(child, 0), "mutex-signaller", 0);
+    for (unsigned waited = 0; waited < 6000 && !counts(fd, &after) && after.held; waited += 10) sleep_ms(10);
+    expect(F_SIGNAL_WAIT, !after.held, "mutex-released", 0);
+    signal(SIGUSR1, SIG_DFL);
+    counts(fd, &before);
+    /* A terminating signal ends a child inside the wait. */
+    child = fork();
+    if (child == 0) _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 40 : 41);
+    expect(F_SIGNAL_WAIT, wait_count(fd, COUNT_AT(waits), before.waits + 1) == 0, "kill-entered", 0);
+    sleep_ms(10);
+    expect(F_SIGNAL_WAIT, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-wait", 0);
+    counts(fd, &after);
+    expect(F_SIGNAL_WAIT, after.interrupted - before.interrupted == 1, "kill-interrupted",
+           after.interrupted - before.interrupted);
+#else
+    /* No caught handlers: SIGTERM ends a child parked in a read... */
+    pid_t child = fork();
+    if (child == 0) _Exit(read(fd, &byte, 1) == 1 ? 40 : 41);
+    expect(F_SIGNAL_READ, wait_count(fd, COUNT_AT(eagain), before.eagain + 2) == 0, "kill-read-parked", 0);
+    sleep_ms(10);
+    expect(F_SIGNAL_READ, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-read", 0);
+    counts(fd, &after);
+    expect(F_SIGNAL_READ, after.reads == before.reads, "kill-read-nothing-read", after.reads - before.reads);
+    /* ...and one inside the in-place wait, whose wait the exit ends. */
+    counts(fd, &before);
+    child = fork();
+    if (child == 0) _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 40 : 41);
+    expect(F_SIGNAL_WAIT, wait_count(fd, COUNT_AT(waits), before.waits + 1) == 0, "kill-entered", 0);
+    sleep_ms(10);
+    expect(F_SIGNAL_WAIT, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-wait", 0);
+    counts(fd, &after);
+    expect(F_SIGNAL_WAIT, after.interrupted - before.interrupted == 1, "kill-interrupted",
+           after.interrupted - before.interrupted);
+    /* An ignored signal does not end the wait: the completion does. */
+    counts(fd, &before);
+    child = fork();
+    if (child == 0) {
+        if (signal(SIGHUP, SIG_IGN) == SIG_ERR) _Exit(42);
+        _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 0 : 43);
+    }
+    expect(F_SIGNAL_WAIT, wait_count(fd, COUNT_AT(waits), before.waits + 1) == 0, "ignored-entered", 0);
+    sleep_ms(10);
+    expect(F_SIGNAL_WAIT, kill(child, SIGHUP) == 0, "ignored-kill", 0);
+    sleep_ms(100);
+    counts(fd, &after);
+    expect(F_SIGNAL_WAIT, after.interrupted == before.interrupted && after.waiting == 1, "ignored-still-waiting",
+           after.interrupted - before.interrupted);
+    expect(F_SIGNAL_WAIT, fixture_ioctl(fd, OK_FILES_FIXTURE_ARM_COMPLETE, 1) == 0 && reaped_with(child, 0),
+           "ignored-completed", 0);
+#endif
+}
+
 #ifndef OK_MODULE_FILES_NATIVE
 /* Threads reading one mapping on several CPUs while the module moves the
  * buffer: after an evict returned, no thread may see an older generation
@@ -796,6 +999,7 @@ int main(void)
             step_anon(fd, nonblocking);
         }
         step_pio(fd);
+        step_signals(fd);
 #ifndef OK_MODULE_FILES_NATIVE
         step_threads();
 #else
@@ -841,7 +1045,8 @@ int main(void)
         const uint32_t *values = &last.opens;
         static const char *const count_names[] = {
             "opens", "releases", "anon_creates", "anon_releases", "ioctls", "reads", "eagain", "polls",
-            "wakes", "mmaps", "map_opens", "map_closes", "faults", "evictions", "mmap_built",
+            "wakes", "mmaps", "map_opens", "map_closes", "faults", "evictions", "mmap_built", "signals_built",
+            "waits", "waiting", "interrupted", "held",
         };
         for (unsigned i = 0; i < sizeof count_names / sizeof count_names[0]; ++i)
             put_field(&line, count_names[i], (long)values[i]);

@@ -20,10 +20,10 @@ package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 
 NATIVE = (b"OK_MODULE_FILES_GATE probe=native open=pass ioctl=pass efault=pass read_eagain=pass read_wake=pass "
-          b"poll=pass epoll=n/a anon=pass scm_rights=pass threads=n/a pio=pass anon_stat=pass mmap=absent mmap_module=absent close=pass "
+          b"poll=pass epoll=n/a anon=pass scm_rights=pass threads=n/a pio=pass anon_stat=pass signal_read=absent signal_wait=absent mmap=absent mmap_module=absent close=pass "
           b"result=pass\r\n")
 MUSL = (b"OK_MODULE_FILES_GATE probe=musl open=pass ioctl=pass efault=pass read_eagain=pass read_wake=pass "
-        b"poll=pass epoll=pass anon=pass scm_rights=pass threads=pass pio=pass anon_stat=pass mmap=pass mmap_module=built map_info=pass "
+        b"poll=pass epoll=pass anon=pass scm_rights=pass threads=pass pio=pass anon_stat=pass signal_read=pass signal_wait=pass mmap=pass mmap_module=built map_info=pass "
         b"map_fault=pass map_evict=pass close=pass result=pass\r\n")
 
 
@@ -44,6 +44,23 @@ class GateLineTests(unittest.TestCase):
             harness.check_probe(probe, fields, verdict, require_mmap=True)
         probe, fields, verdict = parse(MUSL)
         harness.check_probe(probe, fields, verdict, require_mmap=True)
+
+    def test_absent_signals_are_refused_on_request(self):
+        probe, fields, verdict = parse(NATIVE)
+        harness.check_probe(probe, fields, verdict, require_mmap=False)
+        with self.assertRaisesRegex(RuntimeError, "require-signals"):
+            harness.check_probe(probe, fields, verdict, require_mmap=False, require_signals=True)
+        probe, fields, verdict = parse(MUSL)
+        harness.check_probe(probe, fields, verdict, require_mmap=True, require_signals=True)
+        probe, fields, verdict = parse(MUSL.replace(b"signal_wait=pass", b"signal_wait=fail"))
+        with self.assertRaisesRegex(RuntimeError, "signal_wait"):
+            harness.check_probe(probe, fields, verdict, require_mmap=False)
+
+    def test_the_kernel_call_signal_marker(self):
+        line = (b"OK_MODULE_CALL_SIGNALS scope=hardware completed=pass interrupted=pass uninterruptible=pass "
+                b"outside=pass completed_ms=20 interrupted_ms=0 lock_violations=0 result=pass\r\n")
+        self.assertEqual(harness.CALL_SIGNALS.search(line).group(1), b"pass")
+        self.assertEqual(harness.CALL_SIGNALS.search(line.replace(b"result=pass", b"result=fail")).group(1), b"fail")
 
     def test_a_failed_field_fails(self):
         for name in (b"read_wake", b"scm_rights", b"close"):

@@ -32,6 +32,12 @@
 #define OK_FILES_FIXTURE_MAP_PEEK 0x4f460008u    /* arg: struct ok_files_fixture_peek *; returns the byte */
 #define OK_FILES_FIXTURE_SCRATCH 0x4f46000au     /* arg: struct ok_files_fixture_scratch *: this open's write scratch */
 #define OK_FILES_FIXTURE_EVICT 0x4f460009u       /* zap every mapping, move to the other run with the next pattern; returns the generation */
+/* Signals (ObfuscationKernel module-files.md "Signals"); -ENOTTY when the
+ * kernel header lacks OK_MODULE_FILE_SIGNALS. */
+#define OK_FILES_FIXTURE_ARM_COMPLETE 0x4f46000bu  /* arg: delay in ms (1-10000): a work item completes this open's completion */
+#define OK_FILES_FIXTURE_WAIT_COMPLETE 0x4f46000cu /* interruptible wait for this open's completion: 0, or -ERESTARTSYS (restart or EINTR) */
+#define OK_FILES_FIXTURE_HOLD_MUTEX 0x4f46000du    /* arg: ms (1-10000): a work item holds the module's mutex that long */
+#define OK_FILES_FIXTURE_LOCK_MUTEX 0x4f46000eu    /* interruptible lock of the module's mutex: 0, or -EINTR */
 
 /* The byte a read returns after the module's wake. */
 #define OK_FILES_FIXTURE_WAKE_BYTE 0x5au
@@ -68,6 +74,11 @@ struct ok_files_fixture_counts {
     uint32_t faults;         /* pages supplied */
     uint32_t evictions;      /* evict requests that zapped */
     uint32_t mmap_built;     /* 1 when the module was built with the kernel's mapping interface */
+    uint32_t signals_built;  /* 1 when the module was built with OK_MODULE_FILE_SIGNALS */
+    uint32_t waits;          /* WAIT_COMPLETE and LOCK_MUTEX calls that started waiting */
+    uint32_t waiting;        /* callers inside such a wait now */
+    uint32_t interrupted;    /* waits that a signal ended */
+    uint32_t held;           /* 1 while the HOLD_MUTEX work item holds the mutex */
     uint32_t reserved;
 };
 

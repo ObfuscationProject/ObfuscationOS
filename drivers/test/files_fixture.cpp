@@ -19,7 +19,12 @@
 //   - driver-backed mappings (GPU plan row 15) when the kernel header
 //     provides them (OK_MODULE_FILE_MAPPINGS): a two-page buffer object at a
 //     fake offset, pages supplied on fault, an evict request that zaps every
-//     process's translations and rewrites the pattern.
+//     process's translations and rewrites the pattern;
+//   - signals (OK_MODULE_FILE_SIGNALS): an ioctl that waits interruptibly in
+//     place for a per-open completion a work item gives (-ERESTARTSYS when a
+//     signal ends it, which the kernel restarts or turns into EINTR), and an
+//     interruptible lock of a mutex another work item holds (-EINTR, as
+//     Linux's mutex_lock_interruptible).
 //
 // The request layouts are in files_fixture.h. Counters are 32-bit atomics
 // (every profile has them); the module holds no lock across a user copy.
@@ -42,10 +47,12 @@ constexpr i64 e_busy = -16;
 constexpr i64 e_no_device = -19;
 constexpr i64 e_invalid = -22;
 constexpr i64 e_no_tty = -25;
+constexpr i64 e_interrupted = -4;
 
 NativeModuleContext module_context{};
 ModuleCharRegion *region{};
 ModuleWorkQueue *queue{};
+ModuleWorkQueue *hold_queue{}; // Mutex holds run apart from wakes and completions.
 ok_files_fixture_counts counters{};
 u32 anon_token = OK_FILES_FIXTURE_ANON_TOKEN;
 
@@ -62,8 +69,48 @@ struct OpenState
     u32 readable{0}; // 1 while the wake byte waits to be read.
     u32 armed{0};    // 1 from ARM_WAKE until the work item ran.
     ok_files_fixture_scratch scratch{}; // What write and read saw (positioned and vector I/O).
+#if defined(OK_MODULE_FILE_SIGNALS)
+    // A second delayed item, first member of its own record, completes `done`.
+    struct Completer
+    {
+        DelayedWork work{};
+        OpenState *state{nullptr};
+    } completer{};
+    Completion done{};
+    u32 completing{0}; // 1 from ARM_COMPLETE until the work item ran.
+#endif
 };
 static_assert(__builtin_offsetof(OpenState, work) == 0);
+
+#if defined(OK_MODULE_FILE_SIGNALS)
+void complete_work(WorkItem *item)
+{
+    auto *state = reinterpret_cast<OpenState::Completer *>(item)->state;
+    __atomic_store_n(&state->completing, 0U, __ATOMIC_RELEASE);
+    native_module_complete(state->done);
+}
+
+// The module's mutex and the item that holds it for a while.
+KernelMutex shared_mutex{};
+struct Hold
+{
+    WorkItem work{};
+    u64 milliseconds{0};
+} hold{};
+u32 holding{0}; // 1 from HOLD_MUTEX until the item unlocked.
+
+void hold_work(WorkItem *)
+{
+    if (!native_module_mutex_lock(shared_mutex)) return;
+    __atomic_store_n(&counters.held, 1U, __ATOMIC_RELEASE);
+    static_cast<void>(native_module_msleep(hold.milliseconds));
+    __atomic_store_n(&counters.held, 0U, __ATOMIC_RELEASE);
+    static_cast<void>(native_module_mutex_unlock(shared_mutex));
+    __atomic_store_n(&holding, 0U, __ATOMIC_RELEASE);
+}
+
+void uncount(u32 &counter) { __atomic_fetch_sub(&counter, 1U, __ATOMIC_RELAXED); }
+#endif
 
 void wake_work(WorkItem *item)
 {
@@ -126,6 +173,9 @@ class Device final : public ModuleFileOperations
         if (!memory) return memory.status();
         auto *state = new (memory.value()) OpenState{};
         state->file = &file;
+#if defined(OK_MODULE_FILE_SIGNALS)
+        state->completer.state = state;
+#endif
         file.private_data = state;
         count(counters.opens);
         return Status::success();
@@ -138,6 +188,9 @@ class Device final : public ModuleFileOperations
         {
             // A pending wake must not run after the open is gone.
             static_cast<void>(native_module_cancel_delayed_work_sync(state->work));
+#if defined(OK_MODULE_FILE_SIGNALS)
+            static_cast<void>(native_module_cancel_delayed_work_sync(state->completer.work));
+#endif
             state->~OpenState();
             static_cast<void>(native_module_free(module_context, state, sizeof(OpenState)));
             file.private_data = nullptr;
@@ -250,6 +303,54 @@ class Device final : public ModuleFileOperations
         case OK_FILES_FIXTURE_EVICT:
             return e_no_device;
 #endif
+#if defined(OK_MODULE_FILE_SIGNALS)
+        case OK_FILES_FIXTURE_ARM_COMPLETE:
+        {
+            if (argument < 1 || argument > 10000) return e_invalid;
+            if (__atomic_exchange_n(&state->completing, 1U, __ATOMIC_ACQ_REL)) return e_busy;
+            state->completer.work.work.function = &complete_work;
+            if (!native_module_queue_delayed_work(module_context, queue, state->completer.work,
+                                                  static_cast<u64>(argument) * 1000000ULL))
+            {
+                __atomic_store_n(&state->completing, 0U, __ATOMIC_RELEASE);
+                return e_busy;
+            }
+            return 0;
+        }
+        case OK_FILES_FIXTURE_WAIT_COMPLETE:
+        case OK_FILES_FIXTURE_LOCK_MUTEX:
+        {
+            // In place: a signal the caller must take ends the wait; the
+            // kernel restarts -ERESTARTSYS under SA_RESTART, else EINTR.
+            const bool locking = command == OK_FILES_FIXTURE_LOCK_MUTEX;
+            count(counters.waits);
+            count(counters.waiting);
+            const auto status = locking ? native_module_mutex_lock(shared_mutex, sched::WaitMode::interruptible)
+                                        : native_module_wait_for_completion(state->done, sched::WaitMode::interruptible);
+            uncount(counters.waiting);
+            if (status)
+            {
+                if (locking) static_cast<void>(native_module_mutex_unlock(shared_mutex));
+                return 0;
+            }
+            if (status.code() != StatusCode::interrupted) return e_invalid;
+            count(counters.interrupted);
+            return locking ? e_interrupted : module_restart_syscall;
+        }
+        case OK_FILES_FIXTURE_HOLD_MUTEX:
+        {
+            if (argument < 1 || argument > 10000) return e_invalid;
+            if (__atomic_exchange_n(&holding, 1U, __ATOMIC_ACQ_REL)) return e_busy;
+            hold.milliseconds = argument;
+            hold.work.function = &hold_work;
+            if (!native_module_queue_work(hold_queue, hold.work))
+            {
+                __atomic_store_n(&holding, 0U, __ATOMIC_RELEASE);
+                return e_busy;
+            }
+            return 0;
+        }
+#endif
         default:
             return e_no_tty;
         }
@@ -337,6 +438,11 @@ Status teardown()
         if (auto status = native_module_workqueue_destroy(module_context, queue); !status) return status;
         queue = nullptr;
     }
+    if (hold_queue)
+    {
+        if (auto status = native_module_workqueue_destroy(module_context, hold_queue); !status) return status;
+        hold_queue = nullptr;
+    }
 #if defined(OK_MODULE_FILE_MAPPINGS)
     for (auto &run : buffer.runs)
         if (run.address)
@@ -372,6 +478,16 @@ Status init(NativeModuleContext &context)
         return created.status();
     }
     queue = created.value();
+#if defined(OK_MODULE_FILE_SIGNALS)
+    counters.signals_built = 1;
+    auto holds = native_module_workqueue_create(context, "okfixture-hold", WorkQueueKind::ordered, 1);
+    if (!holds)
+    {
+        static_cast<void>(teardown());
+        return holds.status();
+    }
+    hold_queue = holds.value();
+#endif
     // Major 0: a free dynamic major (254 down to 234), never 226.
     auto registered = native_module_register_chrdev(context, 0, 0, 1, "okfixture", device, nullptr);
     if (!registered)
