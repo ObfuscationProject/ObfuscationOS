@@ -19,6 +19,7 @@ into `distro_image` or the fixture images.
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
 | `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v1` |
 | `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
+| `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
 `cxxflags`, `module_cxxflags` and `defines` (and `OS_VIRTIO_POLLING` when
@@ -44,6 +45,13 @@ and the sysfs description of a module device. The display UAPI is version 2
 (`OK_DISPLAY_NODE_MAJOR`); the seat0 records and requests did not change, so
 the compositor, `seatprobe` and `devd` need only the rebuild (they compare
 `OK_DISPLAY_UAPI_VERSION` at compile time and name nodes by path).
+
+Since module ABI 96 (ObfuscationKernel `feat/gpu-k2-mmap`, GPU plan stage K2
+row 15) a module file can back user mappings: `ModuleFileOperations` gains
+`mmap`, `fault`, `map_open` and `map_close` and the SDK exports
+`native_module_unmap_mapping_range`. Public UAPI stays 0.18.0. The module
+files gate (`scripts/test_module_files.py --require-mmap`) exercises them with
+the files-fixture module.
 
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
@@ -217,6 +225,116 @@ secondary CPUs) the guest has N CPUs and the test also requires
 under its big lock and the display, input and seat descriptor calls bail
 out to it.
 
+## Module files gate (GPU plan K2)
+
+The kernel's module files (ObfuscationKernel `docs/modules/module-files.md`:
+character devices, user copies, anonymous files, and later driver-backed
+mappings) are what the Linux DRM drivers will serve user processes through.
+`scripts/test_module_files.py` proves them from real user processes in a
+booted guest, in both personalities, before any DRM code exists.
+
+- `files-fixture` (`drivers/test/files_fixture.cpp`, requests in
+  `drivers/test/files_fixture.h`) is a test module. `driver-modules` builds
+  and checks it with the drivers on every profile, but no rescue, product or
+  other fixture tree stages it. It registers a dynamic major (254 down to
+  234; never 226, which DRM takes) with the node `/dev/okfixture/files0` and
+  per-open state, and answers ioctls that copy a struct in and out (a bad
+  pointer is `EFAULT`), make an anonymous file and install it in the caller,
+  get a file back from a descriptor (fget) and report whether it is the
+  anonymous kind, arm a delayed work item that fills the open's buffer and
+  calls `native_module_file_wake` from a worker task, and copy out its
+  counters (opens, releases, anonymous creates and releases, ioctls, reads,
+  `EAGAIN`s, polls, wakes, and the mapping counters). `read` returns
+  `-EAGAIN` while empty, so the kernel parks a blocking reader until the
+  module's wake; `poll` reports `POLLIN` while filled.
+- Driver-backed mappings (GPU plan row 15) are compiled only when the SDK's
+  `ok/core/module_files.hpp` defines `OK_MODULE_FILE_MAPPINGS`: a two-page
+  buffer object (`native_module_allocate_pages`, order 1) holding a pattern,
+  `mmap` at a fake offset (`MAP_SHARED` only; the offset selects the first
+  object page), `fault` answering each page's frame
+  (`native_module_page_of` for the tail page, cached), `map_open` and
+  `map_close` counted, and an evict request that moves the buffer as TTM
+  does: under the object's module mutex it calls
+  `native_module_unmap_mapping_range` for the whole object, writes the next
+  pattern into a second page run and makes that run current, so a
+  translation that survived the zap on any CPU would show the previous
+  pattern (`fault` takes the same mutex, a DRM driver's reservation lock).
+  Against an SDK without them the mapping requests are `ENODEV`.
+- `write` stores what it is given at `position % 16` of a per-open scratch
+  and records the position, and `read` records its position too
+  (`OK_FILES_FIXTURE_SCRATCH`), for positioned and vector I/O.
+- `tests/native/module_files_probe.c` is one probe source built twice: the
+  okcrt build `/bin/module-files-native` (native personality; the native ABI
+  has no epoll and okcrt no threads, so those fields read `n/a`) and the
+  static musl build `/bin/module-files-musl` (Linux personality). Each opens
+  the node, checks it is a character device (musl: with a dynamic major),
+  ioctls with real user copies and two bad pointers, reads non-blocking
+  (`EAGAIN`) and blocking (woken by the module after 60 ms, not earlier),
+  polls (musl also epolls) before and after the module fills the buffer,
+  makes an anonymous file (close-on-exec), checks it with fget directly and
+  through `dup`, passes it by `SCM_RIGHTS` over a socket pair to a forked
+  child that checks it with fget and its own ioctl, maps the buffer object
+  when the kernel allows it (pattern, a store the module sees, private
+  mappings refused, evict and refault, fork, a mapping of the second page
+  alone, `munmap`, exit with a mapping alive, each checked against the
+  `map_open`/`map_close`/fault counters; the musl probe also has three
+  threads read the mapping while the evicting thread moves the buffer 24
+  times, and no read may see a generation older than the last evict that
+  returned), checks positioned and vector I/O (`pwrite` and `pread` reach the
+  module with their offset, a blocking `pread` is woken by the module,
+  `writev` makes one write per segment with the position advancing, `readv`
+  returns what its first segment read), `lseek` (0, `EINVAL` for a bad
+  whence) and `fstat` of an anonymous file (mode 0600 with no file type, and
+  for musl the shared inode), closes everything and requires
+  every file released exactly once (open and release deltas, anonymous
+  creates equal releases, mappings created plus duplicated equal mappings
+  closed). The musl probe also runs four threads doing 200 ioctl echoes and
+  polls each on one descriptor while a fifth reads five times with blocking
+  reads the module wakes; afterwards the module must have seen exactly
+  4 x 200 + 5 + 1 ioctls and 5 wakes and reads. A probe prints
+  `OK_MODULE_FILES_COUNTS ...` and one
+  `OK_MODULE_FILES_GATE probe=native|musl open=pass ... result=pass` line
+  (and `OK_MODULE_FILES_DETAIL ... step=...` for its first eight failures).
+- `xmake module-files-fixture-image` is the distribution image whose boot
+  archive is the rescue tree plus `/lib/modules/files-fixture.okmod` and the
+  two probes (`tools/package_module_files_fixture.py`), and whose boot glue
+  alone loads the module after the driver modules
+  (`OS_MODULE_FILES_FIXTURE`: `OK_DRIVER_MODULE name=files-fixture
+  state=loaded`). User space cannot load it: `kmodload`'s `load_module`
+  system call is answered `ENOSYS` by the kernel's native personality
+  (ObfuscationKernel `src/user/runtime/entry.cpp` routes only an allow-list
+  of generic numbers to the syscall table).
+- The gate requires the module loaded at boot, both probes' lines with
+  `result=pass` (`pio` and `anon_stat` included), the native probe's
+  `epoll=n/a threads=n/a`, and
+  `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
+  with `ENODEV`, as every kernel before row 15 does, or a profile that
+  cannot map a module frame); `--require-mmap` refuses `absent`. With
+  `--smp N` the guest has N CPUs, the module code must reach all of them and
+  every counter of the `OK_SMP_KERNEL_CHECKS` report after the probes must
+  read 0. Its last line is `PASS` or `FAIL`.
+
+Run it against a Kernel SDK export (one profile; ppc also needs
+`--ppc-clang` for the musl probe and `--native-profile` for the gate):
+
+```sh
+SDK=/path/to/sdk/x86_64   # a copy of ObfuscationKernel build/sdk/x86_64/debug
+TC=$HOME/.cache/systoolchain-0.1.0/tc/x86_64-elf
+xmake module-files-musl-probe --arch=x86_64 --musl-build=MUSL_BUILD \
+    --toolchain=KERNEL_TOOLCHAIN/x86_64-elf --out=PROBE
+xmake f -c -y -m debug -a x86_64 --systoolchain_dir=$TC --kernel_sdk=$SDK \
+    --module_files_musl_probe=PROBE \
+    --module_files_musl_probe_manifest_sha256=$(sha256sum PROBE/manifest.json | cut -d' ' -f1)
+xmake -y -b kernel-sdk-check && xmake -y -b driver-modules && xmake -y -b distro_image
+xmake -y -b module-files-fixture-image && xmake -y -b rootfs-simplefs
+python3 scripts/test_module_files.py --arch x86_64 --qemu $TC/bin/qemu-system-x86_64 \
+    --kernel build/x86_64/debug/fixtures/module-files/distro/kernel.bin \
+    --rootfs build/x86_64/debug/rootfs.simplefs.img --out NEW_DIR [--smp 4] [--require-mmap]
+```
+
+`MUSL_BUILD` is an admitted static musl build (`xmake port-build
+--name=musl`) and `KERNEL_TOOLCHAIN` the cross toolchain that built it.
+
 ## Shutdown
 
 The clean-shutdown paths ask the published drivers: the storage owner checks
@@ -258,6 +376,7 @@ EBUSY first and clean after the stall interval.
 - An entropy driver that bound its interrupt line can no longer be unloaded:
   the kernel refuses an unload while a bound handler lies in module memory.
 - There is no user-space unload request. `kmodload` issues the
-  `load_module` system call, whose kernel handler now routes ELF images to
-  the native loader; that path is not part of the evidence for this
-  worktree.
+  `load_module` system call, whose kernel handler routes ELF images to the
+  native loader, but the native personality does not route that number to
+  the handler: in a guest `kmodload` fails with `errno=38` (`ENOSYS`), which
+  is why the module-files fixture image loads its module from the boot glue.

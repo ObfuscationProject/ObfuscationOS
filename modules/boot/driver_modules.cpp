@@ -124,6 +124,18 @@ ok::Status preload_driver_modules()
     // The display, input and USB modules load too, before the code check.
     if (auto status = attach_seat_devices(); !status)
         return status;
+#if defined(OS_MODULE_FILES_FIXTURE)
+    // The module-files fixture image only (xmake/module_files_fixture.lua):
+    // the test module whose character device scripts/test_module_files.py
+    // drives from user processes. User space cannot load it itself: the
+    // kernel's native personality answers load_module with ENOSYS. A failure
+    // is reported (the gate fails on it) and the boot goes on.
+    {
+        const auto status = load_driver_module("files-fixture");
+        report(status ? "OK_DRIVER_MODULE name=files-fixture state=loaded\n"
+                      : "OK_DRIVER_MODULE name=files-fixture state=failed\n");
+    }
+#endif
     // Every online CPU must see the new module code before it can run it (on
     // x86_64, aarch64 and rv64 the kernel's publication IPI makes the other
     // CPUs synchronize; elsewhere nothing is pending). Secondary CPUs are

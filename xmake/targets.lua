@@ -494,7 +494,16 @@ local driver_module_sources = {
     ["ps2"] = {"drivers/input/ps2.cpp"},
     ["xhci"] = {"drivers/usb/xhci.cpp"},
     ["usb-hid"] = {"drivers/usb/usb_hid.cpp"},
+    ["files-fixture"] = {"drivers/test/files_fixture.cpp"},
 }
+-- Test fixture modules: built and checked with the driver modules on every
+-- profile, but never staged in the rescue tree (so no product image carries
+-- or preloads them). Fixture images stage them explicitly
+-- (xmake/module_files_fixture.lua).
+local fixture_module_names = {"files-fixture"}
+local all_module_names = {}
+for _, name in ipairs(driver_module_names) do table.insert(all_module_names, name) end
+for _, name in ipairs(fixture_module_names) do table.insert(all_module_names, name) end
 
 local function stage_rootfs(batchcmds, profile, out, login)
     local project = os.projectdir()
@@ -802,7 +811,7 @@ end
 -- Each driver module compiles against one validated SDK with the SDK's module
 -- flags; driver-modules merges each set of objects with `ld -r` and checks the
 -- result (descriptor name and ABI, imports against the kernel export list).
-for _, name in ipairs(driver_module_names) do
+for _, name in ipairs(all_module_names) do
     target("module-" .. name)
         set_kind("object")
         set_default(false)
@@ -834,13 +843,13 @@ end
 target("driver-modules")
     set_kind("phony")
     set_default(false)
-    for _, name in ipairs(driver_module_names) do
+    for _, name in ipairs(all_module_names) do
         add_deps("module-" .. name)
     end
     on_build(function (target)
         -- `project` is this file's project directory; alias the API.
         import("core.project.project", {alias = "project_api"})
-        for _, name in ipairs(driver_module_names) do
+        for _, name in ipairs(all_module_names) do
             local objects = project_api.target("module-" .. name)
             local argv = {path.join(project, "tools", "kernel_sdk.py"), "module",
                 "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", objects:tool("cxx"),
