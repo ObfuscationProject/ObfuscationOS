@@ -202,10 +202,23 @@ static int send_fd(int socket, int fd)
 #endif
 }
 
+/* What a failed receive_fd saw (the forked child reports it). */
+static long receive_result;
+static int receive_errno;
+
 static int receive_fd(int socket)
 {
     char byte = 0;
     int fd = -1;
+    /* The kernel's UNIX rights receive is immediate: it never parks, so an
+     * empty stream is EAGAIN even for a blocking socket (ObfuscationKernel
+     * src/sched/unix_rights.inc). Wait until the message is there. */
+    struct pollfd ready = {socket, POLLIN, 0};
+    if (poll(&ready, 1, 5000) != 1 || !(ready.revents & POLLIN)) {
+        receive_result = -2;
+        receive_errno = errno;
+        return -1;
+    }
 #ifdef OK_MODULE_FILES_NATIVE
     union { struct ok_cmsghdr align; unsigned char bytes[OK_CMSG_SPACE(sizeof(int))]; } control;
     memset(&control, 0, sizeof control);
@@ -216,11 +229,14 @@ static int receive_fd(int socket)
     header.vector_count = 1;
     header.control = (uintptr_t)control.bytes;
     header.control_length = sizeof control.bytes;
-    if (ok_recvmsg(socket, &header, 0) != 1 || byte != 'F') return -1;
+    receive_result = ok_recvmsg(socket, &header, 0);
+    receive_errno = errno;
+    if (receive_result != 1) return -1;
+    if (byte != 'F') return -2;
     const struct ok_cmsghdr *cmsg = (const struct ok_cmsghdr *)control.bytes;
     if (header.control_length < OK_CMSG_LEN(sizeof(int)) || cmsg->level != OK_SOL_SOCKET ||
         cmsg->type != OK_SCM_RIGHTS)
-        return -1;
+        return -3;
     memcpy(&fd, control.bytes + sizeof *cmsg, sizeof fd);
 #else
     union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } control;
@@ -232,9 +248,12 @@ static int receive_fd(int socket)
     header.msg_iovlen = 1;
     header.msg_control = control.bytes;
     header.msg_controllen = sizeof control.bytes;
-    if (recvmsg(socket, &header, 0) != 1 || byte != 'F') return -1;
+    receive_result = recvmsg(socket, &header, 0);
+    receive_errno = errno;
+    if (receive_result != 1) return -1;
+    if (byte != 'F') return -2;
     struct cmsghdr *cmsg = CMSG_FIRSTHDR(&header);
-    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return -1;
+    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return -3;
     memcpy(&fd, CMSG_DATA(cmsg), sizeof fd);
 #endif
     return fd;
@@ -395,7 +414,12 @@ static void step_anon(int fd, int nonblocking)
         close((int)anon);
         int received = receive_fd(pair[1]);
         int code = 0;
-        if (received < 0) code = 10;
+        if (received < 0) {
+            /* Exit 10, 14 or 15: no message, a wrong byte, no rights. */
+            code = received == -1 ? 10 : received == -2 ? 14 : 15;
+            errno = receive_errno;
+            detail("child-recvmsg", receive_result);
+        }
         else if (fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)received) != 1) code = 11;
         else if (fixture_ioctl(received, OK_FILES_FIXTURE_ANON_VALUE, 0) != OK_FILES_FIXTURE_ANON_TOKEN) code = 12;
         else if (echo_once(fd, 7, (uint32_t)getpid()) != 0) code = 13; /* The child is the caller now. */
