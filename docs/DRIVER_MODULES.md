@@ -46,6 +46,13 @@ and the sysfs description of a module device. The display UAPI is version 2
 the compositor, `seatprobe` and `devd` need only the rebuild (they compare
 `OK_DISPLAY_UAPI_VERSION` at compile time and name nodes by path).
 
+Since module ABI 96 (ObfuscationKernel `feat/gpu-k2-mmap`, GPU plan stage K2
+row 15) a module file can back user mappings: `ModuleFileOperations` gains
+`mmap`, `fault`, `map_open` and `map_close` and the SDK exports
+`native_module_unmap_mapping_range`. Public UAPI stays 0.18.0. The module
+files gate (`scripts/test_module_files.py --require-mmap`) exercises them with
+the files-fixture module.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
