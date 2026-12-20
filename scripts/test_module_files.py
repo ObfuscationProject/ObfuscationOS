@@ -29,9 +29,12 @@ routed in the kernel's native personality (ENOSYS). The harness
    a caught signal with and without SA_RESTART, its interruptible mutex
    (EINTR), SIGTERM ending a child inside the wait; the native probe's
    SIGTERM ending children parked in a read and inside the wait, and an
-   ignored signal that does not. They may read `absent` (a fixture built
-   without OK_MODULE_FILE_SIGNALS) unless --require-signals is given, which
-   also requires the debug kernel's `OK_MODULE_CALL_SIGNALS ... result=pass`.
+   ignored signal that does not. An in-place wait holds its CPU, so its
+   signal must come from another CPU: the probes run the wait checks only
+   with --smp N > 1 (signal_wait=n/a with one CPU). They may read `absent` (a
+   fixture built without OK_MODULE_FILE_SIGNALS) unless --require-signals is
+   given, which also requires the debug kernel's `OK_MODULE_CALL_SIGNALS ...
+   result=pass` (its runtime-start check of every profile's task platform).
 
 With --smp N (N > 1; x86_64, aarch64 and rv64 start secondary CPUs) the guest
 has N CPUs, the module code must reach all of them and every counter of the
@@ -79,7 +82,7 @@ def gate_fields(match: re.Match) -> dict[str, str]:
 
 
 def check_probe(probe: str, fields: dict[str, str], verdict: str, require_mmap: bool,
-                require_signals: bool = False) -> None:
+                require_signals: bool = False, smp: int = 1) -> None:
     """Raises on the first problem of one probe's gate line."""
     for name in REQUIRED[probe]:
         if fields.get(name) != "pass":
@@ -94,8 +97,10 @@ def check_probe(probe: str, fields: dict[str, str], verdict: str, require_mmap: 
         raise RuntimeError(f"{probe} probe: mmap=absent but --require-mmap was given")
     for name in SIGNAL_FIELDS:
         value = fields.get(name)
-        if value not in ("pass", "absent"):
-            raise RuntimeError(f"{probe} probe: {name}={value}")
+        # The in-place wait checks need a second CPU.
+        allowed = ("pass", "absent") if name == "signal_read" or smp > 1 else ("n/a", "absent")
+        if value not in allowed:
+            raise RuntimeError(f"{probe} probe: {name}={value}, expected one of {allowed}")
         if value == "absent" and require_signals:
             raise RuntimeError(f"{probe} probe: {name}=absent but --require-signals was given")
     failed = sorted(name for name, value in fields.items() if value == "fail")
@@ -187,7 +192,7 @@ def main() -> int:
             probes_start = len(serial)
             probes = {}
             for probe in ("native", "musl"):
-                transcript = run(f"module-files-{probe}".encode(),
+                transcript = run(f"module-files-{probe}{' --smp' if args.smp > 1 else ''}".encode(),
                                  lambda text, probe=probe: re.search(
                                      rb"OK_MODULE_FILES_GATE probe=" + probe.encode() + rb" [^\r\n]*\r?\n", text)
                                  is not None, f"the {probe} probe")
@@ -203,7 +208,8 @@ def main() -> int:
                                  "detail": detail.group(0).decode() if detail else None,
                                  "counts": counts.group(0).decode() if counts else None}
                 result["probes"] = probes
-                check_probe(probe, fields, match.group(3).decode(), args.require_mmap, args.require_signals)
+                check_probe(probe, fields, match.group(3).decode(), args.require_mmap, args.require_signals,
+                            args.smp)
             if args.smp > 1:
                 result["smp_checks"] = smp_checks(bytes(serial), probes_start, args.smp)
             result["status"] = "passed"

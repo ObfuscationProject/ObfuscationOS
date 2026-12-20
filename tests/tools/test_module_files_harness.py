@@ -23,7 +23,7 @@ NATIVE = (b"OK_MODULE_FILES_GATE probe=native open=pass ioctl=pass efault=pass r
           b"poll=pass epoll=n/a anon=pass scm_rights=pass threads=n/a pio=pass anon_stat=pass signal_read=absent signal_wait=absent mmap=absent mmap_module=absent close=pass "
           b"result=pass\r\n")
 MUSL = (b"OK_MODULE_FILES_GATE probe=musl open=pass ioctl=pass efault=pass read_eagain=pass read_wake=pass "
-        b"poll=pass epoll=pass anon=pass scm_rights=pass threads=pass pio=pass anon_stat=pass signal_read=pass signal_wait=pass mmap=pass mmap_module=built map_info=pass "
+        b"poll=pass epoll=pass anon=pass scm_rights=pass threads=pass pio=pass anon_stat=pass signal_read=pass signal_wait=n/a mmap=pass mmap_module=built map_info=pass "
         b"map_fault=pass map_evict=pass close=pass result=pass\r\n")
 
 
@@ -50,11 +50,20 @@ class GateLineTests(unittest.TestCase):
         harness.check_probe(probe, fields, verdict, require_mmap=False)
         with self.assertRaisesRegex(RuntimeError, "require-signals"):
             harness.check_probe(probe, fields, verdict, require_mmap=False, require_signals=True)
+        # One CPU: the in-place wait checks read n/a.
         probe, fields, verdict = parse(MUSL)
         harness.check_probe(probe, fields, verdict, require_mmap=True, require_signals=True)
-        probe, fields, verdict = parse(MUSL.replace(b"signal_wait=pass", b"signal_wait=fail"))
         with self.assertRaisesRegex(RuntimeError, "signal_wait"):
-            harness.check_probe(probe, fields, verdict, require_mmap=False)
+            harness.check_probe(probe, fields, verdict, require_mmap=True, require_signals=True, smp=4)
+        # Several CPUs: they must pass.
+        smp = MUSL.replace(b"signal_wait=n/a", b"signal_wait=pass")
+        probe, fields, verdict = parse(smp)
+        harness.check_probe(probe, fields, verdict, require_mmap=True, require_signals=True, smp=4)
+        with self.assertRaisesRegex(RuntimeError, "signal_wait"):
+            harness.check_probe(probe, fields, verdict, require_mmap=True, require_signals=True)
+        probe, fields, verdict = parse(smp.replace(b"signal_wait=pass", b"signal_wait=fail"))
+        with self.assertRaisesRegex(RuntimeError, "signal_wait"):
+            harness.check_probe(probe, fields, verdict, require_mmap=False, smp=4)
 
     def test_the_kernel_call_signal_marker(self):
         line = (b"OK_MODULE_CALL_SIGNALS scope=hardware completed=pass interrupted=pass uninterruptible=pass "

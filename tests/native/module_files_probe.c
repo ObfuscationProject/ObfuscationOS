@@ -32,6 +32,10 @@
  *   - native (no caught handlers): SIGTERM killing a child parked in a read
  *     and a child inside the in-place wait; an ignored SIGHUP that does not
  *     end the wait.
+ * An in-place wait holds its CPU (nothing preempts kernel code), so the
+ * signal for it can only come from another CPU: the wait checks run with
+ * `--smp` (the gate passes it when the guest has more than one CPU); with one
+ * CPU signal_wait=n/a.
  *
  * It prints one line:
  *   OK_MODULE_FILES_GATE probe=native|musl open=pass ioctl=pass ... result=pass|fail
@@ -621,7 +625,7 @@ static int catch_signal(int number, int restart)
 }
 #endif
 
-static void step_signals(int fd)
+static void step_signals(int fd, int smp)
 {
     struct ok_files_fixture_counts before, after;
     if (counts(fd, &before) || !before.signals_built) {
@@ -651,6 +655,11 @@ static void step_signals(int fd)
            (long)got);
     expect(F_SIGNAL_READ, after.eagain - before.eagain >= 4, "read-restart-parked", after.eagain - before.eagain);
     expect(F_SIGNAL_READ, reaped_with(child, 0), "read-restart-signaller", 0);
+    signal(SIGUSR1, SIG_DFL);
+    if (!smp) {
+        field_values[F_SIGNAL_WAIT] = "n/a";
+        return;
+    }
 
     /* An in-place wait for a completion: -ERESTARTSYS becomes EINTR. */
     counts(fd, &before);
@@ -708,6 +717,10 @@ static void step_signals(int fd)
     expect(F_SIGNAL_READ, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-read", 0);
     counts(fd, &after);
     expect(F_SIGNAL_READ, after.reads == before.reads, "kill-read-nothing-read", after.reads - before.reads);
+    if (!smp) {
+        field_values[F_SIGNAL_WAIT] = "n/a";
+        return;
+    }
     /* ...and one inside the in-place wait, whose wait the exit ends. */
     counts(fd, &before);
     child = fork();
@@ -984,8 +997,10 @@ static void step_threads(void)
 
 /* ---- Main -------------------------------------------------------------- */
 
-int main(void)
+int main(int argc, char **argv)
 {
+    /* --smp: the guest has more than one CPU (in-place wait signals). */
+    const int smp = argc > 1 && !strcmp(argv[1], "--smp");
     int fd = open(OK_FILES_FIXTURE_NODE, O_RDWR);
     if (expect(F_OPEN, fd >= 0, "open", fd)) {
         struct ok_files_fixture_counts first = {0}, last = {0};
@@ -999,7 +1014,7 @@ int main(void)
             step_anon(fd, nonblocking);
         }
         step_pio(fd);
-        step_signals(fd);
+        step_signals(fd, smp);
 #ifndef OK_MODULE_FILES_NATIVE
         step_threads();
 #else

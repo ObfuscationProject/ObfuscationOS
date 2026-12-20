@@ -308,7 +308,10 @@ booted guest, in both personalities, before any DRM code exists.
   `SA_RESTART`; `SIGTERM` ending a child inside the wait; native, which has
   no caught handlers: `SIGTERM` ending a child parked in a read and one inside
   the wait, and an ignored `SIGHUP` that leaves the wait to its completion;
-  `signal_read` and `signal_wait`, `absent` without the kernel interface),
+  `signal_read` and `signal_wait`, `absent` without the kernel interface;
+  an in-place wait holds its CPU, as all kernel code does, so a signal for it
+  can only come from another CPU: the wait checks run only when the gate
+  passes `--smp`, with `--smp N > 1`, and read `n/a` with one CPU),
   closes everything and requires
   every file released exactly once (open and release deltas, anonymous
   creates equal releases, mappings created plus duplicated equal mappings
@@ -334,7 +337,8 @@ booted guest, in both personalities, before any DRM code exists.
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that
   cannot map a module frame); `--require-mmap` refuses `absent`;
-  `signal_read` and `signal_wait` `pass` or `absent`, `--require-signals`
+  `signal_read` `pass` or `absent` and `signal_wait` the same with several
+  CPUs (`n/a` or `absent` with one), `--require-signals`
   refusing `absent` and requiring the debug kernel's
   `OK_MODULE_CALL_SIGNALS ... result=pass` (its runtime-start check of the
   task platform's interruption). With
