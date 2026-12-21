@@ -23,7 +23,18 @@ routed in the kernel's native personality (ENOSYS). The harness
    runs ioctl, poll and blocking reads from five sibling threads at once;
 3. requires each probe's `OK_MODULE_FILES_GATE ... result=pass` line. mmap
    may read `absent` (the kernel refuses mmap of a module file with ENODEV,
-   as before GPU plan row 15) unless --require-mmap is given.
+   as before GPU plan row 15) unless --require-mmap is given;
+4. signal_read and signal_wait (ObfuscationKernel module-files.md "Signals"):
+   the musl probe's parked read and in-place completion wait interrupted by
+   a caught signal with and without SA_RESTART, its interruptible mutex
+   (EINTR), SIGTERM ending a child inside the wait; the native probe's
+   SIGTERM ending children parked in a read and inside the wait, and an
+   ignored signal that does not. An in-place wait holds its CPU, so its
+   signal must come from another CPU: the probes run the wait checks only
+   with --smp N > 1 (signal_wait=n/a with one CPU). They may read `absent` (a
+   fixture built without OK_MODULE_FILE_SIGNALS) unless --require-signals is
+   given, which also requires the debug kernel's `OK_MODULE_CALL_SIGNALS ...
+   result=pass` (its runtime-start check of every profile's task platform).
 
 With --smp N (N > 1; x86_64, aarch64 and rv64 start secondary CPUs) the guest
 has N CPUs, the module code must reach all of them and every counter of the
@@ -62,13 +73,16 @@ REQUIRED = {
              "threads", "pio", "anon_stat", "close"),
 }
 NOT_APPLICABLE = {"native": {"epoll": "n/a", "threads": "n/a"}, "musl": {}}
+SIGNAL_FIELDS = ("signal_read", "signal_wait")
+CALL_SIGNALS = re.compile(rb"OK_MODULE_CALL_SIGNALS scope=hardware [^\r\n]* result=(pass|fail)")
 
 
 def gate_fields(match: re.Match) -> dict[str, str]:
     return dict(item.split("=", 1) for item in match.group(2).decode().split())
 
 
-def check_probe(probe: str, fields: dict[str, str], verdict: str, require_mmap: bool) -> None:
+def check_probe(probe: str, fields: dict[str, str], verdict: str, require_mmap: bool,
+                require_signals: bool = False, smp: int = 1) -> None:
     """Raises on the first problem of one probe's gate line."""
     for name in REQUIRED[probe]:
         if fields.get(name) != "pass":
@@ -81,6 +95,14 @@ def check_probe(probe: str, fields: dict[str, str], verdict: str, require_mmap: 
         raise RuntimeError(f"{probe} probe: mmap={mmap}")
     if mmap == "absent" and require_mmap:
         raise RuntimeError(f"{probe} probe: mmap=absent but --require-mmap was given")
+    for name in SIGNAL_FIELDS:
+        value = fields.get(name)
+        # The in-place wait checks need a second CPU.
+        allowed = ("pass", "absent") if name == "signal_read" or smp > 1 else ("n/a", "absent")
+        if value not in allowed:
+            raise RuntimeError(f"{probe} probe: {name}={value}, expected one of {allowed}")
+        if value == "absent" and require_signals:
+            raise RuntimeError(f"{probe} probe: {name}=absent but --require-signals was given")
     failed = sorted(name for name, value in fields.items() if value == "fail")
     if failed or verdict != "pass":
         raise RuntimeError(f"{probe} probe: result={verdict} failed={failed}")
@@ -115,12 +137,14 @@ def main() -> int:
     parser.add_argument("--smp", type=int, default=1, help="QEMU vCPUs; above 1 also checks the SMP reports")
     parser.add_argument("--require-mmap", action="store_true",
                         help="Refuse mmap=absent (a kernel with driver-backed mappings, GPU plan row 15)")
+    parser.add_argument("--require-signals", action="store_true",
+                        help="Refuse signal_read/signal_wait=absent and require OK_MODULE_CALL_SIGNALS result=pass")
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     serial = bytearray()
     result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
-                    "smp": args.smp, "require_mmap": args.require_mmap}
+                    "smp": args.smp, "require_mmap": args.require_mmap, "require_signals": args.require_signals}
     with tempfile.TemporaryDirectory(prefix="ok-module-files-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
@@ -160,10 +184,15 @@ def main() -> int:
             if LOADED not in serial:
                 raise RuntimeError("the fixture image did not load the files-fixture module at boot")
             result["module"] = "loaded"
+            if args.require_signals:
+                marker = CALL_SIGNALS.search(serial)
+                if not marker or marker.group(1) != b"pass":
+                    raise RuntimeError("the debug kernel reported no OK_MODULE_CALL_SIGNALS result=pass")
+                result["call_signals"] = marker.group(0).decode()
             probes_start = len(serial)
             probes = {}
             for probe in ("native", "musl"):
-                transcript = run(f"module-files-{probe}".encode(),
+                transcript = run(f"module-files-{probe}{' --smp' if args.smp > 1 else ''}".encode(),
                                  lambda text, probe=probe: re.search(
                                      rb"OK_MODULE_FILES_GATE probe=" + probe.encode() + rb" [^\r\n]*\r?\n", text)
                                  is not None, f"the {probe} probe")
@@ -179,15 +208,18 @@ def main() -> int:
                                  "detail": detail.group(0).decode() if detail else None,
                                  "counts": counts.group(0).decode() if counts else None}
                 result["probes"] = probes
-                check_probe(probe, fields, match.group(3).decode(), args.require_mmap)
+                check_probe(probe, fields, match.group(3).decode(), args.require_mmap, args.require_signals,
+                            args.smp)
             if args.smp > 1:
                 result["smp_checks"] = smp_checks(bytes(serial), probes_start, args.smp)
             result["status"] = "passed"
             mmap = ",".join(f"{name}:{probes[name]['fields']['mmap']}" for name in probes)
+            signals = ",".join(f"{name}:{probes[name]['fields'].get('signal_wait')}" for name in probes)
             smp = f" smp={args.smp} checks=0" if args.smp > 1 else ""
             for probe in probes.values():
                 print(probe["line"], flush=True)
-            print(f"PASS scope=hardware arch={args.arch} probes=native,musl mmap={mmap}{smp}", flush=True)
+            print(f"PASS scope=hardware arch={args.arch} probes=native,musl mmap={mmap} signals={signals}{smp}",
+                  flush=True)
             return 0
         except BaseException as error:
             result["status"] = "failed"

@@ -51,7 +51,11 @@ row 15) a module file can back user mappings: `ModuleFileOperations` gains
 `mmap`, `fault`, `map_open` and `map_close` and the SDK exports
 `native_module_unmap_mapping_range`. Public UAPI stays 0.18.0. The module
 files gate (`scripts/test_module_files.py --require-mmap`) exercises them with
-the files-fixture module.
+the files-fixture module. In the same unreleased ABI 96 (ObfuscationKernel
+`feat/gpu-k2-signals`) signals end a module call's interruptible waits and a
+module's `module_restart_syscall` (`-ERESTARTSYS`) restarts the call under
+`SA_RESTART` or fails it with `EINTR` (`OK_MODULE_FILE_SIGNALS`); the gate's
+`--require-signals` exercises them.
 
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
@@ -260,6 +264,16 @@ booted guest, in both personalities, before any DRM code exists.
   translation that survived the zap on any CPU would show the previous
   pattern (`fault` takes the same mutex, a DRM driver's reservation lock).
   Against an SDK without them the mapping requests are `ENODEV`.
+- Signals are compiled only when the SDK defines `OK_MODULE_FILE_SIGNALS`
+  (else those requests are `ENOTTY`): `OK_FILES_FIXTURE_WAIT_COMPLETE` waits
+  interruptibly in place for a per-open completion that
+  `OK_FILES_FIXTURE_ARM_COMPLETE` has a delayed work item give, and returns
+  `module_restart_syscall` when a signal ends the wait;
+  `OK_FILES_FIXTURE_LOCK_MUTEX` locks a module mutex interruptibly (`-EINTR`
+  when a signal ends it, as Linux's `mutex_lock_interruptible`) while
+  `OK_FILES_FIXTURE_HOLD_MUTEX` has a work item of a second ordered queue hold
+  it. The counters add `signals_built`, `waits`, `waiting`, `interrupted` and
+  `held`.
 - `write` stores what it is given at `position % 16` of a per-open scratch
   and records the position, and `read` records its position too
   (`OK_FILES_FIXTURE_SCRATCH`), for positioned and vector I/O.
@@ -285,7 +299,20 @@ booted guest, in both personalities, before any DRM code exists.
   `writev` makes one write per segment with the position advancing, `readv`
   returns what its first segment read), `lseek` (0, `EINVAL` for a bad
   whence) and `fstat` of an anonymous file (mode 0600 with no file type, and
-  for musl the shared inode), closes everything and requires
+  for musl the shared inode), signals (a forked signaller child watches the
+  module's counters so its signal lands inside the call; musl: a parked
+  blocking read and the in-place completion wait interrupted by a caught
+  `SIGUSR1`, `EINTR` without `SA_RESTART`, with it the call restarts and
+  completes with the byte or completion the signaller gives once the
+  restarted call waits again; the interruptible mutex `EINTR` even with
+  `SA_RESTART`; `SIGTERM` ending a child inside the wait; native, which has
+  no caught handlers: `SIGTERM` ending a child parked in a read and one inside
+  the wait, and an ignored `SIGHUP` that leaves the wait to its completion;
+  `signal_read` and `signal_wait`, `absent` without the kernel interface;
+  an in-place wait holds its CPU, as all kernel code does, so a signal for it
+  can only come from another CPU: the wait checks run only when the gate
+  passes `--smp`, with `--smp N > 1`, and read `n/a` with one CPU),
+  closes everything and requires
   every file released exactly once (open and release deltas, anonymous
   creates equal releases, mappings created plus duplicated equal mappings
   closed). The musl probe also runs four threads doing 200 ioctl echoes and
@@ -309,7 +336,12 @@ booted guest, in both personalities, before any DRM code exists.
   `epoll=n/a threads=n/a`, and
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that
-  cannot map a module frame); `--require-mmap` refuses `absent`. With
+  cannot map a module frame); `--require-mmap` refuses `absent`;
+  `signal_read` `pass` or `absent` and `signal_wait` the same with several
+  CPUs (`n/a` or `absent` with one), `--require-signals`
+  refusing `absent` and requiring the debug kernel's
+  `OK_MODULE_CALL_SIGNALS ... result=pass` (its runtime-start check of the
+  task platform's interruption). With
   `--smp N` the guest has N CPUs, the module code must reach all of them and
   every counter of the `OK_SMP_KERNEL_CHECKS` report after the probes must
   read 0. Its last line is `PASS` or `FAIL`.
@@ -329,7 +361,7 @@ xmake -y -b kernel-sdk-check && xmake -y -b driver-modules && xmake -y -b distro
 xmake -y -b module-files-fixture-image && xmake -y -b rootfs-simplefs
 python3 scripts/test_module_files.py --arch x86_64 --qemu $TC/bin/qemu-system-x86_64 \
     --kernel build/x86_64/debug/fixtures/module-files/distro/kernel.bin \
-    --rootfs build/x86_64/debug/rootfs.simplefs.img --out NEW_DIR [--smp 4] [--require-mmap]
+    --rootfs build/x86_64/debug/rootfs.simplefs.img --out NEW_DIR [--smp 4] [--require-mmap] [--require-signals]
 ```
 
 `MUSL_BUILD` is an admitted static musl build (`xmake port-build
