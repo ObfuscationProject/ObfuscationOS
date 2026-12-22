@@ -3,7 +3,7 @@
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles`, the log viewer `wllogs` and the Settings window `wlsettings`, as
+`wlfiles`, the log viewer `wllogs`, the task manager `wltasks` and the Settings window `wlsettings`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
@@ -180,6 +180,37 @@ is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
 decoded to sequence, time, PID and payload. Follow mode (on by default,
 Ctrl+F) checks the source's size every interval (okgui's window timer) and
 rereads it when it changed, keeping the newest line in view.
+
+## wltasks (apps/gui/taskmgr)
+
+`wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--proc DIR]`,
+600x452: the processes with name, PID, user, state, CPU and memory, a search
+field, an End task button, CPU and memory meters, and the totals (tasks, CPU,
+memory, uptime) in the status bar. It samples the kernel's `/proc` every two
+seconds (`stat`, `meminfo`, `uptime` and each `PID/stat`; the kernel's
+docs/modules/procfs.md): shares are of all CPUs since the previous sample, so
+the first shows none, and memory is the resident size (what is shared with
+another process counts in both).
+
+- Search (Ctrl+F) matches name and user in any case, and the beginning of a
+  PID. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
+  the order round. Up, Down, Page and Home/End select.
+- Ending asks first: Delete or End task, then "End task" in the question.
+  The question's focus is on Cancel, so Enter alone, or a held key, ends
+  nothing. The task gets SIGTERM. One that is still there after three
+  seconds is offered "Force end" (SIGKILL), which Shift+Delete asks for at
+  once.
+- PID 1, an ended process and a process this user may not signal
+  (`kill(pid, 0)`) are refused with the reason; the kernel's own check
+  decides in the end. Before a signal the start time is read again, so a
+  reused PID is never hit.
+
+The core (`tasks.c`) is pure; `tasks_io` carries the signal and a sample is
+text (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
+result=`, `frame=... tasks= shown= selected= step= focus= digest=`. A sample
+is two lines of hexadecimal per process, so a serial console carries it every
+interval. `--proc` reads another directory: the hosted test lists its own
+processes there and no one else's.
 
 ## Display names
 
