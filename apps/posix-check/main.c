@@ -126,7 +126,8 @@ static int check_native_poll(void)
     CHECK(poll(fds, 4, 0) == 2);
     CHECK(fds[0].revents == 0 && fds[1].revents == POLLOUT && fds[2].revents == 0 && fds[3].revents == POLLNVAL);
     CHECK(poll((void *)1, 1, 0) == -1 && errno == EFAULT);
-    CHECK(poll(fds, 33, 0) == -1 && errno == EINVAL);
+    /* A process has 64 descriptors; the count is refused before the array is read. */
+    CHECK(poll(fds, 65, 0) == -1 && errno == EINVAL);
     CHECK(pipe2(descriptors, 0x40000000) == -1 && errno == EINVAL);
     int64_t before = monotonic_ns();
     CHECK(poll(0, 0, 20) == 0 && monotonic_ns() - before >= 20000000);
