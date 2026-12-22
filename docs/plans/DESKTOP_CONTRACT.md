@@ -1,0 +1,105 @@
+# Desktop session contract
+
+Status: agreed interfaces for the parallel desktop branches; it replaces the
+interface table and socket names of [DESKTOP_SESSION](DESKTOP_SESSION.md)
+where they differ. A branch that needs a change edits this file in the same
+commit and tells the integration branch (`feat/desktop-session`). Refused or
+malformed input is always an error, never ignored.
+
+## Processes and identities
+
+| Process | Personality | User | Started by |
+| --- | --- | --- | --- |
+| `seatd`, `sessiond` | native | root | PID1 |
+| `compositor` | Linux musl | `display` (uid/gid 71) | PID1, notify service after `seatd` |
+| `wlgreeter` | Linux musl | `greeter` (uid/gid 72) | `sessiond` |
+| `wldesktop` (session leader: panel, launcher, wallpaper) | Linux musl | the user | `sessiond` |
+| applications | Linux musl | the user | `wldesktop` |
+
+The compositor never runs as root and never starts clients in this mode; only
+`sessiond` changes credentials. (`--exit-with-client -- CLIENT` stays for the
+gates.) Service manifests carry no arguments, so the compositor's no-argument
+defaults are the session mode.
+
+## Wayland sockets
+
+Directory `/run/wayland`, owned by `display`, mode 0711, created before the
+compositor starts by whoever has the right to (`sessiond` or PID1's setup).
+
+- `/run/wayland/greeter`: accepts only peers with the greeter's uid.
+- `/run/wayland/session-N`: accepts only peers with session N's uid.
+
+The compositor checks `SO_PEERCRED` on accept and closes any other peer.
+Clients get `WAYLAND_DISPLAY` as the absolute path and
+`XDG_RUNTIME_DIR=/run/user/UID`. A client belongs to the session of its
+socket: surfaces, focus, selection and the task list never cross sessions.
+
+## Compositor control: `OKCOMP1`
+
+`/run/wayland/control`, root peers only (`sessiond`), one persistent
+connection; a new connection replaces the old one. One LF-terminated ASCII
+line of at most 160 bytes, canonical decimals, answered in order.
+
+| Request | Reply | Meaning |
+| --- | --- | --- |
+| `OKCOMP1 GREETER uid=U` | `OKCOMP1 OK display=PATH` | open the greeter socket; its lock layer is shown while no session is active |
+| `OKCOMP1 START id=N uid=U` | `OKCOMP1 OK display=PATH` | open session N's socket and make it active; the greeter is hidden once the session maps its first surface |
+| `OKCOMP1 LOCK id=N` | `OKCOMP1 OK` | reply only after a frame without session content was presented |
+| `OKCOMP1 UNLOCK id=N` | `OKCOMP1 OK` | show the session again |
+| `OKCOMP1 END id=N` | `OKCOMP1 OK` | close toplevels, 5 s grace, then destroy the clients and the socket |
+| `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N` | state after a reconnect |
+
+Errors: `OKCOMP1 ERROR code=NAME`. Unsolicited: `OKCOMP1 EVENT idle seconds=N`,
+`OKCOMP1 EVENT ready id=N` (the session mapped its first surface). Loss of the
+control connection changes nothing on screen: a locked session stays locked.
+While locked, no input reaches the session and no session pixel is composed.
+
+## Sessions: `OKSESS1` additions
+
+`/run/sessiond.sock`, the existing line protocol; lines with a secret may be
+up to 512 bytes. Secrets are lowercase hex, never logged, cleared after use.
+Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
+`sessiond` keeps serving.
+
+| Request | Peer | Reply |
+| --- | --- | --- |
+| `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
+| `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
+| `ENROLL user=NAME secret=HEX` | greeter, only while unconfigured | `OK` |
+| `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
+| `LOCK id=N` | the session's uid or root | `OK` |
+| `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
+| `LOGOUT id=N` | the session's uid or root | `OK` |
+| `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
+| `WATCH` | any (own sessions; root and greeter see all) | `EVENT created\|locked\|unlocked\|ended id=N` and `EVENT shutdown` lines until close |
+
+The greeter learns its mode from its environment and events:
+`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and the user.
+Every graphical session process gets `OK_SESSION_ID`, `HOME`, `USER`,
+`LOGNAME`, `PATH`, `SHELL`, `LANG`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
+`XDG_SESSION_TYPE=wayland`, its own kernel session (`setsid`) and process
+group. A dead greeter is restarted (with back-off); a dead session leader ends
+the session. A dead compositor ends every graphical session, then PID1
+restarts it and `sessiond` starts the greeter: fail closed, never unlocked.
+
+## Shell protocol
+
+[`protocols/ok-shell-v1.xml`](../../protocols/ok-shell-v1.xml). The global is
+advertised on the greeter's socket and on session sockets. One uid is one trust
+domain: any client of a session may bind it, so it is not a boundary between a
+user's own programs. The lock layer is the greeter's alone.
+
+## Other protocols
+
+- Clipboard: `wl_data_device_manager` 3. `text/plain;charset=utf-8` is the
+  required type. Selections are per session and are not offered while locked.
+- Input methods: `zwp_text_input_v3` for applications and an input-method
+  protocol for the engine (upstream XML, pinned by SHA-256 and with its
+  licence recorded). Never active for the greeter or a password field.
+- Pointers: absolute devices reach clients as ordinary `wl_pointer` motion.
+
+## Desktop entries
+
+`/usr/share/applications/ID.desktop`, one per application: `ID=`, `EXEC=`
+(absolute path, no shell), `NAME_KEY=` (display-name registry key), `ORDER=`.
+The launcher shows registry names, so plain and fun names follow the setting.

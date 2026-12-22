@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<protocol name="ok_shell_v1">
+  <copyright>
+    ObfuscationOS, GPL-3.0. See LICENSE.
+  </copyright>
+  <description summary="desktop shell surfaces and the task list">
+    Private to ObfuscationOS: the greeter, the lock screen, the panel, the
+    launcher and the wallpaper. docs/plans/DESKTOP_CONTRACT.md has the policy.
+  </description>
+
+  <interface name="ok_shell_v1" version="1">
+    <description summary="shell global">
+      Layers from bottom to top: background, toplevels (xdg_shell), panel,
+      overlay, lock. The lock layer is refused (error "permission") unless the
+      client is on the greeter's socket; the greeter may use no other layer.
+    </description>
+    <enum name="error">
+      <entry name="permission" value="0" summary="the client may not use this layer or request"/>
+      <entry name="role" value="1" summary="the wl_surface already has another role"/>
+      <entry name="invalid" value="2" summary="unknown layer, anchor or a bad size"/>
+    </enum>
+    <enum name="layer">
+      <entry name="background" value="0"/>
+      <entry name="panel" value="1"/>
+      <entry name="overlay" value="2"/>
+      <entry name="lock" value="3"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="get_layer_surface">
+      <arg name="id" type="new_id" interface="ok_layer_surface_v1"/>
+      <arg name="surface" type="object" interface="wl_surface"/>
+      <arg name="layer" type="uint" enum="layer"/>
+    </request>
+    <request name="get_toplevel_list">
+      <arg name="id" type="new_id" interface="ok_toplevel_list_v1"/>
+    </request>
+  </interface>
+
+  <interface name="ok_layer_surface_v1" version="1">
+    <description summary="a surface anchored to the output">
+      The client sets anchor, size, margin and exclusive zone, commits without
+      a buffer, waits for configure, acknowledges it and then attaches a
+      buffer of the configured size. A size of 0 on an axis anchored to both
+      edges asks for the whole axis.
+    </description>
+    <enum name="anchor" bitfield="true">
+      <entry name="top" value="1"/>
+      <entry name="bottom" value="2"/>
+      <entry name="left" value="4"/>
+      <entry name="right" value="8"/>
+    </enum>
+    <enum name="keyboard">
+      <entry name="none" value="0" summary="never focused"/>
+      <entry name="on_demand" value="1" summary="focused by a click, like a toplevel"/>
+      <entry name="exclusive" value="2" summary="focused while mapped"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="set_anchor"><arg name="anchor" type="uint" enum="anchor"/></request>
+    <request name="set_size">
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </request>
+    <request name="set_margin">
+      <arg name="top" type="int"/>
+      <arg name="right" type="int"/>
+      <arg name="bottom" type="int"/>
+      <arg name="left" type="int"/>
+    </request>
+    <request name="set_exclusive_zone">
+      <description summary="pixels toplevels keep away from the anchored edge"/>
+      <arg name="zone" type="uint"/>
+    </request>
+    <request name="set_keyboard"><arg name="mode" type="uint" enum="keyboard"/></request>
+    <request name="ack_configure"><arg name="serial" type="uint"/></request>
+    <event name="configure">
+      <arg name="serial" type="uint"/>
+      <arg name="width" type="uint"/>
+      <arg name="height" type="uint"/>
+    </event>
+    <event name="dismissed">
+      <description summary="a click landed outside the overlay">
+        Sent to overlay surfaces only; the client unmaps the surface.
+      </description>
+    </event>
+    <event name="closed">
+      <description summary="the compositor removed the surface; destroy it"/>
+    </event>
+  </interface>
+
+  <interface name="ok_toplevel_list_v1" version="1">
+    <description summary="the session's toplevels">
+      The compositor sends the present toplevels, then done; later each
+      change is followed by done. Ids are never reused within a session. Only
+      the client's own session is listed.
+    </description>
+    <enum name="state" bitfield="true">
+      <entry name="activated" value="1"/>
+      <entry name="minimized" value="2"/>
+    </enum>
+    <request name="destroy" type="destructor"/>
+    <request name="activate">
+      <description summary="unminimize, raise and focus"/>
+      <arg name="toplevel" type="uint"/>
+    </request>
+    <request name="minimize"><arg name="toplevel" type="uint"/></request>
+    <request name="close"><arg name="toplevel" type="uint"/></request>
+    <event name="toplevel">
+      <description summary="a toplevel appeared or changed"/>
+      <arg name="toplevel" type="uint"/>
+      <arg name="pid" type="uint" summary="from the client's SO_PEERCRED"/>
+      <arg name="state" type="uint" enum="state"/>
+      <arg name="app_id" type="string"/>
+      <arg name="title" type="string"/>
+    </event>
+    <event name="removed"><arg name="toplevel" type="uint"/></event>
+    <event name="done"/>
+  </interface>
+</protocol>

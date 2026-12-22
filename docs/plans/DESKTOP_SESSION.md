@@ -1,5 +1,8 @@
 # Desktop session: greeter, panel and session handoff (WT3.2 with WT3.5)
 
+The interfaces the implementation branches use are in
+[DESKTOP_CONTRACT](DESKTOP_CONTRACT.md); it wins where the two differ.
+
 Status: plan. The compositor (`docs/COMPOSITOR.md`) runs one client on
 seat0 today, started by hand from the serial shell. This plan turns it into
 the graphical session: a greeter that logs a user in, the user's session
