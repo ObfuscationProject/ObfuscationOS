@@ -14,8 +14,10 @@ is played by `wlshell --driver` on the console, which starts clients as the
 greeter (72) and as two users.
 
 1. PID1 reports the compositor ready; the driver's OKCOMP1 brings up the
-   greeter and a session, locks and unlocks it; `service-ctl stop` ends the
-   compositor with status 0 and the lease goes back.
+   greeter and a session, locks and unlocks it; `service-ctl restart` ends the
+   compositor with status 0, the lease goes back and a new one without any
+   session comes up. The program is then moved aside and wlshell takes its
+   place in PID1's graph, so that the seat is free for the next one.
 2. A traced compositor, started by the driver as user 71 the same way, runs
    the whole scenario of scripts/compositor_session.py, with real uids: peers
    of the wrong uid are refused on both sockets, root included. Colours are
@@ -47,7 +49,8 @@ SERVICES = (b"OK_SERVICE_MANIFEST 2\n"
             b"service seatd notify /bin/seatd - 0 0\n"
             b"service rundir notify /bin/wlshell - 0 0\n"
             b"service compositor notify /bin/compositor seatd,rundir 71 71\n"
-            b"service console simple /bin/oksh compositor 0 0\n")
+            b"service console simple /bin/oksh - 0 0\n")
+ASIDE = "/bin/compositor-aside"
 QCODES = {30: "a", 48: "b", 46: "c"}
 FAILURES = (r"OK_TEST_FAIL [^\n]*", r"OK_COMPOSITOR fail=[^\n]*", r"OK_WLSHELL name=\S+ fail=[^\n]*",
             r"OK_DRIVER fail=[^\n]*", r"state=failed[^\n]*")
@@ -210,13 +213,26 @@ def supervised(peer: Guest) -> dict:
     peer.pixels({point: WALL}, "unlocked")
     if re.search(r"OK_COMPOSITOR (?:input=key|content|frame=)", peer.text()):
         raise AssertionError("an untraced compositor wrote input or content records")
-    stopped = peer.run("/bin/service-ctl stop compositor", r"OK_COMPOSITOR stopping signal=15\n")
-    peer.wait(r"OK_COMPOSITOR release=pass presents=\d+\n", "the lease given back")
-    peer.wait(r"OK_COMPOSITOR exit=0 ", "a clean end")
-    peer.wait(r"OK_DRIVER eof\n", "the control connection's end")
+    ended(peer, "restart")
     for name in ("greeter", "desk"):
-        peer.wait(rf"OK_WLSHELL name={name} (?:disconnected|error)", f"{name} without its compositor")
-    return {"output": ready.group(1), "mode": list(peer.mode), "stopped": bool(stopped)}
+        peer.wait(rf"OK_DRIVER exited name={name} status=\d+\n", f"{name} without its compositor")
+    peer.wait(r"NATIVE_PID1 [^\n]*event=notify-ready service=compositor", "the new compositor", 60)
+    peer.wait(r"OK_COMPOSITOR seat=enabled grant=\d+ generation=\d+\n", "its seat", 60)
+    peer.connect()
+    peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0")
+    peer.run(f"/bin/mv /bin/compositor {ASIDE}", r"OK_DRIVER exited name=run status=0\n")
+    peer.run("/bin/ln /bin/wlshell /bin/compositor", r"OK_DRIVER exited name=run status=0\n")
+    ended(peer, "the last restart")
+    peer.wait(r"NATIVE_PID1 [^\n]*event=notify-ready service=compositor", "the stand-in service", 60)
+    return {"output": ready.group(1), "mode": list(peer.mode), "restarted": True}
+
+
+def ended(peer: Guest, what: str) -> None:
+    """PID1 restarts the compositor: an orderly end and the lease given back."""
+    peer.run("/bin/service-ctl restart compositor", r"OK_COMPOSITOR stopping signal=15\n")
+    peer.wait(r"OK_COMPOSITOR release=pass ", f"the lease given back at {what}")
+    peer.wait(r"NATIVE_PID1 [^\n]*event=reap service=compositor [^\n]*status=0\n", f"exit status 0 at {what}")
+    peer.wait(r"OK_DRIVER eof\n", f"the control connection's end at {what}")
 
 
 def seat(peer: Guest, client: int) -> dict:
@@ -285,7 +301,7 @@ def main() -> int:
         try:
             result["supervised"] = supervised(peer)
             peer.act()
-            peer.line(f"start --trace --idle-period {peer.idle_period}")
+            peer.line(f"start {ASIDE} --trace --idle-period {peer.idle_period}")
             peer.wait(r"OK_DRIVER ready=1\n", "the traced compositor's readiness byte")
             client = int(peer.wait(r"OK_COMPOSITOR seatd=opened id=(\d+)\n", "its registration").group(1))
             peer.wait(r"OK_COMPOSITOR seat=enabled grant=\d+ generation=\d+\n", "its seat")

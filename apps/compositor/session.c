@@ -112,6 +112,7 @@ static int session_accept(int fd, uint32_t mask, void *data)
     struct wl_client *client = wl_client_create(server->display, peer);
     server->accepting = NULL;
     if (!client) {
+        comp_log("OK_COMPOSITOR client=refused reason=create errno=%d\n", errno);
         close(peer);
         return 0;
     }

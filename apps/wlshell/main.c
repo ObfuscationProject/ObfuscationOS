@@ -29,7 +29,7 @@
  *   toplevel id=N state=S app_id=A title=T | removed id=N | done
  *   error interface=I code=C | disconnected | exit
  * Driver commands:
- *   start [ARGS...]           the compositor, uid 71, readiness on a pipe
+ *   start PATH [ARGS...]      the compositor PATH, uid 71, readiness on a pipe
  *   connect | drop            the control connection
  *   ctl TEXT                  sends "OKCOMP1 TEXT"
  *   client NAME UID DISPLAY   starts `wlshell NAME`
@@ -582,7 +582,7 @@ static int run_client(const char *name)
     client.name = name;
     client.display = wl_display_connect(NULL);
     if (!client.display) {
-        say("disconnected");
+        say("disconnected connect errno=%d", errno);
         return 3;
     }
     struct wl_registry *registry = wl_display_get_registry(client.display);
@@ -676,7 +676,9 @@ static int spawn(const char *name, uid_t uid, char **arguments, char **environme
         dup2(pipe_fds[0], 0);
         if (ready >= 0)
             fcntl(ready, F_SETFD, 0);
-        if (setgroups(0, NULL) != 0 || setresgid(uid, uid, uid) != 0 || setresuid(uid, uid, uid) != 0)
+        /* The kernel has no supplementary groups, and so no setgroups. */
+        if ((setgroups(0, NULL) != 0 && errno != ENOSYS) || setresgid(uid, uid, uid) != 0 ||
+            setresuid(uid, uid, uid) != 0)
             _exit(126);
         execve(arguments[0], arguments, environment);
         _exit(127);
@@ -715,19 +717,24 @@ static int make_directory(void)
 static int run_directory_service(void)
 {
     const char *ready = getenv("OK_SERVICE_READY_FD");
-    if (!ready || make_directory() != 0 || write(atoi(ready), "R", 1) != 1)
+    /* As root it makes the directory; as another user it only keeps the place of
+     * the service whose program the gate moved aside. */
+    if (!ready || (geteuid() == 0 && make_directory() != 0) || write(atoi(ready), "R", 1) != 1)
         return 1;
     close(atoi(ready));
     for (;;)
         pause(); /* until PID1's SIGTERM */
 }
 
-static int start_compositor(char *options)
+static int start_compositor(char *line)
 {
-    char *arguments[16] = {"/bin/compositor"}, ready_text[40];
-    int count = 1, ready[2];
-    for (char *word = strtok(options, " "); word && count < 15; word = strtok(NULL, " "))
+    char *arguments[16], ready_text[40];
+    int count = 0, ready[2];
+    for (char *word = strtok(line, " "); word && count < 15; word = strtok(NULL, " "))
         arguments[count++] = word;
+    arguments[count] = NULL;
+    if (!count)
+        return -1;
     if (make_directory() != 0)
         return step("directory");
     if (pipe2(ready, O_CLOEXEC) != 0)
@@ -754,8 +761,8 @@ static int driver_command(char *line)
     char name[16], display[100], text[200];
     unsigned uid;
     int at = 0;
-    if (!strncmp(line, "start", 5) && (!line[5] || line[5] == ' '))
-        return start_compositor(line + 5);
+    if (!strncmp(line, "start ", 6))
+        return start_compositor(line + 6);
     if (!strcmp(line, "connect")) {
         struct sockaddr_un address = {.sun_family = AF_UNIX, .sun_path = "/run/wayland/control"};
         int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
