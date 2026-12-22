@@ -373,8 +373,9 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
    one more is refused. With real programs the kernel's eight PTYs (one per
    terminal), its 64 processes and the memory of the buffers bind sooner:
    thirty editors, file managers and terminals with 768 MiB gave 28 windows,
-   the last two terminals had no PTY. The kernel queues four
-   connections: a client waits for its turn (patch 0003). Window titles are
+   the last two terminals had no PTY. The kernel queues up
+   to 16 connections, and a client that connects meanwhile waits for its turn
+   in `connect`, as on Linux. Window titles are
    not drawn in server-side frames. The `closed` event is not used: there is
    one output and it does not go away.
 4. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
