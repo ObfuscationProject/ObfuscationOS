@@ -71,7 +71,20 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
 | `LOGOUT id=N` | the session's uid or root | `OK` |
 | `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
-| `WATCH` | any (own sessions; root and greeter see all) | `EVENT created\|locked\|unlocked\|ended id=N` and `EVENT shutdown` lines until close |
+| `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
+
+One request per connection; `sessiond` closes it after the answer. `LOCK` is
+answered when the compositor confirmed the lock and `LOGOUT` at once. Error
+codes: `denied`, `unconfigured`, `configured`, `name` (an account name that is
+not available), `busy` (another check or a session is running), `display` (the
+compositor is gone or refused), `not-locked`, `no-session`, `permission`,
+`invalid`, `shutdown`, `accounts`, `failed`. Whatever is not `OK` or `CREATED`
+granted nothing.
+
+One graphical session exists at a time. `sessiond` runs one greeter: in login
+mode while there is no session, in lock mode while one is locked. It ends the
+greeter with SIGTERM once the session's first surface is shown (or 30 s after
+it started) or the session is unlocked, so the greeter need not exit itself.
 
 The greeter learns its mode from its environment and events:
 `OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
