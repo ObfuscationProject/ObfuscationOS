@@ -27,7 +27,14 @@ tests and the reference renderer with the host compilers
              terminal byte for byte, and a paste too large is refused;
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
-             through Ctrl+O; every frame replayed by the reference.
+             through Ctrl+O; every frame replayed by the reference;
+  ime        unit tests of the pinyin engine (tests/desktop/ime_tests.c), then
+             wlime with the editor and the terminal in one session: a sentence
+             composed in the editor with its candidate window at the caret, a
+             later page, a click, punctuation, Shift, Ctrl+Space and the
+             panel's toggle, a word in the terminal; the saved bytes, every
+             frame of the three programs, and the learned words over a
+             restart, damaged ones included.
 
 With --sanitize everything is built with ASan and UBSan. No guest and no
 kernel code run here; the guest gate is scripts/test_desktop_apps.py.
@@ -40,8 +47,10 @@ import os
 from pathlib import Path
 import re
 import select
+import socket
 import subprocess
 import sys
+import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -759,6 +768,170 @@ def scenario_names(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     return titles
 
 
+class PanelStub(threading.Thread):
+    """The panel's end of OKPANEL1 (docs/plans/DESKTOP_CONTRACT.md)."""
+
+    def __init__(self, path: Path):
+        super().__init__(daemon=True)
+        self.labels: list[str] = []
+        self.peer: socket.socket | None = None
+        self.server = socket.socket(socket.AF_UNIX)
+        self.server.bind(str(path))
+        self.server.listen(1)
+
+    def run(self) -> None:
+        self.peer, _ = self.server.accept()
+        for line in self.peer.makefile("r"):
+            self.labels.append(bytes.fromhex(re.fullmatch(r"OKPANEL1 IM label=([0-9a-f]+)\n", line).group(1)).decode())
+
+    def toggle(self) -> None:
+        self.peer.sendall(b"OKPANEL1 TOGGLE\n")
+
+
+def ime_popup(session: Session, tools: dict, learned: Path | None, name: str) -> dict:
+    """The candidate window on the screen shows the replayed engine's."""
+    session.settle(marker="OK_COMPOSITOR frame=")
+    replay = ds.run_ime_reference(tools["ime_reference"], tools["fonts"], tools["dictionary"], learned,
+                                  session.text(), session.work / f"{name}.ppm")
+    place = ds.input_popup(session.text())
+    if not place:
+        raise AssertionError(f"{name}: no candidate window")
+    dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(p.stem.split("-")[1]))
+    image = read_ppm(replay["ppm"])
+    differing = ds.compare_window(read_ppm(dumps[-1]), image, place["x"], place["y"])
+    if differing:
+        raise AssertionError(f"{name}: the candidate window differs in {differing} pixels")
+    return place
+
+
+def ime_session(work: Path, compositor: Path, tools: dict, env: dict, document: Path, learned: Path) -> Session:
+    fonts, binaries = tools["fonts"], tools["bin"]
+    command = (f"'{binaries}/wlime' --trace --font-dir '{fonts}' --dict '{tools['dictionary']}' --learned '{learned}' & "
+               f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
+               f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
+    session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
+    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
+                  len(ds.MAPPED.findall(t)) == 2, "both windows and the engine")
+    session.settle()
+    return session
+
+
+def ime_end(session: Session, where: Windows, tools: dict, learned: Path | None) -> dict:
+    """Quit both programs; every frame of the three replays."""
+    session.click(*where.corner(where.editor))
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    session.settle()
+    session.type("exit\n")
+    if session.finish() != 0:
+        raise AssertionError("the session failed")
+    deadline = time.monotonic() + 10
+    while "OK_IME exit=0" not in session.text() and time.monotonic() < deadline:
+        time.sleep(0.1)
+    text = session.text()
+    if "OK_IME exit=0" not in text or "OK_IME fail" in text:
+        raise AssertionError("wlime did not end with the session:\n" + text[-2000:])
+    result = {"ime": ds.run_ime_reference(tools["ime_reference"], tools["fonts"], tools["dictionary"], learned, text,
+                                          session.work / "last.ppm")["frames"]}
+    for name, script in (("editor", ds.editor_script(text)[0]), ("terminal", ds.terminal_script(text)[0])):
+        replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
+        if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
+            raise AssertionError(f"ime: the {name}'s replay failed: {replay['output']}")
+        result[name] = replay["frames"]
+    return result
+
+
+def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    work.mkdir(parents=True)
+    unit = subprocess.run([str(tools["bin"] / "ime_tests"), str(tools["dictionary"]), str(tools["fonts"])],
+                          capture_output=True, text=True)
+    (work / "unit.txt").write_text(unit.stdout + unit.stderr)
+    counts = re.search(r"(\d+) checks, 0 failures", unit.stdout)
+    if unit.returncode != 0 or not counts:
+        raise AssertionError("ime unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
+    document, learned = work / "chinese.txt", work / "learned"
+    env = dict(env, LC_ALL="C.UTF-8")
+    session = ime_session(work / "first", compositor, tools, env, document, learned)
+    where = Windows(session)
+    panel = PanelStub(session.work / "xdg/panel.sock")
+    panel.start()
+    session.click(*where.corner(where.editor))
+    session.type("a ")                                    # English at first
+    session.until(lambda t: panel.labels == ["英"], "the panel's first label")
+    session.tap("spc", "ctrl")
+    session.until(lambda t: "OK_IME mode=chinese" in t, "Chinese")
+    session.type("woaibeijingtiananmen")
+    popup = ime_popup(session, tools, None, "sentence")
+    if popup["y"] < popup["caret"][1] + popup["caret"][3] or abs(popup["x"] - popup["caret"][0]) > 24:
+        raise AssertionError(f"the candidates are not at the caret: {popup}")
+    session.type(" ,")
+    session.type("shi")
+    session.tap("pgdn")
+    paged = ime_popup(session, tools, None, "page")
+    session.type("3")
+    session.type("beijing")
+    place = ime_popup(session, tools, None, "click")
+    session.click(place["x"] + place["width"] // 2, place["y"] + 12)
+    session.until(lambda t: re.search(r"OK_IME ev=\d+ choose=0", t), "the click on a candidate")
+    session.type("3.14..\n")
+    session.type("ni")
+    session.tap("shift")                                  # the letters stay, English
+    session.type(" ok.")
+    session.tap("s", "ctrl")
+    session.until(lambda t: "OK_EDIT io=save" in t, "the save")
+    trace = session.text()
+    third = re.findall(r"OK_EDIT ev=\d+ text preedit=- caret=\S+ commit=([0-9a-f]+) ", trace)
+    expected = "a 我爱北京天安门，" + bytes.fromhex(third[2]).decode() + "北京3.14.。\nni ok."
+    if document.read_text() != expected or len(bytes.fromhex(third[2])) != 3:
+        raise AssertionError(f"saved {document.read_text()!r}, expected {expected!r}")
+    session.settle(marker="OK_COMPOSITOR frame=")
+    checkpoint = check_reference("ime-editor", ds.editor_script(session.text())[0], session, tools, where.editor)
+    session.click(*where.corner(where.terminal))
+    session.type("echo ")
+    panel.toggle()
+    session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
+    session.type("nihao")
+    terminal = ime_popup(session, tools, None, "terminal")
+    session.type(" \n")
+    session.until(lambda t: any(r["text"] == "你好" for r in ds.terminal_script(t)[1]["screen"].values()),
+                  "你好 echoed in the terminal")
+    session.tap("spc", "ctrl")
+    session.until(lambda t: "OK_IME saved " in t, "the learned words' first save")
+    session.until(lambda t: panel.labels == ["英", "中", "英", "中", "英"], f"the panel's labels {panel.labels}")
+    first = ime_end(session, where, tools, None)
+    words = learned.read_text()
+    if " wo ai bei jing tian an men 我爱北京天安门\n" not in words or " ni hao 你好\n" not in words:
+        raise AssertionError(f"learned: {words}")
+    if (learned.stat().st_mode & 0o777) != 0o600:
+        raise AssertionError("others may read the learned words")
+    # Again with the words, then with a damaged file, which is set aside.
+    before = work / "before"
+    before.write_text(words)
+    session = ime_session(work / "second", compositor, tools, env, work / "second.txt", learned)
+    where = Windows(session)
+    session.click(*where.corner(where.editor))
+    session.tap("shift")
+    session.type("woaibjtiananm")
+    ime_popup(session, tools, before, "learned")
+    session.type(" ")
+    session.tap("s", "ctrl")
+    session.until(lambda t: "OK_EDIT io=save" in t, "the second save")
+    session.tap("shift")
+    second = ime_end(session, where, tools, before)
+    if (work / "second.txt").read_text() != "我爱北京天安门":
+        raise AssertionError(f"the learned phrase by its initials: {(work / 'second.txt').read_text()!r}")
+    damaged = learned.read_bytes()[:-20]
+    learned.write_bytes(damaged)
+    session = ime_session(work / "third", compositor, tools, env, work / "third.txt", learned)
+    if "OK_IME learned=damaged errno=22 aside=0" not in session.text():
+        raise AssertionError("the damaged file was not noticed")
+    third = ime_end(session, Windows(session), tools, None)
+    if Path(f"{learned}.bad").read_bytes() != damaged or learned.exists():
+        raise AssertionError("the damaged file was not set aside")
+    return {"checks": int(counts.group(1)), "frames": [first, second, third], "popup": popup, "paged": paged,
+            "terminal": terminal, "checkpoint": checkpoint, "labels": panel.labels}
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
@@ -785,7 +958,8 @@ def main() -> int:
              "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
         build = out / "build"
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
-                 "reference": build / "stage/bin/reference"}
+                 "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
+                 "dictionary": build / "stage/share/okgui/pinyin.dat"}
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)
         (out / "unit.txt").write_text(unit.stdout + unit.stderr)
@@ -802,6 +976,7 @@ def main() -> int:
         result["results"]["terminal"] = scenario_terminal(out / "terminal", compositor, tools, env)
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, tools, env)
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
+        result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
         result["results"]["tasks"] = scenario_tasks(out / "tasks", compositor, tools, env)
@@ -817,7 +992,8 @@ def main() -> int:
               f"{result['results']['logs']['checkpoint']['frames']} frames, tasks "
               f"{result['results']['tasks']['checkpoint']['frames']} frames, settings "
               f"{result['results']['settings']['plain']['frames']} frames ({' > '.join(result['results']['settings']['titles'])}), "
-              f"titles {result['results']['names']}")
+              f"titles {result['results']['names']}, ime {result['results']['ime']['checks']} checks, "
+              f"{sum(run['ime'] for run in result['results']['ime']['frames'])} candidate windows")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError, RuntimeError) as error:
         result["status"] = "failed"
         result["error"] = repr(error)

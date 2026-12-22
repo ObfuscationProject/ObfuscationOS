@@ -138,7 +138,7 @@ through the joke.
 wlterm, wledit, wlfiles, wllogs and wlsettings set their window titles from
 the registry (the terminal also draws it in its header). The fonts cover
 every registry character (tools/build_desktop.py adds them to the CJK
-subset; 呓 is outside GB 2312 level 1). Tests:
+subset; a name outside GB 2312 needs no other step). Tests:
 
 - `test_names` in tests/desktop/unit_tests.c: plain without a settings
   file, platform names the same in both styles, the desktop plain only,

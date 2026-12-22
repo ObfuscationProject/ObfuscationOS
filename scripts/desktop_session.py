@@ -61,6 +61,32 @@ def window_of(text: str, app: str) -> tuple[int, int, int, int]:
     return x, y, width, height
 
 
+INPUT_POPUP = re.compile(r"OK_COMPOSITOR input_popup=(?:unmapped surface=\d+|\w+ surface=\d+ x=(-?\d+) y=(-?\d+) "
+                         r"width=(\d+) height=(\d+) caret=(-?\d+),(-?\d+),(-?\d+)x(-?\d+))")
+
+
+def input_popup(text: str) -> dict | None:
+    """The input method's candidate window as the compositor last placed it
+    (its size then: a new size at the same place is not reported)."""
+    found = list(INPUT_POPUP.finditer(text))
+    if not found or found[-1].group(1) is None:
+        return None
+    x, y, width, height, *caret = map(int, found[-1].groups())
+    return {"x": x, "y": y, "width": width, "height": height, "caret": caret}
+
+
+def run_ime_reference(tool: Path, fonts: Path, dictionary: Path, learned: Path | None, text: str, ppm: Path) -> dict:
+    """Replay wlime's --trace markers (tests/desktop/ime_reference.c)."""
+    log = "".join(line + "\n" for line in text.replace("\r", "").split("\n") if "OK_IME " in line)
+    done = subprocess.run([str(tool), str(fonts), str(dictionary), str(learned or "-"), str(ppm)], input=log,
+                          capture_output=True, text=True)
+    summary = re.search(r"frames=(\d+) mismatched=(\d+) events=(\d+)", done.stdout)
+    if done.returncode != 0 or not summary or summary.group(2) != "0":
+        raise RuntimeError(f"the candidate windows' replay failed ({done.returncode}): {done.stdout[-1500:]}"
+                           f"{done.stderr[-1500:]}")
+    return {"frames": int(summary.group(1)), "events": int(summary.group(3)), "ppm": ppm}
+
+
 def sha256_file(path: Path) -> str:
     digest = hashlib.sha256()
     with Path(path).open("rb") as stream:
