@@ -89,7 +89,7 @@ def clipboard_session(guest: Guest, reference: dict) -> dict:
 
     def place(app: str, x: int, y: int) -> tuple[int, int, int, int]:
         window = ds.window_of(guest.view(), app)
-        drag(guest, (window[0] + 90, window[1] + 10), (x + 90, y + 10))
+        drag(guest, (window[0] + 250, window[1] + 10), (x + 250, y + 10))  # clear of the other window
         window = ds.window_of(guest.view(), app)
         if window[:2] != (x, y):
             raise RuntimeError(f"the {app} window is at {window[:2]} after a drag of its title to {(x, y)}")
@@ -266,21 +266,21 @@ def procps_session(guest: Guest) -> dict:
         guest.shell(command)
         guest.until(lambda: "oksh> " in guest.view()[guest.view().find("\n"):], command)
         return guest.view()
-    ps = output("/root/procps ps -o pid,user,vsz,stat,args")
-    if not re.search(r"^\s*1 root .*init", ps, re.M) or "procps ps" not in ps:
-        raise RuntimeError(f"ps: {ps}")
-    free = output("/root/procps free")
+    ps = output("/root/busybox-procps ps -o pid,user,vsz,stat,args")
+    if not re.search(r"^\s*1 root .*init", ps, re.M) or "busybox-procps ps" not in ps:
+        raise RuntimeError("ps: " + ps[:1500])
+    free = output("/root/busybox-procps free")
     if not re.search(r"^Mem:\s+[1-9]\d* +[1-9]\d* +[1-9]\d*", free, re.M):
-        raise RuntimeError(f"free: {free}")
-    top = output("/root/procps top -b -n 1")
+        raise RuntimeError("free: " + free[:1500])
+    top = output("/root/busybox-procps top -b -n 1")
     if not re.search(r"^CPU: .*idle", top, re.M) or not re.search(r"^\s*1\s+0 root .*init", top, re.M):
-        raise RuntimeError(f"top: {top}")
-    uptime = output("/root/procps uptime")
+        raise RuntimeError("top: " + top[:1500])
+    uptime = output("/root/busybox-procps uptime")
     if not re.search(r" up .*load average: ", uptime):
-        raise RuntimeError(f"uptime: {uptime}")
-    pidof = output("/root/procps pidof oksh")
-    if not re.search(r"^[1-9]\d*", pidof[pidof.find("\n") + 1:]):
-        raise RuntimeError(f"pidof: {pidof}")
+        raise RuntimeError("uptime: " + uptime[:1500])
+    pidof = output("/root/busybox-procps pidof oksh")
+    if not re.search(r"^[1-9]\d*$", pidof, re.M):
+        raise RuntimeError("pidof: " + pidof[:1500])
     return {"ps": ps, "free": free, "top": top, "uptime": uptime, "pidof": pidof}
 
 
@@ -311,9 +311,9 @@ def main() -> int:
         shutil.copy2(args.rootfs, disk)
         try:
             if args.procps:
-                subprocess.run(["debugfs", "-w", "-R", f"write {args.procps.resolve()} /root/procps", str(disk)],
+                subprocess.run(["debugfs", "-w", "-R", f"write {args.procps.resolve()} /root/busybox-procps", str(disk)],
                                check=True, capture_output=True)
-                subprocess.run(["debugfs", "-w", "-R", "set_inode_field /root/procps mode 0100755", str(disk)],
+                subprocess.run(["debugfs", "-w", "-R", "set_inode_field /root/busybox-procps mode 0100755", str(disk)],
                                check=True, capture_output=True)
             guest = Guest(args, disk, Path(directory) / "qmp.sock", out, "boot1")
             result["command"] = guest.command

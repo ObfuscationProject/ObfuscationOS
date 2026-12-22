@@ -71,6 +71,7 @@ class Session:
 
     def __init__(self, work: Path, compositor: Path, client: list[str], env: dict, mode: tuple[int, int] = MODE):
         self.work = work
+        self.mode = mode
         work.mkdir(parents=True)
         (work / "dump").mkdir()
         self.fifo = work / "input"
@@ -176,6 +177,9 @@ def last_dump(session: Session) -> Path:
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
+    while dumps[-1].stat().st_size < 3 * session.mode[0] * session.mode[1] + len("P6\n640 480\n255\n"):
+        # still being written
+        session.pump(0.05)
     return dumps[-1]
 
 
@@ -600,6 +604,7 @@ def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     for name in ("stat", "meminfo", "uptime", "1"):
         (proc / name).symlink_to(f"/proc/{name}")
     polite = subprocess.Popen(["/bin/sleep", "600"])
+    session = None
     stubborn = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; echo set; while :; do :; done"], stdout=subprocess.PIPE)
     try:
         stubborn.stdout.readline()
@@ -665,7 +670,7 @@ def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict
             raise AssertionError(f"tasks session ended with {code}")
         return {"refused": refused, "forced": forced, "checkpoint": checkpoint}
     finally:
-        for child in (polite, stubborn):
+        for child in (polite, stubborn, *([session.process] if session else [])):
             if child.poll() is None:
                 child.kill()
                 child.wait()
