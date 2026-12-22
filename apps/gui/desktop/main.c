@@ -14,7 +14,8 @@
  *   OK_DESKTOP skip=FILE
  *   OK_DESKTOP frame=F surface=NAME size=WxH digest=0x... locale=L style=S STATE
  *   OK_DESKTOP open=menu|power|confirm|notice / close=...
- *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S
+ *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S (the
+ *     input method, /bin/wlime, has the ID wlime)
  *   OK_DESKTOP request=lock|logout|reboot|shutdown result=ok|CODE
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
  */
@@ -302,12 +303,31 @@ static void start_program(struct desktop *d, int entry)
     }
 }
 
+/* The session's input method (docs/plans/DESKTOP_CONTRACT.md): a program of the
+ * table without an entry. An image without it has none. */
+#define ENTRY_IM (-2)
+
+static void start_input_method(struct desktop *d)
+{
+    char *argv[] = {"/bin/wlime", NULL};
+    if (access(argv[0], X_OK))
+        return;
+    pg_child *child = pg_start(&d->programs, ENTRY_IM, argv, getenv("HOME"));
+    if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN))
+        gui_report("OK_DESKTOP start=wlime pid=0 result=%d\n", errno);
+}
+
+static const char *entry_id(const struct desktop *d, int entry)
+{
+    return entry >= 0 ? d->entries[entry].id : entry == ENTRY_IM ? "wlime" : "-";
+}
+
 /* The exec pipe of a program: 1 when it runs. */
 static int started(struct desktop *d, int fd, int entry, pid_t pid)
 {
     gui_shell_unwatch(d->shell, fd);
     int error = pg_exec_result(fd);
-    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", d->entries[entry].id, (int)pid, error);
+    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", entry_id(d, entry), (int)pid, error);
     if (error)
         program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
     return !error;
@@ -334,8 +354,9 @@ static void reap(struct desktop *d)
     while (pg_reap(&d->programs, &pid, &entry, &status, &fd)) {
         if (fd >= 0 && !started(d, fd, entry, pid)) /* it ended before the pipe was read */
             entry = -1;
-        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, entry >= 0 ? d->entries[entry].id : "-",
-                   status);
+        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, entry_id(d, entry), status);
+        if (entry == ENTRY_IM && status)
+            notify(d, gui_text("Input method", "输入法"), gui_text("It stopped. Log in again to type Chinese.", "输入法停止了，重新登录后才能输入中文。"));
         if (WIFSIGNALED(status))
             program_failed(d, entry, "It stopped unexpectedly (signal %d).", "意外停止了（信号 %d）。",
                            WTERMSIG(status));
@@ -872,9 +893,12 @@ int main(int argc, char **argv)
         return fail("surfaces");
     gui_report("OK_DESKTOP ready output=%dx%d entries=%d skipped=%d session=%u\n", width, height, d.entry_count,
                skipped, d.session);
+    start_input_method(&d);
     gui_shell_set_timer(d.shell, 1000);
     int status = gui_shell_run(d.shell);
-    int programs = d.programs.count;
+    int programs = 0; /* the user's, without the input method */
+    for (int index = 0; index < d.programs.count; ++index)
+        programs += d.programs.children[index].entry != ENTRY_IM;
     pg_stop_all(&d.programs, STOP_GRACE_MS);
     drop_call(&d);
     im_drop(&d);
