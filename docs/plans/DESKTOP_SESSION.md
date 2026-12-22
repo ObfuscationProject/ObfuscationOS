@@ -3,13 +3,17 @@
 The interfaces the implementation branches use are in
 [DESKTOP_CONTRACT](DESKTOP_CONTRACT.md); it wins where the two differ.
 
-Status: plan. The compositor (`docs/COMPOSITOR.md`) runs one client on
-seat0 today, started by hand from the serial shell. This plan turns it into
-the graphical session: a greeter that logs a user in, the user's session
-with a panel, and the handoff between them. The seat and session daemons
-(`seatd`, `sessiond`) are WT3.5's, built in parallel on `feat/services-complete`
-by another agent; this document is the only coordination point and names
-the interfaces each side owns. Nothing here edits that branch.
+Status: done on `feat/desktop-session` (kernel module ABI 97, UAPI 0.19.0).
+The distribution's image boots into the greeter by itself, and the workflow
+gate (`scripts/test_desktop_workflow.py`) runs login, work, lock, log out and
+shut down on ten profiles; results in
+[qualification/DESKTOP_SESSION](../qualification/DESKTOP_SESSION.md), how to
+start it in [RUNNING_THE_DESKTOP](../RUNNING_THE_DESKTOP.md). What was built is
+described in [SEAT_SESSION](../SEAT_SESSION.md), [COMPOSITOR](../COMPOSITOR.md),
+[DESKTOP_SHELL](../DESKTOP_SHELL.md) and [DESKTOP_APPS](../DESKTOP_APPS.md); the
+text below is the plan as it was, kept for its reasons. One thing differs from
+what a finished product may want: the first account is the administrator (uid
+0), so its desktop runs as root.
 
 ## What the kernel gives
 

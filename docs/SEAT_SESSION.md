@@ -247,10 +247,12 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 `config/services-desktop.conf` is the service graph: console (getty and
 login), logd, timed, resolved, netd, devd, seatd after devd, sessiond after
-seatd, and the compositor (71) after sessiond. No default image uses it.
-`xmake f --desktop_session=y` with the compositor, desktop and userland
-builds, then `xmake -b rootfs-desktop`, packs `rootfs.desktop.img`; netd is
-left out when no network programs are configured.
+seatd, and the compositor (71) after sessiond. It is the distribution's graph
+whenever the compositor, desktop and userland builds are configured:
+`xmake -b rootfs-desktop` packs `rootfs.desktop.img`
+([RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md)). netd is left out when no
+network programs are configured; without one of the three builds the image has
+`config/services-login.conf` and says that it has no desktop.
 `--desktop_session=stand-ins` packs the image of the gate above.
 
 ## Kernel interfaces still missing
