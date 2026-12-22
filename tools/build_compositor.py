@@ -106,7 +106,7 @@ WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
                                                               "pointer_frame.h", "text_input.h")] + \
     [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
-PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell")
+PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
 PIXMAN_CFLAGS = ["-std=gnu99", "-DHAVE_CONFIG_H", "-O2", "-fno-strict-aliasing", "-Wno-unused-parameter"]
@@ -406,11 +406,11 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
         "wlshell": builder.link("wlshell", wlshell, [libraries["libwayland-client.a"]], system),
     }
+    text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
+    programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     if builder.host:
         clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
         programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
-        text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
-        programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
 
 
