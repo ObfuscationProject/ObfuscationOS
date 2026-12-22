@@ -3,9 +3,9 @@
  *
  * All state of one clipboard is a struct comp_selection (compositor.h): the
  * current source, the devices of the clients that may use it, the client it
- * is offered to and the input serials that may set it. Nothing here is
- * global, so a session can own one; selection_of() is the only place that
- * chooses it for a client.
+ * is offered to and the input serials that may set it. Each
+ * session owns one (comp_session.selection), so sessions never share a
+ * clipboard; selection_of() is the only place that chooses it for a client.
  *
  * - wl_data_device.set_selection needs the serial of an input event (key,
  *   button or enter) this compositor sent to that client, not older than the
@@ -58,8 +58,8 @@ struct comp_data_offer {
 
 static struct comp_selection *selection_of(struct comp_server *server, struct wl_client *client)
 {
-    (void)client;
-    return &server->selection;
+    (void)server;
+    return &comp_session_of(client)->selection;
 }
 
 static pid_t pid_of(struct wl_client *client)

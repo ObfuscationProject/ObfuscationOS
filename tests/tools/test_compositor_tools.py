@@ -104,15 +104,16 @@ class ScreendumpTests(unittest.TestCase):
         width, height = size
         pixels = bytearray()
         x0, y0, w, h = WINDOW["x"], WINDOW["y"], WINDOW["width"], WINDOW["height"]
-        title = importlib.import_module("compositor_features").TITLE_FOCUSED
+        features = importlib.import_module("compositor_features")
+        title, bar, border = features.TITLE_FOCUSED, features.TITLE_HEIGHT, features.FRAME_BORDER
         for y in range(height):
             for x in range(width):
                 if x0 <= x < x0 + w and y0 <= y < y0 + h:
                     value = harness.pattern_pixel(pattern, x - x0, y - y0, w, h)
-                elif decorated and x0 <= x < x0 + w and y0 - 24 <= y < y0:
+                elif decorated and x0 <= x < x0 + w and y0 - bar <= y < y0:
                     value = title
-                elif decorated and x0 - 4 <= x < x0 + w + 4 and y0 - 28 <= y < y0 + h + 4:
-                    value = 0x00202020
+                elif decorated and x0 - border <= x < x0 + w + border and y0 <= y < y0 + h + border:
+                    value = 0x00161a24
                 else:
                     value = (background[0] << 16) | (background[1] << 8) | background[2]
                 pixels += bytes(((value >> 16) & 255, (value >> 8) & 255, value & 255))
@@ -125,7 +126,7 @@ class ScreendumpTests(unittest.TestCase):
     def test_the_drawn_pattern_passes(self):
         result = harness.check_screendump(self.dump("B"), "B", WINDOW, (640, 480), True)
         self.assertEqual(result["samples"]["background"], (0x20, 0x30, 0x40))
-        self.assertEqual(result["samples"]["title"], (0x3a, 0x6e, 0xa5))
+        self.assertEqual(result["samples"]["title"], (0xe6, 0xdc, 0xc6))
         harness.check_screendump(self.dump("B", decorated=False), "B", WINDOW, (640, 480), False)
 
     def test_another_pattern_background_title_or_size_fails(self):

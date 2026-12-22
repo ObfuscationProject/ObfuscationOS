@@ -10,12 +10,16 @@
  * themselves from wl_keyboard.repeat_info.
  * Pointer: relative motion, the wheel and buttons, applied at SYN_REPORT; the
  * pointer starts at the output's centre and is clamped to it. A click
- * focuses and raises a toplevel and dismisses popups it misses. A server-side
- * frame's title bar moves its window, its bottom-right corner resizes it and
- * its close box sends xdg_toplevel.close. The cursor is the client's
+ * focuses and raises a toplevel and dismisses popups and overlays it misses;
+ * while a button is down the surface it was pressed on keeps the pointer. A
+ * server-side frame's title bar moves its window, its border resizes it and
+ * its boxes minimize it and send xdg_toplevel.close. The cursor is the client's
  * wl_pointer.set_cursor surface over its windows, else the built-in arrow.
- * While a button is down the surface that got the press keeps the pointer.
  * Absolute devices (tablets) and touch are not routed yet.
+ *
+ * The keyboard focus is window.c's policy (comp_focus_update). A client only
+ * gets the release of a key whose press it got: a key pressed at the lock
+ * screen and released after the unlock reaches nobody.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -64,7 +68,7 @@ static uint32_t next_serial(struct comp_server *server)
 static uint32_t input_serial(struct comp_server *server, struct comp_surface *surface)
 {
     uint32_t serial = next_serial(server);
-    comp_selection_input_serial(&server->selection, wl_resource_get_client(surface->resource), serial);
+    comp_selection_input_serial(&surface->session->selection, wl_resource_get_client(surface->resource), serial);
     return serial;
 }
 
@@ -184,9 +188,13 @@ void comp_seat_focus_keyboard(struct comp_server *server, struct comp_surface *s
         }
     }
     seat->keyboard_focus = surface;
+    memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
     if (previous)
         comp_xdg_set_activated(previous, 0);
-    comp_selection_focus(&server->selection, surface ? wl_resource_get_client(surface->resource) : NULL);
+    if (previous && (!surface || surface->session != previous->session))
+        comp_selection_focus(&previous->session->selection, NULL);
+    if (surface)
+        comp_selection_focus(&surface->session->selection, wl_resource_get_client(surface->resource));
     if (surface) {
         wl_resource_for_each(keyboard, &seat->keyboards)
         {
@@ -194,8 +202,24 @@ void comp_seat_focus_keyboard(struct comp_server *server, struct comp_surface *s
                 keyboard_send_enter(keyboard, server, surface);
         }
         comp_xdg_set_activated(surface, 1);
-        comp_log("OK_COMPOSITOR focus=keyboard surface=%u\n", surface->id);
+        comp_trace("OK_COMPOSITOR focus=keyboard surface=%u\n", surface->id);
     }
+}
+
+/* The masks clients get, from the seat's state; nonzero when they changed. */
+static int update_modifiers(struct comp_seat *seat)
+{
+    uint32_t depressed = xkb_state_serialize_mods(seat->xkb_state, XKB_STATE_MODS_DEPRESSED);
+    uint32_t latched = xkb_state_serialize_mods(seat->xkb_state, XKB_STATE_MODS_LATCHED);
+    uint32_t locked = xkb_state_serialize_mods(seat->xkb_state, XKB_STATE_MODS_LOCKED);
+    uint32_t group = xkb_state_serialize_layout(seat->xkb_state, XKB_STATE_LAYOUT_EFFECTIVE);
+    int changed = depressed != seat->depressed || latched != seat->latched || locked != seat->locked ||
+                  group != seat->group;
+    seat->depressed = depressed;
+    seat->latched = latched;
+    seat->locked = locked;
+    seat->group = group;
+    return changed;
 }
 
 /* Pointer */
@@ -224,13 +248,14 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
     int sx = 0, sy = 0;
     struct comp_surface *under = comp_surface_at(server, wl_fixed_to_int(seat->pointer_x),
                                                  wl_fixed_to_int(seat->pointer_y), &sx, &sy);
-    /* A server-side frame is the compositor's: no client focus there. */
-    if (under && (sx < 0 || sy < 0 || sx >= under->width || sy >= under->height))
-        under = NULL;
-    /* The implicit grab: from a press to the last release the surface that
-     * got the press keeps the pointer, so a drag may leave its window. */
-    if (seat->buttons_down && seat->pointer_focus)
+    /* The implicit grab: a drag (a selection, a slider) stays with its surface. */
+    if (seat->button_grab && seat->pointer_focus && seat->pointer_focus->mapped &&
+        comp_surface_visible(seat->pointer_focus))
         under = seat->pointer_focus;
+    else
+        /* A server-side frame is the compositor's: no client focus there. */
+        if (under && (sx < 0 || sy < 0 || sx >= under->width || sy >= under->height))
+            under = NULL;
     wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->x : 0);
     wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->y : 0);
     struct wl_resource *pointer;
@@ -247,6 +272,7 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
             }
         }
         seat->pointer_focus = under;
+        seat->button_grab = 0;
         if (!under || !previous ||
             wl_resource_get_client(under->resource) != wl_resource_get_client(previous->resource))
             cursor_reset(server);
@@ -259,7 +285,7 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
                     pointer_send_frame(pointer);
                 }
             }
-            comp_log("OK_COMPOSITOR focus=pointer surface=%u x=%d y=%d\n", under->id, wl_fixed_to_int(lx),
+            comp_trace("OK_COMPOSITOR focus=pointer surface=%u x=%d y=%d\n", under->id, wl_fixed_to_int(lx),
                      wl_fixed_to_int(ly));
         }
         return;
@@ -275,12 +301,45 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
     }
 }
 
+void comp_seat_release_pointer(struct comp_server *server)
+{
+    struct comp_seat *seat = &server->seat;
+    if (seat->pointer_focus) {
+        struct wl_resource *pointer;
+        uint32_t serial = next_serial(server);
+        wl_resource_for_each(pointer, &seat->pointers)
+        {
+            if (same_client(pointer, seat->pointer_focus)) {
+                wl_pointer_send_leave(pointer, serial, seat->pointer_focus->resource);
+                pointer_send_frame(pointer);
+            }
+        }
+        seat->pointer_focus = NULL;
+    }
+    seat->button_grab = 0;
+    cursor_reset(server);
+}
+
+void comp_seat_reset_input(struct comp_server *server)
+{
+    struct comp_seat *seat = &server->seat;
+    for (uint32_t code = 0; code < 8 * sizeof(seat->keys_down); ++code)
+        if (seat->keys_down[code / 8] & (1u << (code % 8)))
+            xkb_state_update_key(seat->xkb_state, code + 8, XKB_KEY_UP);
+    memset(seat->keys_down, 0, sizeof(seat->keys_down));
+    memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
+    update_modifiers(seat);
+    seat->buttons_down = 0;
+    seat->button_grab = 0;
+    seat->pending_dx = seat->pending_dy = seat->pending_wheel = 0;
+}
+
 void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *surface)
 {
     struct comp_seat *seat = &server->seat;
     if (seat->keyboard_focus == surface) {
         seat->keyboard_focus = NULL;
-        comp_selection_focus(&server->selection, NULL);
+        comp_selection_focus(&surface->session->selection, NULL);
     }
     if (seat->pointer_focus == surface)
         seat->pointer_focus = NULL;
@@ -294,160 +353,41 @@ void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *sur
     }
 }
 
-void comp_seat_begin_grab(struct comp_server *server, struct comp_surface *surface, enum comp_grab grab)
-{
-    struct comp_seat *seat = &server->seat;
-    if (!surface || surface->role != COMP_ROLE_TOPLEVEL || !surface->mapped)
-        return;
-    seat->grab = grab;
-    seat->grab_surface = surface;
-    seat->grab_pointer_x = seat->pointer_x;
-    seat->grab_pointer_y = seat->pointer_y;
-    seat->grab_x = surface->x;
-    seat->grab_y = surface->y;
-    seat->grab_width = surface->width;
-    seat->grab_height = surface->height;
-    comp_log("OK_COMPOSITOR grab=%s surface=%u x=%d y=%d\n", grab == COMP_GRAB_MOVE ? "move" : "resize", surface->id,
-             wl_fixed_to_int(seat->pointer_x), wl_fixed_to_int(seat->pointer_y));
-    /* The client loses the pointer while the compositor drives the window. */
-    if (seat->pointer_focus) {
-        struct wl_resource *pointer;
-        uint32_t serial = next_serial(server);
-        wl_resource_for_each(pointer, &seat->pointers)
-        {
-            if (same_client(pointer, seat->pointer_focus)) {
-                wl_pointer_send_leave(pointer, serial, seat->pointer_focus->resource);
-                pointer_send_frame(pointer);
-            }
-        }
-        seat->pointer_focus = NULL;
-    }
-    cursor_reset(server);
-}
-
-static void move_window(struct comp_surface *surface, int x, int y);
-
-static void grab_motion(struct comp_server *server)
-{
-    struct comp_seat *seat = &server->seat;
-    struct comp_surface *surface = seat->grab_surface;
-    int dx = wl_fixed_to_int(seat->pointer_x - seat->grab_pointer_x);
-    int dy = wl_fixed_to_int(seat->pointer_y - seat->grab_pointer_y);
-    if (seat->grab == COMP_GRAB_MOVE) {
-        move_window(surface, seat->grab_x + dx, seat->grab_y + dy);
-    } else if (seat->grab == COMP_GRAB_RESIZE) {
-        int width = seat->grab_width + dx, height = seat->grab_height + dy;
-        if (width < 64)
-            width = 64;
-        if (height < 48)
-            height = 48;
-        if (surface->xdg && (width != surface->xdg->configure_width || height != surface->xdg->configure_height))
-            comp_xdg_request_size(surface, width, height, 1);
-    }
-}
-
-static void end_grab(struct comp_server *server, uint32_t time_ms)
-{
-    struct comp_seat *seat = &server->seat;
-    struct comp_surface *surface = seat->grab_surface;
-    enum comp_grab grab = seat->grab;
-    seat->grab = COMP_GRAB_NONE;
-    seat->grab_surface = NULL;
-    if (surface && grab == COMP_GRAB_MOVE)
-        comp_log("OK_COMPOSITOR toplevel=moved surface=%u x=%d y=%d\n", surface->id, surface->x, surface->y);
-    if (surface && grab == COMP_GRAB_RESIZE && surface->xdg) {
-        int width = surface->xdg->configure_width ? surface->xdg->configure_width : surface->width;
-        int height = surface->xdg->configure_height ? surface->xdg->configure_height : surface->height;
-        comp_xdg_request_size(surface, width, height, 0);
-        comp_log("OK_COMPOSITOR toplevel=resize-requested surface=%u width=%d height=%d\n", surface->id, width,
-                 height);
-    }
-    comp_seat_pointer_update(server, time_ms);
-}
-
-/* Moves a toplevel, its subsurfaces and its popups. */
-static void move_window(struct comp_surface *surface, int x, int y)
-{
-    struct comp_server *server = surface->server;
-    if (x == surface->x && y == surface->y)
-        return;
-    int dx = x - surface->x, dy = y - surface->y;
-    comp_damage_window(surface);
-    surface->x = x;
-    surface->y = y;
-    struct comp_surface *popup;
-    wl_list_for_each(popup, &server->stack, stack_link)
-    {
-        if (popup->role == COMP_ROLE_POPUP && popup->xdg && popup->xdg->parent == surface) {
-            comp_damage_window(popup);
-            popup->x += dx;
-            popup->y += dy;
-        }
-    }
-    comp_surface_reposition(surface);
-    comp_damage_window(surface);
-    wl_list_for_each(popup, &server->stack, stack_link)
-    {
-        if (popup->role == COMP_ROLE_POPUP && popup->xdg && popup->xdg->parent == surface)
-            comp_damage_window(popup);
-    }
-}
-
 static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat *seat = &server->seat;
     if (value == 2)
         return; /* clients repeat keys themselves (wl_keyboard.repeat_info) */
     uint32_t state = value ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED;
-    int modifiers_changed = 0;
-    if (seat->xkb_state) {
-        xkb_state_update_key(seat->xkb_state, code + 8, value ? XKB_KEY_DOWN : XKB_KEY_UP);
-        uint32_t depressed = xkb_state_serialize_mods(seat->xkb_state, XKB_STATE_MODS_DEPRESSED);
-        uint32_t latched = xkb_state_serialize_mods(seat->xkb_state, XKB_STATE_MODS_LATCHED);
-        uint32_t locked = xkb_state_serialize_mods(seat->xkb_state, XKB_STATE_MODS_LOCKED);
-        uint32_t group = xkb_state_serialize_layout(seat->xkb_state, XKB_STATE_LAYOUT_EFFECTIVE);
-        modifiers_changed = depressed != seat->depressed || latched != seat->latched || locked != seat->locked ||
-                            group != seat->group;
-        seat->depressed = depressed;
-        seat->latched = latched;
-        seat->locked = locked;
-        seat->group = group;
-    }
-    xkb_keysym_t sym = seat->xkb_state ? xkb_state_key_get_one_sym(seat->xkb_state, code + 8) : 0;
-    comp_log("OK_COMPOSITOR input=key code=%u state=%u focus=%u sym=0x%x mods=0x%x\n", code, state,
-             seat->keyboard_focus ? seat->keyboard_focus->id : 0, (unsigned)sym, seat->depressed);
-    if (!seat->keyboard_focus)
+    if (code >= 8 * sizeof(seat->keys_down))
+        return;
+    const uint8_t bit = (uint8_t)(1u << (code % 8));
+    xkb_state_update_key(seat->xkb_state, code + 8, value ? XKB_KEY_DOWN : XKB_KEY_UP);
+    int modifiers_changed = update_modifiers(seat);
+    seat->keys_down[code / 8] = (uint8_t)(value ? seat->keys_down[code / 8] | bit : seat->keys_down[code / 8] & ~bit);
+    struct comp_surface *focus = seat->keyboard_focus;
+    if (server->shown && server->shown->kind == COMP_SESSION_GREETER)
+        comp_trace("OK_COMPOSITOR input=key code=hidden focus=%u\n", focus ? focus->id : 0);
+    else
+        comp_trace("OK_COMPOSITOR input=key code=%u state=%u focus=%u sym=0x%x mods=0x%x\n", code, state,
+                   focus ? focus->id : 0, (unsigned)xkb_state_key_get_one_sym(seat->xkb_state, code + 8),
+                   seat->depressed);
+    const int deliver = value || (seat->keys_sent[code / 8] & bit);
+    seat->keys_sent[code / 8] =
+        (uint8_t)(value && focus ? seat->keys_sent[code / 8] | bit : seat->keys_sent[code / 8] & ~bit);
+    if (!focus)
         return;
     uint32_t serial = input_serial(server, seat->keyboard_focus);
     struct wl_resource *keyboard;
     wl_resource_for_each(keyboard, &seat->keyboards)
     {
-        if (!same_client(keyboard, seat->keyboard_focus))
+        if (!same_client(keyboard, focus))
             continue;
-        wl_keyboard_send_key(keyboard, serial, time_ms, code, state);
+        if (deliver)
+            wl_keyboard_send_key(keyboard, serial, time_ms, code, state);
         if (modifiers_changed)
             send_modifiers(server, keyboard, serial);
     }
-}
-
-/* What a press on a server-side frame does at local (sx, sy) of its content. */
-enum frame_part { FRAME_NONE, FRAME_TITLE, FRAME_CLOSE, FRAME_RESIZE };
-
-static enum frame_part frame_part(struct comp_surface *root, int sx, int sy)
-{
-    if (!root->xdg || !root->xdg->ssd || root->role != COMP_ROLE_TOPLEVEL)
-        return FRAME_NONE;
-    if (sx >= 0 && sy >= 0 && sx < root->width && sy < root->height)
-        return FRAME_NONE;
-    if (sy < 0 && sy >= -COMP_TITLE_HEIGHT && sx >= 0 && sx < root->width) {
-        if (sx >= root->width - 18 && sx < root->width - 6 && sy >= -COMP_TITLE_HEIGHT + 6 &&
-            sy < -COMP_TITLE_HEIGHT + 18)
-            return FRAME_CLOSE;
-        return FRAME_TITLE;
-    }
-    if (sx >= root->width - 16 && sy >= root->height - 16)
-        return FRAME_RESIZE;
-    return FRAME_NONE;
 }
 
 static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)
@@ -462,58 +402,61 @@ static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_
     else if (seat->buttons_down)
         --seat->buttons_down;
     if (seat->grab != COMP_GRAB_NONE) {
-        comp_log("OK_COMPOSITOR input=button code=%u state=%u focus=0 x=%d y=%d grab=1\n", code, state, px, py);
+        comp_trace("OK_COMPOSITOR input=button code=%u state=%u focus=0 x=%d y=%d grab=1\n", code, state, px, py);
         if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->buttons_down)
-            end_grab(server, time_ms);
+            comp_window_grab_end(server, time_ms);
         return;
     }
     struct comp_surface *focus = seat->pointer_focus;
-    comp_log("OK_COMPOSITOR input=button code=%u state=%u focus=%u x=%d y=%d\n", code, state, focus ? focus->id : 0,
-             px, py);
+    comp_trace("OK_COMPOSITOR input=button code=%u state=%u focus=%u x=%d y=%d\n", code, state,
+               focus ? focus->id : 0, px, py);
     uint32_t serial = next_serial(server);
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
         seat->last_button_serial = serial;
         int sx = 0, sy = 0;
         struct comp_surface *hit = comp_surface_at(server, px, py, &sx, &sy);
         struct comp_surface *root = comp_surface_root(hit);
-        if (!root || root->role != COMP_ROLE_POPUP)
-            comp_xdg_dismiss_popups(server, NULL);
-        if (root && root->role == COMP_ROLE_TOPLEVEL) {
-            comp_raise(root);
-            comp_seat_focus_keyboard(server, root);
-            if (hit == root) {
-                enum frame_part part = frame_part(root, sx, sy);
-                if (part == FRAME_CLOSE && root->xdg && root->xdg->toplevel) {
-                    xdg_toplevel_send_close(root->xdg->toplevel);
-                    return;
-                }
-                if (part == FRAME_TITLE) {
-                    comp_seat_begin_grab(server, root, COMP_GRAB_MOVE);
-                    return;
-                }
-                if (part == FRAME_RESIZE) {
-                    comp_seat_begin_grab(server, root, COMP_GRAB_RESIZE);
-                    return;
-                }
+        if (!seat->button_grab)
+            comp_window_pressed(server, root);
+        if (root && hit == root && !seat->button_grab && root->role == COMP_ROLE_TOPLEVEL) {
+            uint32_t edges = 0;
+            switch (comp_window_frame_part(root, sx, sy, &edges)) {
+            case COMP_FRAME_CLOSE:
+                comp_xdg_close(root);
+                return;
+            case COMP_FRAME_MINIMIZE:
+                comp_window_minimize(root);
+                return;
+            case COMP_FRAME_TITLE:
+                comp_window_grab_begin(server, root, COMP_GRAB_MOVE, 0);
+                return;
+            case COMP_FRAME_RESIZE:
+                comp_window_grab_begin(server, root, COMP_GRAB_RESIZE, edges);
+                return;
+            case COMP_FRAME_NONE:
+                break;
             }
         }
         focus = seat->pointer_focus;
+        seat->button_grab = focus != NULL;
+    } else if (!seat->button_grab) {
+        return; /* its press went to nobody, or to a surface that is gone */
     }
-    if (!focus)
-        return;
-    comp_selection_input_serial(&server->selection, wl_resource_get_client(focus->resource), serial);
-    struct wl_resource *pointer;
-    wl_resource_for_each(pointer, &seat->pointers)
-    {
-        if (same_client(pointer, focus)) {
-            wl_pointer_send_button(pointer, serial, time_ms, code, state);
-            pointer_send_frame(pointer);
+    if (focus) {
+        comp_selection_input_serial(&focus->session->selection, wl_resource_get_client(focus->resource), serial);
+        struct wl_resource *pointer;
+        wl_resource_for_each(pointer, &seat->pointers)
+        {
+            if (same_client(pointer, focus)) {
+                wl_pointer_send_button(pointer, serial, time_ms, code, state);
+                pointer_send_frame(pointer);
+            }
         }
     }
-    /* The end of the implicit grab: the pointer may be over another surface. */
-    int sx = 0, sy = 0;
-    if (!seat->buttons_down && comp_surface_at(server, px, py, &sx, &sy) != focus)
-        comp_seat_pointer_update(server, time_ms);
+    if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->buttons_down) {
+        seat->button_grab = 0;
+        comp_seat_pointer_update(server, time_ms); /* what the drag ended over */
+    }
 }
 
 static wl_fixed_t clamp_fixed(wl_fixed_t value, uint32_t limit)
@@ -534,7 +477,7 @@ static void pointer_frame(struct comp_server *server, uint32_t time_ms)
         server->cursor_changed = 1;
         comp_schedule_repaint(server);
         if (seat->grab != COMP_GRAB_NONE)
-            grab_motion(server);
+            comp_window_grab_motion(server);
         else
             comp_seat_pointer_update(server, time_ms);
     }
@@ -558,6 +501,8 @@ void comp_seat_input(struct comp_server *server, unsigned device, uint32_t type,
 {
     (void)device;
     struct comp_seat *seat = &server->seat;
+    if (type != COMP_EV_SYN)
+        server->last_input_ms = comp_now_ms();
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
     if (type == COMP_EV_KEY) {
         if (code >= COMP_BTN_MISC && code < 0x160u)

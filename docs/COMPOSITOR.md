@@ -43,7 +43,7 @@ Increments:
 `compositor [OPTIONS] [-- CLIENT ARGS...]` compiles its keymap from the
 xkeyboard-config tree (`--xkb-root`, default `/usr/share/X11/xkb`) before it
 takes the lease, opens the first display (or `--display NAME`) and every
-input device, creates `/tmp/wayland-runtime/wayland-0` (`--runtime-dir`,
+input device, creates `/run/wayland/wayland-0` (`--runtime-dir`,
 `--socket`), starts CLIENT with `WAYLAND_DISPLAY` and `XDG_RUNTIME_DIR`, and
 with `--exit-with-client` ends once the client disconnected and its SIGCHLD
 arrived through libwayland's signalfd source (3 s at most, a timerfd),

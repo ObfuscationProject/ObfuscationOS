@@ -2,38 +2,64 @@
  * compositor: the ObfuscationOS Wayland compositor (static musl, Linux
  * personality). It holds the seat0 lease itself (backend_seat0.c).
  *
- *   compositor [--runtime-dir DIR] [--socket NAME] [--background 0xRRGGBB] [--display NAME]
- *              [--xkb-root DIR] [--repeat RATE,DELAY] [--exit-with-client] [-- CLIENT [ARGS...]]
+ *   compositor [--session-dir DIR] [--seatd PATH|none] [--control-uid U] [--idle-period SECONDS] [--trace]
+ *              [COMMON OPTIONS]
+ *   compositor [--runtime-dir DIR] [--socket NAME] [--exit-with-client] [COMMON OPTIONS] [-- CLIENT [ARGS...]]
+ *   COMMON OPTIONS: --background 0xRRGGBB  --display NAME  --xkb-root DIR  --repeat RATE,DELAY
  *
- * It creates the Wayland socket DIR/NAME (default /tmp/wayland-runtime and
+ * The first form, the default without arguments, is the graphical session's
+ * display server (docs/plans/DESKTOP_CONTRACT.md): a PID1 notify service of
+ * the unprivileged `display` user. It opens the control socket DIR/control
+ * (default /run/wayland) for sessiond, writes one byte to
+ * OK_SERVICE_READY_FD, asks seatd (default /run/seatd.sock) for the seat, and
+ * opens the greeter's and the sessions' sockets when sessiond says so. It
+ * starts no client. The hosted tests run it as their own user (--control-uid)
+ * and may take the seat without a broker (--seatd none).
+ *
+ * The second form, chosen by any of its options or a client, is the gates':
+ * it creates the Wayland socket DIR/NAME (default /run/wayland and
  * wayland-0), starts CLIENT with WAYLAND_DISPLAY and XDG_RUNTIME_DIR set, and
  * with --exit-with-client stops when that client disconnects, returning the
- * client's exit status. The seat lease ends with it. The keymap comes from
- * the xkeyboard-config tree DIR (default /usr/share/X11/xkb); clients repeat
- * keys at RATE per second after DELAY ms (default 25,400). libwayland's event
- * loop reaps the client through a signalfd SIGCHLD source and runs the
- * present watchdog on a timerfd.
+ * client's exit status. The seat lease is taken at once and ends with it.
  *
- * Markers (scripts/test_compositor.py and tests/compositor read them):
+ * The keymap comes from the xkeyboard-config tree of --xkb-root (default
+ * /usr/share/X11/xkb); clients repeat keys at RATE per second after DELAY ms
+ * (default 25,400).
+ *
+ * Records (scripts/test_compositor*.py and tests/compositor read them). The
+ * first form writes the ones marked * only with --trace, and never a key that
+ * was typed into the greeter:
  *   OK_COMPOSITOR seat lease=pass generation=G display=NAME node=PATH mode=WxH pitch=P refresh_mhz=R inputs=N
  *   OK_COMPOSITOR keymap=xkb_v1 size=N digest=0x... keys=K root=DIR layout=L
  *   OK_COMPOSITOR input index=I device=NAME node=PATH capabilities=0xC
  *   OK_COMPOSITOR ready socket=PATH output=NAME mode=WxH devices=N
+ *   OK_COMPOSITOR ready control=PATH output=NAME mode=WxH devices=N
+ *   OK_COMPOSITOR seatd=opened id=N | seatd=unreachable path=P errno=E | seatd=disconnected reason=R
+ *   OK_COMPOSITOR seat=enabled grant=G generation=N | seat=refused grant=G errno=E | seat=released reason=R
+ *   OK_COMPOSITOR control=connected pid=P | control=refused-peer uid=U | control=disconnected reason=R
+ *   OK_COMPOSITOR session=created|ready|ending|destroyed kind=greeter|user|local id=N
+ *   OK_COMPOSITOR client=accepted session=K id=N pid=P | client=refused session=K id=N uid=U expected=E
+ *   OK_COMPOSITOR shown=greeter|user|local|none id=N
+ *   OK_COMPOSITOR locked id=N | lock=answered id=N after=frame|suspend frame=F | unlocked id=N
+ *   OK_COMPOSITOR layer=mapped surface=S layer=L x=X y=Y width=W height=H zone=Z keyboard=K | layer=unmapped surface=S
+ *   OK_COMPOSITOR usable=X,Y,WxH session=N
+ *   OK_COMPOSITOR toplevel=minimized|restored|maximized|unmaximized surface=S
+ *   OK_COMPOSITOR shell=refused code=C what="..."
  *   OK_COMPOSITOR client=spawned pid=P
  *   OK_COMPOSITOR toplevel=mapped surface=S title=T app_id=A x=X y=Y width=W height=H decoration=server|client
- *   OK_COMPOSITOR popup=mapped surface=S parent=P x=X y=Y width=W height=H abs_x=X abs_y=Y | popup=unmapped
- *   OK_COMPOSITOR subsurface=mapped surface=S parent=P x=X y=Y width=W height=H | subsurface=unmapped
- *   OK_COMPOSITOR decoration=server_side|client_side surface=S
- *   OK_COMPOSITOR cursor=default|surface|hidden surface=S size=WxH hotspot=X,Y digest=0x...
- *   OK_COMPOSITOR grab=move|resize surface=S x=X y=Y; toplevel=moved surface=S x=X y=Y
- *   OK_COMPOSITOR toplevel=resize-requested surface=S width=W height=H; toplevel=sized surface=S width=W height=H
- *   OK_COMPOSITOR focus=keyboard surface=S | focus=pointer surface=S x=X y=Y
- *   OK_COMPOSITOR input=key code=C state=0|1 focus=S sym=0x... mods=0x... | input=button code=C state=0|1 focus=S x=X y=Y
+ * * OK_COMPOSITOR popup=mapped surface=S parent=P x=X y=Y width=W height=H abs_x=X abs_y=Y | popup=unmapped
+ * * OK_COMPOSITOR subsurface=mapped surface=S parent=P x=X y=Y width=W height=H | subsurface=unmapped
+ * * OK_COMPOSITOR decoration=server_side|client_side surface=S
+ * * OK_COMPOSITOR cursor=default|surface|hidden surface=S size=WxH hotspot=X,Y digest=0x...
+ * * OK_COMPOSITOR grab=move|resize surface=S x=X y=Y; toplevel=moved surface=S x=X y=Y
+ * * OK_COMPOSITOR toplevel=resize-requested surface=S width=W height=H; toplevel=sized surface=S width=W height=H
+ * * OK_COMPOSITOR focus=keyboard surface=S | focus=pointer surface=S x=X y=Y
+ * * OK_COMPOSITOR input=key code=C state=0|1 focus=S sym=0x... mods=0x... | input=button code=C state=0|1 focus=S x=X y=Y
  *   OK_COMPOSITOR selection=set|offered pid=P types=N | selection=receive pid=P result=sent|dead-offer|type-not-offered
  *   OK_COMPOSITOR selection=refused pid=P reason=serial|withheld | selection=cleared reason=R | selection=withheld|available
  *   OK_COMPOSITOR drag=refused pid=P
- *   OK_COMPOSITOR content surface=S frame=N rect=X,Y,WxH digest=0x...
- *   OK_COMPOSITOR frame=N sequence=Q damage=X,Y,WxH rects=K damage_digest=0x... frame_digest=0x... pointer=X,Y
+ * * OK_COMPOSITOR content surface=S frame=N rect=X,Y,WxH digest=0x...
+ * * OK_COMPOSITOR frame=N sequence=Q damage=X,Y,WxH rects=K damage_digest=0x... frame_digest=0x... pointer=X,Y
  *   OK_COMPOSITOR sigchld=signalfd pid=P status=S
  *   OK_COMPOSITOR revoked=pass
  *   OK_COMPOSITOR release=pass|revoked presents=N
@@ -48,14 +74,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
+#include "../seat/seat_protocol.h"
 #include "compositor.h"
+
+int comp_tracing;
 
 void comp_log(const char *format, ...)
 {
@@ -96,216 +122,189 @@ static int fail(const char *step, int error)
     return 1;
 }
 
-/* wl_output, version 3: one output, the seat's display mode. */
-
-static void output_release(struct wl_client *client, struct wl_resource *resource)
-{
-    (void)client;
-    wl_resource_destroy(resource);
-}
-
-static const struct wl_output_interface output_implementation = {
-    .release = output_release,
-};
-
-static void bind_output(struct wl_client *client, void *data, uint32_t version, uint32_t id)
-{
-    struct comp_server *server = data;
-    struct wl_resource *resource = wl_resource_create(client, &wl_output_interface, version, id);
-    if (!resource) {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(resource, &output_implementation, server, NULL);
-    wl_output_send_geometry(resource, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "ObfuscationOS", server->output_name,
-                            WL_OUTPUT_TRANSFORM_NORMAL);
-    wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, (int32_t)server->width,
-                        (int32_t)server->height, (int32_t)server->refresh_mhz);
-    if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
-        wl_output_send_scale(resource, 1);
-    if (version >= WL_OUTPUT_DONE_SINCE_VERSION)
-        wl_output_send_done(resource);
-}
-
-/* SIGCHLD through libwayland's signalfd source: reap the client. */
-static int child_signal(int signal_number, void *data)
-{
-    (void)signal_number;
-    struct comp_server *server = data;
-    int status = 0;
-    pid_t pid;
-    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
-        comp_log("OK_COMPOSITOR sigchld=signalfd pid=%d status=%d\n", (int)pid, status);
-        if (pid == server->client_pid) {
-            server->client_status = status;
-            server->client_reaped = 1;
-            if (server->client_gone && server->exit_with_client)
-                server->quit = 1;
-        }
-    }
-    return 0;
-}
-
-static int reap_timeout(void *data)
-{
-    struct comp_server *server = data;
-    comp_log("OK_COMPOSITOR sigchld=timeout pid=%d\n", (int)server->client_pid);
-    server->quit = 1;
-    return 0;
-}
-
-/* A present whose vblank never came (timerfd source): carry on. */
-static int present_watchdog(void *data)
-{
-    struct comp_server *server = data;
-    if (server->present_pending) {
-        comp_log("OK_COMPOSITOR present=watchdog frame=%u\n", server->frame_serial);
-        server->present_pending = 0;
-        comp_schedule_repaint(server);
-    }
-    return 0;
-}
-
 void comp_revoked(struct comp_server *server)
 {
     comp_log("OK_COMPOSITOR revoked=pass\n");
+    if (server->seatd_path) {
+        comp_seat_client_revoked(server); /* the sessions stay, the rescue console has the screen */
+        return;
+    }
     server->revoked = 1;
     server->quit = 1;
 }
 
-/* Session */
-
-static void client_destroyed(struct wl_listener *listener, void *data)
-{
-    (void)data;
-    struct comp_server *server = wl_container_of(listener, server, client_destroy);
-    comp_log("OK_COMPOSITOR client=disconnected pid=%d\n", (int)server->client_pid);
-    server->client = NULL;
-    server->client_gone = 1;
-    /* With --exit-with-client: once the signalfd source reaped it, or after 3 s. */
-    if (server->exit_with_client) {
-        if (server->client_reaped)
-            server->quit = 1;
-        else
-            wl_event_source_timer_update(server->reap_timeout, 3000);
-    }
-}
-
-static void client_created(struct wl_listener *listener, void *data)
-{
-    struct comp_server *server = wl_container_of(listener, server, client_destroy);
-    struct wl_client *client = data;
-    pid_t pid = 0;
-    wl_client_get_credentials(client, &pid, NULL, NULL);
-    if (server->client || pid != server->client_pid)
-        return;
-    server->client = client;
-    wl_list_remove(&listener->link);
-    server->client_destroy.notify = client_destroyed;
-    wl_client_add_destroy_listener(client, &server->client_destroy);
-    comp_log("OK_COMPOSITOR client=connected pid=%d\n", (int)pid);
-}
-
-static pid_t spawn_client(char **argv)
-{
-    pid_t pid = fork();
-    if (pid == 0) {
-        sigset_t none;
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        signal(SIGPIPE, SIG_DFL);
-        execv(argv[0], argv);
-        comp_log("OK_COMPOSITOR fail=client-exec errno=%d\n", errno);
-        _exit(127);
-    }
-    return pid;
-}
-
 struct options {
+    /* The `-- CLIENT` form */
+    int local;
     const char *runtime_dir;
     const char *socket_name;
+    int exit_with_client;
+    char **client_argv;
+    /* The session form */
+    int session;
+    const char *session_dir;
+    const char *seatd_path;
+    uint32_t control_uid;
+    uint32_t idle_period;
+    int trace;
+    /* Common */
+    int background_set;
     uint32_t background;
     const char *display;
     const char *xkb_root;
     int repeat_rate, repeat_delay;
-    int exit_with_client;
-    char **client_argv;
 };
+
+/* A canonical decimal up to `limit`. */
+static int number(const char *text, uint32_t limit, uint32_t *value)
+{
+    uint64_t parsed;
+    if (sp_unsigned(text, strlen(text), limit, &parsed) != 0)
+        return -1;
+    *value = (uint32_t)parsed;
+    return 0;
+}
 
 static int parse(int argc, char **argv, struct options *options)
 {
-    options->runtime_dir = "/tmp/wayland-runtime";
-    options->socket_name = "wayland-0";
-    options->background = 0x00203040u;
-    options->exit_with_client = 0;
-    options->display = NULL;
-    options->xkb_root = "/usr/share/X11/xkb";
-    options->repeat_rate = 25;
-    options->repeat_delay = 400;
-    options->client_argv = NULL;
+    *options = (struct options){
+        .runtime_dir = "/run/wayland", .socket_name = "wayland-0", .session_dir = "/run/wayland",
+        .seatd_path = SP_PATH, .idle_period = 60, .xkb_root = "/usr/share/X11/xkb", .repeat_rate = 25,
+        .repeat_delay = 400};
     for (int index = 1; index < argc; ++index) {
-        const char *argument = argv[index];
-        if (!strcmp(argument, "--") && index + 1 < argc) {
+        const char *argument = argv[index], *value = index + 1 < argc ? argv[index + 1] : NULL;
+        if (!strcmp(argument, "--") && value) {
+            options->local = 1;
             options->client_argv = argv + index + 1;
-            return 0;
+            break;
         }
-        if (!strcmp(argument, "--runtime-dir") && index + 1 < argc) {
-            options->runtime_dir = argv[++index];
-        } else if (!strcmp(argument, "--socket") && index + 1 < argc) {
-            options->socket_name = argv[++index];
-        } else if (!strcmp(argument, "--background") && index + 1 < argc) {
-            options->background = (uint32_t)strtoul(argv[++index], NULL, 0) & 0x00ffffffu;
-        } else if (!strcmp(argument, "--display") && index + 1 < argc) {
-            options->display = argv[++index];
-        } else if (!strcmp(argument, "--xkb-root") && index + 1 < argc) {
-            options->xkb_root = argv[++index];
-        } else if (!strcmp(argument, "--repeat") && index + 1 < argc &&
-                   sscanf(argv[index + 1], "%d,%d", &options->repeat_rate, &options->repeat_delay) == 2 &&
-                   options->repeat_rate >= 0 && options->repeat_delay >= 0) {
-            ++index;
-        } else if (!strcmp(argument, "--exit-with-client")) {
-            options->exit_with_client = 1;
-        } else {
-            fprintf(stderr, "usage: compositor [--runtime-dir DIR] [--socket NAME] [--background 0xRRGGBB] "
-                            "[--display NAME] [--xkb-root DIR] [--repeat RATE,DELAY] [--exit-with-client] "
-                            "[-- CLIENT [ARGS...]]\n");
+        int taken = 1; /* the option used the next argument */
+        if (!strcmp(argument, "--exit-with-client")) {
+            options->local = options->exit_with_client = 1;
+            taken = 0;
+        } else if (!strcmp(argument, "--trace")) {
+            options->trace = 1;
+            taken = 0;
+        } else if (!value) {
+            return -1;
+        } else if (!strcmp(argument, "--runtime-dir")) {
+            options->local = 1;
+            options->runtime_dir = value;
+        } else if (!strcmp(argument, "--socket")) {
+            options->local = 1;
+            options->socket_name = value;
+        } else if (!strcmp(argument, "--session-dir")) {
+            options->session = 1;
+            options->session_dir = value;
+        } else if (!strcmp(argument, "--seatd")) {
+            options->session = 1;
+            options->seatd_path = strcmp(value, "none") ? value : NULL;
+        } else if (!strcmp(argument, "--control-uid") && !number(value, UINT32_MAX - 1u, &options->control_uid)) {
+            options->session = 1;
+        } else if (!strcmp(argument, "--idle-period") && !number(value, 86400, &options->idle_period)) {
+            options->session = 1;
+        } else if (!strcmp(argument, "--background")) {
+            options->background_set = 1;
+            options->background = (uint32_t)strtoul(value, NULL, 0) & 0x00ffffffu;
+        } else if (!strcmp(argument, "--display")) {
+            options->display = value;
+        } else if (!strcmp(argument, "--xkb-root")) {
+            options->xkb_root = value;
+        } else if (strcmp(argument, "--repeat") ||
+                   sscanf(value, "%d,%d", &options->repeat_rate, &options->repeat_delay) != 2 ||
+                   options->repeat_rate < 0 || options->repeat_delay < 0) {
             return -1;
         }
+        index += taken;
     }
+    if (!options->background_set)
+        options->background = options->local ? 0x00203040u : OK_THEME_INK;
+    return options->local && options->session ? -1 : 0;
+}
+
+/* PID1's readiness descriptor: -1 without one, -2 when it is not valid. */
+static int ready_descriptor(void)
+{
+    const char *value = getenv("OK_SERVICE_READY_FD");
+    uint32_t descriptor;
+    if (!value)
+        return -1;
+    if (number(value, 31, &descriptor) != 0 || descriptor < 3)
+        return -2;
+    unsetenv("OK_SERVICE_READY_FD");
+    return (int)descriptor;
+}
+
+static int notify_ready(int descriptor)
+{
+    if (descriptor < 0)
+        return 0;
+    ssize_t count;
+    do
+        count = write(descriptor, "R", 1);
+    while (count < 0 && errno == EINTR);
+    close(descriptor);
+    return count == 1 ? 0 : -1;
+}
+
+static int start_local(struct comp_server *server, const struct options *options)
+{
+    if (wl_display_add_socket(server->display, options->socket_name) != 0)
+        return fail("add-socket", errno);
+    comp_log("OK_COMPOSITOR ready socket=%s/%s output=%s mode=%ux%u devices=%u\n", options->runtime_dir,
+             options->socket_name, server->output_name, server->width, server->height, server->device_count);
+    if (options->client_argv && comp_launch_client(server, options->client_argv) != 0)
+        return fail("client-fork", errno);
     return 0;
 }
 
 int main(int argc, char **argv)
 {
     struct options options;
-    if (parse(argc, argv, &options) != 0)
+    if (parse(argc, argv, &options) != 0) {
+        fprintf(stderr, "usage: compositor [--session-dir DIR] [--seatd PATH|none] [--control-uid U] "
+                        "[--idle-period SECONDS] [--trace] [COMMON]\n"
+                        "       compositor [--runtime-dir DIR] [--socket NAME] [--exit-with-client] [COMMON] "
+                        "[-- CLIENT [ARGS...]]\n"
+                        "COMMON: [--background 0xRRGGBB] [--display NAME] [--xkb-root DIR] [--repeat RATE,DELAY]\n");
         return 2;
+    }
     if (options.exit_with_client && !options.client_argv)
         return fail("exit-with-client-needs-client", EINVAL);
+    const int ready = options.local ? -1 : ready_descriptor();
+    if (ready == -2)
+        return fail("ready-descriptor", EINVAL);
+    if (ready >= 0)
+        fcntl(ready, F_SETFD, FD_CLOEXEC);
     signal(SIGPIPE, SIG_IGN);
     static struct comp_server server;
+    comp_tracing = options.local || options.trace;
     server.background = options.background;
     server.exit_with_client = options.exit_with_client;
     server.requested_display = options.display;
     server.xkb_root = options.xkb_root;
     server.seat.repeat_rate = options.repeat_rate;
     server.seat.repeat_delay = options.repeat_delay;
+    server.session_dir = options.session_dir;
+    server.seatd_path = options.local ? NULL : options.seatd_path;
+    server.control_uid = options.control_uid;
+    server.idle_period_ms = options.local ? 0 : options.idle_period * 1000u;
     pixman_region32_init(&server.damage);
     wl_list_init(&server.surfaces);
-    wl_list_init(&server.stack);
     wl_list_init(&server.presenting);
-    comp_selection_init(&server.selection);
-    if (mkdir(options.runtime_dir, 0700) != 0 && errno != EEXIST)
-        return fail("runtime-dir", errno);
-    if (setenv("XDG_RUNTIME_DIR", options.runtime_dir, 1) != 0 ||
-        setenv("WAYLAND_DISPLAY", options.socket_name, 1) != 0)
-        return fail("environment", errno);
+    if (options.local) {
+        if (mkdir(options.runtime_dir, 0700) != 0 && errno != EEXIST)
+            return fail("runtime-dir", errno);
+        if (setenv("XDG_RUNTIME_DIR", options.runtime_dir, 1) != 0 ||
+            setenv("WAYLAND_DISPLAY", options.socket_name, 1) != 0)
+            return fail("environment", errno);
+    }
     server.display = wl_display_create();
     if (!server.display)
         return fail("display-create", errno);
     server.loop = wl_display_get_event_loop(server.display);
-    /* The keymap first (no lease is taken when it cannot be built), then the
-     * seat before any global: wl_output and wl_seat describe it. */
+    /* The keymap first (nothing is opened when it cannot be built), then the
+     * devices before any global: wl_output and wl_seat describe them. */
     if (comp_seat_keymap_init(&server) != 0)
         return 1;
     if (backend_open(&server) != 0)
@@ -320,37 +319,36 @@ int main(int argc, char **argv)
     if (!server.frame || !server.scene)
         return fail("frame-image", ENOMEM);
     if (comp_cursor_init(&server) != 0)
-        return 1;
+        return fail("cursor-image", ENOMEM);
     if (wl_display_init_shm(server.display) != 0)
         return fail("shm-init", errno);
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
-        comp_seat_init(&server) || comp_data_device_init(&server) ||
-        !wl_global_create(server.display, &wl_output_interface, 3, &server, bind_output))
+        comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server) ||
+        comp_output_init(&server))
         return fail("globals", ENOMEM);
-    /* libwayland's signal source is a signalfd, its timer a timerfd. */
-    server.sigchld_source = wl_event_loop_add_signal(server.loop, SIGCHLD, child_signal, &server);
-    if (!server.sigchld_source)
-        return fail("sigchld-source", errno);
-    server.present_watchdog = wl_event_loop_add_timer(server.loop, present_watchdog, &server);
-    server.reap_timeout = wl_event_loop_add_timer(server.loop, reap_timeout, &server);
-    if (!server.present_watchdog || !server.reap_timeout)
-        return fail("timer-source", errno);
-    if (wl_display_add_socket(server.display, options.socket_name) != 0)
-        return fail("add-socket", errno);
-    comp_log("OK_COMPOSITOR ready socket=%s/%s output=%s mode=%ux%u devices=%u\n", options.runtime_dir,
-             options.socket_name, server.output_name, server.width, server.height, server.device_count);
-    if (options.client_argv) {
-        server.client_destroy.notify = client_created;
-        wl_display_add_client_created_listener(server.display, &server.client_destroy);
-        server.client_pid = spawn_client(options.client_argv);
-        if (server.client_pid < 0)
-            return fail("client-fork", errno);
-        comp_log("OK_COMPOSITOR client=spawned pid=%d\n", (int)server.client_pid);
+    if (comp_launch_init(&server) != 0 || comp_session_init(&server) != 0)
+        return fail("event-sources", errno);
+    if (options.local) {
+        server.local = comp_session_create(&server, COMP_SESSION_LOCAL, 0, geteuid(), NULL);
+        if (!server.local)
+            return fail("session", errno);
+    } else if (comp_control_init(&server) != 0) {
+        return fail("control-socket", errno);
     }
-    /* The first frame: the background, before any client maps. */
-    comp_damage_rect(&server, 0, 0, (int)server.width, (int)server.height);
+    /* The seat; the first frame is the background, before any client maps. */
+    if (comp_seat_client_init(&server) != 0)
+        return 1;
+    if (options.local) {
+        if (start_local(&server, &options) != 0)
+            return 1;
+    } else {
+        comp_log("OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n", server.session_dir,
+                 server.output_name, server.width, server.height, server.device_count);
+        if (notify_ready(ready) != 0)
+            return fail("ready-notify", errno);
+    }
     while (!server.quit) {
-        if (server.repaint_needed && !server.present_pending) {
+        if (server.lease_held && server.repaint_needed && !server.present_pending) {
             comp_repaint(&server);
             if (server.present_pending)
                 wl_event_source_timer_update(server.present_watchdog, 1000);
@@ -363,25 +361,16 @@ int main(int argc, char **argv)
             break;
         }
     }
-    int client_exit = -1;
-    if (server.client_pid > 0) {
-        if (server.client)
-            wl_client_destroy(server.client);
-        int status = server.client_status;
-        if (!server.client_reaped) {
-            pid_t reaped;
-            do {
-                reaped = waitpid(server.client_pid, &status, 0);
-            } while (reaped < 0 && errno == EINTR);
-            if (reaped != server.client_pid)
-                status = 128 << 8;
-        }
-        client_exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
-    }
+    int client_exit = comp_launch_finish(&server);
+    comp_control_fini(&server);
     wl_display_destroy_clients(server.display);
+    comp_session_fini(&server);
+    comp_seat_client_fini(&server);
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
     wl_event_source_remove(server.sigchld_source);
+    wl_event_source_remove(server.sigterm_source);
+    wl_event_source_remove(server.sigint_source);
     pixman_image_unref(server.frame);
     pixman_image_unref(server.scene);
     free(server.scene_pixels);
