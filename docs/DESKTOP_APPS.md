@@ -359,6 +359,7 @@ python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --font
 python3 scripts/test_desktop_apps.py --arch A --qemu QEMU --kernel build/A/debug/distro/kernel.bin \
     --rootfs build/A/debug/rootfs.ext4.img --reference REFERENCE --out OUT [--native-profile]
 python3 scripts/test_input_method.py ...   # the same arguments: Chinese typed in wledit, saved, a power cut
+python3 scripts/test_input_method_lock.py --package COMPOSITOR_BUILD/stage ...   # no --reference: a locked session and the input method
 xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --output=OUT2 [--sanitize]
 ```
 

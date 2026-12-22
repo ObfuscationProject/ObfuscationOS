@@ -40,7 +40,8 @@ Increments:
    libwayland-server, pixman, libxkbcommon, xdg-shell, xdg-decoration
         |  /run/wayland/greeter, /run/wayland/session-N
  clients     (static musl, Linux)     the greeter, the desktop, applications
-                                      apps/wlprobe, wlgrow, wlshell (test clients)
+                                      apps/wlprobe, wlgrow, wlshell, and
+                                      tests/compositor/text_client.c (test clients)
 ```
 
 Without arguments the compositor is the session mode described below. Any of
@@ -340,7 +341,12 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   `pin` or its hints hold `hidden_text` or `sensitive_data`: then the engine
   is not told and the keys go to the application.
 - One engine per session. While a text input is active its keyboard grab gets
-  the keys; the release of a key goes where its press went. The keys it does
+  the keys; the release of a key goes where its press went, to the engine
+  first when it gave the press back. The grab hears of modifiers only while a
+  text input is active, and no key, release or modifier of the lock screen
+  ever: `tests/compositor/hosted_lock_input.py` and
+  `scripts/test_input_method_lock.py` lock a session with a composition in
+  the grab, then with a hostile engine. The keys it does
   not use come back through its virtual keyboard; no other client may create
   one. When the engine exits, its preedit is withdrawn and the keys go to the
   application again. An engine that hangs without exiting keeps the keys of
