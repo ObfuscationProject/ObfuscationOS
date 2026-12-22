@@ -600,8 +600,10 @@ def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
 def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     """wltasks over real processes of this test, named by a directory of links
     into /proc so that it neither sees nor can end any other: one ends when
-    asked, one only when forced, and PID 1 is refused."""
+    asked, one only when forced, and PID 1 is refused. The window is Chinese."""
     work.mkdir(parents=True)
+    (work / "settings.conf").write_text("locale = zh\n")
+    env = dict(env, OKGUI_SETTINGS=str(work / "settings.conf"))
     proc = work / "proc"
     proc.mkdir()
     for name in ("stat", "meminfo", "uptime", "1"):

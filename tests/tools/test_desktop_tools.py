@@ -251,13 +251,13 @@ class MarkerTests(unittest.TestCase):
             ds.editor_script(ready + "OK_EDIT ev=1 paste=- bytes=9000 fnv=0x00000001\n")
 
     def test_tasks_script(self):
-        text = ("OK_TASKS ready window=600x452 font=14 interval=2000 title=5461736b73\n"
+        text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"
                 "OK_TASKS ev=1 sample=54203120\n"
                 "OK_TASKS frame=1 events=1 tasks=2 shown=1 selected=7 step=0 focus=1 digest=0x00000011\n"
                 "OK_TASKS ev=2 key=28 mods=0 pressed=1\n"
                 "OK_TASKS io=kill pid=7 signal=15 result=1\n")
         script, summary = ds.app_script(text, "OK_TASKS")
-        self.assertEqual(script, ["tasks 600 452 14 5461736b73", "sample 54203120", "frame 1 1 00000011 1", "key 28 0 1",
+        self.assertEqual(script, ["tasks 600 452 14 5461736b73", "language 1", "sample 54203120", "frame 1 1 00000011 1", "key 28 0 1",
                                   "op 1"])
         self.assertEqual(summary["io"], [{"op": "kill", "pid": 7, "signal": 15, "result": 1}])
         self.assertEqual(ds.client_digests(text), {"00000011"})

@@ -102,7 +102,7 @@ class Sessiond(threading.Thread):
         runtime.mkdir(mode=0o700)
         self.leader = self.session.spawn(
             "desktop", ["wldesktop", "--sessiond", str(self.path), "--entries", str(self.session.entries),
-                        "--net-state", str(self.session.net)],
+                        "--net-state", str(self.session.net), "--input-method", str(self.session.engine)],
             {"WAYLAND_DISPLAY": reply.split("display=")[1], "OK_SESSION_ID": str(number),
              "XDG_RUNTIME_DIR": str(runtime), "HOME": str(self.session.home)})
         threading.Thread(target=self.follow, args=(number, self.leader), daemon=True).start()
@@ -228,6 +228,9 @@ class Session(shell.PanelDriver):
         self.write_entry("settings", f"{args.desktop}/stage/bin/wlsettings {fonts}", "settings", 44)
         self.write_entry("fails", "/bin/false", "recovery", 50)
         (self.entries / "broken.desktop").write_text("[Desktop Entry]\nName=x\n")
+        self.engine = work / "engine.sh"  # started with the desktop, ended with it
+        self.engine.write_text("#!/bin/sh\nexec sleep 3600\n")
+        self.engine.chmod(0o755)
         os.mkfifo(work / "input")
         self.fifo = os.open(work / "input", os.O_RDWR | os.O_NONBLOCK)
         self.files: dict[str, Path] = {}
@@ -406,6 +409,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until("desktop", r"OK_DESKTOP ready output=%dx%d entries=7 skipped=1 session=1" % mode, "the desktop")
     s.until("desktop", r"frame=1 surface=panel", "the panel")
     s.until("compositor", r"shown=user id=1", "the session on the screen")
+    s.until("desktop", r"start=input-method pid=\d+ result=0", "the input method's engine")
     s.screen("desktop-empty", {"background": (0, 0), "panel": (0, 0)}, [])
 
     # The launcher: open and close with the pointer, choose with keys.
@@ -428,6 +432,22 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.type("echo $OK_SESSION_ID$((40+2))")
     s.tap("ret")
     s.until("desktop", r"OK_TERM row=\d+ text=313432 ", "the terminal's output in the session")
+    # Key repeat: a tap acts once although the compositor stands still past the
+    # repeat delay before it reads the release; a held key repeats.
+    before = s.count("desktop", r"^OK_TERM key=45 ")
+    s.send(f"key {ds.EVDEV['x']} 1")
+    s.until("desktop", r"^OK_TERM key=45 ", "the key", before + 1)
+    s.compositor.send_signal(signal.SIGSTOP)
+    s.send(f"key {ds.EVDEV['x']} 0")
+    time.sleep(1.5)
+    s.compositor.send_signal(signal.SIGCONT)
+    s.settle(1.0)
+    if s.count("desktop", r"^OK_TERM key=45 ") != before + 1:
+        raise AssertionError("a tap repeated while the compositor was late")
+    s.send(f"key {ds.EVDEV['x']} 1")
+    s.until("desktop", r"^OK_TERM key=45 ", "the held key repeats", before + 5)
+    s.send(f"key {ds.EVDEV['x']} 0")
+    s.settle()
     s.press_panel("menu")
     s.until("desktop", r"open=menu", "the launcher", 3)
     s.settle()
@@ -539,12 +559,13 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.settle()
     s.tap("tab")
     s.tap("ret")
-    s.until("desktop", r"OK_DESKTOP exit=0 programs=1", "the end of the session")
+    s.until("desktop", r"OK_DESKTOP exit=0 programs=2", "the end of the session")
     if not d.ended.wait(20) or d.leader.returncode != 0:
         raise AssertionError("the leader did not end with status 0")
-    terminal = int(re.search(r"start=terminal pid=(\d+)", s.text("desktop")).group(1))
-    if Path(f"/proc/{terminal}").exists():
-        raise AssertionError("a program outlived the session")
+    for name in ("terminal", "input-method"):
+        pid = int(re.search(rf"start={name} pid=(\d+)", s.text("desktop")).group(1))
+        if Path(f"/proc/{pid}").exists():
+            raise AssertionError(f"{name} outlived the session")
 
     # The same greeter logs in again, then shuts down.
     s.until("greeter", r"mode=login message=none .*users=1 ", "the login screen")

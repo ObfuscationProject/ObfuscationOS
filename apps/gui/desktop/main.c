@@ -5,6 +5,9 @@
  * power menu. It starts programs, reaps them, and ends them with itself.
  *
  *   wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH]
+ *             [--input-method PATH]
+ *
+ * It starts the input method's engine once, when the image has one.
  *
  * SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
  * then SIGKILL; exit status 0. A program that fails or dies becomes a notice.
@@ -14,8 +17,7 @@
  *   OK_DESKTOP skip=FILE
  *   OK_DESKTOP frame=F surface=NAME size=WxH digest=0x... locale=L style=S STATE
  *   OK_DESKTOP open=menu|power|confirm|notice / close=...
- *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S (the
- *     input method, /bin/wlime, has the ID wlime)
+ *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S
  *   OK_DESKTOP request=lock|logout|reboot|shutdown result=ok|CODE
  *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
  */
@@ -42,6 +44,9 @@
 #include "shell.h"
 
 #define NOTICE_SECONDS 6
+#define INPUT_METHOD "/bin/wlime"
+#define INPUT_METHOD_ENTRY DK_MAX_ENTRIES /* its place in the program table: no launcher entry */
+#define INPUT_METHOD_PRESENT 3            /* its exit status when the session already has an engine */
 #define STOP_GRACE_MS 2000
 
 enum { SURFACE_BACKGROUND, SURFACE_PANEL, SURFACE_MENU, SURFACE_POWER, SURFACE_CONFIRM, SURFACE_NOTICE, SURFACES };
@@ -77,6 +82,7 @@ struct desktop {
     unsigned session;
     struct sc_call call;
     pg_table programs;
+    const char *input_method;
     int im_listen, im_fd;
     char im_path[108], im_line[96];
     size_t im_used;
@@ -278,48 +284,34 @@ static void notify(struct desktop *d, const char *title, const char *body)
 
 /* ---- programs ----------------------------------------------------------------------- */
 
+static const char *program_id(const struct desktop *d, int entry)
+{
+    return entry == INPUT_METHOD_ENTRY ? "input-method" : entry >= 0 && entry < d->entry_count ? d->entries[entry].id : "-";
+}
+
 static void program_failed(struct desktop *d, int entry, const char *en, const char *zh, int code)
 {
     char body[160];
-    const dk_entry *what = entry >= 0 && entry < d->entry_count ? &d->entries[entry] : NULL;
-    if (!what)
+    if (entry < 0)
         return;
     snprintf(body, sizeof(body), gui_names_locale() == GUI_LOCALE_ZH ? zh : en, code);
-    notify(d, gui_display_name(what->name_key, what->id), body);
+    notify(d, entry == INPUT_METHOD_ENTRY ? gui_text("Input method", "输入法")
+              : gui_display_name(d->entries[entry].name_key, d->entries[entry].id), body);
 }
 
 static void start_program(struct desktop *d, int entry)
 {
-    char buffer[256], *argv[16];
+    char buffer[256], *argv[16] = {(char *)d->input_method};
     pg_child *child = NULL;
     errno = EINVAL;
-    if (dk_entry_argv(&d->entries[entry], buffer, sizeof(buffer), argv, 16) > 0)
+    if (entry == INPUT_METHOD_ENTRY || dk_entry_argv(&d->entries[entry], buffer, sizeof(buffer), argv, 16) > 0)
         child = pg_start(&d->programs, entry, argv, getenv("HOME"));
     if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN)) {
         int error = errno;
-        gui_report("OK_DESKTOP start=%s pid=0 result=%d\n", d->entries[entry].id, error);
+        gui_report("OK_DESKTOP start=%s pid=0 result=%d\n", program_id(d, entry), error);
         if (!child)
             program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
     }
-}
-
-/* The session's input method (docs/plans/DESKTOP_CONTRACT.md): a program of the
- * table without an entry. An image without it has none. */
-#define ENTRY_IM (-2)
-
-static void start_input_method(struct desktop *d)
-{
-    char *argv[] = {"/bin/wlime", NULL};
-    if (access(argv[0], X_OK))
-        return;
-    pg_child *child = pg_start(&d->programs, ENTRY_IM, argv, getenv("HOME"));
-    if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN))
-        gui_report("OK_DESKTOP start=wlime pid=0 result=%d\n", errno);
-}
-
-static const char *entry_id(const struct desktop *d, int entry)
-{
-    return entry >= 0 ? d->entries[entry].id : entry == ENTRY_IM ? "wlime" : "-";
 }
 
 /* The exec pipe of a program: 1 when it runs. */
@@ -327,7 +319,7 @@ static int started(struct desktop *d, int fd, int entry, pid_t pid)
 {
     gui_shell_unwatch(d->shell, fd);
     int error = pg_exec_result(fd);
-    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", entry_id(d, entry), (int)pid, error);
+    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", program_id(d, entry), (int)pid, error);
     if (error)
         program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
     return !error;
@@ -354,13 +346,12 @@ static void reap(struct desktop *d)
     while (pg_reap(&d->programs, &pid, &entry, &status, &fd)) {
         if (fd >= 0 && !started(d, fd, entry, pid)) /* it ended before the pipe was read */
             entry = -1;
-        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, entry_id(d, entry), status);
-        if (entry == ENTRY_IM && status)
-            notify(d, gui_text("Input method", "输入法"), gui_text("It stopped. Log in again to type Chinese.", "输入法停止了，重新登录后才能输入中文。"));
+        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
         if (WIFSIGNALED(status))
             program_failed(d, entry, "It stopped unexpectedly (signal %d).", "意外停止了（信号 %d）。",
                            WTERMSIG(status));
-        else if (WEXITSTATUS(status))
+        else if (WEXITSTATUS(status) &&
+                 (entry != INPUT_METHOD_ENTRY || WEXITSTATUS(status) != INPUT_METHOD_PRESENT))
             program_failed(d, entry, "It ended with an error (%d).", "出错退出了（%d）。", WEXITSTATUS(status));
     }
 }
@@ -844,14 +835,17 @@ int main(int argc, char **argv)
     const char *font_dir = NULL, *entries = DK_ENTRIES_DIR, *session = getenv("OK_SESSION_ID");
     d.sessiond = SC_PATH;
     d.net_path = "/run/netd/state";
+    d.input_method = INPUT_METHOD;
     d.call.fd = d.im_fd = d.im_listen = -1;
     for (int index = 1; index < argc; ++index) {
         const char **target = !strcmp(argv[index], "--sessiond") ? &d.sessiond
                               : !strcmp(argv[index], "--font-dir") ? &font_dir
                               : !strcmp(argv[index], "--entries") ? &entries
-                              : !strcmp(argv[index], "--net-state") ? &d.net_path : NULL;
+                              : !strcmp(argv[index], "--net-state") ? &d.net_path
+                              : !strcmp(argv[index], "--input-method") ? &d.input_method : NULL;
         if (!target || index + 1 >= argc) {
-            fprintf(stderr, "usage: wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH]\n");
+            fprintf(stderr, "usage: wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH] "
+                            "[--input-method PATH]\n");
             return 2;
         }
         *target = argv[++index];
@@ -893,12 +887,11 @@ int main(int argc, char **argv)
         return fail("surfaces");
     gui_report("OK_DESKTOP ready output=%dx%d entries=%d skipped=%d session=%u\n", width, height, d.entry_count,
                skipped, d.session);
-    start_input_method(&d);
     gui_shell_set_timer(d.shell, 1000);
+    if (!access(d.input_method, X_OK))
+        start_program(&d, INPUT_METHOD_ENTRY);
     int status = gui_shell_run(d.shell);
-    int programs = 0; /* the user's, without the input method */
-    for (int index = 0; index < d.programs.count; ++index)
-        programs += d.programs.children[index].entry != ENTRY_IM;
+    int programs = d.programs.count;
     pg_stop_all(&d.programs, STOP_GRACE_MS);
     drop_call(&d);
     im_drop(&d);

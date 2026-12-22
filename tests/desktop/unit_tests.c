@@ -1578,6 +1578,15 @@ static void test_tasks(gui_fontset *fonts)
     tasks_text(&app, "T 2400 300 2400 65536 40000\nP 12 1 1000 R 1 2390 0 100 tab other\n");
     CHECK(app.step == TASKS_IDLE && strstr(app.message, "has ended") && gui_focused(&app.ui) == app.list);
 
+    /* In Chinese. */
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    tasks_text(&app, "T 2500 300 2400 65536 40000\nP 12 1 1000 R 1 2390 0 100 tab other\n");
+    app.selected = 12;
+    tasks_press(&app, DELETE, 0);
+    CHECK(!strcmp(app.message, "结束 other（12）？没保存的内容会丢失。") && strstr(app.status->text, "1 个任务"));
+    tasks_press(&app, ESC, 0);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+
     /* More processes than rows; scrolling follows the selection. */
     static char many[TASKS_MAX * 64];
     size_t used = 0;

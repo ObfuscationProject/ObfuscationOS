@@ -239,7 +239,7 @@ def log_out(g: Guest) -> None:
     if g.count(r"^OK_DESKTOP request=logout"):
         raise RuntimeError("Enter alone confirmed the log out")
     power(g, 1, "log out", True)
-    g.expect(r"^OK_DESKTOP exit=0 programs=1", "the end of the session")
+    g.expect(r"^OK_DESKTOP exit=0 programs=[12]", "the end of the session")
     g.expect(r"mode=login message=none .*users=1 ", "the login screen")
     g.screen("login", {"greeter": (0, 0)}, [f"users {USER}", "dots 0 0"])
 

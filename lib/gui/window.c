@@ -52,6 +52,7 @@ struct gui_window {
     uint32_t pending_digest;
     uint32_t mods;
     gui_repeat repeat;
+    struct gui_pace pace;
     int pointer_x, pointer_y;
     int left_down;
     int clicks, click_x, click_y;
@@ -527,6 +528,7 @@ int gui_window_run(gui_window *window)
         struct pollfd fds[1 + MAX_WATCHED + GUI_CLIP_POLLS];
         fds[0].fd = wl_display_get_fd(window->display);
         fds[0].events = POLLIN;
+        gui_pace_ask(&window->pace, window->display, &window->repeat);
         if (wl_display_flush(window->display) < 0) {
             if (errno != EAGAIN) {
                 wl_display_cancel_read(window->display);
@@ -547,7 +549,7 @@ int gui_window_run(gui_window *window)
                              (window->timer_due.tv_nsec - now.tv_nsec) / 1000000LL;
             timeout = left < 0 ? 0 : left > 60000 ? 60000 : (int)left;
         }
-        int repeat = gui_repeat_timeout(&window->repeat, gui_now_ms());
+        int repeat = gui_pace_timeout(&window->pace, &window->repeat);
         if (repeat >= 0 && (timeout < 0 || repeat < timeout))
             timeout = repeat;
         int clip_count = gui_clip_prepare(window->clip, fds + 1 + count, &timeout);
@@ -566,10 +568,9 @@ int gui_window_run(gui_window *window)
         }
         if (wl_display_dispatch_pending(window->display) < 0)
             return 1;
-        /* Only when nothing was left to read: after a slow handler the key's
-         * release may be waiting, and one tap must not act twice. */
         gui_key repeated;
-        if (!window->quit && !fds[0].revents && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
+        if (!window->quit && gui_pace_answered(&window->pace) &&
+            gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
             window->handlers.key)
             window->handlers.key(window->user, &repeated);
         if (!window->quit)
@@ -599,6 +600,7 @@ void gui_window_close(gui_window *window)
      * event: the callback proxy is destroyed here, not in frame_done. */
     if (window->frame_callback)
         wl_callback_destroy(window->frame_callback);
+    gui_pace_drop(&window->pace);
     if (window->toplevel)
         xdg_toplevel_destroy(window->toplevel);
     if (window->xdg_surface)

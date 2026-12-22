@@ -272,6 +272,8 @@ another process counts in both).
   decides in the end. Before a signal the start time is read again, so a
   reused PID is never hit.
 
+The window speaks the configured language, English or Chinese.
+
 The core (`tasks.c`) is pure; `tasks_io` carries the signal and a sample is
 text (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
 result=`, `frame=... tasks= shown= selected= step= focus= digest=`. A sample
