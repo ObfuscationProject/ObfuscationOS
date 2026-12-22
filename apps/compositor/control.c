@@ -374,15 +374,19 @@ void comp_control_suspended(struct comp_server *server)
 
 /* The directory must be this user's and nobody else's to write: names in it
  * are unlinked and trusted. */
-/* The kernel answers no Linux stat below /run (its RAM nodes keep no times).
- * Only the owner may change the mode, so a successful fchmod proves the owner
- * and leaves nothing writable by others. Root could change anybody's. */
+/* /run is a RAM filesystem, whose nodes the kernel does not stat for Linux
+ * programs (EOPNOTSUPP). Only its owner may change a node's mode, so for an
+ * unprivileged compositor a successful fchmod is the same check. */
 static int claim_directory(const char *path)
 {
+    if (geteuid() == 0) {
+        errno = EOPNOTSUPP; /* root may change anybody's */
+        return -1;
+    }
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0)
         return -1;
-    int result = geteuid() ? fchmod(fd, 0711) : 0, error = errno;
+    int result = fchmod(fd, 0711), error = errno;
     close(fd);
     errno = error;
     return result;

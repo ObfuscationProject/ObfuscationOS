@@ -55,22 +55,34 @@ SEALED = 'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 write
 class Guest(SeatGuest):
     """The console's root shell, and the records of the services beside it."""
 
+    logins_from = 0
+
     def wait(self, pattern: str, what: str, start: int = 0, timeout: float = 90) -> re.Match:
         match = super().wait(pattern, what, start, timeout)
+        if match.end() == len(match.string):  # possibly cut by the end of what has arrived
+            try:
+                super().wait(r'(?!)', 'more', start, 0.7)
+            except RuntimeError as error:
+                if 'timed out' not in str(error):
+                    raise
+            match = re.search(pattern, self.view(start))
         for bad in FAILURES:
             if bad in self.view():
                 raise RuntimeError(f'guest failure ({bad}) while waiting for {what}')
+        # Login gives up once on purpose: when its enrollment came too late.
+        if self.logins_from and 'login: unable to establish' in self.view(self.logins_from):
+            raise RuntimeError(f'login failed while waiting for {what}')
         return match
 
     def run(self, command: str, pattern: str, what: str, timeout: float = 90) -> re.Match:
         start = self.send(command)
-        match = self.wait(pattern, what, start, timeout)
+        self.wait(pattern, what, start, timeout)
         self.wait(r'oksh> ', 'the prompt', start, timeout)
-        return match
+        return re.search(pattern, self.view(start))
 
     def ask(self, uid: int, request: str, reply: str, timeout: float = 90) -> re.Match:
         return self.run(f'session-stand-in as {uid} {request}',
-                        rf'OK_STAND_IN name=session-stand-in reply (?:OKSESS1 )?{reply}\r?\n', f'{request} as {uid}: {reply}',
+                        rf'OK_STAND_IN name=session-stand-in reply (?:OKSESS1 )?{reply}(?![\w=-])', f'{request} as {uid}: {reply}',
                         timeout)
 
     def alive(self, *pids: int) -> dict[int, bool]:
@@ -195,6 +207,7 @@ def main() -> int:
             guest.send('intruder-secret')
             guest.wait(r'Login: ', 'the login prompt after the refused enrollment', start, enroll_s)
             step('console-enrollment-refused')
+            guest.logins_from = len(guest.serial)
 
             def console_login(password_prompt: int) -> None:
                 guest.wait(r'Password: ', 'the password prompt', password_prompt)
