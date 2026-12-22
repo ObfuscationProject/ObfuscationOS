@@ -10,7 +10,7 @@
 
 static const char *const mode_names[GR_MODES] = {"starting", "enroll", "login", "lock", "opening", "power"};
 static const char *const message_names[GR_MESSAGES] = {"none", "denied", "no-service", "refused",
-                                                       "bad-name", "empty", "mismatch", "power-failed"};
+                                                       "bad-name", "empty", "mismatch", "power-failed", "name-taken", "busy"};
 
 static void layout(gr_app *app);
 
@@ -112,7 +112,13 @@ void gr_reply(gr_app *app, const struct sc_reply *reply)
         return;
     }
     if (reply->kind == SC_ERROR) {
-        failed(app, !strcmp(reply->text, "denied") ? GR_DENIED : GR_REFUSED);
+        if (app->running == SC_ENROLL && !strcmp(reply->text, "configured")) {
+            gr_begin(app, 0, 0, NULL); /* an account came from elsewhere: log in */
+            return;
+        }
+        failed(app, !strcmp(reply->text, "denied") ? GR_DENIED
+                    : !strcmp(reply->text, "name") ? GR_NAME_TAKEN
+                    : !strcmp(reply->text, "busy") ? GR_BUSY : GR_REFUSED);
         return;
     }
     switch (app->running) {
@@ -398,7 +404,7 @@ static void layout(gr_app *app)
                                     submit, app);
         if (go)
             go->primary = 1;
-        first = app->mode == GR_ENROLL && !app->name[0] ? app->name_entry : app->secret_field;
+        first = app->mode == GR_ENROLL && (!app->name[0] || app->message == GR_NAME_TAKEN) ? app->name_entry : app->secret_field;
     } else if (app->confirm && !app->busy) {
         int half = (width - 12) / 2;
         first = gui_button(ui, x, y + 8, half, FIELD, gui_text("Cancel", "取消"), power_no, app);
@@ -620,6 +626,8 @@ static const char *message_text(const gr_app *app)
                                       "只能用小写字母、数字、_ 和 -，以字母开头。");
     case GR_EMPTY: return gui_text("Enter a password.", "请输入口令。");
     case GR_MISMATCH: return gui_text("The two passwords differ.", "两次输入的口令不一样。");
+    case GR_NAME_TAKEN: return gui_text("This name is not available.", "这个名字不能用。");
+    case GR_BUSY: return gui_text("Still busy. Try again in a moment.", "正忙，请稍后再试。");
     case GR_POWER_FAILED: return gui_text("That did not work.", "没有成功。");
     default: return "";
     }

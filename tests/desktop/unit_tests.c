@@ -1346,7 +1346,11 @@ static void test_prefs(gui_fontset *fonts)
 {
     static prefs_app app;
     prefs_io io = {.save = fake_prefs_save};
-    CHECK(prefs_init(&app, fonts, NULL, &io, 440, 420) == 0);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    CHECK(prefs_init(&app, fonts, NULL, &io, 440, 420) == 0 && !strcmp(app.done->text, "完成"));
+    prefs_free(&app);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    CHECK(prefs_init(&app, fonts, NULL, &io, 440, 420) == 0 && !strcmp(app.done->text, "Done"));
     /* 正常名 (plain) is selected before any stored choice. */
     CHECK(app.plain == 1 && app.names->selected == 1 && prefs_title(&app) == NULL);
     prefs_titles(&app, "Upsettings", "Settings");

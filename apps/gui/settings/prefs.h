@@ -27,6 +27,7 @@ typedef struct prefs_app {
     int width, height;
     gui_widget *names, *language, *wallpaper, *done, *status;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
+    int chinese; /* the window's own language, fixed when it opens */
     /* The window title in each style (fun, plain); empty: no retitle. */
     char titles[2][128];
     int retitled; /* the style changed the title: the caller retitles the window */
