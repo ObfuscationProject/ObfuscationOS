@@ -14,6 +14,7 @@
  * frame's title bar moves its window, its bottom-right corner resizes it and
  * its close box sends xdg_toplevel.close. The cursor is the client's
  * wl_pointer.set_cursor surface over its windows, else the built-in arrow.
+ * While a button is down the surface that got the press keeps the pointer.
  * Absolute devices (tablets) and touch are not routed yet.
  */
 #define _GNU_SOURCE
@@ -56,6 +57,15 @@ static int same_client(struct wl_resource *resource, struct comp_surface *surfac
 static uint32_t next_serial(struct comp_server *server)
 {
     return wl_display_next_serial(server->display);
+}
+
+/* The serial of an input event sent to the surface's client, which may set
+ * the clipboard with it (data_device.c). */
+static uint32_t input_serial(struct comp_server *server, struct comp_surface *surface)
+{
+    uint32_t serial = next_serial(server);
+    comp_selection_input_serial(&server->selection, wl_resource_get_client(surface->resource), serial);
+    return serial;
 }
 
 static uint32_t bytes_digest(const char *data, size_t size)
@@ -152,7 +162,7 @@ static void keyboard_send_enter(struct wl_resource *keyboard, struct comp_server
 {
     struct wl_array keys;
     wl_array_init(&keys);
-    uint32_t serial = next_serial(server);
+    uint32_t serial = input_serial(server, surface);
     wl_keyboard_send_enter(keyboard, serial, surface->resource, &keys);
     wl_array_release(&keys);
     send_modifiers(server, keyboard, serial);
@@ -176,6 +186,7 @@ void comp_seat_focus_keyboard(struct comp_server *server, struct comp_surface *s
     seat->keyboard_focus = surface;
     if (previous)
         comp_xdg_set_activated(previous, 0);
+    comp_selection_focus(&server->selection, surface ? wl_resource_get_client(surface->resource) : NULL);
     if (surface) {
         wl_resource_for_each(keyboard, &seat->keyboards)
         {
@@ -216,6 +227,10 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
     /* A server-side frame is the compositor's: no client focus there. */
     if (under && (sx < 0 || sy < 0 || sx >= under->width || sy >= under->height))
         under = NULL;
+    /* The implicit grab: from a press to the last release the surface that
+     * got the press keeps the pointer, so a drag may leave its window. */
+    if (seat->buttons_down && seat->pointer_focus)
+        under = seat->pointer_focus;
     wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->x : 0);
     wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->y : 0);
     struct wl_resource *pointer;
@@ -236,7 +251,7 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
             wl_resource_get_client(under->resource) != wl_resource_get_client(previous->resource))
             cursor_reset(server);
         if (under) {
-            uint32_t serial = next_serial(server);
+            uint32_t serial = input_serial(server, under);
             wl_resource_for_each(pointer, &seat->pointers)
             {
                 if (same_client(pointer, under)) {
@@ -263,8 +278,10 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
 void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *surface)
 {
     struct comp_seat *seat = &server->seat;
-    if (seat->keyboard_focus == surface)
+    if (seat->keyboard_focus == surface) {
         seat->keyboard_focus = NULL;
+        comp_selection_focus(&server->selection, NULL);
+    }
     if (seat->pointer_focus == surface)
         seat->pointer_focus = NULL;
     if (seat->grab_surface == surface) {
@@ -401,7 +418,7 @@ static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t 
              seat->keyboard_focus ? seat->keyboard_focus->id : 0, (unsigned)sym, seat->depressed);
     if (!seat->keyboard_focus)
         return;
-    uint32_t serial = next_serial(server);
+    uint32_t serial = input_serial(server, seat->keyboard_focus);
     struct wl_resource *keyboard;
     wl_resource_for_each(keyboard, &seat->keyboards)
     {
@@ -484,6 +501,7 @@ static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_
     }
     if (!focus)
         return;
+    comp_selection_input_serial(&server->selection, wl_resource_get_client(focus->resource), serial);
     struct wl_resource *pointer;
     wl_resource_for_each(pointer, &seat->pointers)
     {
@@ -492,6 +510,10 @@ static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_
             pointer_send_frame(pointer);
         }
     }
+    /* The end of the implicit grab: the pointer may be over another surface. */
+    int sx = 0, sy = 0;
+    if (!seat->buttons_down && comp_surface_at(server, px, py, &sx, &sy) != focus)
+        comp_seat_pointer_update(server, time_ms);
 }
 
 static wl_fixed_t clamp_fixed(wl_fixed_t value, uint32_t limit)

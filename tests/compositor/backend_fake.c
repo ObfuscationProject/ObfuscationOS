@@ -8,6 +8,7 @@
  *   COMPOSITOR_FAKE_MODE=WxH   display size (default 640x480)
  *   COMPOSITOR_FAKE_INPUT=PATH a FIFO of commands, one per line:
  *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke
+ *                              | withhold 0|1 (the clipboard, as a session lock does)
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's.
@@ -76,6 +77,8 @@ static void command(struct comp_server *server, const char *text)
     } else if (sscanf(text, "wheel %d", &a) == 1) {
         emit(server, COMP_EV_REL, COMP_REL_WHEEL, a);
         emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (sscanf(text, "withhold %d", &a) == 1) {
+        comp_selection_withhold(&server->selection, a);
     } else if (!strncmp(text, "revoke", 6)) {
         struct fake_event event = {2, fake.sequence};
         if (write(fake.events[1], &event, sizeof(event)) != (ssize_t)sizeof(event))

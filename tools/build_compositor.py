@@ -82,9 +82,11 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "compat/xfree86", "keycodes/aliases", "keycodes/evdev", "symbols/inet", "symbols/keypad", "symbols/pc",
               "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
-COMPOSITOR = [ROOT / "apps/compositor" / name for name in ("main.c", "surface.c", "xdg.c", "seat.c")]
+COMPOSITOR = [ROOT / "apps/compositor" / name for name in ("main.c", "surface.c", "xdg.c", "seat.c", "data_device.c")]
 SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
+# Hosted tests only: a raw wl_data_device client.
+CLIP_CLIENT = ROOT / "tests/compositor/clip_client.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h")] + \
@@ -363,6 +365,9 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
                                 system),
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
     }
+    if builder.host:
+        clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
+        programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
 
 
@@ -375,7 +380,7 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, *WLPROBE, *WLGROW, *APP_HEADERS, Path(__file__).resolve(),
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, *WLPROBE, *WLGROW, *APP_HEADERS, Path(__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 

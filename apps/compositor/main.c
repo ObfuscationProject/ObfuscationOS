@@ -29,6 +29,9 @@
  *   OK_COMPOSITOR toplevel=resize-requested surface=S width=W height=H; toplevel=sized surface=S width=W height=H
  *   OK_COMPOSITOR focus=keyboard surface=S | focus=pointer surface=S x=X y=Y
  *   OK_COMPOSITOR input=key code=C state=0|1 focus=S sym=0x... mods=0x... | input=button code=C state=0|1 focus=S x=X y=Y
+ *   OK_COMPOSITOR selection=set|offered pid=P types=N | selection=receive pid=P result=sent|dead-offer|type-not-offered
+ *   OK_COMPOSITOR selection=refused pid=P reason=serial|withheld | selection=cleared reason=R | selection=withheld|available
+ *   OK_COMPOSITOR drag=refused pid=P
  *   OK_COMPOSITOR content surface=S frame=N rect=X,Y,WxH digest=0x...
  *   OK_COMPOSITOR frame=N sequence=Q damage=X,Y,WxH rects=K damage_digest=0x... frame_digest=0x... pointer=X,Y
  *   OK_COMPOSITOR sigchld=signalfd pid=P status=S
@@ -291,6 +294,7 @@ int main(int argc, char **argv)
     wl_list_init(&server.surfaces);
     wl_list_init(&server.stack);
     wl_list_init(&server.presenting);
+    comp_selection_init(&server.selection);
     if (mkdir(options.runtime_dir, 0700) != 0 && errno != EEXIST)
         return fail("runtime-dir", errno);
     if (setenv("XDG_RUNTIME_DIR", options.runtime_dir, 1) != 0 ||
@@ -320,7 +324,8 @@ int main(int argc, char **argv)
     if (wl_display_init_shm(server.display) != 0)
         return fail("shm-init", errno);
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
-        comp_seat_init(&server) || !wl_global_create(server.display, &wl_output_interface, 3, &server, bind_output))
+        comp_seat_init(&server) || comp_data_device_init(&server) ||
+        !wl_global_create(server.display, &wl_output_interface, 3, &server, bind_output))
         return fail("globals", ENOMEM);
     /* libwayland's signal source is a signalfd, its timer a timerfd. */
     server.sigchld_source = wl_event_loop_add_signal(server.loop, SIGCHLD, child_signal, &server);
