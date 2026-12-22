@@ -65,7 +65,9 @@ in-memory display and scripted input) in the hosted model test.
 
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md) has the interfaces. Started by
 PID1 as the user `display` with no arguments, the compositor compiles the
-keymap, opens the devices (no lease yet), listens on `/run/wayland/control`,
+keymap, opens the devices (no lease yet), makes sure that `/run/wayland` is
+its own (by `fchmod`, which only the owner may do: the kernel does not `stat`
+RAM filesystem nodes for Linux programs), listens on `/run/wayland/control`,
 writes one byte to `OK_SERVICE_READY_FD` and connects to `seatd`. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
 (seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;
