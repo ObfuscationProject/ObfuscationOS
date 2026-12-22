@@ -71,8 +71,8 @@ class Session:
         self.keep = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
         full = dict(env, COMPOSITOR_FAKE_INPUT=str(self.fifo), COMPOSITOR_FAKE_DUMP=str(work / "dump"),
                     COMPOSITOR_FAKE_MODE=f"{MODE[0]}x{MODE[1]}")
-        self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--exit-with-client",
-                                         "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
+        self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root",
+                                         env["XKB_ROOT"], "--exit-with-client", "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
                                         cwd=work)
         self.output = bytearray()
 
@@ -123,6 +123,11 @@ class Session:
         for name, shift in ds.key_strokes(text):
             self.tap(name, "shift" if shift else None)
 
+    def move(self, x: int, y: int) -> None:
+        """The pointer to (x, y): into the corner, then out."""
+        os.write(self.keep, f"rel -9999 -9999\nrel {x} {y}\n".encode())
+        time.sleep(0.02)
+
     def finish(self, timeout: float = 30) -> int:
         try:
             code = self.process.wait(timeout=timeout)
@@ -137,6 +142,9 @@ class Session:
 
 
 def last_dump(session: Session) -> Path:
+    """The screen with the pointer out of the windows' way, in the corner."""
+    session.move(9998, 9998)
+    session.settle(0.3, "OK_COMPOSITOR ")
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
@@ -458,6 +466,7 @@ def main() -> int:
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
         env = {"PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
+               "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
                "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),
                "OKGUI_SETTINGS": str(out / "no-settings.conf")}
         compositor = out / "compositor/stage/bin/compositor"

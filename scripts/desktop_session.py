@@ -29,10 +29,11 @@ EDIT_LINE = re.compile(r"OK_EDIT (io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+
                        r"|wheel=(-?\d+) x=(-?\d+) y=(-?\d+))"
                        r"|frame=(\d+) events=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8}) dirty=(\d) focus=(\d)"
                        r" digest=0x([0-9a-f]{8}))\n")
-COMPOSITOR_FRAME = re.compile(r"OK_COMPOSITOR frame=(\d+) sequence=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
-                              r"rect_digest=0x([0-9a-f]{8}) frame_digest=0x([0-9a-f]{8})\n")
+# The pixels of one surface as the compositor put them on the screen.
+COMPOSITOR_CONTENT = re.compile(r"OK_COMPOSITOR content surface=(\d+) frame=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
+                                r"digest=0x([0-9a-f]{8})\n")
 MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_id=(\S+) x=(-?\d+) y=(-?\d+) "
-                    r"width=(\d+) height=(\d+)\n")
+                    r"width=(\d+) height=(\d+)(?: decoration=\w+)?\n")
 
 
 def sha256_file(path: Path) -> str:
@@ -169,12 +170,12 @@ def client_digests(text: str) -> set[str]:
 
 
 def compositor_matches(text: str, digests: set[str]) -> dict:
-    """The compositor's presented-window digests (it logs its first 64 frames
-    and every 600th) that equal a frame the client reported."""
-    frames = [m for m in COMPOSITOR_FRAME.finditer(text) if int(m.group(5))]
-    matched = [m for m in frames if m.group(7) in digests]
-    return {"logged": len(frames), "matched": len(matched),
-            "unmatched": [m.group(7) for m in frames if m.group(7) not in digests]}
+    """The digests of the windows the compositor drew that equal a frame a
+    client reported. A window drawn before its client's marker line arrived,
+    or partly outside the screen, may be unmatched."""
+    drawn = [m.group(7) for m in COMPOSITOR_CONTENT.finditer(text)]
+    return {"logged": len(drawn), "matched": len([d for d in drawn if d in digests]),
+            "unmatched": [d for d in drawn if d not in digests]}
 
 
 def compare_window(screen: tuple[int, int, bytes], reference: tuple[int, int, bytes], x: int, y: int) -> int:

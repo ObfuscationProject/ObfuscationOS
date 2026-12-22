@@ -137,7 +137,7 @@ TERMINAL = (
     "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0 "
     "title=506f736572\n"
     "OK_TERM pty offset=0 hex=2320\n"
-    "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
+    "OK_COMPOSITOR content surface=1 frame=3 rect=34,21,572x437 digest=0x0000abcd\n"
     "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 digest=0x0000abcd\n"
     "OK_TERM row=0 text=2320 wide=-\n"
     "OK_TERM pty offset=2 hex=e4b8ad41\n"
