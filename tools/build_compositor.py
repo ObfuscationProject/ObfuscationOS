@@ -49,8 +49,10 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import freetype_sources  # noqa: E402
+
 SCHEMA = 1
-PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config")
+PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype")
 BIG_ENDIAN = {"mips", "mips64", "ppc"}
 LP64 = {"x86_64", "aarch64", "rv64", "loongarch64", "mips64"}
 
@@ -82,14 +84,31 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "compat/xfree86", "keycodes/aliases", "keycodes/evdev", "symbols/inet", "symbols/keypad", "symbols/pc",
               "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
-COMPOSITOR = [ROOT / "apps/compositor" / name for name in ("main.c", "surface.c", "xdg.c", "seat.c")]
+COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
+    "main.c", "output.c", "launch.c", "session.c", "control.c", "seat_client.c", "surface.c", "window.c", "render.c",
+    "title.c", "xdg.c", "shell.c", "seat.c", "data_device.c", "text_input.c", "input_method.c")] + [ROOT / "apps/seat/seat_protocol.c"]
+# The private shell protocol (docs/plans/DESKTOP_CONTRACT.md), generated for the
+# compositor here and for the toolkit by tools/build_desktop.py.
+OK_SHELL = ROOT / "protocols/ok-shell-v1.xml"
+# Upstream XML that wayland-protocols does not carry: pins.json holds the
+# source, licence and SHA-256.
+PROTOCOL_PINS = ROOT / "protocols/pins.json"
+INPUT_METHOD = ROOT / "protocols/input-method-unstable-v2.xml"
+VIRTUAL_KEYBOARD = ROOT / "protocols/virtual-keyboard-unstable-v1.xml"
+INPUT_PROTOCOL_STEMS = ("text-input-unstable-v3", "input-method-unstable-v2", "virtual-keyboard-unstable-v1")
 SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
+# Hosted tests only: a raw wl_data_device client.
+CLIP_CLIENT = ROOT / "tests/compositor/clip_client.c"
+# Hosted tests only: a raw text-input application and input-method engine.
+TEXT_CLIENT = ROOT / "tests/compositor/text_client.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
-APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h")] + \
-    [ROOT / "apps/wlprobe/pattern.h"]
-PROGRAMS = ("compositor", "wlprobe", "wlgrow")
+WLSHELL = [ROOT / "apps/wlshell/main.c"]
+APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
+                                                              "pointer_frame.h", "text_input.h")] + \
+    [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
+PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
 PIXMAN_CFLAGS = ["-std=gnu99", "-DHAVE_CONFIG_H", "-O2", "-fno-strict-aliasing", "-Wno-unused-parameter"]
@@ -230,6 +249,21 @@ def prepare_sources(archives: Path, work: Path, log) -> dict:
     return {"trees": trees, "records": records, "descriptors": descriptors}
 
 
+def imported_protocol(path: Path) -> Path:
+    """An upstream XML under protocols/, admitted by its pin."""
+    pin = json.loads(PROTOCOL_PINS.read_text())[path.name]
+    if digest(path) != pin["sha256"]:
+        raise ValueError(f"{path.name} differs from its pin in protocols/pins.json")
+    return path
+
+
+def input_protocols(protocols: Path) -> dict[str, Path]:
+    """Text input and the input method: generated file stem -> XML."""
+    return {"text-input-unstable-v3": protocols / "unstable/text-input/text-input-unstable-v3.xml",
+            "input-method-unstable-v2": imported_protocol(INPUT_METHOD),
+            "virtual-keyboard-unstable-v1": imported_protocol(VIRTUAL_KEYBOARD)}
+
+
 def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run) -> None:
     """Scanner output, version headers and configs into `generated`."""
     generated.mkdir(parents=True)
@@ -245,8 +279,15 @@ def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run)
                                  ("private-code", xdg, "xdg-shell-protocol.c"),
                                  ("server-header", decoration, "xdg-decoration-unstable-v1-server-protocol.h"),
                                  ("client-header", decoration, "xdg-decoration-unstable-v1-client-protocol.h"),
-                                 ("private-code", decoration, "xdg-decoration-unstable-v1-protocol.c")):
+                                 ("private-code", decoration, "xdg-decoration-unstable-v1-protocol.c"),
+                                 ("server-header", OK_SHELL, "ok-shell-v1-server-protocol.h"),
+                                 ("client-header", OK_SHELL, "ok-shell-v1-client-protocol.h"),
+                                 ("private-code", OK_SHELL, "ok-shell-v1-protocol.c")):
         run([str(scanner), "-s", mode, str(source), str(generated / target)])
+    for stem, source in input_protocols(protocols).items():
+        run([str(scanner), "-s", "server-header", str(source), str(generated / f"{stem}-server-protocol.h")])
+        run([str(scanner), "-s", "client-header", str(source), str(generated / f"{stem}-client-protocol.h")])
+        run([str(scanner), "-s", "private-code", str(source), str(generated / f"{stem}-protocol.c")])
     xkb = trees["libxkbcommon"]
     (generated / "xkbcommon").mkdir()
     run(["bison", f"--defines={generated / 'xkbcommon/parser.h'}", "-o", str(generated / "xkbcommon/parser.c"),
@@ -264,6 +305,7 @@ def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run)
         "PIXMAN_VERSION_MAJOR": pversion[0], "PIXMAN_VERSION_MINOR": pversion[1],
         "PIXMAN_VERSION_MICRO": pversion[2]}))
     (generated / "pixman/pixman-config.h").write_text(pixman_config(arch))
+    freetype_sources.config(trees["freetype"], generated)
 
 
 def ctors_size(readelf: str, program: Path) -> int:
@@ -341,28 +383,41 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
             "-I" + str(xkb / "src/xkbcomp")]
     xkb_objects = builder.objects("xkbcommon", [xkb / s for s in XKBCOMMON] + [generated / "xkbcommon/parser.c"],
                                   XKBCOMMON_CFLAGS + ["-include", str(generated / "xkbcommon/config.h")] + xinc)
+    ftinc = ["-I" + str(generated), "-I" + str(trees["freetype"] / "include")]
     libraries = {
         "libwayland-server.a": builder.archive("libwayland-server.a", server + protocol + private + util),
         "libwayland-client.a": builder.archive("libwayland-client.a", client + protocol + private + util),
         "libpixman-1.a": builder.archive("libpixman-1.a", builder.objects(
             "pixman", [pixman / "pixman" / s for s in PIXMAN], PIXMAN_CFLAGS + pinc)),
         "libxkbcommon.a": builder.archive("libxkbcommon.a", xkb_objects),
+        "libfreetype.a": builder.archive("libfreetype.a", builder.objects(
+            "freetype", [trees["freetype"] / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc)),
     }
     app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(xkb / "include"), "-I" + str(ROOT / "apps/compositor"),
-                                            "-I" + str(ROOT / "apps/wlprobe")]
+                                            "-I" + str(ROOT / "apps/wlprobe")] + ftinc
     protocols = [generated / "xdg-shell-protocol.c", generated / "xdg-decoration-unstable-v1-protocol.c"]
-    compositor = builder.objects("compositor", COMPOSITOR + protocols, app_flags)
+    text_protocols = [generated / f"{stem}-protocol.c" for stem in INPUT_PROTOCOL_STEMS]
+    compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"] +
+                                 text_protocols, app_flags)
     compositor += builder.objects("backend", [backend], app_flags + backend_flags)
     wlprobe = builder.objects("wlprobe", WLPROBE + protocols, app_flags)
     wlgrow = builder.objects("wlgrow", WLGROW + [generated / "xdg-shell-protocol.c"], app_flags)
+    wlshell = builder.objects("wlshell", WLSHELL + protocols + [generated / "ok-shell-v1-protocol.c"], app_flags)
     system = ["-lm"] if builder.host else []
     programs = {
         "compositor": builder.link("compositor", compositor, [libraries["libwayland-server.a"],
-                                   libraries["libpixman-1.a"], libraries["libxkbcommon.a"]], system),
+                                   libraries["libpixman-1.a"], libraries["libxkbcommon.a"],
+                                   libraries["libfreetype.a"]], system),
         "wlprobe": builder.link("wlprobe", wlprobe, [libraries["libwayland-client.a"], libraries["libxkbcommon.a"]],
                                 system),
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
+        "wlshell": builder.link("wlshell", wlshell, [libraries["libwayland-client.a"]], system),
     }
+    text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
+    programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
+    if builder.host:
+        clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
+        programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
 
 
@@ -375,7 +430,9 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, *WLPROBE, *WLGROW, *APP_HEADERS, Path(__file__).resolve(),
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
+             OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
+             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 

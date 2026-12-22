@@ -48,7 +48,7 @@ def main() -> int:
                     raise RuntimeError("guest acceptance failed")
 
         try:
-            receive_until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial)
+            receive_until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial)
             if args.posix_check:
                 start = len(serial)
                 process.stdin.write(b"posix-check\n")

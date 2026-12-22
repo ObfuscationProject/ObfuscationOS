@@ -73,7 +73,7 @@ def smoke_fixture(arch):
     body = command + b'\n' + IMAGE + smoke_events() + marker + b'\n'
     def frame(a, r):
         return frames(a, r).replace(b'user=40 objects=0', b'user=39 objects=1')
-    return [b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n' +
+    return [b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n' +
             frame(0, 0) + stacks(0, 0, 0, peak=0) + wait() + frame(40, 0) + stacks(7, 5, 100) + b'oksh> ',
             b'hello | cat\nhello from ObfuscationOS userland\n' + frame(100, 60) + stacks(10, 8, 200) + b'oksh> ',
             body + frame(200, 160) + stacks(19, 17, 300) + b'oksh> ',

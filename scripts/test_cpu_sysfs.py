@@ -141,7 +141,7 @@ def main():
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         began = time.monotonic()
-        receive(process, serial, lambda: b'OK_SYSTEM_GUI boot=complete' in serial and PROMPT in serial,
+        receive(process, serial, lambda: b'OK_DISTRIBUTION boot=complete' in serial and PROMPT in serial,
                 time.monotonic() + args.timeout)
         record['boot_seconds'] = round(time.monotonic() - began, 2)
         record['accelerator'], record['tcg_threads'] = tcg_threads(process.pid)

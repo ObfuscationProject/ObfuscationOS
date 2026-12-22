@@ -84,6 +84,8 @@ repair is needed. A batch commits on `sync` or any fsync (Notes calls fsync),
 after 32 mutating operations, after 5 s of age (the kernel's housekeeping pass
 checks once a second, also when the system is idle), and on memory or journal
 pressure; so up to one uncommitted batch can be lost.
+Reading alone does not start a batch: an access time a read moves is written
+with the next commit that something else causes, so a crash can lose it.
 File data is cached in kernel pages and written back at each commit (data of
 new blocks before the commit, overwrites after it). `sync` also empties the
 journal and clears needs_recovery, so `e2fsck -fn` on a synced image is

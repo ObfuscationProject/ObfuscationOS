@@ -42,7 +42,7 @@ def transcript(arch, kind, endings=b'\n', terminate=False, guest=None, mode='rel
                          for row in guest.splitlines(keepends=True))
     boot = ((b'N64_SIGNAL_PLATFORM_PASS before-cxx=1 fp=fr1\n' if arch == 'mips64' else b'') +
             b'ordinary boot\nOK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n'
-            b'OK_SYSTEM_GUI boot=complete\n' + frames(0, 0, True) + stack(0, 0, 0, 0, peak=0) + resources(0))
+            b'OK_DISTRIBUTION boot=complete\n' + frames(0, 0, True) + stack(0, 0, 0, 0, peak=0) + resources(0))
     if mode == 'debug':
         boot += b'OK_NATIVE_CHILD_WAIT pid=1 tid=1 request=1 wait=1 selector=2 output=1073745920 format=status outcome=arm result=-11 live=1\n'
     parts = [boot + b'oksh> ']
@@ -126,8 +126,8 @@ class ProductionSignalTests(unittest.TestCase):
                 for suffix in (b'junk', b'\n', b'oksh> ', b'qemu-system-test: forged\n'):
                     self.negative(data+suffix, bounds, arch, kind)
                 for mutate in (lambda p: p.replace(b'boot=complete', b'boot=degraded'),
-                               lambda p: p.replace(b'OK_SYSTEM_GUI boot=complete\n', b''),
-                               lambda p: p.replace(b'OK_SYSTEM_GUI boot=complete\n', b'OK_SYSTEM_GUI boot=complete\n'*2),
+                               lambda p: p.replace(b'OK_DISTRIBUTION boot=complete\n', b''),
+                               lambda p: p.replace(b'OK_DISTRIBUTION boot=complete\n', b'OK_DISTRIBUTION boot=complete\n'*2),
                                lambda p: p.replace(b'mode=rw', b'mode=ro')):
                     self.negative(*change_part(data, bounds, 0, mutate), arch, kind)
                 for index in (1, 4):
@@ -311,7 +311,7 @@ class ProductionSignalTests(unittest.TestCase):
                         lambda part: b'prefix ' + marker + part), arch, kind, mode)
                     self.negative(*change_part(data, bounds, 0,
                         lambda part: part.replace(marker, b'').replace(
-                            b'OK_SYSTEM_GUI boot=complete\n', b'OK_SYSTEM_GUI boot=complete\n' + marker)),
+                            b'OK_DISTRIBUTION boot=complete\n', b'OK_DISTRIBUTION boot=complete\n' + marker)),
                         arch, kind, mode)
                     for altered in (marker + marker, b'N64_SIGNAL_PLATFORM_PASS\n',
                                     marker.replace(b'fp=fr1', b'fp=fr0'),

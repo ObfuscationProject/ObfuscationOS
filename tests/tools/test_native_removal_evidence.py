@@ -18,7 +18,7 @@ RUN = (IMAGE + b'REMOVAL_BEGIN cases=8\n'
        b'REMOVAL_CASE index=7 name=absolute pass=1\n'
        b'REMOVAL_PASS cases=8\n'
        b'oksh> ')
-BOOT = b'OK_SYSTEM_GUI boot=complete\nOK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\noksh> '
+BOOT = b'OK_DISTRIBUTION boot=complete\nOK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\noksh> '
 
 
 class RemovalEvidenceTests(unittest.TestCase):

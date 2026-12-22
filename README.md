@@ -38,7 +38,7 @@ fallback or architecture globbing is used. The manifest content hash also enters
 the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
-The current consumer requires native module ABI74, UAPI0.16.0, manifest schema1,
+The current consumer requires native module ABI97, UAPI0.19.0, manifest schema1,
 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
@@ -134,11 +134,15 @@ real native mappings with fixed resource limits; shared/file mappings, `brk`,
 signals, threads and sockets remain unavailable. The common UAPI
 does not provide platform-specific Linux binary compatibility.
 
-The OS owns `modules/system-gui/`, including desktop/greeter policy and its
-configuration package staged at `/boot/modules/system-gui.okmod`. The low-level
-compositor remains in the kernel. Current GUI application behavior is an
-in-kernel model associated with ELF metadata, not isolated user-mode execution.
-See [docs/GUI.md](docs/GUI.md).
+The desktop is user-space programs over Wayland: the compositor, the login
+screen, the panel and the applications, each in a process of its own
+([DESKTOP_SESSION](docs/plans/DESKTOP_SESSION.md),
+[DESKTOP_SHELL](docs/DESKTOP_SHELL.md), [DESKTOP_APPS](docs/DESKTOP_APPS.md)).
+An image configured with the compositor, desktop and userland builds boots into
+it; [RUNNING_THE_DESKTOP](docs/RUNNING_THE_DESKTOP.md) has the commands. Any
+other image boots to a login on the serial console that says it has no desktop.
+The former prelinked desktop in `modules/system-gui` is a renderer fixture now
+([GUI](docs/GUI.md)).
 
 ## Root filesystems and QEMU
 
@@ -163,8 +167,7 @@ It explicitly rejects journals, checksums and other unsupported modern features.
 ```sh
 xmake qemu-distro --fs=simplefs
 xmake qemu-distro --fs=ext4
-xmake qemu-distro-window --fs=simplefs
-xmake qemu-distro-window --fs=simplefs --display=none --timeout=10
+xmake qemu-desktop
 ```
 
 These tasks build the OS image from the configured kernel SDK. They never
@@ -176,7 +179,7 @@ synchronizes its own saves. Explicitly rebuilding `rootfs-ext4` replaces the
 generated image with freshly staged files.
 A debug boot marker verifies the kernel model tests; it is not proof that real
 user-mode execution, hardware SMP, or dynamic native module loading works.
-The OS runner requires `OK_SYSTEM_GUI boot=complete` after extension startup;
+The OS runner requires `OK_DISTRIBUTION boot=complete` after extension startup;
 kernel boot/test markers alone do not complete distribution validation.
 
 For actual userland acceptance, build a debug image and run:

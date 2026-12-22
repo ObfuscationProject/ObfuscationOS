@@ -6,16 +6,22 @@
 
 #define SECTION_NAMES (GUI_CONTENT_Y + 16)
 #define SECTION_LANGUAGE (SECTION_NAMES + 100)
+#define SECTION_WALLPAPER (SECTION_LANGUAGE + 100)
+
+/* The window speaks the language it opened with, like every application. */
+static const char *text(const prefs_app *app, const char *en, const char *zh) { return app->chinese ? zh : en; }
 
 static void save(prefs_app *app)
 {
-    int error = app->io.save(app->io.context, app->plain, app->locale_mode);
-    char text[160];
+    int error = app->io.save(app->io.context, app->plain, app->locale_mode, app->wallpaper_choice);
+    char line[160];
     if (error)
-        snprintf(text, sizeof(text), "Not saved (errno %d). Nothing changed, as far as we know.", error);
+        snprintf(line, sizeof(line), text(app, "Not saved (errno %d). Nothing changed, as far as we know.",
+                                          "没有保存（错误 %d）。据我们所知，什么都没变。"), error);
     else
-        snprintf(text, sizeof(text), "Saved. Apps believe it when they restart.");
-    gui_set_text(app->status, text);
+        snprintf(line, sizeof(line), "%s", text(app, "Saved. The desktop follows now, apps when they restart.",
+                                                "已保存。桌面马上生效，应用重新打开后生效。"));
+    gui_set_text(app->status, line);
 }
 
 static void show_title(prefs_app *app)
@@ -44,6 +50,14 @@ static void language_action(gui_widget *widget, int index, void *user)
     save(app);
 }
 
+static void wallpaper_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget;
+    prefs_app *app = user;
+    app->wallpaper_choice = index;
+    save(app);
+}
+
 static void done_action(gui_widget *widget, int index, void *user)
 {
     (void)widget, (void)index;
@@ -58,37 +72,44 @@ int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const pre
     app->io = *io;
     app->width = width;
     app->height = height;
+    app->chinese = gui_names_locale() == GUI_LOCALE_ZH;
     gui_ui_init(&app->ui, fonts);
     app->ui.bold = chrome ? chrome->title : NULL;
     gui_ui *ui = &app->ui;
     const int left = GUI_CONTENT_X + 16, right = width - GUI_CONTENT_X - 16;
     app->names = gui_segmented(ui, left, SECTION_NAMES + 44, 240, 32, names_action, app);
     app->language = gui_segmented(ui, left, SECTION_LANGUAGE + 44, 300, 32, language_action, app);
-    app->done = gui_button(ui, right - 88, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 16 - 30, 88, 30, "Done",
-                           done_action, app);
+    app->wallpaper = gui_segmented(ui, left, SECTION_WALLPAPER + 44, 300, 32, wallpaper_action, app);
+    app->done = gui_button(ui, right - 88, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 16 - 30, 88, 30,
+                           text(app, "Done", "完成"), done_action, app);
     app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
                             OK_THEME_STATUS_HEIGHT, "");
-    if (!app->names || !app->language || !app->done || !app->status || gui_list_add(app->names, "整活名") ||
-        gui_list_add(app->names, "正常名") || gui_list_add(app->language, "Auto") ||
-        gui_list_add(app->language, "中文") || gui_list_add(app->language, "English"))
+    if (!app->names || !app->language || !app->wallpaper || !app->done || !app->status || gui_list_add(app->names, "整活名") ||
+        gui_list_add(app->names, "正常名") || gui_list_add(app->language, text(app, "Auto", "自动")) ||
+        gui_list_add(app->language, "中文") || gui_list_add(app->language, "English") ||
+        gui_list_add(app->wallpaper, text(app, "Night hills", "夜山")) ||
+        gui_list_add(app->wallpaper, text(app, "Paper", "白日")) ||
+        gui_list_add(app->wallpaper, text(app, "Plain ink", "纯墨")))
         return -1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
     app->names->selected = 1;
     app->status->visible = 0; /* drawn in the status bar */
-    gui_set_text(app->status, "Changes save at once.");
+    gui_set_text(app->status, text(app, "Changes save at once.", "改动会立即保存。"));
     gui_focus(ui, app->names);
     return 0;
 }
 
 void prefs_free(prefs_app *app) { gui_ui_free(&app->ui); }
 
-void prefs_set(prefs_app *app, int plain, int locale_mode)
+void prefs_set(prefs_app *app, int plain, int locale_mode, int wallpaper)
 {
     app->plain = plain != 0;
     app->locale_mode = locale_mode >= 0 && locale_mode <= PREFS_LOCALE_EN ? locale_mode : PREFS_LOCALE_AUTO;
+    app->wallpaper_choice = wallpaper >= 0 && wallpaper < GUI_WALLPAPERS ? wallpaper : GUI_WALLPAPER_MOUNTAINS;
     app->names->selected = app->plain;
     app->language->selected = app->locale_mode;
+    app->wallpaper->selected = app->wallpaper_choice;
     app->ui.dirty = 1;
     show_title(app);
 }
@@ -140,10 +161,16 @@ static void heading(prefs_app *app, gui_canvas *canvas, int y, const char *title
 void prefs_draw(prefs_app *app, gui_canvas *canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    heading(app, canvas, SECTION_NAMES, "Display names",
-            "Plain by default. Commands keep their technical names.");
-    heading(app, canvas, SECTION_LANGUAGE, "Language", "Auto follows $LANG. Applies to names for now.");
+    heading(app, canvas, SECTION_NAMES, text(app, "Display names", "显示名称"),
+            text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。"));
+    heading(app, canvas, SECTION_LANGUAGE, text(app, "Language", "语言"),
+            text(app, "Auto follows $LANG. Applies to every window.",
+                 "自动即跟随 $LANG。对所有窗口生效。"));
+    heading(app, canvas, SECTION_WALLPAPER, text(app, "Wallpaper", "壁纸"),
+            text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。"));
     gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_LANGUAGE - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
+             OK_THEME_AGED_LINE);
+    gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_WALLPAPER - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
              OK_THEME_AGED_LINE);
     gui_ui_draw(&app->ui, canvas);
     gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);

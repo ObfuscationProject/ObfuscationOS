@@ -22,6 +22,7 @@
 #include <unistd.h>
 
 #define GETTY_LOGIN "/bin/login"
+#define GETTY_ISSUE "/etc/issue"
 #define GETTY_PTS_PREFIX "/dev/pts/"
 #define GETTY_TICK_MS 100
 /* After the hangup the session gets this many ticks to exit before SIGKILL. */
@@ -276,12 +277,24 @@ static void getty_finish(struct getty *getty, enum getty_end end)
     getty_emit(getty, &line);
 }
 
+/* /etc/issue, when the image has one: what this console is for. */
+static void getty_issue(struct getty *getty)
+{
+    unsigned char text[GETTY_CHUNK];
+    int file = open(GETTY_ISSUE, O_RDONLY | O_CLOEXEC);
+    if (file < 0) return;
+    ssize_t count = read(file, text, sizeof(text));
+    (void)close(file);
+    if (count > 0) (void)getty_put(getty, text, (size_t)count);
+}
+
 int main(int argc, char **argv, char **environment)
 {
     struct getty getty = {.master = -1};
     char path[32];
     (void)argv;
     if (argc != 1) return getty_failed(&getty, "arguments", EINVAL);
+    getty_issue(&getty);
     if (getty_open(&getty, path, sizeof(path)) < 0) {
         int error = errno;
         if (getty.master >= 0) (void)close(getty.master);

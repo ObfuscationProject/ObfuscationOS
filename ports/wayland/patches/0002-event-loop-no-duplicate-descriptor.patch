@@ -1,0 +1,66 @@
+Subject: event-loop: watch the caller's descriptor, not a duplicate
+
+wl_event_loop_add_fd duplicates the descriptor of every event source so that
+the caller may close it before removing the source. A process of
+ObfuscationOS has 64 descriptors, so a compositor spent two on every client
+connection and input device: about fourteen clients fit. The source now
+watches the caller's own descriptor and never closes it. Its callers in
+libwayland and in apps/compositor remove the source first; the one exception,
+wl_display_destroy's terminate_efd, closes it immediately before, which
+unregisters it. Timer and signal sources still own their descriptors.
+
+--- a/src/event-loop.c
++++ b/src/event-loop.c
+@@ -117,6 +117,15 @@
+ 	wl_event_source_fd_dispatch,
+ };
+ 
++/* ObfuscationOS: an fd source watches the caller's own descriptor; the
++ * others' (timerfd, signalfd) belong to the source. */
++static void
++close_source_fd(struct wl_event_source *source)
++{
++	if (source->interface != &fd_source_interface)
++		close(source->fd);
++}
++
+ static struct wl_event_source *
+ add_source(struct wl_event_loop *loop,
+ 	   struct wl_event_source *source, uint32_t mask, void *data)
+@@ -140,7 +149,7 @@
+ 	ep.data.ptr = source;
+ 
+ 	if (epoll_ctl(loop->epoll_fd, EPOLL_CTL_ADD, source->fd, &ep) < 0) {
+-		close(source->fd);
++		close_source_fd(source);
+ 		free(source);
+ 		return NULL;
+ 	}
+@@ -169,6 +178,9 @@
+  * anymore. This is especially useful with IPC libraries that automatically
+  * buffer incoming data, possibly as a side-effect of other operations.
+  *
++ * ObfuscationOS: the descriptor is watched itself, not a duplicate. Remove
++ * the source before closing it.
++ *
+  * \sa wl_event_loop_fd_func_t
+  * \memberof wl_event_source
+  */
+@@ -185,7 +197,7 @@
+ 		return NULL;
+ 
+ 	source->base.interface = &fd_source_interface;
+-	source->base.fd = wl_os_dupfd_cloexec(fd, 0);
++	source->base.fd = fd;
+ 	source->func = func;
+ 	source->fd = fd;
+ 
+@@ -837,7 +849,7 @@
+ 	 * isn't enough in case we've dup'ed the fd. */
+ 	if (source->fd >= 0) {
+ 		epoll_ctl(loop->epoll_fd, EPOLL_CTL_DEL, source->fd, NULL);
+-		close(source->fd);
++		close_source_fd(source);
+ 		source->fd = -1;
+ 	}
+ 

@@ -25,7 +25,7 @@ class CommandTests(unittest.TestCase):
             with self.subTest(arch=arch):
                 command = self.command(arch)
                 bus = "device" if arch in harness.MMIO else "pci"
-                self.assertIn(f"virtio-gpu-{bus},id=gpu0", command)
+                self.assertIn(f"virtio-gpu-{bus},id=gpu0,xres=640,yres=480", command)
                 self.assertIn(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0", command)
                 self.assertEqual(command[-2:], ["-qmp", "unix:/s.sock,server=on,wait=off"])
                 self.assertEqual("ramfb,id=ramfb0" in command, arch in harness.RAMFB)

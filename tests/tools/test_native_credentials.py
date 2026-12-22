@@ -25,7 +25,7 @@ def fixture(arch):
     child = evidence.CHILD.replace(b'{arch}', arch.encode())
     output = command + b'\n' + IMAGE + IMAGE + child + b'\n' + marker + b'\n'
     parts = [
-        b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n' +
+        b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n' +
         frames(0, 0) + stacks(0, 0, 0, peak=0) + frames(40, 0) + stacks(7, 5, 100) + b'oksh> ',
         b'hello | cat\nhello from ObfuscationOS userland\n' + frames(100, 60) + stacks(10, 8, 200) + b'oksh> ',
         output + frames(200, 160) + stacks(14, 12, 300) + b'oksh> ',

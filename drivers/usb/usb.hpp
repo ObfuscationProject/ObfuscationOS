@@ -16,7 +16,7 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v1"};
+inline constexpr std::string_view host_interface{"os.usb.host.v2"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
 inline constexpr std::string_view class_interface{"os.usb.class-driver.v1"};
@@ -44,6 +44,7 @@ struct DeviceInfo
     ok::u8 endpoint{0}; // Interrupt IN endpoint address (0x81 ...), 0 when none.
     ok::u16 max_packet{0};
     ok::u8 interval{0}; // bInterval of that endpoint.
+    ok::u16 report_descriptor_length{0}; // From the interface's HID descriptor, 0 when it has none.
 };
 
 struct Setup

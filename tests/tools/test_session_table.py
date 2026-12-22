@@ -14,7 +14,7 @@ class SessionTableTests(unittest.TestCase):
             binary = Path(temporary) / 'session-table'
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                             '-fno-omit-frame-pointer', str(ROOT / 'tests/session_tests.c'),
-                            str(ROOT / 'apps/session/session.c'),
+                            str(ROOT / 'apps/session/session.c'), str(ROOT / 'apps/session/compositor_protocol.c'),
                             '-o', str(binary)], check=True)
             environment = dict(os.environ, ASAN_OPTIONS='detect_leaks=0')
             result = subprocess.run([str(binary)], capture_output=True, env=environment, timeout=30)

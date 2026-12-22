@@ -15,10 +15,10 @@ into `distro_image` or the fixture images.
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v2` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
-| `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0`, `virtio-input1` (input) | `ok.input.device.v1` |
+| `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v1` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v2` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -56,6 +56,18 @@ the files-fixture module. In the same unreleased ABI 96 (ObfuscationKernel
 module's `module_restart_syscall` (`-ERESTARTSYS`) restarts the call under
 `SA_RESTART` or fails it with `EINTR` (`OK_MODULE_FILE_SIGNALS`); the gate's
 `--require-signals` exercises them.
+
+Module ABI 97 (ObfuscationKernel `fix/ds-base`) changes the layout of the RAM
+namespace (`RamNode`, `VirtualFileSystem`, `Kernel`): 512 nodes instead of
+128, ENOSPC instead of ENOMEM when they run out, and `statfs` on RAM
+filesystems. A boot archive may hold at most 256 entries; `tools/mkarchive.py`
+refuses more at build time and the kernel at boot. Modules need only the
+rebuild.
+
+The same ABI 97, with public UAPI 0.19.0 (ObfuscationKernel
+`feat/ds-abs-input`), adds the virtual `InputDevice::axis(code)` (the range of
+an absolute axis; the default refuses) and `OK_INPUT_IOC_GET_AXIS` for user
+space.
 
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
@@ -123,9 +135,10 @@ After the three Virtio drivers, `preload_driver_modules` loads `virtio-gpu`,
 `ramfb`, `virtio-input`, `ps2`, `xhci` and `usb-hid` (a failure is reported
 `state=failed` but does not stop the boot), binds the HID class driver to the
 xHCI host (`OK_USB host=xhci0 devices=N hid=bound`), and attaches
-`virtio-gpu0`, `ramfb0`, `virtio-input0`, `virtio-input1`, `ps2-keyboard0`,
-`ps2-mouse0`, `usb-keyboard0` and `usb-mouse0` to the kernel's seat0 in that
-order, printing `OK_SEAT_DEVICE name=<device> node=<node>`. The attach order
+`virtio-gpu0`, `ramfb0`, `virtio-input0` to `virtio-input3`, `ps2-keyboard0`,
+`ps2-mouse0`, `usb-keyboard0`, `usb-mouse0` and `usb-tablet0` to the kernel's
+seat0 in that order (seat0 holds eight input devices; a ninth is refused and
+reported), printing `OK_SEAT_DEVICE name=<device> node=<node>`. The attach order
 numbers `/dev/displayN` and `/dev/input/eventN`. User space reaches the
 devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
 kernel `docs/modules/display-input.md`): seat lease, dumb buffers, modes,
@@ -134,13 +147,15 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 
 - `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600 and
   1024x768 over module memory (a host resource per mode, switched in place);
+  it starts in the largest that fits the host's display (QEMU `xres=`,
+  `yres=`), or in the first when the host names none;
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
   back when the lease ends or is revoked.
-- `virtio-input`: up to two Virtio input devices that nobody has claimed;
+- `virtio-input`: up to four Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered
   and pass through. The event queue has 64 buffers (QEMU's queue size) and
@@ -150,7 +165,10 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   (without a line, poll() does), and seat0's service pass reads the staging
   ring through poll(). An event that finds the staging ring full is dropped
   and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
-  test `tests/drivers/virtio_input_queue_tests.cpp`).
+  test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
+  axes (`virtio-tablet`) reports each axis's range from its configuration
+  space (`VIRTIO_INPUT_CFG_ABS_INFO`), which user space reads with
+  `OK_INPUT_IOC_GET_AXIS`.
 
   `scripts/test_input_burst.py` (guest) sends 100 key events to a seat0
   client that spins between reads (`seatprobe --input-burst`). On x86_64 the
@@ -180,11 +198,16 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v1` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v2` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
-  SDK export list); publishes `usb-keyboard0` and `usb-mouse0`.
+  SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
+  that is neither but whose report descriptor describes a pointer with
+  absolute X and Y (`usb-tablet`) is `usb-tablet0`: `drivers/usb/hid_report.hpp`
+  parses the descriptor (field offsets, sizes, logical ranges, buttons,
+  wheel) and refuses what it cannot represent; its hosted model test is
+  `tests/drivers/hid_report_tests.cpp` (`tests/tools/test_hid_report.py`).
 
 Device coverage per profile in QEMU (`scripts/test_display_input.py` adds a
 `virtio-gpu`, a seat keyboard bound to the GPU console and, on the PCI

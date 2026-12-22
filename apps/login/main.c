@@ -2,6 +2,9 @@
 #include "input.h"
 #include "store.h"
 #include "home.h"
+#include "lock.h"
+#include "register.h"
+#include "system_users.h"
 #include "users_store.h"
 
 #include <errno.h>
@@ -105,8 +108,30 @@ static int login_salt(unsigned char salt[OK_PASSWORD_SALT_BYTES])
     return 0;
 }
 
+/* Long enough for another process's whole transaction on a slow emulated disk. */
+enum { LOGIN_LOCK_MS = 30000 };
+
+enum { LOGIN_ENROLLED_ELSEWHERE = 1 };
+
+/* Whether the first account exists by now: on an image with a desktop the
+ * graphical login asks for it as well, while this form waits for its answers. */
+static int login_enrolled_elsewhere(void)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    struct ok_account_store now = {.directory = -1};
+    int result = -1;
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) == 0 && ok_account_store_open(&now) == 0)
+        result = now.account.state != OK_ACCOUNT_UNCONFIGURED;
+    if (ok_account_store_close(&now) < 0) result = -1;
+    ok_account_unlock(&lock);
+    if (result == 1 && ok_login_write(STDOUT_FILENO, "The first account exists already. Log in with it.\n") < 0) result = -1;
+    return result;
+}
+
+/* 0, LOGIN_ENROLLED_ELSEWHERE, or -1. */
 static int login_enroll(struct ok_account_store *store, uint32_t epoch)
 {
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account next = {.state = OK_ACCOUNT_PENDING};
     unsigned char password[OK_PASSWORD_MAX + 1], repeated[OK_PASSWORD_MAX + 1];
     size_t name_size, password_size = 0, repeated_size = 0;
@@ -117,7 +142,10 @@ static int login_enroll(struct ok_account_store *store, uint32_t epoch)
         status = ok_login_read_line(epoch, "Account name: ", (unsigned char *)next.name,
                                      sizeof(next.name), &name_size);
         if (status == OK_LOGIN_INPUT_ERROR) goto done;
-        if (status == OK_LOGIN_INPUT_OK && ok_account_name_valid(next.name, name_size)) break;
+        if ((result = login_enrolled_elsewhere()) != 0) goto done;
+        result = -1;
+        if (status == OK_LOGIN_INPUT_OK && ok_account_name_valid(next.name, name_size) &&
+            ok_account_name_available(next.name)) break;
         if (ok_login_write(STDOUT_FILENO, "Invalid account name.\n") < 0) goto done;
     }
     for (;;) {
@@ -140,11 +168,16 @@ static int login_enroll(struct ok_account_store *store, uint32_t epoch)
         ok_password_derive(password, password_size, next.salt, next.verifier) < 0) goto done;
     ok_password_clear(password, sizeof(password));
     ok_password_clear(repeated, sizeof(repeated));
-    if (ok_account_store_commit(store, &next) < 0) goto done;
+    if ((result = login_enrolled_elsewhere()) != 0) goto done;
+    result = -1;
+    /* Commit also compares the database with the one observed before the
+     * prompts. */
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_commit(store, &next) < 0) goto done;
     next.state = OK_ACCOUNT_ACTIVE;
     if (ok_account_store_commit(store, &next) < 0) goto done;
     result = 0;
 done:
+    ok_account_unlock(&lock);
     ok_password_clear(password, sizeof(password));
     ok_password_clear(repeated, sizeof(repeated));
     ok_password_clear(&next, sizeof(next));
@@ -153,6 +186,7 @@ done:
 
 static int login_rotate(struct ok_account_store *store, uint32_t epoch)
 {
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account next = store->account;
     unsigned char password[OK_PASSWORD_MAX + 1], repeated[OK_PASSWORD_MAX + 1];
     size_t password_size = 0, repeated_size = 0;
@@ -181,9 +215,10 @@ static int login_rotate(struct ok_account_store *store, uint32_t epoch)
         ok_password_derive(password, password_size, next.salt, next.verifier) < 0) goto done;
     ok_password_clear(password, sizeof(password));
     ok_password_clear(repeated, sizeof(repeated));
-    if (ok_account_store_rotate(store, &next) < 0) goto done;
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_rotate(store, &next) < 0) goto done;
     result = 0;
 done:
+    ok_account_unlock(&lock);
     ok_password_clear(password, sizeof(password));
     ok_password_clear(repeated, sizeof(repeated));
     ok_password_clear(&next, sizeof(next));
@@ -246,6 +281,7 @@ done:
 static int login_add_user(struct ok_users_store *users, uint32_t epoch)
 {
     struct ok_user prepared = {0};
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     size_t size = 0;
     int result = -1;
     if (!users->ready || users->recovering || users->users.count == OK_USERS_MAX) goto done;
@@ -254,13 +290,14 @@ static int login_add_user(struct ok_users_store *users, uint32_t epoch)
                                         sizeof(prepared.name), &size);
         if (status == OK_LOGIN_INPUT_ERROR) goto done;
         if (status == OK_LOGIN_INPUT_OK && ok_account_name_valid(prepared.name, size) &&
-            strcmp(prepared.name, users->administrator) &&
+            ok_account_name_available(prepared.name) && strcmp(prepared.name, users->administrator) &&
             ok_users_find(&users->users, prepared.name, size) < 0) break;
         if (ok_login_write(STDOUT_FILENO, "Invalid or existing account name.\n") < 0) goto done;
     }
     if (ok_login_user_next_uid(&users->users, &prepared.uid) < 0) goto done;
     prepared.gid = prepared.uid;
-    if (login_user_secret(&prepared, epoch) < 0 || ok_login_home_available(&prepared) < 0 ||
+    if (login_user_secret(&prepared, epoch) < 0 || ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 ||
+        ok_login_home_available(&prepared) < 0 ||
         ok_users_store_stage_add(users, &prepared) < 0) goto done;
     /* A complete protected ADD is durable before the first home mutation. */
     if (!users->ready || !users->recovering || users->recovery_kind != OK_USERS_ADD ||
@@ -269,6 +306,7 @@ static int login_add_user(struct ok_users_store *users, uint32_t epoch)
         ok_users_store_recover(users) < 0) goto done;
     result = 0;
 done:
+    ok_account_unlock(&lock);
     ok_password_clear(&prepared, sizeof(prepared));
     return result;
 }
@@ -280,6 +318,7 @@ static int login_authenticate(struct ok_account_store *store, struct ok_users_st
     static const unsigned char invalid_password = 0;
     size_t name_size, password_size;
     int result = -1, command = 0, selected = -1;
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     if (store->account.state != OK_ACCOUNT_PENDING && store->account.state != OK_ACCOUNT_ACTIVE) goto done;
     if (store->account.state == OK_ACCOUNT_ACTIVE && !store->recovering) {
         if (ok_login_write(STDOUT_FILENO, "Enter :passwd at Login to change an account password.\n") < 0 ||
@@ -322,6 +361,9 @@ static int login_authenticate(struct ok_account_store *store, struct ok_users_st
         if (matched) break;
         if (ok_login_write(STDOUT_FILENO, "Login incorrect.\n") < 0 || login_delay() < 0) goto done;
     }
+    /* Publishing what an interrupted login left staged is one transaction. */
+    if (((selected < 0 && (store->recovering || store->account.state == OK_ACCOUNT_PENDING)) || users->recovering) &&
+        ok_account_lock(&lock, LOGIN_LOCK_MS) < 0) goto done;
     if (selected < 0) {
         /* Legacy staged administrator credentials retain their authenticated
          * publication and activation order. */
@@ -338,18 +380,22 @@ static int login_authenticate(struct ok_account_store *store, struct ok_users_st
                 ok_login_home_prepare(&users->users.entries[users->change_index]) < 0 ||
                 ok_users_store_recover(users) < 0) goto done;
         }
+        ok_account_unlock(&lock);
         if (command == 1 && login_rotate(store, epoch) < 0) goto done;
         if (command == 2 && login_add_user(users, epoch) < 0) goto done;
         if (login_select(selection, &store->account, 0) < 0) goto done;
     } else {
         if (users->recovering && users->recovery_kind == OK_USERS_ROTATE &&
             users->change_index == (uint32_t)selected && ok_users_store_recover(users) < 0) goto done;
+        ok_account_unlock(&lock);
         if (command == 1) {
             struct ok_user next = users->users.entries[selected];
             int changed = -1;
             if (!users->recovering && ok_login_write(STDOUT_FILENO,
                 "If saving is interrupted, the next sign-in may require the new password.\n") == 0 &&
-                login_user_secret(&next, epoch) == 0) changed = ok_users_store_rotate(users, &next);
+                login_user_secret(&next, epoch) == 0 && ok_account_lock(&lock, LOGIN_LOCK_MS) == 0)
+                changed = ok_users_store_rotate(users, &next);
+            ok_account_unlock(&lock);
             ok_password_clear(&next, sizeof(next));
             if (changed < 0) goto done;
         }
@@ -357,6 +403,7 @@ static int login_authenticate(struct ok_account_store *store, struct ok_users_st
     }
     result = command;
 done:
+    ok_account_unlock(&lock);
     ok_password_clear(password, sizeof(password));
     ok_password_clear(name, sizeof(name));
     return result;
@@ -411,6 +458,7 @@ int main(int argc, char **argv, char **environment)
     struct ok_account_store store = {.directory = -1};
     static struct ok_users_store users = {.directory = -1};
     struct login_selection selection = {0};
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     uint32_t epoch;
     int rotated = 0;
     char user[sizeof("USER=") + OK_ACCOUNT_NAME_MAX];
@@ -426,14 +474,23 @@ int main(int argc, char **argv, char **environment)
     if (signal(SIGHUP, SIG_DFL) == SIG_ERR || signal(SIGINT, SIG_IGN) == SIG_ERR ||
         signal(SIGQUIT, SIG_IGN) == SIG_ERR || signal(SIGTTOU, SIG_IGN) == SIG_ERR ||
         signal(SIGTTIN, SIG_IGN) == SIG_ERR || signal(SIGTSTP, SIG_IGN) == SIG_ERR) goto fail;
-    if (argc != 1 || ok_login_epoch(environment, &epoch) < 0 || login_identity() < 0 ||
-        ok_account_store_open(&store) < 0) goto fail;
+    if (argc != 1 || ok_login_epoch(environment, &epoch) < 0 || login_identity() < 0) goto fail;
+    /* Read both stores as one state, never the middle of another writer's. */
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_open(&store) < 0 ||
+        (store.account.state != OK_ACCOUNT_UNCONFIGURED && ok_users_store_open(&users, store.account.name) < 0)) goto fail;
+    ok_account_unlock(&lock);
     if (ok_login_write(STDOUT_FILENO, "ObfuscationOS\n") < 0) goto fail;
     if (store.account.state == OK_ACCOUNT_UNCONFIGURED) {
-        if (login_enroll(&store, epoch) < 0 ||
-            ok_users_store_open(&users, store.account.name) < 0 || login_select(&selection, &store.account, 0) < 0) goto fail;
+        int enrolled = login_enroll(&store, epoch);
+        if (enrolled == LOGIN_ENROLLED_ELSEWHERE) {
+            /* The console's service starts the login again. */
+            return ok_account_store_close(&store) < 0;
+        }
+        if (enrolled < 0 || ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 ||
+            ok_users_store_open(&users, store.account.name) < 0) goto fail;
+        ok_account_unlock(&lock);
+        if (login_select(&selection, &store.account, 0) < 0) goto fail;
     } else {
-        if (ok_users_store_open(&users, store.account.name) < 0) goto fail;
         rotated = login_authenticate(&store, &users, epoch, &selection);
         if (rotated < 0) goto fail;
     }
@@ -452,11 +509,13 @@ int main(int argc, char **argv, char **environment)
             ok_login_home_enter(selection.name, selection.uid, selection.gid) < 0 ||
             login_identity_as(selection.uid, selection.gid) < 0) goto fail;
     } else if (login_home() < 0 || login_identity() < 0) goto fail;
+    (void)ok_login_register_session();
     if (tcflush(STDIN_FILENO, TCIFLUSH) < 0) goto fail;
     if (rotated == 1 && ok_login_write(STDOUT_FILENO, "Password changed.\n") < 0) goto fail;
     if (rotated == 2 && ok_login_write(STDOUT_FILENO, "Account created.\n") < 0) goto fail;
     execve(shell_arguments[0], shell_arguments, shell_environment);
 fail:
+    ok_account_unlock(&lock);
     (void)ok_users_store_close(&users);
     (void)ok_account_store_close(&store);
     (void)ok_login_write(STDERR_FILENO, "login: unable to establish an authenticated console session.\n");

@@ -1,9 +1,10 @@
 /*
  * wlsettings: the desktop's Settings window (WT3.3), a Wayland client on
  * okgui. It edits the same settings file as desktop-settings: the display
- * names (整活名 fun / 正常名 plain, the default) and the UI language, each
- * saved at once with a durable replacement; applications read them when they
- * start. Its own title follows the choice at once ("Settings" or
+ * names (整活名 fun / 正常名 plain, the default), the UI language and the
+ * wallpaper, each saved at once with a durable replacement that keeps the
+ * lines it does not know; applications read them when they start, the desktop
+ * follows at once. Its own title follows the choice at once ("Settings" or
  * "Upsettings" in en).
  *
  *   wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]
@@ -13,11 +14,12 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
  *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
- *            N = plain + 2 * locale mode; titles: the title in each style
+ *     (N: plain names + 2 * locale mode + 6 * wallpaper + 18 * a Chinese window)
+ *            N = plain + 2 * locale mode + 6 * wallpaper; titles: the title in each style
  *   OK_PREFS io=save path=HEX to=- result=E
  *   OK_PREFS retitle=HEX                    the style changed the window title
  *   OK_PREFS ev=N key=... | button=... | wheel=...
- *   OK_PREFS frame=F events=N names=fun|plain locale=M focus=F digest=0x...
+ *   OK_PREFS frame=F events=N names=fun|plain locale=M wallpaper=W focus=F digest=0x...
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
@@ -34,7 +36,7 @@ struct app {
     gui_chrome chrome;
     gui_window *window;
     unsigned events, drawn_events;
-    int drawn_plain, drawn_locale, drawn_focus;
+    int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
 };
 
 static int fail(const char *step)
@@ -51,11 +53,13 @@ static void report_hex(char *out, size_t capacity, const char *text)
     gui_hex(out, text, length);
 }
 
-static int real_save(void *context, int plain, int locale_mode)
+static int real_save(void *context, int plain, int locale_mode, int wallpaper)
 {
     (void)context;
-    int error = gui_settings_save(plain ? GUI_NAMES_PLAIN : GUI_NAMES_FUN, locale_mode != PREFS_LOCALE_AUTO,
-                                  locale_mode == PREFS_LOCALE_ZH ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+    const char *const keys[] = {"names", "locale", "wallpaper"};
+    const char *const values[] = {plain ? "plain" : "fun", locale_mode == PREFS_LOCALE_AUTO ? NULL
+                                  : locale_mode == PREFS_LOCALE_ZH ? "zh" : "en", gui_wallpaper_name(wallpaper)};
+    int error = gui_settings_set(keys, values, 3);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
@@ -116,14 +120,16 @@ static void draw(void *user, gui_canvas *canvas)
     app->drawn_events = app->events;
     app->drawn_plain = app->prefs.plain;
     app->drawn_locale = app->prefs.locale_mode;
+    app->drawn_wallpaper = app->prefs.wallpaper_choice;
     app->drawn_focus = app->chrome.focused;
 }
 
 static void presented(void *user, unsigned frame, uint32_t digest)
 {
     struct app *app = user;
-    gui_report("OK_PREFS frame=%u events=%u names=%s locale=%d focus=%d digest=0x%08x\n", frame, app->drawn_events,
-               app->drawn_plain ? "plain" : "fun", app->drawn_locale, app->drawn_focus, digest);
+    gui_report("OK_PREFS frame=%u events=%u names=%s locale=%d wallpaper=%d focus=%d digest=0x%08x\n", frame,
+               app->drawn_events, app->drawn_plain ? "plain" : "fun", app->drawn_locale, app->drawn_wallpaper,
+               app->drawn_focus, digest);
 }
 
 static void close_request(void *user)
@@ -135,7 +141,7 @@ static void close_request(void *user)
 int main(int argc, char **argv)
 {
     static struct app app;
-    int width = 440, height = 320, size = 15;
+    int width = 440, height = 420, size = 15;
     const char *font_dir = NULL;
     for (int index = 1; index < argc; ++index) {
         if (!strcmp(argv[index], "--size") && index + 1 < argc) {
@@ -164,7 +170,9 @@ int main(int argc, char **argv)
     int locale_set;
     gui_settings_read(&style, &locale, &locale_set);
     int locale_mode = !locale_set ? PREFS_LOCALE_AUTO : locale == GUI_LOCALE_ZH ? PREFS_LOCALE_ZH : PREFS_LOCALE_EN;
-    prefs_set(&app.prefs, style == GUI_NAMES_PLAIN, locale_mode);
+    char wallpaper_name[32] = "";
+    gui_settings_get("wallpaper", wallpaper_name, sizeof(wallpaper_name));
+    prefs_set(&app.prefs, style == GUI_NAMES_PLAIN, locale_mode, gui_wallpaper_find(wallpaper_name));
     const char *fun_title = gui_display_name_as("settings", GUI_NAMES_FUN, "Settings");
     const char *plain_title = gui_display_name_as("settings", GUI_NAMES_PLAIN, "Settings");
     prefs_titles(&app.prefs, fun_title, plain_title);
@@ -179,7 +187,8 @@ int main(int argc, char **argv)
     report_hex(fun_hex, sizeof(fun_hex), app.prefs.titles[0]);
     report_hex(plain_hex, sizeof(plain_hex), app.prefs.titles[1]);
     gui_report("OK_PREFS ready window=%dx%d font=%d style=%d title=%s titles=%s,%s\n", width, height, size,
-               (style == GUI_NAMES_PLAIN) + 2 * locale_mode, title_hex, fun_hex, plain_hex);
+               (style == GUI_NAMES_PLAIN) + 2 * locale_mode + 6 * app.prefs.wallpaper_choice + 18 * app.prefs.chinese,
+               title_hex, fun_hex, plain_hex);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     if (status)

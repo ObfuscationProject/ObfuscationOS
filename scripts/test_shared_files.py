@@ -71,7 +71,7 @@ def run_evidence(serial: bytes) -> dict:
     if positions != sorted(positions):
         raise ValueError("guest outcomes disagree with the native suite runner order")
     if any(failure in serial for failure in (b"SHARED_FILES_FAIL", b"SHARED_RIGHTS_FAIL", b"KERNEL PANIC",
-                                            b"ASSERTION FAILED", b"OK_TEST_FAIL", b"OK_SYSTEM_GUI boot=failed")):
+                                            b"ASSERTION FAILED", b"OK_TEST_FAIL", b"OK_DISTRIBUTION boot=failed")):
         raise ValueError("guest reported a probe or kernel failure")
     completion = positions[-1]
     pairs = list(re.finditer(rb"(?m)^OK_NATIVE_FRAMES ([^\r\n]+)\r?\nOK_NATIVE_SHARED_FILES_LEDGER ([^\r\n]+)\r?\n", serial))
@@ -121,7 +121,7 @@ def receive(process: subprocess.Popen, serial: bytearray, marker: bytes, deadlin
         if not chunk:
             raise RuntimeError("QEMU exited before command completion")
         serial.extend(chunk)
-        if any(failure in serial for failure in (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_SYSTEM_GUI boot=failed")):
+        if any(failure in serial for failure in (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_DISTRIBUTION boot=failed")):
             raise RuntimeError("guest reported a kernel or boot failure")
 
 
@@ -193,7 +193,7 @@ def main() -> None:
     serial = bytearray()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        receive(process, serial, b"OK_SYSTEM_GUI boot=complete", time.monotonic() + args.timeout)
+        receive(process, serial, b"OK_DISTRIBUTION boot=complete", time.monotonic() + args.timeout)
         receive(process, serial, b"oksh> ", time.monotonic() + args.timeout)
         if b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw" not in serial:
             raise RuntimeError("guest did not mount prepared ext4")

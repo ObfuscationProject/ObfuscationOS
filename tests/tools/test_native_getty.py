@@ -32,10 +32,10 @@ enum {
  OPEN_ERROR = 1, CLOEXEC_ERROR = 2, GRANT_ERROR = 4, UNLOCK_ERROR = 8, WINDOW_ERROR = 16,
  FORK_ERROR = 32, CHILD = 64, SETSID_ERROR = 128, SLAVE_OPEN_ERROR = 256, NO_CTTY = 512,
  EXEC_ERROR = 1024, IGNORE_HANGUP = 2048, HUP_AS_IN = 4096, MASTER_EAGAIN = 8192,
- MASTER_FULL = 16384, NONBLOCK_ERROR = 32768
+ MASTER_FULL = 16384, NONBLOCK_ERROR = 32768, ISSUE = 65536
 };
 enum { OUTPUT = 1, INPUT = 2, EXIT = 3, SLAVE_CLOSE = 4, REVOKE = 5 };
-enum { MASTER = 5, SLAVE = 6, CHILD_PID = 77 };
+enum { MASTER = 5, SLAVE = 6, ISSUE_FILE = 7, CHILD_PID = 77 };
 
 static unsigned options;
 static size_t console_limit, master_limit, master_full_until;
@@ -179,6 +179,11 @@ pid_t test_setsid(void)
 }
 int test_open(const char *path, int flags, ...)
 {
+ if (!strcmp(path, "/etc/issue")) {
+  check(!event_count && flags == (O_RDONLY | O_CLOEXEC));
+  if (options & ISSUE) return ISSUE_FILE;
+  errno = ENOENT; return -1;
+ }
  event('o'); check((options & CHILD) && !strcmp(path, "/dev/pts/3")); slave_open_flags = flags;
  if (options & SLAVE_OPEN_ERROR) { errno = EIO; return -1; }
  return SLAVE;
@@ -232,6 +237,10 @@ int test_poll(struct pollfd *fds, nfds_t count, int timeout)
 }
 ssize_t test_read(int fd, void *buffer, size_t size)
 {
+ if (fd == ISSUE_FILE) {
+  static const char issue[] = "ObfuscationOS\nLog in here.\n";
+  event('i'); check(size >= sizeof(issue)); memcpy(buffer, issue, sizeof(issue) - 1); return sizeof(issue) - 1;
+ }
  if (fd == 0) {
   event('r'); check(!(options & CHILD));
   if (revoked) { errno = EACCES; return -1; }
@@ -269,6 +278,7 @@ ssize_t test_write(int fd, const void *data, size_t size)
 }
 int test_close(int fd)
 {
+ if (fd == ISSUE_FILE) { event('I'); return 0; }
  if (options & CHILD) { event(fd == MASTER ? 'm' : 'x'); check(fd == MASTER || fd == SLAVE); return 0; }
  event('c'); check(fd == MASTER && master_open); master_open = 0;
  /* The last master close hangs up the session leader. */
@@ -316,6 +326,7 @@ class NativeGettyTests(unittest.TestCase):
     HUP_AS_IN = 4096
     MASTER_EAGAIN = 8192
     NONBLOCK_ERROR = 32768
+    ISSUE = 65536
 
     @classmethod
     def setUpClass(cls):
@@ -407,6 +418,13 @@ class NativeGettyTests(unittest.TestCase):
             self.assertTrue(self.lib.getty_write_start(start) and self.lib.getty_write_start(end))
             self.assertFalse(any(self.lib.getty_write_start(i) for i in range(start + 1, end)))
         self.assertLess(events.rindex(b'h'), events.index(b'c'))
+
+    def test_issue_text_comes_first_on_the_console_and_never_reaches_the_login(self):
+        result, events = self.run_getty(self.session(), flags=self.ISSUE)
+        self.assertEqual(result, 0)
+        self.assertTrue(events.startswith(b'iIwPDgLGUNZF'), events)
+        self.assertTrue(self.console().startswith(b'ObfuscationOS\nLog in here.\nGETTY event=open pts=3 pid=77\n'))
+        self.assertEqual(self.master_input(), b'root\nsecret\nexit\n')
 
     def test_output_left_on_the_master_at_exit_is_drained_before_close(self):
         tail = bytes(range(32, 127)) * 7

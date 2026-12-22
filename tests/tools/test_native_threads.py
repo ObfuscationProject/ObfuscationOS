@@ -14,7 +14,7 @@ def frame(allocations, releases, source):
 
 
 def spans(source='firmware'):
-    return [b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw\nOK_SYSTEM_GUI boot=complete\n'+frame(0,0,source)+b'hello from ObfuscationOS userland\n'+frame(19,0,source)+b'oksh> ',
+    return [b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw\nOK_DISTRIBUTION boot=complete\n'+frame(0,0,source)+b'hello from ObfuscationOS userland\n'+frame(19,0,source)+b'oksh> ',
             b'hello | cat\nhello from ObfuscationOS userland\n'+frame(100,60,source)+b'oksh> ',
             b'native-threads\n'+MARKER+b'\n'+frame(200,160,source)+b'oksh> ',
             b'native-threads\n'+MARKER+b'\n'+frame(300,260,source)+b'oksh> ',

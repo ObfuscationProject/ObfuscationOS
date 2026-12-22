@@ -119,7 +119,7 @@ def main() -> int:
                 errors="replace")
 
     try:
-        receive(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and PROMPT in serial, args.timeout)
+        receive(lambda: b"OK_DISTRIBUTION boot=complete" in serial and PROMPT in serial, args.timeout)
         if b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw" not in serial:
             raise RuntimeError("root was not mounted read-write from ext4")
         policy = re.search(rb"OK_ROOT_TIMESTAMPS policy=(\S+)", serial)

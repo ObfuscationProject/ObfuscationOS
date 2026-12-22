@@ -424,7 +424,7 @@ Status test_start_preserves_active_greeter(Kernel &kernel)
     {
         return Status::fault("repeat start reset the active greeter or its selected user");
     }
-    if (kernel.console().buffer().substr(console_size).find("OK_SYSTEM_GUI boot=complete") != std::string_view::npos)
+    if (kernel.console().buffer().substr(console_size).find("OK_DISTRIBUTION boot=complete") != std::string_view::npos)
     {
         return Status::fault("system GUI announced boot success before self-test completion");
     }
@@ -490,7 +490,7 @@ Status test_start_preserves_logged_in_session(Kernel &kernel)
             return Status::fault("repeat start replaced or duplicated a session app");
         }
     }
-    if (kernel.console().buffer().substr(console_size).find("OK_SYSTEM_GUI boot=complete") != std::string_view::npos)
+    if (kernel.console().buffer().substr(console_size).find("OK_DISTRIBUTION boot=complete") != std::string_view::npos)
     {
         return Status::fault("system GUI announced boot success before self-test completion");
     }

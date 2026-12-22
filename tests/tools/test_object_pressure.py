@@ -25,7 +25,7 @@ SUCCESS = b'OK_MUSL_OBJECT_PRESSURE children=4 pages=800 first=256 last=32 poll=
 
 def serial(source='firmware'):
     boot = (b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw\n'
-            b'OK_SYSTEM_GUI boot=complete\n' + frame(source=source) +
+            b'OK_DISTRIBUTION boot=complete\n' + frame(source=source) +
             b'hello from ObfuscationOS userland\n' + frame(40, 100, 60, source=source) + b'oksh> ')
     baseline = (b'hello from ObfuscationOS userland\n' +
                 frame(59, 180, 121, source=source) + frame(40, 180, 140, source=source) + b'oksh> ')
@@ -235,7 +235,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_boot_markers_must_precede_baseline_command(self):
         data, baseline, start, end = serial()
-        for marker in (b'OK_SYSTEM_GUI boot=complete\n',
+        for marker in (b'OK_DISTRIBUTION boot=complete\n',
                        b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw\n'):
             changed = data[:baseline].replace(marker, b'') + marker + data[baseline:]
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, 'boot evidence'):
@@ -262,7 +262,7 @@ class AdmissionTests(unittest.TestCase):
         return admit_sdk(**parameters)
 
     def test_complete_sdk_and_exact_copy(self):
-        self.assertEqual(self.admit()['abi_version'], 96)
+        self.assertEqual(self.admit()['abi_version'], 97)
         copied = self.root / 'copied'
         copy_inventory(self.sdk, copied, self.manifest['files'])
         self.assertEqual({name: sha(copied / name) for name in self.manifest['files']}, self.manifest['files'])
@@ -276,7 +276,7 @@ class AdmissionTests(unittest.TestCase):
                              ('abi_version', 48), ('abi_version', 49), ('abi_version', 50), ('abi_version', 51),
                              ('abi_version', 52), ('abi_version', 53), ('abi_version', 54),
                              ('abi_version', 55), ('abi_version', 56), ('abi_version', 73),
-                             ('abi_version', 83), ('abi_version', 84), ('abi_version', 85), ('abi_version', 86), ('abi_version', 87), ('abi_version', 88), ('abi_version', 89), ('abi_version', 90), ('abi_version', 91), ('abi_version', 92), ('abi_version', 93), ('abi_version', 94), ('abi_version', 95), ('abi_version', 97), ('abi_version', True), ('abi_version', 96.0),
+                             ('abi_version', 83), ('abi_version', 84), ('abi_version', 85), ('abi_version', 86), ('abi_version', 87), ('abi_version', 88), ('abi_version', 89), ('abi_version', 90), ('abi_version', 91), ('abi_version', 92), ('abi_version', 93), ('abi_version', 94), ('abi_version', 95), ('abi_version', 96), ('abi_version', 98), ('abi_version', True), ('abi_version', 97.0),
                              ('ext4_ordered_data_profile', 'disabled'),
                              ('ext4_directory_rename_profile', 'bounded-mounted-dirty-same-dir-absent-fit-v1'),
                              ('ext4_directory_rename_profile', 'bounded-mounted-dirty-same-dir-absent-fit-ordered-home-v1'),

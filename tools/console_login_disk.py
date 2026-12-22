@@ -11,18 +11,19 @@ import stat
 import subprocess
 import tempfile
 
-PROFILE = 'ordinary-native-console-getty-login-logging-time-mount-resolver-v1'
+PROFILE = 'ordinary-native-console-getty-login-logging-time-mount-resolver-session-v2'
 SERVICES = (b'OK_SERVICE_MANIFEST 2\nservice console simple /bin/getty - 0 0\n'
             b'service logd notify /bin/logd - 0 0\n'
             b'service timed notify /bin/timed - 0 0\n'
-            b'service resolved notify /bin/resolved - 0 0\n')
+            b'service resolved notify /bin/resolved - 0 0\n'
+            b'service sessiond notify /bin/sessiond - 0 0\n')
 HOSTS_LIMIT = 4096
 HOSTS_SEED = b'127.0.0.1 localhost\n'
 # Exact lg_base(0) bytes: fresh images allocate the first data block offline.
 CHECKPOINT0 = b'OKLB1 0000000000000000 #077a2810\n'
 PRODUCTS = ('/init', '/bin/getty', '/bin/login', '/bin/oksh', '/bin/logd', '/bin/logger',
             '/bin/timed', '/bin/timectl', '/bin/mountctl', '/bin/resolved', '/bin/resolvectl',
-            '/etc/services.conf')
+            '/bin/sessiond', '/bin/sessionctl', '/etc/services.conf')
 
 
 def sha(path):
@@ -139,6 +140,7 @@ def admit(image, root, debugfs):
                 ('/bin/logger', 'regular', 0o755, True), ('/bin/timed', 'regular', 0o755, True),
                 ('/bin/timectl', 'regular', 0o755, True), ('/bin/mountctl', 'regular', 0o755, True),
                 ('/bin/resolved', 'regular', 0o755, True), ('/bin/resolvectl', 'regular', 0o755, True),
+                ('/bin/sessiond', 'regular', 0o755, True), ('/bin/sessionctl', 'regular', 0o755, True),
                 ('/etc/hosts', 'regular', 0o644, True), ('/etc/services.conf', 'regular', 0o644, True)):
             text = subprocess.run([str(debugfs), '-R', 'stat ' + name, str(image)], check=True,
                 stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout.decode('ascii', errors='replace')

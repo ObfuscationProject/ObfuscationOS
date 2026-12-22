@@ -76,7 +76,7 @@ def events(arch):
 
 def fixture(arch):
     marker,_,command,leases=e.probe_spec(arch,'poll-temporary-masks');output=command+b'\n'+IMAGE+events(arch)+marker+b'\n'
-    parts=[b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n'+frames(0,0)+stacks(0,0,0,peak=0)+frames(40,0)+stacks(7,5,100)+b'oksh> ',
+    parts=[b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n'+frames(0,0)+stacks(0,0,0,peak=0)+frames(40,0)+stacks(7,5,100)+b'oksh> ',
       b'hello | cat\nhello from ObfuscationOS userland\n'+frames(100,60)+stacks(10,8,200)+b'oksh> ',
       output+frames(200,160)+stacks(10+leases,8+leases,300)+b'oksh> ',
       output+frames(300,260)+stacks(10+2*leases,8+2*leases,400)+b'oksh> ',

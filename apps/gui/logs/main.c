@@ -12,7 +12,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * them):
- *   OK_LOGS ready window=WxH font=PX files=HEX,...|- title=HEX
+ *   OK_LOGS ready window=WxH font=PX files=HEX,...|- language=0|1 title=HEX (1: Chinese)
  *   OK_LOGS io=size path=HEX result=E size=N
  *   OK_LOGS io=read path=HEX result=E bytes=N data=HEX|-
  *   OK_LOGS ev=N key=... | button=... | wheel=... | tick | select=S
@@ -247,7 +247,8 @@ int main(int argc, char **argv)
     if (!app.window)
         return fail("window");
     char *title_hex = hex_of(name, strlen(name));
-    gui_report("OK_LOGS ready window=%dx%d font=%d files=%s title=%s\n", width, height, size, *listed ? listed : "-",
+    gui_report("OK_LOGS ready window=%dx%d font=%d files=%s language=%d title=%s\n", width, height, size,
+               *listed ? listed : "-", gui_names_locale() == GUI_LOCALE_ZH,
                title_hex ? title_hex : "");
     free(title_hex);
     gui_report("OK_LOGS ev=%u select=%d\n", ++app.events, source);

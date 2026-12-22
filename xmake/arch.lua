@@ -179,6 +179,26 @@ function add_ok_user_linkflags()
     end
 end
 
+-- The distribution's kernel side, linked into every image: the boot archive,
+-- the driver-module and storage glue, and the kernel extension.
+function add_ok_distribution_sources(project, prelinked_desktop)
+    for _, name in ipairs({"archive.cpp", "archive.S", "storage.cpp", "entropy.cpp", "driver_modules.cpp",
+                           "distribution.cpp"}) do
+        add_files(path.join(project, "modules/boot", name))
+    end
+    if not prelinked_desktop then
+        add_files(path.join(project, "modules/boot/extension.cpp"))
+        return
+    end
+    -- The fixture image of the prelinked desktop (docs/GUI.md) only.
+    add_files(path.join(project, "modules/system-gui/external_module.cpp"),
+              path.join(project, "modules/system-gui/system_gui_runtime.cpp"))
+    if is_mode("debug") then
+        add_files(path.join(project, "modules/system-gui/system_gui_tests.cpp"))
+    end
+    add_includedirs(path.join(project, "modules/system-gui"))
+end
+
 function ok_user_run_python(batchcmds, script, args)
     local project = os.projectdir()
     local argv = {path.join(project, "tools", script)}

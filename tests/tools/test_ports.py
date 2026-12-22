@@ -34,8 +34,8 @@ def archive(directory: Path, members: dict, *, top="demo-1") -> Path:
 class PortsFrameworkTests(unittest.TestCase):
     def test_repository_descriptors_validate(self):
         loaded = ports.load()
-        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "freetype", "harfbuzz", "libstdcxx", "libxkbcommon",
-                                          "musl", "noto-sans", "noto-sans-mono-cjk", "pixman", "wayland",
+        self.assertEqual(sorted(loaded), ["busybox", "e2fsprogs", "freetype", "harfbuzz", "jieba", "libstdcxx", "libxkbcommon",
+                                          "musl", "noto-sans", "noto-sans-mono-cjk", "pixman", "unihan", "wayland",
                                           "wayland-protocols", "xkeyboard-config"])
         self.assertEqual(ports.validate(loaded), [])
         self.assertEqual(ports.order(loaded, ["busybox"]), ["musl", "busybox"])
@@ -71,10 +71,10 @@ class PortsFrameworkTests(unittest.TestCase):
         self.assertIn("CONFIG_ASH", names)
         self.assertIn("CONFIG_STATIC", names)
         # Decision 0001 keeps sync on okcrt; the others need unrouted syscalls.
-        for held in ("SYNC", "DF", "MKFIFO", "PS", "ASH_JOB_CONTROL"):
+        for held in ("SYNC", "DF", "MKFIFO", "KILLALL", "ASH_JOB_CONTROL"):
             self.assertNotIn("CONFIG_" + held, names)
-        # The kernel routes link, symlink, uname, sysinfo, fchownat and utimensat.
-        for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH"):
+        # The kernel routes link, symlink, uname, sysinfo, fchownat and utimensat, and has /proc.
+        for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH", "PS", "TOP", "FREE", "PIDOF", "KILL"):
             self.assertIn("CONFIG_" + routed, names)
 
     def test_cli_validate(self):

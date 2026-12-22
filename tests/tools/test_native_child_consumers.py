@@ -21,7 +21,7 @@ def collector(name):
     def fixture(arch):
         command = module.evidence.probe_spec(arch, 'poll-mask-exec')[2]
         output = command + b'\n' + module.synthetic(arch)
-        parts = [b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n' + frames(0, 0) + stacks(0, 0, 0, peak=0) + frames(40, 0) + stacks(7, 5, 100) + b'oksh> ',
+        parts = [b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n' + frames(0, 0) + stacks(0, 0, 0, peak=0) + frames(40, 0) + stacks(7, 5, 100) + b'oksh> ',
                  b'hello | cat\nhello from ObfuscationOS userland\n' + frames(100, 60) + stacks(10, 8, 200) + b'oksh> ',
                  output + frames(200, 160) + stacks(19, 17, 300) + b'oksh> ',
                  output + frames(300, 260) + stacks(28, 26, 400) + b'oksh> ',

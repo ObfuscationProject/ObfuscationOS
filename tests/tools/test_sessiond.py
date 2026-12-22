@@ -1,0 +1,557 @@
+"""sessiond's actual code as a host process, against stand-in peers.
+
+main.c, accounts.c, process.c and both protocols run unchanged; the kernel's
+credentials, /run, the account stores, PBKDF2 and PID1 are stand-ins
+(sessiond_host.c), and so are the compositor, the greeter and the session
+leader. It establishes the service's behaviour, not guest execution:
+scripts/test_desktop_services.py is the guest gate.
+"""
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SDK = os.environ.get('OK_TEST_KERNEL_SDK')
+
+SOURCES = ('apps/sessiond/main.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/session/session.c',
+           'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c',
+           'apps/login/system_users.c')
+
+COMPOSITOR = r'''
+import os, socket, sys, time
+from pathlib import Path
+base = Path(sys.argv[1])
+run = base / 'root/run/wayland'
+(base / 'uid' / str(os.getpid())).write_text('71')
+path = run / 'control'
+path.unlink(missing_ok=True)
+listener = socket.socket(socket.AF_UNIX)
+os.umask(0o077)
+listener.bind(str(path))
+(base / 'owner' / str(path.lstat().st_ino)).write_text('71')
+listener.listen(1)
+log = open(base / 'compositor.log', 'a', buffering=1)
+while True:
+    peer = listener.accept()[0]
+    peer.settimeout(0.02)
+    log.write('connected\n')
+    pending = b''
+    while True:
+        event = base / 'event'
+        if event.exists():
+            peer.sendall(event.read_bytes())
+            event.unlink()
+        if (base / 'disconnect').exists():
+            (base / 'disconnect').unlink()
+            break
+        try:
+            data = peer.recv(256)
+        except TimeoutError:
+            continue
+        if not data:
+            break
+        pending += data
+        while b'\n' in pending:
+            line, pending = pending.split(b'\n', 1)
+            words = line.decode().split()
+            log.write(' '.join(words[1:]) + '\n')
+            answer = 'OKCOMP1 OK'
+            if (base / ('hold-' + words[1])).exists():
+                continue
+            refusal = base / ('refuse-' + words[1])
+            if refusal.exists():
+                answer = 'OKCOMP1 ERROR code=' + refusal.read_text()
+            elif words[1] == 'GREETER':
+                answer += ' display=/run/wayland/greeter'
+            elif words[1] == 'START':
+                answer += ' display=/run/wayland/session-' + words[2][3:]
+            elif words[1] == 'STATUS':
+                active = base / 'status-active'
+                answer = 'OKCOMP1 STATUS active=%s locked=0 greeter=0 sessions=0' % (active.read_text() if active.exists() else 0)
+                active.unlink(missing_ok=True)
+            peer.sendall(answer.encode() + b'\n')
+    peer.close()
+'''
+
+# Greeter and session leader: record how they were started, then wait.
+PROGRAM = r'''#!/usr/bin/python3
+import json, os, signal, subprocess, sys, time
+base = sys.argv[0].rsplit('/root/', 1)[0]
+name = os.path.basename(sys.argv[0])
+uid = open('%s/uid/%d' % (base, os.getpid())).read()
+fds = [fd for fd in range(3, 64) if os.path.exists('/proc/self/fd/%d' % fd)]
+stubborn = 0
+if name == 'wldesktop':
+    # A program of the session in a process group of its own that ignores SIGTERM.
+    stubborn = subprocess.Popen(['/bin/sh', '-c', 'trap "" TERM; while :; do /bin/sleep 0.2; done'], process_group=0).pid
+    open('%s/uid/%d' % (base, stubborn), 'w').write(uid)
+mask = os.umask(0)
+with open('%s/%s.log' % (base, name), 'a') as log:
+    log.write(json.dumps(dict(pid=os.getpid(), sid=os.getsid(0), pgrp=os.getpgrp(), uid=int(uid), env=dict(os.environ),
+                              cwd=os.getcwd(), umask=mask, fds=fds,
+                              stubborn=stubborn)) + '\n')
+if os.path.exists('%s/%s-exits' % (base, name)):
+    sys.exit(3)
+time.sleep(600)
+'''
+
+
+@unittest.skipUnless(SDK, 'OK_TEST_KERNEL_SDK names no SDK')
+class SessiondTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build = tempfile.TemporaryDirectory(prefix='sessiond-')
+        out = Path(cls.build.name)
+        include = out / 'include/ok'
+        include.mkdir(parents=True)
+        (include / 'dirent.h').write_text('')
+        cls.program = out / 'sessiond'
+        flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                 '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500', '-I', str(ROOT / 'tests/tools'),
+                 '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
+        host = ROOT / 'tests/tools/sessiond_host'
+        subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', *(str(ROOT / source) for source in SOURCES),
+                        str(out / 'host.o'), '-o', str(cls.program)], check=True)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.build.cleanup()
+
+    def setUp(self):
+        self.base = Path(tempfile.mkdtemp(prefix='sd-', dir='/tmp'))  # short: socket paths are bounded
+        root = self.base / 'root'
+        for directory in ('uid', 'gid', 'owner', 'root/run', 'root/bin', 'root/root', 'root/home/bob'):
+            (self.base / directory).mkdir(parents=True)
+        for directory in (root, root / 'run'):
+            directory.chmod(0o755)
+        for name in ('wlgreeter', 'wldesktop'):
+            (root / 'bin' / name).write_text(PROGRAM)
+            (root / 'bin' / name).chmod(0o755)
+        (self.base / 'compositor.py').write_text(COMPOSITOR)
+        self.children, self.sockets = [], []
+        self.sessiond = None
+        self.uid = None
+
+    def tearDown(self):
+        for connection in self.sockets:
+            connection.close()
+        for child in self.children:
+            if child.poll() is None:
+                child.kill()
+            child.wait()
+        # sessiond's guard ends its sessions; none may be left behind.
+        left = [pid for pid in self.started() if self.wait_gone(pid, 9)]
+        for pid in left:
+            os.kill(pid, signal.SIGKILL)
+        output = (self.base / 'out').read_text() if (self.base / 'out').exists() else ''
+        shutil.rmtree(self.base)
+        self.assertEqual(left, [], output)
+        self.assertNotIn('runtime error', output)
+        self.assertNotIn('AddressSanitizer', output)
+        for secret in ('6869', '796f', 'secret'):
+            self.assertNotIn(secret, output)
+
+    # Helpers
+
+    def started(self):
+        pids = []
+        for name in ('wlgreeter', 'wldesktop'):
+            for entry in self.log(name):
+                pids += [pid for pid in (entry['pid'], entry['stubborn']) if pid]
+        return pids
+
+    @staticmethod
+    def alive(pid):
+        try:
+            return Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[0] != 'Z'
+        except (FileNotFoundError, ProcessLookupError):
+            return False
+
+    def wait_gone(self, pid, seconds):
+        end = time.monotonic() + seconds
+        while self.alive(pid):
+            if time.monotonic() > end:
+                return True
+            time.sleep(0.02)
+        return False
+
+    def until(self, check, what, seconds=12):
+        end = time.monotonic() + seconds
+        while True:
+            value = check()
+            if value:
+                return value
+            if time.monotonic() > end:
+                self.fail(f'no {what}\n{(self.base / "out").read_text()}\n{self.commands()}')
+            time.sleep(0.02)
+
+    def log(self, name):
+        path = self.base / f'{name}.log'
+        return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+    def commands(self):
+        path = self.base / 'compositor.log'
+        return path.read_text().splitlines() if path.exists() else []
+
+    def output(self):
+        return (self.base / 'out').read_text()
+
+    def start(self, compositor=True, administrator=True):
+        if administrator:
+            self.enrolled()
+        with open(self.base / 'out', 'a') as out:
+            self.sessiond = subprocess.Popen([str(self.program)], env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'},
+                                             stdout=out, stderr=out, stdin=subprocess.DEVNULL)
+        self.children.append(self.sessiond)
+        self.until(lambda: 'OK_SESSIOND ready' in self.output(), 'readiness')
+        if compositor:
+            self.start_compositor()
+
+    def enrolled(self):
+        # struct ok_account: state, name, salt, verifier; the stand-in store reads it back.
+        self.start(compositor=False, administrator=False)
+        self.assertEqual(self.ask('ENROLL user=ada secret=6869', uid=72), ['OKSESS1 OK'])
+        self.sessiond.terminate()
+        self.sessiond.wait()
+        (self.base / 'out').write_text('')
+
+    def start_compositor(self):
+        self.compositor = subprocess.Popen([sys.executable, str(self.base / 'compositor.py'), str(self.base)])
+        self.children.append(self.compositor)
+        return self.compositor
+
+    def connect(self, request, uid=0):
+        if uid != self.uid:  # rewriting it would race with sessiond reading it
+            (self.base / 'uid' / str(os.getpid())).write_text(str(uid))
+            self.uid = uid
+        connection = socket.socket(socket.AF_UNIX)
+        connection.settimeout(15)
+        connection.connect(str(self.base / 'root/run/sessiond.sock'))
+        connection.sendall(b'OKSESS1 ' + request.encode() + b'\n')
+        self.sockets.append(connection)
+        return connection
+
+    def ask(self, request, uid=0):
+        """Every line until sessiond closes."""
+        connection = self.connect(request, uid)
+        with connection.makefile() as lines:
+            return lines.read().splitlines()
+
+    def greeter(self, count=1, mode=None):
+        """The count-th greeter started, once it runs."""
+        entry = self.until(lambda: len(self.log('wlgreeter')) >= count and self.log('wlgreeter')[count - 1], f'greeter {count}')
+        if mode:
+            self.assertEqual(entry['env']['OK_GREETER_MODE'], mode)
+        return entry
+
+    def login(self, user='ada', secret='6869', number=1):
+        reply = self.ask(f'AUTHENTICATE user={user} secret={secret}', uid=72)
+        self.assertRegex(reply[0], r'^OKSESS1 CREATED id=[1-9]')
+        return int(reply[0].split('=')[1]), self.until(
+            lambda: len(self.log('wldesktop')) >= number and self.log('wldesktop')[number - 1], 'session leader')
+
+    def active(self):
+        return self.ask('STATE')[0]
+
+    # Cases
+
+    def test_first_account_then_login_logout_and_a_second_user(self):
+        self.start(administrator=False)
+        first = self.greeter(1, 'login')
+        self.assertEqual((first['uid'], first['sid'], first['pgrp']), (72, first['pid'], first['pid']))
+        self.assertEqual(first['fds'], [])
+        self.assertEqual(first['env'], {'HOME': '/', 'USER': 'greeter', 'LOGNAME': 'greeter', 'PATH': '/bin:/usr/pkg/bin',
+                                        'SHELL': '/bin/sh', 'LANG': 'C.UTF-8', 'WAYLAND_DISPLAY': '/run/wayland/greeter',
+                                        'XDG_RUNTIME_DIR': '/run/user/72', 'XDG_SESSION_TYPE': 'wayland', 'OK_GREETER_MODE': 'login'})
+        self.assertEqual(self.active(), 'OKSESS1 STATE accounts=unconfigured greeter=1 active=0')
+        self.assertEqual(self.ask('USERS', 72), ['END'])
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=unconfigured'])
+        self.assertEqual(self.ask('ENROLL user=greeter secret=6869', 72), ['OKSESS1 ERROR code=name'])
+        self.assertEqual(self.ask('ENROLL user=ada secret=6869', 72), ['OKSESS1 OK'])
+        self.assertEqual(self.ask('ENROLL user=eve secret=6869', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=ada', 'USER uid=1000 name=bob', 'END'])
+
+        begun = time.monotonic()
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=00', 72), ['OKSESS1 ERROR code=denied'])
+        self.assertGreater(time.monotonic() - begun, 1.0)  # the fixed delay
+        self.assertEqual(self.ask('AUTHENTICATE user=nobody secret=6869', 72), ['OKSESS1 ERROR code=denied'])
+        self.assertEqual(self.log('wldesktop'), [])
+
+        session, leader = self.login()
+        self.assertEqual((leader['uid'], leader['sid'], leader['pgrp']), (0, leader['pid'], leader['pid']))
+        self.assertEqual((leader['fds'], leader['umask']), ([], 0o077))
+        self.assertTrue(leader['cwd'].endswith('/root/root'))
+        self.assertEqual(leader['env'], {'HOME': '/root', 'USER': 'ada', 'LOGNAME': 'ada', 'PATH': '/bin:/usr/pkg/bin',
+                                         'SHELL': '/bin/sh', 'LANG': 'C.UTF-8', 'WAYLAND_DISPLAY': f'/run/wayland/session-{session}',
+                                         'XDG_RUNTIME_DIR': '/run/user/0', 'XDG_SESSION_TYPE': 'wayland', 'OK_SESSION_ID': str(session)})
+        self.assertEqual(self.active(), f'OKSESS1 STATE accounts=ready greeter=1 active={session}')
+        self.assertEqual(self.ask('AUTHENTICATE user=bob secret=796f', 72), ['OKSESS1 ERROR code=busy'])
+        # The greeter leaves once the session shows something.
+        (self.base / 'event').write_text(f'OKCOMP1 EVENT ready id={session}\n')
+        self.assertFalse(self.wait_gone(first['pid'], 5))
+        self.assertEqual(len(self.log('wlgreeter')), 1)
+
+        runtime = self.base / 'root/run/user/0'
+        (runtime / 'deep/er').mkdir(parents=True)
+        (runtime / 'deep/er/file').write_text('x')
+        (runtime / 'link').symlink_to(self.base / 'uid')
+        self.assertEqual(self.ask(f'LOGOUT id={session}'), ['OKSESS1 OK'])
+        self.until(lambda: self.active().endswith('active=0'), 'the end of the session')
+        self.assertFalse(self.alive(leader['pid']))
+        self.assertFalse(self.alive(leader['stubborn']))  # ignored SIGTERM, in a group of its own
+        self.assertFalse(runtime.exists())
+        self.assertTrue((self.base / 'uid').exists())
+        self.assertIn(f'END id={session}', self.commands())
+
+        self.greeter(2, 'login')
+        second, leader = self.login('bob', '796f', 2)
+        self.assertEqual((second, leader['uid'], leader['env']['HOME'], leader['env']['XDG_RUNTIME_DIR']),
+                         (session + 1, 1000, '/home/bob', '/run/user/1000'))
+        self.assertTrue(leader['cwd'].endswith('/home/bob'))
+
+    def test_a_retry_at_once_is_checked_and_not_busy(self):
+        self.start()
+        self.greeter()
+        (self.base / 'linger').write_text('')  # the worker is still there when its verdict is answered
+        for _ in range(3):
+            begun = time.monotonic()
+            self.assertEqual(self.ask('AUTHENTICATE user=ada secret=00', 72), ['OKSESS1 ERROR code=denied'])
+            self.assertGreater(time.monotonic() - begun, 1.0)  # every refusal costs its delay
+        # One check at a time, its delay included: guesses cannot run side by side.
+        first = self.connect('AUTHENTICATE user=ada secret=00', 72)
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=busy'])
+        time.sleep(0.8)  # past the derivation, inside the delay
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=busy'])
+        self.assertEqual(self.log('wldesktop'), [])
+        with first.makefile() as lines:
+            self.assertEqual(lines.read(), 'OKSESS1 ERROR code=denied\n')
+        self.login()
+
+    def test_lock_and_unlock(self):
+        self.start()
+        self.greeter()
+        session, leader = self.login('bob', '796f')
+        watch = self.connect('WATCH', 1000).makefile()
+        self.assertEqual(watch.readline(), 'OKSESS1 OK\n')  # accepted as 1000, before the uid file changes
+        other = self.connect('WATCH', 1001).makefile()
+        self.assertEqual(other.readline(), 'OKSESS1 OK\n')
+        (self.base / 'event').write_text(f'OKCOMP1 EVENT ready id={session}\n')
+        self.until(lambda: 'event=ready' in self.output(), 'ready')
+        self.assertEqual(self.ask(f'LOCK id={session}', 1001), ['OKSESS1 ERROR code=permission'])
+        self.assertEqual(self.ask(f'UNLOCK id={session} secret=796f', 72), ['OKSESS1 ERROR code=not-locked'])
+        self.assertEqual(self.ask(f'LOCK id={session}', 1000), ['OKSESS1 OK'])
+        lock = self.greeter(2, 'lock')
+        self.assertEqual((lock['env']['OK_SESSION_ID'], lock['env']['OK_GREETER_USER']), (str(session), 'bob'))
+        for uid in (0, 1000, 1001):
+            self.assertEqual(self.ask(f'UNLOCK id={session} secret=796f', uid), ['OKSESS1 ERROR code=permission'])
+        for wrong in ('00', '6869', '6372617368'):  # wrong, another account's, one that kills the worker
+            expected = 'failed' if wrong == '6372617368' else 'denied'
+            self.assertEqual(self.ask(f'UNLOCK id={session} secret={wrong}', 72), [f'OKSESS1 ERROR code={expected}'])
+        self.assertNotIn(f'UNLOCK id={session}', self.commands())
+        # A dead lock greeter comes back; the session stays locked meanwhile.
+        os.kill(lock['pid'], signal.SIGKILL)
+        again = self.greeter(3, 'lock')
+        self.assertNotIn(f'UNLOCK id={session}', self.commands())
+        self.assertEqual(self.ask(f'UNLOCK id={session} secret=796f', 72), ['OKSESS1 OK'])
+        self.assertFalse(self.wait_gone(again['pid'], 5))
+        self.assertIn(f'UNLOCK id={session}', self.commands())
+        self.assertTrue(self.alive(leader['pid']))
+        # Ten idle minutes lock too; less does not.
+        (self.base / 'event').write_text('OKCOMP1 EVENT idle seconds=540\nOKCOMP1 EVENT idle seconds=600\n')
+        self.greeter(4, 'lock')
+        self.assertEqual(self.commands().count(f'LOCK id={session}'), 2)
+        os.kill(leader['pid'], signal.SIGKILL)
+        self.assertEqual([watch.readline() for _ in range(4)],
+                         [f'OKSESS1 EVENT {name} id={session}\n' for name in ('locked', 'unlocked', 'locked', 'ended')])
+        self.greeter(5, 'login')
+        self.assertEqual(self.ask('SHUTDOWN'), ['OKSESS1 OK'])
+        self.assertEqual(watch.readline(), 'OKSESS1 EVENT shutdown\n')
+        self.assertEqual(other.readline(), 'OKSESS1 EVENT shutdown\n')  # nothing of another user's session
+
+    def test_requests_need_their_peer(self):
+        self.start()
+        self.greeter()
+        for request in ('USERS', 'ENROLL user=eve secret=00', 'AUTHENTICATE user=ada secret=6869'):
+            for uid in (0, 71, 1000):
+                self.assertEqual(self.ask(request, uid), ['OKSESS1 ERROR code=permission'])
+        for request in ('SHUTDOWN', 'REBOOT', 'LOCK id=1', 'LOGOUT id=1', 'ACTIVATE id=1', 'TERMINATE id=1'):
+            self.assertEqual(self.ask(request, 1000), ['OKSESS1 ERROR code=permission'])
+        self.assertEqual(self.ask('LOCK id=7'), ['OKSESS1 ERROR code=no-session'])
+        for bad in ('OK', 'LOCK', 'LOCK id=0', 'STATE now', 'NOPE', 'AUTHENTICATE user=ada secret=6', 'x' * 200):
+            self.assertEqual(self.ask(bad, 72), ['OKSESS1 ERROR code=invalid'])
+        # One user cannot use up the connections.
+        silent = []
+        for _ in range(5):
+            silent.append(self.connect('WATCH', 1000))
+            self.assertEqual(silent[-1].recv(64), b'OKSESS1 OK\n')
+        try:
+            self.assertEqual(self.ask('STATE', 1000), ['OKSESS1 ERROR code=busy'])
+        except (ConnectionResetError, BrokenPipeError):
+            pass  # closed before the request arrived
+        self.assertEqual(self.active(), 'OKSESS1 STATE accounts=ready greeter=1 active=0')
+        self.assertFalse((self.base / 'power').exists())
+
+    def test_requests_are_served_during_a_password_check(self):
+        self.start()
+        self.greeter()
+        check = self.connect('AUTHENTICATE user=ada secret=00', 72)
+        begun = time.monotonic()
+        # The same user: its record must not change before sessiond reads it.
+        self.assertEqual(self.ask('STATE', 72), ['OKSESS1 STATE accounts=ready greeter=1 active=0'])
+        self.assertLess(time.monotonic() - begun, 1.0)
+        self.assertEqual(self.ask('AUTHENTICATE user=bob secret=796f', 72), ['OKSESS1 ERROR code=busy'])
+        self.assertEqual(check.recv(64), b'OKSESS1 ERROR code=denied\n')
+
+    def test_an_answered_check_is_over_before_its_process_is(self):
+        # The greeter logs a new account in as soon as it exists.
+        self.start(administrator=False)
+        self.greeter()
+        (self.base / 'linger').touch()
+        self.assertEqual(self.ask('ENROLL user=ada secret=6869', 72), ['OKSESS1 OK'])
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 CREATED id=1'])
+
+    def test_a_dying_greeter_backs_off(self):
+        (self.base / 'wlgreeter-exits').touch()
+        self.start()
+        self.greeter(4)
+        waits = [int(line.rsplit('=', 1)[1]) for line in self.output().splitlines() if 'event=greeter-exit' in line]
+        self.assertEqual(waits[:3], [250, 500, 1000])
+        (self.base / 'wlgreeter-exits').unlink()
+        self.assertTrue(self.alive(self.greeter(5)['pid']) or self.greeter(6))
+
+    def test_a_dead_leader_ends_its_session(self):
+        self.start()
+        self.greeter()
+        session, leader = self.login()
+        os.kill(leader['pid'], signal.SIGKILL)
+        self.until(lambda: self.active().endswith('active=0'), 'the end of the session')
+        self.assertFalse(self.alive(leader['stubborn']))
+        self.assertIn(f'event=ending id={session} reason=leader-exit', self.output())
+
+    def test_a_dead_compositor_ends_the_session_locked_or_not(self):
+        self.start()
+        self.greeter()
+        session, leader = self.login()
+        self.assertEqual(self.ask(f'LOCK id={session}'), ['OKSESS1 OK'])
+        lock = self.greeter(2, 'lock')
+        self.compositor.kill()
+        self.compositor.wait()
+        self.assertFalse(self.wait_gone(leader['pid'], 9))
+        self.assertFalse(self.wait_gone(leader['stubborn'], 9))
+        self.assertFalse(self.wait_gone(lock['pid'], 9))
+        self.assertNotIn('event=unlocked', self.output())
+        self.until(lambda: self.active().endswith('active=0'), 'the end of the session')  # until then it is busy
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=display'])
+        self.start_compositor()
+        self.greeter(3, 'login')
+        self.login(number=2)
+
+    def test_a_lost_connection_repeats_the_lock(self):
+        self.start()
+        self.greeter()
+        session, leader = self.login()
+        (self.base / 'hold-LOCK').touch()
+        lock = self.connect(f'LOCK id={session}')
+        self.until(lambda: f'LOCK id={session}' in self.commands(), 'the lock request')
+        (self.base / 'hold-LOCK').unlink()
+        (self.base / 'disconnect').touch()
+        self.assertEqual(lock.recv(64), b'OKSESS1 OK\n')
+        self.assertEqual(self.commands().count(f'LOCK id={session}'), 2)
+        self.assertTrue(self.alive(leader['pid']))
+        self.greeter(2, 'lock')
+
+    def test_a_compositor_that_cannot_lock_loses_the_session(self):
+        self.start()
+        self.greeter()
+        session, leader = self.login()
+        (self.base / 'hold-LOCK').touch()
+        self.assertEqual(self.ask(f'LOCK id={session}'), ['OKSESS1 ERROR code=no-session'])
+        self.compositor.wait(timeout=5)  # killed by sessiond
+        self.assertFalse(self.wait_gone(leader['pid'], 9))
+        self.assertIn('event=compositor-hung', self.output())
+
+    def test_a_refused_start_leaves_the_greeter(self):
+        self.start()
+        greeter = self.greeter()
+        (self.base / 'refuse-START').write_text('failed')
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=display'])
+        self.assertEqual(self.active(), 'OKSESS1 STATE accounts=ready greeter=1 active=0')
+        self.assertTrue(self.alive(greeter['pid']))
+        (self.base / 'refuse-START').unlink()
+        self.login()
+
+    def test_a_dead_sessiond_leaves_no_session(self):
+        self.start()
+        self.greeter()
+        _, leader = self.login()
+        self.sessiond.kill()
+        self.sessiond.wait()
+        for pid in self.started():
+            self.assertFalse(self.wait_gone(pid, 9))
+        # A new one closes what the compositor still shows.
+        (self.base / 'status-active').write_text('1')
+        self.start(compositor=False, administrator=False)
+        self.until(lambda: 'END id=1' in self.commands(), 'the stale session closed')
+        self.greeter(2, 'login')
+
+    def test_shutdown_ends_the_session_first(self):
+        self.start()
+        self.greeter()
+        session, leader = self.login('bob', '796f')
+        (self.base / 'power-answer').write_text('1')
+        self.assertEqual(self.ask('REBOOT', 1000), ['OKSESS1 OK'])
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=shutdown'])
+        self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
+        self.assertEqual([pid for pid in self.started() if self.alive(pid)], [])
+        self.assertTrue((self.base / 'power').read_text().endswith(' REBOOT\n'))
+        # PID1 refused: the login screen comes back after the last try.
+        self.greeter(2, 'login')
+        self.assertEqual(len((self.base / 'power').read_text().splitlines()), 5)
+        (self.base / 'power-answer').write_text('0')
+        (self.base / 'power').unlink()
+        self.assertEqual(self.ask('SHUTDOWN', 72), ['OKSESS1 OK'])
+        self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
+        self.assertTrue((self.base / 'power').read_text().endswith(' POWEROFF\n'))
+
+    def test_a_machine_without_power_off_is_halted(self):
+        self.start()
+        self.greeter()
+        (self.base / 'power-answer').write_text('no-poweroff')
+        self.assertEqual(self.ask('SHUTDOWN', 72), ['OKSESS1 OK'])
+        self.until(lambda: (self.base / 'power').exists() and
+                   len((self.base / 'power').read_text().splitlines()) == 2, 'both requests')
+        self.assertEqual([line.split()[-1] for line in (self.base / 'power').read_text().splitlines()],
+                         ['POWEROFF', 'HALT'])
+
+    def test_console_sessions(self):
+        self.start(compositor=False)
+        self.assertEqual(self.ask('CREATE tty=console'), ['OKSESS1 ERROR code=not-session-leader'])
+        leader = subprocess.Popen([sys.executable, '-c', 'import socket, sys, time\n'
+                                   's = socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\n'
+                                   's.sendall(b"OKSESS1 CREATE tty=console\\n")\nprint(s.recv(64), flush=True)\ntime.sleep(60)',
+                                   str(self.base / 'root/run/sessiond.sock')], start_new_session=True, stdout=subprocess.PIPE)
+        self.children.append(leader)
+        self.assertIn(b'CREATED id=1', leader.stdout.readline())
+        leader.stdout.close()
+        self.assertEqual(self.ask('LIST'), ['OKSESS1 LIST sessions=1 active=0',
+                                            f'SESSION id=1 uid=0 leader={leader.pid} sid={leader.pid} tty=console seat=0', 'END'])
+        self.assertEqual(self.ask('LOCK id=1'), ['OKSESS1 ERROR code=no-session'])  # not a graphical one
+        self.assertEqual(self.active(), 'OKSESS1 STATE accounts=ready greeter=0 active=0')
+        self.assertTrue((self.base / 'root/run/user/0').is_dir())
+        self.assertEqual(self.ask('TERMINATE id=1'), ['OKSESS1 OK'])
+        leader.wait(timeout=5)
+        self.until(lambda: self.ask('LIST')[0].endswith('sessions=0 active=0'), 'the end of the session')
+        self.assertFalse((self.base / 'root/run/user/0').exists())
+
+
+if __name__ == '__main__':
+    unittest.main()

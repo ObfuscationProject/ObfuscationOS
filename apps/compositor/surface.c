@@ -1,16 +1,10 @@
 /*
- * wl_compositor, wl_surface, wl_region, wl_callback and wl_subcompositor, the
- * damage-tracking pixman renderer and the software cursor plane.
+ * wl_compositor, wl_surface, wl_region, wl_callback and wl_subcompositor.
  *
  * A commit copies the buffer's damaged part into the surface's image (all of
  * it when the size changes) and adds that part, at the surface's output
- * position, to the server's damage. A repaint composes the scene only inside
- * the damage: background, then every toplevel (its server-side frame, its
- * subsurfaces below it, itself, those above it) and popup from the bottom of
- * the stack. The damaged part of the scene and the cursor's old and new
- * rectangles are then copied to the scanout and the cursor drawn on top, so
- * the scene and its digests never contain the cursor. Frame callbacks of a
- * repaint are done at the vblank of its present (comp_frame_presented).
+ * position, to the server's damage (render.c recomposes it). Mapping and
+ * stacking of windows are window.c's.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -19,6 +13,8 @@
 #include <unistd.h>
 
 #include "compositor.h"
+#include "text_input.h"
+#include "ok-shell-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
 static void destroy_resource(struct wl_client *client, struct wl_resource *resource)
@@ -69,37 +65,27 @@ void comp_damage_rect(struct comp_server *server, int x, int y, int width, int h
     comp_schedule_repaint(server);
 }
 
-void comp_window_box(struct comp_surface *surface, int box[4])
+void comp_damage_all(struct comp_server *server)
 {
-    box[0] = surface->x;
-    box[1] = surface->y;
-    box[2] = surface->width;
-    box[3] = surface->height;
-    if (surface->xdg && surface->xdg->ssd && surface->role == COMP_ROLE_TOPLEVEL) {
-        box[0] -= COMP_BORDER;
-        box[1] -= COMP_TITLE_HEIGHT + COMP_BORDER;
-        box[2] += 2 * COMP_BORDER;
-        box[3] += COMP_TITLE_HEIGHT + 2 * COMP_BORDER;
-    }
+    comp_damage_rect(server, 0, 0, (int)server->width, (int)server->height);
 }
 
-static void damage_tree(struct comp_surface *surface)
+/* Part of a surface, in output coordinates; hidden surfaces damage nothing. */
+static void surface_damage_output(struct comp_surface *surface, int x, int y, int width, int height)
 {
-    comp_damage_rect(surface->server, surface->x, surface->y, surface->width, surface->height);
+    if (comp_surface_visible(surface))
+        comp_damage_rect(surface->server, x, y, width, height);
+}
+
+void comp_surface_damage_tree(struct comp_surface *surface)
+{
+    surface_damage_output(surface, surface->x, surface->y, surface->width, surface->height);
     struct comp_subsurface *sub;
     wl_list_for_each(sub, &surface->children, link)
     {
         if (sub->surface->mapped)
-            damage_tree(sub->surface);
+            comp_surface_damage_tree(sub->surface);
     }
-}
-
-void comp_damage_window(struct comp_surface *surface)
-{
-    int box[4];
-    comp_window_box(surface, box);
-    comp_damage_rect(surface->server, box[0], box[1], box[2], box[3]);
-    damage_tree(surface);
 }
 
 struct comp_surface *comp_surface_root(struct comp_surface *surface)
@@ -110,20 +96,15 @@ struct comp_surface *comp_surface_root(struct comp_surface *surface)
 }
 
 /* Subsurfaces follow their parent: absolute positions from the parent's. */
-static void update_positions(struct comp_surface *surface)
+void comp_surface_reposition(struct comp_surface *surface)
 {
     struct comp_subsurface *sub;
     wl_list_for_each(sub, &surface->children, link)
     {
         sub->surface->x = surface->x + sub->x;
         sub->surface->y = surface->y + sub->y;
-        update_positions(sub->surface);
+        comp_surface_reposition(sub->surface);
     }
-}
-
-void comp_surface_reposition(struct comp_surface *surface)
-{
-    update_positions(surface);
 }
 
 static int subsurface_synchronized(struct comp_surface *surface)
@@ -135,7 +116,7 @@ static int subsurface_synchronized(struct comp_surface *surface)
 }
 
 /* Subsurfaces are mapped while their parent is mapped and they have content. */
-static void update_subsurface_mapping(struct comp_surface *surface)
+void comp_surface_map_children(struct comp_surface *surface)
 {
     struct comp_subsurface *sub;
     wl_list_for_each(sub, &surface->children, link)
@@ -146,16 +127,16 @@ static void update_subsurface_mapping(struct comp_surface *surface)
             child->mapped = 1;
             child->x = surface->x + sub->x;
             child->y = surface->y + sub->y;
-            comp_log("OK_COMPOSITOR subsurface=mapped surface=%u parent=%u x=%d y=%d width=%d height=%d\n", child->id,
+            comp_trace("OK_COMPOSITOR subsurface=mapped surface=%u parent=%u x=%d y=%d width=%d height=%d\n", child->id,
                      surface->id, sub->x, sub->y, child->width, child->height);
-            damage_tree(child);
+            comp_surface_damage_tree(child);
             child->content_changed = 1;
         } else if (!want && child->mapped) {
-            damage_tree(child);
+            comp_surface_damage_tree(child);
             child->mapped = 0;
-            comp_log("OK_COMPOSITOR subsurface=unmapped surface=%u\n", child->id);
+            comp_trace("OK_COMPOSITOR subsurface=unmapped surface=%u\n", child->id);
         }
-        update_subsurface_mapping(child);
+        comp_surface_map_children(child);
     }
 }
 
@@ -293,13 +274,13 @@ static void apply_content(struct comp_surface *surface, pixman_image_t *image, p
     if (surface->mapped) {
         /* The old extent (a shrink exposes what was below) and the new damage. */
         if (replaced)
-            comp_damage_rect(surface->server, surface->x, surface->y, surface->width, surface->height);
+            surface_damage_output(surface, surface->x, surface->y, surface->width, surface->height);
         pixman_box32_t *boxes;
         int count = 0;
         boxes = pixman_region32_rectangles(damage, &count);
         for (int i = 0; i < count; ++i)
-            comp_damage_rect(surface->server, surface->x + boxes[i].x1, surface->y + boxes[i].y1,
-                             boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1);
+            surface_damage_output(surface, surface->x + boxes[i].x1, surface->y + boxes[i].y1,
+                                  boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1);
     }
     if (surface->image != image) {
         if (surface->image)
@@ -308,7 +289,7 @@ static void apply_content(struct comp_surface *surface, pixman_image_t *image, p
     }
     int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
     if (surface->mapped && (width != surface->width || height != surface->height))
-        comp_damage_rect(surface->server, surface->x, surface->y, width, height);
+        surface_damage_output(surface, surface->x, surface->y, width, height);
     surface->width = width;
     surface->height = height;
     if (pixman_region32_not_empty(damage))
@@ -326,17 +307,17 @@ static void commit_children(struct comp_surface *surface)
     {
         if (sub->position_pending) {
             if (sub->surface->mapped)
-                damage_tree(sub->surface);
+                comp_surface_damage_tree(sub->surface);
             sub->x = sub->pending_x;
             sub->y = sub->pending_y;
             sub->position_pending = 0;
         }
     }
-    update_positions(surface);
+    comp_surface_reposition(surface);
     wl_list_for_each(sub, &surface->children, link)
     {
         if (sub->surface->mapped)
-            damage_tree(sub->surface);
+            comp_surface_damage_tree(sub->surface);
     }
     apply_cached_children(surface);
 }
@@ -358,7 +339,7 @@ static void apply_cached_children(struct comp_surface *surface)
         }
         commit_children(child);
     }
-    update_subsurface_mapping(surface);
+    comp_surface_map_children(surface);
 }
 
 static void surface_commit(struct wl_client *client, struct wl_resource *resource)
@@ -371,6 +352,11 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
     if (surface->xdg && attached && buffer && !surface->xdg->acked) {
         wl_resource_post_error(surface->xdg->resource, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER,
                                "buffer attached before the first configure was acknowledged");
+        return;
+    }
+    if (surface->layer && attached && buffer && !surface->layer->acked) {
+        wl_resource_post_error(surface->layer->resource, OK_SHELL_V1_ERROR_INVALID,
+                               "buffer attached before a configure was acknowledged");
         return;
     }
     surface->pending_attached = 0;
@@ -422,7 +408,7 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
             apply_content(surface, image, &damage, replaced);
         } else if (surface->image) {
             if (surface->mapped)
-                comp_damage_rect(server, surface->x, surface->y, surface->width, surface->height);
+                comp_damage_window(surface); /* while its size still tells the frame's */
             pixman_image_unref(surface->image);
             surface->image = NULL;
             surface->width = surface->height = 0;
@@ -433,11 +419,15 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
     wl_list_init(&surface->pending_frames);
     if (surface->xdg && comp_xdg_commit(surface, attached))
         return;
+    if (surface->layer && comp_layer_commit(surface, attached))
+        return;
     commit_children(surface);
     if (surface->role == COMP_ROLE_SUBSURFACE && surface->sub && surface->sub->parent)
-        update_subsurface_mapping(surface->sub->parent);
+        comp_surface_map_children(surface->sub->parent);
     if (surface->role == COMP_ROLE_CURSOR)
         comp_cursor_changed(server);
+    if (surface->role == COMP_ROLE_INPUT_POPUP)
+        comp_input_popup_commit(surface);
     if (!wl_list_empty(&surface->frames))
         comp_schedule_repaint(server);
 }
@@ -487,8 +477,20 @@ static void surface_resource_destroyed(struct wl_resource *resource)
 {
     struct comp_surface *surface = comp_surface_from_resource(resource);
     struct comp_server *server = surface->server;
+    surface->destroying = 1;
     if (surface->xdg)
         comp_xdg_surface_destroyed(surface);
+    if (surface->layer)
+        comp_layer_surface_destroyed(surface);
+    if (surface->role == COMP_ROLE_INPUT_POPUP)
+        comp_input_popup_surface_gone(surface);
+    /* Popups it was the parent of stay unparented. */
+    struct comp_surface *other;
+    wl_list_for_each(other, &server->surfaces, link)
+    {
+        if (other->xdg && other->xdg->parent == surface)
+            other->xdg->parent = NULL;
+    }
     if (surface->sub)
         subsurface_detach(surface->sub);
     /* Orphaned children: their wl_subsurface objects stay inert. */
@@ -496,7 +498,7 @@ static void surface_resource_destroyed(struct wl_resource *resource)
     wl_list_for_each_safe(sub, next, &surface->children, link)
     {
         if (sub->surface->mapped) {
-            damage_tree(sub->surface);
+            comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
         }
         wl_list_remove(&sub->link);
@@ -534,6 +536,7 @@ static void compositor_create_surface(struct wl_client *client, struct wl_resour
         return;
     }
     surface->server = server;
+    surface->session = comp_session_of(client);
     surface->id = ++server->next_surface_id;
     surface->pending_buffer_destroy.notify = pending_buffer_destroyed;
     wl_list_init(&surface->pending_buffer_destroy.link);
@@ -585,9 +588,9 @@ static void subsurface_detach(struct comp_subsurface *sub)
 {
     if (sub->surface) {
         if (sub->surface->mapped) {
-            damage_tree(sub->surface);
+            comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
-            comp_log("OK_COMPOSITOR subsurface=unmapped surface=%u\n", sub->surface->id);
+            comp_trace("OK_COMPOSITOR subsurface=unmapped surface=%u\n", sub->surface->id);
         }
         sub->surface->sub = NULL;
     }
@@ -665,7 +668,7 @@ static void subsurface_restack(struct wl_resource *resource, struct wl_resource 
         wl_list_insert(above ? &other->link : other->link.prev, &sub->link);
     }
     if (sub->surface->mapped)
-        damage_tree(sub->surface);
+        comp_surface_damage_tree(sub->surface);
 }
 
 static void subsurface_place_above(struct wl_client *client, struct wl_resource *resource, struct wl_resource *reference)
@@ -771,376 +774,4 @@ static void bind_subcompositor(struct wl_client *client, void *data, uint32_t ve
 int comp_subcompositor_init(struct comp_server *server)
 {
     return wl_global_create(server->display, &wl_subcompositor_interface, 1, server, bind_subcompositor) ? 0 : -1;
-}
-
-/* Mapping and stacking of toplevels and popups */
-
-void comp_surface_map(struct comp_surface *surface)
-{
-    struct comp_server *server = surface->server;
-    if (surface->mapped)
-        return;
-    if (surface->role == COMP_ROLE_POPUP && surface->xdg && surface->xdg->parent) {
-        struct comp_surface *parent = surface->xdg->parent;
-        surface->x = parent->x + surface->xdg->popup_x;
-        surface->y = parent->y + surface->xdg->popup_y;
-    } else {
-        /* Toplevels open with their content centred on the output. */
-        surface->x = ((int)server->width - surface->width) / 2;
-        surface->y = ((int)server->height - surface->height) / 2;
-    }
-    surface->mapped = 1;
-    surface->content_changed = 1;
-    wl_list_insert(server->stack.prev, &surface->stack_link);
-    update_positions(surface);
-    update_subsurface_mapping(surface);
-    comp_damage_window(surface);
-    if (surface->role == COMP_ROLE_POPUP) {
-        comp_log("OK_COMPOSITOR popup=mapped surface=%u parent=%u x=%d y=%d width=%d height=%d abs_x=%d abs_y=%d\n",
-                 surface->id, surface->xdg && surface->xdg->parent ? surface->xdg->parent->id : 0,
-                 surface->xdg ? surface->xdg->popup_x : 0, surface->xdg ? surface->xdg->popup_y : 0, surface->width,
-                 surface->height, surface->x, surface->y);
-    } else {
-        comp_log("OK_COMPOSITOR toplevel=mapped surface=%u title=%s app_id=%s x=%d y=%d width=%d height=%d "
-                 "decoration=%s\n",
-                 surface->id, surface->xdg && surface->xdg->title[0] ? surface->xdg->title : "-",
-                 surface->xdg && surface->xdg->app_id[0] ? surface->xdg->app_id : "-", surface->x, surface->y,
-                 surface->width, surface->height, surface->xdg && surface->xdg->ssd ? "server" : "client");
-        comp_seat_focus_keyboard(server, surface);
-    }
-    comp_seat_pointer_update(server, comp_now_ms());
-}
-
-void comp_surface_unmap(struct comp_surface *surface)
-{
-    struct comp_server *server = surface->server;
-    if (!surface->mapped || (surface->role != COMP_ROLE_TOPLEVEL && surface->role != COMP_ROLE_POPUP))
-        return;
-    comp_damage_window(surface);
-    surface->mapped = 0;
-    update_subsurface_mapping(surface);
-    wl_list_remove(&surface->stack_link);
-    wl_list_init(&surface->stack_link);
-    comp_log("OK_COMPOSITOR %s=unmapped surface=%u\n", surface->role == COMP_ROLE_POPUP ? "popup" : "toplevel",
-             surface->id);
-    comp_seat_surface_gone(server, surface);
-    if (surface->role == COMP_ROLE_TOPLEVEL && !server->seat.keyboard_focus) {
-        struct comp_surface *top;
-        wl_list_for_each_reverse(top, &server->stack, stack_link)
-        {
-            if (top->role == COMP_ROLE_TOPLEVEL) {
-                comp_seat_focus_keyboard(server, top);
-                break;
-            }
-        }
-    }
-    comp_seat_pointer_update(server, comp_now_ms());
-}
-
-void comp_raise(struct comp_surface *surface)
-{
-    struct comp_server *server = surface->server;
-    if (!surface->mapped || server->stack.prev == &surface->stack_link)
-        return;
-    wl_list_remove(&surface->stack_link);
-    wl_list_insert(server->stack.prev, &surface->stack_link);
-    comp_damage_window(surface);
-}
-
-static int contains(struct comp_surface *surface, int x, int y)
-{
-    return surface->mapped && surface->image && x >= surface->x && y >= surface->y &&
-           x < surface->x + surface->width && y < surface->y + surface->height;
-}
-
-/* Hit test of one tree: children above, the surface, children below. */
-static struct comp_surface *tree_at(struct comp_surface *surface, int x, int y)
-{
-    struct comp_subsurface *sub;
-    wl_list_for_each_reverse(sub, &surface->children, link)
-    {
-        if (!sub->above)
-            continue;
-        struct comp_surface *hit = tree_at(sub->surface, x, y);
-        if (hit)
-            return hit;
-    }
-    if (contains(surface, x, y))
-        return surface;
-    wl_list_for_each_reverse(sub, &surface->children, link)
-    {
-        if (sub->above)
-            continue;
-        struct comp_surface *hit = tree_at(sub->surface, x, y);
-        if (hit)
-            return hit;
-    }
-    return NULL;
-}
-
-struct comp_surface *comp_surface_at(struct comp_server *server, int x, int y, int *sx, int *sy)
-{
-    struct comp_surface *root;
-    wl_list_for_each_reverse(root, &server->stack, stack_link)
-    {
-        struct comp_surface *hit = tree_at(root, x, y);
-        if (!hit) {
-            int box[4];
-            comp_window_box(root, box);
-            if (x >= box[0] && y >= box[1] && x < box[0] + box[2] && y < box[1] + box[3])
-                hit = root; /* its server-side frame */
-        }
-        if (hit) {
-            *sx = x - hit->x;
-            *sy = y - hit->y;
-            return hit;
-        }
-    }
-    return NULL;
-}
-
-/* Rendering */
-
-static void fill(pixman_image_t *target, uint32_t rgb, int x, int y, int width, int height)
-{
-    if (width <= 0 || height <= 0)
-        return;
-    pixman_color_t colour = {
-        .red = (uint16_t)(((rgb >> 16) & 0xff) * 0x101),
-        .green = (uint16_t)(((rgb >> 8) & 0xff) * 0x101),
-        .blue = (uint16_t)((rgb & 0xff) * 0x101),
-        .alpha = 0xffff,
-    };
-    pixman_image_t *solid = pixman_image_create_solid_fill(&colour);
-    pixman_image_composite32(PIXMAN_OP_SRC, solid, NULL, target, 0, 0, 0, 0, x, y, width, height);
-    pixman_image_unref(solid);
-}
-
-static void draw_tree(pixman_image_t *target, struct comp_surface *surface)
-{
-    struct comp_subsurface *sub;
-    wl_list_for_each(sub, &surface->children, link)
-    {
-        if (!sub->above && sub->surface->mapped)
-            draw_tree(target, sub->surface);
-    }
-    if (surface->image) {
-        pixman_op_t op = pixman_image_get_format(surface->image) == PIXMAN_x8r8g8b8 ? PIXMAN_OP_SRC : PIXMAN_OP_OVER;
-        pixman_image_composite32(op, surface->image, NULL, target, 0, 0, 0, 0, surface->x, surface->y, surface->width,
-                                 surface->height);
-    }
-    wl_list_for_each(sub, &surface->children, link)
-    {
-        if (sub->above && sub->surface->mapped)
-            draw_tree(target, sub->surface);
-    }
-}
-
-/* A server-side frame: border, title bar (focus colour) and a close box. */
-static void draw_frame(struct comp_server *server, pixman_image_t *target, struct comp_surface *surface)
-{
-    int box[4];
-    comp_window_box(surface, box);
-    fill(target, COMP_BORDER_COLOUR, box[0], box[1], box[2], box[3]);
-    uint32_t title = server->seat.keyboard_focus == surface ? COMP_TITLE_FOCUSED : COMP_TITLE_UNFOCUSED;
-    fill(target, title, surface->x, surface->y - COMP_TITLE_HEIGHT, surface->width, COMP_TITLE_HEIGHT);
-    if (surface->width > 24)
-        fill(target, 0x00c04040u, surface->x + surface->width - 18, surface->y - COMP_TITLE_HEIGHT + 6, 12, 12);
-}
-
-static void clip_box(struct comp_server *server, int box[4])
-{
-    int x0 = box[0] < 0 ? 0 : box[0], y0 = box[1] < 0 ? 0 : box[1];
-    int x1 = box[0] + box[2], y1 = box[1] + box[3];
-    if (x1 > (int)server->width)
-        x1 = (int)server->width;
-    if (y1 > (int)server->height)
-        y1 = (int)server->height;
-    box[0] = x0;
-    box[1] = y0;
-    box[2] = x1 > x0 ? x1 - x0 : 0;
-    box[3] = y1 > y0 ? y1 - y0 : 0;
-}
-
-static void cursor_image(struct comp_server *server, pixman_image_t **image, int *hx, int *hy)
-{
-    struct comp_seat *seat = &server->seat;
-    if (seat->cursor_surface && seat->cursor_surface->image) {
-        *image = seat->cursor_surface->image;
-        *hx = seat->cursor_hotspot_x;
-        *hy = seat->cursor_hotspot_y;
-    } else {
-        *image = server->default_cursor;
-        *hx = 1;
-        *hy = 1;
-    }
-}
-
-/* Content digests of surfaces whose content changed, from the scene. */
-static void report_contents(struct comp_server *server)
-{
-    struct comp_surface *surface;
-    wl_list_for_each(surface, &server->surfaces, link)
-    {
-        if (!surface->content_changed)
-            continue;
-        surface->content_changed = 0;
-        if (!surface->mapped || surface->role == COMP_ROLE_CURSOR || !surface->image)
-            continue;
-        int box[4] = {surface->x, surface->y, surface->width, surface->height};
-        clip_box(server, box);
-        if (!box[2] || !box[3])
-            continue;
-        comp_log("OK_COMPOSITOR content surface=%u frame=%u rect=%d,%d,%dx%d digest=0x%08x\n", surface->id,
-                 server->frame_serial, box[0], box[1], box[2], box[3],
-                 frame_digest_rect(server->scene_pixels, server->width, (uint32_t)box[0], (uint32_t)box[1],
-                                   (uint32_t)box[2], (uint32_t)box[3]));
-    }
-}
-
-static uint32_t pending_damage_box[4], pending_damage_rects, pending_damage_digest, pending_frame_digest;
-static int32_t pending_pointer[2];
-
-void comp_repaint(struct comp_server *server)
-{
-    struct comp_surface *surface;
-    int callbacks = 0;
-    wl_list_for_each(surface, &server->surfaces, link)
-    {
-        if (!wl_list_empty(&surface->frames))
-            callbacks = 1;
-    }
-    server->repaint_needed = 0;
-    pixman_region32_intersect_rect(&server->damage, &server->damage, 0, 0, server->width, server->height);
-    int scene_damaged = pixman_region32_not_empty(&server->damage);
-    if (!scene_damaged && !server->cursor_changed && !callbacks)
-        return;
-    /* 1. The scene, inside the damage only. */
-    if (scene_damaged) {
-        pixman_image_set_clip_region32(server->scene, &server->damage);
-        fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
-        wl_list_for_each(surface, &server->stack, stack_link)
-        {
-            if (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg && surface->xdg->ssd)
-                draw_frame(server, server->scene, surface);
-            draw_tree(server->scene, surface);
-        }
-        pixman_image_set_clip_region32(server->scene, NULL);
-    }
-    pixman_box32_t *extents = pixman_region32_extents(&server->damage);
-    int count = 0;
-    pixman_region32_rectangles(&server->damage, &count);
-    pending_damage_rects = (uint32_t)count;
-    pending_damage_box[0] = scene_damaged ? (uint32_t)extents->x1 : 0;
-    pending_damage_box[1] = scene_damaged ? (uint32_t)extents->y1 : 0;
-    pending_damage_box[2] = scene_damaged ? (uint32_t)(extents->x2 - extents->x1) : 0;
-    pending_damage_box[3] = scene_damaged ? (uint32_t)(extents->y2 - extents->y1) : 0;
-    pending_damage_digest =
-        scene_damaged ? frame_digest_rect(server->scene_pixels, server->width, pending_damage_box[0],
-                                          pending_damage_box[1], pending_damage_box[2], pending_damage_box[3])
-                      : 0;
-    pending_frame_digest = frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height);
-    ++server->frame_serial;
-    report_contents(server);
-    /* 2. The scanout: damaged scene, the cursor's old and new rectangles, the cursor. */
-    pixman_region32_t copy;
-    pixman_region32_init(&copy);
-    pixman_region32_copy(&copy, &server->damage);
-    if (server->cursor_drawn)
-        pixman_region32_union_rect(&copy, &copy, server->cursor_rect[0], server->cursor_rect[1],
-                                   (unsigned)server->cursor_rect[2], (unsigned)server->cursor_rect[3]);
-    pixman_image_t *cursor = NULL;
-    int hx = 0, hy = 0;
-    cursor_image(server, &cursor, &hx, &hy);
-    int px = wl_fixed_to_int(server->seat.pointer_x), py = wl_fixed_to_int(server->seat.pointer_y);
-    pending_pointer[0] = px;
-    pending_pointer[1] = py;
-    int show = cursor && !server->seat.cursor_hidden;
-    int32_t rect[4] = {px - hx, py - hy, cursor ? pixman_image_get_width(cursor) : 0,
-                       cursor ? pixman_image_get_height(cursor) : 0};
-    if (show)
-        pixman_region32_union_rect(&copy, &copy, rect[0], rect[1], (unsigned)rect[2], (unsigned)rect[3]);
-    pixman_region32_intersect_rect(&copy, &copy, 0, 0, server->width, server->height);
-    pixman_image_set_clip_region32(server->frame, &copy);
-    pixman_image_composite32(PIXMAN_OP_SRC, server->scene, NULL, server->frame, 0, 0, 0, 0, 0, 0, (int)server->width,
-                             (int)server->height);
-    if (show)
-        pixman_image_composite32(PIXMAN_OP_OVER, cursor, NULL, server->frame, 0, 0, 0, 0, rect[0], rect[1], rect[2],
-                                 rect[3]);
-    pixman_image_set_clip_region32(server->frame, NULL);
-    pixman_region32_fini(&copy);
-    server->cursor_drawn = show;
-    memcpy(server->cursor_rect, rect, sizeof(rect));
-    server->cursor_changed = 0;
-    pixman_region32_clear(&server->damage);
-    /* 3. Present; frame callbacks complete at its vblank. */
-    wl_list_for_each(surface, &server->surfaces, link)
-    {
-        wl_list_insert_list(server->presenting.prev, &surface->frames);
-        wl_list_init(&surface->frames);
-    }
-    server->present_pending = 1;
-    if (backend_present(server) != 0) {
-        comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
-        server->quit = 1;
-    }
-}
-
-void comp_frame_presented(struct comp_server *server, uint64_t sequence, uint32_t time_ms)
-{
-    ++server->presents;
-    if (server->frame_serial <= 400 || server->frame_serial % 600 == 0)
-        comp_log("OK_COMPOSITOR frame=%u sequence=%llu damage=%u,%u,%ux%u rects=%u damage_digest=0x%08x "
-                 "frame_digest=0x%08x pointer=%d,%d\n",
-                 server->frame_serial, (unsigned long long)sequence, pending_damage_box[0], pending_damage_box[1],
-                 pending_damage_box[2], pending_damage_box[3], pending_damage_rects, pending_damage_digest,
-                 pending_frame_digest, pending_pointer[0], pending_pointer[1]);
-    struct wl_resource *callback, *next;
-    wl_resource_for_each_safe(callback, next, &server->presenting)
-    {
-        wl_callback_send_done(callback, time_ms);
-        wl_resource_destroy(callback);
-    }
-    server->present_pending = 0;
-}
-
-/* The cursor plane */
-
-/* The built-in arrow: 12x18, a black outline around a white body, the hot
- * spot at (1,1). */
-int comp_cursor_init(struct comp_server *server)
-{
-    static const char *shape[] = {
-        "X           ", "XX          ", "X.X         ", "X..X        ", "X...X       ", "X....X      ",
-        "X.....X     ", "X......X    ", "X.......X   ", "X........X  ", "X.........X ", "X......XXXXX",
-        "X...X..X    ", "X..XX..X    ", "X.X  X..X   ", "XX   X..X   ", "X     X..X  ", "      XXXX  ",
-    };
-    pixman_image_t *image = pixman_image_create_bits(PIXMAN_a8r8g8b8, 12, 18, NULL, 0);
-    if (!image)
-        return -1;
-    uint32_t *pixels = pixman_image_get_data(image);
-    int stride = pixman_image_get_stride(image) / 4;
-    for (int y = 0; y < 18; ++y)
-        for (int x = 0; x < 12; ++x)
-            pixels[y * stride + x] = shape[y][x] == 'X' ? 0xff000000u : shape[y][x] == '.' ? 0xffffffffu : 0;
-    server->default_cursor = image;
-    return 0;
-}
-
-void comp_cursor_changed(struct comp_server *server)
-{
-    pixman_image_t *image = NULL;
-    int hx = 0, hy = 0;
-    cursor_image(server, &image, &hx, &hy);
-    int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
-    uint32_t digest = image ? frame_digest_rect(pixman_image_get_data(image), (uint32_t)pixman_image_get_stride(image) / 4,
-                                                0, 0, (uint32_t)width, (uint32_t)height)
-                            : 0;
-    struct comp_seat *seat = &server->seat;
-    int client = seat->cursor_surface && seat->cursor_surface->image;
-    comp_log("OK_COMPOSITOR cursor=%s surface=%u size=%dx%d hotspot=%d,%d digest=0x%08x\n",
-             seat->cursor_hidden ? "hidden" : client ? "surface" : "default",
-             client ? seat->cursor_surface->id : 0, width, height, hx, hy, digest);
-    server->cursor_changed = 1;
-    comp_schedule_repaint(server);
 }

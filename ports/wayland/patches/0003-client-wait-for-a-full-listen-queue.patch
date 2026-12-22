@@ -1,0 +1,39 @@
+Subject: client: wait while the compositor's listen queue is full
+
+A blocking connect() to a listener whose queue is full waits on Linux. The
+kernel of ObfuscationOS queues four connections and answers EAGAIN, so with
+several programs starting while the compositor draws, the fifth had no
+display. Try again every 20 ms for up to 10 s.
+
+--- a/src/wayland-client.c
++++ b/src/wayland-client.c
+@@ -1151,6 +1151,20 @@
+ 	display_handle_delete_id
+ };
+ 
++/* ObfuscationOS: connect() reports a full listen queue (four entries) with
++ * EAGAIN on a blocking socket as well, where Linux waits. The compositor may
++ * be busy with a frame while several programs start: wait up to 10 s. */
++static int
++connect_waiting(int fd, const struct sockaddr *addr, socklen_t size)
++{
++	int i, result;
++
++	for (i = 0; (result = connect(fd, addr, size)) < 0 &&
++	     errno == EAGAIN && i < 500; i++)
++		poll(NULL, 0, 20);
++	return result;
++}
++
+ static int
+ connect_to_socket(const char *name)
+ {
+@@ -1212,7 +1226,7 @@
+ 
+ 	size = offsetof (struct sockaddr_un, sun_path) + name_size;
+ 
+-	if (connect(fd, (struct sockaddr *) &addr, size) < 0) {
++	if (connect_waiting(fd, (struct sockaddr *) &addr, size) < 0) {
+ 		close(fd);
+ 		return -1;
+ 	}

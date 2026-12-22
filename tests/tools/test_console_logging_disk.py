@@ -85,10 +85,10 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = self.root(Path(directory))
             selected = disk.product(root)
-            self.assertEqual(selected['profile'], 'ordinary-native-console-getty-login-logging-time-mount-resolver-v1')
+            self.assertEqual(selected['profile'], 'ordinary-native-console-getty-login-logging-time-mount-resolver-session-v2')
             self.assertEqual(set(selected['files']), set(disk.PRODUCTS))
             self.assertEqual(selected['files']['/bin/logd'], hashlib.sha256((root / 'bin/logd').read_bytes()).hexdigest())
-            for name in ('getty', 'timed', 'timectl', 'mountctl', 'resolved', 'resolvectl'):
+            for name in ('getty', 'timed', 'timectl', 'mountctl', 'resolved', 'resolvectl', 'sessiond', 'sessionctl'):
                 self.assertEqual(selected['files']['/bin/' + name],
                                  hashlib.sha256((root / 'bin' / name).read_bytes()).hexdigest())
             self.assertEqual(selected['initial_logging_checkpoint'],
@@ -100,7 +100,7 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
                 disk.product(root)
 
     def test_missing_or_redirected_getty_time_or_inventory_product_refuses_before_activation(self):
-        for name in ('getty', 'timed', 'timectl', 'mountctl', 'resolved', 'resolvectl'):
+        for name in ('getty', 'timed', 'timectl', 'mountctl', 'resolved', 'resolvectl', 'sessiond', 'sessionctl'):
             for redirect in (False, True):
                 with self.subTest(name=name, redirect=redirect), tempfile.TemporaryDirectory() as directory:
                     work = Path(directory)
@@ -182,6 +182,9 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
                                        ('/bin/resolved', 'mode', '0100644'),
                                        ('/bin/resolvectl', 'gid', '1000'),
                                        ('/bin/resolvectl', 'links_count', '2'),
+                                       ('/bin/sessiond', 'uid', '1000'),
+                                       ('/bin/sessiond', 'mode', '0104755'),
+                                       ('/bin/sessionctl', 'links_count', '2'),
                                        ('/etc/hosts', 'uid', '1000'),
                                        ('/etc/hosts', 'gid', '1000'),
                                        ('/etc/hosts', 'mode', '0100664'),
@@ -221,7 +224,7 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
 
     @unittest.skipUnless(shutil.which('debugfs') and shutil.which('mke2fs'), 'ext4 tools required')
     def test_getty_time_or_inventory_binary_byte_drift_refuses_without_rewriting_the_disk(self):
-        for name in ('getty', 'timed', 'timectl', 'mountctl', 'resolved', 'resolvectl'):
+        for name in ('getty', 'timed', 'timectl', 'mountctl', 'resolved', 'resolvectl', 'sessiond', 'sessionctl'):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
                 work = Path(directory)
                 root = self.root(work)
@@ -360,6 +363,26 @@ class ConsoleLoggingDiskTests(unittest.TestCase):
             prior['profile'] = 'ordinary-native-console-login-logging-time-mount-resolver-v1'
             del prior['files']['/bin/getty']
             old_services = disk.SERVICES.replace(b'/bin/getty - 0 0', b'/bin/login - 0 0')
+            self.assertNotEqual(old_services, disk.SERVICES)
+            prior['files']['/etc/services.conf'] = hashlib.sha256(old_services).hexdigest()
+            image = self.image(work, root, prior)
+            protected = (image, image.with_name(image.name + '.manifest.json'),
+                         image.with_name(image.name + '.activation.log'), root / 'etc/accounts.db')
+            before = {path: disk.sha(path) for path in protected}
+            with patch.object(disk.subprocess, 'run') as external:
+                with self.assertRaisesRegex(ValueError, 'matching complete activation/product evidence'):
+                    disk.admit(image, root, Path(shutil.which('debugfs')))
+                external.assert_not_called()
+            self.assertEqual({path: disk.sha(path) for path in protected}, before)
+
+    @unittest.skipUnless(shutil.which('debugfs') and shutil.which('mke2fs'), 'ext4 tools required')
+    def test_prior_profile_without_sessiond_refuses_before_disk_inspection_or_account_upgrade(self):
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory); root = self.root(work); prior = disk.product(root)
+            prior['profile'] = 'ordinary-native-console-login-logging-time-mount-resolver-v1'
+            for name in ('sessiond', 'sessionctl'):
+                del prior['files']['/bin/' + name]
+            old_services = disk.SERVICES.replace(b'service sessiond notify /bin/sessiond - 0 0\n', b'')
             self.assertNotEqual(old_services, disk.SERVICES)
             prior['files']['/etc/services.conf'] = hashlib.sha256(old_services).hexdigest()
             image = self.image(work, root, prior)

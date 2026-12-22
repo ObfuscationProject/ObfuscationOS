@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Hosted checks of the workflow gate's own reading of the guest
+(scripts/test_desktop_workflow.py); no guest runs here."""
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+import random
+import sys
+import types
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import test_desktop_apps as apps  # noqa: E402
+import test_desktop_workflow as day  # noqa: E402
+
+INTERJECTION = b"\r\nOK_NATIVE scope=hardware timer=tick\r\n"
+
+
+class DesktopWorkflowTests(unittest.TestCase):
+    def test_the_incremental_view_is_the_whole_view(self):
+        source = random.Random(7)
+        whole = b""
+        for number in range(6000):
+            line = f"OK_TERM row={number} text={number:040x} wide=-\r\n".encode()
+            if source.random() < 0.05:
+                cut = source.randrange(len(line) - 2)
+                line = line[:cut] + INTERJECTION + line[cut:]
+            whole += line
+        guest = day.Guest.__new__(day.Guest)
+        guest.serial, guest.converted, guest.converted_to = bytearray(), "", 0
+        at = 0
+        while at < len(whole):
+            step = source.randrange(1, 9000)
+            guest.serial += whole[at:at + step]
+            at += step
+            guest.view()
+        self.assertGreater(guest.converted_to, len(whole) // 2)
+        self.assertEqual(guest.view(), apps.client_view(whole).decode().replace("\r", ""))
+
+    def test_the_clock_is_read_as_utc_to_two_minutes(self):
+        def panel(moment: datetime):
+            fields = f"{moment.month - 1}-{moment.day}-{moment.isoweekday() % 7}-{moment.hour}-{moment.minute}"
+            return types.SimpleNamespace(state=lambda: f"panel 640x34 0x0 locale=0 style=0 time={fields} net=2 ")
+        offset = timedelta(minutes=317)
+        now = datetime.now(timezone.utc) + offset
+        self.assertEqual(day.clock(panel(now), offset), f"{now:%m-%d %H:%M}")
+        for wrong in (timedelta(minutes=5), timedelta(hours=-1), timedelta(days=1), -offset):
+            with self.subTest(wrong=wrong), self.assertRaises(RuntimeError):
+                guest = panel(now + wrong)
+                guest.pump = lambda seconds: (_ for _ in ()).throw(RuntimeError("still wrong"))
+                day.clock(guest, offset)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -90,7 +90,7 @@ static ssize_t model_read(int fd, void *data, size_t size)
         return (ssize_t)size;
     }
     (void)fd; (void)data; (void)size;
-    if (read_mode == 1) simulated_ms = 4000;
+    if (read_mode == 1) simulated_ms = SG_READY_MS + 1000;
     if (read_mode == 2) { errno = EAGAIN; return -1; }
     return 0;
 }
@@ -177,9 +177,9 @@ int main(void)
     struct sg_action action = sg_next(&graph, 0);
     assert(sg_launched(&graph, action.token, 42, 0) == 0);
     struct channel channel = {.token = sg_token(&graph, 0), .exec_fd = 10, .ready_fd = -1};
-    simulated_ms = 2999; read_mode = 1;
+    simulated_ms = SG_READY_MS - 1; read_mode = 1;
     assert(inspect_channel(&graph, &channel) == 0);
-    assert(simulated_ms == 4000 && graph.services[0].phase == SG_RETIRING);
+    assert(simulated_ms == SG_READY_MS + 1000 && graph.services[0].phase == SG_RETIRING);
     assert(sg_reaped(&graph, 42, 1, simulated_ms) == 0 && graph.services[0].phase == SG_WAIT);
     reset();
     assert(sg_init(&graph, &spec, 1) == 0);

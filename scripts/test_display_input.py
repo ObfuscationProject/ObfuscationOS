@@ -55,11 +55,14 @@ QUADRANTS = {"top_left": (255, 0, 0), "top_right": (0, 255, 0), "bottom_left": (
              "bottom_right": (255, 255, 0)}
 
 
-def seat_devices(arch: str) -> list[str]:
+def seat_devices(arch: str, mode: tuple[int, int] = (640, 480)) -> list[str]:
+    """`mode` is the host display's size: the virtio-gpu driver starts in its
+    largest mode that fits."""
     bus = "device" if arch in MMIO else "pci"
     # The seat keyboard is bound to the GPU's console, so QMP events sent to
     # that display reach it and no other keyboard.
-    devices = ["-device", f"virtio-gpu-{bus},id=gpu0", "-device", f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"]
+    devices = ["-device", f"virtio-gpu-{bus},id=gpu0,xres={mode[0]},yres={mode[1]}",
+               "-device", f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"]
     if arch in USB:
         # The USB keyboard is bound to a second, unused virtio-gpu console so
         # QMP can address it apart from the seat keyboard and the unbound PS/2
@@ -85,8 +88,11 @@ def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, na
 
 
 class Qmp:
-    def __init__(self, path: Path, deadline: float):
+    def __init__(self, path: Path, deadline: float, process: subprocess.Popen | None = None):
         while True:
+            if process is not None and process.poll() is not None:
+                output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()
+                raise RuntimeError(f"QEMU exited with {process.returncode}: {output[-500:]}")
             try:
                 self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.socket.connect(str(path))
@@ -215,7 +221,7 @@ def main() -> int:
 
         try:
             qmp = Qmp(qmp_path, deadline)
-            receive_until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial, "the shell")
+            receive_until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial, "the shell")
             start = len(serial)
             process.stdin.write(b"seatprobe\n")
             process.stdin.flush()

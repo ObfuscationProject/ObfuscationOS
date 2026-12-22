@@ -27,3 +27,11 @@ prelinked path produces code that the target architecture discards.
   fixtures for the user-space desktop.
 - `OK_SYSTEM_GUI boot=complete` stays the distribution completion marker until the
   compositor replaces it; the marker's meaning does not widen.
+
+## Update, 2026-12-22
+
+The user-space desktop replaced it. Distribution images neither link nor stage
+`modules/system-gui`; `system-gui-fixture-image` still does, for its renderer
+tests. The completion marker is `OK_DISTRIBUTION boot=complete`, printed by
+`modules/boot/distribution.cpp` in every image when the kernel extension has
+started. The desktop reports itself with `OK_GREETER ready`.

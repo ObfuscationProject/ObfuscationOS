@@ -9,6 +9,7 @@
 #define OK_TERMINAL_VIEW_H
 
 #include "gui.h"
+#include "select.h"
 #include "vt.h"
 
 #define TERM_HEADER GUI_CONTENT_Y
@@ -20,11 +21,17 @@ typedef struct term_view {
     int cols, rows;
     int cell_width, cell_height, ascent;
     int width, height;
+    const gui_preedit *preedit; /* shown at the cursor, or NULL */
 } term_view;
 
 void term_view_init(term_view *view, gui_chrome *chrome, gui_fontset *mono, int cols, int rows);
 /* `title` is the program's (OSC) title or NULL: the title bar shows
- * "<display name> — <title>". */
-void term_view_draw(const term_view *view, const vt *term, int scrollback, gui_canvas *canvas, const char *title);
+ * "<display name> — <title>". Selected cells are inverted (`select` may be
+ * NULL). */
+void term_view_draw(const term_view *view, const vt *term, int scrollback, const term_select *select,
+                    gui_canvas *canvas, const char *title);
+/* The cell of a window point: its row (below 0 or from `rows` on: outside),
+ * the column under it and the nearest cell edge. */
+void term_view_cell(const term_view *view, int x, int y, int *row, int *cell, int *edge);
 
 #endif

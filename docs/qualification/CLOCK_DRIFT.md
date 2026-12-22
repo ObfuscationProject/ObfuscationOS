@@ -47,9 +47,11 @@ without system calls, in chunks that each outlast the kernel's 10 ms quantum
 also covers the timer tick that preempts user code.
 
 The wall clock is anchored to QEMU's RTC only where the kernel qualifies one
-(PL031 on arm32 and aarch64, Goldfish on rv64 and rv32). On i386, x86_64,
-mips, mips64 and ppc, and on loongarch64, whose LS7A TOY oscillator nothing
-enables under `-kernel`, it starts from the root's provisional timestamp, so
+(PL031 on arm32 and aarch64, Goldfish on rv64 and rv32 and, since kernel
+`fix/ds-base` at ABI 97, the MC146818 on i386, x86_64, mips and mips64; the
+result below predates that). On ppc, and on loongarch64, whose LS7A TOY
+oscillator nothing enables under `-kernel`, it starts from the root's
+provisional timestamp, so
 its offset is not a claim; its drift is the monotonic clock's. This is
 single-CPU QEMU evidence: under TCG the guest counters follow QEMU's virtual
 clock, which follows the host's, so the test measures the kernel's counter

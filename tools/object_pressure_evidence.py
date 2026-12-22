@@ -1,4 +1,4 @@
-"""Strict SDK96 admission and serial evidence for object-pressure guests."""
+"""Strict SDK97 admission and serial evidence for object-pressure guests."""
 from __future__ import annotations
 
 import hashlib
@@ -90,8 +90,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     for name in manifest['files']:
         relative_file(sdk, name)
     manifest = validate_sdk(sdk, arch, mode, compiler)
-    if manifest['abi_version'] != 96 or manifest['compiler'].get('family') != 'gcc':
-        raise ValueError('object pressure requires SDK96 GCC ABI96')
+    if manifest['abi_version'] != 97 or manifest['compiler'].get('family') != 'gcc':
+        raise ValueError('object pressure requires SDK97 GCC ABI97')
     return manifest
 
 
@@ -180,7 +180,7 @@ def validate_execution(serial, baseline_begin, pressure_begin, pressure_end, nat
         raise ValueError('guest failure: ' + failure)
     boot, baseline_serial = serial[:baseline_begin], serial[baseline_begin:pressure_begin]
     pressure, native = serial[pressure_begin:pressure_end], serial[native_begin:]
-    if b'OK_SYSTEM_GUI boot=complete' not in boot or b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in boot:
+    if b'OK_DISTRIBUTION boot=complete' not in boot or b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in boot:
         raise ValueError('missing ext4 distribution boot evidence')
     if b'hello from ObfuscationOS userland' not in baseline_serial.splitlines():
         raise ValueError('missing pre-pressure native pipeline baseline')

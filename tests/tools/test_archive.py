@@ -33,6 +33,17 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(cursor, len(blob))
         return rows
 
+    def test_the_kernel_entry_limit_is_refused_at_build_time(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / "root"
+            root.mkdir()
+            for index in range(archive.MAX_ENTRIES):
+                (root / f"f{index}").write_bytes(b"")
+            self.assertEqual(len(self.records(archive.pack(root))), archive.MAX_ENTRIES)
+            (root / "more").write_bytes(b"")
+            with self.assertRaisesRegex(ValueError, "257 entries; the kernel admits 256"):
+                archive.pack(root)
+
     def test_missing_or_file_root_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             work = Path(directory)

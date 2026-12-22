@@ -120,5 +120,6 @@ extern int errno;
 #define ECONNREFUSED OK_ECONNREFUSED
 #define ENOTCONN OK_ENOTCONN
 #define EISCONN OK_EISCONN
+#define ETIMEDOUT OK_ETIMEDOUT
 
 #endif

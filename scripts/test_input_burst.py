@@ -93,7 +93,7 @@ def main() -> int:
 
         try:
             qmp = Qmp(qmp_path, deadline)
-            until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial, "the shell")
+            until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial, "the shell")
             start = len(serial)
             process.stdin.write(f"seatprobe --input-burst={args.events} --input-busy-us={args.busy_us} "
                                 f"--input-read-events={args.read_events} --input-wait-ms=60000 --no-revoke\n".encode())

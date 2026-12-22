@@ -10,10 +10,16 @@ The transport is selected at compile time. ARM32/AArch64 and RV32/RV64 scan thei
 QEMU virt Virtio MMIO apertures and support legacy version 1 and modern version
 2. x86/i386, LoongArch, MIPS/MIPS64 Malta and PPC ppce500 use the modern PCI
 capabilities of transitional or modern Virtio block devices. PCI discovery
-currently scans bus 0. The x86 block BARs are assigned within
-`0x30000000..0x32000000`, inside the existing kernel
-identity map and above the supported runner's RAM. LoongArch uses
+currently scans bus 0. Every PCI driver of the distribution places its BARs in
+the window the kernel names in `ok/arch/pci_window.hpp`, one MiB per slot. On
+x86 that is `0xe0000000..0xe2000000`: no RAM lies there at any `-m` size, and
+the kernel maps it uncached in every address space. Until kernel 85fac89 the
+drivers used `0x30000000`, which is RAM on a machine with more than 771 MiB:
+the BAR was hidden and the disk did not start. LoongArch uses
 `0x50000000..0x52000000`, separately from the GUI input BAR window.
+`scripts/test_memory_sizes.py` boots an image with a list of `-m` sizes and
+requires the disk, entropy and network drivers, the mounted root and a shell
+that writes and reads a file.
 
 Malta uses PCI BAR addresses `0x10000000..0x12000000` through the GT64120 memory
 window, accessed by the CPU through uncached KSEG1. The GT configuration index

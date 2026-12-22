@@ -37,8 +37,9 @@ inline constexpr std::string_view ramfb_module{"ramfb"};
 inline constexpr std::string_view ramfb_device{"ramfb0"};
 inline constexpr std::string_view input_module{"virtio-input"};
 inline constexpr std::string_view ps2_module{"ps2"};
-inline constexpr std::array<std::string_view, 6> input_devices{"virtio-input0", "virtio-input1", "ps2-keyboard0",
-                                                               "ps2-mouse0", "usb-keyboard0", "usb-mouse0"};
+inline constexpr std::array<std::string_view, 9> input_devices{
+    "virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3", "ps2-keyboard0",
+    "ps2-mouse0",    "usb-keyboard0", "usb-mouse0",    "usb-tablet0"};
 
 class EntropyDriver
 {

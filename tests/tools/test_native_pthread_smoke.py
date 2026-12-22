@@ -42,7 +42,7 @@ def abi(arch='x86_64'):
 
 def spans(source='firmware', timer=True, arch='x86_64'):
     parts = [
-        abi(arch) + b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n' +
+        abi(arch) + b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n' +
         frames(0, 0, source) + EMPTY + b'hello from ObfuscationOS userland\n' + frames(19, 0, source) + BOOT + b'oksh> ',
         b'hello | cat\nhello from ObfuscationOS userland\n' + frames(100, 60, source) + BASE + b'oksh> ',
         b'native-pthread-smoke\n' + image(source) + PEER + MARKER + b'\n' + frames(200, 160, source) + FIRST + b'oksh> ',
@@ -225,7 +225,7 @@ class PthreadEvidence(unittest.TestCase):
         with self.assertRaises(ValueError): validate(parts)
 
     def test_boot_and_storage_records_are_unique_complete_lines(self):
-        gui = b'OK_SYSTEM_GUI boot=complete\n'
+        gui = b'OK_DISTRIBUTION boot=complete\n'
         storage = b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n'
         for original in (gui, storage):
             for replacement in (b'expected ' + original, original + original,

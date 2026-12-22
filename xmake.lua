@@ -116,6 +116,22 @@ option("native_init_control")
     set_description("Bounded native PID1 status and authenticated restart control")
 option_end()
 
+-- What rootfs-desktop, the distribution image, boots into. Unset (auto): the
+-- graphical session when the compositor, desktop and userland builds are
+-- configured, else a console login that says the image has no desktop.
+option("desktop_session")
+    set_default("auto")
+    set_showmenu(true)
+    set_description("rootfs-desktop: auto (the desktop, when its builds are configured), y, n (console login only) or stand-ins (scripts/test_desktop_services.py)")
+    after_check(function ()
+        import("core.project.config")
+        local session = config.get("desktop_session")
+        if session ~= nil and type(session) ~= "boolean" and session ~= "stand-ins" and session ~= "auto" then
+            raise("desktop_session is auto, y, n or stand-ins")
+        end
+    end)
+option_end()
+
 -- Unset (xmake shows it as auto) selects getty and login for the journalled
 -- product image only, and only when nothing runs before authentication; every
 -- other tree keeps the maintenance console. y selects them for every tree and

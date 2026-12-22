@@ -1,0 +1,647 @@
+#!/usr/bin/env python3
+"""The novice's day with the desktop image, from a cold boot (scope=hardware:
+QEMU emulated devices; docs/RUNNING_THE_DESKTOP.md).
+
+The image is `rootfs-desktop` with the network services, the machine is
+`xmake qemu-desktop`'s (scripts/qemu_desktop.py) with a second, relative
+mouse; only the programs of the image run. The network is the scripted peer
+of tools/net_services_peer.py: DHCP, DNS, SNTP and an HTTP file server.
+
+First boot
+  account    the first account in the greeter, which logs it in
+  network    the panel shows the network up and the machine's clock (QEMU's
+             RTC runs --clock-offset ahead of the host)
+  fetch      in the terminal, a file from the HTTP server by name; a word of
+             the terminal's output is copied
+  chinese    in the editor, a sentence typed in pinyin, then the paste; saved,
+             closed, opened again from the launcher
+  runaway    the task manager finds a busy loop and ends it
+  lock       while locked, a program of the session that starts and maps a
+             window is offered no clipboard and the greeter pastes nothing; a
+             wrong password, then the right one; the clipboard is back
+  accounts   a second, ordinary account, made on the serial console, which has
+             a login of its own
+  ordinary   that account logs in after a log out. It cannot signal the
+             administrator's program from a shell nor in the task manager, nor
+             read the seat's input or display, nor the administrator's files
+  shut down  the first account logs in again and shuts down from the panel;
+             QEMU exits by itself and e2fsck finds the root clean
+Second boot, same disk
+  document   after the login the editor shows the document; shut down, e2fsck
+
+On the host debugfs reads the document and the fetched file. The pointer is
+the mouse until the task manager and the tablet from there on (on the RISC-V
+boards, which have no slot for the mouse, always the tablet). Every frame
+of the greeter, the desktop and the editor is drawn again by the hosted
+reference and compared by digest; the editor's window and the login screens
+also by pixel in a screendump. The candidate window is only pictured here
+(scripts/test_input_method.py compares it). No password may appear on
+the serial console.
+"""
+from __future__ import annotations
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import json
+import os
+from pathlib import Path
+import re
+import select
+import shutil
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+
+import desktop_session as ds
+import desktop_shell as shell
+import test_desktop_apps as apps
+import test_desktop_shell as gate
+from net_services_peer import ServicesPeer  # noqa: E402
+from qemu_desktop import SIZES, desktop_command
+from test_tablet_input import axis_value
+
+USER, PASSWORD, WRONG = gate.USER, gate.PASSWORD, gate.WRONG
+ORDINARY, ORDINARY_PASSWORD = "bob", "Plain-4 tea"
+SENTENCE = "我爱北京天安门"
+WORD = "clip42"
+DOCUMENT = f"{SENTENCE}\n{WORD}\n"
+URL = "http://files.example.test/payload.bin"
+# The boards whose clock the kernel cannot read (the kernel's
+# docs/qualification/QUALIFIED_REALTIME.md): the time comes from the network.
+NO_RTC = ("loongarch64", "ppc")
+MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
+
+
+class Guest(gate.Guest):
+    """The desktop's machine on the scripted network."""
+
+    def __init__(self, args, disk: Path, qmp_path: Path, out: Path, label: str):
+        self.peer, self.wire, self.frames = ServicesPeer(seed=0x574F524B), None, bytearray()
+        self.offset = timedelta(minutes=args.clock_offset)
+        self.mouse = args.arch not in ("rv32", "rv64")  # no slot left: the tablet all day, as in `xmake qemu-desktop`
+        self.tablet = not self.mouse
+        self.converted, self.converted_to = "", 0
+        super().__init__(args, disk, qmp_path, out, label)
+
+    def use(self, tablet: bool) -> None:
+        """The hand's device. QEMU gives a button to the first of the mice and
+        tablets in its list, and events of two devices have no order between
+        them: a press could come before the motion to the place it is meant
+        for. The guest's driver moves each device it starts to the front."""
+        self.tablet = tablet
+
+        def wrong() -> list[int]:
+            """What must go in front of the other kind; a board may have a mouse of its own."""
+            mice = [(mouse["name"] == "QEMU Virtio Tablet", mouse["index"])
+                    for mouse in reversed(self.qmp.command("query-mice"))]  # the answer has the first one last
+            kinds = [is_tablet for is_tablet, _ in mice]
+            wanted = kinds.count(tablet)
+            return [] if kinds[:wanted] == [tablet] * wanted else [index for kind, index in mice if kind == tablet]
+        for index in wrong():
+            self.qmp.command("human-monitor-command", **{"command-line": f"mouse_set {index}"})
+        if wrong():
+            raise RuntimeError("QEMU did not take the " + ("tablet" if tablet else "mouse"))
+
+    def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
+        self.wire, backend = socket.socketpair()
+        self.wire.setblocking(False)
+        self.backend = backend  # open until QEMU has it
+        size = tuple(int(value) for value in args.size.split("x"))
+        command = desktop_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, size=size,
+                                  network=f"socket,fd={backend.fileno()}", mouse=self.mouse, memory=args.memory)
+        base = datetime.now(timezone.utc) + self.offset
+        return [*command, "-rtc", f"base={base:%Y-%m-%dT%H:%M:%S}",
+                "-qmp", f"unix:{qmp_path},server=on,wait=off"], (backend.fileno(),)
+
+    def pump(self, timeout: float) -> None:
+        self.backend.close()
+        until = time.monotonic() + timeout
+        while True:
+            left = max(0.0, until - time.monotonic())
+            readable, _, _ = select.select([self.process.stdout, self.wire], [], [], min(left, 0.05))
+            self.network(self.wire in readable)
+            if self.process.stdout in readable:
+                return super().pump(0)
+            if not left:
+                return
+
+    def network(self, readable: bool) -> None:
+        replies, now = [], time.monotonic()
+        if readable:
+            try:
+                self.frames += self.wire.recv(1 << 18)
+            except (BlockingIOError, ConnectionResetError):
+                pass
+        while len(self.frames) >= 4 and len(self.frames) >= 4 + (size := struct.unpack("!I", self.frames[:4])[0]):
+            frame = bytes(self.frames[4:4 + size])
+            del self.frames[:4 + size]
+            replies += self.peer.receive(frame, now)
+        for reply in replies + self.peer.tick(now):
+            try:
+                self.wire.sendall(struct.pack("!I", len(reply)) + reply)
+            except OSError:
+                return  # QEMU is gone: the serial console says so
+
+    def view(self) -> str:
+        """The whole boot; only what is new is converted again."""
+        cuts = [match.end() for match in MARKED.finditer(self.serial, self.converted_to)
+                if b"OK_NATIVE scope=" not in self.serial[max(0, match.start() - 120):match.start()]]
+        if cuts and cuts[-1] - self.converted_to > 1 << 15:
+            self.converted += apps.client_view(bytes(self.serial[self.converted_to:cuts[-1]])).decode(
+                errors="replace").replace("\r", "")
+            self.converted_to = cuts[-1]
+        return self.converted + apps.client_view(bytes(self.serial[self.converted_to:])).decode(
+            errors="replace").replace("\r", "")
+
+    def move(self, x: int, y: int) -> None:
+        self.use(self.tablet)
+        if not self.tablet:
+            return super().move(x, y)
+        self.qmp.command("input-send-event", device="gpu0", events=[
+            {"type": "abs", "data": {"axis": axis, "value": axis_value(pixel, extent)}}
+            for axis, pixel, extent in zip("xy", (x, y), self.mode)])
+        self.pointer_at = (x, y)
+
+    def since(self, marker: str) -> str:
+        """From the last report of `marker`: the newest instance of a program."""
+        text = self.text()
+        return text[max(0, text.rfind(marker)):]
+
+    def expect_since(self, marker: str, pattern: str, what: str) -> re.Match:
+        found: list[re.Match] = []
+
+        def seen() -> bool:
+            found[:] = re.finditer(pattern, self.since(marker), re.M)
+            return bool(found)
+        self.until(seen, what)
+        print(f"  {what}", flush=True)
+        return found[-1]
+
+    def picture(self, name: str) -> Path:
+        self.quiet()
+        dump = self.screendump(name)
+        shell.write_png(dump, self.out / f"{name}.png")
+        return dump
+
+    def console(self, line: str) -> None:
+        self.process.stdin.write(line.encode() + b"\n")
+        self.process.stdin.flush()
+
+    def powered_off(self) -> None:
+        gate.power_off(self)
+        self.wire.close()
+
+
+def started(g: Guest, name: str, marker: str) -> None:
+    """A program from the launcher, with its window and the focus."""
+    before = g.count(rf"^{marker} ready ")
+    gate.launch(g, name)
+    g.expect(rf"^{marker} ready ", f"{name} ready", before + 1)
+    g.until_tasks(lambda tasks: (f"org.obfuscationos.{name}", 1) in tasks, name)
+    g.quiet()
+
+
+def show(g: Guest, name: str) -> None:
+    """An open window by its button in the panel, if it is not in front."""
+    app = f"org.obfuscationos.{name}"
+    if (app, 1) not in g.tasks():
+        g.press_panel("task", [task for task, _ in g.tasks()].index(app))
+        g.until_tasks(lambda tasks: (app, 1) in tasks, f"{name} in front")
+    g.quiet()
+
+
+def output(g: Guest, command: str, pattern: str, what: str) -> str:
+    """A command in the newest terminal, until a row matches."""
+    g.type(command + "\n", "terminal")
+
+    def row() -> str | None:
+        rows = ds.terminal_script(g.since("OK_TERM ready"))[1]["screen"].values()
+        return next((r["text"] for r in rows if re.search(pattern, r["text"])), None)
+    g.until(lambda: row() is not None, what)
+    print(f"  {what}", flush=True)
+    return row()
+
+
+def closed(g: Guest, marker: str) -> None:
+    before, open_windows = g.count(rf"^{marker} exit=0"), len(g.tasks())
+    g.tap("q", "ctrl")
+    g.expect(rf"^{marker} exit=0", f"{marker} closed", before + 1)
+    g.until_tasks(lambda tasks: len(tasks) == open_windows - 1, "one window less")
+
+
+def network(g: Guest) -> dict:
+    g.expect(r"^netd: configured eth0 (?:dhcp|static) \S+ .* applied", "the network configured")
+    lease = g.expect(r"^netd: configured eth0 (\w+) (\S+)", "its address")
+    g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* net=2 ", "the network up in the panel")
+    g.picture("desktop")
+    return {"method": lease.group(1), "address": lease.group(2)}
+
+
+def clock(g: Guest, offset: timedelta) -> str:
+    """The panel's clock against the machine's, to two minutes."""
+    def shown() -> datetime | None:
+        now = datetime.now(timezone.utc) + offset
+        fields = re.search(r" time=(\d+)-(\d+)-(\d+)-(\d+)-(\d+) ", g.state())
+        month, day, weekday, hour, minute = map(int, fields.groups())
+        moment = datetime(now.year, month + 1, day, hour, minute, tzinfo=timezone.utc)
+        if moment - now > timedelta(days=300):
+            moment = moment.replace(year=now.year - 1)
+        good = abs(moment - now) <= timedelta(minutes=2) and weekday == moment.isoweekday() % 7
+        return moment if good else None
+    limit = time.monotonic() + 90
+    while shown() is None:
+        if time.monotonic() > limit:
+            raise RuntimeError(f"the panel's clock is wrong: {g.state()[:80]}, "
+                               f"the machine's {datetime.now(timezone.utc) + offset:%m-%d %H:%M}")
+        g.pump(0.5)
+    print("  the panel's clock agrees with the machine's", flush=True)
+    return f"{shown():%m-%d %H:%M}"
+
+
+def fetch(g: Guest) -> dict:
+    started(g, "terminal", "OK_TERM")
+    result = {}
+    if g.args.arch in NO_RTC:
+        output(g, "sntp", r"^sntp: clock set to \d+", "the clock set from the network")
+        result["clock"] = clock(g, timedelta(0))
+    line = output(g, f"fetch -o payload.bin {URL}", r"^fetch: HTTP 200 OK, 49152 bytes", "the file fetched")
+    output(g, "echo clip$((6*7))", rf"^{WORD}$", "a word to copy")
+    g.quiet()
+    summary = ds.terminal_script(g.since("OK_TERM ready"))[1]
+    row = next(r for r, t in summary["screen"].items() if t["text"].strip() == WORD)
+    window = ds.window_of(g.text(), "terminal")
+    x, y = ds.cell_point(summary, row, 0)
+    g.click(window[0] + x, window[1] + y)
+    for down in (True, False):  # the second click of a double click
+        g.qmp.command("input-send-event", device="gpu0",
+                      events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+    g.expect_since("OK_TERM ready", r"^OK_TERM frame=.* select=(?!- )", "the word selected")
+    for name, down in (("ctrl", True), ("shift", True), ("c", True), ("c", False), ("shift", False), ("ctrl", False)):
+        g.key(name, down)
+    g.expect(rf"^OK_TERM copy bytes={len(WORD)} fnv=0x\w+ result=0$", "the word copied")
+    g.picture("terminal")
+    return result | {"fetch": line}
+
+
+def compose(g: Guest, text: str) -> None:
+    """Typed into a composition: each key changes the text the editor shows."""
+    for qcode, _ in ds.key_strokes(text):
+        g.tap(qcode, None, ("OK_EDIT ev=", 1))
+
+
+def editor_window(g: Guest, name: str) -> dict:
+    """The newest editor's frames again on the host, and its window's pixels."""
+    g.move(g.mode[0] // 2, 5)  # onto the panel
+    g.quiet()
+    script, summary = ds.editor_script(g.since("OK_EDIT ready"))
+    replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, name)
+    if replay["status"] or replay["mismatched"] or not replay["frames"]:
+        raise RuntimeError(f"{name}: reference replay: {replay['output'][-800:]}")
+    x, y, _, _ = ds.window_of(g.text(), "editor")
+    differing = ds.compare_window(shell.read_ppm(g.picture(name)), shell.read_ppm(replay["ppm"]), x, y)
+    if differing:
+        raise RuntimeError(f"{name}: the window differs from the reference in {differing} pixels")
+    return {"frames": replay["frames"], "last": summary["frames"][-1]}
+
+
+def opened(g: Guest, name: str) -> dict:
+    """The editor from the launcher shows the document as it was saved."""
+    started(g, "editor", "OK_EDIT")
+    g.until(lambda: re.search(rf"OK_EDIT io=load .* data={DOCUMENT.encode().hex()}\n", g.text()[g.loaded:]) is not None,
+            "the document loaded")
+    return editor_window(g, name)
+
+
+def chinese(g: Guest) -> dict:
+    started(g, "editor", "OK_EDIT")
+    g.tap("spc", "ctrl", ("OK_EDIT ev=", 2))  # Control; the space is the engine's
+    g.expect(r"^OK_IME mode=chinese$", "the input method in Chinese")
+    g.expect(rf"^OK_DESKTOP frame=\d+ surface=panel .* im={'中'.encode().hex()} ", "中 in the panel")
+    compose(g, "woaibeijingtiananmen")
+    g.picture("candidates")
+    compose(g, " ")
+    g.expect(rf"^OK_EDIT ev=\d+ text .* commit={SENTENCE.encode().hex()} ", "the sentence committed")
+    g.type("\n", "editor")
+    g.tap("v", "ctrl", ("OK_EDIT ev=", 4))
+    g.expect(rf"^OK_EDIT ev=\d+ paste={WORD.encode().hex()} ", "the copied word pasted")
+    g.type("\n", "editor")
+    g.tap("s", "ctrl", ("OK_EDIT ev=", 4))
+    g.expect(rf"^OK_EDIT io=save path=\w+ result=0 bytes={len(DOCUMENT.encode())} ", "saved")
+    g.tap("spc", "ctrl", ("OK_EDIT ev=", 2))  # Control; the space is the engine's
+    g.expect_since("OK_IME mode=chinese", r"^OK_IME mode=english$", "the input method in English")
+    editor_window(g, "editor")
+    closed(g, "OK_EDIT")
+    g.loaded = len(g.text())
+    return opened(g, "reopened")
+
+
+def tasks_state(g: Guest) -> dict:
+    found = re.findall(r"OK_TASKS frame=\d+ events=(\d+) tasks=(\d+) shown=(\d+) selected=(\d+) step=(\d+) ",
+                       g.since("OK_TASKS ready"))
+    return dict(zip(("events", "tasks", "shown", "selected", "step"), map(int, found[-1])))
+
+
+def tasks_tap(g: Guest, name: str, modifier: str | None = None) -> None:
+    """A key, and a frame that shows it."""
+    g.tap(name, modifier, ("OK_TASKS ev=", 4 if modifier else 2))
+    last = int(re.findall(r"OK_TASKS ev=(\d+) ", g.text())[-1])
+    g.until(lambda: tasks_state(g)["events"] >= last, "a frame showing the key")
+
+
+def samples(g: Guest) -> list[dict]:
+    from test_desktop_clipboard import samples as parsed
+    return parsed(g.since("OK_TASKS ready"))
+
+
+def choose(g: Guest, pid: int) -> None:
+    """The process by its number in the search field."""
+    tasks_tap(g, "f", "ctrl")
+    tasks_tap(g, "a", "ctrl")
+    for qcode, _ in ds.key_strokes(str(pid)):
+        tasks_tap(g, qcode)
+    tasks_tap(g, "tab")
+    tasks_tap(g, "home")
+    for _ in range(8):
+        if tasks_state(g)["selected"] == pid:
+            return
+        tasks_tap(g, "down")
+    raise RuntimeError(f"process {pid} cannot be selected: {tasks_state(g)}")
+
+
+def runaway(g: Guest) -> dict:
+    g.use(tablet=True)
+    show(g, "terminal")
+    output(g, "while :; do :; done &", r"# *$", "a busy loop in the background")
+    started(g, "tasks", "OK_TASKS")
+    # The first samples still have the task manager's own start in them, and on
+    # a slow machine it takes its whole share beside the loop.
+    seen, limit = 2, time.monotonic() + 60
+    while True:
+        g.until(lambda: len(samples(g)) > seen, "a sample")
+        first, last = samples(g)[-2:]
+        spent = {pid: row["ticks"] - first["rows"].get(pid, row)["ticks"] for pid, row in last["rows"].items()}
+        pid = max((pid for pid in spent if last["rows"][pid]["name"] != "wltasks"), key=spent.get)
+        if (last["rows"][pid]["name"], last["rows"][pid]["user"]) == ("sh", "root"):
+            break
+        if time.monotonic() > limit:
+            raise RuntimeError(f"the busiest process is not the loop: {spent} {last['rows']}")
+        seen = len(samples(g))
+    choose(g, pid)
+    tasks_tap(g, "delete")
+    g.until(lambda: tasks_state(g)["step"] == 1, "the question")
+    g.picture("tasks")
+    tasks_tap(g, "tab", "shift")
+    g.tap("ret")
+    g.expect_since("OK_TASKS ready", rf"^OK_TASKS io=kill pid={pid} signal=15 result=0$", "the loop told to end")
+
+    def gone() -> bool:
+        row = samples(g)[-1]["rows"].get(pid)
+        return row is None or row["state"] == "Z"
+    g.until(gone, "the loop gone")
+    print("  the loop gone", flush=True)
+    closed(g, "OK_TASKS")
+    return {"pid": pid, "ticks": spent[pid]}
+
+
+def lock(g: Guest) -> dict:
+    """The clipboard still holds the word."""
+    show(g, "terminal")
+    output(g, "(sleep 45; wledit late.txt) &", r"# *$", "an editor that starts later")
+    editors, menus = g.count(r"^OK_EDIT ready "), g.count(r"^OK_DESKTOP frame=1 surface=power ")
+    g.press_panel("power")
+    g.expect(r"^OK_DESKTOP frame=1 surface=power ", "the power menu", menus + 1)
+    g.quiet()
+    g.tap("ret")
+    g.expect(r"^OK_COMPOSITOR selection=withheld$", "the clipboard withheld")
+    g.expect(r"mode=lock message=none ", "the lock screen")
+    if g.count(r"^OK_EDIT ready ") != editors:
+        raise RuntimeError("the later editor started before the lock; this host is too slow for its delay")
+    g.tap("v", "ctrl")
+    g.quiet()
+    g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
+    g.expect(r"^OK_COMPOSITOR toplevel=mapped .* app_id=org\.obfuscationos\.editor ", "a window of the locked session",
+             editors + 1)
+    g.secret(WRONG)
+    g.tap("ret")
+    g.expect(r"mode=lock message=denied", "the wrong password refused")
+    if g.count(r"^OK_COMPOSITOR .*unlocked id="):
+        raise RuntimeError("a wrong password unlocked the session")
+    g.quiet()
+    locked = g.since("OK_COMPOSITOR selection=withheld")
+    spoken = re.findall(r"^OK_COMPOSITOR selection=(?!withheld).*", locked, re.M)
+    if spoken:
+        raise RuntimeError(f"the clipboard moved while the session was locked: {spoken}")
+    g.secret(PASSWORD)
+    g.tap("ret")
+    g.expect(r"^OK_COMPOSITOR .*unlocked id=", "the unlock")
+    g.expect_since("OK_COMPOSITOR selection=available", r"^OK_COMPOSITOR selection=offered pid=\d+ ",
+                   "the clipboard offered again")
+    g.quiet()
+    show(g, "terminal")
+    return {"late_window": True}
+
+
+def ordinary_account(g: Guest) -> None:
+    """On the serial console; it leaves an administrator's program behind."""
+    at = len(g.serial)
+
+    def wait(pattern: str, what: str) -> None:
+        nonlocal at
+        g.until(lambda: re.search(pattern.encode(), bytes(g.serial[at:])) is not None, what)
+        at += re.search(pattern.encode(), bytes(g.serial[at:])).end()
+        print(f"  console: {what}", flush=True)
+    g.console("")
+    wait(r"Login: ", "the login")
+    for answer, pattern, what in ((":useradd", r"Login: ", "the administrator's name"),
+                                  (USER, r"Password: ", "the administrator's password"),
+                                  (PASSWORD, r"New account name: ", "the new name"),
+                                  (ORDINARY, r"New password: ", "a new password"),
+                                  (ORDINARY_PASSWORD, r"Repeat new password: ", "again"),
+                                  (ORDINARY_PASSWORD, r"oksh> ", "the account made, the console's shell")):
+        g.console(answer)
+        wait(pattern, what)
+    g.console("sleep 77777 &")
+    wait(r"oksh> ", "an administrator's program in the background")
+
+
+def log_out(g: Guest) -> None:
+    login = r"mode=login message=none .*users=2 "
+    ended = r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime="
+    before, ends = g.count(login), g.count(ended)
+    gate.power(g, 1, "log out", True)
+    g.expect(ended, "the end of the session", ends + 1)
+    g.expect(login, "the login screen", before + 1)
+
+
+def log_in(g: Guest, name: str, password: str, session: int) -> None:
+    g.quiet()
+    users = [USER, ORDINARY]
+    if f" user={users.index(name)} users=2 " not in g.since("OK_GREETER frame="):
+        g.tap("tab", "shift")
+        g.quiet()
+        g.tap("down" if name == ORDINARY else "up")
+        g.tap("ret")  # to the password
+        g.expect_since("OK_GREETER frame=", rf" user={users.index(name)} users=2 focus=1 ", f"{name} chosen")
+        g.quiet()
+    g.secret(password)
+    g.tap("ret")
+    gate.desktop(g, session)
+    g.quiet()
+
+
+def ordinary(g: Guest) -> dict:
+    log_out(g)
+    g.screen("login", {"greeter": (0, 0)}, [f"users {USER},{ORDINARY}", "dots 0 0"])
+    log_in(g, ORDINARY, ORDINARY_PASSWORD, 2)
+    started(g, "terminal", "OK_TERM")
+    output(g, "echo $USER-$(id -u)", rf"^{ORDINARY}-1000$", "the ordinary account's shell")
+    tries = {"signal": "kill $(pidof sleep)", "input": "head -c1 /dev/input/event0", "display": "head -c1 /dev/display0",
+             "files": "cat /root/notes.txt"}
+    for number, (name, command) in enumerate(tries.items(), 1):
+        output(g, f"{command}; echo {number}=$?", rf"{number}=[1-9]\d*$", f"refused: {name}")
+    output(g, "pidof sleep; echo 5=$?", r"5=0$", "the administrator's program still runs")
+    g.picture("refused")
+    rows = [row["text"] for row in ds.terminal_script(g.since("OK_TERM ready"))[1]["screen"].values()]
+    denied = sum(bool(re.search(r"[Pp]ermission denied|not permitted", row)) for row in rows)
+    if denied != len(tries):
+        raise RuntimeError(f"refused for another reason than the permission: {rows}")
+    started(g, "tasks", "OK_TASKS")
+    g.until(lambda: bool(samples(g)), "a sample")
+    pid, row = next((pid, row) for pid, row in samples(g)[-1]["rows"].items() if row["name"] == "sleep")
+    if row["may"] or row["uid"]:
+        raise RuntimeError(f"the administrator's program in the ordinary user's list: {row}")
+    choose(g, pid)
+    tasks_tap(g, "delete")
+    if tasks_state(g)["step"] or "io=kill" in g.since("OK_TASKS ready"):
+        raise RuntimeError("the task manager offers to end another user's task")
+    print("  the task manager refuses the administrator's program", flush=True)
+    g.picture("tasks-refused")
+    closed(g, "OK_TASKS")
+    return {"tried": sorted(tries), "task": row}
+
+
+def again(g: Guest) -> None:
+    log_out(g)
+    log_in(g, USER, PASSWORD, 3)
+    g.powered_off()
+
+
+def second_boot(g: Guest) -> dict:
+    ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
+    g.mode = (int(ready.group(1)), int(ready.group(2)))
+    g.expect(r"mode=login message=none .*users=2 ", "the login screen")
+    g.use(tablet=True)
+    log_in(g, USER, PASSWORD, 1)
+    g.loaded = 0
+    result = opened(g, "second-boot")
+    g.powered_off()
+    return result
+
+
+def replays(g: Guest, name: str) -> dict:
+    """Every frame of the greeter and the desktop."""
+    text = g.text()
+    for secret in (PASSWORD, WRONG, ORDINARY_PASSWORD):
+        if secret in text or secret.encode().hex() in text:
+            raise RuntimeError("a password is on the serial console")
+    return shell.replay(g.tools(), shell.frames(text, None, g.mode), g.entries, g.out / f"{name}-replay.txt",
+                        [f"users {USER},{ORDINARY}", f"lock {USER}"])
+
+
+def clean(disk: Path, out: Path, name: str) -> None:
+    fsck = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True, text=True)
+    (out / f"e2fsck-{name}.txt").write_text(fsck.stdout + fsck.stderr)
+    if fsck.returncode:
+        raise RuntimeError(f"e2fsck -fn exits with {fsck.returncode} after {name}")
+
+
+def on_disk(disk: Path, path: str) -> bytes:
+    return subprocess.run(["debugfs", "-R", f"cat {path}", str(disk)], capture_output=True).stdout
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
+                                                          "loongarch64", "mips", "mips64", "ppc"))
+    parser.add_argument("--qemu", required=True, type=Path)
+    parser.add_argument("--kernel", required=True, type=Path)
+    parser.add_argument("--rootfs", required=True, type=Path, help="rootfs.desktop.img (xmake -b rootfs-desktop)")
+    parser.add_argument("--reference", required=True, type=Path, help="tools/build_desktop.py host build")
+    parser.add_argument("--out", required=True, type=Path, help="New directory for logs, pictures and the result")
+    parser.add_argument("--size", default="640x480", choices=SIZES)
+    parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: the profile's)")
+    parser.add_argument("--clock-offset", type=int, default=317, help="Minutes the machine's clock is ahead of the host's")
+    parser.add_argument("--native-profile", action="store_true", help="Accepted; the machine is always ppc's native one")
+    parser.add_argument("--timeout", type=float, default=3000, help="Seconds per boot")
+    args = parser.parse_args()
+    out = args.out.resolve()
+    out.mkdir(parents=True, exist_ok=False)
+    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"OK_IME fail=", b"OK_TASKS fail=", b"result=errno=")
+    result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
+                    "size": args.size, "rootfs_sha256": ds.sha256_file(args.rootfs),
+                    "kernel_sha256": ds.sha256_file(args.kernel), "steps": {}}
+    guest = None
+
+    def step(name: str, action) -> None:
+        began = time.monotonic()
+        print(f"{name}:", flush=True)
+        details = action(guest)
+        result["steps"][name] = {"seconds": round(time.monotonic() - began, 1)} | (
+            details if isinstance(details, dict) else {})
+
+    def finish(name: str) -> None:
+        guest.stop()
+        result[f"{name}_replay"] = replays(guest, name)
+        clean(disk, out, name)
+
+    with tempfile.TemporaryDirectory(prefix="ok-day-") as directory:
+        disk = Path(directory) / "rootfs.img"
+        shutil.copy2(args.rootfs, disk)
+        try:
+            guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
+            result["command"] = guest.command
+            step("account", gate.account)
+            step("desktop", lambda g: gate.desktop(g, 1))
+            step("network", network)
+            if args.arch not in NO_RTC:
+                step("clock", lambda g: {"shown": clock(g, g.offset)})
+            for name, action in (("fetch", fetch), ("chinese", chinese), ("runaway", runaway), ("lock", lock),
+                                 ("ordinary-account", ordinary_account), ("ordinary", ordinary), ("shut-down", again)):
+                step(name, action)
+            finish("boot1")
+            if on_disk(disk, "/root/payload.bin") != guest.peer.payload:
+                raise RuntimeError("the fetched file on the disk is not the server's")
+            guest = Guest(args, disk, Path(directory) / "qmp2.sock", out, "boot2")
+            step("second-boot", second_boot)
+            finish("boot2")
+            if on_disk(disk, "/root/notes.txt") != DOCUMENT.encode():
+                raise RuntimeError(f"the document on the disk: {on_disk(disk, '/root/notes.txt')!r}")
+            result["status"] = "passed"
+            print(f"PASS scope=hardware arch={args.arch} size={args.size} {','.join(result['steps'])} "
+                  f"frames={result['boot1_replay']['frames'] + result['boot2_replay']['frames']} "
+                  f"seconds={sum(s['seconds'] for s in result['steps'].values()):.0f}", flush=True)
+            return 0
+        except BaseException as error:
+            result["status"], result["error"], result["traceback"] = "failed", repr(error), traceback.format_exc()
+            print(f"FAIL arch={args.arch}: {error}", flush=True)
+            if guest is not None and guest.process.poll() is None:
+                try:
+                    shell.write_png(guest.screendump("failure"), out / "failure.png")
+                except Exception:  # the first error is the one to report
+                    pass
+            return 1
+        finally:
+            if guest is not None:
+                guest.stop()
+            (out / "result.json").write_text(json.dumps(result, indent=2, default=str, ensure_ascii=False) + "\n")
+
+
+if __name__ == "__main__":
+    sys.exit(main())

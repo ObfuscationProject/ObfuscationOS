@@ -46,8 +46,6 @@ class StageRootfsModeTests(unittest.TestCase):
             (project / "config/services.conf").chmod(0o644)
             (project / "config/hosts").write_bytes(b'127.0.0.1 localhost\n')
             (project / "config/hosts").chmod(0o644)
-            module = project / "modules/system-gui/system-gui.okmod"
-            module.parent.mkdir(parents=True); module.write_bytes(b"module fixture"); module.chmod(0o7777)
             apps = work / "apps"; apps.mkdir()
             for app in stage.APPS:
                 source = apps / (app + ".elf")
@@ -65,7 +63,7 @@ class StageRootfsModeTests(unittest.TestCase):
                 finally:
                     os.umask(old_mask)
                 with self.subTest(mask=oct(mask)):
-                    directories = ("", "bin", "etc", "boot", "boot/modules", "home", "root", "run", "dev", "tmp")
+                    directories = ("", "bin", "etc", "boot", "home", "root", "run", "dev", "tmp")
                     for relative in directories:
                         mode = stat.S_IMODE((out / relative).lstat().st_mode)
                         self.assertEqual(mode, 0o1777 if relative == "tmp" else 0o700 if relative == "root" else 0o755, relative)
@@ -73,14 +71,12 @@ class StageRootfsModeTests(unittest.TestCase):
                         name = "init" if app == "init" else "bin/" + app
                         self.assertEqual(stat.S_IMODE((out / name).lstat().st_mode), 0o755, name)
                         self.assertEqual((out / name).read_bytes(), (apps / (app + ".elf")).read_bytes())
-                    for name in ("etc/os-release", "etc/services.conf", "etc/hosts", "boot/modules/system-gui.okmod"):
+                    for name in ("etc/os-release", "etc/services.conf", "etc/hosts"):
                         self.assertEqual(stat.S_IMODE((out / name).lstat().st_mode), 0o644, name)
                     self.assertEqual(stat.S_IMODE((out / "etc/accounts.db").lstat().st_mode), 0o600)
                     self.assertEqual((out / "etc/accounts.db").read_bytes(), b"OKACCOUNTS 1\nstate unconfigured\n")
                     self.assertEqual((out / "etc/hosts").read_bytes(), b'127.0.0.1 localhost\n')
-                    self.assertEqual((out / "boot/modules/system-gui.okmod").read_bytes(), b"module fixture")
                     self.assertEqual(stat.S_IMODE(parent.lstat().st_mode), 0o2770)
-                    self.assertEqual(stat.S_IMODE(module.lstat().st_mode), 0o7777)
                     for app in stage.APPS:
                         self.assertEqual(stat.S_IMODE((apps / (app + ".elf")).lstat().st_mode), 0o6755)
                     archives.append(pack(out))

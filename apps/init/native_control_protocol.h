@@ -7,7 +7,7 @@
 
 #define NC_PATH "/run/init.sock"
 #define NC_PREFIX "OK_INIT_CONTROL 1 "
-enum { NC_CLIENTS = 2, NC_REQUEST_BYTES = 96, NC_REPLY_BYTES = 2048, NC_DEADLINE_MS = 1000 };
+enum { NC_CLIENTS = 2, NC_REQUEST_BYTES = 96, NC_REPLY_BYTES = 4096, NC_SERVICES = 16, NC_DEADLINE_MS = 1000 };
 enum nc_operation { NC_INVALID, NC_STATUS, NC_RESTART, NC_STATE, NC_QUIESCE, NC_HALT, NC_REBOOT, NC_POWEROFF };
 struct nc_request { enum nc_operation operation; char service[32]; };
 
@@ -141,9 +141,9 @@ static inline int nc_response(const char *bytes, size_t size)
     struct nc_status row;
     if (!size || size > NC_REPLY_BYTES || nc_take(&in, NC_PREFIX)) return -1;
     if (!nc_take(&in, "STATUS\n")) {
-        char names[8][32]; unsigned count = 0;
+        char names[NC_SERVICES][32]; unsigned count = 0;
         while (in.at < in.size && in.bytes[in.at] != 'E') {
-            if (count == 8 || nc_take(&in, "SERVICE ") || nc_status_line(&in, &row, 1)) return -1;
+            if (count == NC_SERVICES || nc_take(&in, "SERVICE ") || nc_status_line(&in, &row, 1)) return -1;
             for (unsigned i = 0; i < count; ++i) if (!strcmp(names[i], row.service)) return -1;
             strcpy(names[count++], row.service);
         }

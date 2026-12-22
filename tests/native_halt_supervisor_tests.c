@@ -11,7 +11,7 @@ static void power_actor(struct ns_runtime *runtime)
     event_size = 0; events[0] = 0; commit_runtime = runtime;
     control_halt = 1;
     assert(!ns_step(runtime) && runtime->lifecycle.power_requested && !runtime->lifecycle.completed);
-    assert(runtime->lifecycle.started_ms == 1000 && runtime->lifecycle.deadline_ms == 19000);
+    assert(runtime->lifecycle.started_ms == 1000 && runtime->lifecycle.deadline_ms == 35000);
     assert(runtime->lifecycle.power_token == 0x2abc1234 && !control_commits);
     assert(runtime->lifecycle.power_operation == control_power_operation);
     assert(signals == 1 && signal_calls[0].pid == 11 && signal_calls[0].number == SIGTERM);
@@ -24,14 +24,14 @@ static void stop_services(struct ns_runtime *runtime)
     reap(10, SIGTERM); assert(!ns_step(runtime));
     assert(sg_stopped(&runtime->graph) && runtime->lifecycle.graph_stopped && !runtime->lifecycle.completed);
     assert(runtime->lifecycle.children == NC_CHILDREN_LIVE && !control_commits);
-    assert(runtime->lifecycle.started_ms == 1000 && runtime->lifecycle.deadline_ms == 19000);
+    assert(runtime->lifecycle.started_ms == 1000 && runtime->lifecycle.deadline_ms == 35000);
     assert(!strstr(events, "event=restart ") && !strstr(events, "event=launch "));
 }
 
 static void assert_terminal(struct ns_runtime *runtime, int error)
 {
     assert(runtime->terminal_error == error && runtime->lifecycle.failed && !runtime->lifecycle.power_committed);
-    assert(runtime->lifecycle.started_ms == 1000 && runtime->lifecycle.deadline_ms == 19000);
+    assert(runtime->lifecycle.started_ms == 1000 && runtime->lifecycle.deadline_ms == 35000);
     struct service_graph stopped = runtime->graph; struct nc_lifecycle failed = runtime->lifecycle;
     unsigned old_waits = waits, old_reads = reads, old_steps = control_steps, old_forks = forks;
     unsigned old_closes = closes, old_control_closes = control_closes, old_commits = control_commits;
@@ -62,7 +62,7 @@ static void fresh_echild_then_closed_descriptors_then_exact_commit(void)
     assert(waits >= old_waits + 3 && control_commits == 1 && control_closes == 1);
     assert(committed_token == 0x2abc1234 && runtime.control.listener < 0 && forks == old_forks);
     assert(committed_operation == control_power_operation);
-    assert(runtime.lifecycle.started_ms == 1000 && runtime.lifecycle.deadline_ms == 19000);
+    assert(runtime.lifecycle.started_ms == 1000 && runtime.lifecycle.deadline_ms == 35000);
     assert(!strstr(events, "event=launch ") && !strstr(events, "event=restart "));
     old_waits = waits; unsigned old_steps = control_steps, old_reads = reads;
     unsigned old_closes = closes, old_control_closes = control_closes, old_signals = signals;
@@ -77,6 +77,29 @@ static void fresh_echild_then_closed_descriptors_then_exact_commit(void)
         event_write_calls == old_event_writes && forks == old_forks);
     assert(!memcmp(&runtime.graph, &stopped, sizeof(stopped)) &&
         !memcmp(&runtime.lifecycle, &queued, sizeof(queued)));
+}
+
+/* A program left in the background neither ends with the graph nor may it keep
+ * the machine on: every process above PID1 is told, then killed. */
+static void strays_are_ended(void)
+{
+    struct ns_runtime runtime; power_actor(&runtime); stop_services(&runtime);
+    unsigned first = 2, count = (unsigned)next_pid - 1 - 2, old_forks = forks;
+    assert(count >= 10 && signals == first + count && runtime.lifecycle.children == NC_CHILDREN_LIVE);
+    for (unsigned i = 0; i < count; ++i)
+        assert(signal_calls[first + i].pid == (int)i + 2 && signal_calls[first + i].number == SIGTERM);
+    time_ms(1000 + PID1_STOP_TERM_MS - 1); assert(!ns_step(&runtime) && signals == first + count && forks == old_forks);
+    signals = 0; time_ms(1000 + PID1_STOP_TERM_MS); assert(!ns_step(&runtime) && forks == old_forks + 1);
+    assert(signals == count + 1);
+    for (unsigned i = 0; i < signals; ++i)
+        assert(signal_calls[i].pid == (int)i + 2 && signal_calls[i].number == SIGKILL);
+    reap(5, SIGKILL); wait_empty = 1;
+    assert(ns_step(&runtime) == 1 && control_commits == 1 && signals == count + 1);
+    /* Without a process to signal the deadline still ends the wait. */
+    power_actor(&runtime); fork_error = ENOMEM; stop_services(&runtime);
+    assert(signals == 2); time_ms(1000 + NC_QUIESCE_MS);
+    assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits); fork_error = 0;
+    assert_terminal(&runtime, EIO);
 }
 
 static void terminal_failures_do_not_retry_commit_or_resume_services(void)
@@ -105,15 +128,15 @@ static void one_deadline_includes_echild_closure_and_commit(void)
 {
     struct ns_runtime runtime;
     power_actor(&runtime); stop_services(&runtime); wait_empty = 1;
-    time_ms(19000); assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits);
+    time_ms(1000 + NC_QUIESCE_MS); assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits);
     assert_terminal(&runtime, EIO);
     power_actor(&runtime); stop_services(&runtime); wait_empty = 1;
-    time_ms(18999); wait_advance_ms = 1;
+    time_ms(999 + NC_QUIESCE_MS); wait_advance_ms = 1;
     assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits); assert_terminal(&runtime, EIO);
     power_actor(&runtime); stop_services(&runtime); wait_empty = 1;
-    runtime.channels[SG_CAPACITY - 1].exec_fd = 40; close_advance_ms = 18000;
+    runtime.channels[SG_CAPACITY - 1].exec_fd = 40; close_advance_ms = NC_QUIESCE_MS;
     assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits); assert_terminal(&runtime, EIO);
-    power_actor(&runtime); stop_services(&runtime); wait_empty = 1; control_close_advance_ms = 18000;
+    power_actor(&runtime); stop_services(&runtime); wait_empty = 1; control_close_advance_ms = NC_QUIESCE_MS;
     assert(ns_step(&runtime) < 0 && errno == EIO && control_closes == 1 && !control_commits);
     assert_terminal(&runtime, EIO);
     power_actor(&runtime); wait_repeated_error = EINTR; wait_advance_ms = 1000;
@@ -129,6 +152,7 @@ int main(void)
     for (unsigned i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
         control_power_operation = operations[i];
         fresh_echild_then_closed_descriptors_then_exact_commit();
+        strays_are_ended();
         terminal_failures_do_not_retry_commit_or_resume_services();
         one_deadline_includes_echild_closure_and_commit();
     }
