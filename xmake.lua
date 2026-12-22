@@ -124,7 +124,7 @@ option("desktop_session")
     after_check(function ()
         import("core.project.config")
         local session = config.get("desktop_session")
-        -- xmake reads y as true and n as false.
+        -- xmake reads y as true and an unset option as false.
         if session and session ~= true and session ~= "stand-ins" then
             raise("desktop_session is y or stand-ins")
         end

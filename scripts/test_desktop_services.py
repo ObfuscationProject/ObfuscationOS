@@ -48,7 +48,7 @@ from test_seat_broker import Guest as SeatGuest
 
 ADMIN, ADMIN_PASSWORD = 'ada', 'correct horse'
 USER, USER_PASSWORD = 'bob', 'battery staple'
-FAILURES = ('KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
+FAILURES = ('login: unable to establish', 'KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
 SEALED = 'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable'
 
 
@@ -57,6 +57,13 @@ class Guest(SeatGuest):
 
     def wait(self, pattern: str, what: str, start: int = 0, timeout: float = 90) -> re.Match:
         match = super().wait(pattern, what, start, timeout)
+        if match.end() == len(match.string):  # possibly cut by the end of what has arrived
+            try:
+                super().wait(r'(?!)', 'more', start, 0.7)
+            except RuntimeError as error:
+                if 'timed out' not in str(error):
+                    raise
+            match = re.search(pattern, self.view(start))
         for bad in FAILURES:
             if bad in self.view():
                 raise RuntimeError(f'guest failure ({bad}) while waiting for {what}')
@@ -64,13 +71,13 @@ class Guest(SeatGuest):
 
     def run(self, command: str, pattern: str, what: str, timeout: float = 90) -> re.Match:
         start = self.send(command)
-        match = self.wait(pattern, what, start, timeout)
+        self.wait(pattern, what, start, timeout)
         self.wait(r'oksh> ', 'the prompt', start, timeout)
-        return match
+        return re.search(pattern, self.view(start))
 
     def ask(self, uid: int, request: str, reply: str, timeout: float = 90) -> re.Match:
         return self.run(f'session-stand-in as {uid} {request}',
-                        rf'OK_STAND_IN name=session-stand-in reply (?:OKSESS1 )?{reply}\r?\n', f'{request} as {uid}: {reply}',
+                        rf'OK_STAND_IN name=session-stand-in reply (?:OKSESS1 )?{reply}(?![\w=-])', f'{request} as {uid}: {reply}',
                         timeout)
 
     def alive(self, *pids: int) -> dict[int, bool]:
