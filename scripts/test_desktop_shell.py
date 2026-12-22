@@ -175,7 +175,7 @@ def launch(g: Guest, name: str, menus: int) -> None:
     """From the launcher, open for the `menus`th time, with the keyboard."""
     order = sorted((int(re.search(r"^ORDER=(\d+)", path.read_text(), re.M)[1]), path.stem) for path in g.entries.iterdir())
     g.press_panel("menu")
-    g.expect(r"^OK_DESKTOP open=menu", "the launcher again", menus)
+    g.expect(r"^OK_DESKTOP frame=1 surface=menu ", "the launcher again", menus)
     g.quiet()
     for _ in range([entry for _, entry in order].index(name)):
         g.tap("tab")
@@ -234,9 +234,11 @@ def lock(g: Guest) -> None:
 
 
 def power(g: Guest, item: int, name: str, confirm: bool) -> None:
-    menus, dialogs = g.count(r"^OK_DESKTOP open=power"), g.count(r"^OK_DESKTOP frame=1 surface=confirm")
+    menus, dialogs = (g.count(rf"^OK_DESKTOP frame=1 surface={surface} ") for surface in ("power", "confirm"))
     g.press_panel("power")
-    g.expect(r"^OK_DESKTOP open=power", "the power menu", menus + 1)
+    # Its first frame, not "open=power": that comes before the menu is mapped
+    # and has the keyboard, and on a loaded host the keys below were lost.
+    g.expect(r"^OK_DESKTOP frame=1 surface=power ", "the power menu", menus + 1)
     g.quiet()
     for _ in range(item):
         g.tap("down")
