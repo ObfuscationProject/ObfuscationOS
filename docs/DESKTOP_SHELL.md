@@ -117,6 +117,13 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   output. Its two scenarios are described in the file.
 - `tests/tools/test_desktop_shell_tools.py`: entries, icons, glyph coverage of the
   Chinese strings, marker parsing.
+- `scripts/test_desktop_shell.py` (scope=hardware): the shipped image from
+  power on in QEMU, with the real sessiond: the first account, login, the
+  launcher, the terminal, Settings (language and wallpaper), Files in the
+  chosen language, lock, a refused and a right password, log out, login, shut
+  down. The frames are replayed by the hosted reference and the file system is
+  checked at the end. It waits for a menu's first frame before it sends keys:
+  a key that comes before the menu has the keyboard does not reach the menu.
 
 ```sh
 python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out DESKTOP [--sanitize]
@@ -127,9 +134,13 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
 
 ## Known gaps
 
-- The file manager's, the editor's and the log viewer's own strings (buttons,
-  status lines) are English in both languages; the shell's and Settings' are
-  translated.
+- A window keeps the language it opened with; only the shell follows a change
+  at once.
+- A key pressed after a click on the launcher or the power button, but before
+  the menu is shown, does not reach the menu.
+- Where the kernel has no hardware clock (x86_64 today, `OK_REALTIME
+  available=0`) the panel and the greeter show the time the kernel starts
+  from, the root file system's last write, until the clock is set.
 - The greeter's language button is not saved.
 - One output, one graphical session, no user switching.
 - No desktop icons, no search in the launcher, no calendar behind the clock.
