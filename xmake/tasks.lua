@@ -589,7 +589,7 @@ task("qemu-desktop")
         import("core.project.project")
         config.load()
         local arch, spec = task_require_arch(config.get("arch") or "x86_64")
-        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build"}) do
+        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build", "systoolchain_dir"}) do
             if not config.get(name) then
                 raise("this configuration has no desktop: --%s is not set (docs/RUNNING_THE_DESKTOP.md)", name)
             end

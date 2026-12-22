@@ -57,7 +57,7 @@ the image is then one without a desktop, which boots to a login on the serial
 console and says so.
 
 ```sh
-xmake f -y -a x86_64 -m debug \
+xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
   --userland_build=$D/busybox --userland_manifest_sha256=$(pin busybox) \
   --compositor_build=$D/compositor --compositor_manifest_sha256=$(pin compositor) \
   --desktop_build=$D/desktop --desktop_manifest_sha256=$(pin desktop) \
