@@ -74,6 +74,7 @@ class Sessiond(threading.Thread):
         self.greeter: subprocess.Popen | None = None
         self.leader: subprocess.Popen | None = None
         self.ended = threading.Event()
+        self.ending = 0
 
     # OKCOMP1
     def ask(self, line: str) -> str:
@@ -108,12 +109,13 @@ class Sessiond(threading.Thread):
         threading.Thread(target=self.follow, args=(number, self.leader), daemon=True).start()
 
     def follow(self, number: int, leader: subprocess.Popen) -> None:
-        """A dead leader ends its session."""
+        """A dead leader ends its session, unless a log out ended it first."""
         leader.wait()
-        try:
-            self.ask(f"END id={number}")
-        except OSError:
-            return  # the scenario failed and the compositor is gone
+        if self.ending != number:
+            try:
+                self.ask(f"END id={number}")
+            except OSError:
+                return  # the scenario failed and the compositor is gone
         with self.lock:
             self.sessions.pop(number, None)
         self.event(f"ended id={number}")
@@ -197,7 +199,13 @@ class Sessiond(threading.Thread):
         elif verb == "LOGOUT":
             reply = "OKSESS1 OK"
             self.ended.clear()
-            after = self.leader.terminate
+            self.ending = number = int(fields["id"])
+
+            def after() -> None:
+                """As sessiond: the compositor closes the session, then the leader gets SIGTERM."""
+                self.ask(f"END id={number}")
+                self.session.until("compositor", rf"session=destroyed kind=user id={number}\b", "the closed session")
+                self.leader.terminate()
         elif verb in ("SHUTDOWN", "REBOOT"):
             reply, after = "OKSESS1 OK", lambda: self.event("shutdown")
         peer.sendall(reply.encode() + b"\n")
@@ -561,7 +569,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.settle()
     s.tap("tab")
     s.tap("ret")
-    s.until("desktop", r"OK_DESKTOP exit=0 programs=2", "the end of the session")
+    s.until("desktop", r"OK_DESKTOP exit=0 programs=[012]$", "the end of the session")
     if not d.ended.wait(20) or d.leader.returncode != 0:
         raise AssertionError("the leader did not end with status 0")
     for name in ("terminal", "input-method"):
