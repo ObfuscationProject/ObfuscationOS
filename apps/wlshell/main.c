@@ -723,7 +723,7 @@ static int run_directory_service(void)
         return 1;
     close(atoi(ready));
     for (;;)
-        pause(); /* until PID1's SIGTERM */
+        poll(NULL, 0, -1); /* until PID1's SIGTERM; the kernel has no pause(), which would spin here */
 }
 
 static int start_compositor(char *line)
