@@ -21,8 +21,7 @@ struct ok_users_store {
     unsigned char bytes[OK_USERS_FILE_MAX + 1];
 };
 
-/* Only the serialized PID1 console-login leader writes. No overlapping opens,
- * other privileged writer or concurrent mutation is supported. The trusted
+/* Callers hold the account lock (lock.h) to open and for each transaction. The trusted
  * legacy administrator name is supplied after admitting accounts.db. Missing
  * database AND staging is empty; malformed/unsupported files fail closed. */
 int ok_users_store_open(struct ok_users_store *store, const char *administrator);

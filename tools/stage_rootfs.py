@@ -61,8 +61,12 @@ ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe", "seatclient
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
 # musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
-PASSWD = "root:x:0:0:root:/root:/bin/sh\n"
-GROUP = "root:x:0:\n"
+# display and greeter are the system users of apps/login/system_users.h: no
+# password, no home, no shell.
+PASSWD = ("root:x:0:0:root:/root:/bin/sh\n"
+          "display:x:71:71:display server:/:/bin/false\n"
+          "greeter:x:72:72:login screen:/:/bin/false\n")
+GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n"
 USERLAND_TESTS = "usr/share/userland-tests"
 USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
 

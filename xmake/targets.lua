@@ -62,6 +62,10 @@ target("app-login")
     add_ok_user_include_dirs()
     on_load(add_sdk_identity)
     add_files(path.join(project, "apps", "login", "*.c"))
+    -- login registers its session with sessiond (apps/login/register.c).
+    add_files(path.join(project, "apps", "session", "session.c"),
+              path.join(project, "apps", "seat", "seat_protocol.c"),
+              path.join(project, "apps", "seat", "seat_transport.c"))
     add_files(path.join(project, "lib", "okcrt", "arch", arch_spec.source, "crt0.S"))
     add_ok_user_cflags()
     add_ok_user_linkflags()
