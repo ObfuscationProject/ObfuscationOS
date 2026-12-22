@@ -345,6 +345,8 @@ def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
     for name, sequence in points.items():
         arrow_tip(work / "dump" / f"frame-{sequence}.ppm", *map(int, name.split(",")))
     return {"points": points}
+
+
 def scenario_lost_vblank(work: Path, compositor: Path, client: Path) -> dict:
     """wlgrow's second frame loses its vblank while nothing else changes. Its
     frame callback must come with the watchdog's repaint: a client waits for
