@@ -443,9 +443,10 @@ def ordinary_account(g: Guest) -> None:
 
 def log_out(g: Guest) -> None:
     login = r"mode=login message=none .*users=2 "
-    before, exits = g.count(login), g.count(r"^OK_DESKTOP exit=0 ")
+    ended = r"^OK_SESSIOND event=ended id=\d+ leader=\d+ runtime="
+    before, ends = g.count(login), g.count(ended)
     gate.power(g, 1, "log out", True)
-    g.expect(r"^OK_DESKTOP exit=0 ", "the end of the session", exits + 1)
+    g.expect(ended, "the end of the session", ends + 1)
     g.expect(login, "the login screen", before + 1)
 
 
