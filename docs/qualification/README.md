@@ -9,6 +9,7 @@ separate ObfuscationEvidence repository.
 
 | File | Subject |
 | --- | --- |
+| [DESKTOP_SESSION.md](DESKTOP_SESSION.md) | The desktop session from power on to shut down, on ten profiles |
 | [HOSTED_LIBSTDCXX.md](HOSTED_LIBSTDCXX.md) | Hosted libstdc++ over dynamic musl: C++ programs in the guest on nine profiles |
 | [JOURNALLED_BOOTSTRAP_METADATA.md](JOURNALLED_BOOTSTRAP_METADATA.md) | Journalled bootstrap metadata |
 | [KERNEL_SDK31.md](KERNEL_SDK31.md) | Kernel SDK31 consumer boundary |

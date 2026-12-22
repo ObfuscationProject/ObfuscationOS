@@ -51,8 +51,8 @@ BUTTONS = {0x110: "left", 0x112: "middle"}
 
 
 class Guest(apps.Guest, shell.PanelDriver):
-    def __init__(self, args, disk: Path, qmp_path: Path, out: Path):
-        super().__init__(args, disk, qmp_path, out, "boot")
+    def __init__(self, args, disk: Path, qmp_path: Path, out: Path, label: str = "boot"):
+        super().__init__(args, disk, qmp_path, out, label)
         self.reference, self.entries = args.reference.resolve(), ROOT / "apps/gui/entries"
         self.mode, self.pointer_at = (0, 0), None
 
@@ -171,20 +171,21 @@ def terminal(g: Guest) -> None:
     g.until_tasks(lambda tasks: tasks[0][1] == 1, "the terminal back")
 
 
-def launch(g: Guest, name: str, menus: int) -> None:
-    """From the launcher, open for the `menus`th time, with the keyboard."""
+def launch(g: Guest, name: str) -> None:
+    """From the launcher, with the keyboard."""
+    menus, starts = g.count(r"^OK_DESKTOP frame=1 surface=menu "), g.count(rf"^OK_DESKTOP start={name} pid=\d+ result=0")
     order = sorted((int(re.search(r"^ORDER=(\d+)", path.read_text(), re.M)[1]), path.stem) for path in g.entries.iterdir())
     g.press_panel("menu")
-    g.expect(r"^OK_DESKTOP frame=1 surface=menu ", "the launcher again", menus)
+    g.expect(r"^OK_DESKTOP frame=1 surface=menu ", "the launcher again", menus + 1)
     g.quiet()
     for _ in range([entry for _, entry in order].index(name)):
         g.tap("tab")
     g.tap("ret")
-    g.expect(rf"^OK_DESKTOP start={name} pid=\d+ result=0", f"{name} started")
+    g.expect(rf"^OK_DESKTOP start={name} pid=\d+ result=0", f"{name} started", starts + 1)
 
 
 def settings(g: Guest) -> None:
-    launch(g, "settings", 2)
+    launch(g, "settings")
     g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
     g.quiet()
     for name in ("tab", "right"):
@@ -201,7 +202,7 @@ def settings(g: Guest) -> None:
 def files(g: Guest) -> None:
     """A program started after the change speaks the chosen language. Its
     frames are scripts/test_desktop_apps.py's to check."""
-    launch(g, "files", 3)
+    launch(g, "files")
     g.expect(r"^OK_FILES ready .* language=1 ", "Files in Chinese")
     g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Files")
     g.quiet()
@@ -270,6 +271,11 @@ def shut_down(g: Guest) -> None:
     g.tap("ret")
     desktop(g, 2)
     g.quiet()
+    power_off(g)
+
+
+def power_off(g: Guest) -> None:
+    """From the panel: QEMU exits by itself."""
     power(g, 3, "shut down", True)
     g.expect(r"^OK_DESKTOP request=shutdown result=ok", "the shutdown")
     try:

@@ -64,9 +64,6 @@ class RootfsProfileTests(unittest.TestCase):
         (self.project / "tests/userland").mkdir(parents=True)
         for script in stage.USERLAND_SCRIPTS:
             (self.project / "tests/userland" / script).write_text("echo " + script + "\n")
-        module = self.project / "modules/system-gui/system-gui.okmod"
-        module.parent.mkdir(parents=True)
-        module.write_bytes(b"module fixture")
         self.apps = work / "apps"
         self.apps.mkdir()
         for app in stage.APPS:
@@ -115,10 +112,28 @@ class RootfsProfileTests(unittest.TestCase):
         self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 1)
         self.assertEqual((out / "etc/devd.conf").read_bytes(), (ROOT / "config/devd-desktop.conf").read_bytes())
         self.assertEqual(stat.S_IMODE((out / "var/log/system.log").stat().st_mode), 0o600)
+        self.assertIn("The desktop is on the display", (out / "etc/issue").read_text())
         # A tree without the option is the maintenance tree.
         plain = self.run_stage("plain")
         self.assertFalse((plain / "etc/devd.conf").exists())
         self.assertFalse((plain / "bin/session-stand-in").exists())
+
+    def test_a_tree_without_the_desktop_says_so_at_its_console_login(self):
+        (self.project / "config/services-login.conf").write_bytes((ROOT / "config/services-login.conf").read_bytes())
+        for app in ("getty", "login", "init-login"):
+            (self.apps / (app + ".elf")).write_bytes(b"okcrt " + app.encode())
+        for refused in (("--profile", "release"), ("--console-login",), ("--acceptance",), ("--desktop-session",)):
+            with self.assertRaises(SystemExit):
+                self.run_stage("refused", "--no-desktop", *refused)
+        out = self.run_stage("console", "--no-desktop")
+        self.assertEqual((out / "init").read_bytes(), b"okcrt init-login")
+        self.assertEqual((out / "etc/services.conf").read_bytes(), (ROOT / "config/services-login.conf").read_bytes())
+        self.assertIn("This image has no desktop.", (out / "etc/issue").read_text())
+        self.assertLessEqual((out / "etc/issue").stat().st_size, 256)  # what getty reads
+        self.assertFalse((out / "bin/compositor").exists())
+        self.assertFalse((out / "etc/devd.conf").exists())
+        self.assertFalse((out / "boot/modules").exists())
+        self.assertFalse((self.run_stage("plain") / "etc/issue").exists())
 
     def test_release_omits_acceptance_programs_and_refuses_acceptance(self):
         out = self.run_stage("release", "--profile", "release")

@@ -42,6 +42,7 @@ kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
@@ -180,6 +181,22 @@ class Session:
         return code
 
 
+def eventually(check):
+    """A comparison of the screen with the replay of the trace so far. On a slow
+    machine silence does not mean that every frame arrived, so a difference
+    counts only once it stays."""
+    @functools.wraps(check)
+    def repeated(*args, **kwargs):
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                return check(*args, **kwargs)
+            except AssertionError:
+                if time.monotonic() > deadline:
+                    raise
+    return repeated
+
+
 def last_dump(session: Session) -> Path:
     """The screen with the pointer out of the windows' way, in the corner."""
     session.move(9998, 9998)
@@ -199,8 +216,12 @@ def last_dump(session: Session) -> Path:
     return dumps[-1]
 
 
-def check_reference(name: str, script: list[str], session: Session, tools: dict,
-                    window: re.Match | tuple[int, int, int, int]) -> dict:
+@eventually
+def check_reference(name: str, parse, session: Session, tools: dict,
+                    window: re.Match | tuple[int, int, int, int]) -> tuple[dict, dict]:
+    """The window shows the replay of what `parse` finds in the trace; the
+    replay's counts and the summary `parse` gives."""
+    script, summary = parse(session.text())
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: reference replay failed: {replay['output']}")
@@ -209,7 +230,7 @@ def check_reference(name: str, script: list[str], session: Session, tools: dict,
     differing = ds.compare_window(screen, read_ppm(replay["ppm"]), x, y)
     if differing:
         raise AssertionError(f"{name}: the last presented frame differs from the reference in {differing} pixels")
-    return {"frames": replay["frames"], "rows": replay["rows"]}
+    return {"frames": replay["frames"], "rows": replay["rows"]}, summary
 
 
 def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
@@ -226,10 +247,7 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     session.until(lambda t: any(r["text"].startswith("中文显示测试") for r in ds.terminal_script(t)[1]["screen"].values()),
                   "the CJK sample on the screen")
     session.settle()
-    text = session.text()
-    script, summary = ds.terminal_script(text)
-    window = ds.MAPPED.search(text)
-    replay = check_reference("terminal", script, session, tools, window)
+    replay, summary = check_reference("terminal", ds.terminal_script, session, tools, ds.MAPPED.search(session.text()))
     first = next(row for row in summary["screen"].values() if row["text"].startswith("中文显示测试"))
     if first["wide"] != [0, 2, 4, 6, 8, 10] or ds.column_of(first, "ABC") != 13:
         raise AssertionError(f"CJK cells are not double width: {first}")
@@ -246,6 +264,7 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
             "compositor": ds.compositor_matches(session.text(), digests)}
 
 
+@eventually
 def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """Replay the editor's markers so far; the last dumped frame must show the
     reference's last frame (taken before the editor quits and unmaps)."""
@@ -311,6 +330,7 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"write": first, "reopen": second, "fnv": f"0x{ds.fnv1a(content.encode()):08x}"}
 
 
+@eventually
 def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dict:
     """Replay a wlfiles or wllogs session so far; the last dumped frame must
     show the reference's last frame."""
@@ -349,22 +369,47 @@ class Windows:
 
     def __init__(self, session: Session):
         self.session = session
-        self.editor = self.place("editor", 8, 60)     # mapped last or under the other: both titles
-        self.terminal = self.place("terminal", 600, 60)
-        self.editor = self.place("editor", 8, 60)
+        # The one on top first. Each is held where the other, once at its
+        # place, does not cover it.
+        top = ds.MAPPED.findall(session.text())[-1][1].rsplit(".", 1)[1]
+        places = {"editor": (8, 60, 90), "terminal": (600, 60, 300)}
+        found = {app: self.place(app, *places[app]) for app in sorted(places, key=lambda app: app != top)}
+        self.editor, self.terminal = found["editor"], found["terminal"]
 
-    def place(self, app: str, x: int, y: int) -> tuple[int, int, int, int]:
+    def place(self, app: str, x: int, y: int, hold: int) -> tuple[int, int, int, int]:
         """Drag a window by its title bar to (x, y); its rectangle."""
-        window = ds.window_of(self.session.text(), app)
-        if (window[0], window[1]) != (x, y):
-            grip = (window[0] + 90, window[1] + 10)
-            self.session.drag(grip, (grip[0] + x - window[0], grip[1] + y - window[1]))
-            self.session.settle(0.4)
-            window = ds.window_of(self.session.text(), app)
-        return window
+        session = self.session
+        window = ds.window_of(session.text(), app)
+        if window[:2] == (x, y):
+            return window
+        grabs = session.text().count("OK_COMPOSITOR grab=move ")
+        session.move(window[0] + hold, window[1] + 10)
+        session.button(True)
+        # The client asks for the move. After the release the compositor
+        # refuses it, so the button stays down however slow the client is.
+        session.until(lambda t: t.count("OK_COMPOSITOR grab=move ") > grabs, f"the {app} window's move grab")
+        os.write(session.keep, f"rel {x - window[0]} {y - window[1]}\n".encode())
+        session.button(False)  # the compositor reports the place at the release
+        session.until(lambda t: ds.window_of(t, app)[:2] == (x, y), f"the {app} window at {(x, y)}")
+        session.settle(0.4)
+        return ds.window_of(session.text(), app)
 
     def corner(self, window: tuple[int, int, int, int]) -> tuple[int, int]:
         return window[0] + 30, window[1] + window[3] - 60
+
+    def focus_editor(self) -> None:
+        """Click into the editor; its text input is the active one. What is
+        typed before that is dropped with the last field's."""
+        released = "OK_COMPOSITOR input=button code=272 state=0 "
+        clicks = self.session.text().count(released)
+        surface = re.findall(r"toplevel=mapped surface=(\d+) .*? app_id=org\.obfuscationos\.editor ",
+                             self.session.text())[-1]
+        self.session.click(*self.corner(self.editor))
+
+        def active(text: str) -> bool:
+            states = re.findall(r"OK_COMPOSITOR text_input=(\w+) surface=(\d+)\n", text)
+            return text.count(released) > clicks and bool(states) and states[-1] == ("active", surface)
+        self.session.until(active, "the editor's text input after the click")
 
     def cell(self, row: int, column: int) -> tuple[int, int]:
         """The left part of a terminal cell."""
@@ -464,15 +509,12 @@ def scenario_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> 
         raise AssertionError(f"bracketed paste: {wrapped!r}")
     # Both clients' frames, the terminal's window on top.
     session.settle()
-    text = session.text()
-    terminal, summary = ds.terminal_script(text)
+    first, summary = check_reference("clip-terminal", ds.terminal_script, session, tools, where.terminal)
     if not any(frame["select"] != "-" for frame in summary["frames"]):
         raise AssertionError("no terminal frame shows a selection")
-    first = check_reference("clip-terminal", terminal, session, tools, where.terminal)
     session.click(*where.corner(where.editor))
     session.settle()
-    script, edit = ds.editor_script(session.text())
-    second = check_reference("clip-editor", script, session, tools, where.editor)
+    second, edit = check_reference("clip-editor", ds.editor_script, session, tools, where.editor)
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
     session.type("exit\n")
@@ -587,6 +629,7 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+@eventually
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
     def digests(pattern: str) -> str:
@@ -805,8 +848,19 @@ class PanelStub(threading.Thread):
         self.peer.sendall(b"OKPANEL1 TOGGLE\n")
 
 
+@eventually
 def ime_popup(session: Session, tools: dict, learned: Path | None, name: str) -> dict:
     """The candidate window on the screen shows the replayed engine's."""
+    def composed(text: str) -> bool:  # the last key's candidates are on the screen
+        keys = list(re.finditer(r"OK_COMPOSITOR input=key code=(\d+) state=(\d) ", text))
+        if not keys:
+            return False
+        last = re.search(rf"OK_IME ev=(\d+) key={keys[-1].group(1)} mods=\d+ pressed={keys[-1].group(2)}\n",
+                         text[keys[-1].end():])
+        drawn = re.findall(r"OK_IME frame=\d+ events=(\d+) .* digest=(0x\w+)\n", text)
+        shown = re.findall(r"OK_COMPOSITOR content surface=\d+ frame=\d+ rect=\S+ digest=(0x\w+)\n", text)
+        return last is not None and bool(drawn) and int(drawn[-1][0]) >= int(last.group(1)) - 1 and drawn[-1][1] in shown
+    session.until(composed, f"{name}: the engine's candidates")
     session.settle(marker="OK_COMPOSITOR frame=")
     replay = ds.run_ime_reference(tools["ime_reference"], tools["fonts"], tools["dictionary"], learned,
                                   session.text(), session.work / f"{name}.ppm")
@@ -872,9 +926,10 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     where = Windows(session)
     panel = PanelStub(session.work / "xdg/panel.sock")
     panel.start()
-    session.click(*where.corner(where.editor))
+    where.focus_editor()
     session.type("a ")                                    # English at first
     session.until(lambda t: panel.labels == ["英"], "the panel's first label")
+    session.until(lambda t: len(re.findall(r"OK_EDIT ev=\d+ key=57 ", t)) == 2, "the editor's keys after the click")
     session.tap("spc", "ctrl")
     session.until(lambda t: "OK_IME mode=chinese" in t, "Chinese")
     session.type("woaibeijingtiananmen")
@@ -902,9 +957,12 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     if document.read_text() != expected or len(bytes.fromhex(third[2])) != 3:
         raise AssertionError(f"saved {document.read_text()!r}, expected {expected!r}")
     session.settle(marker="OK_COMPOSITOR frame=")
-    checkpoint = check_reference("ime-editor", ds.editor_script(session.text())[0], session, tools, where.editor)
+    checkpoint, _ = check_reference("ime-editor", ds.editor_script, session, tools, where.editor)
     session.click(*where.corner(where.terminal))
     session.type("echo ")
+    # The panel's switch is another connection: it may overtake keys on their way.
+    session.until(lambda t: any(r["text"].endswith("$ echo") or r["text"].endswith("$ echo ")
+                                for r in ds.terminal_script(t)[1]["screen"].values()), "the typed command")
     panel.toggle()
     session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
     session.type("nihao")
@@ -926,8 +984,9 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     before.write_text(words)
     session = ime_session(work / "second", compositor, tools, env, work / "second.txt", learned)
     where = Windows(session)
-    session.click(*where.corner(where.editor))
+    where.focus_editor()
     session.tap("shift")
+    session.until(lambda t: "OK_IME mode=chinese" in t, "Chinese in the second session")
     session.type("woaibjtiananm")
     ime_popup(session, tools, before, "learned")
     session.type(" ")

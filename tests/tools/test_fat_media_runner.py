@@ -19,11 +19,11 @@ class FatMediaRunnerTests(unittest.TestCase):
     def test_mount_requires_exact_filesystem_and_mountpoint(self):
         for filesystem in ('fat32', 'exfat'):
             mount = f'OK_STORAGE scope=hardware source=virtio filesystem={filesystem} mode=rw mount=/media\n'.encode()
-            good = mount + b'OK_SYSTEM_GUI boot=complete\noksh> '
+            good = mount + b'OK_DISTRIBUTION boot=complete\noksh> '
             runner.validate_boot(good, filesystem)
             for bad in (good.replace(b'/media', b'/'), good.replace(b'mode=rw', b'mode=ro'),
                         good.replace(b'source=virtio', b'source=archive'), good + mount,
-                        good.replace(mount, b''), good.replace(b'OK_SYSTEM_GUI boot=complete\n', b'')):
+                        good.replace(mount, b''), good.replace(b'OK_DISTRIBUTION boot=complete\n', b'')):
                 with self.subTest(filesystem=filesystem, bad=bad), self.assertRaises(ValueError):
                     runner.validate_boot(bad, filesystem)
 
@@ -63,7 +63,7 @@ class FatMediaRunnerTests(unittest.TestCase):
             script.write_text(
                 'import sys\n'
                 'print("OK_STORAGE scope=hardware source=virtio filesystem=fat32 mode=rw mount=/media")\n'
-                'print("OK_SYSTEM_GUI boot=complete")\n'
+                'print("OK_DISTRIBUTION boot=complete")\n'
                 'print("oksh> ", end="", flush=True)\n'
                 'assert sys.stdin.readline() == "posix-check --fat-write\\n"\n'
                 f'print({runner.MARKERS["write"].decode()!r})\n'
@@ -93,7 +93,7 @@ class FatMediaRunnerTests(unittest.TestCase):
                 '    raise SystemExit(0)\n'
                 'signal.signal(signal.SIGTERM, stop)\n'
                 'print("OK_STORAGE scope=hardware source=virtio filesystem=exfat mode=rw mount=/media")\n'
-                'print("OK_SYSTEM_GUI boot=complete")\n'
+                'print("OK_DISTRIBUTION boot=complete")\n'
                 'print("oksh> ", end="", flush=True)\n'
                 'sys.stdin.readline()\n'
                 f'print({runner.MARKERS["read"].decode()!r})\n'
@@ -118,7 +118,7 @@ class FatMediaRunnerTests(unittest.TestCase):
                 'import signal, sys\n'
                 'signal.signal(signal.SIGTERM, lambda *unused: sys.exit(7))\n'
                 'print("OK_STORAGE scope=hardware source=virtio filesystem=fat32 mode=rw mount=/media")\n'
-                'print("OK_SYSTEM_GUI boot=complete")\n'
+                'print("OK_DISTRIBUTION boot=complete")\n'
                 'print("oksh> ", end="", flush=True)\n'
                 'assert sys.stdin.readline() == "posix-check --fat-write\\n"\n'
                 f'print({runner.MARKERS["write"].decode()!r})\n'

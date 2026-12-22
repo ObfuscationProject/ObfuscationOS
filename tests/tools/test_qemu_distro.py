@@ -60,7 +60,7 @@ class DistroMarkerTests(unittest.TestCase):
                                            native, storage, journalled, release)
 
     def test_native_run_requires_actual_userland_and_preemption(self):
-        gui = "OK_SYSTEM_GUI boot=complete\n"
+        gui = "OK_DISTRIBUTION boot=complete\n"
         user = "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n"
         timer = "OK_NATIVE scope=hardware timer=preempted\n"
         paths = "OK_PATH scope=hardware relative_exec=pass symlink=pass\n"
@@ -92,7 +92,7 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(self.run_guest_output([gui, "POSIX_CHECK failed: fork\n"], native=True), 1)
 
     def test_symlink_gap_is_rejected_on_every_filesystem(self):
-        lines = ["OK_SYSTEM_GUI boot=complete\n",
+        lines = ["OK_DISTRIBUTION boot=complete\n",
                  "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
                  "OK_NATIVE scope=hardware timer=preempted\n",
                  "OK_TIME_NATIVE scope=hardware monotonic=pass sleep=pass absolute=pass sibling=pass validation=pass\n",
@@ -105,7 +105,7 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(self.run_guest_output(lines, native=True, storage=True), 124)
 
     def test_ext4_requires_a_real_storage_mount(self):
-        gui = "OK_SYSTEM_GUI boot=complete\n"
+        gui = "OK_DISTRIBUTION boot=complete\n"
         mounted = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n"
         file_private = "OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass\n"
         self.assertEqual(self.run_guest_output([gui], storage=True), 124)
@@ -114,7 +114,7 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(self.run_guest_output([gui, "OK_STORAGE source=archive reason=non-ext4-media\n"], storage=True), 1)
 
     def test_release_image_requires_the_mount_without_acceptance_markers(self):
-        gui = "OK_SYSTEM_GUI boot=complete\n"
+        gui = "OK_DISTRIBUTION boot=complete\n"
         mounted = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n"
         self.assertEqual(self.run_guest_output([gui], storage=True, release=True), 124)
         self.assertEqual(self.run_guest_output([gui, mounted], storage=True, release=True), 0)
@@ -122,7 +122,7 @@ class DistroMarkerTests(unittest.TestCase):
                                                storage=True, release=True), 1)
 
     def test_journalled_profile_requires_its_exact_mount_marker(self):
-        gui = "OK_SYSTEM_GUI boot=complete\n"
+        gui = "OK_DISTRIBUTION boot=complete\n"
         legacy = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n"
         journalled = "OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered-data\n"
         file_private = "OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass\n"
@@ -264,7 +264,7 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(problem("OK_SMP scope=hardware cpus=two online=1", "x86_64", 2), "malformed OK_SMP report")
 
     def test_multi_cpu_run_requires_a_fitting_smp_report(self):
-        gui = "OK_SYSTEM_GUI boot=complete\n"
+        gui = "OK_DISTRIBUTION boot=complete\n"
         smp = "OK_SMP scope=hardware cpus=2 online=2 ap_start=sipi ipi=pass\n"
         up = "OK_SMP scope=hardware cpus=1 online=1 ap_start=unsupported ipi=unsupported reason=profile-up\n"
 
@@ -300,7 +300,7 @@ class DistroMarkerTests(unittest.TestCase):
         smp = "OK_SMP scope=hardware cpus=2 online=2 ap_start=sipi ipi=pass\n"
         none = "OK_SMP_IRQS scope=hardware cpu0=3:3:9 cpu1=0:0:0 routes=1@0,4@0\n"
         served = "OK_SMP_IRQS scope=hardware cpu0=3:3:9 cpu1=0:0:0 routes=1@1,4@0\n"
-        markers = ["OK_SYSTEM_GUI boot=complete\n", "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
+        markers = ["OK_DISTRIBUTION boot=complete\n", "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
                    *DRIVER_MODULE_MARKERS,
                    "OK_NATIVE scope=hardware timer=preempted\n",
                    "OK_PATH scope=hardware relative_exec=pass symlink=pass\n",
@@ -325,7 +325,7 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(run([smp, "OK_SMP_IRQS scope=hardware cpu0=x routes=\n", *markers]), 1)
 
     def test_native_run_requires_the_driver_modules(self):
-        native = ["OK_SYSTEM_GUI boot=complete\n", "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
+        native = ["OK_DISTRIBUTION boot=complete\n", "OK_USERLAND scope=hardware acceptance=pass shell_pipeline=pass\n",
                   "OK_NATIVE scope=hardware timer=preempted\n",
                   "OK_PATH scope=hardware relative_exec=pass symlink=pass\n",
                   "OK_VM_NATIVE scope=hardware map=pass zero=pass protect=pass unmap=pass fork=pass pressure=pass\n",
@@ -399,11 +399,11 @@ class DistroMarkerTests(unittest.TestCase):
         self.assertEqual(self.run_guest_output(["OK_BOOT_EXTENSION boot=failed\n"]), 1)
 
     def test_os_completion_marker_passes(self):
-        self.assertEqual(self.run_guest_output(["OK_SYSTEM_GUI boot=complete\n"]), 0)
+        self.assertEqual(self.run_guest_output(["OK_DISTRIBUTION boot=complete\n"]), 0)
 
     def test_markers_in_one_pipe_chunk_are_drained(self):
         self.assertEqual(self.run_guest_output([
-            "OK_DEBUG boot=complete\nOK_TEST_PASS arch=x86_64\nOK_SYSTEM_GUI boot=complete\n"
+            "OK_DEBUG boot=complete\nOK_TEST_PASS arch=x86_64\nOK_DISTRIBUTION boot=complete\n"
         ]), 0)
 
     def test_failure_after_core_boot_is_detected(self):

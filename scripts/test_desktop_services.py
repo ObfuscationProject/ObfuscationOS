@@ -15,8 +15,8 @@ credentials, sockets, sessions and seat lease. Not covered: anything drawn.
     the greeter (72) may open none of the seat's nodes.
  2. The greeter enrolls the first administrator; a second enrollment and a
     wrong password are refused, the right one starts session 1 (root's).
-    The console login, whose enrollment prompt was open all along, is refused
-    by the store it finds changed, comes back with a login prompt and logs the
+    The console login, whose enrollment prompt was open all along, answers
+    that the account exists, comes back with a login prompt and logs the
     administrator in; its session is registered with sessiond.
  3. A user's program is refused on the seat nodes, as a seatd client and for
     every request that is not its own.
@@ -201,11 +201,8 @@ def main() -> int:
 
             guest.wait(r'Account name: ', 'the enrollment prompt of the console')
             start = guest.send('mallory')
-            guest.wait(r'Password: ', 'the password prompt', start)
-            guest.send('intruder-secret')
-            guest.wait(r'Repeat password: ', 'the repeat prompt', start)
-            guest.send('intruder-secret')
-            guest.wait(r'Login: ', 'the login prompt after the refused enrollment', start, enroll_s)
+            guest.wait(r'The first account exists already\.', 'the refused enrollment', start)
+            guest.wait(r'Login: ', 'the login prompt after it', start)
             step('console-enrollment-refused')
             guest.logins_from = len(guest.serial)
 
@@ -213,7 +210,8 @@ def main() -> int:
                 guest.wait(r'Password: ', 'the password prompt', password_prompt)
                 guest.send(ADMIN_PASSWORD)
 
-            console_login(guest.send(ADMIN))
+            start = guest.send(ADMIN)
+            console_login(start)
             guest.wait(r'oksh> ', 'the console shell', start, login_s)
             console = int(guest.wait(r'OK_SESSIOND event=created id=(\d+) uid=0 leader=\d+ sid=\d+ tty=console ',
                                      "the console session's registration", start)[1])
@@ -299,7 +297,10 @@ def main() -> int:
             guest.wait(r'OK_SESSIOND event=guard result=ending-sessions', 'the guard', start)
             guest.wait(r'OK_SESSIOND ready pid=\d+', 'a new sessiond', start, 120)
             greeter(start, 'login')
-            time.sleep(1)
+            # The guard ends it beside the new sessiond: SIGTERM, 3.5 s, SIGKILL.
+            limit = time.monotonic() + 30
+            while time.monotonic() < limit and any(guest.alive(desktop['pid'], desktop['child']).values()):
+                time.sleep(1)
             gone(desktop)
             guest.ask(0, 'STATE', 'STATE accounts=ready greeter=1 active=0')
             step('killed-sessiond')

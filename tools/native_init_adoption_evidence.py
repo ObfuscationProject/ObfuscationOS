@@ -65,7 +65,7 @@ def validate_execution(serial: bytes, arch: str, mode: str, *, sdk_abi: int | No
     end = singleton(lines, PASS)
     if begin >= end:
         raise ValueError("guest pass precedes entry")
-    if singleton(lines, b"OK_SYSTEM_GUI boot=complete") >= begin:
+    if singleton(lines, b"OK_DISTRIBUTION boot=complete") >= begin:
         raise ValueError("kernel GUI boot did not precede guest")
     if singleton(lines, b"OK_NATIVE scope=hardware init=loaded") >= begin:
         raise ValueError("native init load did not precede guest")

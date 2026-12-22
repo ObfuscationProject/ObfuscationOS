@@ -1,14 +1,21 @@
-# System GUI
+# The former prelinked desktop
 
-For the proposed isolated user-space compositor, toolkit and system applications,
-see the [desktop implementation plan](plans/DESKTOP_APPS.md). This document
-describes the current prelinked implementation, not that future architecture.
-The first user-space Wayland compositor increment (WT3.2) is described in
-[COMPOSITOR.md](COMPOSITOR.md); it runs beside this desktop and does not
-replace it yet.
+`modules/system-gui` was the desktop before the user-space one: a kernel
+extension that draws the greeter, dock and windows itself. Decision
+[0002](decisions/0002-desktop-moves-to-user-space.md) froze it. No distribution image
+links, stages or starts it. It is kept as the subject of the renderer tests and
+screenshots below, in the image `system-gui-fixture-image`.
 
-ObfuscationOS owns the system desktop. ObfuscationKernel owns the basic compositor,
-window services, platform presentation and kernel diagnostics. OS builds consume
+The desktop that ships: [RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md) to start
+it, [DESKTOP_SESSION](plans/DESKTOP_SESSION.md) for its parts,
+[COMPOSITOR](COMPOSITOR.md), [DESKTOP_SHELL](DESKTOP_SHELL.md) and
+[DESKTOP_APPS](DESKTOP_APPS.md) for each of them. What every distribution image
+has beneath it is the kernel's text console on the display (what
+`modules/boot/distribution.cpp` writes there at boot, and the rescue console the
+seat falls back to) and a login on the serial console.
+
+The fixture uses the kernel's basic compositor, window services and platform
+presentation. OS builds consume
 an exported, matching architecture/mode Kernel SDK; there is no kernel checkout
 inside the OS repository and no kernel source compilation in the OS build.
 
@@ -21,11 +28,13 @@ They use `ok::KernelExtension` through composition, not inheritance from Kernel.
 The optional C factory `ok_boot_extension()` registers the statically linked
 extension during boot. A standalone kernel boots its basic GUI without this hook.
 In release builds the extension starts independently of `kernel_gui`; that option
-controls the standalone kernel diagnostic GUI, not the OS desktop.
+controls the standalone kernel diagnostic GUI, not this desktop.
+`system_gui_runtime` derives from the distribution's own extension
+(`modules/boot/distribution.hpp`: the network link, shutdown, the completion
+marker) and adds the desktop.
 
-The package `modules/system-gui/system-gui.okmod`, staged as
-`/boot/modules/system-gui.okmod`, configures the prelinked desktop. The OS runtime
-owns the fallback package and SimpleFS path mapping. `OK_SYS_LOAD_MODULE` parses
+The package `modules/system-gui/system-gui.okmod` configures it; no image stages
+it, and the runtime's built-in copy is the fallback. `OK_SYS_LOAD_MODULE` parses
 metadata and dispatches it to this extension; it does not relocate or execute
 newly compiled native code. The C++ extension interface requires the matching
 Kernel SDK, compiler version and ABI flags.
@@ -68,9 +77,9 @@ xmake f -y -m debug -a x86_64
 xmake build -y kernel-sdk
 cd ../ObfuscationOS
 xmake f -y -m debug -a x86_64 --kernel_sdk=../ObfuscationKernel/build/sdk/x86_64/debug
-xmake build -y distro_image
+xmake build -y system-gui-fixture-image
 xmake build -y rootfs-simplefs
-xmake qemu-distro-window --fs=simplefs
+xmake qemu-distro --fs=simplefs -k build/x86_64/debug/fixtures/system-gui/distro/kernel.bin --display=sdl --interactive
 ```
 
 An existing local SysToolchain can be selected explicitly with
@@ -104,11 +113,11 @@ process was selected by the scheduler. Files checks cover launcher focus and
 navigation. Hosted rendering uses the production compositor and input path; the
 [screenshot fixture](../tests/gui/render_workspace.py) links only OS sources against
 a checksum-validated Kernel SDK.
-Debug OS images invoke them through `KernelExtension::self_test` after the core
+Debug fixture images invoke them through `KernelExtension::self_test` after the core
 suite. Their fixture app ELFs use the disposable test disk. A successful run emits
 `OK_EXTENSION_TEST scope=model result=pass` before `OK_TEST_PASS`; failures prevent
 the overall pass marker. Release images do not execute these fixtures.
-Both modes emit the OS-owned `OK_SYSTEM_GUI boot=complete` marker only after
-successful desktop startup. In debug mode this also requires all self-tests and
+Both modes emit the OS-owned `OK_DISTRIBUTION boot=complete` marker only after
+successful extension startup. In debug mode this also requires all self-tests and
 their cleanup to have succeeded; a kernel boot marker alone cannot pass the OS
 QEMU runner.

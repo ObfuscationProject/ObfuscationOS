@@ -430,11 +430,11 @@ static void server_tests(void)
     assert(last_directory<listener_event&&listener_event<ready_event);transport_finish(&server,&store);
     setup();transport_reset();++held;strict_unsupported=1;lg_store_reset(&store);lg_server_reset(&server);
     assert(lg_service_open(&server,&store,30)<0&&!notify_bytes&&notify_closed==1);strict_unsupported=0;transport_finish(&server,&store);
-    /* Keep PID1 readiness policy unchanged: an eleven-second startup write
+    /* Keep PID1 readiness policy unchanged: a startup write near its bound
      * cannot emit a late R even though the checkpoint became persistent. */
-    setup();transport_reset();++held;storage_delay=11000;lg_store_reset(&store);lg_server_reset(&server);
+    setup();transport_reset();++held;storage_delay=26000;lg_store_reset(&store);lg_server_reset(&server);
     assert(lg_service_open(&server,&store,30)<0&&errno==EAGAIN&&!notify_bytes&&notify_closed==1);
-    assert(milliseconds==11100);transport_finish(&server,&store);
+    assert(milliseconds==26100);transport_finish(&server,&store);
     setup();transport_reset();unsigned char checkpoint[33];assert(lg_base(0,checkpoint)==sizeof(checkpoint));seed(LG_CURRENT,checkpoint,sizeof(checkpoint));
     ++held;storage_delay=11000;lg_store_reset(&store);lg_server_reset(&server);
     assert(!lg_service_open(&server,&store,30)&&notify_bytes==1&&notify_closed==1);

@@ -451,9 +451,13 @@ independent of the unmerged WT3.1.
   `libxkbcommon` 1.7.0 and a staged `xkeyboard-config` 2.43 subset), key
   repeat on a timerfd in the clients, and libwayland's timerfd and signalfd
   sources in the compositor; the guest gate checks each feature.
-- Planned (`docs/plans/DESKTOP_SESSION.md`): the greeter, panel and session
-  handoff with WT3.5's `seatd`/`sessiond`, then disabling
-  `modules/system-gui`. Not yet: shared libraries.
+- Fourth (`feat/desktop-session`, kernel module ABI 97, UAPI 0.19.0;
+  [DESKTOP_SESSION](plans/DESKTOP_SESSION.md), results in
+  [qualification/DESKTOP_SESSION](qualification/DESKTOP_SESSION.md)): the
+  greeter, the panel, sessions over `seatd` and `sessiond`, input methods, the
+  clipboard, absolute pointers, wallpapers. The distribution's graphical image
+  boots into it and no longer ships the prelinked `modules/system-gui`
+  desktop, which stays as a renderer fixture. Not yet: shared libraries.
 
 ### WT3.3 `feat/desktop-apps` (L)
 
@@ -493,9 +497,10 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   and `wltasks` over the kernel's `/proc`; guest gate
   `scripts/test_desktop_clipboard.py`.
 - Remaining: a serif CJK title face; a kernel log read interface
-  (kernel); compositor decorations, background and wallpaper on the same
-  tokens; IME; shared libraries once WT3.1 merges;
-  the scripted novice workflow, which needs WT3.5 sessions.
+  (kernel); shared libraries once WT3.1 merges.
+- Exit reached on `feat/desktop-session`: `scripts/test_desktop_workflow.py`
+  runs login, network, copy, save, reopen, lock and shut down
+  ([results](qualification/DESKTOP_SESSION.md)).
 
 ### WT3.4 `feat/packages-installer` (L)
 

@@ -31,7 +31,7 @@ def validate(serial, boundaries, arch='x86_64'):
         if not serial[:value].endswith(b'oksh> '):
             raise ValueError('removal commands require complete prompts')
     boot = serial[:boundaries[0]]
-    if b'OK_SYSTEM_GUI boot=complete\n' not in boot.replace(b'\r\n', b'\n'):
+    if b'OK_DISTRIBUTION boot=complete\n' not in boot.replace(b'\r\n', b'\n'):
         raise ValueError('missing completed distribution boot')
     storage = b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none'
     if [line for line in boot.replace(b'\r\n', b'\n').splitlines() if b'OK_STORAGE ' in line] != [storage]:

@@ -180,7 +180,7 @@ def main() -> int:
             return client_view(bytes(serial[start:]))
 
         try:
-            receive_until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and PROMPT in serial, "the shell")
+            receive_until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and PROMPT in serial, "the shell")
             if LOADED not in serial:
                 raise RuntimeError("the fixture image did not load the files-fixture module at boot")
             result["module"] = "loaded"

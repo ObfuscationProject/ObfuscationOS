@@ -37,7 +37,7 @@ def receive(process: subprocess.Popen, serial: bytearray, marker: bytes, deadlin
         if not chunk:
             raise RuntimeError("QEMU exited before the guest command completed")
         serial.extend(chunk)
-        if any(failure in serial for failure in (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_SYSTEM_GUI boot=failed")):
+        if any(failure in serial for failure in (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_DISTRIBUTION boot=failed")):
             raise RuntimeError("guest reported a kernel or boot failure")
 
 
@@ -100,7 +100,7 @@ def main() -> None:
     serial = bytearray()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        receive(process, serial, b"OK_SYSTEM_GUI boot=complete", time.monotonic() + args.timeout)
+        receive(process, serial, b"OK_DISTRIBUTION boot=complete", time.monotonic() + args.timeout)
         receive(process, serial, b"oksh> ", time.monotonic() + args.timeout)
         if b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw" not in serial:
             raise RuntimeError("guest did not mount prepared ext4 storage")

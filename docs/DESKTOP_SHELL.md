@@ -125,6 +125,11 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   checked at the end. It waits for a menu's first frame before it sends keys:
   a key that comes before the menu has the keyboard does not reach the menu.
 
+- `scripts/test_desktop_workflow.py` (scope=hardware): the whole day of a new
+  user in the same image, with a network, Chinese input, the clipboard, a
+  runaway program, a second account and a second boot
+  ([results](qualification/DESKTOP_SESSION.md)).
+
 ```sh
 python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out DESKTOP [--sanitize]
 python3 tools/build_compositor.py host --scanner SCANNER --archives ARCHIVES --out COMPOSITOR [--sanitize]
@@ -138,9 +143,15 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   at once.
 - A key pressed after a click on the launcher or the power button, but before
   the menu is shown, does not reach the menu.
-- Where the kernel has no hardware clock (x86_64 today, `OK_REALTIME
-  available=0`) the panel and the greeter show the time the kernel starts
-  from, the root file system's last write, until the clock is set.
-- The greeter's language button is not saved.
+- Where the kernel cannot read a hardware clock (ppc) the panel and the greeter
+  show the time the kernel starts from, the root file system's last write,
+  until the clock is set (`sntp`).
+- The greeter's language button is not saved, and does not carry over into the
+  session it opens. There is no good place for it: the system's settings are
+  root's, and a file the greeter may write (uid 72) would have to outrank what
+  the administrator chose there. The administrator's language in Settings is
+  the greeter's.
+- The first account is the administrator, so its desktop runs as root. An
+  ordinary account is made on the serial console (`:useradd`).
 - One output, one graphical session, no user switching.
 - No desktop icons, no search in the launcher, no calendar behind the clock.

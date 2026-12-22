@@ -5,7 +5,8 @@
  *   compositor [--session-dir DIR] [--seatd PATH|none] [--control-uid U] [--idle-period SECONDS] [--trace]
  *              [COMMON OPTIONS]
  *   compositor [--runtime-dir DIR] [--socket NAME] [--exit-with-client] [COMMON OPTIONS] [-- CLIENT [ARGS...]]
- *   COMMON OPTIONS: --background 0xRRGGBB  --display NAME  --xkb-root DIR  --repeat RATE,DELAY
+ *   COMMON OPTIONS: --background 0xRRGGBB  --display NAME  --xkb-root DIR  --font-dir DIR
+ *                   --repeat RATE,DELAY
  *
  * The first form, the default without arguments, is the graphical session's
  * display server (docs/plans/DESKTOP_CONTRACT.md): a PID1 notify service of
@@ -154,6 +155,7 @@ struct options {
     uint32_t background;
     const char *display;
     const char *xkb_root;
+    const char *font_dir;
     int repeat_rate, repeat_delay;
 };
 
@@ -171,7 +173,8 @@ static int parse(int argc, char **argv, struct options *options)
 {
     *options = (struct options){
         .runtime_dir = "/run/wayland", .socket_name = "wayland-0", .session_dir = "/run/wayland",
-        .seatd_path = SP_PATH, .idle_period = 60, .xkb_root = "/usr/share/X11/xkb", .repeat_rate = 25,
+        .seatd_path = SP_PATH, .idle_period = 60, .xkb_root = "/usr/share/X11/xkb",
+        .font_dir = "/usr/share/fonts/okgui", .repeat_rate = 25,
         .repeat_delay = 400};
     for (int index = 1; index < argc; ++index) {
         const char *argument = argv[index], *value = index + 1 < argc ? argv[index + 1] : NULL;
@@ -212,6 +215,8 @@ static int parse(int argc, char **argv, struct options *options)
             options->display = value;
         } else if (!strcmp(argument, "--xkb-root")) {
             options->xkb_root = value;
+        } else if (!strcmp(argument, "--font-dir")) {
+            options->font_dir = value;
         } else if (strcmp(argument, "--repeat") ||
                    sscanf(value, "%d,%d", &options->repeat_rate, &options->repeat_delay) != 2 ||
                    options->repeat_rate < 0 || options->repeat_delay < 0) {
@@ -268,7 +273,8 @@ int main(int argc, char **argv)
                         "[--idle-period SECONDS] [--trace] [COMMON]\n"
                         "       compositor [--runtime-dir DIR] [--socket NAME] [--exit-with-client] [COMMON] "
                         "[-- CLIENT [ARGS...]]\n"
-                        "COMMON: [--background 0xRRGGBB] [--display NAME] [--xkb-root DIR] [--repeat RATE,DELAY]\n");
+                        "COMMON: [--background 0xRRGGBB] [--display NAME] [--xkb-root DIR] [--font-dir DIR] "
+                        "[--repeat RATE,DELAY]\n");
         return 2;
     }
     if (options.exit_with_client && !options.client_argv)
@@ -285,6 +291,7 @@ int main(int argc, char **argv)
     server.exit_with_client = options.exit_with_client;
     server.requested_display = options.display;
     server.xkb_root = options.xkb_root;
+    server.font_dir = options.font_dir;
     server.seat.repeat_rate = options.repeat_rate;
     server.seat.repeat_delay = options.repeat_delay;
     server.session_dir = options.session_dir;
@@ -378,6 +385,7 @@ int main(int argc, char **argv)
     if (server.default_cursor)
         pixman_image_unref(server.default_cursor);
     pixman_region32_fini(&server.damage);
+    comp_title_fini();
     comp_seat_keymap_fini(&server);
     backend_close(&server);
     wl_display_destroy(server.display);

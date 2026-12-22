@@ -25,7 +25,7 @@ class ServiceManifestConfigTests(unittest.TestCase):
         project = root / 'project'
         source = Path(__file__).resolve().parents[2]
         for name in (*service_graph_build.SOURCES, 'tests/musl/bootstrap.ld',
-                     'tools/seal_service_graph_build.py', 'modules/system-gui/system-gui.okmod'):
+                     'tools/seal_service_graph_build.py'):
             destination = project / name
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source / name, destination)

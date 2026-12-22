@@ -106,20 +106,11 @@ target("module-files-fixture-image")
     set_targetdir(path.join(module_files_builddir, "fixtures/module-files", "distro"))
     add_deps("module-files-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(module_files_project, "modules/boot/archive.cpp"),
-              path.join(module_files_project, "modules/boot/archive.S"),
-              path.join(module_files_project, "modules/boot/storage.cpp"),
-              path.join(module_files_project, "modules/boot/driver_modules.cpp"),
-              path.join(module_files_project, "modules/boot/entropy.cpp"),
-              path.join(module_files_project, "modules/system-gui/external_module.cpp"),
-              path.join(module_files_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(module_files_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(module_files_project)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(module_files_package, "boot.okar.inc") .. '"')
     -- The boot glue loads the fixture module in this image only.
     add_defines("OS_MODULE_FILES_FIXTURE=1")
-    add_includedirs(module_files_project, path.join(module_files_project, "modules/system-gui"))
+    add_includedirs(module_files_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(module_files_project, "tools/kernel_sdk.py"), "validate",

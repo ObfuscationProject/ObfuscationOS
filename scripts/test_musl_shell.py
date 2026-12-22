@@ -185,7 +185,7 @@ def main() -> int:
         return bytes(serial[start:])
 
     try:
-        receive(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and PROMPT in serial, args.timeout)
+        receive(lambda: b"OK_DISTRIBUTION boot=complete" in serial and PROMPT in serial, args.timeout)
         if b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw" not in serial:
             raise RuntimeError("root was not mounted read-write from ext4")
         # Linux stat, and with it PATH search, needs maintained root timestamps.

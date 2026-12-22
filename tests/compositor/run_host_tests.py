@@ -2,7 +2,7 @@
 """Hosted model test of the WT3.2 Wayland stack (scope=model).
 
   run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
-                    [--musl-x86_64 BUILD_DIR]
+                    [--fonts DIR] [--musl-x86_64 BUILD_DIR]
 
 Builds wayland-scanner, libwayland, pixman, libxkbcommon, the compositor
 (linked with the in-memory seat backend, tests/compositor/backend_fake.c),
@@ -23,6 +23,9 @@ the xkeyboard-config subset, then runs:
               the arrow in the dumped frame), a button reported before the
               position of its frame lands at that position, the wheel, and
               relative motion continuing from the tablet's position;
+  title       (with --fonts, a tools/build_desktop.py fonts output) the title
+              in the server-side frame, in the space between its border and its
+              boxes; a frame without fonts has none;
   lost        the vblank of wlgrow's second frame never comes: the present
               watchdog's repaint delivers the frame's callback;
   revocation  a revoked lease: the compositor stops with status 3 and
@@ -79,6 +82,7 @@ import hosted_session  # noqa: E402
 
 MODE = (640, 480)
 BACKGROUND = (0x20, 0x30, 0x40)
+NO_FONTS = Path("/nonexistent")
 XKB_ROOT = Path("/nonexistent")  # set from the host build's staged share/X11/xkb in main()
 
 
@@ -150,7 +154,8 @@ class Host(Driver):
 class Session:
     """The compositor with the fake seat, a FIFO for input and a dump directory."""
 
-    def __init__(self, work: Path, compositor: Path, client: Path, env_extra: dict | None = None):
+    def __init__(self, work: Path, compositor: Path, client: Path, env_extra: dict | None = None,
+                 fonts: Path = NO_FONTS):
         self.work = work
         work.mkdir(parents=True)
         (work / "dump").mkdir()
@@ -161,8 +166,8 @@ class Session:
                    COMPOSITOR_FAKE_MODE=f"{MODE[0]}x{MODE[1]}", **(env_extra or {}))
         env.pop("WAYLAND_DISPLAY", None)
         self.process = subprocess.Popen(
-            [str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root", str(XKB_ROOT), "--exit-with-client",
-             "--", str(client)],
+            [str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root", str(XKB_ROOT),
+             "--font-dir", str(fonts), "--exit-with-client", "--", str(client)],
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env, cwd=work)
         self.output = bytearray()
 
@@ -346,6 +351,36 @@ def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
     for name, sequence in points.items():
         arrow_tip(work / "dump" / f"frame-{sequence}.ppm", *map(int, name.split(",")))
     return {"points": points}
+
+
+def scenario_title(work: Path, compositor: Path, client: Path, fonts: Path) -> dict:
+    """The columns of the title bar that hold ink, with and without the fonts."""
+    def columns(name: str, directory: Path) -> list[int]:
+        session = Session(work / name, compositor, client, fonts=directory)
+        try:
+            session.until(r"OK_WL_CLIENT frame=\d+ pattern=A size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
+            mapped = session.until(MAPPED.pattern + r"\n")
+            frame = session.until(r"(?s)toplevel=mapped.*?OK_COMPOSITOR frame=\d+ sequence=(\d+) ")
+            session.send("revoke")
+            session.until(r"OK_COMPOSITOR exit=\S+ client_exit=\S+ frames=\d+\n")
+        finally:
+            session.finish()
+        x, y, width = (int(mapped.group(index)) for index in (3, 4, 5))
+        image = dump_image(work / name / "dump" / f"frame-{frame.group(1)}.ppm")
+        # From the border to the minimize box; the bar's own colour is light.
+        return [column for column in range(x, x + width - 2 * 24 - 8 - 6 - 8)
+                if any(sum(image.at(column, y - row)) < 300 for row in range(6, 26))]
+
+    bare, titled = columns("bare", NO_FONTS), columns("fonts", fonts)
+    if bare:
+        raise AssertionError(f"a title bar without fonts has ink at {bare[0]}")
+    # "wlprobe" at 15 pixels, from the 12 pixels of padding on.
+    left, right = min(titled, default=0), max(titled, default=0)
+    left -= (MODE[0] - 320) // 2
+    right -= (MODE[0] - 320) // 2
+    if not (10 <= left <= 14 and 50 <= right - left <= 80 and len(titled) > 30):
+        raise AssertionError(f"the title spans {left}..{right} ({len(titled)} columns)")
+    return {"left": left, "right": right, "columns": len(titled)}
 
 
 def scenario_lost_vblank(work: Path, compositor: Path, client: Path) -> dict:
@@ -873,6 +908,7 @@ def main() -> int:
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--fonts", type=Path, help="tools/build_desktop.py fonts output, for the titles in frames")
     parser.add_argument("--musl-x86_64", type=Path, help="tools/build_compositor.py build output for x86_64 (its clients)")
     args = parser.parse_args()
     out = args.output.resolve()
@@ -894,6 +930,9 @@ def main() -> int:
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
         result["results"]["tablet"] = scenario_tablet(out / "tablet", compositor, bin_dir / "wlprobe")
+        if args.fonts:
+            result["results"]["title"] = scenario_title(out / "title", compositor, bin_dir / "wlprobe",
+                                                        args.fonts.resolve() / "share/fonts/okgui")
         result["results"]["lost"] = scenario_lost_vblank(out / "lost", compositor, bin_dir / "wlgrow")
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, bin_dir / "wlprobe",

@@ -35,19 +35,10 @@ target("net-socketcall-fixture-image")
     set_targetdir(path.join(socketcall_build, "fixtures/net-socketcall/distro"))
     add_deps("net-socketcall-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(socketcall_project, "modules/boot/archive.cpp"),
-              path.join(socketcall_project, "modules/boot/archive.S"),
-              path.join(socketcall_project, "modules/boot/storage.cpp"),
-              path.join(socketcall_project, "modules/boot/driver_modules.cpp"),
-              path.join(socketcall_project, "modules/boot/entropy.cpp"),
-              path.join(socketcall_project, "modules/system-gui/external_module.cpp"),
-              path.join(socketcall_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(socketcall_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(socketcall_project)
     -- The kernel link probe brings the interface up first (OS_NET_PROBE).
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(socketcall_package, "boot.okar.inc") .. '"', "OS_NET_PROBE=1")
-    add_includedirs(socketcall_project, path.join(socketcall_project, "modules/system-gui"))
+    add_includedirs(socketcall_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(socketcall_project, "tools/kernel_sdk.py"), "validate",

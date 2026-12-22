@@ -360,8 +360,18 @@ int test_password_derive(const void *password, size_t size, const unsigned char 
  if (options & DERIVE_ERROR) return -1;
  return ok_password_derive(password, size, salt, verifier);
 }
+/* Reading the database again while the form's own store is open: the first
+ * account exists from the enrolled_at-th reading on (0: never). */
+static int second_live, second_reads, enrolled_at;
+void login_main_enrolled_at(int reading) { second_live = second_reads = 0; enrolled_at = reading; }
 int ok_account_store_open(struct ok_account_store *store)
 {
+ if (store_live) {
+  check(lock_held && !second_live && initial_state == OK_ACCOUNT_UNCONFIGURED);
+  *store = (struct ok_account_store){.directory = 21, .ready = 1}; second_live = 1; ++second_reads;
+  if (enrolled_at && second_reads >= enrolled_at) store->account.state = OK_ACCOUNT_ACTIVE;
+  return 0;
+ }
  event('O'); check(lock_held); *store = (struct ok_account_store){.directory = -1};
  if (opening_error) { errno = opening_error; return -1; }
  store->directory = 10; store->ready = store_live = 1; store->recovering = initial_recovering;
@@ -413,6 +423,7 @@ int ok_account_store_rotate(struct ok_account_store *store, const struct ok_acco
 }
 int ok_account_store_close(struct ok_account_store *store)
 {
+ if (store->directory == 21) { check(lock_held && second_live); second_live = 0; store->directory = -1; return 0; }
  if (store->directory >= 0) { event('C'); ++close_calls; store_live = 0; }
  else event('q');
  memset(store, 0, sizeof(*store)); store->directory = -1;
@@ -597,12 +608,13 @@ class NativeLoginMainTests(unittest.TestCase):
 
     def run_login(self, state=2, recovering=False, flags=0, lines=None, store_error=0,
                   environment=None, new_password=b'new-secret', fail_write=None, user_mode=0, user_failures=0,
-                  console_failures=0, lock_failure=0):
+                  console_failures=0, lock_failure=0, enrolled_at=0):
         if lines is None:
             lines = [b'chosen_admin', b'secret'] if state else [b'chosen_admin', b'secret', b'secret']
         self.lib.login_main_begin(state, int(recovering), flags, store_error, self.verifier)
         self.lib.login_main_console_failures(console_failures)
         self.lib.login_main_fail_lock(lock_failure)
+        self.lib.login_main_enrolled_at(enrolled_at)
         if new_password not in self.rotation_verifiers:
             self.rotation_verifiers[new_password] = hashlib.pbkdf2_hmac(
                 'sha256', new_password, bytes(range(16, 32)), 600000, 32)
@@ -643,12 +655,25 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertLess(events.index(b'C'), events.index(b'H'))
         self.assertTrue(events.endswith(b'FX'))
 
+    def test_an_account_made_on_the_display_ends_the_form(self):
+        # Seen after the name, however it reads, or after the passwords; then the console starts over.
+        for name, reading, lines in (('name', 1, [b'chosen_admin']), ('invalid', 1, [b'']),
+                                     ('second-name', 2, [b'', b'chosen_admin']),
+                                     ('passwords', 2, [b'chosen_admin', b'secret', b'secret'])):
+            with self.subTest(name=name):
+                result, events = self.run_login(state=0, lines=lines, enrolled_at=reading)
+                self.assertEqual(result, 0)
+                self.assertEqual(events.count(b'I'), len(lines))
+                self.assertEqual(self.lib.login_main_commits(), 0)
+                self.assertNotIn(b'X', events)
+                self.assertIn(b'The first account exists already. Log in with it.', self.lib.login_main_output())
+
     def test_store_transactions_hold_the_account_lock_and_prompts_do_not(self):
         # The stand-in stores and prompts check it; here: how often it is taken, and that no failure is ignored.
         useradd = [b':useradd', b'chosen_admin', b'secret', b'carol', b'new-secret', b'new-secret']
         user_rotation = [b':passwd', b'alice', b'secret', b'new-secret', b'new-secret']
         for name, count, forbidden, arguments in (
-                ('login', 1, b'O', {}), ('enroll', 3, b'paX', dict(state=0)),
+                ('login', 1, b'O', {}), ('enroll', 5, b'paX', dict(state=0)),
                 ('activate', 2, b'aX', dict(state=1)), ('recover', 2, b'rX', dict(recovering=True)),
                 ('rotate', 2, b'RX', dict(lines=self.rotation_lines())),
                 ('useradd', 2, b'TBYX', dict(user_mode=1, lines=useradd)),

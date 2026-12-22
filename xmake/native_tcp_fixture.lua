@@ -66,19 +66,10 @@ target("native-tcp-fixture-image")
     set_targetdir(path.join(fixture_build, "fixtures/native-tcp/distro"))
     add_deps("native-tcp-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(native_tcp_project, "modules/boot/archive.cpp"),
-              path.join(native_tcp_project, "modules/boot/archive.S"),
-              path.join(native_tcp_project, "modules/boot/storage.cpp"),
-              path.join(native_tcp_project, "modules/boot/driver_modules.cpp"),
-              path.join(native_tcp_project, "modules/boot/entropy.cpp"),
-              path.join(native_tcp_project, "modules/system-gui/external_module.cpp"),
-              path.join(native_tcp_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(native_tcp_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(native_tcp_project)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(fixture_package, "boot.okar.inc") .. '"')
     add_defines("OK_PRIVATE_NATIVE_TCP_SLIRP_FIXTURE")
-    add_includedirs(native_tcp_project, path.join(native_tcp_project, "modules/system-gui"))
+    add_includedirs(native_tcp_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(native_tcp_project, "tools/kernel_sdk.py"), "validate",

@@ -8,6 +8,10 @@
 #include <time.h>
 #include <unistd.h>
 
+/* Every service opens at once at the start of a machine with one CPU. Below
+ * PID1's readiness bound (SG_READY_MS, 30 s). */
+enum { START_BUDGET = 25000 };
+
 int rs_clock(uint64_t *milliseconds)
 {
     struct timespec now;
@@ -245,9 +249,9 @@ int rs_service_open(struct rs_server *server, struct rs_hosts *hosts, struct rs_
     if (ready < 3 || ready >= 32) { errno = EINVAL; return -1; }
     if (rs_clock(&start) < 0 || rs_hosts_load(hosts, workspace) < 0 ||
         rs_clock(&end) < 0) goto fail;
-    if (end < start || end - start >= 2500) { errno = EAGAIN; goto fail; }
+    if (end < start || end - start >= START_BUDGET) { errno = EAGAIN; goto fail; }
     if (rs_server_open(server, hosts) < 0 || rs_clock(&end) < 0) goto fail;
-    if (end < start || end - start >= 2500) { errno = EAGAIN; goto fail; }
+    if (end < start || end - start >= START_BUDGET) { errno = EAGAIN; goto fail; }
     ssize_t count; unsigned attempts = 0;
     do { count = write(ready, "R", 1); } while (count < 0 && errno == EINTR && ++attempts < 16);
     error = errno;

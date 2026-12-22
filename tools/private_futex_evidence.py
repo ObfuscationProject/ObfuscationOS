@@ -26,7 +26,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
     baseline = serial[baseline_begin:probe_begin]
     first, second = serial[probe_begin:probe_mid], serial[probe_mid:probe_end]
     native = serial[native_begin:]
-    if b'OK_SYSTEM_GUI boot=complete' not in boot or b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in boot:
+    if b'OK_DISTRIBUTION boot=complete' not in boot or b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in boot:
         raise ValueError('missing distribution boot evidence')
     for span in (baseline, native):
         if b'hello from ObfuscationOS userland' not in span:

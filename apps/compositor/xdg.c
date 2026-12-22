@@ -115,6 +115,9 @@ static void toplevel_set_title(struct wl_client *client, struct wl_resource *res
     if (!xdg)
         return;
     copy_text(xdg->title, sizeof(xdg->title), title);
+    comp_title_changed(xdg);
+    if (xdg->ssd)
+        comp_damage_window(xdg->surface);
     comp_shell_toplevel_changed(xdg->surface);
 }
 
@@ -593,6 +596,7 @@ static void xdg_surface_destroyed(struct wl_resource *resource)
         comp_surface_unmap(xdg->surface);
         xdg->surface->xdg = NULL;
     }
+    comp_title_changed(xdg);
     free(xdg);
 }
 

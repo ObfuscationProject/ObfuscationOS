@@ -92,7 +92,7 @@ def main():
     serial = bytearray()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        receive(process, serial, lambda: b'OK_SYSTEM_GUI boot=complete' in serial and PROMPT in serial,
+        receive(process, serial, lambda: b'OK_DISTRIBUTION boot=complete' in serial and PROMPT in serial,
                 time.monotonic() + args.timeout)
         start = len(serial)
         process.stdin.write(b'/bin/linux-timers\n')

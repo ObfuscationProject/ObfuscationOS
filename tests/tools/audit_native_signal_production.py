@@ -74,7 +74,7 @@ class IndependentOrdinaryReview(unittest.TestCase):
                 stripped=change_part(data,bounds,0,lambda p:p.replace(PLATFORM,b''))
                 self.reject(*stripped,arch,kind,mode)
                 late=change_part(data,bounds,0,lambda p:p.replace(PLATFORM,b'',1).replace(
-                    b'OK_SYSTEM_GUI boot=complete\n',b'OK_SYSTEM_GUI boot=complete\n'+PLATFORM,1))
+                    b'OK_DISTRIBUTION boot=complete\n',b'OK_DISTRIBUTION boot=complete\n'+PLATFORM,1))
                 self.reject(*late,arch,kind,mode)
                 # A second, prefixed platform record is still suspicious even
                 # though the exact assembly line remains present and valid.

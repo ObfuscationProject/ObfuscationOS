@@ -83,15 +83,18 @@ STORAGE = re.compile(rb"OK_STORAGE scope=hardware source=virtio filesystem=ext4 
 class Guest:
     def __init__(self, args, disk: Path, qmp_path: Path, out: Path, label: str):
         self.args, self.out, self.label = args, out, label
-        command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
-                                args.native_profile)
-        self.command = command
-        self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                        stderr=subprocess.STDOUT)
+        self.command, inherited = self.machine(args, disk, qmp_path)
+        self.process = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, pass_fds=inherited)
         self.serial = bytearray()
         self.deadline = time.monotonic() + args.timeout
-        self.qmp = Qmp(qmp_path, self.deadline)
+        self.qmp = Qmp(qmp_path, self.deadline, self.process)
         self.start = 0
+
+    def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
+        """The QEMU command and the descriptors it inherits."""
+        return guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
+                             args.native_profile), ()
 
     def pump(self, timeout: float) -> None:
         readable, _, _ = select.select([self.process.stdout], [], [], timeout)

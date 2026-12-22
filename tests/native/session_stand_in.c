@@ -172,6 +172,11 @@ static int greeter(char **environment)
     identity(environment);
     seat_nodes();
     if (ask("STATE", 1, last) < 0) return fail("sessiond");
+    /* Asked again, as the greeter does: the console login may hold the store. */
+    while (find(last, "code=accounts")) {
+        nanosleep(&(struct timespec){.tv_sec = 1}, 0);
+        if (ask("STATE", 1, last) < 0) return fail("sessiond");
+    }
     if (find(last, "accounts=unconfigured")) {
         ask("USERS", 1, last);
         ask(wrong, 1, last);

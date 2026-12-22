@@ -429,7 +429,7 @@ def main():
                 raise RuntimeError("guest acceptance failed: " + failure)
 
     try:
-        receive(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial)
+        receive(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial)
         if args.fs == "ext4" and b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw" not in serial:
             raise RuntimeError("probe root was not mounted from ext4")
         start = len(serial)

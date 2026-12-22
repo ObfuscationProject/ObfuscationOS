@@ -36,9 +36,10 @@ def main() -> None:
     module = ROOT / "modules/system-gui"
     subprocess.run([args.cxx, "-std=c++23", "-fno-exceptions", "-fno-threadsafe-statics", "-no-pie",
                     "-DOK_ARCH_TARGET_X86_64", "-DOK_ENABLE_TEST_POINTS", "-DOK_ENABLE_KERNEL_GUI",
-                    "-I" + str(sdk / "include"), "-I" + str(module),
+                    "-I" + str(ROOT), "-I" + str(sdk / "include"), "-I" + str(module),
                     str(Path(__file__).with_suffix(".cpp")), str(module / "external_module.cpp"),
-                    str(module / "system_gui_runtime.cpp"), str(sdk / "lib/libokernel.a"),
+                    str(module / "system_gui_runtime.cpp"),
+                    str(ROOT / "modules/boot/distribution.cpp"), str(sdk / "lib/libokernel.a"),
                     "-o", str(executable)], check=True)
     subprocess.run([str(executable), str(output)], check=True)
     for source in sorted(output.glob("*.ppm")):

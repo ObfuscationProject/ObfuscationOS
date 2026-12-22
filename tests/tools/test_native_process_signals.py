@@ -77,7 +77,7 @@ def transcript(arch):
     _,_,command,leases=evidence.probe_spec(arch,'process-shared-signals')
     body=command+b'\n'+IMAGE+events(arch)
     def f(a,r,objects=1):return frames(a,r).replace(b'objects=0',f'objects={objects}'.encode()).replace(f'user={a-r}'.encode(),f'user={a-r-objects}'.encode())
-    parts=[b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n'+f(0,0,0)+stacks(0,0,0,peak=0)+INIT+f(40,0)+stacks(7,5,100)+b'oksh> ',
+    parts=[b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n'+f(0,0,0)+stacks(0,0,0,peak=0)+INIT+f(40,0)+stacks(7,5,100)+b'oksh> ',
            b'hello | cat\nhello from ObfuscationOS userland\n'+f(100,60)+stacks(10,8,200)+b'oksh> ',
            body+f(200,160)+stacks(10+leases,8+leases,300)+b'oksh> ',
            body+f(300,260)+stacks(10+2*leases,8+2*leases,400)+b'oksh> ',

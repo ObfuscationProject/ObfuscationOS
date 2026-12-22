@@ -327,10 +327,10 @@ def main() -> None:
                                    stderr=subprocess.STDOUT, start_new_session=True, close_fds=True)
         raw, first = await_prompt(process, args.serial_log, 0, args.timeout)
         boot = raw[:first]
-        if (len(exact_lines(boot, b"OK_SYSTEM_GUI boot=complete")) != 1 or
+        if (len(exact_lines(boot, b"OK_DISTRIBUTION boot=complete")) != 1 or
                 len(exact_lines(boot, b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none")) != 1):
             raise ValueError("missing exact complete boot/storage markers")
-        for prefix, expected in ((b"OK_SYSTEM_GUI boot=", b"OK_SYSTEM_GUI boot=complete"),
+        for prefix, expected in ((b"OK_DISTRIBUTION boot=", b"OK_DISTRIBUTION boot=complete"),
                                  (b"OK_STORAGE ", b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none")):
             shaped = list(re.finditer(rb"(?m)^[^\r\n]*" + re.escape(prefix) + rb"[^\r\n]*(?:\r?\n|$)", boot))
             if len(shaped) != 1 or shaped[0].group() not in (expected + b"\n", expected + b"\r\n"):
@@ -395,7 +395,7 @@ def main() -> None:
                 if raw[:record["boot_extent"][1]] != observed_boot:
                     raise ValueError("boot extent changed before final retirement")
                 record["boot_sha256"] = hashlib.sha256(observed_boot).hexdigest()
-                for prefix in (b"OK_SYSTEM_GUI boot=", b"OK_STORAGE "):
+                for prefix in (b"OK_DISTRIBUTION boot=", b"OK_STORAGE "):
                     if raw.count(prefix) != 1:
                         raise ValueError("additional boot/storage declaration outside its boot extent")
                 if record["runs"][0]["closing_prompt_extent"] != record["runs"][1]["opening_prompt_extent"]:

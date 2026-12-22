@@ -124,8 +124,7 @@ static void draw_shadow(pixman_image_t *target, struct comp_surface *surface)
 
 /* A server-side frame (theme.h, as okgui's client-side chrome): the ink
  * border, the aged title bar with the cinnabar focus line, a paper minimize
- * box and a cinnabar close box. The compositor has no text stack, so the
- * title is not drawn. */
+ * box, a cinnabar close box and the title in what is left of the bar. */
 static void draw_frame(struct comp_server *server, pixman_image_t *target, struct comp_surface *surface)
 {
     int box[4];
@@ -149,6 +148,8 @@ static void draw_frame(struct comp_server *server, pixman_image_t *target, struc
               minimize = x + comp_frame_minimize_x(width);
     if (minimize < x + COMP_BORDER + 8)
         return; /* no room for the boxes */
+    comp_title_draw(server, target, surface->xdg, x + COMP_BORDER + 12, y, minimize - 12 - (x + COMP_BORDER + 12),
+                    focused ? OK_THEME_TEXT : OK_THEME_TITLE_INACTIVE_TEXT);
     fill_round(target, OK_THEME_INK, minimize, top, size, size, 4, 1);
     fill_round(target, OK_THEME_PAPER_HI, minimize + 1, top + 1, size - 2, size - 2, 3, 1);
     fill(target, OK_THEME_INK, minimize + 7, top + size - 9, size - 14, 2);

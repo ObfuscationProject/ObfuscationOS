@@ -121,9 +121,10 @@ acknowledging and can reopen after the reader closes/reclamation completes.
 Continuous archive tail readers and uninterrupted retained-victim operation
 are unsupported. Filesystem I/O/FLUSH is synchronous; socket deadlines do not
 interrupt it. A write completing after its fixed persistence budget may leave
-durable bytes but never prepares a success reply. PID1 retains its 3000 ms
-ready timeout. logd checks a 2500 ms
-userspace startup budget, then sends exactly one `R` and closes the inherited
+durable bytes but never prepares a success reply. PID1 allows 30 s
+to readiness. logd checks a 25 s
+userspace startup budget (2.5 s before the desktop session, which it missed on a
+loaded one-CPU machine whose services all sync at once), then sends exactly one `R` and closes the inherited
 writer only after storage/listener admission.
 
 ## Evidence boundaries

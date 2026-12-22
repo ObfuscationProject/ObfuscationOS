@@ -1,0 +1,144 @@
+# Running the desktop
+
+This page takes a checkout to a desktop in a QEMU window. Every architecture
+works the same way; `x86_64` is the example. The first build takes some
+minutes, most of it for BusyBox and the graphics libraries; later ones only
+rebuild what changed.
+
+You need xmake, Python 3, a C compiler for the host, bison, the expat headers
+(`libexpat1-dev`), `mke2fs`, `debugfs` and `e2fsck` (e2fsprogs), and two checkouts side by side: `ObfuscationKernel` and
+`ObfuscationOS`.
+
+## Build
+
+First the kernel's SDK, which the OS links:
+
+```sh
+cd ObfuscationKernel
+xmake f -y -a x86_64 -m debug
+xmake -y -b kernel-sdk
+cd ../ObfuscationOS
+xmake f -y -a x86_64 -m debug
+```
+
+Then the programs. The sources are downloaded once and checked against the
+hashes in `ports/`:
+
+```sh
+TOOLCHAIN=$(xmake toolchain-dir | tail -1)
+SDK=$PWD/../ObfuscationKernel/build/sdk/x86_64/debug
+D=$PWD/build/desktop
+A=$D/archives
+pin() { sha256sum $D/$1/manifest.json | cut -d' ' -f1; }
+mkdir -p $A
+for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config freetype \
+            harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
+  python3 tools/ports.py fetch --name $name --dir $A
+done
+xmake port-build --name=musl --arch=x86_64 --mode=debug --archive=$A/musl-1.2.5.tar.gz \
+  --toolchain=$TOOLCHAIN --out=$D/musl
+xmake port-build --name=busybox --arch=x86_64 --mode=debug --archive=$A/busybox-1.37.0.tar.bz2 \
+  --toolchain=$TOOLCHAIN --musl-build=$D/musl --out=$D/busybox
+python3 tools/build_compositor.py scanner --archives $A --out $D/scanner
+xmake desktop-fonts --archives=$A --out=$D/fonts
+xmake compositor-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
+  --kernel-sdk=$SDK --scanner=$D/scanner --archives=$A --out=$D/compositor
+xmake desktop-build --arch=x86_64 --mode=debug --musl-build=$D/musl --toolchain=$TOOLCHAIN \
+  --scanner=$D/scanner --archives=$A --fonts=$D/fonts --fonts-manifest-sha256=$(pin fonts) --out=$D/desktop
+python3 tools/build_net_services.py --arch x86_64 --mode debug --musl-build $D/musl \
+  --toolchain $TOOLCHAIN --out $D/net
+```
+
+ppc also needs `--ppc-clang=/usr/lib/llvm-18/bin/clang`, and mips64 a soft-float
+library ([COMPOSITOR](COMPOSITOR.md#ports)), for every one of these builds.
+
+Last, tell the image about them. A build that is missing here is not an error:
+the image is then one without a desktop, which boots to a login on the serial
+console and says so.
+
+```sh
+xmake f -y -a x86_64 -m debug --systoolchain_dir=$TOOLCHAIN \
+  --userland_build=$D/busybox --userland_manifest_sha256=$(pin busybox) \
+  --compositor_build=$D/compositor --compositor_manifest_sha256=$(pin compositor) \
+  --desktop_build=$D/desktop --desktop_manifest_sha256=$(pin desktop) \
+  --net_services_build=$D/net --net_services_manifest_sha256=$(pin net)
+```
+
+## Start
+
+```sh
+xmake qemu-desktop
+```
+
+This builds the kernel and the image if they changed and opens the machine in a
+window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
+follows yours without being captured.
+
+The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
+loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86
+and aarch64 and 256 MiB on arm32, mips, mips64 and ppc; it says at the start
+what it leaves unused.
+
+The machine's disk is `build/x86_64/debug/desktop-disk.img`. It is made from
+the image on the first start and then kept, with its accounts, documents and
+settings, and also with its programs: after a rebuild, `xmake qemu-desktop
+--fresh` starts over with the new image and **loses what was on the old disk**.
+`--disk=FILE` names another one, so that several machines can exist.
+
+The network needs a QEMU with user networking. The packaged QEMU has none, and
+the machine says at the start that it has no network. If the host has another
+QEMU, name it: `--qemu=/usr/bin/qemu-system-x86_64`.
+
+The terminal the command runs in is the machine's serial console. It has a
+login of its own, for the same accounts, that works when the desktop does not.
+
+## Use
+
+1. **The first start asks for an account**: a name, and a password twice. This
+   first account is the administrator (root); its files are in `/root`. The
+   button at the lower left switches the screen between English and Chinese.
+2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
+   Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
+   choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
+   the button of the front window minimises it.
+3. **At the panel's right** are the input method, the network, the clock and the
+   power button, which locks, logs out, restarts or shuts down. Log out, restart
+   and shut down ask first, and there Enter alone means *Cancel*.
+4. **Chinese**: Ctrl+Space switches the input method to pinyin and back. Type
+   the syllables, take the first candidate with Space or another by its number,
+   turn the page with Page Up and Page Down. The engine learns what is chosen.
+5. **Copy and paste**: Ctrl+C and Ctrl+V, in the terminal Ctrl+Shift+C and
+   Ctrl+Shift+V. Double-click selects a word.
+6. **A program that hangs**: open Task Manager, choose it, press Delete. It is
+   asked to end first; if it does not, the same button ends it by force.
+7. **Shut down from the panel.** The machine writes everything to its disk and
+   the window closes. Closing the window is like pulling the plug: the file system
+   recovers, but what was not saved is lost.
+
+Language, wallpaper and the style of the programs' names are in Settings. What
+the administrator chooses there is also what the login screen shows from then on.
+
+## More accounts
+
+On the serial console (`exit` first if you are logged in there) answer `Login:`
+with `:useradd`, then the administrator's name and password, and the new
+account's. It is an ordinary account: its files are in `/home/NAME`, it cannot read
+the administrator's or end another user's programs. The login screen lists it.
+`:passwd` at the same prompt changes a password. The desktop has no page for
+accounts yet.
+
+## Known limits
+
+- Without a network time client running, the clock is the machine's own. The ppc
+  and loongarch64 machines have a clock the kernel cannot read; `sntp` in the
+  administrator's terminal sets the time from the network.
+- The screen has one size for the whole run.
+- An x86 machine with a card that asks for a very large PCI window, such as a VGA
+  or ivshmem device with 256 MiB, is not supported.
+- One person uses the screen at a time; logging in as somebody else means
+  logging out.
+
+What each part does is in [DESKTOP_SHELL](DESKTOP_SHELL.md),
+[DESKTOP_APPS](DESKTOP_APPS.md) and [COMPOSITOR](COMPOSITOR.md);
+`scripts/test_desktop_workflow.py` does everything on this page by itself, on
+all ten architectures ([results](qualification/DESKTOP_SESSION.md)).

@@ -1,12 +1,12 @@
 # Wayland compositor (WT3.2)
 
 `feat/compositor` and `feat/compositor-2`: a Wayland compositor process on
-seat0, built from pinned libwayland, pixman and libxkbcommon, with two test
+seat0, built from pinned libwayland, pixman, libxkbcommon and FreeType, with two test
 clients and a guest gate that checks presented frames, input round trips,
-growing wl_shm pools and the window-system features below. The prelinked
-desktop in `modules/system-gui` (docs/GUI.md) is unchanged and still renders;
-it is disabled only when the compositor reaches the completion marker of the
-plan (docs/PLAN.md, WT3.2). Results: docs/qualification/COMPOSITOR.md.
+growing wl_shm pools and the window-system features below. It is the
+distribution's display server: PID1 starts it in the graphical session
+(docs/plans/DESKTOP_SESSION.md), and no distribution image has the former
+prelinked desktop (docs/GUI.md). Results: docs/qualification/COMPOSITOR.md.
 
 Increments:
 
@@ -37,7 +37,7 @@ Increments:
  compositor  (static musl, Linux)     apps/compositor
    sessions, OKCOMP1 (sessiond), OKSEAT1 (seatd), ok_shell_v1
    seat backend (backend_seat0.c): lease, dumb buffer, present + vblank, input
-   libwayland-server, pixman, libxkbcommon, xdg-shell, xdg-decoration
+   libwayland-server, pixman, libxkbcommon, FreeType, xdg-shell, xdg-decoration
         |  /run/wayland/greeter, /run/wayland/session-N
  clients     (static musl, Linux)     the greeter, the desktop, applications
                                       apps/wlprobe, wlgrow, wlshell, and
@@ -135,7 +135,7 @@ pixman.
 | `zwp_text_input_manager_v3` | 1 | text fields of applications (below) |
 | `zwp_input_method_manager_v2`, `zwp_virtual_keyboard_manager_v1` | 1 | the session's input-method engine (below) |
 | `xdg_wm_base` | 1 | toplevels (centred in the usable area, stacked, click to focus and raise, `activated`, `resizing` and `maximized` states, minimum and maximum sizes for interactive resizes, `move`/`resize` from every edge on a button press, `set_minimized`; fullscreen is answered with a configure without the state) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
-| `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it, drawn from `lib/gui/theme.h` like okgui's own: a 32-pixel title bar with the cinnabar focus line, a 2-pixel ink border, minimize and close boxes, a hard shadow. The title bar moves the window; its border and the 6 pixels outside it resize. The title text is not drawn (no font stack in the compositor) |
+| `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it, drawn from `lib/gui/theme.h` like okgui's own: a 32-pixel title bar with the cinnabar focus line, a 2-pixel ink border, minimize and close boxes, a hard shadow. The title bar moves the window; its border and the 6 pixels outside it resize. The title is drawn with FreeType from the desktop's fonts (`--font-dir`, default `/usr/share/fonts/okgui`; without them the bar is empty), character by character: Latin and GB 2312, no shaping |
 | `ok_shell_v1` | 1 | layer surfaces, exclusive zones and the task list (private: `protocols/ok-shell-v1.xml`) |
 
 Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
@@ -177,6 +177,7 @@ Test clients (patterns in `apps/wlprobe/pattern.h`):
 | `pixman` | 0.46.4 | `d09c44ebc3bd5bee7021c79f922fe8fb2fb57f7320f55e97ff9914d2346a591c` | SHA-512 equals upstream `pixman-0.46.4.tar.gz.sha512` | libpixman-1, generic C paths only |
 | `libxkbcommon` | 1.7.0 | `65782f0a10a4b455af9c6baab7040e2f537520caa2ec2092805cdfd36863b247` | SHA-512 equals Alpine aports 3.21 `main/libxkbcommon` | libxkbcommon (keymap compiler and state; no X11, registry or tools) |
 | `xkeyboard-config` | 2.43 | `460cd2fd1e880a6f223951a6cbafb67a99569f7556360151e49b43e4e60601e9` | SHA-512 equals Alpine aports 3.21 `main/xkeyboard-config` (same GitLab archive) | data: the 27 files the keymap includes, staged at `share/X11/xkb` |
+| `freetype` | 2.14.3 | the pin in `ports/freetype/port.json` | see [DESKTOP_APPS](DESKTOP_APPS.md) | libfreetype for window titles (`tools/freetype_sources.py`, as the toolkit builds it) |
 
 `tools/build_compositor.py` (task `xmake compositor-build`) builds them from
 explicit source lists (upstream uses meson) through `tools/musl_cc.py`, like
@@ -283,7 +284,7 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
   `sessiond` is played by `wlshell --driver` here.
 
 ```sh
-python3 tools/ports.py fetch --name wayland --dir ARCHIVES  # also wayland-protocols, pixman, libxkbcommon, xkeyboard-config
+python3 tools/ports.py fetch --name wayland --dir ARCHIVES  # also wayland-protocols, pixman, libxkbcommon, xkeyboard-config, freetype
 python3 tools/build_compositor.py scanner --archives ARCHIVES --out SCANNER
 xmake compositor-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC --kernel-sdk=SDK \
     [--ppc-clang=/usr/lib/llvm-18/bin/clang] [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] \
@@ -364,23 +365,19 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
    pixman and libxkbcommon as shared objects.
-2. The graphical session as the default boot (`docs/plans/DESKTOP_SESSION.md`);
-   then `modules/system-gui` stops at boot.
-3. Limits of the session mode: one process has 64 descriptors. The
+2. Limits of the session mode: one process has 64 descriptors. The
    compositor uses 22 itself on a machine with 6 input devices (one per
    device), keeps eight free for what clients pass, and a client takes one
    (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
    one more is refused. With real programs the kernel's eight PTYs (one per
    terminal), its 64 processes and the memory of the buffers bind sooner:
    thirty editors, file managers and terminals with 768 MiB gave 28 windows,
-   the last two terminals had no PTY. The kernel queues up
-   to 16 connections, and a client that connects meanwhile waits for its turn
-   in `connect`, as on Linux. Window titles are
-   not drawn in server-side frames. The `closed` event is not used: there is
-   one output and it does not go away.
-4. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
+   the last two terminals had no PTY. The kernel queues up to 16 connections,
+   and a client that connects meanwhile waits for its turn in `connect`, as on
+   Linux. The `closed` event is not used: there is one output and it does not
+   go away.
+3. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
-5. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
+4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
    for signalfd, and a memfd shrink while mapped (with a file-fault path).
-6. Desktop applications on the toolkit (WT3.3).

@@ -17,8 +17,9 @@
 - Documentation, source comments and identifiers are English.
 - New applications and services target musl over the Linux personality; okcrt
   is for init, login, rescue and native acceptance only (docs/decisions/0001).
-- `modules/system-gui` is frozen to regression fixes; desktop work goes to the
-  user-space compositor and applications (docs/decisions/0002).
+- The desktop is the user-space compositor, greeter, shell and applications.
+  `modules/system-gui` is a frozen renderer fixture that no distribution image
+  links or stages (docs/decisions/0002).
 - Qualification receipts and prototype trees go to the ObfuscationEvidence
   repository, never into this working tree (docs/decisions/0003). Per-slice
   notes live under docs/qualification/; docs/plans/STATUS.md is generated.

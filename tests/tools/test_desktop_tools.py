@@ -18,6 +18,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_desktop  # noqa: E402
+import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
 import desktop_session as ds  # noqa: E402
 import ports  # noqa: E402
@@ -137,17 +138,17 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             tree, generated = Path(directory) / "ft", Path(directory) / "gen"
             (tree / "include/freetype/config").mkdir(parents=True)
-            (tree / "include/freetype/config/ftoption.h").write_text("\n".join(build_desktop.FREETYPE_OFF) + "\n")
-            build_desktop.freetype_config(tree, generated)
+            (tree / "include/freetype/config/ftoption.h").write_text("\n".join(freetype_sources.OFF) + "\n")
+            freetype_sources.config(tree, generated)
             options = (generated / "freetype/config/ftoption.h").read_text()
-            for line in build_desktop.FREETYPE_OFF:
+            for line in freetype_sources.OFF:
                 self.assertIn("/* " + line + " */", options)
             modules = (generated / "freetype/config/ftmodule.h").read_text()
             self.assertIn("FT_USE_MODULE( FT_Driver_ClassRec, cff_driver_class )", modules)
             self.assertNotIn("autofit", modules)
             (tree / "include/freetype/config/ftoption.h").write_text("/* nothing */\n")
             with self.assertRaises(ValueError):
-                build_desktop.freetype_config(tree, Path(directory) / "gen2")
+                freetype_sources.config(tree, Path(directory) / "gen2")
 
     def test_cxx_shim_headers(self):
         names = sorted(p.name for p in build_desktop.CXX_SHIM.iterdir())

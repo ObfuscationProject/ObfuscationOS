@@ -18,9 +18,6 @@ class NativeConsoleProfileTests(unittest.TestCase):
         for name in ('services.conf', 'services-login.conf', 'hosts'):
             (project / 'config' / name).write_bytes((ROOT / 'config' / name).read_bytes())
             (project / 'config' / name).chmod(0o644)
-        module = project / 'modules/system-gui/system-gui.okmod'
-        module.parent.mkdir(parents=True)
-        module.write_bytes(b'module fixture')
         apps = work / 'apps'
         apps.mkdir()
         for name in (*stage.APPS, 'init-login', 'getty', 'login'):

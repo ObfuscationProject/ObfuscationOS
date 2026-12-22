@@ -143,9 +143,9 @@ writes one result into a pipe. A check that ends without a result is
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
-the lock, requires that no administrator exists: a console enrollment that
-was waiting for its password at the same time is refused by the store it
-finds changed. Secrets are cleared in the parent once the child has them and
+the lock, requires that no administrator exists. A console enrollment that
+was waiting at the same time looks again after each answer, says that the
+account exists and goes back to the login prompt. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
 ### Lifecycle
@@ -164,7 +164,8 @@ in the child after use; no record or error contains one.
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
 5. The end: `END` at the compositor, which closes the windows and allows 5 s,
-   then SIGTERM and after 2 s SIGKILL to every process of the kernel session.
+   then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
+   (the desktop gives its programs 2 s and then exits by itself).
    The kernel lists no processes; sessiond asks `getsid()` for each process ID
    issued since the leader's (IDs only grow within a boot), again after each
    step, so programs in other process groups are found too.
@@ -247,10 +248,12 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 `config/services-desktop.conf` is the service graph: console (getty and
 login), logd, timed, resolved, netd, devd, seatd after devd, sessiond after
-seatd, and the compositor (71) after sessiond. No default image uses it.
-`xmake f --desktop_session=y` with the compositor, desktop and userland
-builds, then `xmake -b rootfs-desktop`, packs `rootfs.desktop.img`; netd is
-left out when no network programs are configured.
+seatd, and the compositor (71) after sessiond. It is the distribution's graph
+whenever the compositor, desktop and userland builds are configured:
+`xmake -b rootfs-desktop` packs `rootfs.desktop.img`
+([RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md)). netd is left out when no
+network programs are configured; without one of the three builds the image has
+`config/services-login.conf` and says that it has no desktop.
 `--desktop_session=stand-ins` packs the image of the gate above.
 
 ## Kernel interfaces still missing

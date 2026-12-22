@@ -71,7 +71,7 @@ def validate_probe(serial, baseline_begin, probe_begin, probe_mid, probe_end, na
     lines = [line for line in boot.splitlines(keepends=True) if b'OK_LINUX_ABI' in line]
     if len(lines) != 1 or lines[0] not in (abi + b'\n', abi + b'\r\n'):
         raise ValueError('missing unique complete architecture ABI boot evidence')
-    for prefix, expected in ((b'OK_SYSTEM_GUI boot=', b'OK_SYSTEM_GUI boot=complete'),
+    for prefix, expected in ((b'OK_DISTRIBUTION boot=', b'OK_DISTRIBUTION boot=complete'),
                              (b'OK_STORAGE ', b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none')):
         lines = [line for line in boot.splitlines(keepends=True) if prefix in line]
         if len(lines) != 1 or lines[0] not in (expected + b'\n', expected + b'\r\n'):
