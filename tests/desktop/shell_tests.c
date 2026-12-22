@@ -269,6 +269,17 @@ static void test_greeter(const gui_font_data *fonts)
     tap(&app, K_ENTER);
     CHECK(app.busy && asks(&app, SC_ENROLL, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
     gr_sent(&app, 0);
+    /* The service refuses the name: both passwords go, the name stays. */
+    reply(&app, "OKSESS1 ERROR code=name");
+    CHECK(app.mode == GR_ENROLL && app.message == GR_NAME_TAKEN && !app.busy && wiped(&app) && !app.again.length &&
+          !strcmp(app.name, "ann") && gui_focused(&app.ui) == app.name_entry);
+    tap(&app, K_ENTER);
+    type(&app, "secret");
+    tap(&app, K_ENTER);
+    type(&app, "secret");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_ENROLL, &call));
+    gr_sent(&app, 0);
     reply(&app, "OKSESS1 OK");
     CHECK(app.busy && asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "ann") && call.secret->length == 6 &&
           !memcmp(call.secret->bytes, "secret", 6));
@@ -279,6 +290,20 @@ static void test_greeter(const gui_font_data *fonts)
     CHECK(wiped(&app) && gr_tick(&app, &now, 5) == 1 && app.elapsed == 5);
     reply(&app, "OKSESS1 ERROR code=denied");
     CHECK(app.mode == GR_LOGIN && app.message == GR_DENIED && !app.busy);
+
+    /* An account made elsewhere, on the console: the form gives way to the login. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_STATE, &call));
+    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    CHECK(gui_focused(&app.ui) == app.secret_field); /* the name typed before is still there */
+    type(&app, "pw");
+    tap(&app, K_ENTER);
+    type(&app, "pw");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_ENROLL, &call));
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 ERROR code=configured");
+    CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_STATE, &call));
 
     /* Login with several users, a wrong and then a good password. */
     gr_begin(&app, 0, 0, NULL);
