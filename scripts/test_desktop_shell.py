@@ -279,7 +279,9 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=")
+    # A request that never reached sessiond would leave the gate waiting for
+    # an answer until its time limit.
+    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "rootfs_sha256": ds.sha256_file(args.rootfs), "kernel_sha256": ds.sha256_file(args.kernel)}
     guest = None
