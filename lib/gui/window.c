@@ -275,6 +275,13 @@ static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t seri
     gui_window *window = data;
     gui_clip_serial(window->clip, serial);
     int pressed = state == WL_POINTER_BUTTON_STATE_PRESSED ? count_click(window, button, time) : 0;
+    /* The title bar moves the window: the compositor takes the pointer until
+     * the release, so the application sees nothing of it. */
+    if (button == BTN_LEFT && pressed && window->toplevel &&
+        gui_chrome_hit(window->width, window->pointer_x, window->pointer_y) == GUI_CHROME_TITLE) {
+        xdg_toplevel_move(window->toplevel, window->seat, serial);
+        return;
+    }
     if (button == BTN_LEFT)
         window->left_down = pressed != 0;
     if (window->handlers.pointer_button)

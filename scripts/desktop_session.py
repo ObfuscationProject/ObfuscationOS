@@ -37,10 +37,25 @@ EDIT_LINE = re.compile(r"OK_EDIT (?:io=load path=[0-9a-f]+ result=(?P<load>\d+) 
                        r"|" + EVENT_BODY +
                        r"|frame=(?P<frame>\d+) events=(?P<events>\d+) bytes=(?P<bytes>\d+) fnv=0x(?P<fnv>[0-9a-f]{8}) "
                        r"dirty=(?P<dirty>\d) focus=(?P<focus>\d) digest=0x(?P<digest>[0-9a-f]{8}))\n")
-COMPOSITOR_FRAME = re.compile(r"OK_COMPOSITOR frame=(\d+) sequence=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
-                              r"rect_digest=0x([0-9a-f]{8}) frame_digest=0x([0-9a-f]{8})\n")
+# The pixels of one surface as the compositor put them on the screen.
+COMPOSITOR_CONTENT = re.compile(r"OK_COMPOSITOR content surface=(\d+) frame=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
+                                r"digest=0x([0-9a-f]{8})\n")
 MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_id=(\S+) x=(-?\d+) y=(-?\d+) "
-                    r"width=(\d+) height=(\d+)\n")
+                    r"width=(\d+) height=(\d+)(?: decoration=\w+)?\n")
+
+
+def window_of(text: str, app: str) -> tuple[int, int, int, int]:
+    """Where an application's newest window is (x, y, width, height), after moves."""
+    found = [m for m in re.finditer(r"OK_COMPOSITOR toplevel=mapped surface=(\d+) title=.*? app_id=(\S+) x=(-?\d+) "
+                                    r"y=(-?\d+) width=(\d+) height=(\d+)", text)
+             if m.group(2) == f"org.obfuscationos.{app}"]
+    if not found:
+        raise RuntimeError(f"no window of {app}")
+    x, y, width, height = (int(found[-1].group(i)) for i in (3, 4, 5, 6))
+    for move in re.finditer(rf"OK_COMPOSITOR toplevel=moved surface={found[-1].group(1)} x=(-?\d+) y=(-?\d+)",
+                            text[found[-1].end():]):
+        x, y = int(move.group(1)), int(move.group(2))
+    return x, y, width, height
 
 
 def sha256_file(path: Path) -> str:
@@ -107,6 +122,15 @@ def column_of(row: dict, needle: str) -> int:
     for _ in text[:position]:
         column += 2 if column in wide else 1
     return column
+
+
+def cell_point(summary: dict, row: int, column: int) -> tuple[int, int]:
+    """A window point in the left half of a terminal cell. The grid sits at
+    the bottom of the window, inside the padding and the frame (view.c)."""
+    width, height = summary["cell"]
+    left = (summary["window"][0] - summary["cols"] * width) // 2
+    top = summary["window"][1] - (summary["rows"] - row) * height - left
+    return left + column * width + 1, top + height // 2
 
 
 # ---- editor ---------------------------------------------------------------------
@@ -191,12 +215,12 @@ def client_digests(text: str) -> set[str]:
 
 
 def compositor_matches(text: str, digests: set[str]) -> dict:
-    """The compositor's presented-window digests (it logs its first 64 frames
-    and every 600th) that equal a frame the client reported."""
-    frames = [m for m in COMPOSITOR_FRAME.finditer(text) if int(m.group(5))]
-    matched = [m for m in frames if m.group(7) in digests]
-    return {"logged": len(frames), "matched": len(matched),
-            "unmatched": [m.group(7) for m in frames if m.group(7) not in digests]}
+    """The digests of the windows the compositor drew that equal a frame a
+    client reported. A window drawn before its client's marker line arrived,
+    or partly outside the screen, may be unmatched."""
+    drawn = [m.group(7) for m in COMPOSITOR_CONTENT.finditer(text)]
+    return {"logged": len(drawn), "matched": len([d for d in drawn if d in digests]),
+            "unmatched": [d for d in drawn if d not in digests]}
 
 
 def compare_window(screen: tuple[int, int, bytes], reference: tuple[int, int, bytes], x: int, y: int) -> int:
