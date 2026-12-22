@@ -244,6 +244,13 @@ def run_scenario(peer: Peer) -> dict:
     peer.tell("desk", "close 2")
     peer.wait(r"name=app close key=two\n", "two asked to close")
     peer.wait(r"name=desk removed id=2\n", "two gone from the list")
+    # An unmapped window leaves the list and comes back as a new entry.
+    peer.tell("app", "unmap one")
+    peer.wait(r"name=desk removed id=1\n", "one gone from the list")
+    peer.pixels({at_one: WALL}, "one unmapped")
+    peer.tell("app", "map one")
+    peer.wait(r"name=desk toplevel id=3 state=1 app_id=app title=one\n", "one in the list again")
+    peer.pixels({at_one: ONE}, "one mapped again")
     passed("task-list")
 
     # An overlay: the keyboard while it is mapped, dismissed by a click elsewhere.

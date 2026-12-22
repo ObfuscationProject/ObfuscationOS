@@ -560,10 +560,12 @@ static void xdg_surface_ack_configure(struct wl_client *client, struct wl_resour
     struct comp_xdg_surface *xdg = wl_resource_get_user_data(resource);
     if (!xdg)
         return;
-    if (!xdg->configured_once || serial > xdg->last_configure) {
+    if (!xdg->last_configure || serial > xdg->last_configure) {
         wl_resource_post_error(resource, XDG_SURFACE_ERROR_INVALID_SERIAL, "unknown configure serial");
         return;
     }
+    if (!xdg->configured_once || serial < xdg->first_configure)
+        return; /* it was on its way when the surface unmapped */
     xdg->acked = 1;
     xdg->last_ack = serial;
 }
@@ -652,6 +654,7 @@ int comp_xdg_commit(struct comp_surface *surface, int buffer_attached)
                 comp_window_set_maximized(surface, 1); /* the size depends on the decoration mode */
         }
         send_configure(xdg);
+        xdg->first_configure = xdg->last_configure;
         return 0;
     }
     if (xdg->acked && surface->image && !surface->mapped) {
@@ -661,7 +664,14 @@ int comp_xdg_commit(struct comp_surface *surface, int buffer_attached)
         }
         comp_surface_map(surface);
     } else if (!surface->image && surface->mapped) {
+        /* xdg-shell starts over: an initial commit, a configure, then a buffer. */
+        xdg->acked = xdg->configured_once = 0;
         comp_surface_unmap(surface);
+        xdg->minimized = xdg->maximized = 0;
+        xdg->configure_width = xdg->configure_height = 0;
+        xdg->restore[2] = 0;
+        xdg->place_pending = 0;
+        xdg->resize_edges = 0;
     } else if (surface->mapped && xdg->toplevel) {
         settle_toplevel(surface);
         if (buffer_attached && (surface->width != xdg->last_width || surface->height != xdg->last_height))
