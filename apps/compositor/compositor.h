@@ -133,6 +133,7 @@ struct comp_xdg_surface {
     struct wl_resource *popup;
     struct wl_resource *decoration; /* zxdg_toplevel_decoration_v1 */
     uint32_t last_configure, last_ack;
+    uint32_t first_configure; /* of the current mapping: older acks are too late to count */
     int configured_once;
     int acked;
     int activated;
