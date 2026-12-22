@@ -131,7 +131,8 @@ Drawn by `wldesktop` and `wlgreeter` (docs/DESKTOP_SHELL.md):
 - **Greeter:** the wallpaper, a large clock, and one paper card with the logo.
   Its corner buttons are dai.
 - **Wallpapers:** `mountains` is the night version below; `paper` is the same
-  ridges by day in aged paper with a cinnabar sun; `plain` is ink alone. The
+  ridges by day in aged paper with a cinnabar sun; `plain` is ink with the
+  watermark. The
   ridges scale with the output's width and height, and the moon and the seal
   keep their distance from the corners. The greeter leaves the watermark out,
   since its power buttons are there.
