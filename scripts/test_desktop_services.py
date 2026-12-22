@@ -297,7 +297,10 @@ def main() -> int:
             guest.wait(r'OK_SESSIOND event=guard result=ending-sessions', 'the guard', start)
             guest.wait(r'OK_SESSIOND ready pid=\d+', 'a new sessiond', start, 120)
             greeter(start, 'login')
-            time.sleep(1)
+            # The guard ends it beside the new sessiond: SIGTERM, 3.5 s, SIGKILL.
+            limit = time.monotonic() + 30
+            while time.monotonic() < limit and any(guest.alive(desktop['pid'], desktop['child']).values()):
+                time.sleep(1)
             gone(desktop)
             guest.ask(0, 'STATE', 'STATE accounts=ready greeter=1 active=0')
             step('killed-sessiond')

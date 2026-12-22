@@ -372,7 +372,8 @@ def runaway(g: Guest) -> dict:
     g.until(lambda: len(samples(g)) >= 3, "three samples")
     first, last = samples(g)[-2:]
     spent = {pid: row["ticks"] - first["rows"].get(pid, row)["ticks"] for pid, row in last["rows"].items()}
-    pid = max(spent, key=spent.get)
+    # Beside the task manager, which on a slow machine takes its whole share too.
+    pid = max((pid for pid in spent if last["rows"][pid]["name"] != "wltasks"), key=spent.get)
     if last["rows"][pid]["name"] != "sh" or last["rows"][pid]["user"] != "root":
         raise RuntimeError(f"the busiest process is not the loop: {spent} {last['rows']}")
     choose(g, pid)
