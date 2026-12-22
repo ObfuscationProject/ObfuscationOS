@@ -62,8 +62,10 @@ writable by group or others, and any malformed line refuses the whole file
 (devd then exits and PID1 reports the failure). `node` rules are applied with
 chown/chmod whenever the node appears or changes, and the result is recorded:
 `OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
-The kernel's device filesystem currently refuses both calls (observed errno
-95), so the policy is recorded as refused. `load` lines call the kernel
+The kernel lets root change the seat's nodes (`/dev/seat0`, `/dev/display*`,
+`/dev/input/event*`), which it creates `root:root` 0600; other device nodes
+are fixed and a rule for one is recorded as refused. The graphical image's
+policy is `config/devd-desktop.conf` ([SEAT_SESSION](SEAT_SESSION.md)). `load` lines call the kernel
 loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail errno=E`.
 
 ## Evidence
@@ -72,7 +74,7 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
   differences (add, remove, change including inode), the published text,
   capacity, cpulist parsing and every configuration refusal.
 - QEMU (`scripts/test_session_devices.py`): devd under PID1 with the policy
-  above; cold inventory with the seat nodes, the refused seat0 policy, a PTY
+  above; cold inventory with the seat nodes, the applied seat0 policy, a PTY
   pair reported added then removed, and on x86_64, aarch64 and rv64 with two
   CPUs CPU 1 reported offline then online. Results:
   [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md).
@@ -84,8 +86,9 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
   module/device enumeration call (`OK_SYS_MODULE_INFO(slot, out)` in the
   style of `OK_SYS_MOUNT_INFO`), so devd need not poll and can see driver
   modules and devices that have no node.
-- chmod/chown on device nodes (`DeviceFileSystem` nodes return "device
-  nodes are fixed"), so `/dev` policy can be applied.
+- chmod/chown on device nodes other than the seat's (`DeviceFileSystem` nodes
+  return "device nodes are fixed"), and on the nodes a module adds, which keep
+  the mode the module chose.
 - The device number in the native stat record (`ok_stat_v2`, st_rdev).
 - A user-space attach request for a device a module published after boot
   (today only the boot glue calls `attach_module_scanout/input`), and native
