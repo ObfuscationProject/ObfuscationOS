@@ -88,8 +88,11 @@ def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, na
 
 
 class Qmp:
-    def __init__(self, path: Path, deadline: float):
+    def __init__(self, path: Path, deadline: float, process: subprocess.Popen | None = None):
         while True:
+            if process is not None and process.poll() is not None:
+                output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()
+                raise RuntimeError(f"QEMU exited with {process.returncode}: {output[-500:]}")
             try:
                 self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 self.socket.connect(str(path))

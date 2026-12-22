@@ -88,7 +88,7 @@ class Guest:
                                         stderr=subprocess.STDOUT, pass_fds=inherited)
         self.serial = bytearray()
         self.deadline = time.monotonic() + args.timeout
-        self.qmp = Qmp(qmp_path, self.deadline)
+        self.qmp = Qmp(qmp_path, self.deadline, self.process)
         self.start = 0
 
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:

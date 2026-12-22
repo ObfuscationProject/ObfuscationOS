@@ -52,6 +52,10 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
     # devices the input gates add.
     devices = seat_devices(arch, size)[:4]
     if mouse:
+        if arch in ("rv32", "rv64"):
+            # Eight virtio-mmio slots, all taken: the seat's mouse in place of the board's.
+            at = command.index("virtio-mouse-device")
+            del command[at - 1:at + 1]
         devices += ["-device", f"virtio-mouse-{bus},id=seatmouse,display=gpu0"]
     devices += ["-device", f"virtio-tablet-{bus},id=seattablet,display=gpu0"]
     if network:

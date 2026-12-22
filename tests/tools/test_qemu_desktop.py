@@ -43,6 +43,8 @@ class QemuDesktopTests(unittest.TestCase):
                 self.assertIn("user,id=net0", command)
                 self.assertEqual(sum("netdev=net0" in item for item in command), 1)
                 self.assertTrue(any("id=seatmouse" in item for item in command))
+                if arch in ("rv32", "rv64"):  # the board has eight virtio-mmio slots
+                    self.assertLessEqual(sum(item.split(",")[0].endswith("-device") for item in command if item.startswith("virtio-")), 8)
                 self.assertEqual("ramfb,id=ramfb0" in command, arch in RAMFB)
                 self.assertNotIn("-no-reboot", command)
         self.assertIn("socket,id=net0,fd=7", self.command("rv64", network="socket,fd=7"))

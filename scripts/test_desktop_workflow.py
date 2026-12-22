@@ -86,18 +86,25 @@ class Guest(gate.Guest):
         self.offset, self.tablet = timedelta(minutes=args.clock_offset), False
         self.converted, self.converted_to = "", 0
         super().__init__(args, disk, qmp_path, out, label)
-        self.use(tablet=False)
 
     def use(self, tablet: bool) -> None:
-        """The hand's device. QEMU gives a button to whichever of the two is its
-        current mouse, and events of two devices have no order between them: a
-        press could come before the motion to the place it is meant for."""
+        """The hand's device. QEMU gives a button to the first of the mice and
+        tablets in its list, and events of two devices have no order between
+        them: a press could come before the motion to the place it is meant
+        for. The guest's driver moves each device it starts to the front."""
         self.tablet = tablet
-        name = "QEMU Virtio Tablet" if tablet else "QEMU Virtio Mouse"
-        index = next(mouse["index"] for mouse in self.qmp.command("query-mice") if mouse["name"] == name)
-        self.qmp.command("human-monitor-command", **{"command-line": f"mouse_set {index}"})
-        if not any(mouse["current"] for mouse in self.qmp.command("query-mice") if mouse["name"] == name):
-            raise RuntimeError(f"QEMU did not take the {name}")
+
+        def wrong() -> list[int]:
+            """What must go in front of the other kind; a board may have a mouse of its own."""
+            mice = [(mouse["name"] == "QEMU Virtio Tablet", mouse["index"])
+                    for mouse in reversed(self.qmp.command("query-mice"))]  # the answer has the first one last
+            kinds = [is_tablet for is_tablet, _ in mice]
+            wanted = kinds.count(tablet)
+            return [] if kinds[:wanted] == [tablet] * wanted else [index for kind, index in mice if kind == tablet]
+        for index in wrong():
+            self.qmp.command("human-monitor-command", **{"command-line": f"mouse_set {index}"})
+        if wrong():
+            raise RuntimeError("QEMU did not take the " + ("tablet" if tablet else "mouse"))
 
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
         self.wire, backend = socket.socketpair()
@@ -151,6 +158,7 @@ class Guest(gate.Guest):
             errors="replace").replace("\r", "")
 
     def move(self, x: int, y: int) -> None:
+        self.use(self.tablet)
         if not self.tablet:
             return super().move(x, y)
         self.qmp.command("input-send-event", device="gpu0", events=[
