@@ -111,6 +111,24 @@ static int login_salt(unsigned char salt[OK_PASSWORD_SALT_BYTES])
 /* Long enough for another process's whole transaction on a slow emulated disk. */
 enum { LOGIN_LOCK_MS = 30000 };
 
+enum { LOGIN_ENROLLED_ELSEWHERE = 1 };
+
+/* Whether the first account exists by now: on an image with a desktop the
+ * graphical login asks for it as well, while this form waits for its answers. */
+static int login_enrolled_elsewhere(void)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    struct ok_account_store now = {.directory = -1};
+    int result = -1;
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) == 0 && ok_account_store_open(&now) == 0)
+        result = now.account.state != OK_ACCOUNT_UNCONFIGURED;
+    if (ok_account_store_close(&now) < 0) result = -1;
+    ok_account_unlock(&lock);
+    if (result == 1 && ok_login_write(STDOUT_FILENO, "The first account exists already. Log in with it.\n") < 0) result = -1;
+    return result;
+}
+
+/* 0, LOGIN_ENROLLED_ELSEWHERE, or -1. */
 static int login_enroll(struct ok_account_store *store, uint32_t epoch)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
@@ -124,6 +142,8 @@ static int login_enroll(struct ok_account_store *store, uint32_t epoch)
         status = ok_login_read_line(epoch, "Account name: ", (unsigned char *)next.name,
                                      sizeof(next.name), &name_size);
         if (status == OK_LOGIN_INPUT_ERROR) goto done;
+        if ((result = login_enrolled_elsewhere()) != 0) goto done;
+        result = -1;
         if (status == OK_LOGIN_INPUT_OK && ok_account_name_valid(next.name, name_size) &&
             ok_account_name_available(next.name)) break;
         if (ok_login_write(STDOUT_FILENO, "Invalid account name.\n") < 0) goto done;
@@ -148,8 +168,10 @@ static int login_enroll(struct ok_account_store *store, uint32_t epoch)
         ok_password_derive(password, password_size, next.salt, next.verifier) < 0) goto done;
     ok_password_clear(password, sizeof(password));
     ok_password_clear(repeated, sizeof(repeated));
-    /* The graphical login may have enrolled meanwhile: commit compares the
-     * database with the one observed before the prompts. */
+    if ((result = login_enrolled_elsewhere()) != 0) goto done;
+    result = -1;
+    /* Commit also compares the database with the one observed before the
+     * prompts. */
     if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 || ok_account_store_commit(store, &next) < 0) goto done;
     next.state = OK_ACCOUNT_ACTIVE;
     if (ok_account_store_commit(store, &next) < 0) goto done;
@@ -459,7 +481,12 @@ int main(int argc, char **argv, char **environment)
     ok_account_unlock(&lock);
     if (ok_login_write(STDOUT_FILENO, "ObfuscationOS\n") < 0) goto fail;
     if (store.account.state == OK_ACCOUNT_UNCONFIGURED) {
-        if (login_enroll(&store, epoch) < 0 || ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 ||
+        int enrolled = login_enroll(&store, epoch);
+        if (enrolled == LOGIN_ENROLLED_ELSEWHERE) {
+            /* The console's service starts the login again. */
+            return ok_account_store_close(&store) < 0;
+        }
+        if (enrolled < 0 || ok_account_lock(&lock, LOGIN_LOCK_MS) < 0 ||
             ok_users_store_open(&users, store.account.name) < 0) goto fail;
         ok_account_unlock(&lock);
         if (login_select(&selection, &store.account, 0) < 0) goto fail;
