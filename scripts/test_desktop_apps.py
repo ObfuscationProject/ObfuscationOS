@@ -175,6 +175,19 @@ class Guest:
                          events=[{"type": "rel", "data": {"axis": "x", "value": dx}},
                                  {"type": "rel", "data": {"axis": "y", "value": dy}}])
 
+    def park(self) -> None:
+        """The pointer into the screen's lower right corner, off every window:
+        the compositor draws its cursor into the scanout, and a screendump
+        must show the window alone."""
+        mode = re.findall(r"OK_COMPOSITOR ready .* mode=(\d+)x(\d+) ", self.view())[-1]
+        corner = f"pointer={int(mode[0]) - 1},{int(mode[1]) - 1}"
+        self.pointer(9998, 9998)
+
+        def parked() -> bool:
+            drawn = re.findall(r"OK_COMPOSITOR frame=.* (pointer=-?\d+,-?\d+)\n", self.view())
+            return bool(drawn) and drawn[-1] == corner
+        self.until(parked, "a frame with the pointer in the corner")
+
     def click(self) -> None:
         for down in (True, False):
             self.qmp.command("input-send-event", device="gpu0",
@@ -212,15 +225,16 @@ def session_window(text: str, app: str) -> dict:
     mapped = [m for m in ds.MAPPED.finditer(text) if m.group(2) == f"org.obfuscationos.{app}"]
     if not mapped:
         raise RuntimeError(f"the compositor did not map the {app} window")
-    m = mapped[-1]
-    return {"x": int(m.group(3)), "y": int(m.group(4)), "width": int(m.group(5)), "height": int(m.group(6))}
+    return dict(zip(("x", "y", "width", "height"), ds.window_of(text, app)))
 
 
-def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str | None = None) -> dict:
+def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str | None = None,
+               alone: bool = True) -> dict:
     """Replay the session so far; the screendump's window must equal the
     reference's last frame and every reported frame must match. The window
-    is found by the client's app_id (its title is a display name)."""
-    marker = {"files": "OK_FILES", "logs": "OK_LOGS", "settings": "OK_PREFS"}.get(kind)
+    is found by the client's app_id (its title is a display name). With other
+    clients (not `alone`) the compositor also draws frames those report later."""
+    marker = {"files": "OK_FILES", "logs": "OK_LOGS", "settings": "OK_PREFS", "tasks": "OK_TASKS"}.get(kind)
 
     def parsed():
         text = guest.view()
@@ -238,10 +252,9 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
             return summary["frames"][-1]["consumed"] == summary["pty_bytes"]
         if kind == "logs":
             return True  # follow ticks are events that draw nothing; the callers wait for their frames
-        if kind == "settings":
-            return summary["frames"][-1]["events"] == summary["events"]
         return summary["frames"][-1]["events"] == summary["events"]
 
+    guest.park()
     guest.settle(marker=marker + " frame=" if marker else None)
     guest.until(caught_up, f"{name}: a frame showing every input")
     text = guest.view()
@@ -258,7 +271,7 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
     if differing:
         raise RuntimeError(f"{name}: the screendump's window differs from the reference in {differing} pixels")
     compositor = ds.compositor_matches(text, ds.client_digests(text))
-    if compositor["unmatched"] or not compositor["matched"]:
+    if (alone and compositor["unmatched"]) or not compositor["matched"]:
         raise RuntimeError(f"{name}: compositor window digests not reported by the client: {compositor}")
     look = theme_checks(read_ppm(dump), window, kind, summary["frames"][-1].get("focus", 1))
     return {"frames": replay["frames"], "window": window, "screendump": dump.name, "compositor": compositor,

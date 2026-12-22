@@ -33,7 +33,7 @@ EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?
               r"|paste=(?P<paste>[0-9a-f]+|-) bytes=(?P<pasted>\d+) fnv=0x[0-9a-f]{8}"
               r"|text preedit=(?P<preedit>[0-9a-f]+|-) caret=(?P<begin>-?\d+),(?P<end>-?\d+) "
               r"commit=(?P<commit>[0-9a-f]+|-) delete=(?P<before>\d+),(?P<after>\d+)"
-              r"|paste-error=(?P<failed>\d+)|(?P<tick>tick)|select=(?P<select>-?\d+))")
+              r"|paste-error=(?P<failed>\d+)|sample=(?P<sample>[0-9a-f]+)|(?P<tick>tick)|select=(?P<select>-?\d+))")
 EDIT_LINE = re.compile(r"OK_EDIT (?:io=load path=[0-9a-f]+ result=(?P<load>\d+) bytes=(?P<loaded>\d+) "
                        r"fnv=0x[0-9a-f]{8} data=(?P<data>[0-9a-f]*|-)"
                        r"|io=save path=[0-9a-f]+ result=(?P<save>\d+) bytes=(?P<saved>\d+) fnv=0x[0-9a-f]{8}"
@@ -158,6 +158,8 @@ def event_line(match: re.Match) -> str:
     if match["preedit"] is not None:
         return (f"text {match['preedit']} {match['begin']} {match['end']} {match['commit']} {match['before']} "
                 f"{match['after']}")
+    if match["sample"] is not None:
+        return f"sample {match['sample']}"
     if match["failed"] is not None:
         return f"pastefail {match['failed']}"
     return "tick" if match["tick"] else f"select {match['select']}"
@@ -214,7 +216,7 @@ def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: 
             "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
 
 
-CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
 
 
 def client_digests(text: str) -> set[str]:
@@ -290,7 +292,7 @@ def key_strokes(text: str) -> list[tuple[str, bool]]:
 # ---- files and logs ----------------------------------------------------------
 
 EVENT = re.compile(EVENT_BODY + "$")
-APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings"}
+APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
 
 
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
@@ -306,7 +308,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
-            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)) "
+            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|interval=\d+) "
                              r"title=([0-9a-f]+)(?: titles=([0-9a-f]+),([0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
@@ -318,7 +320,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             elif ready.group(6) is not None:
                 titles = f" {ready.group(8)} {ready.group(9)}" if ready.group(8) else ""
                 lines.append(f"style {ready.group(6)}{titles}")
-            elif ready.group(5) != "-":
+            elif ready.group(5) not in (None, "-"):
                 lines += [f"open {item}" for item in ready.group(5).split(",")]
             continue
         if not started:
@@ -337,6 +339,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"read {m.group(2)} {m.group(4)}")
             io.append({"op": "read", "path": bytes.fromhex(m.group(1)).decode(errors="replace"),
                        "result": int(m.group(2)), "bytes": int(m.group(3))})
+        elif body.startswith("io=kill "):
+            m = re.match(r"io=kill pid=(\d+) signal=(\d+) result=(\d+)$", body)
+            lines.append(f"op {m.group(3)}")
+            io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
             m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(\d+)$", body)
             lines.append(f"op {m.group(4)}")

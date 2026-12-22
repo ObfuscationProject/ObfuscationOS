@@ -20,6 +20,7 @@
 #include "logs.h"
 #include "prefs.h"
 #include "select.h"
+#include "tasks.h"
 #include "view.h"
 #include "vt.h"
 
@@ -1405,6 +1406,198 @@ static void test_prefs_title(gui_fontset *fonts, const char *font_dir)
     gui_chrome_close(&chrome);
 }
 
+static void test_tasks_text(void)
+{
+    /* A name with every awkward character, and a cut of the fields. */
+    const char *stat = "42 (a) b (c) R 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25 0 0";
+    tasks_row row;
+    CHECK(tasks_parse_stat(stat, strlen(stat), 4, &row) == 0);
+    CHECK(row.pid == 42 && !strcmp(row.name, "a) b (c") && row.state == 'R' && row.parent == 7);
+    CHECK(row.ticks == 123 && row.start == 500 && row.resident_kb == 100);
+    CHECK(tasks_parse_stat(stat, 30, 4, &row) && tasks_parse_stat("42 a R", 6, 4, &row) && tasks_parse_stat("", 0, 4, &row));
+    CHECK(tasks_parse_stat("7 (x\ny\x1b) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 -3 0", 58, 4, &row) == 0 &&
+          !strcmp(row.name, "x?y?") && row.resident_kb == 0);
+    unsigned long long busy, all;
+    CHECK(tasks_parse_cpu("cpu  10 1 5 80 4 0 0 0 0 0\ncpu0 1", &busy, &all) == 0 && busy == 16 && all == 100);
+    CHECK(tasks_parse_cpu("intr 5", &busy, &all) == -1);
+    unsigned long total, available;
+    CHECK(tasks_parse_memory("MemTotal:  65536 kB\nMemFree: 9 kB\nMemAvailable: 40000 kB\n", &total, &available) == 0 &&
+          total == 65536 && available == 40000);
+    CHECK(tasks_parse_memory("MemTotal: 5 kB\nMemFree: 3 kB\n", &total, &available) == 0 && available == 3);
+    CHECK(tasks_parse_memory("MemFree: 3 kB\n", &total, &available) == -1);
+}
+
+struct fake_kill {
+    int count, signal, result;
+    long pid;
+    unsigned long long start;
+};
+
+static int fake_kill(void *context, long pid, unsigned long long start, int signal)
+{
+    struct fake_kill *fake = context;
+    ++fake->count;
+    fake->pid = pid;
+    fake->start = start;
+    fake->signal = signal;
+    return fake->result;
+}
+
+static void tasks_text(tasks_app *app, const char *text) { tasks_sample(app, text, strlen(text)); }
+
+static void tasks_press(tasks_app *app, uint32_t code, uint32_t mods)
+{
+    gui_key key;
+    gui_key_translate(code, mods, 1, &key);
+    tasks_key(app, &key);
+}
+
+static const char *task_at(const tasks_app *app, int index)
+{
+    return index < app->shown_count ? app->rows[app->shown[index]].name : "";
+}
+
+static void test_tasks(gui_fontset *fonts)
+{
+    enum { DELETE = 111, ENTER = 28, TAB = 15, ESC = 1, DOWN = 108, KEY_1 = 2, KEY_2 = 3, KEY_6 = 7 };
+    static struct fake_kill fake;
+    tasks_io io = {.kill = fake_kill, .context = &fake};
+    static tasks_app app;
+    CHECK(tasks_init(&app, fonts, NULL, &io, 600, 420 + GUI_CONTENT_Y) == 0);
+    tasks_text(&app, "T 1000 100 2000 65536 40000\nP 1 0 0 S 1 0 50 400 root init\nP 9 1 1000 S 1 10 20 2048 tab my editor\n"
+                     "P 12 1 1000 R 1 20 30 100 tab Runaway\nP 5 1 0 S 0 5 0 900 root netd\nP 20 9 1000 Z 1 30 0 0 tab gone\n");
+    CHECK(app.count == 5 && app.shown_count == 5 && app.permille == 0 && app.end_button->disabled);
+    /* Shares since the last sample; a new process counts from its start. */
+    tasks_text(&app, "T 1200 300 2400 65536 40000\nP 1 0 0 S 1 0 50 400 root init\nP 9 1 1000 S 1 10 60 2048 tab my editor\n"
+                     "P 12 1 1000 R 1 20 180 100 tab Runaway\nP 5 1 0 S 0 5 0 900 root netd\nP 20 9 1000 Z 1 30 0 0 tab gone\n"
+                     "P 30 9 1000 S 1 1100 10 8 tab new\nbroken line\nP 31 x\n");
+    CHECK(app.count == 6 && app.permille == 500 && !strcmp(task_at(&app, 0), "Runaway") &&
+          app.rows[app.shown[0]].permille == 375 && !strcmp(task_at(&app, 1), "my editor") &&
+          app.rows[app.shown[1]].permille == 100 && !strcmp(task_at(&app, 2), "new") &&
+          !strcmp(task_at(&app, 3), "init"));
+    CHECK(strstr(app.status->text, "6 tasks") && strstr(app.status->text, "CPU 50.0%") &&
+          strstr(app.status->text, "24.9 of 64.0 MiB") && strstr(app.status->text, "Up 0:00:12"));
+    /* Sorting: a column again turns the order round. */
+    tasks_press(&app, KEY_2, GUI_MOD_CTRL);
+    CHECK(!strcmp(task_at(&app, 0), "init") && !strcmp(task_at(&app, 1), "netd"));
+    tasks_press(&app, KEY_2, GUI_MOD_CTRL);
+    CHECK(!strcmp(task_at(&app, 0), "new"));
+    tasks_press(&app, KEY_1, GUI_MOD_CTRL);
+    CHECK(!strcmp(task_at(&app, 0), "gone") && !strcmp(task_at(&app, 5), "Runaway"));
+    tasks_press(&app, KEY_6, GUI_MOD_CTRL);
+    CHECK(!strcmp(task_at(&app, 0), "my editor") && !strcmp(task_at(&app, 1), "netd"));
+    tasks_pointer_button(&app, app.list->x + app.list->width - 160, app.list->y - 5, 0x110, 1);
+    CHECK(app.sort == TASKS_CPU && !strcmp(task_at(&app, 0), "Runaway"));
+
+    /* Search by name (any case), user and PID; the selection must match. */
+    tasks_press(&app, DOWN, 0);
+    CHECK(app.selected == 12 && !app.end_button->disabled);
+    tasks_press(&app, 33, GUI_MOD_CTRL);
+    CHECK(gui_focused(&app.ui) == app.search);
+    tasks_paste(&app, "NET", 3);
+    CHECK(!strlen(app.search->text)); /* nothing asked for it */
+    tasks_press(&app, 49, 0), tasks_press(&app, 18, GUI_MOD_SHIFT), tasks_press(&app, 20, 0);
+    CHECK(app.shown_count == 1 && !strcmp(task_at(&app, 0), "netd") && app.selected == 0 && app.end_button->disabled);
+    tasks_press(&app, ESC, 0);
+    CHECK(app.shown_count == 6 && gui_focused(&app.ui) == app.list);
+    gui_set_text(app.search, "roo");
+    tasks_press(&app, KEY_2, GUI_MOD_CTRL);
+    CHECK(app.shown_count == 2);
+    gui_set_text(app.search, "3");
+    tasks_press(&app, KEY_2, GUI_MOD_CTRL);
+    CHECK(app.shown_count == 1 && !strcmp(task_at(&app, 0), "new"));
+    gui_set_text(app.search, "nothing");
+    tasks_press(&app, KEY_2, GUI_MOD_CTRL);
+    tasks_press(&app, DOWN, 0);
+    CHECK(app.shown_count == 0 && app.selected == 0);
+    tasks_press(&app, ESC, 0);
+
+    /* Refusals: PID 1, another user's, an ended one; no signal is sent. */
+    const long refused[] = {1, 5, 20};
+    const char *const why[] = {"runs the system", "another user", "already ended"};
+    for (int index = 0; index < 3; ++index) {
+        app.selected = refused[index];
+        tasks_press(&app, DELETE, 0);
+        CHECK(app.step == TASKS_IDLE && strstr(app.message, why[index]) && app.end_button->disabled);
+        tasks_press(&app, DELETE, GUI_MOD_SHIFT);
+        CHECK(app.step == TASKS_IDLE);
+    }
+    CHECK(fake.count == 0);
+
+    /* Asking: Enter alone answers "Cancel", and a held key nothing. */
+    app.selected = 12;
+    tasks_press(&app, DELETE, 0);
+    CHECK(app.step == TASKS_ASK && app.confirm_button->visible && gui_focused(&app.ui) == app.cancel_button &&
+          !strcmp(app.message, "End Runaway (12)? Unsaved work in it is lost."));
+    gui_key held;
+    gui_key_translate(ENTER, 0, 2, &held);
+    tasks_key(&app, &held);
+    CHECK(app.step == TASKS_ASK);
+    tasks_press(&app, ENTER, 0);
+    CHECK(app.step == TASKS_IDLE && fake.count == 0 && !app.confirm_button->visible && gui_focused(&app.ui) == app.list);
+
+    /* Confirmed: SIGTERM to that very process; ignored, the forced end. */
+    tasks_press(&app, DELETE, 0);
+    tasks_press(&app, TAB, GUI_MOD_SHIFT);
+    CHECK(gui_focused(&app.ui) == app.confirm_button);
+    tasks_press(&app, ENTER, 0);
+    CHECK(app.step == TASKS_WAITING && fake.count == 1 && fake.signal == 15 && fake.pid == 12 && fake.start == 20 &&
+          app.resample);
+    const char *alive = "T %d 300 2400 65536 40000\nP 12 1 1000 R 1 20 180 100 tab Runaway\n";
+    char text[256];
+    snprintf(text, sizeof(text), alive, 1400);
+    tasks_text(&app, text);
+    CHECK(app.step == TASKS_WAITING && !app.resample);
+    snprintf(text, sizeof(text), alive, 1500);
+    tasks_text(&app, text);
+    CHECK(app.step == TASKS_ASK_FORCE && strstr(app.message, "has not ended") &&
+          !strcmp(app.confirm_button->text, "Force end"));
+    tasks_pointer_button(&app, app.confirm_button->x + 5, app.confirm_button->y + 5, 0x110, 1);
+    tasks_pointer_button(&app, app.confirm_button->x + 5, app.confirm_button->y + 5, 0x110, 0);
+    CHECK(app.step == TASKS_KILLED && fake.count == 2 && fake.signal == 9);
+    tasks_text(&app, "T 1600 300 2400 65536 40000\n");
+    CHECK(app.step == TASKS_IDLE && !strcmp(app.message, "Runaway (12) has ended.") && app.selected == 0);
+    tasks_text(&app, "T 2200 300 2400 65536 40000\n");
+    CHECK(!app.message[0] && !app.question->visible);
+
+    /* The PID now names another process; the kernel refuses; a failure. */
+    tasks_text(&app, "T 2300 300 2400 65536 40000\nP 12 1 1000 R 1 20 180 100 tab Runaway\n");
+    app.selected = 12;
+    const int results[] = {ESRCH, EPERM, EINVAL};
+    const char *const said[] = {"has ended", "another user", "errno"};
+    for (int index = 0; index < 3; ++index) {
+        fake.result = results[index];
+        tasks_press(&app, DELETE, GUI_MOD_SHIFT);
+        CHECK(app.step == TASKS_ASK_FORCE);
+        tasks_press(&app, TAB, GUI_MOD_SHIFT);
+        tasks_press(&app, ENTER, 0);
+        CHECK(app.step == TASKS_IDLE && strstr(app.message, said[index]));
+    }
+    fake.result = 0;
+    tasks_press(&app, DELETE, 0);
+    tasks_text(&app, "T 2400 300 2400 65536 40000\nP 12 1 1000 R 1 2390 0 100 tab other\n");
+    CHECK(app.step == TASKS_IDLE && strstr(app.message, "has ended") && gui_focused(&app.ui) == app.list);
+
+    /* More processes than rows; scrolling follows the selection. */
+    static char many[TASKS_MAX * 64];
+    size_t used = 0;
+    for (int index = 0; index < TASKS_MAX + 9; ++index)
+        used += (size_t)snprintf(many + used, sizeof(many) - used, "P %d 1 0 S 0 1 0 1 root p\n", index + 100);
+    tasks_sample(&app, many, used);
+    CHECK(app.count == TASKS_MAX && app.shown_count == TASKS_MAX);
+    tasks_press(&app, 107, 0);
+    CHECK(app.selected == app.rows[app.shown[TASKS_MAX - 1]].pid && app.list->offset > 0);
+    uint32_t *pixels = calloc(600 * (420 + GUI_CONTENT_Y), 4);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 600, 420 + GUI_CONTENT_Y, 600);
+    tasks_draw(&app, &canvas);
+    uint32_t digest = gui_canvas_digest(&canvas);
+    tasks_draw(&app, &canvas);
+    CHECK(digest == gui_canvas_digest(&canvas));
+    free(pixels);
+    tasks_free(&app);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -1431,6 +1624,8 @@ int main(int argc, char **argv)
     test_editor_selection(ui);
     test_files(ui);
     test_logs(ui);
+    test_tasks_text();
+    test_tasks(ui);
     test_names(argv[2]);
     test_theme(ui, argv[1]);
     test_prefs(ui);

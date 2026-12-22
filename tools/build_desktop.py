@@ -52,7 +52,7 @@ import build_compositor as wl  # noqa: E402
 SCHEMA = 1
 LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
 FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
-PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "desktop-settings", "wlgreeter", "wldesktop")
+PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
@@ -90,6 +90,8 @@ LOGS_MAIN = ROOT / "apps/gui/logs/main.c"
 SETTINGS_MAIN = ROOT / "apps/gui/settings/main.c"
 PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
 PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
+TASKS_CORE = [ROOT / "apps/gui/taskmgr/tasks.c"]
+TASKS_MAIN = ROOT / "apps/gui/taskmgr/main.c"
 # The greeter and the desktop shell (docs/DESKTOP_SHELL.md).
 SESSION_CLIENT = [ROOT / "apps/gui/session/client.c"]
 GREETER_CORE = [ROOT / "apps/gui/greeter/greeter.c"]
@@ -101,7 +103,7 @@ ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
 HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
-           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h",
+           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
            ROOT / "apps/gui/desktop/programs.h"]
@@ -238,7 +240,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                               *[generated / f"{stem}-protocol.c" for stem in wl.INPUT_PROTOCOL_STEMS]],
                              gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
-    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "session",
+    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
                                                                          "greeter", "desktop")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
@@ -251,6 +253,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
     prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags)
     prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
+    tasks_core = builder.objects("tasks-core", TASKS_CORE, app_flags)
+    tasks = builder.objects("tasks", [TASKS_MAIN], app_flags)
     session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
     greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
     greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
@@ -268,6 +272,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
         "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
+        "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
         "wlgreeter": builder.link("wlgreeter", greeter + greeter_core, toolkit, system),
         "wldesktop": builder.link("wldesktop", desktop + shell_core, toolkit, system),
@@ -276,9 +281,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         # Hosted model tests: no Wayland, the same toolkit and app cores.
         headless = [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
         tests = builder.objects("tests", HOST_TESTS + [REFERENCE], app_flags + ["-Wno-error=unused-function"])
-        programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
+        programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
                                               headless, ["-lm"])
-        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
+        programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
                                              headless, ["-lm"])
         shell_tests = builder.objects("shell-tests", SHELL_TESTS, app_flags)
         for name, test in zip(("shell_tests", "shell_reference"), shell_tests):
@@ -302,7 +307,7 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 
 def source_hashes() -> dict:
     files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
-             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
+             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *sorted(ENTRIES.iterdir()), NAMES, *HEADERS, FONTSUBSET,
              *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
              *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE, *SHELL_TESTS, wl.OK_SHELL,

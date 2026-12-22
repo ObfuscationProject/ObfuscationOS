@@ -567,6 +567,108 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
+    """app_checkpoint between two samples: the screen first, then its replay."""
+    for _ in range(5):
+        session.settle(marker="OK_TASKS frame=")
+        frames = session.text().count("OK_TASKS frame=")
+        screen = read_ppm(last_dump(session))
+        if session.text().count("OK_TASKS frame=") == frames:
+            break
+    else:
+        raise AssertionError("the task manager never rests between samples")
+    script, summary = ds.app_script(session.text(), "OK_TASKS")
+    replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
+    if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
+        raise AssertionError(f"{name}: replay failed: {replay['output']}")
+    window = ds.MAPPED.search(session.text())
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)), int(window.group(4)))
+    if differing:
+        raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
+    return {"frames": replay["frames"], "events": summary["events"], "io": summary["io"]}
+
+
+def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """wltasks over real processes of this test, named by a directory of links
+    into /proc so that it neither sees nor can end any other: one ends when
+    asked, one only when forced, and PID 1 is refused."""
+    work.mkdir(parents=True)
+    proc = work / "proc"
+    proc.mkdir()
+    for name in ("stat", "meminfo", "uptime", "1"):
+        (proc / name).symlink_to(f"/proc/{name}")
+    polite = subprocess.Popen(["/bin/sleep", "600"])
+    stubborn = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; echo set; while :; do :; done"], stdout=subprocess.PIPE)
+    try:
+        stubborn.stdout.readline()
+        for child in (polite, stubborn):
+            (proc / str(child.pid)).symlink_to(f"/proc/{child.pid}")
+        session = Session(work / "session", compositor, [str(tools["bin"] / "wltasks"), "--font-dir",
+                                                         str(tools["fonts"]), "--interval", "2000", "--proc", str(proc)], env)
+        session.until(lambda t: re.search(r"OK_TASKS frame=\d+ events=[2-9] tasks=3 shown=3 ", t) is not None,
+                      "a second sample of three tasks")
+
+        def shown(name: str, count: int) -> None:
+            session.tap("f", "ctrl")
+            session.tap("a", "ctrl")
+            session.type(name)
+            session.until(lambda t: re.findall(r"OK_TASKS frame=\d+ events=\d+ tasks=\d+ shown=(\d+) ", t)[-1] == str(count),
+                          f"the search for {name}")
+            session.tap("tab")  # the button is disabled: nothing is selected
+            session.tap("down")
+
+        def kills() -> list[dict]:
+            return [item for item in ds.app_script(session.text(), "OK_TASKS")[1]["io"] if item["op"] == "kill"]
+
+        # The button is disabled for PID 1, so Tab goes from the search to the list.
+        session.tap("f", "ctrl")
+        session.type("1")
+        session.tap("tab")
+        session.tap("2", "ctrl")
+        session.tap("home")
+        session.until(lambda t: re.search(r"OK_TASKS frame=\d+ .* selected=1 ", t) is not None, "PID 1 selected")
+        session.tap("delete")
+        session.settle(marker="OK_TASKS frame=")
+        refused = tasks_checkpoint(session, tools, "refused")
+        if kills() or "step=1" in session.text():
+            raise AssertionError("PID 1 was not refused")
+        shown(str(polite.pid), 1)
+        session.tap("delete")
+        session.until(lambda t: "step=1" in t, "the question")
+        session.tap("tab", "shift")
+        session.tap("ret")
+        session.until(lambda t: f"io=kill pid={polite.pid} signal=15 result=0" in t, "SIGTERM")
+        if polite.wait(timeout=10) != -15:
+            raise AssertionError(f"the polite task ended with {polite.returncode}")
+        session.until(lambda t: "tasks=2 " in t, "the ended task gone")
+        shown(str(stubborn.pid), 1)
+        session.tap("delete")
+        session.tap("tab", "shift")
+        session.tap("ret")
+        session.until(lambda t: f"io=kill pid={stubborn.pid} signal=15 result=0" in t, "SIGTERM to the stubborn task")
+        session.until(lambda t: "step=3" in t, "the forced end offered")
+        forced = tasks_checkpoint(session, tools, "forced")
+        if stubborn.poll() is not None:
+            raise AssertionError("the stubborn task ended when asked")
+        session.tap("tab", "shift")
+        session.tap("ret")
+        session.until(lambda t: f"io=kill pid={stubborn.pid} signal=9 result=0" in t, "SIGKILL")
+        if stubborn.wait(timeout=10) != -9:
+            raise AssertionError(f"the stubborn task ended with {stubborn.returncode}")
+        session.until(lambda t: "tasks=1 " in t, "the killed task gone")
+        checkpoint = tasks_checkpoint(session, tools, "tasks")
+        session.tap("q", "ctrl")
+        session.until(lambda t: "OK_TASKS exit=0" in t, "the task manager's exit")
+        if (code := session.finish()) != 0:
+            raise AssertionError(f"tasks session ended with {code}")
+        return {"refused": refused, "forced": forced, "checkpoint": checkpoint}
+    finally:
+        for child in (polite, stubborn):
+            if child.poll() is None:
+                child.kill()
+                child.wait()
+
+
 def prefs_titles(text: str) -> tuple[str, list[str]]:
     """The settings window's first title and the titles it changed to."""
     ready = re.search(r"OK_PREFS ready [^\n]* title=([0-9a-f]+) titles=([0-9a-f]+),([0-9a-f]+)\n", text)
@@ -702,6 +804,7 @@ def main() -> int:
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        result["results"]["tasks"] = scenario_tasks(out / "tasks", compositor, tools, env)
         result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
         result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)
         result["status"] = "passed"
@@ -711,7 +814,8 @@ def main() -> int:
               f"frames and {result['results']['clipboard']['large']['bytes']} bytes, editor "
               f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames, files "
               f"{result['results']['files']['checkpoint']['frames']} frames, logs "
-              f"{result['results']['logs']['checkpoint']['frames']} frames, settings "
+              f"{result['results']['logs']['checkpoint']['frames']} frames, tasks "
+              f"{result['results']['tasks']['checkpoint']['frames']} frames, settings "
               f"{result['results']['settings']['plain']['frames']} frames ({' > '.join(result['results']['settings']['titles'])}), "
               f"titles {result['results']['names']}")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError, RuntimeError) as error:

@@ -100,8 +100,9 @@ failures, without patches 0001/0002 or `-Dvfork=fork`, with `ln`, `touch`,
 The kernel branches merge with one module ABI bump to 77; admission and the
 SDK suites here require ABI 77 and refuse 76/78, and land right after the kernel.
 Exit gate still open: path components are limited to 31 bytes, and `mknodat`
-(FIFOs) and `/proc` are not routed, so `mkfifo`, `mknod`, `ps`, `top`, `free`
-and `df` stay held back.
+(FIFOs) are not routed, so `mkfifo` and `mknod` stay held back, and `df` waits
+for a mount table. The boot module now mounts the kernel's `/proc`
+(`feat/ds-procinfo`), so `ps`, `top`, `free` and `pidof` can be selected.
 CI (`chore/musl-ci`, issue #7): the `musl-userland` job fetches the pinned
 archives by URL and SHA-256 (cached), builds musl and BusyBox, stages
 `rootfs-ext4` with `--userland_build`, boots it with `qemu-distro --fs=ext4
@@ -111,7 +112,7 @@ runs with 512 MiB, as QEMU's default 128 MiB left the debug kernel too few user
 pages for `bzip2`. ppc stays on the okcrt lane until SysToolchain has the `nof` multilib
 (SysToolchain #1); the rescue and release profiles and the other seven profiles
 stay local ([MUSL_USERLAND](qualification/MUSL_USERLAND.md)).
-Next: kernel 255-byte path components, FIFOs and `/proc`, then the whole suite
+Next: kernel 255-byte path components and FIFOs, then the whole suite
 per profile; flip the default image to the musl `/bin`; ppc in CI once the
 multilib exists; switch to the `<arch>-linux-musl` family when SysToolchain
 0.2.0 ships.
@@ -487,10 +488,13 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
   just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame
   callback pending when a window closes); guest gate on ten profiles.
-- Remaining: Tasks; a serif CJK title face; a kernel log read interface
+- Sixth increment (`feat/ds-clipboard`): text selection, the clipboard and
+  undo in okgui, wledit and wlterm over `wl_data_device` in the compositor,
+  and `wltasks` over the kernel's `/proc`; guest gate
+  `scripts/test_desktop_clipboard.py`.
+- Remaining: a serif CJK title face; a kernel log read interface
   (kernel); compositor decorations, background and wallpaper on the same
-  tokens; clipboard, selection, IME and
-  an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
+  tokens; IME; shared libraries once WT3.1 merges;
   the scripted novice workflow, which needs WT3.5 sessions.
 
 ### WT3.4 `feat/packages-installer` (L)
