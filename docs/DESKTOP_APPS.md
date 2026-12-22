@@ -3,7 +3,7 @@
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles`, the log viewer `wllogs`, the task manager `wltasks` and the Settings window `wlsettings`, as
+`wlfiles`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
@@ -45,13 +45,14 @@ C11, one header (`gui.h`), no global state:
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
 | `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors; the title bar moves the window; double and triple clicks |
+| `textinput.c`, `preedit.c` | the window's text input on `zwp_text_input_v3` 1, and the preedit as the widgets draw it; see below |
 | `clipboard.c` | the window's clipboard on `wl_data_device_manager` 3: offers and reads `text/plain;charset=utf-8`, `UTF8_STRING` and `text/plain`; see below |
 | `report.c` | marker lines written with one `write(2)` each |
 
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank. Everything except `window.c`, `clipboard.c` and `shell.c` is
+most one frame per compositor vblank. Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
 
@@ -75,6 +76,22 @@ with its program: there is no clipboard manager. wlterm queues what it writes
 to its PTY (at most 2 MiB) and polls for room, so a program that does not
 read cannot stop the window.
 
+## Text input (textinput.c, preedit.c)
+
+A window whose handlers answer `text_state` (where the text around the caret,
+the caret's rectangle and the field's purpose are) and `text_edit` takes part
+in `zwp_text_input_v3`: the editor's text and its path entry, the file
+manager's name entry and the terminal. The toolkit enables the text input
+when the window has the focus and such a field, sends 256 bytes of text on
+each side of the caret or the selection (at most 1024 bytes of it), cut at
+characters, and applies each `done` as one edit: delete, commit, preedit. The
+preedit is drawn inline, underlined, at the caret; it is no part of the
+document, undo or the selection, and goes with the focus. A commit undoes as
+typing does. The terminal draws it over the cells
+at the cursor and sends a commit to the PTY as typed text. A password field
+(`GUI_SECRET`), an open menu and the greeter report no field, so no engine
+sees their keys.
+
 ## Text stack
 
 FreeType is compiled from an explicit source list with a generated
@@ -96,6 +113,11 @@ component limit), licences under `/usr/share/licenses`, sample text under
 tables at a 26.6 scale; FreeType rasterizes them. Both compute in integer or
 fixed point on these paths, which is why the guest's frames equal the host
 reference's frames bit for bit on every profile.
+
+The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
+character the input method can write is drawn. It is 1852052 bytes, 823928
+more than with level 1 alone (3755 hanzi); a program that draws text reads
+the file into its memory.
 
 ## wlterm (apps/gui/terminal)
 
@@ -150,8 +172,52 @@ back to the saved text clears the modified mark. The core (`editor.c`) is pure; 
   only after all of that; a failure keeps the document modified and shows
   the errno.
 
-Not yet: search, line-ending conversion,
-autosave recovery and input methods.
+Not yet: search, line-ending conversion and autosave recovery.
+
+## wlime (apps/gui/ime)
+
+`wlime [--dict PATH] [--font-dir DIR] [--learned PATH|-] [--trace]`: the
+pinyin input method, one per session, started by `wldesktop`
+(docs/plans/DESKTOP_CONTRACT.md, "Input method"; the compositor's side is in
+docs/COMPOSITOR.md). It is a client with the input-method and virtual-keyboard
+protocols: its keyboard grab brings every key of the focused text field, the
+keys it does not use go back.
+
+| Keys | |
+| --- | --- |
+| Shift alone, Ctrl+Space, a click on the panel's label | Chinese and English; what was typed stays as letters |
+| a to z, `'` | pinyin; `v` is ü; an apostrophe forces a cut (`xi'an`) |
+| Space, 1 to 7, a click | choose a candidate; the rest of the letters goes on |
+| Up, Down; Page Up, Page Down, Left, Right, `-`, `=`, the wheel, the arrows in the window | highlight; pages |
+| Backspace; Escape; Enter | erase a letter (and open the choice before it); drop all; commit the letters |
+| punctuation | the first candidate, then ，。？！：；（）《》【】、“”‘’……——￥～·; `.` and `:` after a digit stay |
+
+- `engine.c`, `dict.c`, `learn.c` and `panel.c` are pure. The letters are cut
+  into syllables in every way the 406 syllables allow; an initial alone
+  stands for its syllables (`zhg`: 中国), and so does an unfinished last one.
+  Candidates are the words from the start of the letters, the longest first,
+  then by frequency; a sentence that no word covers is the cheapest sequence
+  of words (a unigram model, Viterbi over the cuts). Costs are integers with
+  total orders and the search has a step budget, so every profile offers the
+  same list. The ranking does not use the surrounding text.
+- Learning: a chosen word, and a sentence of up to eight characters as a
+  word of its own, gets cheaper with each use; at most 4096 entries, the
+  least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode
+  0600) is text with a CRC-32, replaced durably two seconds after a change
+  and at the end. A damaged file is renamed to `pinyin-learned.bad`.
+- Fields for digits, numbers, telephones, addresses, dates and times get
+  their keys unchanged. Traditional characters and fuzzy pinyin are not
+  supported.
+- The dictionary `/usr/share/okgui/pinyin.dat` (822096 bytes, 96716 records,
+  little-endian, checksummed, read in place) is compiled by
+  `tools/desktop/pinyin_dict.py` from the readings of Unihan 16.0.0
+  (Unicode-3.0) and the word frequencies of jieba 0.42.1 (MIT), both pinned
+  under `ports/`, with two lists written here: readings of common words with
+  polyphonic characters, and everyday phrases.
+- Markers name keys only with `--trace`, which the tests use; without it
+  nothing that was typed is written anywhere but the learned file.
+- An engine that hangs keeps the keys of the focused field until it is
+  killed; one that dies gives them back, and the desktop shows a notice.
 
 ## wlfiles (apps/gui/files)
 
@@ -205,6 +271,8 @@ another process counts in both).
   (`kill(pid, 0)`) are refused with the reason; the kernel's own check
   decides in the end. Before a signal the start time is read again, so a
   reused PID is never hit.
+
+The window speaks the configured language, English or Chinese.
 
 The core (`tasks.c`) is pure; `tasks_io` carries the signal and a sample is
 text (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
@@ -272,7 +340,8 @@ columns of wide cells), which the gates read for the screen contents.
 
 ```sh
 python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
-                                                             # wayland, wayland-protocols, pixman, busybox
+                                                             # wayland, wayland-protocols, pixman, busybox,
+                                                             # unihan, jieba
 xmake desktop-fonts --archives=ARCHIVES --out=FONTS
 xmake desktop-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
     [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] --scanner=SCANNER --archives=ARCHIVES \
@@ -285,6 +354,7 @@ xmake -y -b distro_image && xmake -y -b rootfs-ext4
 python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out REFERENCE
 python3 scripts/test_desktop_apps.py --arch A --qemu QEMU --kernel build/A/debug/distro/kernel.bin \
     --rootfs build/A/debug/rootfs.ext4.img --reference REFERENCE --out OUT [--native-profile]
+python3 scripts/test_input_method.py ...   # the same arguments: Chinese typed in wledit, saved, a power cut
 xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --output=OUT2 [--sanitize]
 ```
 

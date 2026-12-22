@@ -251,6 +251,7 @@ void comp_repaint(struct comp_server *server)
             draw_list(server, &server->shown->stack);
             draw_list(server, &server->shown->layers[COMP_LAYER_PANEL]);
             draw_list(server, &server->shown->layers[COMP_LAYER_OVERLAY]);
+            draw_list(server, &server->shown->input_popups);
             draw_list(server, &server->shown->layers[COMP_LAYER_LOCK]);
         }
         pixman_image_set_clip_region32(server->scene, NULL);

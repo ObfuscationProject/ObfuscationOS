@@ -443,6 +443,21 @@ target("virtio-input-queue-test")
     end)
 target_end()
 
+target("hid-report-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "hid-report")
+        batchcmds:mkdir(path.directory(out))
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/hid_report_tests.cpp"), "-o", out})
+        batchcmds:vrunv(out, {})
+    end)
+target_end()
+
 target("virtio-net-tx-queue-test")
     set_kind("phony")
     set_default(false)
@@ -798,8 +813,9 @@ target("rootfs-ext4")
             "--format", "journalled",
         }
         -- The shared musl loader, its debug libc.so (11 MiB on MIPS64) and the
-        -- C++ program do not fit the default 32 MiB root.
-        if get_config("shared_musl_build") then
+        -- C++ program do not fit the default 32 MiB root, nor do the desktop's
+        -- programs, fonts and dictionary.
+        if get_config("shared_musl_build") or get_config("desktop_build") then
             table.insert(args, "--size")
             table.insert(args, "64M")
         end
@@ -949,7 +965,8 @@ target("distro_image")
               path.join(project, "modules/boot/driver_modules.cpp"))
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
-    -- with maintained timestamps (modules/boot/storage.cpp).
+    -- with maintained timestamps (modules/boot/storage.cpp); the console login
+    -- needs it for the chmod of /home when it creates an ordinary account.
     if get_config("userland_build") or get_config("shared_musl_build") then add_defines("OK_MAINTAINED_ROOT=1") end
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end

@@ -158,10 +158,10 @@ static void show_selection(tasks_app *app)
 static const char *refusal(const tasks_row *row)
 {
     if (row->pid == 1)
-        return "runs the system; use Shut down instead";
+        return gui_text("runs the system; use Shut down instead", "是系统本身，请改用关机");
     if (row->state == 'Z')
-        return "has already ended";
-    return row->may ? NULL : "belongs to another user or the system";
+        return gui_text("has already ended", "已经结束");
+    return row->may ? NULL : gui_text("belongs to another user or the system", "属于其他用户或系统");
 }
 
 static void update(tasks_app *app)
@@ -185,7 +185,8 @@ static void update(tasks_app *app)
     app->question->visible = asking || app->message[0];
     gui_set_text(app->question, app->message);
     app->confirm_button->visible = app->cancel_button->visible = asking;
-    gui_set_text(app->confirm_button, app->step == TASKS_ASK_FORCE ? "Force end" : "End task");
+    gui_set_text(app->confirm_button, app->step == TASKS_ASK_FORCE ? gui_text("Force end", "强制结束")
+                                                                        : gui_text("End task", "结束任务"));
     app->ui.dirty = 1;
 }
 
@@ -225,15 +226,15 @@ static void request(tasks_app *app, int force)
     const char *why = refusal(&app->rows[row]);
     if (why) {
         char text[160];
-        snprintf(text, sizeof(text), "%s (%ld) %s.", app->rows[row].name, app->rows[row].pid, why);
+        snprintf(text, sizeof(text), gui_text("%s (%ld) %s.", "%s（%ld）%s。"), app->rows[row].name, app->rows[row].pid, why);
         leave(app, text);
         return;
     }
     app->target = app->rows[row];
     if (force)
-        ask(app, TASKS_ASK_FORCE, "Force %s (%ld) to end? It cannot save anything.");
+        ask(app, TASKS_ASK_FORCE, gui_text("Force %s (%ld) to end? It cannot save anything.", "强制结束 %s（%ld）？它来不及保存。"));
     else
-        ask(app, TASKS_ASK, "End %s (%ld)? Unsaved work in it is lost.");
+        ask(app, TASKS_ASK, gui_text("End %s (%ld)? Unsaved work in it is lost.", "结束 %s（%ld）？没保存的内容会丢失。"));
 }
 
 static void confirm_action(gui_widget *widget, int index, void *user)
@@ -246,13 +247,14 @@ static void confirm_action(gui_widget *widget, int index, void *user)
     const int error = app->io.kill(app->io.context, app->target.pid, app->target.start, force ? SIGKILL : SIGTERM);
     char text[160];
     if (error == ESRCH)
-        snprintf(text, sizeof(text), "%s (%ld) has ended.", app->target.name, app->target.pid);
+        snprintf(text, sizeof(text), gui_text("%s (%ld) has ended.", "%s（%ld）已结束。"), app->target.name, app->target.pid);
     else if (error == EPERM)
-        snprintf(text, sizeof(text), "%s (%ld) belongs to another user or the system.", app->target.name, app->target.pid);
+        snprintf(text, sizeof(text), gui_text("%s (%ld) belongs to another user or the system.", "%s（%ld）属于其他用户或系统。"), app->target.name, app->target.pid);
     else if (error)
-        snprintf(text, sizeof(text), "%s (%ld) could not be ended (errno %d).", app->target.name, app->target.pid, error);
+        snprintf(text, sizeof(text), gui_text("%s (%ld) could not be ended (errno %d).", "没能结束 %s（%ld）（错误 %d）。"),
+                 app->target.name, app->target.pid, error);
     else
-        snprintf(text, sizeof(text), "Asked %s (%ld) to end...", app->target.name, app->target.pid);
+        snprintf(text, sizeof(text), gui_text("Asked %s (%ld) to end...", "已请 %s（%ld）结束……"), app->target.name, app->target.pid);
     leave(app, text);
     if (!error) {
         app->step = force ? TASKS_KILLED : TASKS_WAITING;
@@ -283,12 +285,12 @@ static void follow_target(tasks_app *app)
     const int row = row_of(app, app->target.pid);
     char text[160];
     if (row < 0 || app->rows[row].start != app->target.start || app->rows[row].state == 'Z') {
-        snprintf(text, sizeof(text), "%s (%ld) has ended.", app->target.name, app->target.pid);
+        snprintf(text, sizeof(text), gui_text("%s (%ld) has ended.", "%s（%ld）已结束。"), app->target.name, app->target.pid);
         leave(app, text);
     } else if (app->step == TASKS_WAITING && app->uptime >= app->deadline) {
-        ask(app, TASKS_ASK_FORCE, "%s (%ld) has not ended. Force it to end?");
+        ask(app, TASKS_ASK_FORCE, gui_text("%s (%ld) has not ended. Force it to end?", "%s（%ld）还没结束。要强制结束吗？"));
     } else if (app->step == TASKS_KILLED && app->uptime >= app->deadline) {
-        snprintf(text, sizeof(text), "%s (%ld) is still ending.", app->target.name, app->target.pid);
+        snprintf(text, sizeof(text), gui_text("%s (%ld) is still ending.", "%s（%ld）仍在结束。"), app->target.name, app->target.pid);
         leave(app, text);
     }
 }
@@ -347,7 +349,8 @@ void tasks_sample(tasks_app *app, const char *text, size_t length)
     char status[160];
     const unsigned long used_kb = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;
     const unsigned long long seconds = app->uptime / 100;
-    snprintf(status, sizeof(status), "%d tasks   CPU %d.%d%%   Memory %lu.%lu of %lu.%lu MiB   Up %llu:%02llu:%02llu",
+    snprintf(status, sizeof(status), gui_text("%d tasks   CPU %d.%d%%   Memory %lu.%lu of %lu.%lu MiB   Up %llu:%02llu:%02llu",
+                      "%d 个任务   CPU %d.%d%%   内存 %lu.%lu / %lu.%lu MiB   已运行 %llu:%02llu:%02llu"),
              app->count, app->permille / 10, app->permille % 10, used_kb / 1024, used_kb % 1024 * 10 / 1024,
              app->total_kb / 1024, app->total_kb % 1024 * 10 / 1024, seconds / 3600, seconds / 60 % 60, seconds % 60);
     gui_set_text(app->status, status);
@@ -356,17 +359,22 @@ void tasks_sample(tasks_app *app, const char *text, size_t length)
 
 /* ---- drawing ---------------------------------------------------------------------- */
 
-static const char *const TITLES[TASKS_COLUMNS] = {"Name", "PID", "User", "State", "CPU", "Memory"};
+static const char *column_title(int column)
+{
+    static const char *const titles[TASKS_COLUMNS][2] = {{"Name", "名称"}, {"PID", "PID"}, {"User", "用户"},
+                                                         {"State", "状态"}, {"CPU", "CPU"}, {"Memory", "内存"}};
+    return gui_text(titles[column][0], titles[column][1]);
+}
 
 static const char *state_name(char state)
 {
     switch (state) {
-    case 'R': return "Running";
-    case 'S': return "Sleeping";
-    case 'D': return "Waiting";
-    case 'I': return "Idle";
-    case 'T': case 't': return "Stopped";
-    case 'Z': return "Ended";
+    case 'R': return gui_text("Running", "运行");
+    case 'S': return gui_text("Sleeping", "休眠");
+    case 'D': return gui_text("Waiting", "等待");
+    case 'I': return gui_text("Idle", "空闲");
+    case 'T': case 't': return gui_text("Stopped", "已停止");
+    case 'Z': return gui_text("Ended", "已结束");
     default: return "?";
     }
 }
@@ -435,8 +443,10 @@ static void draw_rows(gui_widget *list, gui_canvas *canvas, int origin_x, int or
         draw_cell(app, canvas, TASKS_MEMORY, origin_x, y + ascent + 2, value, text);
     }
     if (!app->shown_count && app->sampled)
-        gui_draw_text(canvas, app->fonts, origin_x + PAD, origin_y + ascent + PAD, "No task matches.", 16,
-                      GUI_TEXT_SECONDARY);
+        {
+        const char *none = gui_text("No task matches.", "没有符合的任务。");
+        gui_draw_text(canvas, app->fonts, origin_x + PAD, origin_y + ascent + PAD, none, strlen(none), GUI_TEXT_SECONDARY);
+    }
 }
 
 static void draw_header(tasks_app *app, gui_canvas *canvas)
@@ -447,12 +457,12 @@ static void draw_header(tasks_app *app, gui_canvas *canvas)
     for (int column = 0; column < TASKS_COLUMNS; ++column) {
         int x, width;
         column_box(app, column, &x, &width);
-        draw_cell(app, canvas, column, left + 2, baseline, TITLES[column],
+        draw_cell(app, canvas, column, left + 2, baseline, column_title(column),
                   column == (int)app->sort ? GUI_TEXT : OK_THEME_MUTED_ON_AGED);
         if (column != (int)app->sort)
             continue;
         /* The order, as a small triangle after a left title, before a right one. */
-        const int title = gui_text_width(app->fonts, TITLES[column], strlen(TITLES[column]));
+        const int title = gui_text_width(app->fonts, column_title(column), strlen(column_title(column)));
         const int right = column == TASKS_PID || column == TASKS_CPU || column == TASKS_MEMORY;
         const int at = left + 2 + x + PAD / 2 + (right ? width - PAD - title - 13 : title + 5);
         for (int line = 0; line < 4; ++line)
@@ -479,7 +489,7 @@ void tasks_draw(tasks_app *app, gui_canvas *canvas)
         const int half = (app->list->width - 24) / 2;
         const unsigned long used = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;
         draw_meter(app, canvas, app->list->x, half, "CPU", app->permille);
-        draw_meter(app, canvas, app->list->x + half + 24, half, "Memory",
+        draw_meter(app, canvas, app->list->x + half + 24, half, gui_text("Memory", "内存"),
                    app->total_kb ? (int)((unsigned long long)used * 1000 / app->total_kb) : 0);
     }
     gui_ui_draw(&app->ui, canvas);
@@ -552,13 +562,13 @@ int tasks_init(tasks_app *app, gui_fontset *fonts, gui_chrome *chrome, const tas
     gui_ui *ui = &app->ui;
     const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
     const int strip = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - STRIP, list = top + 34 + HEADER;
-    app->search_label = gui_label(ui, left, top, 56, 26, "Search");
+    app->search_label = gui_label(ui, left, top, 56, 26, gui_text("Search", "搜索"));
     app->search = gui_entry(ui, left + 60, top, 220, 26, "", NULL, app);
-    app->end_button = gui_button(ui, right - 96, top, 96, 26, "End task", end_action, app);
+    app->end_button = gui_button(ui, right - 96, top, 96, 26, gui_text("End task", "结束任务"), end_action, app);
     app->list = gui_scroll(ui, left, list, right - left, strip - 8 - list, draw_rows, app);
     app->question = gui_label(ui, left, strip, right - left - 188, STRIP, "");
-    app->confirm_button = gui_button(ui, right - 180, strip, 96, STRIP, "End task", confirm_action, app);
-    app->cancel_button = gui_button(ui, right - 76, strip, 76, STRIP, "Cancel", cancel_action, app);
+    app->confirm_button = gui_button(ui, right - 180, strip, 96, STRIP, gui_text("End task", "结束任务"), confirm_action, app);
+    app->cancel_button = gui_button(ui, right - 76, strip, 76, STRIP, gui_text("Cancel", "取消"), cancel_action, app);
     app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
                             OK_THEME_STATUS_HEIGHT, "");
     if (!app->status)

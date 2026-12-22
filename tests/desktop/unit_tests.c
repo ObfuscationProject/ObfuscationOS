@@ -1578,6 +1578,15 @@ static void test_tasks(gui_fontset *fonts)
     tasks_text(&app, "T 2400 300 2400 65536 40000\nP 12 1 1000 R 1 2390 0 100 tab other\n");
     CHECK(app.step == TASKS_IDLE && strstr(app.message, "has ended") && gui_focused(&app.ui) == app.list);
 
+    /* In Chinese. */
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
+    tasks_text(&app, "T 2500 300 2400 65536 40000\nP 12 1 1000 R 1 2390 0 100 tab other\n");
+    app.selected = 12;
+    tasks_press(&app, DELETE, 0);
+    CHECK(!strcmp(app.message, "结束 other（12）？没保存的内容会丢失。") && strstr(app.status->text, "1 个任务"));
+    tasks_press(&app, ESC, 0);
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+
     /* More processes than rows; scrolling follows the selection. */
     static char many[TASKS_MAX * 64];
     size_t used = 0;
@@ -1596,6 +1605,82 @@ static void test_tasks(gui_fontset *fonts)
     CHECK(digest == gui_canvas_digest(&canvas));
     free(pixels);
     tasks_free(&app);
+}
+
+/* ---- input methods -------------------------------------------------------- */
+
+static gui_text_edit composing(const char *preedit)
+{
+    return (gui_text_edit){.commit = "", .preedit = preedit, .preedit_length = strlen(preedit),
+                           .begin = (int)strlen(preedit), .end = (int)strlen(preedit)};
+}
+
+static gui_text_edit committing(const char *text, uint32_t before)
+{
+    return (gui_text_edit){.commit = text, .commit_length = strlen(text), .preedit = "", .before = before};
+}
+
+static void test_text_input(gui_fontset *fonts)
+{
+    gui_ui ui;
+    gui_text_state state;
+    gui_ui_init(&ui, fonts);
+    gui_widget *entry = gui_entry(&ui, 0, 0, 300, 24, "ab", count_action, NULL);
+    gui_secret secret = {.bytes = "word", .length = 4};
+    gui_widget *field = gui_secret_field(&ui, 0, 30, 300, 24, &secret, NULL, NULL);
+    gui_text_edit edit = composing("ni'hao");
+    gui_focus(&ui, field);
+    CHECK(!gui_ui_text_state(&ui, &state) && !gui_ui_text_edit(&ui, &edit)); /* never for a password */
+    CHECK(secret.length == 4 && !ui.preedit.length);
+    gui_focus(&ui, entry);
+    CHECK(gui_ui_text_state(&ui, &state) && state.length == 2 && !memcmp(state.text, "ab", 2));
+    CHECK(gui_ui_text_edit(&ui, &edit) && !strcmp(ui.preedit.text, "ni'hao") && !strcmp(entry->text, "ab"));
+    edit = committing(ZHONG WEN, 0);
+    size_t caret = entry->caret;
+    CHECK(gui_ui_text_edit(&ui, &edit) && !ui.preedit.length && entry->caret == caret + 6 && strlen(entry->text) == 8);
+    edit = committing("x", 3); /* the last character deleted, then x */
+    CHECK(gui_ui_text_edit(&ui, &edit) && entry->caret == caret + 4 && strstr(entry->text, ZHONG "x"));
+    edit = composing("ni");
+    gui_ui_text_edit(&ui, &edit);
+    unsigned number = ui.text_field;
+    gui_ui_text_reset(&ui);
+    CHECK(!ui.preedit.length && ui.text_field != number);
+    /* A preedit longer than the field keeps is cut at a character. */
+    static char longest[4096];
+    for (size_t at = 0; at + 3 < sizeof(longest); at += 3)
+        memcpy(longest + at, ZHONG, 3);
+    edit = composing(longest);
+    gui_ui_text_edit(&ui, &edit);
+    CHECK(ui.preedit.length < sizeof(ui.preedit.text) && ui.preedit.length % 3 == 0 && ui.preedit.length > 0);
+    char *joined = gui_preedit_splice(&(gui_preedit){.text = "--", .length = 2}, "abcd", 4, 1);
+    CHECK(joined && !strcmp(joined, "a--bcd"));
+    free(joined);
+    gui_ui_free(&ui);
+
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
+    editor_open(&ed, "/root/note.txt");
+    type(&ed, "one");
+    edit = composing("zhong");
+    editor_text_edit(&ed, &edit);
+    CHECK(document_is(&ed, "one"));                 /* composing is no part of the document */
+    edit = committing(ZHONG, 0);
+    editor_text_edit(&ed, &edit);
+    CHECK(document_is(&ed, "one" ZHONG) && ed.caret == 6);
+    editor_press(&ed, 102, GUI_MOD_SHIFT);          /* Shift+Home: composing replaces the selection */
+    edit = composing("w");
+    editor_text_edit(&ed, &edit);
+    CHECK(document_is(&ed, ""));
+    edit = committing(WEN, 0);
+    editor_text_edit(&ed, &edit);
+    CHECK(document_is(&ed, WEN));
+    for (int count = 0; count < 5; ++count)
+        ctrl(&ed, 44);
+    CHECK(document_is(&ed, ""));                    /* undo takes commits back as typing */
+    CHECK(editor_text_state(&ed, &state));
+    editor_free(&ed);
 }
 
 int main(int argc, char **argv)
@@ -1622,6 +1707,7 @@ int main(int argc, char **argv)
     test_terminal_select();
     test_editor(ui);
     test_editor_selection(ui);
+    test_text_input(ui);
     test_files(ui);
     test_logs(ui);
     test_tasks_text();

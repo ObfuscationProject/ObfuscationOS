@@ -266,6 +266,19 @@ static void paste(void *user, const char *text, size_t length, int error)
     after_event(app);
 }
 
+static int text_state(void *user, gui_text_state *out)
+{
+    return gui_ui_text_state(&((struct app *)user)->files.ui, out);
+}
+
+static void text_edit(void *user, const gui_text_edit *edit)
+{
+    struct app *app = user;
+    gui_report_text("OK_FILES", ++app->events, edit);
+    files_text_edit(&app->files, edit);
+    after_event(app);
+}
+
 static void wheel(void *user, int x, int y, int steps)
 {
     struct app *app = user;
@@ -339,7 +352,8 @@ int main(int argc, char **argv)
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
                                     .presented = presented, .close = close_request, .focus = focus,
-                                    .pointer_motion = pointer_motion, .paste = paste};
+                                    .pointer_motion = pointer_motion, .paste = paste, .text_state = text_state,
+                                    .text_edit = text_edit};
     app.window = gui_window_open(name, "org.obfuscationos.files", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");

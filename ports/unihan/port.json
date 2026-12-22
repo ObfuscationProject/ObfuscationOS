@@ -1,0 +1,16 @@
+{
+  "name": "unihan",
+  "version": "16.0.0",
+  "archive": "Unihan-16.0.0.zip",
+  "url": "https://www.unicode.org/Public/16.0.0/ucd/Unihan.zip",
+  "sha256": "b8f000df69de7828d21326a2ffea462b04bc7560022989f7cc704f10521ef3e0",
+  "license": "Unicode-3.0",
+  "depends": [],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_desktop.py"
+  },
+  "notes": "The Unicode Han Database 16.0.0. tools/desktop/pinyin_dict.py reads the Mandarin readings (kHanyuPinlu, kMandarin, kXHC1983) of Unihan_Readings.txt for the input method's dictionary; nothing else of it ships. LICENSE is https://www.unicode.org/license.txt."
+}

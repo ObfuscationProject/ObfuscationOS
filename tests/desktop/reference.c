@@ -8,6 +8,7 @@
  * SCRIPT (scripts/test_desktop_apps.py writes it from the guest's markers):
  *   terminal COLS ROWS FONT_SIZE TITLE_HEX then
  *   pty HEX                               every chunk the guest read, in order
+ *   preedit HEX|- BEGIN END                what the following frames show at the cursor
  *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
  *   editor WIDTH HEIGHT FONT_SIZE         then
@@ -15,6 +16,7 @@
  *   load RESULT DATA_HEX|-  /  save RESULT     file results, in order
  *   key CODE MODS PRESSED / button B PRESSED X Y / wheel S X Y
  *   motion X Y / paste HEX|- / pastefail ERRNO
+ *   text PREEDIT_HEX|- BEGIN END COMMIT_HEX|- BEFORE AFTER     an input method's edit
  *   frame N EVENTS DIGEST
  * or
  *   files WIDTH HEIGHT FONT_SIZE, open PATH_HEX, list RESULT DATA_HEX|-,
@@ -23,7 +25,7 @@
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source),
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
- *   tasks WIDTH HEIGHT FONT_SIZE, sample HEX, op RESULT (kill), events and frames
+ *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
  *
  * Output: one line per frame, `frame N reference=0x... guest=0x... match`
  * (or `MISMATCH`), and for the terminal the rows of the last frame as
@@ -100,6 +102,33 @@ static int read_lines(const char *path, struct line_list *list)
     return 0;
 }
 
+/* "PREEDIT_HEX|- BEGIN END [COMMIT_HEX|- BEFORE AFTER]" */
+static int read_edit(const char *text, gui_text_edit *edit, unsigned char *owned[2])
+{
+    memset(edit, 0, sizeof(*edit));
+    char *copy = strdup(text), *preedit = strtok(copy, " "), *begin = strtok(NULL, " "), *end = strtok(NULL, " ");
+    char *commit = strtok(NULL, " "), *before = strtok(NULL, " "), *after = strtok(NULL, " ");
+    owned[0] = owned[1] = NULL;
+    int failed = !end || unhex(preedit, &owned[0], &edit->preedit_length) ||
+                 (commit && (!after || unhex(commit, &owned[1], &edit->commit_length)));
+    if (!failed) {
+        edit->preedit = (const char *)owned[0];
+        edit->commit = commit ? (const char *)owned[1] : "";
+        edit->begin = atoi(begin);
+        edit->end = atoi(end);
+        edit->before = before ? (unsigned)atoi(before) : 0;
+        edit->after = after ? (unsigned)atoi(after) : 0;
+    }
+    free(copy);
+    return failed;
+}
+
+static void free_edit(unsigned char *owned[2])
+{
+    free(owned[0]);
+    free(owned[1]);
+}
+
 static const char *ppm_path;
 
 static void write_ppm(const gui_canvas *canvas)
@@ -161,10 +190,21 @@ static int run_terminal(const struct line_list *script, const char *font_dir)
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
     unsigned long long fed = 0;
     int failures = 0, frames = 0;
+    gui_preedit preedit = {0};
+    view.preedit = &preedit;
     for (size_t index = 1; index < script->count; ++index) {
         unsigned frame;
         unsigned long long consumed;
         int scroll, focused = 1;
+        if (!strncmp(script->lines[index], "preedit ", 8)) {
+            gui_text_edit edit;
+            unsigned char *owned[2];
+            if (read_edit(script->lines[index] + 8, &edit, owned))
+                return 2;
+            gui_preedit_set(&preedit, &edit);
+            free_edit(owned);
+            continue;
+        }
         unsigned guest;
         if (sscanf(script->lines[index], "frame %u %llu %d %x %d", &frame, &consumed, &scroll, &guest, &focused) < 4)
             continue;
@@ -356,6 +396,7 @@ struct target {
     void (*motion)(void *state, int x, int y);
     void (*paste)(void *state, const char *text, size_t length);
     void (*paste_failed)(void *state, int error);
+    void (*text)(void *state, const gui_text_edit *edit);
     void (*sample)(void *state, const char *text, size_t length);
     void (*tick)(void *state);
     void (*select)(void *state, int source);
@@ -443,6 +484,14 @@ static int replay_events(const struct line_list *script, const struct target *ta
             } else if (target->paste_failed && sscanf(line, "pastefail %d", &x) == 1) {
                 target->paste_failed(target->state, x);
                 ++events;
+            } else if (target->text && !strncmp(line, "text ", 5)) {
+                gui_text_edit edit;
+                unsigned char *owned[2];
+                if (read_edit(line + 5, &edit, owned))
+                    return 2;
+                target->text(target->state, &edit);
+                free_edit(owned);
+                ++events;
             } else if (target->sample && !strncmp(line, "sample ", 7)) {
                 unsigned char *text;
                 size_t length;
@@ -489,6 +538,7 @@ static void ed_motion(void *s, int x, int y) { editor_pointer_motion(s, x, y); }
 static void replay_ask(void *context) { (void)context; }
 static void ed_paste(void *s, const char *text, size_t length) { editor_paste(s, text, length); }
 static void ed_paste_failed(void *s, int error) { editor_paste_failed(s, error); }
+static void ed_text(void *s, const gui_text_edit *edit) { editor_text_edit(s, edit); }
 static void ed_open(void *s, const char *path) { editor_open(s, path); }
 static void ed_draw(void *s, gui_canvas *c) { editor_draw(s, c); }
 static const char *ed_describe(void *s)
@@ -512,7 +562,7 @@ static int run_editor(const struct line_list *script, const char *font_dir)
         return 2;
     struct target target = {.state = &ed, .key = ed_key, .button = ed_button, .wheel = ed_wheel, .open = ed_open,
                             .draw = ed_draw, .describe = ed_describe, .chrome = &chrome, .motion = ed_motion,
-                            .paste = ed_paste, .paste_failed = ed_paste_failed};
+                            .paste = ed_paste, .paste_failed = ed_paste_failed, .text = ed_text};
     ed.ui.clipboard.paste = replay_ask;
     int failures = replay_events(script, &target, width, height, "editor");
     printf("editor io_failed=%d\n", replay.failed);
@@ -527,6 +577,7 @@ static void fm_button(void *s, int x, int y, unsigned b, int p) { files_pointer_
 static void fm_wheel(void *s, int x, int y, int n) { files_wheel(s, x, y, n); }
 static void fm_motion(void *s, int x, int y) { files_pointer_motion(s, x, y); }
 static void fm_paste(void *s, const char *text, size_t length) { files_paste(s, text, length); }
+static void fm_text(void *s, const gui_text_edit *edit) { files_text_edit(s, edit); }
 static void fm_open(void *s, const char *path) { files_chdir(s, path); }
 static void fm_draw(void *s, gui_canvas *c) { files_draw(s, c); }
 static const char *fm_describe(void *s)
@@ -551,7 +602,7 @@ static int run_files(const struct line_list *script, const char *font_dir)
         return 2;
     struct target target = {.state = &app, .key = fm_key, .button = fm_button, .wheel = fm_wheel, .open = fm_open,
                             .draw = fm_draw, .describe = fm_describe, .chrome = &chrome, .motion = fm_motion,
-                            .paste = fm_paste};
+                            .paste = fm_paste, .text = fm_text};
     app.ui.clipboard.paste = replay_ask;
     int failures = replay_events(script, &target, width, height, "files");
     printf("files io_failed=%d\n", replay.failed);
@@ -685,6 +736,10 @@ static int run_tasks(const struct line_list *script, const char *font_dir)
     if (open_app(script->lines[0], "tasks", font_dir, &width, &height, &fonts, &chrome))
         return 2;
     struct replay replay = {.script = script};
+    int language = 0;
+    for (size_t index = 1; index < script->count && sscanf(script->lines[index], "language %d", &language) != 1; ++index)
+        ;
+    gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     tasks_io io = {.kill = replay_kill, .context = &replay};
     static tasks_app app;
     if (tasks_init(&app, fonts, &chrome, &io, width, height))

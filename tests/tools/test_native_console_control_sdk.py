@@ -126,8 +126,8 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
                 self.refused()
         module.write_text(good_module)
         self.rehash(module)
-        for minor in (14, 15, 16, 17, 19):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 18', 'MINOR ' + str(minor)))
+        for minor in (14, 15, 16, 17, 18, 20):
+            self.uapi.write_text(self.good_uapi.replace('MINOR 19', 'MINOR ' + str(minor)))
             self.rehash(self.uapi)
             with self.subTest(minor=minor):
                 self.refused()

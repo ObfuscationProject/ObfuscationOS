@@ -17,11 +17,13 @@
  *   secret.c   the text of a password field; repeat.c  key repeat
  *   window.c   the Wayland client: wl_shm buffers, xdg_toplevel, wl_seat,
  *              frame callbacks and a poll loop with application descriptors
+ *   preedit.c  what an input method is composing, shown in the field
+ *   textinput.c  the window's text input: zwp_text_input_v3
  *   clipboard.c  the window's clipboard: wl_data_device and its transfers
  *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
  *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted model
+ * Everything except window.c, textinput.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted model
  * tests (tests/desktop) render the same widgets and terminal grids headless
  * and compare digests with the guest. Pixels are native-endian uint32
  * 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
@@ -312,6 +314,44 @@ int gui_secret_key(gui_secret *secret, const gui_key *key);
 enum gui_edit { GUI_EDIT_NONE, GUI_EDIT_ALL, GUI_EDIT_COPY, GUI_EDIT_CUT, GUI_EDIT_PASTE, GUI_EDIT_UNDO, GUI_EDIT_REDO };
 int gui_edit_command(const gui_key *key);
 
+/* ---- input methods (preedit.c, textinput.c) ------------------------------ */
+
+/* What an input method does to the focused field, in this order: the old
+ * preedit goes, `before` and `after` bytes around the caret are deleted,
+ * `commit` is inserted, `preedit` is shown at the caret with its own caret
+ * at `begin` (-1: hidden). */
+typedef struct gui_text_edit {
+    const char *commit, *preedit; /* "" for none */
+    size_t commit_length, preedit_length;
+    int begin, end;
+    unsigned before, after;
+} gui_text_edit;
+
+/* What it may know of the field: the text (NULL: not told) with the caret
+ * and the selection's other end, and the caret's place in the window. The
+ * place is the preedit's start, so that a candidate window stays put. */
+typedef struct gui_text_state {
+    const char *text;
+    size_t length, caret, mark;
+    int x, y, width, height;
+    int terminal;   /* a terminal: no prose */
+    unsigned field; /* a new number: another field, or this one started over */
+} gui_text_state;
+
+typedef struct gui_preedit {
+    char text[512];
+    size_t length;
+    int begin, end;
+} gui_preedit;
+
+void gui_preedit_set(gui_preedit *preedit, const gui_text_edit *edit);
+/* The line shown: `text` with the preedit at `caret`; malloc'd. */
+char *gui_preedit_splice(const gui_preedit *preedit, const char *text, size_t length, size_t caret);
+/* Underlines the preedit in that line, drawn at `x`; returns the x of the
+ * caret in the line, -1: hidden. */
+int gui_preedit_draw(const gui_preedit *preedit, gui_canvas *canvas, gui_fontset *fonts, int x, int top, int height,
+                     const char *joined, size_t length, size_t caret);
+
 /* ---- widgets ------------------------------------------------------------ */
 
 enum gui_widget_kind {
@@ -378,6 +418,10 @@ struct gui_widget {
     int clicks;
     /* scroll view: pasted text, as it came (gui_clean_text it). */
     void (*content_paste)(gui_widget *scroll, const char *text, size_t length, void *user);
+    /* scroll view: its text for an input method, the caret in content
+     * coordinates, and an edit (the ui keeps the preedit). */
+    void (*content_text_state)(gui_widget *scroll, gui_text_state *out, void *user);
+    void (*content_text_edit)(gui_widget *scroll, const gui_text_edit *edit, void *user);
     /* menu: the button that opens it */
     gui_widget *anchor;
 };
@@ -396,6 +440,8 @@ struct gui_ui {
     gui_clipboard clipboard;
     int drag;         /* index of the widget a held button selects in, or -1 */
     int paste_target; /* index of the widget that asked for the clipboard, or -1 */
+    gui_preedit preedit; /* of the focused field */
+    unsigned text_field; /* gui_text_state.field */
 };
 
 void gui_ui_init(gui_ui *ui, gui_fontset *fonts);
@@ -440,6 +486,12 @@ int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed
 int gui_ui_wheel(gui_ui *ui, int x, int y, int steps);
 /* The clipboard's text for the widget that asked for it. */
 int gui_ui_paste(gui_ui *ui, const char *text, size_t length);
+/* The focused field for an input method: 0 when none takes text (a password
+ * field never does), and an edit for it. Reset drops the preedit and starts
+ * the field over. */
+int gui_ui_text_state(gui_ui *ui, gui_text_state *out);
+int gui_ui_text_edit(gui_ui *ui, const gui_text_edit *edit);
+void gui_ui_text_reset(gui_ui *ui);
 /* An entry's selected bytes (from == to: none). */
 void gui_entry_selection(const gui_widget *entry, size_t *from, size_t *to);
 
@@ -477,6 +529,9 @@ int gui_chrome_hit(int width, int x, int y);
 void gui_report(const char *format, ...) __attribute__((format(printf, 1, 2)));
 /* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
 void gui_hex(char *out, const void *data, size_t length);
+/* An input method's edit as event `event` of the program whose marker is
+ * `marker`: ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A. */
+void gui_report_text(const char *marker, unsigned event, const gui_text_edit *edit);
 /* 32-bit FNV-1a of bytes (the digest of documents in reports). */
 uint32_t gui_fnv1a(const void *data, size_t length);
 
@@ -581,6 +636,10 @@ typedef struct gui_window_handlers {
      * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
      * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
     void (*paste)(void *user, const char *text, size_t length, int error);
+    /* The field an input method writes to (0: none) and its edits; both or
+     * neither. */
+    int (*text_state)(void *user, gui_text_state *out);
+    void (*text_edit)(void *user, const gui_text_edit *edit);
 } gui_window_handlers;
 
 /* Connects, creates the toplevel and waits for its first configure. SIGPIPE

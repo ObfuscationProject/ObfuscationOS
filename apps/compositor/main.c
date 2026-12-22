@@ -32,6 +32,7 @@
  *   OK_COMPOSITOR seat lease=pass generation=G display=NAME node=PATH mode=WxH pitch=P refresh_mhz=R inputs=N
  *   OK_COMPOSITOR keymap=xkb_v1 size=N digest=0x... keys=K root=DIR layout=L
  *   OK_COMPOSITOR input index=I device=NAME node=PATH capabilities=0xC
+ *   OK_COMPOSITOR axis device=NAME code=0|1 minimum=A maximum=B | axis device=NAME code=C state=unknown errno=E
  *   OK_COMPOSITOR ready socket=PATH output=NAME mode=WxH devices=N
  *   OK_COMPOSITOR ready control=PATH output=NAME mode=WxH devices=N
  *   OK_COMPOSITOR seatd=opened id=N | seatd=unreachable path=P errno=E | seatd=disconnected reason=R
@@ -80,6 +81,7 @@
 
 #include "../seat/seat_protocol.h"
 #include "compositor.h"
+#include "text_input.h"
 
 int comp_tracing;
 
@@ -324,6 +326,7 @@ int main(int argc, char **argv)
         return fail("shm-init", errno);
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
         comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server) ||
+        comp_text_input_init(&server) || comp_input_method_init(&server) ||
         comp_output_init(&server))
         return fail("globals", ENOMEM);
     if (comp_launch_init(&server, options.local) != 0 || comp_session_init(&server) != 0)

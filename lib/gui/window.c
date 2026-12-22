@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "textinput.h"
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -51,11 +52,13 @@ struct gui_window {
     uint32_t pending_digest;
     uint32_t mods;
     gui_repeat repeat;
+    struct gui_pace pace;
     int pointer_x, pointer_y;
     int left_down;
     int clicks, click_x, click_y;
     uint32_t click_time, click_button;
     struct gui_clip *clip;
+    struct gui_text_input *text;
     struct pollfd watched[MAX_WATCHED];
     int watched_count;
     gui_window_handlers handlers;
@@ -363,6 +366,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         wl_seat_add_listener(window->seat, &seat_listener, window);
     } else if (!strcmp(interface, wl_data_device_manager_interface.name)) {
         gui_clip_bind(window->clip, registry, name, version);
+    } else {
+        gui_text_input_bind(window->text, registry, name, interface);
     }
 }
 
@@ -413,7 +418,8 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
     window->handlers = *handlers;
     window->user = user;
     window->clip = gui_clip_new(clip_paste, window);
-    if (!window->clip)
+    window->text = gui_text_input_new(handlers->text_state, handlers->text_edit, user);
+    if (!window->clip || !window->text)
         goto fail;
     /* A client may close its pipe before we wrote all of a paste. */
     struct sigaction pipe_action;
@@ -431,6 +437,7 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
         goto fail;
     }
     gui_clip_seat(window->clip, window->seat);
+    gui_text_input_seat(window->text, window->seat);
     window->surface = wl_compositor_create_surface(window->compositor);
     window->xdg_surface = xdg_wm_base_get_xdg_surface(window->wm_base, window->surface);
     xdg_surface_add_listener(window->xdg_surface, &xdg_surface_listener, window);
@@ -514,12 +521,14 @@ int gui_window_run(gui_window *window)
     while (!window->quit) {
         if (window->redraw && !window->frame_due && window->configured)
             draw_frame(window);
+        gui_text_input_sync(window->text);
         while (wl_display_prepare_read(window->display) != 0)
             if (wl_display_dispatch_pending(window->display) < 0)
                 return 1;
         struct pollfd fds[1 + MAX_WATCHED + GUI_CLIP_POLLS];
         fds[0].fd = wl_display_get_fd(window->display);
         fds[0].events = POLLIN;
+        gui_pace_ask(&window->pace, window->display, &window->repeat);
         if (wl_display_flush(window->display) < 0) {
             if (errno != EAGAIN) {
                 wl_display_cancel_read(window->display);
@@ -540,7 +549,7 @@ int gui_window_run(gui_window *window)
                              (window->timer_due.tv_nsec - now.tv_nsec) / 1000000LL;
             timeout = left < 0 ? 0 : left > 60000 ? 60000 : (int)left;
         }
-        int repeat = gui_repeat_timeout(&window->repeat, gui_now_ms());
+        int repeat = gui_pace_timeout(&window->pace, &window->repeat);
         if (repeat >= 0 && (timeout < 0 || repeat < timeout))
             timeout = repeat;
         int clip_count = gui_clip_prepare(window->clip, fds + 1 + count, &timeout);
@@ -559,10 +568,9 @@ int gui_window_run(gui_window *window)
         }
         if (wl_display_dispatch_pending(window->display) < 0)
             return 1;
-        /* Only when nothing was left to read: after a slow handler the key's
-         * release may be waiting, and one tap must not act twice. */
         gui_key repeated;
-        if (!window->quit && !fds[0].revents && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
+        if (!window->quit && gui_pace_answered(&window->pace) &&
+            gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
             window->handlers.key)
             window->handlers.key(window->user, &repeated);
         if (!window->quit)
@@ -592,6 +600,7 @@ void gui_window_close(gui_window *window)
      * event: the callback proxy is destroyed here, not in frame_done. */
     if (window->frame_callback)
         wl_callback_destroy(window->frame_callback);
+    gui_pace_drop(&window->pace);
     if (window->toplevel)
         xdg_toplevel_destroy(window->toplevel);
     if (window->xdg_surface)
@@ -599,6 +608,7 @@ void gui_window_close(gui_window *window)
     if (window->surface)
         wl_surface_destroy(window->surface);
     gui_shm_destroy(&window->pool);
+    gui_text_input_free(window->text);
     int release = window->seat_version >= 5;
     if (window->keyboard)
         release ? wl_keyboard_release(window->keyboard) : wl_keyboard_destroy(window->keyboard);

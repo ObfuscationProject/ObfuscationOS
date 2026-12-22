@@ -129,6 +129,8 @@ pixman.
 | `wl_output` | 3 | the leased display's mode |
 | `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
 | `wl_data_device_manager` | 3 | the clipboard selection (below); a drag is refused by cancelling its source |
+| `zwp_text_input_manager_v3` | 1 | text fields of applications (below) |
+| `zwp_input_method_manager_v2`, `zwp_virtual_keyboard_manager_v1` | 1 | the session's input-method engine (below) |
 | `xdg_wm_base` | 1 | toplevels (centred in the usable area, stacked, click to focus and raise, `activated`, `resizing` and `maximized` states, minimum and maximum sizes for interactive resizes, `move`/`resize` from every edge on a button press, `set_minimized`; fullscreen is answered with a configure without the state) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
 | `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it, drawn from `lib/gui/theme.h` like okgui's own: a 32-pixel title bar with the cinnabar focus line, a 2-pixel ink border, minimize and close boxes, a hard shadow. The title bar moves the window; its border and the 6 pixels outside it resize. The title text is not drawn (no font stack in the compositor) |
 | `ok_shell_v1` | 1 | layer surfaces, exclusive zones and the task list (private: `protocols/ok-shell-v1.xml`) |
@@ -137,8 +139,16 @@ Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at
 install, and they are not staged) and sent to every keyboard as a memfd.
-Pointer: relative devices and the wheel; absolute devices (tablets) are not
-routed. Markers are listed in `apps/compositor/main.c`.
+Pointer: every pointing device moves the one pointer. Relative devices (mice)
+add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
+ABS_X and ABS_Y axes, read with `OK_INPUT_IOC_GET_AXIS` when the device is
+opened, onto the output: value v of [min, max] is the position
+(v - min) * extent / (max - min + 1), so every pixel is reachable and
+max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
+does not tell is reported (`axis device=... state=unknown`) and its absolute
+events are ignored. Events apply per device at SYN_REPORT: position first, then
+buttons, then the wheel, whatever order the device sent them in. Clients see
+ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):
 
@@ -316,6 +326,30 @@ The pointer has an implicit grab: from a press to the last release the
 surface that got the press keeps the pointer, so a text selection may leave
 its window.
 
+## Text input and the input method
+
+`apps/compositor/text_input.c` (applications) and `input_method.c` (the
+engine); the contract is in `docs/plans/DESKTOP_CONTRACT.md`. The engine's
+XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
+`tools/build_compositor.py` checks each file against `protocols/pins.json`.
+
+- The text-input focus is the keyboard focus. The active text input is the
+  enabled one of the focused surface, unless its purpose is `password` or
+  `pin` or its hints hold `hidden_text` or `sensitive_data`: then the engine
+  is not told and the keys go to the application.
+- One engine per session. While a text input is active its keyboard grab gets
+  the keys; the release of a key goes where its press went. The keys it does
+  not use come back through its virtual keyboard; no other client may create
+  one. When the engine exits, its preedit is withdrawn and the keys go to the
+  application again. An engine that hangs without exiting keeps the keys of
+  active text fields until it is killed.
+- An edit is dropped when its serial is older than the current activation, so
+  text composed for one field never lands in the next.
+- The candidate popup is drawn above the session's windows and shell surfaces
+  and below the lock layer, under the caret or, at the lower edge, above it.
+  Clicking it does not move the focus.
+- Markers carry sizes and positions, never text.
+
 ## Next increments
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
@@ -327,7 +361,7 @@ its window.
    takes two, so about fourteen clients fit; one more is refused. Window
    titles are not drawn in server-side frames. The `closed` event is not used:
    there is one output and it does not go away.
-4. Compositor breadth: input regions, drag and drop, text input, absolute pointers and touch, `wl_output` hot plug and several
+4. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
 5. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake

@@ -1,12 +1,16 @@
-// Native module "usb-hid": the USB HID boot keyboard and boot mouse class
-// driver. It publishes "usb-hid" (os.usb.class-driver.v1, drivers/usb/usb.hpp);
+// Native module "usb-hid": the USB HID boot keyboard, boot mouse and absolute
+// pointer class driver. It publishes "usb-hid" (os.usb.class-driver.v1, drivers/usb/usb.hpp);
 // the boot glue binds it to the xhci module's host. On bind it switches each
 // boot keyboard and mouse interface to the boot protocol, starts its
 // interrupt IN transfers and publishes "usb-keyboard0" and "usb-mouse0" with
 // the kernel's input interface. Reports become evdev events: keyboard usages
 // through the HID usage table (press/release by comparing reports), mouse
-// reports as REL_X, REL_Y, REL_WHEEL and the three buttons.
+// reports as REL_X, REL_Y, REL_WHEEL and the three buttons. A non-boot HID
+// interface whose report descriptor (hid_report.hpp) describes absolute X and
+// Y (QEMU's usb-tablet) becomes "usb-tablet0": ABS_X and ABS_Y with the
+// descriptor's logical ranges, REL_WHEEL and up to five buttons.
 
+#include "hid_report.hpp"
 #include "usb.hpp"
 
 #include <ok/core/module_abi.hpp>
@@ -32,7 +36,7 @@ constexpr u16 modifier_keys[8] = {29, 42, 56, 125, 97, 54, 100, 126};
 
 struct Queue
 {
-    static constexpr usize capacity = 64;
+    static constexpr usize capacity = 128; // Eight reports of a tablet at most 9 records each fit.
     display::InputRecord records[capacity]{};
     usize head{0}, count{0};
     void push(display::InputRecord record)
@@ -46,18 +50,31 @@ struct Queue
     }
 };
 
+enum class Kind : u8 { keyboard, mouse, tablet };
+
 class HidDevice final : public display::InputDevice
 {
   public:
-    void attach(usb::Host &host, usize index, bool mouse)
+    void attach(usb::Host &host, usize index, Kind kind, const usb::hid::PointerReport &layout)
     {
         host_ = &host;
         index_ = index;
-        mouse_ = mouse;
+        kind_ = kind;
+        layout_ = layout;
     }
     u32 capabilities() const override
     {
-        return (1u << OK_INPUT_TYPE_SYN) | (1u << OK_INPUT_TYPE_KEY) | (mouse_ ? 1u << OK_INPUT_TYPE_REL : 0u);
+        u32 types = (1u << OK_INPUT_TYPE_SYN) | (1u << OK_INPUT_TYPE_KEY);
+        if (kind_ == Kind::mouse || (kind_ == Kind::tablet && layout_.wheel.bits)) types |= 1u << OK_INPUT_TYPE_REL;
+        if (kind_ == Kind::tablet) types |= 1u << OK_INPUT_TYPE_ABS;
+        return types;
+    }
+    Result<display::InputAxis> axis(u16 code) const override
+    {
+        if (kind_ != Kind::tablet || code > OK_INPUT_ABS_Y)
+            return Status::not_found("the USB HID device has no such absolute axis");
+        const auto &field = code == OK_INPUT_ABS_X ? layout_.x : layout_.y;
+        return display::InputAxis{field.minimum, field.maximum, 0};
     }
     usize poll(std::span<display::InputRecord> out) override
     {
@@ -68,7 +85,12 @@ class HidDevice final : public display::InputDevice
         {
             auto got = host_->interrupt(index_, report);
             if (!got || !got.value()) break;
-            mouse_ ? mouse_report(report, got.value()) : keyboard_report(report, got.value());
+            switch (kind_)
+            {
+            case Kind::keyboard: keyboard_report(report, got.value()); break;
+            case Kind::mouse: mouse_report(report, got.value()); break;
+            case Kind::tablet: tablet_report({report, got.value()}); break;
+            }
         }
         usize moved = 0;
         while (moved < out.size() && queue_.count)
@@ -136,18 +158,59 @@ class HidDevice final : public display::InputDevice
         queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
     }
 
+    void tablet_report(std::span<const u8> report)
+    {
+        if (layout_.id)
+        {
+            if (report.empty() || report[0] != layout_.id) return;
+            report = report.subspan(1);
+        }
+        bool changed = false;
+        i32 value = 0;
+        if (usb::hid::read_field(report, layout_.x, value) && (!positioned_ || value != x_))
+        {
+            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, x_ = value});
+            changed = true;
+        }
+        if (usb::hid::read_field(report, layout_.y, value) && (!positioned_ || value != y_))
+        {
+            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, y_ = value});
+            changed = true;
+        }
+        positioned_ = positioned_ || changed;
+        constexpr u16 codes[usb::hid::max_buttons]{OK_INPUT_BTN_LEFT, OK_INPUT_BTN_RIGHT, OK_INPUT_BTN_MIDDLE, 0x113,
+                                                   0x114};
+        for (u8 bit = 0; bit < usb::hid::max_buttons; ++bit)
+        {
+            if (!usb::hid::read_field(report, layout_.buttons[bit], value)) continue;
+            const u8 mask = static_cast<u8>(1u << bit);
+            if ((value != 0) == ((buttons_ & mask) != 0)) continue;
+            buttons_ ^= mask;
+            key(codes[bit], value != 0);
+            changed = true;
+        }
+        if (usb::hid::read_field(report, layout_.wheel, value) && value)
+        {
+            queue_.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_WHEEL, value});
+            changed = true;
+        }
+        if (changed) queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
+    }
+
     usb::Host *host_{nullptr};
     usize index_{0};
-    bool mouse_{false};
+    Kind kind_{Kind::keyboard};
+    usb::hid::PointerReport layout_{};
+    i32 x_{0}, y_{0};
+    bool positioned_{false};
     u8 modifiers_{0}, buttons_{0};
     u8 keys_[6]{};
     Queue queue_{};
 };
 
-HidDevice keyboard;
-HidDevice mouse;
-constexpr std::string_view keyboard_name{"usb-keyboard0"};
-constexpr std::string_view mouse_name{"usb-mouse0"};
+constexpr usize kinds = 3;
+HidDevice devices[kinds]; // Indexed by Kind: the first device of each.
+constexpr std::string_view device_names[kinds]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 
 class Hid final : public usb::ClassDriver
 {
@@ -159,31 +222,49 @@ class Hid final : public usb::ClassDriver
         for (usize index = 0; index < host.device_count(); ++index)
         {
             const auto *info = host.device(index);
-            if (!info || info->interface_class != 3 || info->interface_subclass != 1 || !info->endpoint) continue;
-            const bool is_mouse = info->interface_protocol == 2;
-            if (info->interface_protocol != 1 && !is_mouse) continue;
-            auto &target = is_mouse ? mouse : keyboard;
-            if (is_mouse ? have_mouse_ : have_keyboard_) continue;
+            if (!info || info->interface_class != 3 || !info->endpoint) continue;
+            Kind kind;
+            usb::hid::PointerReport layout{};
+            if (info->interface_subclass == 1 && info->interface_protocol == 1) kind = Kind::keyboard;
+            else if (info->interface_subclass == 1 && info->interface_protocol == 2) kind = Kind::mouse;
+            else if (info->interface_subclass != 1 && absolute_pointer(host, index, *info, layout)) kind = Kind::tablet;
+            else continue;
+            const auto slot = static_cast<usize>(kind);
+            if (have_[slot]) continue;
             std::span<u8> none{};
-            // SET_PROTOCOL(boot) and, for keyboards, SET_IDLE(0) on the interface.
-            if (auto status = host.control(index, {0x21, 0x0b, 0, info->interface_number}, none); !status) return status;
-            if (!is_mouse) static_cast<void>(host.control(index, {0x21, 0x0a, 0, info->interface_number}, none));
+            // SET_PROTOCOL(boot) for boot interfaces; SET_IDLE(0), reports only on
+            // a change, for everything but the mouse.
+            if (kind != Kind::tablet)
+                if (auto status = host.control(index, {0x21, 0x0b, 0, info->interface_number}, none); !status) return status;
+            if (kind != Kind::mouse)
+                static_cast<void>(host.control(index, {0x21, 0x0a, 0, info->interface_number}, none));
             if (auto status = host.start_interrupt(index); !status) return status;
-            target.attach(host, index, is_mouse);
-            if (auto status = native_module_publish_device(*context_, ModuleDeviceClass::input,
-                                                           is_mouse ? mouse_name : keyboard_name,
+            devices[slot].attach(host, index, kind, layout);
+            if (auto status = native_module_publish_device(*context_, ModuleDeviceClass::input, device_names[slot],
                                                            display::input_interface,
-                                                           static_cast<display::InputDevice *>(&target));
+                                                           static_cast<display::InputDevice *>(&devices[slot]));
                 !status)
                 return status;
-            (is_mouse ? have_mouse_ : have_keyboard_) = true;
+            have_[slot] = true;
         }
         return Status::success();
     }
     NativeModuleContext *context_{nullptr};
 
   private:
-    bool bound_{false}, have_keyboard_{false}, have_mouse_{false};
+    // Reads the interface's report descriptor. A device that refuses it or
+    // describes no absolute pointer is left alone.
+    static bool absolute_pointer(usb::Host &host, usize index, const usb::DeviceInfo &info,
+                                 usb::hid::PointerReport &layout)
+    {
+        u8 bytes[256]; // The host's control buffer size.
+        if (!info.report_descriptor_length || info.report_descriptor_length > sizeof(bytes)) return false;
+        const std::span<u8> descriptor{bytes, info.report_descriptor_length};
+        if (!host.control(index, {0x81, 6, 0x2200, info.interface_number}, descriptor)) return false;
+        return usb::hid::parse_pointer(descriptor, layout);
+    }
+    bool bound_{false};
+    bool have_[kinds]{};
 };
 
 Hid hid;

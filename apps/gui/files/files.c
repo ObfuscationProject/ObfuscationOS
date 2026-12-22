@@ -348,6 +348,8 @@ void files_pointer_motion(files_app *app, int x, int y) { gui_ui_pointer_motion(
 
 void files_paste(files_app *app, const char *text, size_t length) { gui_ui_paste(&app->ui, text, length); }
 
+void files_text_edit(files_app *app, const gui_text_edit *edit) { gui_ui_text_edit(&app->ui, edit); }
+
 void files_wheel(files_app *app, int x, int y, int steps)
 {
     gui_ui_wheel(&app->ui, x, y, steps);
