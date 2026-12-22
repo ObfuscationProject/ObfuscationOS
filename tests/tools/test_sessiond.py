@@ -494,6 +494,16 @@ class SessiondTests(unittest.TestCase):
         self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
         self.assertTrue((self.base / 'power').read_text().endswith(' POWEROFF\n'))
 
+    def test_a_machine_without_power_off_is_halted(self):
+        self.start()
+        self.greeter()
+        (self.base / 'power-answer').write_text('no-poweroff')
+        self.assertEqual(self.ask('SHUTDOWN', 72), ['OKSESS1 OK'])
+        self.until(lambda: (self.base / 'power').exists() and
+                   len((self.base / 'power').read_text().splitlines()) == 2, 'both requests')
+        self.assertEqual([line.split()[-1] for line in (self.base / 'power').read_text().splitlines()],
+                         ['POWEROFF', 'HALT'])
+
     def test_console_sessions(self):
         self.start(compositor=False)
         self.assertEqual(self.ask('CREATE tty=console'), ['OKSESS1 ERROR code=not-session-leader'])

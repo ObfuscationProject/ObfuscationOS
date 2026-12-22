@@ -170,7 +170,8 @@ in the child after use; no record or error contains one.
    step, so programs in other process groups are found too.
 6. `SHUTDOWN` and `REBOOT` end the graphical session first and then ask PID1
    (`/run/init.sock`), which stops the services and seals the root. If PID1
-   refuses five times the login screen comes back.
+   refuses five times the login screen comes back. Where the kernel cannot switch
+   the machine off, `SHUTDOWN` halts it instead.
 
 ### Failures
 
@@ -206,9 +207,8 @@ it. Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. The graphical image has one seat client,
 the compositor PID1 starts; `sessionctl launch` and `sessionctl activate` are
-for clients that run in sessions of their own.
-`apps/compositor/seat_client.c` implements this (docs/COMPOSITOR.md,
-"Sessions").
+for clients that run in sessions of their own. `apps/compositor/seat_client.c`
+implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## Evidence
 

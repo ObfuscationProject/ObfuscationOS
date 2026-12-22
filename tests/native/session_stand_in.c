@@ -204,6 +204,12 @@ static int desktop(char **environment)
     return fail("sessiond-closed");
 }
 
+static int whole_line(const char *buffer, size_t used)
+{
+    while (used && buffer[used - 1] != '\n') --used;
+    return used != 0;
+}
+
 /* seatd's client: takes the lease when enabled, as the compositor does. */
 static int seat_client(int seat, int fd, char *buffer, size_t *used)
 {
@@ -331,7 +337,12 @@ static int compositor(char **environment)
         struct pollfd wait[3] = {{.fd = seatd, .events = POLLIN}, {.fd = listener, .events = POLLIN},
                                  {.fd = control, .events = POLLIN}};
         if (poll(wait, control < 0 ? 2 : 3, 1000) < 0 && errno != EINTR) return fail("poll");
-        if (wait[0].revents && seat_client(seat, seatd, seat_buffer, &seat_used) < 0) return fail("seatd-closed");
+        /* One read can bring several lines, and poll reports only unread bytes. */
+        if (wait[0].revents) {
+            do {
+                if (seat_client(seat, seatd, seat_buffer, &seat_used) < 0) return fail("seatd-closed");
+            } while (whole_line(seat_buffer, seat_used));
+        }
         if (wait[1].revents) {
             int next = ok_accept4(listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
             if (next >= 0 && (st_peer(next, &peer) < 0 || peer.uid)) { close(next); next = -1; }
