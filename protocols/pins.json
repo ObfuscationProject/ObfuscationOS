@@ -1,0 +1,14 @@
+{
+  "input-method-unstable-v2.xml": {
+    "sha256": "99414dbad9458e71aa1fa01bc45f94ca6685787bfcb4d98948f72c1b45b60703",
+    "url": "https://gitlab.freedesktop.org/wlroots/wlroots/-/raw/0.18.2/protocol/input-method-unstable-v2.xml",
+    "license": "MIT",
+    "notes": "zwp_input_method_v2 from wlroots 0.18.2, unmodified; the licence text is in the file."
+  },
+  "virtual-keyboard-unstable-v1.xml": {
+    "sha256": "7ad7870003ecd592cae47dc19d277a609b7f18fd7b7be012623cf3225a7294f5",
+    "url": "https://gitlab.freedesktop.org/wlroots/wlroots/-/raw/0.18.2/protocol/virtual-keyboard-unstable-v1.xml",
+    "license": "MIT",
+    "notes": "zwp_virtual_keyboard_v1 from wlroots 0.18.2, unmodified; the licence text is in the file."
+  }
+}

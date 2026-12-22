@@ -4,7 +4,7 @@
 // port, enables a slot for each device, addresses it, reads its device and
 // configuration descriptors, selects the first interface with an interrupt IN
 // endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v1, drivers/usb/usb.hpp); class drivers issue their own class
+// (os.usb.host.v2, drivers/usb/usb.hpp); class drivers issue their own class
 // requests and start interrupt transfers through it.
 //
 // Limits: root-hub devices only (no hubs), one interrupt IN endpoint per
@@ -465,7 +465,12 @@ class Xhci final : public usb::Host
                 device.info.interface_class = device.descriptor[at + 5];
                 device.info.interface_subclass = device.descriptor[at + 6];
                 device.info.interface_protocol = device.descriptor[at + 7];
+                device.info.report_descriptor_length = 0;
             }
+            // The HID descriptor (class 3): its first class descriptor is the report descriptor.
+            if (type == 0x21 && length >= 9 && device.info.interface_class == 3 && device.descriptor[at + 6] == 0x22)
+                device.info.report_descriptor_length =
+                    static_cast<u16>(device.descriptor[at + 7] | device.descriptor[at + 8] << 8);
             if (type == 5 && length >= 7 && (device.descriptor[at + 2] & 0x80) && (device.descriptor[at + 3] & 3) == 3)
             {
                 device.info.endpoint = device.descriptor[at + 2];

@@ -1,6 +1,7 @@
 /*
  * Hosted model of the compositor's seat backend (scope=model): an in-memory
- * display and one scripted input device, linked instead of
+ * display and two scripted input devices (0: keyboard and relative mouse, 1: a
+ * tablet whose X and Y run from 0 to 32767, as QEMU's), linked instead of
  * apps/compositor/backend_seat0.c so the real compositor and its clients run
  * on the host (tests/compositor/run_host_tests.py).
  *
@@ -8,6 +9,7 @@
  *   COMPOSITOR_FAKE_MODE=WxH   display size (default 640x480)
  *   COMPOSITOR_FAKE_INPUT=PATH a FIFO of commands, one per line:
  *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke |
+ *                              abs X Y | absbutton X Y CODE VALUE (one frame, the button first) | abswheel N
  *                              vblank hold | vblank go (presents complete late: on "go") |
  *                              withhold 0|1 (the clipboard, as a session lock does) |
  *                              lose (the next present's vblank never comes)
@@ -67,15 +69,20 @@ static int display_event(int fd, uint32_t mask, void *data)
 
 static int lose_vblank;
 
-static void emit(struct comp_server *server, uint32_t type, uint32_t code, int32_t value)
+static void emit_from(struct comp_server *server, unsigned device, uint32_t type, uint32_t code, int32_t value)
 {
     if (fake.leased) /* as the kernel: queues fill only for a lease holder */
-        comp_seat_input(server, 0, type, code, value, now_ns());
+        comp_seat_input(server, device, type, code, value, now_ns());
+}
+
+static void emit(struct comp_server *server, uint32_t type, uint32_t code, int32_t value)
+{
+    emit_from(server, 0, type, code, value);
 }
 
 static void command(struct comp_server *server, const char *text)
 {
-    int a = 0, b = 0;
+    int a = 0, b = 0, c = 0, d = 0;
     if (sscanf(text, "key %d %d", &a, &b) == 2 || sscanf(text, "button %d %d", &a, &b) == 2) {
         emit(server, COMP_EV_KEY, (uint32_t)a, b);
         emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
@@ -86,6 +93,15 @@ static void command(struct comp_server *server, const char *text)
     } else if (sscanf(text, "wheel %d", &a) == 1) {
         emit(server, COMP_EV_REL, COMP_REL_WHEEL, a);
         emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (sscanf(text, "abs %d %d", &a, &b) == 2 || sscanf(text, "absbutton %d %d %d %d", &a, &b, &c, &d) == 4) {
+        if (c)
+            emit_from(server, 1, COMP_EV_KEY, (uint32_t)c, d);
+        emit_from(server, 1, COMP_EV_ABS, COMP_ABS_X, a);
+        emit_from(server, 1, COMP_EV_ABS, COMP_ABS_Y, b);
+        emit_from(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (sscanf(text, "abswheel %d", &a) == 1) {
+        emit_from(server, 1, COMP_EV_REL, COMP_REL_WHEEL, a);
+        emit_from(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0);
     } else if (!strcmp(text, "vblank hold")) {
         fake.hold = 1;
     } else if (!strcmp(text, "vblank go")) {
@@ -151,10 +167,13 @@ int backend_open(struct comp_server *server)
             !(fake.sources[1] = wl_event_loop_add_fd(server->loop, fake.input, WL_EVENT_READABLE, input_event, server)))
             return -1;
         snprintf(server->device_names[0], sizeof(server->device_names[0]), "fake-input0");
-        server->device_count = 1;
+        snprintf(server->device_names[1], sizeof(server->device_names[1]), "fake-tablet0");
+        server->device_axes[1][0].maximum = server->device_axes[1][1].maximum = 32767;
+        server->device_count = 2;
     }
     if (input)
-        comp_log("OK_COMPOSITOR input index=0 device=fake-input0 node=fifo capabilities=0x00000007\n");
+        comp_log("OK_COMPOSITOR input index=0 device=fake-input0 node=fifo capabilities=0x00000007\n"
+                 "OK_COMPOSITOR input index=1 device=fake-tablet0 node=fifo capabilities=0x0000000f\n");
     return 0;
 }
 

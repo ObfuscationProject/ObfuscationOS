@@ -194,9 +194,10 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 - A program that calls `setsid` itself leaves the kernel session and outlives
   its end. A terminal's shell does so on purpose: it is hung up when the
   terminal closes its pty.
-- The kernel's UNIX socket and stream buffer tables are system-wide and have no
-  share per user: a program that opens connections until they are full keeps
-  the lock screen from reaching sessiond (`ENFILE`) until it is ended.
+- The kernel's UNIX socket and stream buffer tables are system-wide. Their last
+  32 slots are kept for callers below uid 1000, so an ordinary user's programs
+  cannot keep the lock screen from reaching sessiond; an administrator's
+  session runs as uid 0 and shares that reserve, so its programs can.
 - One graphical session at a time; there is no switching between users.
 
 ## Seat client contract

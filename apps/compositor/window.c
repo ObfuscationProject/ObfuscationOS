@@ -10,6 +10,7 @@
  */
 #define _GNU_SOURCE
 #include "compositor.h"
+#include "text_input.h"
 #include "ok-shell-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -125,6 +126,7 @@ void comp_window_move(struct comp_surface *surface, int x, int y)
             comp_damage_window(popup);
         }
     }
+    comp_input_popup_place(surface->session);
 }
 
 void comp_session_layout(struct comp_session *session)
@@ -384,8 +386,8 @@ void comp_focus_update(struct comp_server *server)
 
 void comp_window_pressed(struct comp_server *server, struct comp_surface *root)
 {
-    if (!server->shown)
-        return;
+    if (!server->shown || (root && root->role == COMP_ROLE_INPUT_POPUP))
+        return; /* choosing a candidate changes nothing for the windows */
     if (!root || root->role != COMP_ROLE_POPUP)
         comp_xdg_dismiss_popups(server->shown, NULL);
     comp_layer_dismiss(server, root);
@@ -460,6 +462,8 @@ struct comp_surface *comp_surface_at(struct comp_server *server, int x, int y, i
     if (!session)
         return NULL;
     struct comp_surface *hit = list_at(&session->layers[COMP_LAYER_LOCK], x, y);
+    if (!hit)
+        hit = list_at(&session->input_popups, x, y);
     if (!hit)
         hit = list_at(&session->layers[COMP_LAYER_OVERLAY], x, y);
     if (!hit)

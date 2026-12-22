@@ -19,6 +19,7 @@
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
  *   OK_EDIT ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
  *   OK_EDIT ev=N motion x=X y=Y (while selecting) | paste=HEX|- bytes=B fnv=0x... | paste-error=E
+ *   OK_EDIT ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A (an input method)
  *   OK_EDIT copy bytes=B fnv=0x... result=E
  *   OK_EDIT frame=F events=N bytes=L fnv=0x... dirty=D focus=F digest=0x...
  *   OK_EDIT exit=0 | fail=STEP errno=E
@@ -169,6 +170,16 @@ static void paste(void *user, const char *text, size_t length, int error)
     after_event(app);
 }
 
+static int text_state(void *user, gui_text_state *out) { return editor_text_state(&((struct app *)user)->ed, out); }
+
+static void text_edit(void *user, const gui_text_edit *edit)
+{
+    struct app *app = user;
+    gui_report_text("OK_EDIT", ++app->events, edit);
+    editor_text_edit(&app->ed, edit);
+    after_event(app);
+}
+
 static void wheel(void *user, int x, int y, int steps)
 {
     struct app *app = user;
@@ -237,7 +248,8 @@ int main(int argc, char **argv)
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
                                     .presented = presented, .close = close_request, .focus = focus,
-                                    .pointer_motion = pointer_motion, .paste = paste};
+                                    .pointer_motion = pointer_motion, .paste = paste, .text_state = text_state,
+                                    .text_edit = text_edit};
     app.window = gui_window_open(name, "org.obfuscationos.editor", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");

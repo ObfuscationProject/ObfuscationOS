@@ -20,8 +20,11 @@
  *   OK_TERM pty offset=O hex=...          every chunk read from the master
  *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F select=L,C-L,C|- digest=0x...
  *                                         a presented frame, the bytes and the selection it shows
+ *   OK_TERM preedit=HEX|- caret=B,E     what an input method composes at the cursor, before the
+ *                                         first frame that shows it
  *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
  *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
+ *   OK_TERM commit bytes=N                an input method's text sent to the master
  *   OK_TERM copy bytes=N fnv=0x... result=E
  *   OK_TERM paste bytes=N fnv=0x... sent=N bracketed=B | paste error=E
  *   OK_TERM child=exited status=S
@@ -69,6 +72,8 @@ struct terminal {
     unsigned long long drawn_bytes;
     int drawn_view, drawn_x, drawn_y, drawn_focus;
     term_select drawn_select;
+    gui_preedit preedit, drawn_preedit, reported_preedit;
+    unsigned text_field;
     char (*drawn_rows)[ROW_TEXT];
     char *row_report;
     size_t row_report_length;
@@ -109,6 +114,7 @@ static void draw(void *user, gui_canvas *canvas)
     term_view_draw(&terminal->view, &terminal->term, terminal->scrollback, &terminal->select, canvas,
                    document_of(terminal));
     terminal->drawn_select = terminal->select;
+    terminal->drawn_preedit = terminal->preedit;
     terminal->drawn_focus = terminal->chrome.focused;
     terminal->drawn_bytes = terminal->term.bytes;
     terminal->drawn_view = terminal->scrollback;
@@ -140,6 +146,13 @@ static void presented(void *user, unsigned frame, uint32_t digest)
     if (!term_select_empty(&terminal->drawn_select))
         snprintf(select, sizeof(select), "%lld,%d-%lld,%d", terminal->drawn_select.from.line,
                  terminal->drawn_select.from.col, terminal->drawn_select.to.line, terminal->drawn_select.to.col);
+    const gui_preedit *preedit = &terminal->drawn_preedit;
+    if (memcmp(preedit, &terminal->reported_preedit, sizeof(*preedit))) {
+        char hex[2 * sizeof(preedit->text) + 1];
+        gui_hex(hex, preedit->text, preedit->length);
+        gui_report("OK_TERM preedit=%s caret=%d,%d\n", preedit->length ? hex : "-", preedit->begin, preedit->end);
+        terminal->reported_preedit = *preedit;
+    }
     gui_report("OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x\n", frame,
                terminal->drawn_bytes, terminal->drawn_view, terminal->drawn_x, terminal->drawn_y,
                terminal->drawn_focus, select, digest);
@@ -253,6 +266,40 @@ static void paste(void *user, const char *text, size_t length, int error)
         gui_report("OK_TERM paste bytes=%lu fnv=0x%08x sent=%lu bracketed=%d\n", (unsigned long)length,
                    gui_fnv1a(text, length), (unsigned long)sent, bracketed);
     free(bytes);
+}
+
+/* The cursor is where an input method composes; the program's screen is not
+ * told to it. */
+static int text_state(void *user, gui_text_state *out)
+{
+    const struct terminal *terminal = user;
+    const term_view *view = &terminal->view;
+    if (terminal->scrollback)
+        return 0; /* typing returns to the cursor first */
+    int col = terminal->term.x < view->cols ? terminal->term.x : view->cols - 1;
+    out->x = GUI_CONTENT_X + TERM_PAD + col * view->cell_width;
+    out->y = TERM_HEADER + TERM_PAD + terminal->term.y * view->cell_height;
+    out->width = view->cell_width;
+    out->height = view->cell_height;
+    out->terminal = 1;
+    out->field = terminal->text_field;
+    return 1;
+}
+
+static void text_edit(void *user, const gui_text_edit *edit)
+{
+    struct terminal *terminal = user;
+    memset(&terminal->preedit, 0, sizeof(terminal->preedit)); /* compared as bytes */
+    gui_preedit_set(&terminal->preedit, edit);
+    if (edit->commit_length) {
+        size_t sent;
+        char *bytes = term_paste_bytes(edit->commit, edit->commit_length, 0, &sent);
+        scroll_view(terminal, 0);
+        if (bytes && send_bytes(terminal, bytes, sent) == 0)
+            gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
+        free(bytes);
+    }
+    gui_window_redraw(terminal->window);
 }
 
 /* Ctrl+Shift+C and V (Ctrl+C belongs to the program), Ctrl+Insert, Shift+Insert. */
@@ -499,12 +546,14 @@ int main(int argc, char **argv)
     if (gui_chrome_open(&terminal.chrome, font_dir, terminal.default_title) || !terminal.mono)
         return fail("fonts");
     term_view_init(&terminal.view, &terminal.chrome, terminal.mono, cols, rows);
+    terminal.view.preedit = &terminal.preedit;
     terminal.drawn_rows = calloc((size_t)rows, sizeof(*terminal.drawn_rows));
     if (!terminal.drawn_rows)
         return fail("memory");
     gui_window_handlers handlers = {.draw = draw, .key = key, .ready = ready, .presented = presented,
                                     .close = close_request, .focus = focus, .pointer_button = pointer_button,
-                                    .pointer_motion = pointer_motion, .wheel = wheel, .paste = paste};
+                                    .pointer_motion = pointer_motion, .wheel = wheel, .paste = paste,
+                                    .text_state = text_state, .text_edit = text_edit};
     terminal.window = gui_window_open(terminal.default_title, "org.obfuscationos.terminal", terminal.view.width,
                                       terminal.view.height, &handlers, &terminal);
     if (!terminal.window)

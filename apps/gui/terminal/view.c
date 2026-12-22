@@ -52,6 +52,41 @@ void term_view_cell(const term_view *view, int x, int y, int *row, int *cell, in
         *edge = view->cols;
 }
 
+/* What the input method composes, over the cells from the cursor on; moved
+ * left when the row ends first, and cut at its front when it is longer. */
+static void draw_preedit(const term_view *view, const vt *term, gui_canvas *canvas, int origin_x, int origin_y)
+{
+    const gui_preedit *preedit = view->preedit;
+    int total = 0;
+    uint32_t codepoint;
+    for (size_t at = 0; at < preedit->length;) {
+        at += gui_utf8_next(preedit->text + at, preedit->length - at, &codepoint);
+        int width = gui_wcwidth(codepoint);
+        total += width > 0 ? width : 0;
+    }
+    int col = term->x + total < view->cols ? term->x : view->cols - 1 - total;
+    int y = origin_y + term->y * view->cell_height;
+    for (size_t at = 0; at <= preedit->length;) {
+        if (preedit->begin >= 0 && (size_t)preedit->begin == at && col >= 0)
+            gui_fill(canvas, origin_x + col * view->cell_width, y, 2, view->cell_height, OK_THEME_GAMBOGE);
+        if (at == preedit->length)
+            break;
+        at += gui_utf8_next(preedit->text + at, preedit->length - at, &codepoint);
+        int width = gui_wcwidth(codepoint);
+        if (width <= 0)
+            continue;
+        if (col >= 0) {
+            int x = origin_x + col * view->cell_width, wide = width * view->cell_width;
+            /* The caret before it keeps its two pixels. */
+            int caret = preedit->begin >= 0 && x > origin_x ? 2 : 0;
+            gui_fill(canvas, x + caret, y, wide - caret, view->cell_height, DEFAULT_BG);
+            gui_draw_codepoint(canvas, view->mono, x, y + view->ascent, wide, codepoint, DEFAULT_FG);
+            gui_fill(canvas, x, y + view->cell_height - 1, wide, 1, DEFAULT_FG);
+        }
+        col += width;
+    }
+}
+
 void term_view_draw(const term_view *view, const vt *term, int scrollback, const term_select *select,
                     gui_canvas *canvas, const char *title)
 {
@@ -96,6 +131,8 @@ void term_view_draw(const term_view *view, const vt *term, int scrollback, const
         int x = origin_x + (term->x - 1) * view->cell_width, y = origin_y + term->y * view->cell_height;
         gui_frame(canvas, x, y, 2 * view->cell_width, view->cell_height, 1, OK_THEME_GAMBOGE);
     }
+    if (scrollback == 0 && view->preedit && view->preedit->length)
+        draw_preedit(view, term, canvas, origin_x, origin_y);
     if (view->chrome)
         gui_chrome_draw(view->chrome, canvas, view->width, view->height, title);
     else

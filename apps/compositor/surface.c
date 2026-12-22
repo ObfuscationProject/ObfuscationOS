@@ -13,6 +13,7 @@
 #include <unistd.h>
 
 #include "compositor.h"
+#include "text_input.h"
 #include "ok-shell-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -425,6 +426,8 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
         comp_surface_map_children(surface->sub->parent);
     if (surface->role == COMP_ROLE_CURSOR)
         comp_cursor_changed(server);
+    if (surface->role == COMP_ROLE_INPUT_POPUP)
+        comp_input_popup_commit(surface);
     if (!wl_list_empty(&surface->frames))
         comp_schedule_repaint(server);
 }
@@ -479,6 +482,8 @@ static void surface_resource_destroyed(struct wl_resource *resource)
         comp_xdg_surface_destroyed(surface);
     if (surface->layer)
         comp_layer_surface_destroyed(surface);
+    if (surface->role == COMP_ROLE_INPUT_POPUP)
+        comp_input_popup_surface_gone(surface);
     /* Popups it was the parent of stay unparented. */
     struct comp_surface *other;
     wl_list_for_each(other, &server->surfaces, link)

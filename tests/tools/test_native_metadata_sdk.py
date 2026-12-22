@@ -85,8 +85,8 @@ class NativeMetadataSdkTests(unittest.TestCase):
                 self.rehash(self.uapi)
                 with self.subTest(macro=name, replacement=replacement):
                     self.refused()
-        for old in (11, 12, 13, 14, 15, 16, 17, 19):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 18', f'MINOR {old}'))
+        for old in (11, 12, 13, 14, 15, 16, 17, 18, 20):
+            self.uapi.write_text(self.good_uapi.replace('MINOR 19', f'MINOR {old}'))
             self.rehash(self.uapi)
             with self.subTest(minor=old):
                 self.refused()

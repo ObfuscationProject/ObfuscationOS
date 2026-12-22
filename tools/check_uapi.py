@@ -6,7 +6,7 @@ from pathlib import Path
 
 EXPECTED_DEFINES = {
     "OK_UAPI_VERSION_MAJOR": 0,
-    "OK_UAPI_VERSION_MINOR": 18,
+    "OK_UAPI_VERSION_MINOR": 19,
     "OK_UAPI_VERSION_PATCH": 0,
     "OK_MAP_FIXED": 0x10,
     "OK_SYS_READ": 0,
