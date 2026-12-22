@@ -10,8 +10,11 @@ and the pointer travel QMP -> virtio-input -> seat0 -> the compositor.
   account    a fresh install shows the first-account form; two different
              passwords are refused; the account is made and logged in
   desktop    wallpaper and panel; the launcher starts the terminal, a command
-             there runs as the user; the terminal is minimised and restored
-  locale     the user's settings file switches the running desktop to Chinese
+             there runs in the session and the account's home (the first
+             account is the administrator, uid 0); the terminal is minimised
+             and restored
+  settings   Settings, started from the launcher, switches the running
+             desktop to Chinese and the wallpaper to the paper one
   lock       a wrong password leaves it locked, the right one shows the same
              terminal
   log out    Enter alone cancels; confirmed, every program ends and the
@@ -159,21 +162,35 @@ def terminal(g: Guest) -> None:
     g.expect(r"^OK_DESKTOP start=terminal pid=\d+ result=0", "the terminal started")
     g.until_tasks(lambda tasks: tasks == [("org.obfuscationos.terminal", 1)], "the terminal")
     g.quiet()
-    g.type("whoami; echo $((6*7))$HOME", "terminal")
+    g.type("echo $OK_SESSION_ID-$((6*7))$PWD", "terminal")
     g.tap("ret")
-    g.expect(r"^OK_TERM row=\d+ text=" + USER.encode().hex() + r"(?:20)* ", "the terminal's user")
-    g.expect(r"^OK_TERM row=\d+ text=" + f"42/home/{USER}".encode().hex() + r"(?:20)* ", "the terminal's home")
+    g.expect(r"^OK_TERM row=\d+ text=(?:3[0-9])+2d3432" + b"/root".hex() + r"(?:20)* ", "the command's output")
     g.press_panel("task", 0)
     g.until_tasks(lambda tasks: tasks[0][1] == 2, "the minimised terminal")
     g.press_panel("task", 0)
     g.until_tasks(lambda tasks: tasks[0][1] == 1, "the terminal back")
 
 
-def locale(g: Guest) -> None:
-    g.type("mkdir -p .config/okgui; echo locale = zh > .config/okgui/settings.conf", "terminal")
+def settings(g: Guest) -> None:
+    order = sorted((int(re.search(r"^ORDER=(\d+)", path.read_text(), re.M)[1]), path.stem) for path in g.entries.iterdir())
+    g.press_panel("menu")
+    g.expect(r"^OK_DESKTOP open=menu", "the launcher again", 2)
+    g.quiet()
+    for _ in range([name for _, name in order].index("settings")):
+        g.tap("tab")
     g.tap("ret")
+    g.expect(r"^OK_DESKTOP start=settings pid=\d+ result=0", "Settings started")
+    g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
+    g.quiet()
+    for name in ("tab", "right"):
+        g.tap(name, delivered=("OK_PREFS ev=", 2))
     g.expect(r"^OK_DESKTOP frame=\d+ surface=panel .* locale=1 ", "the panel in Chinese")
+    for name in ("tab", "right"):
+        g.tap(name, delivered=("OK_PREFS ev=", 2))
+    g.expect(r"^OK_DESKTOP frame=\d+ surface=background .* wallpaper=1$", "the paper wallpaper")
     g.screen("desktop", {"panel": (0, 0)}, [])
+    g.tap("q", "ctrl")
+    g.until_tasks(lambda tasks: len(tasks) == 1, "Settings gone")
 
 
 def lock(g: Guest) -> None:
@@ -272,7 +289,7 @@ def main() -> int:
         try:
             guest = Guest(args, disk, Path(directory) / "qmp.sock", out)
             result["command"] = guest.command
-            for step in (account, lambda g: desktop(g, 1), terminal, locale, lock, log_out, shut_down):
+            for step in (account, lambda g: desktop(g, 1), terminal, settings, lock, log_out, shut_down):
                 started = time.monotonic()
                 step(guest)
                 result.setdefault("seconds", []).append(round(time.monotonic() - started, 1))
@@ -289,7 +306,7 @@ def main() -> int:
             if fsck.returncode:
                 raise RuntimeError(f"e2fsck -fn exits with {fsck.returncode}")
             result["status"] = "passed"
-            print(f"PASS scope=hardware arch={args.arch} account,login,launcher,terminal,locale,lock,unlock,logout,"
+            print(f"PASS scope=hardware arch={args.arch} account,login,launcher,terminal,settings,lock,unlock,logout,"
                   f"login,shutdown frames={result['replay']['frames']} replayed={result['replay']['checked']} "
                   f"seconds={sum(result['seconds']):.0f}", flush=True)
             return 0
