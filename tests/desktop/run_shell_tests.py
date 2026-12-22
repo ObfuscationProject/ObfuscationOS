@@ -310,9 +310,11 @@ class Session(shell.PanelDriver):
         time.sleep(0.015)
 
     def tap(self, name: str, modifier: str | None = None) -> None:
-        for key, down in ([(modifier, 1)] if modifier else []) + [(name, 1), (name, 0)] + \
-                ([(modifier, 0)] if modifier else []):
-            self.send(f"key {ds.EVDEV[key]} {down}")
+        # One write: a compositor that is slow between a press and its release
+        # lets the client repeat the key.
+        self.send("\n".join(f"key {ds.EVDEV[key]} {down}" for key, down in
+                            ([(modifier, 1)] if modifier else []) + [(name, 1), (name, 0)] +
+                            ([(modifier, 0)] if modifier else [])))
 
     def type(self, text: str) -> None:
         for name, shift in ds.key_strokes(text):

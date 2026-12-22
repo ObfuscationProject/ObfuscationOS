@@ -123,12 +123,10 @@ class Session:
 
     def tap(self, name: str, modifier: str | tuple[str, ...] | None = None) -> None:
         modifiers = (modifier,) if isinstance(modifier, str) else modifier or ()
-        for held in modifiers:
-            self.key(held, True)
-        self.key(name, True)
-        self.key(name, False)
-        for held in modifiers:
-            self.key(held, False)
+        # One write: a compositor that is slow between a press and its release
+        # lets the client repeat the key.
+        edges = [(held, 1) for held in modifiers] + [(name, 1), (name, 0)] + [(held, 0) for held in modifiers]
+        os.write(self.keep, "".join(f"key {ds.EVDEV[key]} {down}\n" for key, down in edges).encode())
         time.sleep(0.02)
 
     def type(self, text: str) -> None:

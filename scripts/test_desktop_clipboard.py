@@ -302,6 +302,19 @@ def procps_session(guest: Guest) -> dict:
     return {"ps": ps, "free": free, "top": top, "uptime": uptime, "pidof": pidof}
 
 
+def check_kernel(view: str) -> None:
+    """The debug kernel's lock checks found nothing: /proc is read by calls
+    that run without the kernel lock."""
+    checks = re.findall(r"OK_SMP_KERNEL_CHECKS scope=hardware debug=1 (.*)\n", view)
+    if not checks:
+        raise RuntimeError("no OK_SMP_KERNEL_CHECKS record of a debug kernel")
+    failed = [field for field in checks[-1].split()
+              if re.fullmatch(r"\w+(?:asserts|violations|mismatch|timeouts|repairs)=[1-9]\d*", field)]
+    if failed or "OK_SMP_KERNEL_ASSERT" in view:
+        raise RuntimeError(f"kernel lock checks failed: {failed} "
+                           f"{sorted(set(re.findall(r'OK_SMP_KERNEL_ASSERT .*', view)))}")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
@@ -342,6 +355,7 @@ def main() -> int:
                 result["procps"] = procps_session(guest)
             result["clipboard"] = clipboard_session(guest, reference)
             result["tasks"] = runaway_session(guest, reference)
+            check_kernel(guest.view())
             guest.stop()  # a power cut: no shutdown, no sync
             guest = None
             content = subprocess.run(["debugfs", "-R", f"cat {DOCUMENT}", str(disk)], capture_output=True).stdout
