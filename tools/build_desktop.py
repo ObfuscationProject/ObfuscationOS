@@ -186,7 +186,9 @@ def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
     for mode, source, target in (("client-header", core, "wayland-client-protocol.h"),
                                  ("public-code", core, "wayland-protocol.c"),
                                  ("client-header", xdg, "xdg-shell-client-protocol.h"),
-                                 ("private-code", xdg, "xdg-shell-protocol.c")):
+                                 ("private-code", xdg, "xdg-shell-protocol.c"),
+                                 ("client-header", wl.OK_SHELL, "ok-shell-v1-client-protocol.h"),
+                                 ("private-code", wl.OK_SHELL, "ok-shell-v1-protocol.c")):
         run([str(scanner), "-s", mode, str(source), str(generated / target)])
     version = json.loads((ROOT / "ports/wayland/port.json").read_text())["version"]
     major, minor, micro = version.split(".")
@@ -215,7 +217,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     }
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
     core = builder.objects("okgui", GUI, gui_flags)
-    window = builder.objects("okgui-window", [GUI_WINDOW, generated / "xdg-shell-protocol.c"], gui_flags)
+    window = builder.objects("okgui-window", [GUI_WINDOW, generated / "xdg-shell-protocol.c",
+                                              generated / "ok-shell-v1-protocol.c"], gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
@@ -272,7 +275,7 @@ def source_hashes() -> dict:
     files = [*GUI, GUI_WINDOW, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, NAMES, *HEADERS, FONTSUBSET,
              *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
-             *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE,
+             *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in LIB_PORTS + FONT_PORTS]]
     return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}

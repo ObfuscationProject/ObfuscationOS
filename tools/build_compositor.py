@@ -82,7 +82,11 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "compat/xfree86", "keycodes/aliases", "keycodes/evdev", "symbols/inet", "symbols/keypad", "symbols/pc",
               "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
-COMPOSITOR = [ROOT / "apps/compositor" / name for name in ("main.c", "surface.c", "xdg.c", "seat.c")]
+COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
+    "main.c", "output.c", "launch.c", "surface.c", "window.c", "render.c", "xdg.c", "seat.c")]
+# The private shell protocol (docs/plans/DESKTOP_CONTRACT.md), generated for the
+# compositor here and for the toolkit by tools/build_desktop.py.
+OK_SHELL = ROOT / "protocols/ok-shell-v1.xml"
 SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
@@ -246,7 +250,10 @@ def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run)
                                  ("private-code", xdg, "xdg-shell-protocol.c"),
                                  ("server-header", decoration, "xdg-decoration-unstable-v1-server-protocol.h"),
                                  ("client-header", decoration, "xdg-decoration-unstable-v1-client-protocol.h"),
-                                 ("private-code", decoration, "xdg-decoration-unstable-v1-protocol.c")):
+                                 ("private-code", decoration, "xdg-decoration-unstable-v1-protocol.c"),
+                                 ("server-header", OK_SHELL, "ok-shell-v1-server-protocol.h"),
+                                 ("client-header", OK_SHELL, "ok-shell-v1-client-protocol.h"),
+                                 ("private-code", OK_SHELL, "ok-shell-v1-protocol.c")):
         run([str(scanner), "-s", mode, str(source), str(generated / target)])
     xkb = trees["libxkbcommon"]
     (generated / "xkbcommon").mkdir()
@@ -352,7 +359,8 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(xkb / "include"), "-I" + str(ROOT / "apps/compositor"),
                                             "-I" + str(ROOT / "apps/wlprobe")]
     protocols = [generated / "xdg-shell-protocol.c", generated / "xdg-decoration-unstable-v1-protocol.c"]
-    compositor = builder.objects("compositor", COMPOSITOR + protocols, app_flags)
+    compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"],
+                                 app_flags)
     compositor += builder.objects("backend", [backend], app_flags + backend_flags)
     wlprobe = builder.objects("wlprobe", WLPROBE + protocols, app_flags)
     wlgrow = builder.objects("wlgrow", WLGROW + [generated / "xdg-shell-protocol.c"], app_flags)
@@ -376,7 +384,8 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, *WLPROBE, *WLGROW, *APP_HEADERS, Path(__file__).resolve(),
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, *WLPROBE, *WLGROW, *APP_HEADERS, OK_SHELL,
+             Path(__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 

@@ -40,16 +40,12 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
-#include <fcntl.h>
 #include <signal.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
-#include <sys/socket.h>
 #include <sys/stat.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -94,129 +90,11 @@ static int fail(const char *step, int error)
     return 1;
 }
 
-/* wl_output, version 3: one output, the seat's display mode. */
-
-static void output_release(struct wl_client *client, struct wl_resource *resource)
-{
-    (void)client;
-    wl_resource_destroy(resource);
-}
-
-static const struct wl_output_interface output_implementation = {
-    .release = output_release,
-};
-
-static void bind_output(struct wl_client *client, void *data, uint32_t version, uint32_t id)
-{
-    struct comp_server *server = data;
-    struct wl_resource *resource = wl_resource_create(client, &wl_output_interface, version, id);
-    if (!resource) {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(resource, &output_implementation, server, NULL);
-    wl_output_send_geometry(resource, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN, "ObfuscationOS", server->output_name,
-                            WL_OUTPUT_TRANSFORM_NORMAL);
-    wl_output_send_mode(resource, WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED, (int32_t)server->width,
-                        (int32_t)server->height, (int32_t)server->refresh_mhz);
-    if (version >= WL_OUTPUT_SCALE_SINCE_VERSION)
-        wl_output_send_scale(resource, 1);
-    if (version >= WL_OUTPUT_DONE_SINCE_VERSION)
-        wl_output_send_done(resource);
-}
-
-/* SIGCHLD through libwayland's signalfd source: reap the client. */
-static int child_signal(int signal_number, void *data)
-{
-    (void)signal_number;
-    struct comp_server *server = data;
-    int status = 0;
-    pid_t pid;
-    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
-        comp_log("OK_COMPOSITOR sigchld=signalfd pid=%d status=%d\n", (int)pid, status);
-        if (pid == server->client_pid) {
-            server->client_status = status;
-            server->client_reaped = 1;
-            if (server->client_gone && server->exit_with_client)
-                server->quit = 1;
-        }
-    }
-    return 0;
-}
-
-static int reap_timeout(void *data)
-{
-    struct comp_server *server = data;
-    comp_log("OK_COMPOSITOR sigchld=timeout pid=%d\n", (int)server->client_pid);
-    server->quit = 1;
-    return 0;
-}
-
-/* A present whose vblank never came (timerfd source): carry on. */
-static int present_watchdog(void *data)
-{
-    struct comp_server *server = data;
-    if (server->present_pending) {
-        comp_log("OK_COMPOSITOR present=watchdog frame=%u\n", server->frame_serial);
-        server->present_pending = 0;
-        comp_schedule_repaint(server);
-    }
-    return 0;
-}
-
 void comp_revoked(struct comp_server *server)
 {
     comp_log("OK_COMPOSITOR revoked=pass\n");
     server->revoked = 1;
     server->quit = 1;
-}
-
-/* Session */
-
-static void client_destroyed(struct wl_listener *listener, void *data)
-{
-    (void)data;
-    struct comp_server *server = wl_container_of(listener, server, client_destroy);
-    comp_log("OK_COMPOSITOR client=disconnected pid=%d\n", (int)server->client_pid);
-    server->client = NULL;
-    server->client_gone = 1;
-    /* With --exit-with-client: once the signalfd source reaped it, or after 3 s. */
-    if (server->exit_with_client) {
-        if (server->client_reaped)
-            server->quit = 1;
-        else
-            wl_event_source_timer_update(server->reap_timeout, 3000);
-    }
-}
-
-static void client_created(struct wl_listener *listener, void *data)
-{
-    struct comp_server *server = wl_container_of(listener, server, client_destroy);
-    struct wl_client *client = data;
-    pid_t pid = 0;
-    wl_client_get_credentials(client, &pid, NULL, NULL);
-    if (server->client || pid != server->client_pid)
-        return;
-    server->client = client;
-    wl_list_remove(&listener->link);
-    server->client_destroy.notify = client_destroyed;
-    wl_client_add_destroy_listener(client, &server->client_destroy);
-    comp_log("OK_COMPOSITOR client=connected pid=%d\n", (int)pid);
-}
-
-static pid_t spawn_client(char **argv)
-{
-    pid_t pid = fork();
-    if (pid == 0) {
-        sigset_t none;
-        sigemptyset(&none);
-        sigprocmask(SIG_SETMASK, &none, NULL);
-        signal(SIGPIPE, SIG_DFL);
-        execv(argv[0], argv);
-        comp_log("OK_COMPOSITOR fail=client-exec errno=%d\n", errno);
-        _exit(127);
-    }
-    return pid;
 }
 
 struct options {
@@ -321,27 +199,17 @@ int main(int argc, char **argv)
     if (wl_display_init_shm(server.display) != 0)
         return fail("shm-init", errno);
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
-        comp_seat_init(&server) || !wl_global_create(server.display, &wl_output_interface, 3, &server, bind_output))
+        comp_seat_init(&server) || comp_output_init(&server))
         return fail("globals", ENOMEM);
-    /* libwayland's signal source is a signalfd, its timer a timerfd. */
-    server.sigchld_source = wl_event_loop_add_signal(server.loop, SIGCHLD, child_signal, &server);
-    if (!server.sigchld_source)
-        return fail("sigchld-source", errno);
-    server.present_watchdog = wl_event_loop_add_timer(server.loop, present_watchdog, &server);
-    server.reap_timeout = wl_event_loop_add_timer(server.loop, reap_timeout, &server);
-    if (!server.present_watchdog || !server.reap_timeout)
-        return fail("timer-source", errno);
+    if (comp_launch_init(&server) != 0)
+        return fail("child-sources", errno);
     if (wl_display_add_socket(server.display, options.socket_name) != 0)
         return fail("add-socket", errno);
     comp_log("OK_COMPOSITOR ready socket=%s/%s output=%s mode=%ux%u devices=%u\n", options.runtime_dir,
              options.socket_name, server.output_name, server.width, server.height, server.device_count);
     if (options.client_argv) {
-        server.client_destroy.notify = client_created;
-        wl_display_add_client_created_listener(server.display, &server.client_destroy);
-        server.client_pid = spawn_client(options.client_argv);
-        if (server.client_pid < 0)
+        if (comp_launch_client(&server, options.client_argv) != 0)
             return fail("client-fork", errno);
-        comp_log("OK_COMPOSITOR client=spawned pid=%d\n", (int)server.client_pid);
     }
     /* The first frame: the background, before any client maps. */
     comp_damage_rect(&server, 0, 0, (int)server.width, (int)server.height);
@@ -359,21 +227,7 @@ int main(int argc, char **argv)
             break;
         }
     }
-    int client_exit = -1;
-    if (server.client_pid > 0) {
-        if (server.client)
-            wl_client_destroy(server.client);
-        int status = server.client_status;
-        if (!server.client_reaped) {
-            pid_t reaped;
-            do {
-                reaped = waitpid(server.client_pid, &status, 0);
-            } while (reaped < 0 && errno == EINTR);
-            if (reaped != server.client_pid)
-                status = 128 << 8;
-        }
-        client_exit = WIFEXITED(status) ? WEXITSTATUS(status) : 128;
-    }
+    int client_exit = comp_launch_finish(&server);
     wl_display_destroy_clients(server.display);
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
