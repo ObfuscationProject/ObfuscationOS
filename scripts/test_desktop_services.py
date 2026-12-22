@@ -170,7 +170,7 @@ def main() -> int:
             start = len(guest.serial)
             guest.ask(by, f'LOCK id={session}', 'OK')
             locked = guest.view(start)
-            if locked.index(f'control OKCOMP1 LOCK id={session}') > locked.index('reply OKSESS1 OK'):
+            if locked.index(f'control OKCOMP1 LOCK id={session}') > locked.index('name=session-stand-in reply OKSESS1 OK'):
                 raise RuntimeError('LOCK was answered before the compositor confirmed it')
             return greeter(start, 'lock', session, user)
 
