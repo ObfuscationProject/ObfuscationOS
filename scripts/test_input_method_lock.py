@@ -48,7 +48,7 @@ ENVIRONMENT = "export WAYLAND_DISPLAY=$1 XDG_RUNTIME_DIR=/run HOME=/root\n"
 SCRIPTS = {
     "/bin/gate-editor": ENVIRONMENT + f"/bin/wlime --trace --learned - &\necho $! > /tmp/wlime.pid\n"
                                       f"exec /bin/wledit {DOCUMENT}\n",
-    "/bin/gate-hostile": ENVIRONMENT + """kill $(cat /tmp/wlime.pid)
+    "/bin/gate-hostile": ENVIRONMENT + """/bin/text_client --end $(cat /tmp/wlime.pid)
 sleep 2
 {
 echo grab; echo keyboard; echo keymap
@@ -168,13 +168,11 @@ def engine(peer: Guest, display: str) -> dict:
     peer.wait(r"OK_IME mode=chinese\n", "Chinese")
     tap(peer, "n", r"OK_COMPOSITOR input_popup=mapped ")
     peer.act()
+    peer.key("i", True)  # composed, and repeating until Shift goes down
+    peer.wait(r"OK_IME ev=\d+ key=23 mods=\d+ pressed=1\n", "a key held in the grab")
     peer.key("shift", True)
     peer.wait(r"OK_IME ev=\d+ key=42 mods=\d+ pressed=1\n", "Shift held in the grab")
-    peer.key("i", True)
-    peer.wait(r"OK_IME ev=\d+ key=23 mods=\d+ pressed=1\n", "a key held in the grab")
-    quiet(peer, 1.0)
 
-    peer.act()
     peer.ctl_send("LOCK id=1")
     peer.wait(r"reply=OKCOMP1 OK\n", "the lock's answer")
     peer.wait(r"OK_COMPOSITOR input_popup=unmapped ", "the candidate window gone")

@@ -6,6 +6,7 @@
  *
  *   text_client NAME WIDTH HEIGHT    an application: a toplevel, one text input
  *   text_client NAME engine          an input-method engine
+ *   text_client --end PID            SIGTERM for PID (the guest's shell has no kill)
  *
  * Application commands:
  *   enable PURPOSE HINT X Y W H CURSOR ANCHOR TEXT   enable, set all state, commit
@@ -291,6 +292,8 @@ static int command(const char *line)
 
 int main(int argc, char **argv)
 {
+    if (argc == 3 && !strcmp(argv[1], "--end"))
+        return kill((pid_t)atoi(argv[2]), SIGTERM) != 0;
     app.engine = argc == 3 && !strcmp(argv[2], "engine");
     if (argc != 4 && !app.engine)
         return 2;
