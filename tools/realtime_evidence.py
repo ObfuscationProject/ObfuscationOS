@@ -3,7 +3,13 @@ import calendar
 import datetime
 import re
 
-POSITIVE = {"aarch64", "arm32", "rv64", "rv32"}
+POSITIVE = {"aarch64", "arm32", "rv64", "rv32", "i386", "x86_64", "mips", "mips64"}
+# Profiles whose long, and so whose native legacy seconds, are 32 bits wide, and
+# those whose Linux ABI also declares the 32-bit clock_gettime.
+NARROW_NATIVE = {"arm32", "rv32", "i386", "mips"}
+NARROW_LINUX = {"arm32", "i386", "mips"}
+# Malta names no century register: its clock stands for 1970..2069 only.
+WINDOWED = {"mips", "mips64"}
 
 
 def fixture_seconds(value):
@@ -19,6 +25,8 @@ def fixture_seconds(value):
 def validate_realtime(serial, arch, fixture):
     expected = fixture_seconds(fixture)
     positive = arch in POSITIVE
+    if arch in WINDOWED and int(fixture[:4]) >= 2070:
+        raise ValueError("RTC fixture is outside the board's 1970..2069 window")
     summary = {"fixture": fixture, "oracle_seconds": expected,
                "capability": "available" if positive else "unavailable", "personalities": {}}
     offsets = []
@@ -39,10 +47,10 @@ def validate_realtime(serial, arch, fixture):
         if not positive:
             wanted = "capability=unavailable errors=pass copies=unchanged monotonic=pass"
         elif personality == "NATIVE":
-            legacy = "overflow" if arch in ("arm32", "rv32") and expected > 2147483647 else "pass"
+            legacy = "overflow" if arch in NARROW_NATIVE and expected > 2147483647 else "pass"
             wanted = "capability=available legacy=" + legacy + " copies=pass sleep=pass"
         else:
-            legacy = ("overflow" if expected > 2147483647 else "pass") if arch == "arm32" else "not-declared"
+            legacy = ("overflow" if expected > 2147483647 else "pass") if arch in NARROW_LINUX else "not-declared"
             wanted = "capability=available wrappers=pass legacy=" + legacy + " copies=pass sleep=pass"
         if any(value != wanted for items in roles.values() for value in items):
             raise ValueError("realtime capability or legacy-width claim differs from profile")

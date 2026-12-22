@@ -9,7 +9,7 @@ from realtime_evidence import fixture_seconds, validate_realtime
 
 def serial(arch='arm32', fixture='2040-01-01T00:00:00'):
     seconds = fixture_seconds(fixture)
-    positive = arch in ('arm32', 'aarch64', 'rv32', 'rv64')
+    positive = arch not in ('loongarch64', 'ppc')
     lines = []
     for personality, repeats in (('NATIVE', 1), ('MUSL', 2)):
         for _ in range(repeats):
@@ -19,11 +19,11 @@ def serial(arch='arm32', fixture='2040-01-01T00:00:00'):
                     lines.append(f'{prefix}_SAMPLE role={role} seconds={seconds + 1} nanoseconds=100 monotonic_seconds=1 monotonic_nanoseconds=100')
                     legacy = 'overflow' if seconds > 2147483647 else 'pass'
                     if personality == 'NATIVE':
-                        if arch not in ('arm32', 'rv32'):
+                        if arch not in ('arm32', 'rv32', 'i386', 'mips'):
                             legacy = 'pass'
                         claim = 'capability=available legacy=' + legacy
                     else:
-                        if arch != 'arm32':
+                        if arch not in ('arm32', 'i386', 'mips'):
                             legacy = 'not-declared'
                         claim = 'capability=available wrappers=pass legacy=' + legacy
                     claim += ' copies=pass sleep=pass'
@@ -78,7 +78,14 @@ class RealtimeEvidenceTests(unittest.TestCase):
     def test_unavailable_source_cannot_publish_samples(self):
         sample = serial().splitlines(keepends=True)[0]
         with self.assertRaises(ValueError):
-            validate_realtime(serial('x86_64') + sample, 'x86_64', '2040-01-01T00:00:00')
+            validate_realtime(serial('ppc') + sample, 'ppc', '2040-01-01T00:00:00')
+
+    def test_malta_window_refuses_later_fixtures(self):
+        fixture = '2070-01-01T00:00:00'
+        validate_realtime(serial('x86_64', fixture), 'x86_64', fixture)
+        for arch in ('mips', 'mips64'):
+            with self.assertRaisesRegex(ValueError, 'window'):
+                validate_realtime(serial(arch, fixture), arch, fixture)
 
 
 if __name__ == '__main__':
