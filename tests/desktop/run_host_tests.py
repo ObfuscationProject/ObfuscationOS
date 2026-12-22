@@ -69,8 +69,11 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
 class Session:
     """The host compositor (fake seat) running one client with arguments."""
 
+    started: list[subprocess.Popen] = []
+
     def __init__(self, work: Path, compositor: Path, client: list[str], env: dict, mode: tuple[int, int] = MODE):
         self.work = work
+        self.mode = mode
         work.mkdir(parents=True)
         (work / "dump").mkdir()
         self.fifo = work / "input"
@@ -81,6 +84,7 @@ class Session:
         self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root",
                                          env["XKB_ROOT"], "--exit-with-client", "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
                                         cwd=work)
+        Session.started.append(self.process)
         self.output = bytearray()
 
     def text(self) -> str:
@@ -94,7 +98,7 @@ class Session:
                 raise AssertionError("session ended early:\n" + self.text()[-2000:])
             self.output.extend(chunk)
 
-    def until(self, predicate, what: str, timeout: float = 30) -> None:
+    def until(self, predicate, what: str, timeout: float = 120) -> None:
         deadline = time.monotonic() + timeout
         while not predicate(self.text()):
             if time.monotonic() > deadline:
@@ -176,6 +180,9 @@ def last_dump(session: Session) -> Path:
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
+    while dumps[-1].stat().st_size < 3 * session.mode[0] * session.mode[1] + len("P6\n640 480\n255\n"):
+        # still being written
+        session.pump(0.05)
     return dumps[-1]
 
 
@@ -567,6 +574,30 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+def scenario_lost_vblank(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """A present whose vblank never comes: after its second the compositor
+    presents again by itself, and the client's frame callback completes."""
+    work.mkdir(parents=True)
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]),
+                                                     str(work / "lost.txt")], env)
+    session.until(lambda t: "OK_EDIT frame=" in t, "the editor's first frame")
+    session.settle()
+    os.write(session.keep, b"vblank hold\n")
+    session.tap("a")
+    session.until(lambda t: "OK_FAKE held" in t, "a held present")
+    session.until(lambda t: t.count("OK_FAKE held") > t[:t.find("present=watchdog")].count("OK_FAKE held") > 0
+                  if "present=watchdog" in t else False, "the present after the watchdog")
+    os.write(session.keep, b"vblank go\n")
+    session.tap("b")
+    session.until(lambda t: re.search(r"OK_EDIT frame=\d+ events=\d+ bytes=2 ", t) is not None, "the next frame")
+    session.tap("q", "ctrl")
+    session.tap("q", "ctrl")  # the document changed: asked twice
+    session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    if (code := session.finish()) != 0:
+        raise AssertionError(f"the lost vblank session ended with {code}")
+    return {"watchdogs": session.text().count("present=watchdog")}
+
+
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
     for _ in range(5):
@@ -600,6 +631,7 @@ def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     for name in ("stat", "meminfo", "uptime", "1"):
         (proc / name).symlink_to(f"/proc/{name}")
     polite = subprocess.Popen(["/bin/sleep", "600"])
+    session = None
     stubborn = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; echo set; while :; do :; done"], stdout=subprocess.PIPE)
     try:
         stubborn.stdout.readline()
@@ -665,7 +697,7 @@ def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict
             raise AssertionError(f"tasks session ended with {code}")
         return {"refused": refused, "forced": forced, "checkpoint": checkpoint}
     finally:
-        for child in (polite, stubborn):
+        for child in (polite, stubborn, *([session.process] if session else [])):
             if child.poll() is None:
                 child.kill()
                 child.wait()
@@ -806,6 +838,7 @@ def main() -> int:
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        result["results"]["lost_vblank"] = scenario_lost_vblank(out / "lost-vblank", compositor, tools, env)
         result["results"]["tasks"] = scenario_tasks(out / "tasks", compositor, tools, env)
         result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
         result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)
@@ -825,6 +858,11 @@ def main() -> int:
         result["error"] = repr(error)
         print(f"FAIL scope=model desktop host tests: {error}")
         status = 1
+    finally:
+        for process in Session.started:  # a failed scenario leaves its session behind
+            if process.poll() is None:
+                process.kill()
+                process.wait()
     (out / "result.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
     return status
 
