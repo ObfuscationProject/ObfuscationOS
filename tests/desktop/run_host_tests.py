@@ -507,11 +507,11 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     session.type("stty echo\n")
     # The document would exceed its limit: refused, unchanged.
     session.click(*where.corner(where.editor))
-    for _ in range(3):
+    for count in range(1, 4):  # one at a time: a new request replaces one still unanswered
         session.tap("end", "ctrl")
         session.tap("v", "ctrl")
-    session.until(lambda t: len(re.findall(rf"OK_EDIT ev=\d+ paste=- bytes={len(content)} ", t)) == 3,
-                  "three large pastes in the editor")
+        session.until(lambda t: len(re.findall(rf"OK_EDIT ev=\d+ paste=- bytes={len(content)} ", t)) == count,
+                      f"large paste {count} in the editor")
     session.settle()
     sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
     if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
