@@ -171,15 +171,20 @@ def terminal(g: Guest) -> None:
     g.until_tasks(lambda tasks: tasks[0][1] == 1, "the terminal back")
 
 
-def settings(g: Guest) -> None:
+def launch(g: Guest, name: str, menus: int) -> None:
+    """From the launcher, open for the `menus`th time, with the keyboard."""
     order = sorted((int(re.search(r"^ORDER=(\d+)", path.read_text(), re.M)[1]), path.stem) for path in g.entries.iterdir())
     g.press_panel("menu")
-    g.expect(r"^OK_DESKTOP open=menu", "the launcher again", 2)
+    g.expect(r"^OK_DESKTOP open=menu", "the launcher again", menus)
     g.quiet()
-    for _ in range([name for _, name in order].index("settings")):
+    for _ in range([entry for _, entry in order].index(name)):
         g.tap("tab")
     g.tap("ret")
-    g.expect(r"^OK_DESKTOP start=settings pid=\d+ result=0", "Settings started")
+    g.expect(rf"^OK_DESKTOP start={name} pid=\d+ result=0", f"{name} started")
+
+
+def settings(g: Guest) -> None:
+    launch(g, "settings", 2)
     g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Settings")
     g.quiet()
     for name in ("tab", "right"):
@@ -191,6 +196,18 @@ def settings(g: Guest) -> None:
     g.screen("desktop", {"panel": (0, 0)}, [])
     g.tap("q", "ctrl")
     g.until_tasks(lambda tasks: len(tasks) == 1, "Settings gone")
+
+
+def files(g: Guest) -> None:
+    """A program started after the change speaks the chosen language. Its
+    frames are scripts/test_desktop_apps.py's to check."""
+    launch(g, "files", 3)
+    g.expect(r"^OK_FILES ready .* language=1 ", "Files in Chinese")
+    g.until_tasks(lambda tasks: [state for _, state in tasks] == [0, 1], "Files")
+    g.quiet()
+    shell.write_png(g.screendump("files"), g.out / "files.png")
+    g.tap("q", "ctrl")
+    g.until_tasks(lambda tasks: len(tasks) == 1, "Files gone")
 
 
 def lock(g: Guest) -> None:
@@ -293,7 +310,7 @@ def main() -> int:
         try:
             guest = Guest(args, disk, Path(directory) / "qmp.sock", out)
             result["command"] = guest.command
-            for step in (account, lambda g: desktop(g, 1), terminal, settings, lock, log_out, shut_down):
+            for step in (account, lambda g: desktop(g, 1), terminal, settings, files, lock, log_out, shut_down):
                 started = time.monotonic()
                 step(guest)
                 result.setdefault("seconds", []).append(round(time.monotonic() - started, 1))
@@ -310,7 +327,7 @@ def main() -> int:
             if fsck.returncode:
                 raise RuntimeError(f"e2fsck -fn exits with {fsck.returncode}")
             result["status"] = "passed"
-            print(f"PASS scope=hardware arch={args.arch} account,login,launcher,terminal,settings,lock,unlock,logout,"
+            print(f"PASS scope=hardware arch={args.arch} account,login,launcher,terminal,settings,files,lock,unlock,logout,"
                   f"login,shutdown frames={result['replay']['frames']} replayed={result['replay']['checked']} "
                   f"seconds={sum(result['seconds']):.0f}", flush=True)
             return 0
