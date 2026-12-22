@@ -574,10 +574,16 @@ linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
   default root) and `feat/platform-power` (power-off and reset on all ten
   profiles: the power gate passes 10/10, QEMU exiting by itself and reboot
   booting the same disk); `tools/kernel_sdk.py` admits the backend names.
-- Remaining: login registering with sessiond, netd and the resolver in the
-  console-login product manifest, per-service output collection, the seat0
-  broker revoke, lease query and node access control, the devd event
-  channel, and the round-2 kernel branches merging.
+- Round 3 (`feat/ds-services`, paired with the kernel branch of that name): the
+  graphical session of [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md).
+  `sessiond` checks passwords in a child, starts the greeter and the desktop
+  with their credentials, locks, ends and shuts down; the console login
+  registers its session; the seat nodes belong to the `display` user; the
+  account stores have a writer lock; `config/services-desktop.conf` and
+  `xmake -b rootfs-desktop`. Gate: `scripts/test_desktop_services.py`.
+- Remaining: netd and the resolver in the console-login product manifest,
+  per-service output collection, the seat0 broker revoke and lease query, the
+  devd event channel.
 
 ## P4
 
