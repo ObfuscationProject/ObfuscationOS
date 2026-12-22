@@ -200,8 +200,8 @@ def lock(g: Guest) -> None:
     g.quiet()
     g.tap("ret")
     g.expect(r"^OK_DESKTOP request=lock result=ok", "the lock")
-    g.expect(r"mode=lock message=none", "the lock screen")
-    g.screen("lock", {"greeter": (0, 0)}, [f"users {USER}", f"lock {USER}", "dots 0 0"])
+    g.expect(r"mode=lock message=none .* locale=1 .* wallpaper=1 ", "the lock screen in the chosen language and wallpaper")
+    g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
     g.secret(WRONG)
     g.tap("ret")
     g.expect(r"mode=lock message=denied", "a wrong password refused")
@@ -279,7 +279,9 @@ def main() -> int:
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
-    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=")
+    # A request that never reached sessiond would leave the gate waiting for
+    # an answer until its time limit.
+    apps.FAILURES += (b"OK_GREETER fail=", b"OK_DESKTOP fail=", b"result=errno=")
     result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "rootfs_sha256": ds.sha256_file(args.rootfs), "kernel_sha256": ds.sha256_file(args.kernel)}
     guest = None

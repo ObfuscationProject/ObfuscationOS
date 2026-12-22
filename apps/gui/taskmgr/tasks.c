@@ -161,7 +161,8 @@ static const char *refusal(const tasks_row *row)
         return gui_text("runs the system; use Shut down instead", "是系统本身，请改用关机");
     if (row->state == 'Z')
         return gui_text("has already ended", "已经结束");
-    return row->may ? NULL : gui_text("belongs to another user or the system", "属于其他用户或系统");
+    /* The kernel's own records have no memory and take no signal. */
+    return row->may && row->resident_kb ? NULL : gui_text("belongs to another user or the system", "属于其他用户或系统");
 }
 
 static void update(tasks_app *app)

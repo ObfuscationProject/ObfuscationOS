@@ -101,6 +101,8 @@ class Guest:
         if not chunk:
             raise RuntimeError(f"QEMU exited ({self.label})")
         self.serial.extend(chunk)
+        with (self.out / f"serial-{self.label}.log").open("ab") as log:  # to follow a run
+            log.write(chunk)
         for bad in FAILURES:
             if bad in self.serial:
                 line = self.serial[self.serial.index(bad):].split(b"\n")[0]

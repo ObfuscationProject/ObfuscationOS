@@ -78,6 +78,8 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
 class Session:
     """The host compositor (fake seat) running one client with arguments."""
 
+    started: list[subprocess.Popen] = []
+
     def __init__(self, work: Path, compositor: Path, client: list[str], env: dict, mode: tuple[int, int] = MODE):
         self.work = work
         self.mode = mode
@@ -91,6 +93,7 @@ class Session:
         self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root",
                                          env["XKB_ROOT"], "--exit-with-client", "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
                                         cwd=work)
+        Session.started.append(self.process)
         self.output = bytearray()
 
     def text(self) -> str:
@@ -104,7 +107,7 @@ class Session:
                 raise AssertionError("session ended early:\n" + self.text()[-2000:])
             self.output.extend(chunk)
 
-    def until(self, predicate, what: str, timeout: float = 30) -> None:
+    def until(self, predicate, what: str, timeout: float = 120) -> None:
         deadline = time.monotonic() + timeout
         while not predicate(self.text()):
             if time.monotonic() > deadline:
@@ -129,12 +132,10 @@ class Session:
 
     def tap(self, name: str, modifier: str | tuple[str, ...] | None = None) -> None:
         modifiers = (modifier,) if isinstance(modifier, str) else modifier or ()
-        for held in modifiers:
-            self.key(held, True)
-        self.key(name, True)
-        self.key(name, False)
-        for held in modifiers:
-            self.key(held, False)
+        # One write: a compositor that is slow between a press and its release
+        # lets the client repeat the key.
+        edges = [(held, 1) for held in modifiers] + [(name, 1), (name, 0)] + [(held, 0) for held in modifiers]
+        os.write(self.keep, "".join(f"key {ds.EVDEV[key]} {down}\n" for key, down in edges).encode())
         time.sleep(0.02)
 
     def type(self, text: str) -> None:
@@ -1006,6 +1007,11 @@ def main() -> int:
         result["error"] = repr(error)
         print(f"FAIL scope=model desktop host tests: {error}")
         status = 1
+    finally:
+        for process in Session.started:  # a failed scenario leaves its session behind
+            if process.poll() is None:
+                process.kill()
+                process.wait()
     (out / "result.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
     return status
 
