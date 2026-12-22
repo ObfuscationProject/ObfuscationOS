@@ -143,9 +143,9 @@ writes one result into a pipe. A check that ends without a result is
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
-the lock, requires that no administrator exists: a console enrollment that
-was waiting for its password at the same time is refused by the store it
-finds changed. Secrets are cleared in the parent once the child has them and
+the lock, requires that no administrator exists. A console enrollment that
+was waiting at the same time looks again after each answer, says that the
+account exists and goes back to the login prompt. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
 ### Lifecycle
