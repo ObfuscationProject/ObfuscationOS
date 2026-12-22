@@ -341,6 +341,10 @@ void files_pointer_button(files_app *app, int x, int y, unsigned button, int pre
     sync_name(app);
 }
 
+void files_pointer_motion(files_app *app, int x, int y) { gui_ui_pointer_motion(&app->ui, x, y); }
+
+void files_paste(files_app *app, const char *text, size_t length) { gui_ui_paste(&app->ui, text, length); }
+
 void files_wheel(files_app *app, int x, int y, int steps)
 {
     gui_ui_wheel(&app->ui, x, y, steps);

@@ -19,6 +19,8 @@ void gui_ui_init(gui_ui *ui, gui_fontset *fonts)
     ui->fonts = fonts;
     ui->focus = -1;
     ui->menu_open = -1;
+    ui->drag = -1;
+    ui->paste_target = -1;
     ui->dirty = 1;
 }
 
@@ -58,6 +60,7 @@ int gui_set_text(gui_widget *widget, const char *text)
     widget->length = length;
     if (widget->caret > length)
         widget->caret = length;
+    widget->marked = 0;
     if (widget->ui)
         widget->ui->dirty = 1;
     return 0;
@@ -248,23 +251,70 @@ static void control_box(gui_canvas *canvas, const gui_widget *widget, int dx, in
             focused ? GUI_ACCENT : GUI_BORDER, focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL);
 }
 
+void gui_entry_selection(const gui_widget *entry, size_t *from, size_t *to)
+{
+    *from = *to = entry->caret;
+    if (!entry->marked)
+        return;
+    if (entry->mark < entry->caret)
+        *from = entry->mark;
+    else
+        *to = entry->mark;
+}
+
+/* What an entry shows: its text, or a password as one dot per cluster (the
+ * offsets of the caret and the selection follow). */
+#define DOT "\xe2\x80\xa2"
+static char *dots_for(const gui_widget *widget, size_t *length, size_t *caret, size_t *from, size_t *to)
+{
+    char *dots = malloc(widget->length * 3 + 1);
+    size_t used = 0, new_caret = 0, new_from = 0, new_to = 0;
+    if (!dots)
+        return NULL;
+    for (size_t offset = 0;; offset = gui_cluster_next(widget->text, widget->length, offset)) {
+        if (offset <= *caret)
+            new_caret = used;
+        if (offset <= *from)
+            new_from = used;
+        if (offset <= *to)
+            new_to = used;
+        if (offset >= widget->length)
+            break;
+        memcpy(dots + used, DOT, 3);
+        used += 3;
+    }
+    dots[used] = 0;
+    *length = used;
+    *caret = new_caret;
+    *from = new_from;
+    *to = new_to;
+    return dots;
+}
+
 static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int focused)
 {
     control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
     int inner = widget->width - 2 * PADDING;
-    int caret = gui_text_caret_x(ui->fonts, widget->text, widget->length, widget->caret);
+    size_t length = widget->length, at = widget->caret, from, to;
+    gui_entry_selection(widget, &from, &to);
+    char *dots = widget->secret ? dots_for(widget, &length, &at, &from, &to) : NULL;
+    if (widget->secret && !dots)
+        return;
+    const char *text = dots ? dots : widget->text;
+    int caret = gui_text_caret_x(ui->fonts, text, length, at);
     if (caret - widget->scroll_x > inner)
         widget->scroll_x = caret - inner;
     if (caret < widget->scroll_x)
         widget->scroll_x = caret;
     gui_canvas_clip(canvas, widget->x + PADDING, widget->y + 2, inner + 2, widget->height - 4);
     int baseline = baseline_in(ui, widget->y, widget->height);
-    gui_draw_text(canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, baseline, widget->text, widget->length,
-                  GUI_TEXT);
+    int top = baseline - gui_fontset_ascent(ui->fonts), line = gui_fontset_line_height(ui->fonts);
+    gui_draw_selected_text(canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, baseline, top, line, text,
+                           length, from, to, focused, 0);
     if (focused)
-        gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, baseline - gui_fontset_ascent(ui->fonts), 2,
-                 gui_fontset_line_height(ui->fonts), GUI_ACCENT);
+        gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, top, 2, line, GUI_ACCENT);
     gui_canvas_unclip(canvas);
+    free(dots);
 }
 
 static void draw_rows(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int focused, int menu)
@@ -458,69 +508,170 @@ static void focus_step(gui_ui *ui, int step)
     }
 }
 
-static size_t previous_boundary(const char *text, size_t offset)
+/* Replaces an entry's selection (or nothing at the caret) with text, cut at
+ * the entry's limit on a cluster boundary. */
+static void entry_replace(gui_widget *widget, const char *text, size_t length)
 {
-    while (offset > 0) {
-        --offset;
-        if (((unsigned char)text[offset] & 0xc0u) != 0x80u)
-            break;
+    size_t from, to;
+    gui_entry_selection(widget, &from, &to);
+    size_t kept = widget->length - (to - from);
+    if (length > GUI_ENTRY_LIMIT || kept + length > GUI_ENTRY_LIMIT)
+        length = kept < GUI_ENTRY_LIMIT ? gui_cluster_floor(text, length, GUI_ENTRY_LIMIT - kept) : 0;
+    if (kept + length + 1 > widget->capacity) {
+        size_t grown = (kept + length + 1) * 2;
+        char *next = realloc(widget->text, grown);
+        if (!next)
+            return;
+        widget->text = next;
+        widget->capacity = grown;
     }
-    return offset;
+    memmove(widget->text + from + length, widget->text + to, widget->length - to + 1);
+    memcpy(widget->text + from, text, length);
+    widget->length = kept + length;
+    widget->caret = from + length;
+    widget->marked = 0;
 }
 
-static size_t next_boundary(const char *text, size_t length, size_t offset)
+/* Moves the caret; with `extend` the selection follows it from where it
+ * was, else it ends. */
+static void entry_move(gui_widget *widget, size_t caret, int extend)
 {
-    uint32_t codepoint;
-    return offset < length ? offset + gui_utf8_next(text + offset, length - offset, &codepoint) : length;
+    if (extend && !widget->marked) {
+        widget->mark = widget->caret;
+        widget->marked = 1;
+    }
+    widget->caret = caret;
+    if (!extend || widget->mark == caret)
+        widget->marked = 0;
+}
+
+static int copy_text(gui_ui *ui, const char *text, size_t length)
+{
+    if (!length || !ui->clipboard.copy)
+        return 0;
+    ui->clipboard.copy(ui->clipboard.context, text, length);
+    return 1;
+}
+
+static int entry_command(gui_widget *widget, int command)
+{
+    size_t from, to;
+    gui_entry_selection(widget, &from, &to);
+    switch (command) {
+    case GUI_EDIT_ALL:
+        widget->mark = 0;
+        widget->caret = widget->length;
+        widget->marked = widget->length != 0;
+        return 1;
+    case GUI_EDIT_COPY:
+    case GUI_EDIT_CUT:
+        if (widget->secret)
+            return 1; /* a password never leaves its field */
+        copy_text(widget->ui, widget->text + from, to - from);
+        if (command == GUI_EDIT_CUT && from != to)
+            entry_replace(widget, "", 0);
+        return 1;
+    case GUI_EDIT_PASTE:
+        if (widget->ui->clipboard.paste) {
+            widget->ui->paste_target = index_of(widget->ui, widget);
+            widget->ui->clipboard.paste(widget->ui->clipboard.context);
+        }
+        return 1;
+    default:
+        return 0;
+    }
 }
 
 static int entry_key(gui_widget *widget, const gui_key *key)
 {
+    int command = gui_edit_command(key);
+    if (command)
+        return entry_command(widget, command);
+    int extend = (key->mods & GUI_MOD_SHIFT) != 0;
+    size_t from, to;
+    gui_entry_selection(widget, &from, &to);
     switch (key->sym) {
-    case GUI_KEY_CHAR: {
+    case GUI_KEY_CHAR:
         if (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))
             return 0;
-        size_t add_length = strlen(key->utf8);
-        if (widget->length + add_length + 1 > widget->capacity) {
-            size_t grown = (widget->length + add_length + 1) * 2;
-            char *next = realloc(widget->text, grown);
-            if (!next)
-                return 1;
-            widget->text = next;
-            widget->capacity = grown;
-        }
-        memmove(widget->text + widget->caret + add_length, widget->text + widget->caret,
-                widget->length - widget->caret + 1);
-        memcpy(widget->text + widget->caret, key->utf8, add_length);
-        widget->length += add_length;
-        widget->caret += add_length;
+        entry_replace(widget, key->utf8, strlen(key->utf8));
         return 1;
-    }
     case GUI_KEY_BACKSPACE:
-        if (widget->caret > 0) {
-            size_t start = previous_boundary(widget->text, widget->caret);
-            memmove(widget->text + start, widget->text + widget->caret, widget->length - widget->caret + 1);
-            widget->length -= widget->caret - start;
-            widget->caret = start;
-        }
-        return 1;
     case GUI_KEY_DELETE:
-        if (widget->caret < widget->length) {
-            size_t end = next_boundary(widget->text, widget->length, widget->caret);
-            memmove(widget->text + widget->caret, widget->text + end, widget->length - end + 1);
-            widget->length -= end - widget->caret;
+        if (from == to) {
+            /* Without a selection: the cluster before or after the caret. */
+            widget->mark = key->sym == GUI_KEY_DELETE
+                               ? gui_cluster_next(widget->text, widget->length, widget->caret)
+                               : gui_cluster_previous(widget->text, widget->length, widget->caret);
+            widget->marked = 1;
         }
+        entry_replace(widget, "", 0);
         return 1;
-    case GUI_KEY_LEFT: widget->caret = previous_boundary(widget->text, widget->caret); return 1;
-    case GUI_KEY_RIGHT: widget->caret = next_boundary(widget->text, widget->length, widget->caret); return 1;
-    case GUI_KEY_HOME: widget->caret = 0; return 1;
-    case GUI_KEY_END: widget->caret = widget->length; return 1;
+    case GUI_KEY_LEFT:
+        entry_move(widget, from != to && !extend ? from
+                           : gui_cluster_previous(widget->text, widget->length, widget->caret), extend);
+        return 1;
+    case GUI_KEY_RIGHT:
+        entry_move(widget, from != to && !extend ? to
+                           : gui_cluster_next(widget->text, widget->length, widget->caret), extend);
+        return 1;
+    case GUI_KEY_HOME: entry_move(widget, 0, extend); return 1;
+    case GUI_KEY_END: entry_move(widget, widget->length, extend); return 1;
     case GUI_KEY_ENTER:
         activate(widget->ui, widget, 0);
         return 1;
     default:
         return 0;
     }
+}
+
+/* The byte offset under a point of an entry. */
+static size_t entry_offset(gui_widget *widget, int x)
+{
+    int at = x - widget->x - PADDING + widget->scroll_x;
+    if (!widget->secret)
+        return gui_text_offset_at(widget->ui->fonts, widget->text, widget->length, at);
+    int step = gui_text_width(widget->ui->fonts, DOT DOT DOT DOT, 12);
+    int clusters = step > 0 && at > 0 ? (at * 4 + step / 2) / step : 0;
+    size_t offset = 0;
+    while (clusters-- > 0)
+        offset = gui_cluster_next(widget->text, widget->length, offset);
+    return offset;
+}
+
+static void entry_press(gui_widget *widget, int x, int clicks)
+{
+    size_t offset = entry_offset(widget, x);
+    widget->marked = 1;
+    widget->mark = widget->caret = offset;
+    if (clicks >= 3 || (clicks == 2 && widget->secret)) {
+        widget->mark = 0;
+        widget->caret = widget->length;
+    } else if (clicks == 2) {
+        gui_word_at(widget->text, widget->length, offset, &widget->mark, &widget->caret);
+    }
+}
+
+int gui_ui_paste(gui_ui *ui, const char *text, size_t length)
+{
+    gui_widget *widget = ui->paste_target >= 0 ? &ui->widgets[ui->paste_target] : NULL;
+    ui->paste_target = -1;
+    if (!widget)
+        return 0;
+    if (widget->kind == GUI_SCROLL && widget->content_paste) {
+        widget->content_paste(widget, text, length, widget->user);
+    } else if (widget->kind == GUI_ENTRY) {
+        size_t used;
+        char *clean = gui_clean_text(text, length, 1, &used);
+        if (!clean)
+            return 0;
+        entry_replace(widget, clean, used);
+        free(clean);
+    } else {
+        return 0;
+    }
+    ui->dirty = 1;
+    return 1;
 }
 
 static void keep_visible(gui_widget *widget, int rows)
@@ -631,12 +782,39 @@ static int inside(const gui_widget *widget, int x, int y)
            y < widget->y + widget->height;
 }
 
+int gui_ui_pointer_motion(gui_ui *ui, int x, int y)
+{
+    ui->pointer_x = x;
+    ui->pointer_y = y;
+    if (ui->drag < 0)
+        return 0;
+    gui_widget *widget = &ui->widgets[ui->drag];
+    if (widget->kind == GUI_ENTRY) {
+        if (widget->clicks > 1)
+            return 1; /* a double click's word stays selected */
+        widget->caret = entry_offset(widget, x);
+    } else if (widget->content_drag) {
+        widget->content_drag(widget, x - widget->x - 2, y - widget->y - 2 + widget->offset, widget->user);
+    }
+    ui->dirty = 1;
+    return 1;
+}
+
 int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed)
 {
     ui->pointer_x = x;
     ui->pointer_y = y;
     if (button != BTN_LEFT)
         return 0;
+    if (ui->drag >= 0) {
+        gui_widget *widget = &ui->widgets[ui->drag];
+        ui->drag = -1;
+        if (widget->kind == GUI_ENTRY && widget->mark == widget->caret)
+            widget->marked = 0;
+        ui->dirty = 1;
+        if (!pressed)
+            return 1;
+    }
     if (ui->menu_open >= 0) {
         gui_widget *menu = &ui->widgets[ui->menu_open];
         if (!pressed)
@@ -670,9 +848,11 @@ int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed
             }
             break;
         case GUI_ENTRY:
-            if (pressed)
-                widget->caret = gui_text_offset_at(ui->fonts, widget->text, widget->length,
-                                                   x - widget->x - PADDING + widget->scroll_x);
+            if (pressed) {
+                widget->clicks = pressed;
+                entry_press(widget, x, pressed);
+                ui->drag = index;
+            }
             break;
         case GUI_LIST:
             if (pressed) {
@@ -691,8 +871,12 @@ int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed
             }
             break;
         case GUI_SCROLL:
-            if (pressed && widget->content_click)
+            if (pressed && widget->content_click) {
+                widget->clicks = pressed;
                 widget->content_click(widget, x - widget->x - 2, y - widget->y - 2 + widget->offset, widget->user);
+                if (widget->content_drag)
+                    ui->drag = index;
+            }
             break;
         default:
             break;

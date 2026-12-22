@@ -481,19 +481,50 @@ int gui_text_caret_x(gui_fontset *fonts, const char *utf8, size_t length, size_t
 
 size_t gui_text_offset_at(gui_fontset *fonts, const char *utf8, size_t length, int x)
 {
+    gui_shaped shaped = {0};
+    if (gui_shape(fonts, utf8, length, &shaped)) {
+        gui_shaped_free(&shaped);
+        return 0;
+    }
+    /* The nearest pen position among the glyphs' cluster starts and the end
+     * (left-to-right runs, monotone clusters), the first of equals. */
     size_t best = 0;
     int best_distance = 1 << 30;
-    for (size_t offset = 0;;) {
-        int caret = gui_text_caret_x(fonts, utf8, length, offset);
+    for (size_t index = 0; index <= shaped.count; ++index) {
+        int end = index == shaped.count;
+        size_t offset = end ? length : shaped.glyphs[index].cluster;
+        if (!end && index && offset == shaped.glyphs[index - 1].cluster)
+            continue; /* a further glyph of the same cluster */
+        int caret = (int)(end ? (shaped.width + 63) >> 6 : round26(shaped.glyphs[index].pen));
         int distance = caret > x ? caret - x : x - caret;
         if (distance < best_distance) {
             best_distance = distance;
             best = offset;
         }
-        if (offset >= length)
-            break;
-        uint32_t codepoint;
-        offset += gui_utf8_next(utf8 + offset, length - offset, &codepoint);
     }
-    return best;
+    gui_shaped_free(&shaped);
+    return gui_cluster_floor(utf8, length, best);
+}
+
+void gui_draw_selected_text(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int top, int height,
+                            const char *utf8, size_t length, size_t from, size_t to, int focused, int newline)
+{
+    gui_draw_text(canvas, fonts, x, baseline, utf8, length, GUI_TEXT);
+    if (to > length)
+        to = length;
+    if (from >= to && !newline)
+        return;
+    int x0 = x + gui_text_caret_x(fonts, utf8, length, from), x1 = x + gui_text_caret_x(fonts, utf8, length, to);
+    if (newline)
+        x1 += height / 3;
+    gui_fill(canvas, x0, top, x1 - x0, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
+    /* The text again inside the box, so a cluster is never split in two
+     * colours and the shaping stays that of the whole line. */
+    gui_canvas clipped = *canvas;
+    if (clipped.clip_x0 < x0)
+        clipped.clip_x0 = x0;
+    if (clipped.clip_x1 > x1)
+        clipped.clip_x1 = x1;
+    if (clipped.clip_x0 < clipped.clip_x1)
+        gui_draw_text(&clipped, fonts, x, baseline, utf8, length, focused ? OK_THEME_PAPER_HI : GUI_TEXT);
 }

@@ -19,6 +19,7 @@
 #include "gui.h"
 #include "logs.h"
 #include "prefs.h"
+#include "select.h"
 #include "view.h"
 #include "vt.h"
 
@@ -291,6 +292,183 @@ static void test_widgets(gui_fontset *fonts)
     gui_ui_free(&ui);
 }
 
+/* ---- clusters, words, pasted text and selections ---- */
+
+#define ZHONG "\xe4\xb8\xad"
+#define WEN "\xe6\x96\x87"
+#define ACUTE "\xcc\x81"              /* U+0301 */
+#define FAMILY "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7" /* woman, ZWJ, girl */
+#define THUMB "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd" /* thumbs up, skin tone */
+#define FLAG_CN "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3"
+#define FLAG_JP "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5"
+
+static int word_is(const char *text, size_t offset, const char *expected)
+{
+    size_t from, to;
+    gui_word_at(text, strlen(text), offset, &from, &to);
+    return to - from == strlen(expected) && !memcmp(text + from, expected, to - from);
+}
+
+static int cleans_to(const char *text, size_t length, int single, const char *expected)
+{
+    size_t used;
+    char *clean = gui_clean_text(text, length, single, &used);
+    int same = clean && used == strlen(expected) && !strcmp(clean, expected);
+    free(clean);
+    return same;
+}
+
+static int command_of(uint32_t code, uint32_t mods)
+{
+    gui_key key;
+    gui_key_translate(code, mods, 1, &key);
+    return gui_edit_command(&key);
+}
+
+static void test_edit_helpers(void)
+{
+    const char *text = "e" ACUTE ZHONG FAMILY THUMB FLAG_CN FLAG_JP "\n" ACUTE "x";
+    size_t length = strlen(text), bounds[16], count = 0;
+    for (size_t offset = 0; offset < length && count < 16; offset = gui_cluster_next(text, length, offset))
+        bounds[count++] = offset;
+    CHECK(count == 9); /* e', zhong, family, thumb, two flags, newline, a lone mark, x */
+    CHECK(bounds[1] == 3 && bounds[2] == 6 && bounds[3] == 17 && bounds[4] == 25 && bounds[5] == 33 &&
+          bounds[6] == 41 && bounds[7] == 42 && bounds[8] == 44);
+    for (size_t index = 1; index < count; ++index) {
+        CHECK(gui_cluster_previous(text, length, bounds[index]) == bounds[index - 1]);
+        for (size_t offset = bounds[index - 1]; offset < bounds[index]; ++offset)
+            CHECK(gui_cluster_floor(text, length, offset) == bounds[index - 1]);
+    }
+    CHECK(gui_cluster_previous(text, length, 0) == 0 && gui_cluster_next(text, length, length) == length);
+    CHECK(gui_cluster_floor("\xff\xfe", 2, 1) == 1); /* bad bytes stand alone */
+
+    const char *words = "foo_1 bar," ZHONG WEN "\xe3\x80\x82" "next\n\nend";
+    CHECK(word_is(words, 1, "foo_1") && word_is(words, 5, " ") && word_is(words, 8, "bar") && word_is(words, 9, ","));
+    CHECK(word_is(words, 13, ZHONG WEN) && word_is(words, 16, "\xe3\x80\x82") && word_is(words, 20, "next"));
+    CHECK(word_is(words, 23, "next"));  /* behind the line's last word */
+    CHECK(word_is(words, 24, "") && word_is(words, strlen(words), "end") && word_is("", 0, ""));
+
+    CHECK(cleans_to("a\r\nb\rc\n", 7, 0, "a\nb\nc\n"));
+    CHECK(cleans_to("\xef\xbb\xbfx\x1b[31my\x7f\xc2\x9bz\tq", 16, 0, "x[31myz\tq"));
+    CHECK(cleans_to("a\0b\xff", 4, 0, "ab\xef\xbf\xbd"));
+    CHECK(cleans_to("one\ntwo\tthree\r\n", 15, 1, "one two three"));
+
+    CHECK(command_of(30, GUI_MOD_CTRL) == GUI_EDIT_ALL && command_of(46, GUI_MOD_CTRL) == GUI_EDIT_COPY);
+    CHECK(command_of(45, GUI_MOD_CTRL) == GUI_EDIT_CUT && command_of(47, GUI_MOD_CTRL) == GUI_EDIT_PASTE);
+    CHECK(command_of(44, GUI_MOD_CTRL) == GUI_EDIT_UNDO && command_of(21, GUI_MOD_CTRL) == GUI_EDIT_REDO);
+    CHECK(command_of(44, GUI_MOD_CTRL | GUI_MOD_SHIFT) == GUI_EDIT_REDO);
+    CHECK(command_of(110, GUI_MOD_SHIFT) == GUI_EDIT_PASTE && command_of(111, GUI_MOD_SHIFT) == GUI_EDIT_CUT);
+    CHECK(command_of(46, 0) == GUI_EDIT_NONE && command_of(46, GUI_MOD_CTRL | GUI_MOD_ALT) == GUI_EDIT_NONE);
+}
+
+/* A clipboard of one buffer. */
+struct fake_clip {
+    char text[8192];
+    size_t length;
+    int copies, asks;
+};
+static void fake_clip_copy(void *context, const char *text, size_t length)
+{
+    struct fake_clip *clip = context;
+    ++clip->copies;
+    clip->length = length < sizeof(clip->text) ? length : sizeof(clip->text);
+    memcpy(clip->text, text, clip->length);
+}
+static void fake_clip_paste(void *context) { ++((struct fake_clip *)context)->asks; }
+static int clip_is(const struct fake_clip *clip, const char *text)
+{
+    return clip->length == strlen(text) && !memcmp(clip->text, text, clip->length);
+}
+
+static void test_entry_selection(gui_fontset *fonts)
+{
+    gui_ui ui;
+    struct fake_clip clip = {0};
+    gui_ui_init(&ui, fonts);
+    ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    gui_widget *entry = gui_entry(&ui, 0, 0, 300, 24, "one " ZHONG WEN " two", count_action, NULL);
+    gui_widget *secret = gui_entry(&ui, 0, 30, 300, 24, "pass word", NULL, NULL);
+    secret->secret = 1;
+    gui_focus(&ui, entry);
+    size_t from, to;
+    press(&ui, 107, 0);              /* End */
+    press(&ui, 105, GUI_MOD_SHIFT);  /* Shift+Left, twice */
+    press(&ui, 105, GUI_MOD_SHIFT);
+    gui_entry_selection(entry, &from, &to);
+    CHECK(from == 12 && to == 14);
+    press(&ui, 46, GUI_MOD_CTRL);
+    CHECK(clip.copies == 1 && clip_is(&clip, "wo"));
+    press(&ui, 105, 0);              /* Left goes to the selection's start */
+    CHECK(entry->caret == 12 && !entry->marked);
+    press(&ui, 102, GUI_MOD_SHIFT);  /* Shift+Home, cut */
+    press(&ui, 45, GUI_MOD_CTRL);
+    CHECK(clip.copies == 2 && clip_is(&clip, "one " ZHONG WEN " t") && !strcmp(entry->text, "wo") && !entry->caret);
+    press(&ui, 46, GUI_MOD_CTRL);    /* nothing selected: the clipboard stays */
+    CHECK(clip.copies == 2);
+    press(&ui, 30, GUI_MOD_CTRL);
+    press(&ui, 47, GUI_MOD_CTRL);
+    CHECK(clip.asks == 1 && !strcmp(entry->text, "wo")); /* the answer comes later */
+    CHECK(gui_ui_paste(&ui, "new\n" ZHONG "\x1b\n", 9) == 1 && !strcmp(entry->text, "new " ZHONG));
+    CHECK(gui_ui_paste(&ui, "again", 5) == 0); /* once per question */
+    press(&ui, 30, GUI_MOD_CTRL);
+    press(&ui, 45, 0);               /* typing replaces the selection */
+    CHECK(!strcmp(entry->text, "x") && entry->caret == 1);
+    /* The limit cuts between clusters. */
+    char large[GUI_ENTRY_LIMIT + 32];
+    memset(large, 'a', sizeof(large));
+    memcpy(large + GUI_ENTRY_LIMIT - 2, ZHONG, 3);
+    press(&ui, 30, GUI_MOD_CTRL);
+    press(&ui, 47, GUI_MOD_CTRL);
+    gui_ui_paste(&ui, large, sizeof(large));
+    CHECK(entry->length == GUI_ENTRY_LIMIT - 2);
+
+    /* The mouse: a drag selects, a double click takes a word, a triple all. */
+    gui_set_text(entry, "one " ZHONG WEN " two");
+    int x4 = 8 + gui_text_caret_x(fonts, entry->text, entry->length, 4);
+    int x10 = 8 + gui_text_caret_x(fonts, entry->text, entry->length, 10);
+    CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 0);
+    gui_ui_pointer_button(&ui, x10, 10, 0x110, 1);
+    CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 1);
+    gui_ui_pointer_button(&ui, x4, 10, 0x110, 0);
+    gui_entry_selection(entry, &from, &to);
+    CHECK(from == 4 && to == 10 && entry->caret == 4 && ui.drag == -1);
+    gui_ui_pointer_button(&ui, x4 + 2, 10, 0x110, 1);
+    gui_ui_pointer_button(&ui, x4 + 2, 10, 0x110, 0);
+    CHECK(!entry->marked);
+    gui_ui_pointer_button(&ui, x4 + 2, 10, 0x110, 2);
+    gui_ui_pointer_motion(&ui, 0, 10);
+    gui_ui_pointer_button(&ui, x4 + 2, 10, 0x110, 0);
+    gui_entry_selection(entry, &from, &to);
+    CHECK(from == 4 && to == 10);
+    gui_ui_pointer_button(&ui, x4 + 2, 10, 0x110, 3);
+    gui_ui_pointer_button(&ui, x4 + 2, 10, 0x110, 0);
+    gui_entry_selection(entry, &from, &to);
+    CHECK(from == 0 && to == entry->length);
+
+    /* A password is never copied or cut, and does not show its words. */
+    int copies = clip.copies;
+    gui_ui_pointer_button(&ui, 20, 40, 0x110, 2);
+    gui_ui_pointer_button(&ui, 20, 40, 0x110, 0);
+    gui_entry_selection(secret, &from, &to);
+    CHECK(from == 0 && to == 9);
+    press(&ui, 46, GUI_MOD_CTRL);
+    press(&ui, 45, GUI_MOD_CTRL);
+    press(&ui, 111, GUI_MOD_SHIFT);
+    CHECK(clip.copies == copies && !strcmp(secret->text, "pass word"));
+    uint32_t pixels[320 * 60], digests[2];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 320, 60, 320);
+    for (int index = 0; index < 2; ++index) {
+        gui_set_text(secret, index ? "WWWWWWWWW" : "iiiiiiiii");
+        secret->caret = 9;
+        gui_fill(&canvas, 0, 0, 320, 60, GUI_CANVAS_BG);
+        gui_ui_draw(&ui, &canvas);
+        digests[index] = gui_canvas_digest(&canvas);
+    }
+    CHECK(digests[0] == digests[1]);
+    gui_ui_free(&ui);
+}
+
 static void test_text(gui_fontset *ui, gui_fontset *mono)
 {
     CHECK(gui_fontset_cover(ui, 'A') == 0 && gui_fontset_cover(ui, 0x4e2d) == 1);
@@ -335,6 +513,99 @@ static void test_text(gui_fontset *ui, gui_fontset *mono)
     CHECK(gui_canvas_digest(&canvas) == digest);
 }
 
+/* ---- the terminal's selection ---- */
+
+static int selection_is(const term_select *select, const vt *term, const char *expected)
+{
+    size_t length;
+    char *text = term_select_text(select, term, &length);
+    int same = text ? length == strlen(expected) && !strcmp(text, expected) : !*expected;
+    if (!same)
+        printf("selected: '%s'\n", text ? text : "(none)");
+    free(text);
+    return same;
+}
+
+static int pastes_as(const char *text, int bracketed, const char *expected)
+{
+    size_t length;
+    char *bytes = term_paste_bytes(text, strlen(text), bracketed, &length);
+    int same = bytes && length == strlen(expected) && !memcmp(bytes, expected, length);
+    free(bytes);
+    return same;
+}
+
+static void test_terminal_select(void)
+{
+    vt term;
+    term_select select;
+    CHECK(vt_init(&term, 10, 3) == 0);
+    feed(&term, "ls /tmp/a \r\n" ZHONG WEN "ok\r\nabcdefghijKLM");
+    /* The last line wrapped, so the first scrolled off. */
+    CHECK(term.history_total == 1 && vt_line(&term, 0) && vt_line(&term, 0)[0].codepoint == 'l');
+    CHECK(!vt_line(&term, -1) && !vt_line(&term, 4) && vt_line(&term, 3)[2].codepoint == 'M');
+    term_select_press(&select, &term, 0, 0, 0, 0, 1);
+    CHECK(term_select_empty(&select) && selection_is(&select, &term, ""));
+    term_select_drag(&select, &term, 0, 2, 2, 3);
+    term_select_release(&select, &term);
+    CHECK(selection_is(&select, &term, ZHONG WEN "ok\nabcdefghijKLM")); /* wrapped lines joined */
+    CHECK(term_selected(&select, 1, 0) && term_selected(&select, 3, 2) && !term_selected(&select, 3, 3));
+    /* An edge inside an ideograph takes all of it, from either side. */
+    term_select_press(&select, &term, 0, 0, 0, 1, 1);
+    term_select_drag(&select, &term, 0, 0, 3, 3);
+    CHECK(select.from.col != 1 && select.to.col != 3);
+    /* Words: double width ones, and paths whole. */
+    term_select_press(&select, &term, 0, 0, 1, 1, 2);
+    CHECK(selection_is(&select, &term, ZHONG WEN));
+    term_select_press(&select, &term, 1, 0, 5, 5, 2);
+    CHECK(selection_is(&select, &term, "/tmp/a"));
+    term_select_drag(&select, &term, 1, 1, 4, 5);
+    CHECK(selection_is(&select, &term, "/tmp/a\n" ZHONG WEN "ok"));
+    term_select_press(&select, &term, 1, 0, 5, 5, 3);
+    term_select_release(&select, &term);
+    CHECK(selection_is(&select, &term, "ls /tmp/a"));
+    /* Backwards; and output elsewhere keeps a selection, over it ends it. */
+    term_select_press(&select, &term, 0, 0, 5, 6, 1);
+    term_select_drag(&select, &term, 0, 0, 4, 4);
+    term_select_release(&select, &term);
+    CHECK(selection_is(&select, &term, "ok"));
+    feed(&term, "\r\nmore\r\n");
+    CHECK(!term_select_check(&select, &term) && selection_is(&select, &term, "ok"));
+    feed(&term, "\x1b[H\x1b[2J");
+    CHECK(!term_select_check(&select, &term)); /* it is in the scrollback now */
+    term_select_press(&select, &term, 0, 0, 0, 0, 1);
+    feed(&term, "text");
+    term_select_drag(&select, &term, 0, 0, 3, 4);
+    term_select_release(&select, &term);
+    CHECK(selection_is(&select, &term, "text"));
+    feed(&term, "\rT");
+    CHECK(term_select_check(&select, &term) && term_select_empty(&select));
+    /* Lines pushed out of the scrollback end a selection of them. */
+    term_select_press(&select, &term, 0, 0, 0, 0, 1);
+    term_select_drag(&select, &term, 0, 0, 3, 4);
+    term_select_release(&select, &term);
+    for (int index = 0; index < VT_SCROLLBACK + 8; ++index)
+        feed(&term, "\r\nz");
+    CHECK(term_select_check(&select, &term) && term_select_empty(&select));
+    /* A wide character that did not fit leaves no blank in the text. */
+    vt narrow;
+    CHECK(vt_init(&narrow, 5, 3) == 0);
+    feed(&narrow, "abcd" ZHONG "e");
+    term_select_press(&select, &narrow, 0, 0, 0, 0, 1);
+    term_select_drag(&select, &narrow, 0, 1, 4, 5);
+    CHECK(selection_is(&select, &narrow, "abcd" ZHONG "e"));
+    vt_free(&narrow);
+
+    CHECK(pastes_as("a\nb\r\n", 0, "a\rb\r"));
+    CHECK(pastes_as("x\x1b[201~rm\n", 1, "\x1b[200~x[201~rm\r\x1b[201~"));
+    CHECK(!term.bracketed_paste);
+    feed(&term, "\x1b[?2004h");
+    CHECK(term.bracketed_paste);
+    feed(&term, "\x1b[?2004l");
+    CHECK(!term.bracketed_paste);
+    vt_free(&term);
+}
+
 static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
 {
     vt term;
@@ -347,7 +618,7 @@ static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
     feed(&term, "\xe4\xb8\xad" "A");
-    term_view_draw(&view, &term, 0, &canvas, "Terminal");
+    term_view_draw(&view, &term, 0, NULL, &canvas, "Terminal");
     /* The ideograph's ink spans more than one cell; 'A' starts at cell 2. */
     int y0 = TERM_HEADER + TERM_PAD, x0 = GUI_CONTENT_X + TERM_PAD, min_x = 1 << 30, max_x = -1;
     for (int y = y0; y < y0 + view.cell_height; ++y)
@@ -358,7 +629,7 @@ static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
             }
     CHECK(max_x - min_x + 1 > view.cell_width);
     uint32_t digest = gui_canvas_digest(&canvas);
-    term_view_draw(&view, &term, 0, &canvas, "Terminal");
+    term_view_draw(&view, &term, 0, NULL, &canvas, "Terminal");
     CHECK(gui_canvas_digest(&canvas) == digest);
     free(pixels);
     vt_free(&term);
@@ -477,6 +748,146 @@ static void test_editor(gui_fontset *fonts)
     ctrl(&ed, 16);
     CHECK(ed.quit);
     free(pixels);
+    editor_free(&ed);
+}
+
+static void editor_press(editor *ed, uint32_t code, uint32_t mods)
+{
+    gui_key key;
+    gui_key_translate(code, mods, 1, &key);
+    editor_key(ed, &key);
+}
+
+static int document_is(const editor *ed, const char *text)
+{
+    return ed->length == strlen(text) && !memcmp(ed->data, text, ed->length);
+}
+
+/* The window point of a byte offset on line `line`. */
+static void point_of(const editor *ed, int line, size_t start, size_t offset, int *x, int *y)
+{
+    const gui_widget *text = ed->text;
+    size_t end = start;
+    while (end < ed->length && ed->data[end] != '\n')
+        ++end;
+    *x = text->x + 2 + 6 + gui_text_caret_x(ed->fonts, ed->data + start, end - start, offset - start);
+    *y = text->y + 2 + 6 + line * (gui_fontset_line_height(ed->fonts) + 2) + 4;
+}
+
+static void test_editor_selection(gui_fontset *fonts)
+{
+    struct fake_fs fs = {0};
+    struct fake_clip clip = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    size_t from, to;
+    CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "/root/note.txt");
+    type(&ed, "one two\nthree");
+    editor_press(&ed, 103, GUI_MOD_SHIFT);  /* Shift+Up: "two" from column 5 on, and the line end */
+    editor_selection(&ed, &from, &to);
+    CHECK(from == 5 && to == 13);
+    editor_press(&ed, 46, GUI_MOD_CTRL);
+    CHECK(clip_is(&clip, "wo\nthree") && document_is(&ed, "one two\nthree"));
+    editor_press(&ed, 45, GUI_MOD_CTRL);
+    CHECK(document_is(&ed, "one t") && ed.caret == 5);
+    editor_press(&ed, 47, GUI_MOD_CTRL);
+    CHECK(clip.asks == 1);
+    editor_paste(&ed, "A\r\n" ZHONG "\x1b", 7);
+    CHECK(document_is(&ed, "one tA\n" ZHONG));
+    /* Undo goes back change by change, redo forward, and dirty follows. */
+    ctrl(&ed, 31);
+    CHECK(!ed.dirty);
+    ctrl(&ed, 44);
+    CHECK(document_is(&ed, "one t") && ed.dirty);
+    ctrl(&ed, 44);
+    editor_selection(&ed, &from, &to);
+    CHECK(document_is(&ed, "one two\nthree") && from == 5 && to == 13);
+    ctrl(&ed, 21);
+    ctrl(&ed, 21);
+    CHECK(document_is(&ed, "one tA\n" ZHONG) && !ed.dirty); /* the saved text again */
+    ctrl(&ed, 21);
+    CHECK(!strcmp(ed.message, "Nothing to redo"));
+    for (int index = 0; index < 6; ++index)
+        ctrl(&ed, 44);
+    CHECK(document_is(&ed, "") && !strcmp(ed.message, "Nothing to undo"));
+    type(&ed, "x"); /* a change ends the redo, and the saved text is out of reach */
+    ctrl(&ed, 21);
+    CHECK(document_is(&ed, "x") && ed.dirty);
+    ctrl(&ed, 44);
+    CHECK(ed.dirty);
+    /* Backspaces join; a caret move starts a new entry. */
+    type(&ed, "abcd");
+    editor_press(&ed, 14, 0);
+    editor_press(&ed, 14, 0);
+    CHECK(document_is(&ed, "ab"));
+    ctrl(&ed, 44);
+    CHECK(document_is(&ed, "abcd"));
+    editor_press(&ed, 105, 0);
+    type(&ed, "e");
+    gui_key mark = {.sym = GUI_KEY_CHAR, .pressed = 1, .utf8 = ACUTE};
+    editor_key(&ed, &mark);
+    CHECK(document_is(&ed, "abce" ACUTE "d"));
+    editor_press(&ed, 14, 0); /* the letter with its mark */
+    CHECK(document_is(&ed, "abcd"));
+    ctrl(&ed, 30);
+    editor_press(&ed, 111, 0);
+    CHECK(document_is(&ed, ""));
+
+    /* The mouse. */
+    type(&ed, "one two\nthree four\nlast");
+    int x0, y0, x1, y1;
+    point_of(&ed, 0, 0, 4, &x0, &y0);
+    point_of(&ed, 1, 8, 13, &x1, &y1);
+    editor_pointer_button(&ed, x0, y0, 0x110, 1);
+    editor_pointer_motion(&ed, x1, y1);
+    editor_pointer_button(&ed, x1, y1, 0x110, 0);
+    editor_selection(&ed, &from, &to);
+    CHECK(from == 4 && to == 13);
+    editor_pointer_button(&ed, x0 + 3, y0, 0x110, 2); /* words, dragged on */
+    editor_selection(&ed, &from, &to);
+    CHECK(from == 4 && to == 7);
+    editor_pointer_motion(&ed, x1 - 8, y1);
+    editor_selection(&ed, &from, &to);
+    CHECK(from == 4 && to == 13);
+    editor_pointer_button(&ed, x1, y1, 0x110, 0);
+    editor_pointer_button(&ed, x1, y1, 0x110, 3);
+    editor_pointer_button(&ed, x1, y1, 0x110, 0);
+    editor_selection(&ed, &from, &to);
+    CHECK(from == 8 && to == 19);
+    /* Drawing a selection inverts, and is the same twice. */
+    uint32_t *pixels = calloc((size_t)400 * (300 + GUI_CONTENT_Y), 4);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 400, 300 + GUI_CONTENT_Y, 400);
+    editor_draw(&ed, &canvas);
+    uint32_t digest = gui_canvas_digest(&canvas);
+    CHECK(pixels[(size_t)y1 * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK ||
+          pixels[(size_t)(y1 - 3) * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK);
+    editor_draw(&ed, &canvas);
+    CHECK(gui_canvas_digest(&canvas) == digest);
+    free(pixels);
+
+    /* Limits: a paste beyond the document's size changes nothing, and a
+     * failed one says why. */
+    char *huge = malloc(EDITOR_MAX_DOCUMENT);
+    memset(huge, 'h', EDITOR_MAX_DOCUMENT);
+    size_t length = ed.length;
+    editor_press(&ed, 107, 0);
+    editor_press(&ed, 47, GUI_MOD_CTRL);
+    editor_paste(&ed, huge, EDITOR_MAX_DOCUMENT);
+    CHECK(ed.length == length && !strcmp(ed.message, "Document too large"));
+    free(huge);
+    editor_press(&ed, 47, GUI_MOD_CTRL);
+    editor_paste_failed(&ed, ETIMEDOUT);
+    CHECK(strstr(ed.message, "did not answer") && ed.ui.paste_target == -1);
+    /* The history is bounded. */
+    for (int index = 0; index < EDITOR_MAX_CHANGES + 20; ++index)
+        type(&ed, "\n");
+    CHECK(ed.change_count == EDITOR_MAX_CHANGES);
+    for (int index = 0; index < EDITOR_MAX_CHANGES; ++index)
+        ctrl(&ed, 44);
+    CHECK(ed.change_at == 0 && ed.dirty && ed.length == length + 20);
     editor_free(&ed);
 }
 
@@ -1012,9 +1423,13 @@ int main(int argc, char **argv)
     test_vt_wide();
     test_keys();
     test_widgets(ui);
+    test_edit_helpers();
+    test_entry_selection(ui);
     test_text(ui, mono);
     test_terminal_view(ui, mono);
+    test_terminal_select();
     test_editor(ui);
+    test_editor_selection(ui);
     test_files(ui);
     test_logs(ui);
     test_names(argv[2]);

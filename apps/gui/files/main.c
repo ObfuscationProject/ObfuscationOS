@@ -196,6 +196,7 @@ static int real_open(void *context, const char *path)
     } else if (child == 0) {
         char *with_fonts[] = {(char *)"wledit", (char *)"--font-dir", (char *)app->font_dir, (char *)path, NULL};
         char *plain[] = {(char *)"wledit", (char *)path, NULL};
+        signal(SIGPIPE, SIG_DFL);
         execv(app->editor, app->font_dir ? with_fonts : plain);
         _exit(127);
     }
@@ -233,6 +234,35 @@ static void pointer_button(void *user, int x, int y, uint32_t button, int presse
     if (button == 0x110u && pressed && gui_chrome_hit(app->files.width, x, y) == GUI_CHROME_MINIMIZE)
         gui_window_minimize(app->window);
     files_pointer_button(&app->files, x, y, button, pressed);
+    after_event(app);
+}
+
+static void pointer_motion(void *user, int x, int y)
+{
+    struct app *app = user;
+    if (app->files.ui.drag < 0)
+        return;
+    gui_report("OK_FILES ev=%u motion x=%d y=%d\n", ++app->events, x, y);
+    files_pointer_motion(&app->files, x, y);
+    after_event(app);
+}
+
+/* An entry takes at most GUI_ENTRY_LIMIT bytes, so a longer paste is cut
+ * here and the report holds all of what the core gets. */
+static void paste(void *user, const char *text, size_t length, int error)
+{
+    struct app *app = user;
+    if (error)
+        return; /* nothing to paste: the field stays */
+    if (length > GUI_ENTRY_LIMIT)
+        length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
+    char *hex = hex_of(text, length);
+    if (!hex)
+        return;
+    gui_report("OK_FILES ev=%u paste=%s bytes=%lu fnv=0x%08x\n", ++app->events, length ? hex : "-",
+               (unsigned long)length, gui_fnv1a(text, length));
+    free(hex);
+    files_paste(&app->files, text, length);
     after_event(app);
 }
 
@@ -304,10 +334,12 @@ int main(int argc, char **argv)
         return fail("init");
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .presented = presented, .close = close_request, .focus = focus};
+                                    .presented = presented, .close = close_request, .focus = focus,
+                                    .pointer_motion = pointer_motion, .paste = paste};
     app.window = gui_window_open(name, "org.obfuscationos.files", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
+    app.files.ui.clipboard = gui_window_clipboard(app.window);
     char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
     gui_report("OK_FILES ready window=%dx%d font=%d path=%s title=%s\n", width, height, size, path_hex ? path_hex : "",
                title_hex ? title_hex : "");
