@@ -9,6 +9,11 @@ Design and limits: `docs/DESKTOP_APPS.md`. Receipts: ObfuscationEvidence
 `receipts/ObfuscationOS@eb3e079/feat/desktop-apps/round5-lark-names/`
 (fifth increment).
 
+## Re-qualification at module ABI 97
+
+Both gates passed again on the ten profiles; the table is in
+`docs/qualification/COMPOSITOR.md`.
+
 ## First increment
 
 ### Inputs
@@ -123,7 +128,7 @@ No kernel call was missing for this increment. Found on the way:
    (`OK_COMPOSITOR fail=add-socket errno=2`); `/run` is in the RAM namespace
    and works. The gate passes `--runtime-dir /run/wayland`. Linux allows
    socket inodes on ext4; the compositor should default to `/run` (or
-   `$XDG_RUNTIME_DIR`).
+   `$XDG_RUNTIME_DIR`). (It defaults to `/run/wayland` since feat/ds-base.)
 2. Path components longer than 31 bytes give ENAMETOOLONG on the ext4 root
    (the known P1 limit): `NotoSansMonoCJKsc-Regular-subset.otf` failed to
    open. Staged names are now checked against the limit at build time.

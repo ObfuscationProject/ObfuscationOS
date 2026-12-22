@@ -87,13 +87,10 @@ local function task_login_product(config)
         config.get("native_udp_probe") or config.get("managed_init_build") or config.get("service_graph_build"))
 end
 
--- The explicit override, else the configured SysToolchain directory or the
--- resolved systoolchain package; nil when neither is available. (Description
--- scope has no assert: the on_run callers check the result.)
-local function task_qemu(config, project, spec, explicit)
-    if explicit then
-        return path.absolute(explicit)
-    end
+-- The configured SysToolchain directory, else the resolved systoolchain
+-- package's; nil when neither is available. (Description scope has no assert:
+-- the on_run callers check the result.)
+local function task_toolchain_dir(config, project)
     local prefix = config.get("systoolchain_dir")
     if not prefix then
         local systoolchain = project.required_package("systoolchain")
@@ -102,8 +99,33 @@ local function task_qemu(config, project, spec, explicit)
         end
         prefix = systoolchain:installdir()
     end
-    return path.absolute(path.join(prefix, "bin", spec.qemu_system))
+    return path.absolute(prefix)
 end
+
+-- The explicit override, else the toolchain's QEMU, or nil.
+local function task_qemu(config, project, spec, explicit)
+    if explicit then
+        return path.absolute(explicit)
+    end
+    local prefix = task_toolchain_dir(config, project)
+    return prefix and path.join(prefix, "bin", spec.qemu_system)
+end
+
+task("toolchain-dir")
+    set_menu {
+        usage = "xmake toolchain-dir",
+        description = "Print the SysToolchain directory of the configured profile, for the options that need an explicit one",
+        options = {}
+    }
+    on_run(function ()
+        import("core.project.config")
+        import("core.project.project")
+        config.load()
+        local prefix = task_toolchain_dir(config, project)
+        assert(prefix, "no SysToolchain: configure a profile (xmake f) first")
+        print("%s", prefix)
+    end)
+task_end()
 
 task("arch-matrix")
     set_menu {
