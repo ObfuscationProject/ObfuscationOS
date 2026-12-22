@@ -74,7 +74,7 @@ DOCUMENT = f"{SENTENCE}\n{WORD}\n"
 URL = "http://files.example.test/payload.bin"
 # The boards whose clock the kernel cannot read (the kernel's
 # docs/qualification/QUALIFIED_REALTIME.md): the time comes from the network.
-NO_RTC = ("ppc",)
+NO_RTC = ("loongarch64", "ppc")
 MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
 
 
@@ -86,6 +86,18 @@ class Guest(gate.Guest):
         self.offset, self.tablet = timedelta(minutes=args.clock_offset), False
         self.converted, self.converted_to = "", 0
         super().__init__(args, disk, qmp_path, out, label)
+        self.use(tablet=False)
+
+    def use(self, tablet: bool) -> None:
+        """The hand's device. QEMU gives a button to whichever of the two is its
+        current mouse, and events of two devices have no order between them: a
+        press could come before the motion to the place it is meant for."""
+        self.tablet = tablet
+        name = "QEMU Virtio Tablet" if tablet else "QEMU Virtio Mouse"
+        index = next(mouse["index"] for mouse in self.qmp.command("query-mice") if mouse["name"] == name)
+        self.qmp.command("human-monitor-command", **{"command-line": f"mouse_set {index}"})
+        if not any(mouse["current"] for mouse in self.qmp.command("query-mice") if mouse["name"] == name):
+            raise RuntimeError(f"QEMU did not take the {name}")
 
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
         self.wire, backend = socket.socketpair()
@@ -353,7 +365,7 @@ def choose(g: Guest, pid: int) -> None:
 
 
 def runaway(g: Guest) -> dict:
-    g.tablet = True
+    g.use(tablet=True)
     show(g, "terminal")
     output(g, "while :; do :; done &", r"# *$", "a busy loop in the background")
     started(g, "tasks", "OK_TASKS")
@@ -507,7 +519,7 @@ def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
     g.expect(r"mode=login message=none .*users=2 ", "the login screen")
-    g.tablet = True
+    g.use(tablet=True)
     log_in(g, USER, PASSWORD, 1)
     g.loaded = 0
     result = opened(g, "second-boot")
