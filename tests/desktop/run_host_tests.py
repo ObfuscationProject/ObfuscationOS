@@ -358,17 +358,38 @@ class Windows:
 
     def place(self, app: str, x: int, y: int, hold: int) -> tuple[int, int, int, int]:
         """Drag a window by its title bar to (x, y); its rectangle."""
-        for _ in range(5):  # a slow client may ask for the move after the release
-            window = ds.window_of(self.session.text(), app)
-            if window[:2] == (x, y):
-                return window
-            grip = (window[0] + hold, window[1] + 10)
-            self.session.drag(grip, (grip[0] + x - window[0], grip[1] + y - window[1]))
-            self.session.settle(0.4)
-        raise AssertionError(f"the {app} window cannot be moved to {(x, y)}: {window}")
+        session = self.session
+        window = ds.window_of(session.text(), app)
+        if window[:2] == (x, y):
+            return window
+        grabs = session.text().count("OK_COMPOSITOR grab=move ")
+        session.move(window[0] + hold, window[1] + 10)
+        session.button(True)
+        # The client asks for the move. After the release the compositor
+        # refuses it, so the button stays down however slow the client is.
+        session.until(lambda t: t.count("OK_COMPOSITOR grab=move ") > grabs, f"the {app} window's move grab")
+        os.write(session.keep, f"rel {x - window[0]} {y - window[1]}\n".encode())
+        session.button(False)  # the compositor reports the place at the release
+        session.until(lambda t: ds.window_of(t, app)[:2] == (x, y), f"the {app} window at {(x, y)}")
+        session.settle(0.4)
+        return ds.window_of(session.text(), app)
 
     def corner(self, window: tuple[int, int, int, int]) -> tuple[int, int]:
         return window[0] + 30, window[1] + window[3] - 60
+
+    def focus_editor(self) -> None:
+        """Click into the editor; its text input is the active one. What is
+        typed before that is dropped with the last field's."""
+        released = "OK_COMPOSITOR input=button code=272 state=0 "
+        clicks = self.session.text().count(released)
+        surface = re.findall(r"toplevel=mapped surface=(\d+) .*? app_id=org\.obfuscationos\.editor ",
+                             self.session.text())[-1]
+        self.session.click(*self.corner(self.editor))
+
+        def active(text: str) -> bool:
+            states = re.findall(r"OK_COMPOSITOR text_input=(\w+) surface=(\d+)\n", text)
+            return text.count(released) > clicks and bool(states) and states[-1] == ("active", surface)
+        self.session.until(active, "the editor's text input after the click")
 
     def cell(self, row: int, column: int) -> tuple[int, int]:
         """The left part of a terminal cell."""
@@ -886,11 +907,9 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     where = Windows(session)
     panel = PanelStub(session.work / "xdg/panel.sock")
     panel.start()
-    session.click(*where.corner(where.editor))
+    where.focus_editor()
     session.type("a ")                                    # English at first
     session.until(lambda t: panel.labels == ["英"], "the panel's first label")
-    # The click's new text input reaches the engine through the editor: letters
-    # composed before it came would be dropped with the last field's.
     session.until(lambda t: len(re.findall(r"OK_EDIT ev=\d+ key=57 ", t)) == 2, "the editor's keys after the click")
     session.tap("spc", "ctrl")
     session.until(lambda t: "OK_IME mode=chinese" in t, "Chinese")
@@ -946,8 +965,9 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     before.write_text(words)
     session = ime_session(work / "second", compositor, tools, env, work / "second.txt", learned)
     where = Windows(session)
-    session.click(*where.corner(where.editor))
+    where.focus_editor()
     session.tap("shift")
+    session.until(lambda t: "OK_IME mode=chinese" in t, "Chinese in the second session")
     session.type("woaibjtiananm")
     ime_popup(session, tools, before, "learned")
     session.type(" ")
