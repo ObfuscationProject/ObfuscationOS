@@ -6,7 +6,7 @@
 The journalled rootfs gets (offline, root-owned 0644) an /etc/services.conf
 that makes PID1 supervise devd, seatd and sessiond as notify services in
 dependency order before the console, and an /etc/devd.conf with a 250 ms
-rescan and a policy asking for /dev/seat0 to be 0600. The machine has the
+rescan and a policy giving /dev/seat0 to the display user. The machine has the
 virtio-gpu of scripts/test_display_input.py.
 
 devd:
@@ -16,8 +16,7 @@ devd:
    driver modules of the root's /lib/modules (none on the journalled root:
    the driver modules live in the boot archive), published in
    /run/devd/devices.
-2. The /dev/seat0 policy is attempted and its result recorded (the kernel's
-   device filesystem refuses chmod/chown on device nodes today: EPERM).
+2. The /dev/seat0 policy is applied: root:root 0600 before, 71:71 0600 after.
 3. Hot changes: a PTY pair allocated and released (`devctl hold-pty`) is
    reported added and then removed with increasing generations; with
    --smp 2 on x86_64, aarch64 or rv64, CPU 1 taken offline and online with
@@ -54,8 +53,8 @@ SERVICES = (b'OK_SERVICE_MANIFEST 2\n'
             b'service sessiond notify /bin/sessiond seatd 0 0\n'
             b'service console simple /bin/oksh sessiond 0 0\n')
 DEVD_CONFIG = (b'OK_DEVD_CONFIG 1\n'
-               b'# seat0 should belong to root only; the broker hands it on.\n'
-               b'node /dev/seat0 0 0 0600\n'
+               b'# seat0 is created root:root 0600; hand it to the display user.\n'
+               b'node /dev/seat0 71 71 0600\n'
                b'interval-ms 250\n')
 SMP = {'x86_64', 'aarch64', 'rv64'}
 
@@ -115,14 +114,16 @@ def main() -> int:
             result['devd_ready'] = {'nodes': int(ready[2]), 'cpus': int(ready[3]), 'modules': int(ready[4])}
             if int(ready[2]) < 8 or int(ready[3]) < args.smp:
                 raise RuntimeError(f'devd inventory is short: {ready[0]}')
-            policy = guest.wait(r'OK_DEVD policy path=/dev/seat0 want=0600:0:0 have=(\d+):0:0 result=(\w+) errno=(\d+)',
+            policy = guest.wait(r'OK_DEVD policy path=/dev/seat0 want=0600:71:71 have=(\d+):0:0 result=(\w+) errno=(\d+)',
                                 'the seat0 policy result')
             result['seat0_policy'] = {'have': policy[1], 'result': policy[2], 'errno': int(policy[3])}
+            if policy.groups() != ('0600', 'applied', '0'):
+                raise RuntimeError(f'the seat0 policy was not applied: {policy[0]}')
 
             start = guest.send('devctl list')
             listing = guest.wait(r'OK_DEVD_SNAPSHOT 1 generation=\d+ count=\d+[\s\S]*?\nEND', 'the inventory', start)[0]
             # The native stat record carries no device number (dev=unreported).
-            expected = [r'node path=/dev/seat0 type=char inode=\d+ dev=unreported mode=0666 ',
+            expected = [r'node path=/dev/seat0 type=char inode=\d+ dev=unreported mode=0600 ',
                         r'node path=/dev/display0 type=char ', r'node path=/dev/input/event0 type=char ',
                         r'node path=/dev/console type=char ', r'node path=/dev/pts type=dir ', r'cpu id=0 online=1']
             for line in expected:

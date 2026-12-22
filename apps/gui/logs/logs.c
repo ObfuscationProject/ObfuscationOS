@@ -55,7 +55,8 @@ size_t logs_decode_line(const char *line, size_t length, char *out, size_t capac
         }
     }
     if (length >= 22 && !memcmp(line, "OKLB1 ", 6) && !hex_value(line + 6, 16, &sequence)) {
-        int used = snprintf(out, capacity, "-- log continues after record #%llu --", sequence);
+        int used = snprintf(out, capacity, gui_text("-- log continues after record #%llu --", "—— 日志从第 %llu 条之后继续 ——"),
+                            sequence);
         return used > 0 ? (size_t)used : 0;
     }
     size_t at = 0;
@@ -133,7 +134,7 @@ static void refresh(logs_app *app, int force)
         size_t length = 0;
         error = app->io.read(app->io.context, source->paths[index], &data, &length);
         if (error) {
-            snprintf(status, sizeof(status), "%s: read failed (errno %d)", source->paths[index], error);
+            snprintf(status, sizeof(status), gui_text("%s: read failed (errno %d)", "%s：读取失败（错误 %d）"), source->paths[index], error);
             set_status(app, status);
             return;
         }
@@ -143,8 +144,8 @@ static void refresh(logs_app *app, int force)
         load(app, data, length, source->decode);
         free(data);
         keep_bottom(app);
-        snprintf(status, sizeof(status), "%s  %llu bytes  %d lines%s", app->path, size, app->line_count,
-                 app->follow ? "  following" : "");
+        snprintf(status, sizeof(status), gui_text("%s  %llu bytes  %d lines%s", "%s  %llu 字节  %d 行%s"), app->path,
+                 size, app->line_count, app->follow ? gui_text("  following", "  跟随中") : "");
         set_status(app, status);
         gui_set_text(app->title, source->label);
         return;
@@ -154,10 +155,11 @@ static void refresh(logs_app *app, int force)
     app->known_size = 0;
     app->path[0] = 0;
     if (app->current == 0)
-        snprintf(status, sizeof(status), "Kernel log unavailable: no /dev/kmsg or /proc/kmsg, and /tmp/kernel.log "
-                                         "is not readable here");
+        snprintf(status, sizeof(status), "%s",
+                 gui_text("Kernel log unavailable: no /dev/kmsg or /proc/kmsg, and /tmp/kernel.log is not readable here",
+                          "没有内核日志：没有 /dev/kmsg 和 /proc/kmsg，/tmp/kernel.log 也读不了"));
     else
-        snprintf(status, sizeof(status), "%s: not present", source->paths[0]);
+        snprintf(status, sizeof(status), gui_text("%s: not present", "%s：不存在"), source->paths[0]);
     set_status(app, status);
     gui_set_text(app->title, source->label);
 }
@@ -198,7 +200,7 @@ static void follow_action(gui_widget *widget, int index, void *user)
     (void)widget, (void)index;
     logs_app *app = user;
     app->follow = !app->follow;
-    gui_set_text(app->follow_button, app->follow ? "Follow: on" : "Follow: off");
+    gui_set_text(app->follow_button, app->follow ? gui_text("Follow: on", "跟随：开") : gui_text("Follow: off", "跟随：关"));
     refresh(app, 1);
 }
 
@@ -251,8 +253,8 @@ int logs_init(logs_app *app, gui_fontset *fonts, gui_chrome *chrome, const logs_
     gui_ui *ui = &app->ui;
     const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
     const int bottom = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8;
-    app->follow_button = gui_button(ui, left, top, 112, 26, "Follow: on", follow_action, app);
-    app->reload_button = gui_button(ui, left + 120, top, 72, 26, "Reload", reload_action, app);
+    app->follow_button = gui_button(ui, left, top, 112, 26, gui_text("Follow: on", "跟随：开"), follow_action, app);
+    app->reload_button = gui_button(ui, left + 120, top, 72, 26, gui_text("Reload", "刷新"), reload_action, app);
     app->title = gui_label(ui, left + 204, top, right - left - 204, 26, "");
     app->sources = gui_list(ui, left, TOP, 160, bottom - TOP, source_action, app);
     app->text = gui_scroll(ui, left + 168, TOP, right - left - 168, bottom - TOP, draw_text, app);
@@ -264,9 +266,9 @@ int logs_init(logs_app *app, gui_fontset *fonts, gui_chrome *chrome, const logs_
     static const char *const kernel[] = {"/dev/kmsg", "/proc/kmsg", "/tmp/kernel.log"};
     static const char *const system[] = {"/var/log/system.log"};
     static const char *const previous[] = {"/var/log/system.prev"};
-    add_source(app, "Kernel log", kernel, 3, 0);
-    add_source(app, "System log", system, 1, 1);
-    add_source(app, "Previous log", previous, 1, 1);
+    add_source(app, gui_text("Kernel log", "内核日志"), kernel, 3, 0);
+    add_source(app, gui_text("System log", "系统日志"), system, 1, 1);
+    add_source(app, gui_text("Previous log", "上次的日志"), previous, 1, 1);
     app->last_selected = -1;
     gui_focus(ui, app->sources);
     return 0;

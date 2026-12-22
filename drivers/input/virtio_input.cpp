@@ -1,6 +1,7 @@
-// Native module "virtio-input": up to two Virtio input devices (keyboard,
-// mouse or tablet) that nobody has claimed, published as "virtio-input0" and
-// "virtio-input1" with the kernel's input interface (ok/display/device.hpp).
+// Native module "virtio-input": up to four Virtio input devices (keyboard,
+// mouse or tablet) that nobody has claimed, published as "virtio-input0" to
+// "virtio-input3" with the kernel's input interface (ok/display/device.hpp).
+// A tablet's X and Y ranges come from its configuration space.
 // The kernel rescue console keeps the first keyboard and mouse of a virt
 // board; the transport skips devices whose status is already set.
 //
@@ -17,6 +18,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include <ok/uapi/input.h>
 
 namespace
 {
@@ -28,9 +30,10 @@ constexpr u32 virtio_input_device = 18;
 // four queues' worth of events between two seat0 service passes.
 constexpr u16 queue_size = 64;
 constexpr usize staging_capacity = 256;
-constexpr usize max_devices = 2;
-constexpr u8 config_select = 0, config_subsel = 1, config_size = 2;
-constexpr u8 select_event_bits = 0x11;
+constexpr usize max_devices = 4;
+constexpr u8 config_select = 0, config_subsel = 1, config_size = 2, config_data = 8;
+constexpr u8 select_event_bits = 0x11, select_abs_info = 0x12;
+constexpr usize max_axes = 2; // OK_INPUT_ABS_X, OK_INPUT_ABS_Y
 
 using Event = os::drivers::input_detail::Event;
 
@@ -39,7 +42,7 @@ struct alignas(4096) Queue
     vio::Ring<queue_size> ring{};
     alignas(64) Event events[queue_size]{};
 };
-Queue queues[2]{}; // .bss, one per device.
+Queue queues[max_devices]{}; // .bss, one per device.
 
 class VirtioInput final : public display::InputDevice
 {
@@ -58,6 +61,8 @@ class VirtioInput final : public display::InputDevice
             transport_.config8(config_select, select_event_bits);
             if (transport_.config8(config_size)) capabilities_ |= 1u << type;
         }
+        if (capabilities_ & (1u << OK_INPUT_TYPE_ABS))
+            for (u16 code = 0; code < max_axes; ++code) read_axis(code);
         transport_.config8(config_select, 0);
         ring_.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         for (u16 index = 0; index < queue_size; ++index)
@@ -77,6 +82,12 @@ class VirtioInput final : public display::InputDevice
         return Status::success();
     }
     u32 capabilities() const override { return capabilities_; }
+    Result<display::InputAxis> axis(u16 code) const override
+    {
+        if (code >= max_axes || axes_[code].minimum >= axes_[code].maximum)
+            return Status::not_found("the Virtio input device has no such absolute axis");
+        return axes_[code];
+    }
     usize poll(std::span<display::InputRecord> out) override
     {
         if (!ready_) return 0;
@@ -106,6 +117,21 @@ class VirtioInput final : public display::InputDevice
     }
 
   private:
+    // struct virtio_input_absinfo: min, max, fuzz, flat, res (le32 each). An
+    // axis the device does not have answers size 0 and stays empty.
+    void read_axis(u16 code)
+    {
+        transport_.config8(config_subsel, static_cast<u8>(code));
+        transport_.config8(config_select, select_abs_info);
+        if (transport_.config8(config_size) < 20) return;
+        auto word = [this](u32 index) {
+            u32 value = 0;
+            for (u32 byte = 0; byte < 4; ++byte)
+                value |= u32{transport_.config8(config_data + index * 4 + byte)} << (8 * byte);
+            return value;
+        };
+        axes_[code] = {static_cast<i32>(word(0)), static_cast<i32>(word(1)), word(4)};
+    }
     // Once the kernel's interrupt service runs, a used-buffer notification
     // raises the device's line: the interrupt ends the kernel's idle wait and
     // its next step drains the queue (seat0's service pass), so input reaches a
@@ -155,14 +181,16 @@ class VirtioInput final : public display::InputDevice
     u16 available_{0}, used_{0};
     os::drivers::input_detail::Staging<staging_capacity> staging_{};
     u32 capabilities_{0};
+    display::InputAxis axes_[max_axes]{};
     interrupt::PlatformLine line_{};
     bool interrupt_attempted_{false}, interrupt_bound_{false};
     bool claimed_{false};
     bool ready_{false};
 };
 
-VirtioInput devices[max_devices]{VirtioInput{queues[0]}, VirtioInput{queues[1]}};
-constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1"};
+VirtioInput devices[max_devices]{VirtioInput{queues[0]}, VirtioInput{queues[1]}, VirtioInput{queues[2]},
+                                 VirtioInput{queues[3]}};
+constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
 Status init(NativeModuleContext &context)

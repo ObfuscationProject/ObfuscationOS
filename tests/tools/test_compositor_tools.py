@@ -3,11 +3,15 @@ ports descriptors, and the guest harness's digest, frame and screendump checks.
 No guest, cross compiler or archive is needed here; the hosted model test is
 tests/compositor/run_host_tests.py and the guest gate scripts/test_compositor.py."""
 
+import argparse
 import hashlib
 import importlib
 import importlib.util
 import json
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -17,12 +21,28 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_compositor  # noqa: E402
 import ports  # noqa: E402
+import stage_rootfs  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("compositor_harness", ROOT / "scripts/test_compositor.py")
 harness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(harness)
 
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
+
+
+@unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")
+class PointerFrameTests(unittest.TestCase):
+    """Absolute axis scaling and the per-frame button queue (scope=model)."""
+
+    def test_scaling_and_buttons(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "pointer-frame"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-I" + str(ROOT), str(ROOT / "tests/compositor/pointer_frame_tests.c"), "-o", str(binary)],
+                           check=True)
+            run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("checks passed", run.stdout)
 
 
 class DigestTests(unittest.TestCase):
@@ -104,15 +124,16 @@ class ScreendumpTests(unittest.TestCase):
         width, height = size
         pixels = bytearray()
         x0, y0, w, h = WINDOW["x"], WINDOW["y"], WINDOW["width"], WINDOW["height"]
-        title = importlib.import_module("compositor_features").TITLE_FOCUSED
+        features = importlib.import_module("compositor_features")
+        title, bar, border = features.TITLE_FOCUSED, features.TITLE_HEIGHT, features.FRAME_BORDER
         for y in range(height):
             for x in range(width):
                 if x0 <= x < x0 + w and y0 <= y < y0 + h:
                     value = harness.pattern_pixel(pattern, x - x0, y - y0, w, h)
-                elif decorated and x0 <= x < x0 + w and y0 - 24 <= y < y0:
+                elif decorated and x0 <= x < x0 + w and y0 - bar <= y < y0:
                     value = title
-                elif decorated and x0 - 4 <= x < x0 + w + 4 and y0 - 28 <= y < y0 + h + 4:
-                    value = 0x00202020
+                elif decorated and x0 - border <= x < x0 + w + border and y0 <= y < y0 + h + border:
+                    value = 0x00161a24
                 else:
                     value = (background[0] << 16) | (background[1] << 8) | background[2]
                 pixels += bytes(((value >> 16) & 255, (value >> 8) & 255, value & 255))
@@ -125,7 +146,7 @@ class ScreendumpTests(unittest.TestCase):
     def test_the_drawn_pattern_passes(self):
         result = harness.check_screendump(self.dump("B"), "B", WINDOW, (640, 480), True)
         self.assertEqual(result["samples"]["background"], (0x20, 0x30, 0x40))
-        self.assertEqual(result["samples"]["title"], (0x3a, 0x6e, 0xa5))
+        self.assertEqual(result["samples"]["title"], (0xe6, 0xdc, 0xc6))
         harness.check_screendump(self.dump("B", decorated=False), "B", WINDOW, (640, 480), False)
 
     def test_another_pattern_background_title_or_size_fails(self):
@@ -167,6 +188,51 @@ class CommandTests(unittest.TestCase):
                 self.assertEqual(command[-2:], ["-qmp", "unix:/s.sock,server=on,wait=off"])
 
 
+class ThemeTests(unittest.TestCase):
+    """The gates' constants and colours against lib/gui/theme.h."""
+
+    def tokens(self):
+        text = (ROOT / "lib/gui/theme.h").read_text()
+        return {name: int(value, 0) for name, value in
+                re.findall(r"#define OK_THEME_(\w+) (0x[0-9a-f]+|\d+)u?\b", text)}
+
+    def test_frame_constants_follow_the_theme(self):
+        tokens, features = self.tokens(), importlib.import_module("compositor_features")
+        self.assertEqual(features.TITLE_HEIGHT, tokens["TITLE_HEIGHT"])
+        self.assertEqual(features.FRAME_BORDER, tokens["BORDER_WINDOW"])
+        self.assertEqual(features.TITLE_FOCUSED, tokens["AGED"])
+
+    def test_session_scenario_colours_are_told_apart_from_the_theme(self):
+        tokens, session = self.tokens(), importlib.import_module("compositor_session")
+        self.assertEqual((session.TITLE, session.BORDER), (tokens["TITLE_HEIGHT"], tokens["BORDER_WINDOW"]))
+        self.assertEqual(session.Peer.background, tokens["INK"])
+        colours = [session.LOCK, session.WALL, session.PANEL, session.ONE, session.TWO, session.MENU, session.OTHER]
+        self.assertEqual(len(set(colours)), len(colours))
+        self.assertFalse(set(colours) & set(tokens.values()))
+
+
+class SessionGateTests(unittest.TestCase):
+    def test_the_supervised_compositor_is_an_unprivileged_notify_service(self):
+        gate = importlib.import_module("test_compositor_session")
+        self.assertEqual(len(importlib.import_module("service_manifest_config").parse(gate.SERVICES)), 4)
+        lines = [line.split() for line in gate.SERVICES.decode().splitlines()]
+        self.assertEqual(lines[0], ["OK_SERVICE_MANIFEST", "2"])
+        services = {line[1]: line[2:] for line in lines[1:]}
+        kind, path, dependencies, uid, gid = services["compositor"]
+        self.assertEqual((kind, path, uid, gid), ("notify", "/bin/compositor", "71", "71"))
+        self.assertEqual(set(dependencies.split(",")), {"seatd", "rundir"})
+        uids = {gate.Guest.greeter_uid, gate.Guest.user_uid, gate.Guest.other_session_uid, gate.Guest.other_uid, 0, 71}
+        self.assertEqual(len(uids), 6)
+
+    def test_failure_patterns_see_the_records_and_not_the_refusals_it_asks_for(self):
+        gate = importlib.import_module("test_compositor_session")
+        for line, bad in (("OK_COMPOSITOR fail=present errno=5", True), ("OK_WLSHELL name=a fail=buffer errno=12", True),
+                          ("OK_DRIVER fail=connect errno=111", True), ("OK_WLSHELL name=a error interface=x code=0", False),
+                          ("OK_COMPOSITOR control=refused code=invalid", False)):
+            with self.subTest(line=line):
+                self.assertEqual(any(re.search(pattern, line + "\n") for pattern in gate.FAILURES), bad)
+
+
 class ConfigurationTests(unittest.TestCase):
     def test_pixman_configuration_per_profile(self):
         for arch in ARCHES:
@@ -205,7 +271,7 @@ class XkbTests(unittest.TestCase):
         self.assertNotIn("HAVE_MMAP", text)  # read, not mapped: no fstat of boot-archive files
 
     def test_the_staged_subset_fits_the_boot_archive(self):
-        # 128 RAM nodes: the rescue root, the programs, the subset and its directories.
+        # tools/mkarchive.py's MAX_ENTRIES, shared with the rescue root and the programs.
         directories = {str(Path(p).parent) for p in build_compositor.STAGED_XKB}
         self.assertEqual(len(build_compositor.STAGED_XKB), 27)
         self.assertLessEqual(len(build_compositor.STAGED_XKB) + len(directories) + 4, 40)
@@ -265,6 +331,23 @@ class AdmissionTests(unittest.TestCase):
         root = self.build_tree()
         pin = hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
         self.assertEqual(build_compositor.admit(root, pin, "x86_64", "debug")["name"], "compositor")
+
+    def test_the_full_root_carries_the_keymap_sources(self):
+        # The compositor refuses to start without /usr/share/X11/xkb.
+        build = self.build_tree()
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "bin").mkdir()
+            objcopy = out / "objcopy"
+            objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
+            objcopy.chmod(0o755)
+            args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy=objcopy)
+            stage_rootfs.stage_desktop(out, args, {"compositor": {}, "desktop": None})
+            for relative in build_compositor.STAGED_XKB:
+                staged = out / "usr/share/X11/xkb" / relative
+                self.assertEqual(staged.read_text(), f"// {relative}\n")
+                self.assertEqual(staged.stat().st_mode & 0o7777, 0o644)
+            self.assertEqual((out / "usr/share/X11").stat().st_mode & 0o7777, 0o755)
 
     def test_refusals(self):
         root = self.build_tree()

@@ -67,8 +67,23 @@ workspace is 8392 bytes on the checked x86_64 ABI. Parsing uses one temporary
 record and name spans instead of nested registry copies. Close clears the
 workspace and salts/verifiers. The caller owns hidden password input, trusted
 entropy, plaintext clearing, home publication and final credential readback.
-Only one console-login leader may write; other root writers and concurrent
-changes are outside this API's contract.
+Two programs open these stores: the console login and `sessiond`, which
+enrolls and authenticates for the graphical login. The writer lock of
+`apps/login/lock.h` serializes them. A process holds it to open the stores and
+from the first staging of a transaction to its last publication, never while a
+person types; a store opened before a prompt compares its observed bytes again
+inside the transaction and refuses when they changed, so a first administrator
+enrolled in both places at once is published once. The native personality has
+no file lock call: the lock is one claim file per process in
+`/run/accounts.lock`, and a claim whose process is gone is removed, so a killed
+holder never leaves the store locked. Other root writers stay outside this
+API's contract.
+
+`apps/login/system_users.h` names the system users: `display` (71) runs the
+compositor and `greeter` (72) the login screen. They are in `/etc/passwd` and
+in neither registry. Ordinary UIDs start at 1000, so the allocator cannot
+return them and a registry record cannot name them; both names are refused for
+new accounts.
 
 Run `python3 tools/test_native_users.py` for actual-source hosted parser and
 store controls, including independent wire fixtures, sixteen-user preservation,

@@ -14,6 +14,7 @@ local mode = get_config("mode") or "release"
 local startup_acceptance = get_config("native_init_acceptance") or get_config("native_vm_acceptance") or
     get_config("native_udp_probe")
 local login_everywhere = get_config("native_console_login") == true
+local desktop_session = get_config("desktop_session")
 local login_product = login_everywhere or (get_config("native_console_login") == nil and not startup_acceptance and
     not get_config("managed_init_build") and not get_config("service_graph_build"))
 
@@ -62,6 +63,10 @@ target("app-login")
     add_ok_user_include_dirs()
     on_load(add_sdk_identity)
     add_files(path.join(project, "apps", "login", "*.c"))
+    -- login registers its session with sessiond (apps/login/register.c).
+    add_files(path.join(project, "apps", "session", "session.c"),
+              path.join(project, "apps", "seat", "seat_protocol.c"),
+              path.join(project, "apps", "seat", "seat_transport.c"))
     add_files(path.join(project, "lib", "okcrt", "arch", arch_spec.source, "crt0.S"))
     add_ok_user_cflags()
     add_ok_user_linkflags()
@@ -117,6 +122,16 @@ local function define_app(name, login)
         if name == "sessiond" or name == "sessionctl" then
             add_files(path.join(project, "apps", "session", "session.c"))
         end
+        if name == "sessiond" then
+            -- The greeter's password checks use the console login's stores.
+            add_files(path.join(project, "apps", "session", "compositor_protocol.c"),
+                      path.join(project, "apps", "sessiond", "accounts.c"),
+                      path.join(project, "apps", "sessiond", "process.c"),
+                      path.join(project, "apps", "init", "native_control_client.c"))
+            for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do
+                add_files(path.join(project, "apps", "login", source .. ".c"))
+            end
+        end
         if name == "seatd" or name == "seatctl" or name == "seatclient" or name == "sessiond" or name == "sessionctl" then
             add_files(path.join(project, "apps", "seat", "seat_protocol.c"),
                       path.join(project, "apps", "seat", "seat_transport.c"))
@@ -168,9 +183,29 @@ end
 for _, name in ipairs(app_names) do
     define_app(name, false)
 end
-if login_product then
+if login_product or desktop_session then
     define_app("init", true)
 end
+
+-- The gate's compositor, greeter and session leader (scripts/test_desktop_services.py).
+target("app-session-stand-in")
+    set_kind("binary")
+    set_default(false)
+    set_filename("session-stand-in.elf")
+    set_targetdir(path.join(build, "apps"))
+    add_deps("okcrt")
+    add_ok_user_toolchain()
+    add_ok_user_include_dirs()
+    on_load(add_sdk_identity)
+    add_files(path.join(project, "tests", "native", "session_stand_in.c"),
+              path.join(project, "apps", "session", "session.c"),
+              path.join(project, "apps", "seat", "seat_protocol.c"),
+              path.join(project, "apps", "seat", "seat_transport.c"))
+    add_files(path.join(project, "lib", "okcrt", "arch", arch_spec.source, "crt0.S"))
+    add_ok_user_cflags()
+    add_ok_user_linkflags()
+    add_syslinks("gcc")
+target_end()
 
 target("app-musl-test-runner")
     set_kind("binary")
@@ -340,7 +375,8 @@ target("apps")
     for _, name in ipairs(app_names) do
         add_deps("app-" .. name)
     end
-    if login_product then add_deps("app-init-login", "app-getty", "app-login") end
+    if login_product or desktop_session then add_deps("app-init-login", "app-getty", "app-login") end
+    if desktop_session == "stand-ins" then add_deps("app-session-stand-in") end
 target_end()
 
 target("sysroot")
@@ -403,6 +439,21 @@ target("virtio-input-queue-test")
             "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
             "-I" .. path.join(sdk, "include"), "-I" .. project,
             path.join(project, "tests/drivers/virtio_input_queue_tests.cpp"), "-o", out})
+        batchcmds:vrunv(out, {})
+    end)
+target_end()
+
+target("hid-report-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "hid-report")
+        batchcmds:mkdir(path.directory(out))
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/hid_report_tests.cpp"), "-o", out})
         batchcmds:vrunv(out, {})
     end)
 target_end()
@@ -505,7 +556,7 @@ local all_module_names = {}
 for _, name in ipairs(driver_module_names) do table.insert(all_module_names, name) end
 for _, name in ipairs(fixture_module_names) do table.insert(all_module_names, name) end
 
-local function stage_rootfs(batchcmds, profile, out, login)
+local function stage_rootfs(batchcmds, profile, out, login, session)
     local project = os.projectdir()
     local args = {
         "--apps-dir", path.join(build, "apps"),
@@ -519,6 +570,8 @@ local function stage_rootfs(batchcmds, profile, out, login)
         end
     end
     if login or login_everywhere then table.insert(args, "--console-login") end
+    if session then table.insert(args, "--desktop-session") end
+    if session == "stand-ins" then table.insert(args, "--session-stand-ins") end
     if startup_acceptance then
         table.insert(args, "--acceptance")
     end
@@ -611,7 +664,7 @@ local function stage_rootfs(batchcmds, profile, out, login)
     -- applications join the full maintenance tree when both are configured.
     local compositor = get_config("compositor_build")
     local desktop = get_config("desktop_build")
-    if desktop and profile == "full" and not (login or login_everywhere) then
+    if desktop and profile == "full" and session ~= "stand-ins" and not (login or login_everywhere) then
         if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
             raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
         end
@@ -658,6 +711,31 @@ target("rootfs-release-stage")
         stage_rootfs(batchcmds, "release", "rootfs-release")
     end)
 target_end()
+
+-- The graphical image: the full tree under config/services-desktop.conf.
+if desktop_session then
+    target("rootfs-desktop")
+        set_kind("phony")
+        set_default(false)
+        set_policy("build.fence", true)
+        add_deps("apps")
+        on_buildcmd(function (target, batchcmds)
+            stage_rootfs(batchcmds, "full", "rootfs-desktop", false, desktop_session)
+            local args = {
+                "--root", path.join(build, "rootfs-desktop"),
+                "--out", path.join(build, "rootfs.desktop.img"),
+                "--format", "journalled", "--size", "64M",
+            }
+            local e2fsprogs, pin = get_config("e2fsprogs_build"), get_config("e2fsprogs_manifest_sha256")
+            if e2fsprogs then
+                for _, value in ipairs({"--e2fsprogs", path.absolute(e2fsprogs), "--e2fsprogs-manifest-sha256", pin}) do
+                    table.insert(args, value)
+                end
+            end
+            run_python(batchcmds, "mkext4.py", args)
+        end)
+    target_end()
+end
 
 if login_product then
     target("rootfs-login-stage")
@@ -735,8 +813,9 @@ target("rootfs-ext4")
             "--format", "journalled",
         }
         -- The shared musl loader, its debug libc.so (11 MiB on MIPS64) and the
-        -- C++ program do not fit the default 32 MiB root.
-        if get_config("shared_musl_build") then
+        -- C++ program do not fit the default 32 MiB root, nor do the desktop's
+        -- programs, fonts and dictionary.
+        if get_config("shared_musl_build") or get_config("desktop_build") then
             table.insert(args, "--size")
             table.insert(args, "64M")
         end
@@ -886,8 +965,9 @@ target("distro_image")
               path.join(project, "modules/boot/driver_modules.cpp"))
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
-    -- with maintained timestamps (modules/boot/storage.cpp).
-    if get_config("userland_build") or get_config("shared_musl_build") then add_defines("OK_MAINTAINED_ROOT=1") end
+    -- with maintained timestamps (modules/boot/storage.cpp); the console login
+    -- needs it for the chmod of /home when it creates an ordinary account.
+    if get_config("userland_build") or get_config("shared_musl_build") or desktop_session then add_defines("OK_MAINTAINED_ROOT=1") end
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end

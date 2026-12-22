@@ -49,10 +49,30 @@ line of at most 160 bytes, canonical decimals, answered in order.
 | `OKCOMP1 END id=N` | `OKCOMP1 OK` | close toplevels, 5 s grace, then destroy the clients and the socket |
 | `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N` | state after a reconnect |
 
-Errors: `OKCOMP1 ERROR code=NAME`. Unsolicited: `OKCOMP1 EVENT idle seconds=N`,
-`OKCOMP1 EVENT ready id=N` (the session mapped its first surface). Loss of the
-control connection changes nothing on screen: a locked session stays locked.
-While locked, no input reaches the session and no session pixel is composed.
+Errors: `OKCOMP1 ERROR code=NAME` with `invalid` (not a request), `unknown`
+(no such session, or it is ending), `exists` (a session id in use, a greeter
+of another uid), `busy` (eight sessions) or `failed` (a system call; the
+compositor logs its errno). A line over 160 bytes also ends the connection.
+Unsolicited: `OKCOMP1 EVENT ready id=N` (the session mapped its first surface)
+and `OKCOMP1 EVENT idle seconds=N`, at every whole minute without input while
+a session is shown: the compositor only reports, `sessiond` decides when to
+lock. Loss of the control connection changes nothing on screen: a locked
+session stays locked. While locked, no input reaches the session and no
+session pixel is composed.
+
+Details both sides rely on:
+
+- `GREETER` with the same uid again, `LOCK` of a locked and `UNLOCK` of an
+  unlocked session answer `OK`. `UNLOCK` makes its session the active one.
+- `LOCK` hides the session at once and answers after a frame composed later
+  was presented; a lost vblank does not count, the frame is presented again.
+  While the compositor does not hold the seat (`seatd` gave it to another
+  client, or the rescue chord took it) nothing of the session is on the
+  screen, and the first frame after the seat returns is composed without it,
+  so `LOCK` answers at once then.
+- `STATUS locked=` is the active session's; `greeter=1` means its socket is
+  open. `active=0` after the active session ended: the greeter is shown.
+- A session whose last toplevel closed before the 5 s are over ends then.
 
 ## Sessions: `OKSESS1` additions
 
@@ -71,10 +91,24 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
 | `LOGOUT id=N` | the session's uid or root | `OK` |
 | `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
-| `WATCH` | any (own sessions; root and greeter see all) | `EVENT created\|locked\|unlocked\|ended id=N` and `EVENT shutdown` lines until close |
+| `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
+
+One request per connection; `sessiond` closes it after the answer. `LOCK` is
+answered when the compositor confirmed the lock and `LOGOUT` at once. Error
+codes: `denied`, `unconfigured`, `configured`, `name` (an account name that is
+not available), `busy` (another check or a session is running), `display` (the
+compositor is gone or refused), `not-locked`, `no-session`, `permission`,
+`invalid`, `shutdown`, `accounts`, `failed`. Whatever is not `OK` or `CREATED`
+granted nothing.
+
+One graphical session exists at a time. `sessiond` runs one greeter: in login
+mode while there is no session, in lock mode while one is locked. It ends the
+greeter with SIGTERM once the session's first surface is shown (or 30 s after
+it started) or the session is unlocked, so the greeter need not exit itself.
 
 The greeter learns its mode from its environment and events:
-`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and the user.
+`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
+`OK_GREETER_USER=NAME`, the account that locked it.
 Every graphical session process gets `OK_SESSION_ID`, `HOME`, `USER`,
 `LOGNAME`, `PATH`, `SHELL`, `LANG`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
 `XDG_SESSION_TYPE=wayland`, its own kernel session (`setsid`) and process
@@ -87,19 +121,110 @@ restarts it and `sessiond` starts the greeter: fail closed, never unlocked.
 [`protocols/ok-shell-v1.xml`](../../protocols/ok-shell-v1.xml). The global is
 advertised on the greeter's socket and on session sockets. One uid is one trust
 domain: any client of a session may bind it, so it is not a boundary between a
-user's own programs. The lock layer is the greeter's alone.
+user's own programs. The lock layer is the greeter's alone, and the greeter
+gets neither another layer nor the task list (error `permission`).
+
+What the XML leaves open, as the compositor does it: a layer surface's state
+applies with `wl_surface.commit`; a zone counts only for a surface anchored to
+one edge (with or without the two beside it); layer surfaces are placed on the
+whole output, not inside other zones, and toplevels inside the zones. A
+surface unmapped with a null buffer keeps its acknowledged size and may map
+again without a new configure. An `exclusive` surface has the keyboard while
+it is mapped, the topmost one first; afterwards it returns to the window that
+had it. A click outside an overlay sends `dismissed` and still reaches what it
+hit, so the panel's launcher button gets the click that dismisses the
+launcher. Ids of windows that just closed are ignored, ids never given out are
+an error.
 
 ## Other protocols
 
 - Clipboard: `wl_data_device_manager` 3. `text/plain;charset=utf-8` is the
   required type. Selections are per session and are not offered while locked.
-- Input methods: `zwp_text_input_v3` for applications and an input-method
-  protocol for the engine (upstream XML, pinned by SHA-256 and with its
-  licence recorded). Never active for the greeter or a password field.
+- Input methods: `zwp_text_input_v3` for applications, `zwp_input_method_v2`
+  for the engine; see [Input method](#input-method). Never active for the
+  greeter or a password field.
 - Pointers: absolute devices reach clients as ordinary `wl_pointer` motion.
+
+## Input method
+
+Applications use `zwp_text_input_manager_v3` version 1 (wayland-protocols).
+The engine uses `zwp_input_method_manager_v2` and
+`zwp_virtual_keyboard_manager_v1`, upstream XML from wlroots 0.18.2 (MIT),
+in `protocols/` with their SHA-256 in `protocols/pins.json`; wayland-protocols
+has no input-method protocol that carries a keyboard grab, preedit and a
+popup without a panel of its own.
+
+- One engine per session: a second `get_input_method` gets `unavailable`. The
+  engine's keyboard grab takes keys only while a text input is active; keys it
+  does not use go back through its virtual keyboard, which only the session's
+  engine may create. An engine that exits releases the grab.
+- The grab gets the release of exactly the keys whose press it got, and the
+  modifiers only while a text input is active, the current ones at each
+  activation. When its session leaves the screen (a lock, another session)
+  the keys down in the grab are forgotten: the engine gets no release for
+  them, and none for keys pressed at the lock screen and released after the
+  unlock. Nothing the engine or an application sends while the session is
+  locked reaches the greeter or a text input.
+- After the `done` of a `deactivate` the engine first gives back the keys it
+  still has, then sends an empty `commit` with that `done`'s serial. Until it
+  arrives the compositor keeps later keys, at most a second, and an inactive
+  engine may give back each press its grab got once: it goes to the surface
+  with the focus by then. So a key pressed while a menu opens reaches exactly
+  one surface, in order. A key the engine used for a composition ends with
+  that composition.
+- The compositor activates the engine for the focused surface's enabled text
+  input, except when its purpose is `password` or `pin` or its hints hold
+  `hidden_text` or `sensitive_data`, and never on the greeter's socket or
+  while the session is locked. An application never enables a text input for
+  a password field either.
+- The candidate popup is composed above the session's windows, panel and
+  overlays and below the lock layer, at the caret: under it, or above it
+  where the output ends. A click in it does not move the keyboard focus.
+- The engine is `/bin/wlime` (pinyin, native to this project). `wldesktop`
+  starts it once per session, in the session's environment and process group,
+  before other clients or after them; it exits with the compositor's
+  connection, and with status 3 when the session already has an engine.
+- State: Chinese (`中`) or English (`英`). A session starts in English.
+  Shift pressed and released alone, Ctrl+Space, and the panel's `TOGGLE`
+  switch it. The engine sends the label to the panel's indicator (`OKPANEL1
+  IM label=...`, the indicator section) at every change and after connecting;
+  without a panel it works the same.
+- Learned words: `$HOME/.config/okgui/pinyin-learned`, replaced atomically; a
+  file that fails its checksum is set aside as `pinyin-learned.bad` and
+  learning starts again. Dictionary: `/usr/share/okgui/pinyin.dat`.
 
 ## Desktop entries
 
-`/usr/share/applications/ID.desktop`, one per application: `ID=`, `EXEC=`
-(absolute path, no shell), `NAME_KEY=` (display-name registry key), `ORDER=`.
-The launcher shows registry names, so plain and fun names follow the setting.
+`/usr/share/applications/ID.desktop`, one per application, `KEY=VALUE` lines
+and `#` comments: `ID=` (the file's stem, `[a-z0-9-]`), `EXEC=` (an absolute
+path, optionally followed by arguments separated by single spaces; no shell,
+no quoting), `NAME_KEY=` (display-name registry key), `ORDER=` (0 to 999), and
+the optional `ICON=` (an icon of `lib/gui/icons.c`; the key by default) and
+`APP_ID=` (the toplevel's xdg app_id; `org.obfuscationos.NAME_KEY` by
+default). The launcher shows registry names, so plain and fun names follow the
+setting. A file with a missing or malformed key is skipped and reported.
+`wldesktop` starts a program in the home directory with the session's
+environment, inside the session's process group.
+
+## Input-method indicator: `OKPANEL1`
+
+The panel keeps a slot for the input method. `wldesktop` listens on
+`$XDG_RUNTIME_DIR/panel.sock` (stream, mode 0600, the user's own). The engine
+connects once and sends LF-terminated ASCII lines of at most 96 bytes:
+
+| Direction | Line | Meaning |
+| --- | --- | --- |
+| engine to panel | `OKPANEL1 IM label=HEX` | show the label (UTF-8 as lowercase hex, at most two characters, for example `中` or `英`); `label=-` hides the slot |
+| panel to engine | `OKPANEL1 TOGGLE` | the slot was clicked: switch the mode and send the new label |
+
+A new engine replaces the old connection; EOF hides the slot. The engine tries
+again when the socket does not exist yet.
+
+## Desktop settings
+
+`key = value` lines, read in this order, later files winning key by key:
+`/etc/okgui/settings.conf` (the system's), then, for a user other than root,
+`$HOME/.config/okgui/settings.conf` (the one written). Keys: `names`,
+`locale`, `wallpaper` (`mountains`, `paper` or `plain`). A program that saves
+one key keeps the lines it does not know. `wldesktop` watches the files and
+follows a change at once.

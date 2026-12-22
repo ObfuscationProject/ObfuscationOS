@@ -9,9 +9,9 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |
-| `virtio-input` | `virtio_input.cpp` | up to two unclaimed Virtio input devices | all ten |
+| `virtio-input` | `virtio_input.cpp` | up to four unclaimed Virtio input devices, absolute axes included (`virtio-tablet`) | all ten |
 | `ps2` | `ps2.cpp` | i8042 keyboard (set 1 to evdev codes) and mouse | i386, x86_64 (lent by the kernel during a lease), mips, mips64 (Malta) |
-| `usb-hid` | `../usb/usb_hid.cpp` | USB boot keyboard and mouse through the `xhci` host module | i386, x86_64, loongarch64, mips, mips64, ppc |
+| `usb-hid` | `../usb/usb_hid.cpp` | USB boot keyboard and mouse, and a tablet (absolute X and Y from its report descriptor), through the `xhci` host module | i386, x86_64, loongarch64, mips, mips64, ppc |
 
 Rules: the kernel rescue console keeps a kernel-side keyboard path so
 diagnostics work without user space: the PC's i8042 (lent to `ps2` only while

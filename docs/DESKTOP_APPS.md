@@ -3,13 +3,14 @@
 `feat/desktop-apps`, stacked on `feat/compositor` (docs/COMPOSITOR.md): the
 okgui toolkit, the text stack (FreeType, HarfBuzz, subset Noto fonts;
 decision 0006), the terminal `wlterm`, the editor `wledit`, the file manager
-`wlfiles`, the log viewer `wllogs` and the Settings window `wlsettings`, as
+`wlfiles`, the log viewer `wllogs`, the task manager `wltasks`, the Settings window `wlsettings` and the Chinese input method `wlime`, as
 separate static musl Wayland clients of the compositor; the display-name
 registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
 `desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0008)
 from one theme header, `lib/gui/theme.h`. Results:
-docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
+docs/qualification/DESKTOP_APPS.md. The login screen and the desktop around
+these windows are in docs/DESKTOP_SHELL.md. The plan's exit (the scripted novice
 workflow: login, network, copy, save, reopen, lock, shut down) needs the
 WT3.5 session services and is not this increment; Tasks follows on the same
 toolkit.
@@ -25,11 +26,9 @@ toolkit.
 ```
 
 Every program is a static Linux-personality musl executable; the compositor
-holds the seat0 lease. On the durable (ext4) root the compositor needs
-`--runtime-dir` under `/run`: the kernel creates AF_UNIX pathname sockets
-only in its RAM namespace, which `/run` is and the ext4 `/tmp` is not (the
-compositor's default `/tmp/wayland-runtime` works on the boot-archive root
-only).
+holds the seat0 lease. The compositor's runtime directory is `/run/wayland`
+by default (`--runtime-dir`): `/run` is in the kernel's RAM namespace on the
+ext4 root and on the boot-archive root, so its sockets never outlive a boot.
 
 ## okgui (lib/gui)
 
@@ -40,19 +39,58 @@ C11, one header (`gui.h`), no global state:
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
 | `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths: 2 for East Asian Wide/Fullwidth (Unicode 15.1 ranges), 0 for combining marks and format controls |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
+| `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
-| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
+| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
-| `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors |
+| `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors; the title bar moves the window; double and triple clicks |
+| `textinput.c`, `preedit.c` | the window's text input on `zwp_text_input_v3` 1, and the preedit as the widgets draw it; see below |
+| `clipboard.c` | the window's clipboard on `wl_data_device_manager` 3: offers and reads `text/plain;charset=utf-8`, `UTF8_STRING` and `text/plain`; see below |
 | `report.c` | marker lines written with one `write(2)` each |
 
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank. Everything except `window.c` is
+most one frame per compositor vblank. Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
+
+## Selection and clipboard
+
+Every text (entries, wledit, wlterm) selects by mouse: a drag by clusters, a
+double click by words, a triple click by lines; dragging on after a double or
+triple click keeps the unit. Entries and wledit also extend the selection
+with Shift and the arrows, Home, End and the page keys. The caret, deletion
+and selections move by whole clusters: a letter with its marks, a joined
+emoji, a flag. Ctrl+A/C/X/V, Ctrl+Insert, Shift+Insert and Shift+Delete work
+in both; in wlterm Ctrl+C is the program's, so it copies with Ctrl+Shift+C or
+Ctrl+Insert and pastes with Ctrl+Shift+V or Shift+Insert.
+
+No transfer blocks a window. The descriptors are non-blocking and polled by
+the window's loop; one without progress for 5 seconds ends. A paste over
+1 MiB is refused (EFBIG), as is one that would take a document past 1 MiB; an
+entry takes at most 4 KiB. Pasted text loses every control character but tab
+and line ends, and bytes that are not UTF-8 become U+FFFD. The last copy goes
+with its program: there is no clipboard manager. wlterm queues what it writes
+to its PTY (at most 2 MiB) and polls for room, so a program that does not
+read cannot stop the window.
+
+## Text input (textinput.c, preedit.c)
+
+A window whose handlers answer `text_state` (where the text around the caret,
+the caret's rectangle and the field's purpose are) and `text_edit` takes part
+in `zwp_text_input_v3`: the editor's text and its path entry, the file
+manager's name entry and the terminal. The toolkit enables the text input
+when the window has the focus and such a field, sends 256 bytes of text on
+each side of the caret or the selection (at most 1024 bytes of it), cut at
+characters, and applies each `done` as one edit: delete, commit, preedit. The
+preedit is drawn inline, underlined, at the caret; it is no part of the
+document, undo or the selection, and goes with the focus. A commit undoes as
+typing does. The terminal draws it over the cells
+at the cursor and sends a commit to the PTY as typed text. A password field
+(`GUI_SECRET`), an open menu and the greeter report no field, so no engine
+sees their keys.
 
 ## Text stack
 
@@ -76,6 +114,11 @@ tables at a 26.6 scale; FreeType rasterizes them. Both compute in integer or
 fixed point on these paths, which is why the guest's frames equal the host
 reference's frames bit for bit on every profile.
 
+The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
+character the input method can write is drawn. It is 1852052 bytes, 823928
+more than with level 1 alone (3755 hanzi); a program that draws text reads
+the file into its memory.
+
 ## wlterm (apps/gui/terminal)
 
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
@@ -89,21 +132,27 @@ default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
   a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
-  modes, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
+  modes, `?2004` bracketed paste, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
   first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
   DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
   hold a code point, width (1, 2, or 0 for the right half of a wide
   character), colours and attributes; writing over either half of a wide
   character clears both; a wide character at the last column wraps whole;
   autowrap uses the pending-wrap rule. 256 lines of scrollback
-  (Shift+PageUp/PageDown) and an alternate screen.
+  (Shift+PageUp/PageDown, the wheel) and an alternate screen.
+- Selection (`select.c`, pure): cells of the scrollback and the screen, by
+  line numbers that stay while output scrolls. Wrapped lines are joined,
+  blanks after a line's text dropped, wide characters taken whole; words
+  include `-._/~:@%+=`. Output that changes the selected text ends the
+  selection. A paste sends line ends as Return and, when the program set
+  mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
+  bracket.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
 - Not yet: combining marks (dropped), 256/true colour (mapped to the
-  default), mouse reporting, selection and clipboard (no
-  `wl_data_device_manager` in the compositor), resizing (the compositor
-  ignores it), key repeat.
+  default), mouse reporting, resizing (the compositor ignores it), a primary
+  selection.
 
 ## wledit (apps/gui/editor)
 
@@ -111,7 +160,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field, Ctrl+Q quits (asks once more with unsaved changes), F10
-opens the menu. The core (`editor.c`) is pure; file access goes through
+opens the menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes: a run of
+typing or erasing is one step, at most 512 steps or 4 MiB are kept, and going
+back to the saved text clears the modified mark. The core (`editor.c`) is pure; file access goes through
 `editor_io`:
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
@@ -121,8 +172,52 @@ opens the menu. The core (`editor.c`) is pure; file access goes through
   only after all of that; a failure keeps the document modified and shows
   the errno.
 
-Not yet: selection, clipboard, undo, search, line-ending conversion,
-autosave recovery and input methods.
+Not yet: search, line-ending conversion and autosave recovery.
+
+## wlime (apps/gui/ime)
+
+`wlime [--dict PATH] [--font-dir DIR] [--learned PATH|-] [--trace]`: the
+pinyin input method, one per session, started by `wldesktop`
+(docs/plans/DESKTOP_CONTRACT.md, "Input method"; the compositor's side is in
+docs/COMPOSITOR.md). It is a client with the input-method and virtual-keyboard
+protocols: its keyboard grab brings every key of the focused text field, the
+keys it does not use go back.
+
+| Keys | |
+| --- | --- |
+| Shift alone, Ctrl+Space, a click on the panel's label | Chinese and English; what was typed stays as letters |
+| a to z, `'` | pinyin; `v` is ü; an apostrophe forces a cut (`xi'an`) |
+| Space, 1 to 7, a click | choose a candidate; the rest of the letters goes on |
+| Up, Down; Page Up, Page Down, Left, Right, `-`, `=`, the wheel, the arrows in the window | highlight; pages |
+| Backspace; Escape; Enter | erase a letter (and open the choice before it); drop all; commit the letters |
+| punctuation | the first candidate, then ，。？！：；（）《》【】、“”‘’……——￥～·; `.` and `:` after a digit stay |
+
+- `engine.c`, `dict.c`, `learn.c` and `panel.c` are pure. The letters are cut
+  into syllables in every way the 406 syllables allow; an initial alone
+  stands for its syllables (`zhg`: 中国), and so does an unfinished last one.
+  Candidates are the words from the start of the letters, the longest first,
+  then by frequency; a sentence that no word covers is the cheapest sequence
+  of words (a unigram model, Viterbi over the cuts). Costs are integers with
+  total orders and the search has a step budget, so every profile offers the
+  same list. The ranking does not use the surrounding text.
+- Learning: a chosen word, and a sentence of up to eight characters as a
+  word of its own, gets cheaper with each use; at most 4096 entries, the
+  least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode
+  0600) is text with a CRC-32, replaced durably two seconds after a change
+  and at the end. A damaged file is renamed to `pinyin-learned.bad`.
+- Fields for digits, numbers, telephones, addresses, dates and times get
+  their keys unchanged. Traditional characters and fuzzy pinyin are not
+  supported.
+- The dictionary `/usr/share/okgui/pinyin.dat` (822096 bytes, 96716 records,
+  little-endian, checksummed, read in place) is compiled by
+  `tools/desktop/pinyin_dict.py` from the readings of Unihan 16.0.0
+  (Unicode-3.0) and the word frequencies of jieba 0.42.1 (MIT), both pinned
+  under `ports/`, with two lists written here: readings of common words with
+  polyphonic characters, and everyday phrases.
+- Markers name keys only with `--trace`, which the tests use; without it
+  nothing that was typed is written anywhere but the learned file.
+- An engine that hangs keeps the keys of the focused field until it is
+  killed; one that dies gives them back, and the desktop shows a notice.
 
 ## wlfiles (apps/gui/files)
 
@@ -153,6 +248,39 @@ decoded to sequence, time, PID and payload. Follow mode (on by default,
 Ctrl+F) checks the source's size every interval (okgui's window timer) and
 rereads it when it changed, keeping the newest line in view.
 
+## wltasks (apps/gui/taskmgr)
+
+`wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--proc DIR]`,
+600x452: the processes with name, PID, user, state, CPU and memory, a search
+field, an End task button, CPU and memory meters, and the totals (tasks, CPU,
+memory, uptime) in the status bar. It samples the kernel's `/proc` every two
+seconds (`stat`, `meminfo`, `uptime` and each `PID/stat`; the kernel's
+docs/modules/procfs.md): shares are of all CPUs since the previous sample, so
+the first shows none, and memory is the resident size (what is shared with
+another process counts in both).
+
+- Search (Ctrl+F) matches name and user in any case, and the beginning of a
+  PID. A click on a column's title or Ctrl+1 to Ctrl+6 sorts; again turns
+  the order round. Up, Down, Page and Home/End select.
+- Ending asks first: Delete or End task, then "End task" in the question.
+  The question's focus is on Cancel, so Enter alone, or a held key, ends
+  nothing. The task gets SIGTERM. One that is still there after three
+  seconds is offered "Force end" (SIGKILL), which Shift+Delete asks for at
+  once.
+- PID 1, an ended process, the kernel's own records and a process this user may not signal
+  (`kill(pid, 0)`) are refused with the reason; the kernel's own check
+  decides in the end. Before a signal the start time is read again, so a
+  reused PID is never hit.
+
+The window speaks the configured language, English or Chinese.
+
+The core (`tasks.c`) is pure; `tasks_io` carries the signal and a sample is
+text (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
+result=`, `frame=... tasks= shown= selected= step= focus= digest=`. A sample
+is two lines of hexadecimal per process, so a serial console carries it every
+interval. `--proc` reads another directory: the hosted test lists its own
+processes there and no one else's.
+
 ## Display names
 
 Window titles come from the registry (`gui_display_name`) and the chrome
@@ -161,33 +289,34 @@ with no settings file, shows "Terminal", "Settings", "Logs". The Settings
 window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
 and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
-the command line. Both replace `/etc/okgui/settings.conf` durably
-(`gui_settings_save`); applications read it at start (docs/NAMING.md).
+the command line. Both replace the user's settings file durably
+(`gui_settings_save`; for root the system's `/etc/okgui/settings.conf`, for
+others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
+Every window's own text follows the language too (`gui_text(en, zh)`): a
+window keeps the one it opened with, and its `ready` marker says which
+(`language=0|1`), for the replay. The terminal has no text of its own but its
+title. Text from the system (file names, log records) is never translated.
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
 the desktop is plain only: 桌面 / Desktop (decision 0010).
 
 ## wlsettings (apps/gui/settings)
 
-`wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x320: the
-display names and the language as segmented toggles (Left/Right or a click
-chooses and saves), a primary Done button, the save result in the status
+`wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
+display names, the language and the wallpaper as segmented toggles (Left/Right
+or a click chooses and saves; the desktop follows at once), a primary Done button, the save result in the status
 bar. The window's title follows the names toggle at once: "Settings" with
 plain names, "Upsettings" with fun names (en); the chrome redraws it and the
 xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
-`frame=... names= locale= focus= digest=`.
+`frame=... names= locale= wallpaper= focus= digest=`.
 
 ## Notes for the compositor
 
-- On the durable root the compositor's default `--runtime-dir
-  /tmp/wayland-runtime` lies on ext4. With kernel
-  `fix/ext4-names-and-sockets` a socket binds there; without it bind fails.
-  Either way the runtime directory belongs under `/run` (the RAM namespace,
-  like Linux's `$XDG_RUNTIME_DIR` on tmpfs): the default should become
-  `/run/wayland` or `$XDG_RUNTIME_DIR`. The desktop gate passes
-  `--runtime-dir /run/wayland`, and for the file manager's session
-  `/tmp/wayland-ext4` to exercise sockets on ext4.
+- The runtime directory belongs under `/run` (the RAM namespace, like
+  Linux's `$XDG_RUNTIME_DIR` on tmpfs), so the compositor's default is
+  `/run/wayland`. The desktop gate passes `--runtime-dir /tmp/wayland-ext4`
+  for the file manager's session to exercise sockets on ext4.
 - Window titles carry display names with spaces and UTF-8 (for example
   "Text Editor", "文本编辑器"); the compositor's `toplevel=mapped title=...`
   marker prints them as they are, so its readers match up to ` app_id=`.
@@ -196,14 +325,15 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 
 The clients report what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
-file result (`OK_EDIT ev=...`, `OK_EDIT io=...`), and both every presented
+file result (`OK_EDIT ev=...`, `OK_EDIT io=...`; a paste with its bytes up to
+8 KiB, pointer motion only while it selects), and both every presented
 frame with its digest, the input it shows and the keyboard focus its title
-bar shows (`focus=F`); the ready lines carry the display name
+bar shows (`focus=F`), wlterm also the selection (`select=LINE,COL-LINE,COL`); the ready lines carry the display name
 (`title=HEX`) the chrome draws. `tests/desktop/reference.c`
 (host only) replays a session through the same toolkit and application cores
 and recomputes every digest; it also writes the last frame as a PPM. The
 guest gate and the hosted session test compare: client digest = reference
-digest for every frame, the compositor's window digest (its first 64 frames)
+digest for every frame, the compositor's digest of each window it drew
 is a client digest, and the window in the QMP screendump (or the hosted
 compositor's frame dump) equals the reference's frame pixel for pixel.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
@@ -214,7 +344,8 @@ columns of wide cells), which the gates read for the screen contents.
 
 ```sh
 python3 tools/ports.py fetch --name freetype --dir ARCHIVES   # also harfbuzz, noto-sans, noto-sans-mono-cjk,
-                                                             # wayland, wayland-protocols, pixman, busybox
+                                                             # wayland, wayland-protocols, pixman, busybox,
+                                                             # unihan, jieba
 xmake desktop-fonts --archives=ARCHIVES --out=FONTS
 xmake desktop-build --arch=A --mode=debug --musl-build=MUSL --toolchain=TC [--ppc-clang=...] \
     [--softfp-build=SOFTFP --softfp-manifest-sha256=HEX] --scanner=SCANNER --archives=ARCHIVES \
@@ -227,6 +358,8 @@ xmake -y -b distro_image && xmake -y -b rootfs-ext4
 python3 tools/build_desktop.py host --scanner SCANNER --archives ARCHIVES --fonts FONTS --out REFERENCE
 python3 scripts/test_desktop_apps.py --arch A --qemu QEMU --kernel build/A/debug/distro/kernel.bin \
     --rootfs build/A/debug/rootfs.ext4.img --reference REFERENCE --out OUT [--native-profile]
+python3 scripts/test_input_method.py ...   # the same arguments: Chinese typed in wledit, saved, a power cut
+python3 scripts/test_input_method_lock.py --package COMPOSITOR_BUILD/stage ...   # no --reference: a locked session and the input method
 xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --output=OUT2 [--sanitize]
 ```
 
@@ -238,4 +371,12 @@ them; default images are unchanged. Model tests (scope=model): the unit tests
 and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan
 and UBSan, and `tests/tools/test_desktop_tools.py` (build configuration,
 pins, code point sets, the shared marker parsing). Guest test
-(scope=hardware, QEMU devices): `scripts/test_desktop_apps.py`.
+(scope=hardware, QEMU devices): `scripts/test_desktop_apps.py`, and
+`scripts/test_desktop_clipboard.py` with the same options. That one copies a
+word and a line of Chinese by double click and drag from wlterm into wledit,
+saves, and reads the file on the disk image after a power cut; then wltasks
+refuses PID 1, ends one busy shell with SIGTERM and one that ignores it with
+SIGKILL. It fails when the debug kernel's lock counters are not zero. With
+`--procps BUSYBOX` (a static BusyBox with `ps`, `top`, `free` and `pidof`,
+which the distribution's port does not select yet) those run on the kernel's
+`/proc` first.

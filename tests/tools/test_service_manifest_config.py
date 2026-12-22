@@ -97,11 +97,15 @@ class ServiceManifestConfigTests(unittest.TestCase):
         self.assertEqual(records[1]['dependencies'], 8)
         self.assertTrue(all((record['uid'], record['gid']) == (0, 0) for record in records))
         maximum = b'OK_SERVICE_MANIFEST 1\n' + b''.join(
-            f'service n{number} simple /app -\n'.encode() for number in range(8))
-        self.assertEqual(len(parse(maximum)), 8)
+            f'service n{number} simple /app -\n'.encode() for number in range(16))
+        self.assertEqual(len(parse(maximum)), 16)
+        # The last of sixteen still gets its own dependency bit.
+        chain = b'OK_SERVICE_MANIFEST 1\nservice n0 simple /app -\n' + b''.join(
+            f'service n{number} simple /app n{number - 1}\n'.encode() for number in range(1, 16))
+        self.assertEqual([record['dependencies'] for record in parse(chain)], [0] + [1 << n for n in range(15)])
         maximum += b'#' + b'x' * (BYTE_LIMIT - len(maximum) - 2) + b'\n'
         self.assertEqual(len(maximum), BYTE_LIMIT)
-        self.assertEqual(len(parse(maximum)), 8)
+        self.assertEqual(len(parse(maximum)), 16)
         with self.assertRaises(ValueError): parse(maximum[:-1] + b'x\n')
 
     def test_versioned_permanent_identities(self):
@@ -133,7 +137,7 @@ class ServiceManifestConfigTests(unittest.TestCase):
                b'OK_SERVICE_MANIFEST 1\nservice a simple /a b,b\nservice b simple /b -\n',
                b'OK_SERVICE_MANIFEST 1\nservice a simple /a b,\nservice b simple /b -\n',
                b'OK_SERVICE_MANIFEST 1\nservice a simple /a b\nservice b simple /b a\n',
-               b'OK_SERVICE_MANIFEST 1\n' + b''.join(f'service n{i} simple /a -\n'.encode() for i in range(9))]
+               b'OK_SERVICE_MANIFEST 1\n' + b''.join(f'service n{i} simple /a -\n'.encode() for i in range(17))]
         for index in range(len(DEFAULT)):
             bad.extend((DEFAULT[:index] + b'\0' + DEFAULT[index + 1:], DEFAULT[:index] + b'\xff' + DEFAULT[index + 1:]))
         for payload in bad:
@@ -181,6 +185,23 @@ class ServiceManifestConfigTests(unittest.TestCase):
                     return os.stat_result(values)
                 return result
             with patch('service_manifest_config.os.fstat', side_effect=changed), self.assertRaises(ValueError): snapshot(source)
+
+    def test_the_graphical_manifest_and_its_device_policy(self):
+        root = Path(__file__).resolve().parents[2]
+        records = parse((root / 'config/services-desktop.conf').read_bytes())
+        index = {record['name']: number for number, record in enumerate(records)}
+        self.assertEqual(set(index), {'console', 'logd', 'timed', 'resolved', 'netd', 'devd', 'seatd', 'sessiond', 'compositor'})
+        needs = {record['name']: {name for name in index if record['dependencies'] >> index[name] & 1} for record in records}
+        # The console never waits for the desktop; the display follows the device policy.
+        self.assertEqual(needs, {'console': set(), 'logd': set(), 'timed': set(), 'resolved': set(), 'netd': set(),
+                                 'devd': set(), 'seatd': {'devd'}, 'sessiond': {'seatd'}, 'compositor': {'sessiond'}})
+        self.assertEqual({record['name']: (record['uid'], record['gid']) for record in records if record['uid']},
+                         {'compositor': (71, 71)})
+        policy = [line.split() for line in (root / 'config/devd-desktop.conf').read_text().splitlines() if line.startswith('node ')]
+        self.assertTrue(all(line[2:] == ['71', '71', '0600'] for line in policy))
+        self.assertEqual({line[1] for line in policy}, {'/dev/seat0', *(f'/dev/display{n}' for n in range(4)),
+                                                        *(f'/dev/input/event{n}' for n in range(8))})
+        self.assertLessEqual(len(policy), 16)  # DD_RULES
 
     def test_staging_preflight_preserves_existing_output_and_uses_snapshot(self):
         with tempfile.TemporaryDirectory() as directory:

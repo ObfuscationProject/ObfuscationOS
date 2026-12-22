@@ -20,19 +20,72 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
                         r"pid=(\d+) program=(\S+) pty=(\S+) title=([0-9a-f]+)\n")
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
-                        r"focus=(\d) digest=0x([0-9a-f]{8})\n")
+                        r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})\n")
+TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
-EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) title=([0-9a-f]+)\n")
-EDIT_LINE = re.compile(r"OK_EDIT (io=load path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x[0-9a-f]{8} data=([0-9a-f]*|-)"
-                       r"|io=save path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x[0-9a-f]{8}"
-                       r"|ev=(\d+) (?:key=(\d+) mods=(\d+) pressed=(\d)|button=(\d+) pressed=(\d) x=(-?\d+) y=(-?\d+)"
-                       r"|wheel=(-?\d+) x=(-?\d+) y=(-?\d+))"
-                       r"|frame=(\d+) events=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8}) dirty=(\d) focus=(\d)"
-                       r" digest=0x([0-9a-f]{8}))\n")
-COMPOSITOR_FRAME = re.compile(r"OK_COMPOSITOR frame=(\d+) sequence=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
-                              r"rect_digest=0x([0-9a-f]{8}) frame_digest=0x([0-9a-f]{8})\n")
+EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) "
+                        r"(?:language=(?P<language>\d) )?title=(?P<title>[0-9a-f]+)\n")
+# One input event of an application, after its marker word. A paste longer
+# than the application reports has the data "-" and cannot be replayed.
+EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
+              r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
+              r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
+              r"|motion x=(?P<mx>-?\d+) y=(?P<my>-?\d+)"
+              r"|paste=(?P<paste>[0-9a-f]+|-) bytes=(?P<pasted>\d+) fnv=0x[0-9a-f]{8}"
+              r"|text preedit=(?P<preedit>[0-9a-f]+|-) caret=(?P<begin>-?\d+),(?P<end>-?\d+) "
+              r"commit=(?P<commit>[0-9a-f]+|-) delete=(?P<before>\d+),(?P<after>\d+)"
+              r"|paste-error=(?P<failed>\d+)|sample=(?P<sample>[0-9a-f]+)|(?P<tick>tick)|select=(?P<select>-?\d+))")
+EDIT_LINE = re.compile(r"OK_EDIT (?:io=load path=[0-9a-f]+ result=(?P<load>\d+) bytes=(?P<loaded>\d+) "
+                       r"fnv=0x[0-9a-f]{8} data=(?P<data>[0-9a-f]*|-)"
+                       r"|io=save path=[0-9a-f]+ result=(?P<save>\d+) bytes=(?P<saved>\d+) fnv=0x[0-9a-f]{8}"
+                       r"|" + EVENT_BODY +
+                       r"|frame=(?P<frame>\d+) events=(?P<events>\d+) bytes=(?P<bytes>\d+) fnv=0x(?P<fnv>[0-9a-f]{8}) "
+                       r"dirty=(?P<dirty>\d) focus=(?P<focus>\d) digest=0x(?P<digest>[0-9a-f]{8}))\n")
+# The pixels of one surface as the compositor put them on the screen.
+COMPOSITOR_CONTENT = re.compile(r"OK_COMPOSITOR content surface=(\d+) frame=(\d+) rect=(\d+),(\d+),(\d+)x(\d+) "
+                                r"digest=0x([0-9a-f]{8})\n")
 MAPPED = re.compile(r"OK_COMPOSITOR toplevel=mapped surface=\d+ title=(.*?) app_id=(\S+) x=(-?\d+) y=(-?\d+) "
-                    r"width=(\d+) height=(\d+)\n")
+                    r"width=(\d+) height=(\d+)(?: decoration=\w+)?\n")
+
+
+def window_of(text: str, app: str) -> tuple[int, int, int, int]:
+    """Where an application's newest window is (x, y, width, height), after moves."""
+    found = [m for m in re.finditer(r"OK_COMPOSITOR toplevel=mapped surface=(\d+) title=.*? app_id=(\S+) x=(-?\d+) "
+                                    r"y=(-?\d+) width=(\d+) height=(\d+)", text)
+             if m.group(2) == f"org.obfuscationos.{app}"]
+    if not found:
+        raise RuntimeError(f"no window of {app}")
+    x, y, width, height = (int(found[-1].group(i)) for i in (3, 4, 5, 6))
+    for move in re.finditer(rf"OK_COMPOSITOR toplevel=moved surface={found[-1].group(1)} x=(-?\d+) y=(-?\d+)",
+                            text[found[-1].end():]):
+        x, y = int(move.group(1)), int(move.group(2))
+    return x, y, width, height
+
+
+INPUT_POPUP = re.compile(r"OK_COMPOSITOR input_popup=(?:unmapped surface=\d+|\w+ surface=\d+ x=(-?\d+) y=(-?\d+) "
+                         r"width=(\d+) height=(\d+) caret=(-?\d+),(-?\d+),(-?\d+)x(-?\d+))")
+
+
+def input_popup(text: str) -> dict | None:
+    """The input method's candidate window as the compositor last placed it
+    (its size then: a new size at the same place is not reported)."""
+    found = list(INPUT_POPUP.finditer(text))
+    if not found or found[-1].group(1) is None:
+        return None
+    x, y, width, height, *caret = map(int, found[-1].groups())
+    return {"x": x, "y": y, "width": width, "height": height, "caret": caret}
+
+
+def run_ime_reference(tool: Path, fonts: Path, dictionary: Path, learned: Path | None, text: str, ppm: Path) -> dict:
+    """Replay wlime's --trace markers (tests/desktop/ime_reference.c)."""
+    log = "".join(line + "\n" for line in text.replace("\r", "").split("\n") if "OK_IME " in line)
+    done = subprocess.run([str(tool), str(fonts), str(dictionary), str(learned or "-"), str(ppm)], input=log,
+                          capture_output=True, text=True)
+    summary = re.search(r"frames=(\d+) mismatched=(\d+) events=(\d+)", done.stdout)
+    if done.returncode != 0 or not summary or summary.group(2) != "0":
+        raise RuntimeError(f"the candidate windows' replay failed ({done.returncode}): {done.stdout[-1500:]}"
+                           f"{done.stderr[-1500:]}")
+    return {"frames": int(summary.group(1)), "events": int(summary.group(3)), "ppm": ppm}
 
 
 def sha256_file(path: Path) -> str:
@@ -62,6 +115,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     lines = [f"terminal {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(11)}"]
     total = 0
     events = sorted([(m.start(), "pty", m) for m in TERM_PTY.finditer(text)] +
+                    [(m.start(), "preedit", m) for m in TERM_PREEDIT.finditer(text)] +
                     [(m.start(), "frame", m) for m in TERM_FRAME.finditer(text)], key=lambda item: item[0])
     frames = []
     for _, kind, match in events:
@@ -70,11 +124,14 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
                 raise RuntimeError(f"PTY report gap: offset {match.group(1)}, expected {total}")
             total += len(match.group(2)) // 2
             lines.append(f"pty {match.group(2)}")
+        elif kind == "preedit":
+            lines.append(f"preedit {match.group(1)} {match.group(2)} {match.group(3)}")
         else:
             frames.append({"frame": int(match.group(1)), "consumed": int(match.group(2)),
                            "view": int(match.group(3)), "cursor": [int(match.group(4)), int(match.group(5))],
-                           "focus": int(match.group(6)), "digest": match.group(7)})
-            lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(7)} {match.group(6)}")
+                           "focus": int(match.group(6)), "select": match.group(7), "digest": match.group(8)})
+            lines.append(f"frame {match.group(1)} {match.group(2)} {match.group(3)} {match.group(8)} {match.group(6)} "
+                         f"{match.group(7)}")
     rows: dict[int, dict] = {}
     for match in TERM_ROW.finditer(text):
         rows[int(match.group(1))] = {"text": bytes.fromhex(match.group(2)).decode("utf-8", errors="replace"),
@@ -100,41 +157,71 @@ def column_of(row: dict, needle: str) -> int:
     return column
 
 
+def cell_point(summary: dict, row: int, column: int) -> tuple[int, int]:
+    """A window point in the left half of a terminal cell. The grid sits at
+    the bottom of the window, inside the padding and the frame (view.c)."""
+    width, height = summary["cell"]
+    left = (summary["window"][0] - summary["cols"] * width) // 2
+    top = summary["window"][1] - (summary["rows"] - row) * height - left
+    return left + column * width + 1, top + height // 2
+
+
 # ---- editor ---------------------------------------------------------------------
+
+def event_line(match: re.Match) -> str:
+    """The reference script's line for one EVENT_BODY match."""
+    if match["key"] is not None:
+        return f"key {match['key']} {match['mods']} {match['down']}"
+    if match["button"] is not None:
+        return f"button {match['button']} {match['clicks']} {match['bx']} {match['by']}"
+    if match["wheel"] is not None:
+        return f"wheel {match['wheel']} {match['wx']} {match['wy']}"
+    if match["mx"] is not None:
+        return f"motion {match['mx']} {match['my']}"
+    if match["paste"] is not None:
+        if match["paste"] == "-" and int(match["pasted"]):
+            raise RuntimeError("a paste too large to replay")
+        return f"paste {match['paste']}"
+    if match["preedit"] is not None:
+        return (f"text {match['preedit']} {match['begin']} {match['end']} {match['commit']} {match['before']} "
+                f"{match['after']}")
+    if match["sample"] is not None:
+        return f"sample {match['sample']}"
+    if match["failed"] is not None:
+        return f"pastefail {match['failed']}"
+    return "tick" if match["tick"] else f"select {match['select']}"
+
 
 def editor_script(text: str) -> tuple[list[str], dict]:
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
-    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(5)}", f"open {ready.group(4)}"]
+    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready['title']}",
+             f"open {ready.group(4)}"]
+    if ready["language"] is not None:
+        lines.append(f"language {ready['language']}")
     events, frames, io = 0, [], []
     for match in EDIT_LINE.finditer(text, ready.end()):
-        body = match.group(1)
-        if body.startswith("io=load"):
-            result, size, data = int(match.group(2)), int(match.group(3)), match.group(4)
+        if match["load"] is not None:
+            result, size, data = int(match["load"]), int(match["loaded"]), match["data"]
             if result == 0 and data == "-" and size:
                 raise RuntimeError("a loaded document too large to replay")
             lines.append(f"load {result} {data if result == 0 else '-'}")
             io.append({"op": "load", "result": result, "bytes": size})
-        elif body.startswith("io=save"):
-            lines.append(f"save {match.group(5)}")
-            io.append({"op": "save", "result": int(match.group(5)), "bytes": int(match.group(6))})
-        elif body.startswith("ev="):
-            number = int(match.group(7))
+        elif match["save"] is not None:
+            lines.append(f"save {match['save']}")
+            io.append({"op": "save", "result": int(match["save"]), "bytes": int(match["saved"])})
+        elif match["ev"] is not None:
+            number = int(match["ev"])
             if number != events + 1:
                 raise RuntimeError(f"editor event report gap at {number}")
             events = number
-            if match.group(8) is not None:
-                lines.append(f"key {match.group(8)} {match.group(9)} {match.group(10)}")
-            elif match.group(11) is not None:
-                lines.append(f"button {match.group(11)} {match.group(12)} {match.group(13)} {match.group(14)}")
-            else:
-                lines.append(f"wheel {match.group(15)} {match.group(16)} {match.group(17)}")
+            lines.append(event_line(match))
         else:
-            frames.append({"frame": int(match.group(18)), "events": int(match.group(19)),
-                           "bytes": int(match.group(20)), "fnv": match.group(21), "dirty": int(match.group(22)),
-                           "focus": int(match.group(23)), "digest": match.group(24)})
-            lines.append(f"frame {match.group(18)} {match.group(19)} {match.group(24)} {match.group(23)}")
+            frames.append({"frame": int(match["frame"]), "events": int(match["events"]),
+                           "bytes": int(match["bytes"]), "fnv": match["fnv"], "dirty": int(match["dirty"]),
+                           "focus": int(match["focus"]), "digest": match["digest"]})
+            lines.append(f"frame {match['frame']} {match['events']} {match['digest']} {match['focus']}")
     summary = {"window": [int(ready.group(1)), int(ready.group(2))], "font": int(ready.group(3)),
                "path": bytes.fromhex(ready.group(4)).decode(), "events": events, "frames": frames, "io": io}
     return lines, summary
@@ -159,7 +246,7 @@ def run_reference(tool: Path, fonts: Path, script: list[str], work: Path, name: 
             "ppm": ppm if ppm.is_file() else None, "output": run.stdout[-2000:]}
 
 
-CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
+CLIENT_DIGEST = re.compile(r"OK_(?:TERM|EDIT|FILES|LOGS|PREFS|TASKS) frame=\d+ [^\n]*digest=0x([0-9a-f]{8})")
 
 
 def client_digests(text: str) -> set[str]:
@@ -169,12 +256,12 @@ def client_digests(text: str) -> set[str]:
 
 
 def compositor_matches(text: str, digests: set[str]) -> dict:
-    """The compositor's presented-window digests (it logs its first 64 frames
-    and every 600th) that equal a frame the client reported."""
-    frames = [m for m in COMPOSITOR_FRAME.finditer(text) if int(m.group(5))]
-    matched = [m for m in frames if m.group(7) in digests]
-    return {"logged": len(frames), "matched": len(matched),
-            "unmatched": [m.group(7) for m in frames if m.group(7) not in digests]}
+    """The digests of the windows the compositor drew that equal a frame a
+    client reported. A window drawn before its client's marker line arrived,
+    or partly outside the screen, may be unmatched."""
+    drawn = [m.group(7) for m in COMPOSITOR_CONTENT.finditer(text)]
+    return {"logged": len(drawn), "matched": len([d for d in drawn if d in digests]),
+            "unmatched": [d for d in drawn if d not in digests]}
 
 
 def compare_window(screen: tuple[int, int, bytes], reference: tuple[int, int, bytes], x: int, y: int) -> int:
@@ -234,23 +321,8 @@ def key_strokes(text: str) -> list[tuple[str, bool]]:
 
 # ---- files and logs ----------------------------------------------------------
 
-EVENT = re.compile(r"ev=(\d+) (?:key=(\d+) mods=(\d+) pressed=(\d)|button=(\d+) pressed=(\d) x=(-?\d+) y=(-?\d+)"
-                   r"|wheel=(-?\d+) x=(-?\d+) y=(-?\d+)|(tick)|select=(-?\d+))$")
-
-
-def _event_line(match: re.Match) -> str:
-    if match.group(2) is not None:
-        return f"key {match.group(2)} {match.group(3)} {match.group(4)}"
-    if match.group(5) is not None:
-        return f"button {match.group(5)} {match.group(6)} {match.group(7)} {match.group(8)}"
-    if match.group(9) is not None:
-        return f"wheel {match.group(9)} {match.group(10)} {match.group(11)}"
-    if match.group(12):
-        return "tick"
-    return f"select {match.group(13)}"
-
-
-APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings"}
+EVENT = re.compile(EVENT_BODY + "$")
+APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
 
 
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
@@ -266,20 +338,23 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
-            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)) "
-                             r"title=([0-9a-f]+)(?: titles=([0-9a-f]+),([0-9a-f]+))?$", body)
+            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|"
+                             r"interval=\d+)(?: language=(?P<language>\d))? title=(?P<title>[0-9a-f]+)"
+                             r"(?: titles=(?P<fun>[0-9a-f]+),(?P<plain>[0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
             started = True
             kind = APP_KINDS[marker]
-            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(7)}")
+            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready['title']}")
             if ready.group(4) is not None:
                 lines.append(f"open {ready.group(4)}")
             elif ready.group(6) is not None:
-                titles = f" {ready.group(8)} {ready.group(9)}" if ready.group(8) else ""
+                titles = f" {ready['fun']} {ready['plain']}" if ready["fun"] else ""
                 lines.append(f"style {ready.group(6)}{titles}")
-            elif ready.group(5) != "-":
+            elif ready.group(5) not in (None, "-"):
                 lines += [f"open {item}" for item in ready.group(5).split(",")]
+            if ready["language"] is not None:  # after the "open" lines, which come first
+                lines.append(f"language {ready['language']}")
             continue
         if not started:
             continue
@@ -297,6 +372,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             lines.append(f"read {m.group(2)} {m.group(4)}")
             io.append({"op": "read", "path": bytes.fromhex(m.group(1)).decode(errors="replace"),
                        "result": int(m.group(2)), "bytes": int(m.group(3))})
+        elif body.startswith("io=kill "):
+            m = re.match(r"io=kill pid=(\d+) signal=(\d+) result=(\d+)$", body)
+            lines.append(f"op {m.group(3)}")
+            io.append({"op": "kill", "pid": int(m.group(1)), "signal": int(m.group(2)), "result": int(m.group(3))})
         elif body.startswith("io="):
             m = re.match(r"io=(\w+) path=([0-9a-f]*) to=([0-9a-f]*|-) result=(\d+)$", body)
             lines.append(f"op {m.group(4)}")
@@ -305,10 +384,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
                        "result": int(m.group(4))})
         elif body.startswith("ev="):
             m = EVENT.match(body)
-            if not m or int(m.group(1)) != events + 1:
+            if not m or int(m["ev"]) != events + 1:
                 raise RuntimeError(f"{marker} event report gap or bad line: {body}")
             events += 1
-            lines.append(_event_line(m))
+            lines.append(event_line(m))
         elif body.startswith("frame="):
             m = re.match(r"frame=(\d+) events=(\d+) (.*) focus=(\d) digest=0x([0-9a-f]{8})$", body)
             frames.append({"frame": int(m.group(1)), "events": int(m.group(2)), "state": m.group(3),

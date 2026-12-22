@@ -223,7 +223,8 @@ def inspect(consumer, sdk, mode, manifest, sources, products, tools, log):
     ar = [argv for argv in rows if argv[0].endswith('-ar') and str(crt) in argv]
     need(len(ar) == 1 and ar[0][1:3] == ['-cr', str(crt)] and len(ar[0][3:]) == len(crt_objects) and
          set(ar[0][3:]) == set(crt_objects), 'actual CRT archive command/object association differs')
-    login_sources = {name for name in sources if name.startswith('apps/login/') and name.endswith('.c')}
+    login_sources = {name for name in sources if name.startswith('apps/login/') and name.endswith('.c')} | {
+        'apps/session/session.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c'}  # registration with sessiond
     for target, output, expected, wrapped in (
             ('app-login', build / 'apps/login.elf', login_sources | {'lib/okcrt/arch/x86_64/crt0.S'}, False),
             ('native-login-cut', build / 'fixtures/native-login-cut.elf', login_sources |

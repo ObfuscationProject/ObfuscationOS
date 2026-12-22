@@ -14,7 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * the events and file results):
- *   OK_FILES ready window=WxH font=PX path=HEX title=HEX
+ *   OK_FILES ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
  *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
  *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
  *   OK_FILES ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
@@ -196,6 +196,7 @@ static int real_open(void *context, const char *path)
     } else if (child == 0) {
         char *with_fonts[] = {(char *)"wledit", (char *)"--font-dir", (char *)app->font_dir, (char *)path, NULL};
         char *plain[] = {(char *)"wledit", (char *)path, NULL};
+        signal(SIGPIPE, SIG_DFL);
         execv(app->editor, app->font_dir ? with_fonts : plain);
         _exit(127);
     }
@@ -233,6 +234,48 @@ static void pointer_button(void *user, int x, int y, uint32_t button, int presse
     if (button == 0x110u && pressed && gui_chrome_hit(app->files.width, x, y) == GUI_CHROME_MINIMIZE)
         gui_window_minimize(app->window);
     files_pointer_button(&app->files, x, y, button, pressed);
+    after_event(app);
+}
+
+static void pointer_motion(void *user, int x, int y)
+{
+    struct app *app = user;
+    if (app->files.ui.drag < 0)
+        return;
+    gui_report("OK_FILES ev=%u motion x=%d y=%d\n", ++app->events, x, y);
+    files_pointer_motion(&app->files, x, y);
+    after_event(app);
+}
+
+/* An entry takes at most GUI_ENTRY_LIMIT bytes, so a longer paste is cut
+ * here and the report holds all of what the core gets. */
+static void paste(void *user, const char *text, size_t length, int error)
+{
+    struct app *app = user;
+    if (error)
+        return; /* nothing to paste: the field stays */
+    if (length > GUI_ENTRY_LIMIT)
+        length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
+    char *hex = hex_of(text, length);
+    if (!hex)
+        return;
+    gui_report("OK_FILES ev=%u paste=%s bytes=%lu fnv=0x%08x\n", ++app->events, length ? hex : "-",
+               (unsigned long)length, gui_fnv1a(text, length));
+    free(hex);
+    files_paste(&app->files, text, length);
+    after_event(app);
+}
+
+static int text_state(void *user, gui_text_state *out)
+{
+    return gui_ui_text_state(&((struct app *)user)->files.ui, out);
+}
+
+static void text_edit(void *user, const gui_text_edit *edit)
+{
+    struct app *app = user;
+    gui_report_text("OK_FILES", ++app->events, edit);
+    files_text_edit(&app->files, edit);
     after_event(app);
 }
 
@@ -290,6 +333,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* The views join names to the path: make it absolute (the launcher passes "."). */
+    char *resolved = path[0] != '/' ? realpath(path, NULL) : NULL;
+    if (resolved)
+        path = resolved;
     /* Editors started from here are reaped by the kernel. */
     signal(SIGCHLD, SIG_IGN);
     app.font_dir = font_dir;
@@ -304,12 +351,16 @@ int main(int argc, char **argv)
         return fail("init");
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .presented = presented, .close = close_request, .focus = focus};
+                                    .presented = presented, .close = close_request, .focus = focus,
+                                    .pointer_motion = pointer_motion, .paste = paste, .text_state = text_state,
+                                    .text_edit = text_edit};
     app.window = gui_window_open(name, "org.obfuscationos.files", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
+    app.files.ui.clipboard = gui_window_clipboard(app.window);
     char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
-    gui_report("OK_FILES ready window=%dx%d font=%d path=%s title=%s\n", width, height, size, path_hex ? path_hex : "",
+    gui_report("OK_FILES ready window=%dx%d font=%d path=%s language=%d title=%s\n", width, height, size,
+               path_hex ? path_hex : "", gui_names_locale() == GUI_LOCALE_ZH,
                title_hex ? title_hex : "");
     free(path_hex);
     free(title_hex);
@@ -320,6 +371,7 @@ int main(int argc, char **argv)
         fail("dispatch");
     gui_window_close(app.window);
     files_free(&app.files);
+    free(resolved);
     gui_chrome_close(&app.chrome);
     gui_fontset_close(fonts);
     gui_report("OK_FILES exit=%d\n", status);

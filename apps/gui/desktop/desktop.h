@@ -1,0 +1,134 @@
+/*
+ * The desktop shell's core (wldesktop): the panel, the launcher, the power
+ * menu, the confirmation and the notices, as drawings of plain state plus
+ * hit tests, and the parsers of the desktop entries and the network state.
+ * Independent of Wayland, processes and the clock; main.c owns those.
+ *
+ * Each part has a describe/restore pair: the frame marker carries what the
+ * drawing depends on, so tests/desktop/shell_reference.c draws the same
+ * frame from the marker alone (and the same entries directory).
+ */
+#ifndef OK_DESKTOP_H
+#define OK_DESKTOP_H
+
+#include <time.h>
+
+#include "gui.h"
+#include "shell.h"
+
+#define DK_MAX_TASKS 48
+#define DK_MAX_ENTRIES 32
+#define DK_ENTRIES_DIR "/usr/share/applications"
+#define DK_LINE 24576 /* a described frame: every task's strings in hex */
+
+/* ---- desktop entries (entries.c) ---------------------------------------------- */
+
+typedef struct dk_entry {
+    char id[32], exec[256], name_key[32], app_id[64], icon[24];
+    int order;
+} dk_entry;
+
+/* One file's text; `stem` is its name without .desktop. 0, or -1 when the
+ * entry is malformed. */
+int dk_entry_parse(const char *stem, const char *text, dk_entry *out);
+/* Every *.desktop of a directory, by ORDER, then ID; bad files are counted in
+ * *skipped and named by `report`. The number of entries. */
+int dk_entries_load(const char *directory, dk_entry *entries, int capacity, int *skipped,
+                    void (*report)(const char *file));
+/* EXEC split at its spaces into argv (in `buffer`), NULL-terminated. */
+int dk_entry_argv(const dk_entry *entry, char *buffer, size_t size, char **argv, int capacity);
+
+/* ---- network state (entries.c) ------------------------------------------------- */
+
+enum { DK_NET_OFF, DK_NET_WAIT, DK_NET_UP };
+typedef struct dk_net {
+    int state;
+    char interface[16], address[24], gateway[20], method[12];
+} dk_net;
+/* The text of /run/netd/state; NULL: no such file. */
+void dk_net_parse(const char *text, dk_net *out);
+
+/* ---- fonts ----------------------------------------------------------------------- */
+
+typedef struct dk_fonts {
+    const gui_font_data *data;
+    gui_fontset *ui, *bold, *small, *heading, *seal, *seal_large;
+} dk_fonts;
+int dk_fonts_open(dk_fonts *fonts, const gui_font_data *data);
+void dk_fonts_close(dk_fonts *fonts);
+/* Text cut with an ellipsis to `width` pixels. */
+void dk_draw_cut(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int width, const char *text,
+                 uint32_t rgb);
+
+/* ---- the panel (panel.c) ---------------------------------------------------------- */
+
+typedef struct dk_task {
+    uint32_t id, state;
+    char app_id[64], title[96];
+} dk_task;
+
+enum dk_hit { DK_HIT_NONE, DK_HIT_MENU, DK_HIT_TASK, DK_HIT_TASK_CLOSE, DK_HIT_MORE, DK_HIT_IM, DK_HIT_NET,
+              DK_HIT_CLOCK, DK_HIT_POWER };
+
+typedef struct dk_panel {
+    int width;
+    dk_task tasks[DK_MAX_TASKS];
+    int task_count, first; /* the first task shown when they do not all fit */
+    struct tm now;
+    int net;
+    char im[16]; /* the input method's label, "": none */
+    int open;    /* DK_HIT_MENU or DK_HIT_POWER while its popup is shown */
+} dk_panel;
+
+/* A task appeared or changed: 1 when the panel shows something new. */
+int dk_panel_task(dk_panel *panel, uint32_t id, uint32_t state, const char *app_id, const char *title);
+int dk_panel_task_gone(dk_panel *panel, uint32_t id);
+enum dk_hit dk_panel_hit(const dk_panel *panel, const dk_fonts *fonts, int x, int y, int *task);
+/* Show the next tasks (step 1) or the ones before (-1). */
+void dk_panel_scroll(dk_panel *panel, const dk_fonts *fonts, int step);
+void dk_panel_draw(const dk_panel *panel, const dk_fonts *fonts, const dk_entry *entries, int entry_count,
+                   gui_canvas *canvas);
+void dk_panel_describe(const dk_panel *panel, char *out, size_t capacity);
+int dk_panel_restore(dk_panel *panel, const char *line);
+
+/* ---- popups (popups.c) -------------------------------------------------------------- */
+
+typedef struct dk_menu { /* the launcher's grid */
+    const dk_entry *entries;
+    int count, selected;
+} dk_menu;
+void dk_menu_size(const dk_menu *menu, int *width, int *height);
+int dk_menu_hit(const dk_menu *menu, int x, int y); /* an entry or -1 */
+/* Moves the selection; 1: open the selected entry, -1: close, 0: neither. */
+int dk_menu_key(dk_menu *menu, const gui_key *key);
+void dk_menu_draw(const dk_menu *menu, const dk_fonts *fonts, gui_canvas *canvas);
+
+enum dk_power { DK_LOCK, DK_LOGOUT, DK_RESTART, DK_SHUTDOWN, DK_POWERS };
+typedef struct dk_powermenu {
+    int selected;
+} dk_powermenu;
+void dk_power_size(int *width, int *height);
+int dk_power_hit(int x, int y);
+int dk_power_key(dk_powermenu *menu, const gui_key *key);
+void dk_power_draw(const dk_powermenu *menu, const dk_fonts *fonts, gui_canvas *canvas);
+
+typedef struct dk_confirm {
+    enum dk_power what;
+    int windows; /* open ones, said in the text */
+    int answer;  /* 1 yes, -1 no, 0 not yet */
+    gui_ui ui;
+} dk_confirm;
+void dk_confirm_size(int *width, int *height);
+int dk_confirm_open(dk_confirm *confirm, const dk_fonts *fonts, enum dk_power what, int windows);
+void dk_confirm_close(dk_confirm *confirm);
+void dk_confirm_key(dk_confirm *confirm, const gui_key *key);
+void dk_confirm_button(dk_confirm *confirm, int x, int y, uint32_t button, int pressed);
+void dk_confirm_draw(dk_confirm *confirm, const dk_fonts *fonts, gui_canvas *canvas);
+
+typedef struct dk_notice {
+    char title[96], body[160];
+} dk_notice;
+void dk_notice_size(const dk_notice *notice, const dk_fonts *fonts, int *width, int *height);
+void dk_notice_draw(const dk_notice *notice, const dk_fonts *fonts, gui_canvas *canvas);
+
+#endif

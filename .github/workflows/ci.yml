@@ -17,6 +17,11 @@ on:
 # the okcrt lane alone: the SysToolchain 0.1.1 powerpc-eabi archive is built
 # --disable-multilib, so it has no soft-float `nof` libgcc and tools/ports.py
 # refuses it for ports (SysToolchain issue #1, ObfuscationOS issue #7).
+#
+# The Wayland compositor and the desktop applications (docs/COMPOSITOR.md,
+# docs/DESKTOP_APPS.md) have two jobs: `desktop-host` runs the hosted model
+# tests under ASan and UBSan, `desktop-guest` cross-builds them for x86_64 and
+# arm32 and runs both QEMU gates. ppc stays local for the reason above.
 jobs:
   kernel-sdk:
     runs-on: ubuntu-24.04
@@ -199,3 +204,142 @@ jobs:
             build/ports/busybox-${{ matrix.arch }}-debug/build.log
             build/${{ matrix.arch }}/debug/musl-shell/result.json
             build/${{ matrix.arch }}/debug/musl-shell/serial.log
+  desktop-host:
+    # scope=model: the compositor with its in-memory seat, okgui's unit tests
+    # and wlterm/wledit sessions, all built with the host compiler. No guest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache pinned desktop archives
+        # The desktop-guest job uses the same key; tools/ports.py fetch
+        # verifies the SHA-256 pins of cached bytes too.
+        uses: actions/cache@v4
+        with:
+          path: ~/desktop-archives
+          key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential bison libexpat1-dev
+      - name: Fetch pinned archives
+        run: |
+          for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
+              freetype harfbuzz noto-sans noto-sans-mono-cjk; do
+            python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
+          done
+      - name: Build the scanner and the font subsets
+        run: |
+          python3 -B tools/build_compositor.py scanner --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/scanner"
+          python3 -B tools/build_desktop.py fonts --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/fonts"
+      - name: Compositor model tests
+        run: |
+          python3 -B tests/compositor/run_host_tests.py --archives "$HOME/desktop-archives" \
+            --output "$PWD/build/desktop/host-compositor" --sanitize
+      - name: Toolkit and application model tests
+        run: |
+          python3 -B tests/desktop/run_host_tests.py --archives "$HOME/desktop-archives" \
+            --fonts "$PWD/build/desktop/fonts" --scanner "$PWD/build/desktop/scanner" \
+            --output "$PWD/build/desktop/host-desktop" --sanitize
+  desktop-guest:
+    # desktop-host first: it fills the archive cache, so the upstream sites are
+    # asked once.
+    needs: [kernel-sdk, desktop-host]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x86_64, arm32]
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-sdk-${{ matrix.arch }}-debug
+          path: kernel-sdk
+      - uses: xmake-io/github-action-setup-xmake@v1
+        with:
+          xmake-version: latest
+      - name: Cache SysToolchain package
+        uses: actions/cache@v4
+        with:
+          path: ~/.xmake/packages/s/systoolchain
+          key: systoolchain-0.1.1-${{ runner.os }}-${{ matrix.arch }}
+      - name: Cache pinned desktop archives
+        uses: actions/cache@v4
+        with:
+          path: ~/desktop-archives
+          key: desktop-archives-${{ hashFiles('ports/*/port.json') }}
+      - name: Install host dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential gcc-multilib e2fsprogs bison bzip2 libexpat1-dev \
+            libglib2.0-0t64 libpixman-1-0 libsdl2-2.0-0
+      - name: Fetch pinned archives
+        run: |
+          for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
+              freetype harfbuzz noto-sans noto-sans-mono-cjk; do
+            python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
+          done
+      - name: Resolve the toolchain
+        # The desktop staging and the fixture want the directory itself.
+        run: |
+          xmake f -y -m debug -a $ARCH --kernel_sdk=kernel-sdk
+          echo "TOOLCHAIN=$(xmake toolchain-dir | tail -1)" >> "$GITHUB_ENV"
+      - name: Build musl and BusyBox
+        run: |
+          xmake port-build --name=musl --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/musl-1.2.5.tar.gz" \
+            --toolchain="$TOOLCHAIN" --out=build/desktop/musl --jobs=$(nproc)
+          xmake port-build --name=busybox --arch=$ARCH --mode=debug --archive="$HOME/desktop-archives/busybox-1.37.0.tar.bz2" \
+            --toolchain="$TOOLCHAIN" --musl-build=build/desktop/musl --out=build/desktop/busybox --jobs=$(nproc)
+      - name: Build fonts, compositor and desktop
+        run: |
+          archives="$HOME/desktop-archives"
+          python3 -B tools/build_compositor.py scanner --archives "$archives" --out "$PWD/build/desktop/scanner"
+          xmake desktop-fonts --archives="$archives" --out=build/desktop/fonts
+          xmake compositor-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+            --kernel-sdk=kernel-sdk --scanner=build/desktop/scanner --archives="$archives" --out=build/desktop/compositor
+          xmake desktop-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+            --scanner=build/desktop/scanner --archives="$archives" --fonts=build/desktop/fonts \
+            --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
+            --out=build/desktop/desktop
+          python3 -B tools/build_desktop.py host --scanner "$PWD/build/desktop/scanner" --archives "$archives" \
+            --fonts "$PWD/build/desktop/fonts" --out "$PWD/build/desktop/reference"
+      - name: Build the compositor fixture and the desktop root
+        run: |
+          pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
+          xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
+            --userland_build=build/desktop/busybox --userland_manifest_sha256=$(pin busybox) \
+            --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
+            --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop)
+          xmake -y -b kernel-sdk-check
+          xmake -y -b compositor-fixture-image
+          xmake -y -b rootfs-simplefs
+          xmake -y -b distro_image
+          xmake -y -b rootfs-ext4
+      - name: Compositor gate in QEMU
+        run: |
+          case $ARCH in arm32) qemu=qemu-system-arm;; *) qemu=qemu-system-$ARCH;; esac
+          echo "QEMU=$TOOLCHAIN/bin/$qemu" >> "$GITHUB_ENV"
+          python3 -B scripts/test_compositor.py --arch $ARCH --qemu "$TOOLCHAIN/bin/$qemu" \
+            --kernel build/$ARCH/debug/fixtures/compositor/distro/kernel.bin \
+            --rootfs build/$ARCH/debug/rootfs.simplefs.img --out build/desktop/gate-compositor --timeout 900
+      - name: Desktop application gate in QEMU
+        # Two boots: 2 to 3 minutes locally from a memory disk, up to 11 from a busy one.
+        run: |
+          python3 -B scripts/test_desktop_apps.py --arch $ARCH --qemu "$QEMU" \
+            --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.ext4.img \
+            --reference build/desktop/reference --out build/desktop/gate-desktop --timeout 1800
+      - name: Upload build manifests and guest receipts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.arch }}-debug
+          if-no-files-found: ignore
+          path: |
+            build/desktop/*/manifest.json
+            build/desktop/*/build.log
+            build/desktop/gate-compositor
+            build/desktop/gate-desktop

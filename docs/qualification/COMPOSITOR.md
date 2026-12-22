@@ -2,6 +2,34 @@
 
 Design and limits: `docs/COMPOSITOR.md`.
 
+## Re-qualification at module ABI 97
+
+OS `feat/ds-base` b39e46c with kernel `fix/ds-base` 48bb466 (module ABI 97,
+UAPI 0.18.0), debug SDKs of the ten profiles named explicitly. The kernel has
+512 RAM nodes, 64 descriptors a process, larger open-file tables, and the
+poll re-arm fix; the compositor defaults to `/run/wayland` and hands the
+callbacks of a frame whose vblank never came to the next one.
+`scripts/test_compositor.py` and `scripts/test_desktop_apps.py`
+(scope=hardware, QEMU emulated devices), one run a gate on a loaded host:
+
+| Profile | Compositor gate | Repeats (KEY_W, 1.2 s) | Presents (wlprobe + wlgrow) | Desktop gate | Screendumps |
+| --- | --- | --- | --- | --- | --- |
+| i386 | passed, 23 s | 20 | 15 + 5 | passed, 125 s | 11 |
+| x86_64 | passed, 17 s | 20 | 14 + 5 | passed, 134 s | 11 |
+| aarch64 | passed, 18 s | 20 | 16 + 5 | passed, 131 s | 11 |
+| arm32 | passed, 22 s | 20 | 16 + 5 | passed, 122 s | 11 |
+| rv64 | passed, 18 s | 20 | 14 + 5 | passed, 143 s | 11 |
+| rv32 | passed, 18 s | 20 | 14 + 5 | passed, 110 s | 11 |
+| loongarch64 | passed, 15 s | 20 | 15 + 5 | passed, 111 s | 11 |
+| mips | passed, 17 s | 20 | 14 + 5 | passed, 131 s | 11 |
+| mips64 | passed, 19 s | 20 | 14 + 5 | passed, 169 s | 11 |
+| ppc | passed, 20 s | 20 | 15 + 5 | passed, 145 s | 11 |
+
+Ten of ten profiles pass both gates on the first try. Earlier rounds on
+intermediate heads did fail: i386 twice (a kernel kill in the poll re-arm path
+and the lost vblank callback) and rv32 once (the lost callback). The kernel
+kill was rare; its fix is shown by a model test, not by a guest reproduction.
+
 ## Third increment: window-system features
 
 Receipts: ObfuscationEvidence `receipts/ObfuscationOS@42f48ce/feat/compositor-2/`

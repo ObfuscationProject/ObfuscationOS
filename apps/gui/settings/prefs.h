@@ -1,7 +1,7 @@
 /*
  * The Settings window's core (wlsettings): the display-name style
  * (整活名 / 正常名, docs/NAMING.md; 正常名, plain, by default) and the UI
- * language as segmented toggles, saved at once through `prefs_io`. The
+ * language and the wallpaper as segmented toggles, saved at once through `prefs_io`. The
  * window's own title follows the style. Independent of Wayland and of the
  * file system, so the hosted reference renderer replays it like the other
  * apps.
@@ -15,7 +15,7 @@ enum { PREFS_LOCALE_AUTO, PREFS_LOCALE_ZH, PREFS_LOCALE_EN };
 
 typedef struct prefs_io {
     /* 0 or an errno value. */
-    int (*save)(void *context, int plain, int locale_mode);
+    int (*save)(void *context, int plain, int locale_mode, int wallpaper);
     void *context;
 } prefs_io;
 
@@ -25,8 +25,9 @@ typedef struct prefs_app {
     gui_chrome *chrome;
     prefs_io io;
     int width, height;
-    gui_widget *names, *language, *done, *status;
-    int plain, locale_mode, quit;
+    gui_widget *names, *language, *wallpaper, *done, *status;
+    int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
+    int chinese; /* the window's own language, fixed when it opens */
     /* The window title in each style (fun, plain); empty: no retitle. */
     char titles[2][128];
     int retitled; /* the style changed the title: the caller retitles the window */
@@ -35,7 +36,7 @@ typedef struct prefs_app {
 int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const prefs_io *io, int width, int height);
 void prefs_free(prefs_app *app);
 /* The stored choice, shown without saving. */
-void prefs_set(prefs_app *app, int plain, int locale_mode);
+void prefs_set(prefs_app *app, int plain, int locale_mode, int wallpaper);
 /* The window's title with fun and with plain names; the chrome shows the
  * one of the current style. */
 void prefs_titles(prefs_app *app, const char *fun, const char *plain);

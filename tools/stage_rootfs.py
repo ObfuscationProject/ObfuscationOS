@@ -61,8 +61,15 @@ ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe", "seatclient
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
 # musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
-PASSWD = "root:x:0:0:root:/root:/bin/sh\n"
-GROUP = "root:x:0:\n"
+# display and greeter are the system users of apps/login/system_users.h: no
+# password, no home, no shell.
+PASSWD = ("root:x:0:0:root:/root:/bin/sh\n"
+          "display:x:71:71:display server:/:/bin/false\n"
+          "greeter:x:72:72:login screen:/:/bin/false\n")
+GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n"
+# The graphical session's programs, and the gate's stand-in for them.
+SESSION_PROGRAMS = ("compositor", "wlgreeter", "wldesktop")
+SESSION_STAND_IN = "session-stand-in"
 USERLAND_TESTS = "usr/share/userland-tests"
 USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
 
@@ -183,8 +190,7 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
 def stage_desktop(out: Path, args, builds: dict) -> None:
     """/bin/compositor and the desktop programs without symbols or debug
     sections (the admitted builds keep them; HarfBuzz's symbol table alone is
-    37 MB on mips64), and the fonts, licences and samples under /usr/share
-    (docs/DESKTOP_APPS.md)."""
+    37 MB on mips64), and their data under /usr/share (docs/DESKTOP_APPS.md)."""
     programs = [(args.compositor_build.resolve() / "stage/bin/compositor", "compositor")]
     if builds["desktop"]:
         build = args.desktop_build.resolve()
@@ -195,20 +201,46 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
         if target.read_bytes()[7] != 3:
             raise SystemExit(f"{name}: stripping lost the Linux personality mark")
         target.chmod(0o755)
-    if not builds["desktop"]:
-        return
-    share = args.desktop_build.resolve() / "stage/share"
-    for directory in ("usr", "usr/share", "usr/share/licenses"):
+    # The compositor's keymap sources (/usr/share/X11/xkb, its default
+    # --xkb-root), and the desktop's fonts, licences and samples.
+    shares = [args.compositor_build.resolve() / "stage/share"]
+    if builds["desktop"]:
+        shares.append(args.desktop_build.resolve() / "stage/share")
+    for directory in ("usr", "usr/share"):
         (out / directory).mkdir(exist_ok=True)
         (out / directory).chmod(0o755)
-    for source in sorted(share.rglob("*")):
-        target = out / "usr/share" / source.relative_to(share)
-        if source.is_dir():
-            target.mkdir(exist_ok=True)
-            target.chmod(0o755)
-        else:
-            shutil.copyfile(source, target)
-            target.chmod(0o644)
+    for share in shares:
+        for source in sorted(share.rglob("*")):
+            target = out / "usr/share" / source.relative_to(share)
+            if source.is_dir():
+                target.mkdir(exist_ok=True)
+                target.chmod(0o755)
+            else:
+                shutil.copyfile(source, target)
+                target.chmod(0o644)
+
+
+def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> None:
+    """The graphical service graph's device policy, and with a stand-in the
+    programs scripts/test_desktop_services.py runs in the session's place."""
+    policy = out / "etc/devd.conf"
+    policy.write_bytes((project / "config/devd-desktop.conf").read_bytes())
+    policy.chmod(0o644)
+    if stand_in:
+        for name in SESSION_PROGRAMS + (SESSION_STAND_IN,):
+            shutil.copyfile(stand_in, out / "bin" / name)
+            (out / "bin" / name).chmod(0o755)
+
+
+def desktop_service_config(config: bytes, network: bool) -> bytes:
+    """services-desktop.conf, without netd in an image that has no netd."""
+    lines = config.split(b"\n")
+    kept = [line for line in lines if network or not line.startswith(b"service netd ")]
+    if len(lines) - len(kept) != (0 if network else 1):
+        raise SystemExit("the desktop service configuration names no netd service")
+    return b"\n".join(kept)
+
+
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
     """The package manager and its trusted key; the full profile also gets
     the gate repositories under /srv (docs/PACKAGES.md). Package state
@@ -256,6 +288,10 @@ def main() -> int:
     parser.add_argument("--desktop-build", type=Path,
                         help="full: explicit desktop applications build (tools/build_desktop.py), with the compositor")
     parser.add_argument("--desktop-manifest-sha256")
+    parser.add_argument("--desktop-session", action="store_true",
+                        help="full: boot the graphical service graph (config/services-desktop.conf) with the console login")
+    parser.add_argument("--session-stand-ins", action="store_true",
+                        help="with --desktop-session: the gate's stand-ins instead of the compositor and desktop builds")
     parser.add_argument("--objcopy", type=Path, help="The profile's objcopy, to stage desktop programs without symbols")
     parser.add_argument("--shared-musl-build", type=Path,
                         help="Explicit dynamic musl loader and guest programs (tools/build_shared_musl_tests.py)")
@@ -290,6 +326,13 @@ def main() -> int:
         raise SystemExit("the desktop applications are staged with the compositor they run under")
     if args.compositor_build and (args.profile != "full" or args.console_login or not args.arch or not args.objcopy):
         raise SystemExit("the desktop is staged in the full maintenance tree only, with --arch and --objcopy")
+    if args.session_stand_ins and (not args.desktop_session or args.compositor_build):
+        raise SystemExit("the session stand-ins replace the desktop builds of a --desktop-session tree")
+    if args.desktop_session and (args.profile != "full" or args.console_login or args.acceptance or
+                                 args.managed_init_build or args.service_graph_build):
+        raise SystemExit("the desktop session is staged in the full tree with the ordinary native PID1 and no startup acceptance")
+    if args.desktop_session and not args.session_stand_ins and not (args.desktop_build and args.userland_build):
+        raise SystemExit("the desktop session needs the compositor, desktop and userland builds")
     if bool(args.shared_musl_build) != bool(args.shared_musl_manifest_sha256):
         raise SystemExit("shared musl build and exact manifest hash must be supplied together")
     if args.shared_musl_build and (args.profile != "full" or args.console_login):
@@ -313,11 +356,16 @@ def main() -> int:
         raise SystemExit("native console login requires the ordinary native PID1")
     project = Path(__file__).resolve().parent.parent
     service_config = service_config_snapshot(project / "config" /
-        ("services-login.conf" if args.console_login else "services.conf"))
+        ("services-login.conf" if args.console_login else "services-desktop.conf" if args.desktop_session
+         else "services.conf"))
+    if args.desktop_session:
+        service_config = desktop_service_config(service_config, bool(args.net_services_build))
     if args.console_login and service_config != CONSOLE_SERVICES:
         raise SystemExit("native console login requires the exact selected service configuration")
     hosts = hosts_snapshot(project / "config/hosts")
-    apps = APPS + ("getty", "login") if args.console_login else APPS
+    # getty and login on the console, under the PID1 that falls back to them.
+    login_console = args.console_login or args.desktop_session
+    apps = APPS + ("getty", "login") if login_console else APPS
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
     userland = None
@@ -359,6 +407,9 @@ def main() -> int:
                                         set(net_services["programs"] if net_services else ())))
         if taken:
             raise SystemExit("desktop programs would replace existing programs: " + ", ".join(taken))
+        if args.desktop_session and set(SESSION_PROGRAMS) - set(programs):
+            raise SystemExit("the desktop build lacks a program of the session: " +
+                             ", ".join(sorted(set(SESSION_PROGRAMS) - set(programs))))
         desktop = {"compositor": compositor, "desktop": desktop}
     shared_musl = None
     if args.shared_musl_build:
@@ -433,7 +484,7 @@ def main() -> int:
 
     def source(app: str) -> Path:
         # A login tree's PID1 is built with the getty fallback manifest.
-        return apps_dir / ("init-login.elf" if app == "init" and args.console_login else f"{app}.elf")
+        return apps_dir / ("init-login.elf" if app == "init" and login_console else f"{app}.elf")
 
     for app in apps:
         src = source(app)
@@ -441,6 +492,9 @@ def main() -> int:
             raise SystemExit(f"missing app: {src}")
     if not system_gui_module.is_file():
         raise SystemExit(f"missing system GUI module package: {system_gui_module}")
+    stand_in = apps_dir / f"{SESSION_STAND_IN}.elf" if args.session_stand_ins else None
+    if stand_in and not stand_in.is_file():
+        raise SystemExit(f"missing session stand-in: {stand_in}")
     out = Path(args.out)
     if out.exists():
         shutil.rmtree(out)
@@ -483,6 +537,8 @@ def main() -> int:
 
     if desktop:
         stage_desktop(out, args, desktop)
+    if args.desktop_session:
+        stage_desktop_session(out, project, stand_in)
     if shared_musl:
         from build_shared_musl_tests import stage as stage_shared_musl
         stage_shared_musl(args.shared_musl_build, shared_musl, out)
@@ -501,7 +557,7 @@ def main() -> int:
     (etc_dir / "hosts").chmod(0o644)
     (etc_dir / "accounts.db").write_bytes(ACCOUNT_DATABASE_SEED)
     (etc_dir / "accounts.db").chmod(0o600)
-    if args.console_login:
+    if login_console:
         (out / "var/log/system.log").write_bytes(CHECKPOINT0)
         (out / "var/log/system.log").chmod(0o600)
     shutil.copy2(system_gui_module, modules_dir / "system-gui.okmod")
@@ -513,7 +569,8 @@ def main() -> int:
         (out / "lib" / "modules" / module.name).chmod(0o644)
     extras = [name for name, present in (("musl userland", userland), ("network programs", net_services),
                                          ("the shared musl loader", shared_musl),
-                                         ("package manager", packages)) if present]
+                                         ("package manager", packages),
+                                         ("the desktop session", args.desktop_session)) if present]
     print(f"[rootfs] staged {args.profile} profile{' with ' + ' and '.join(extras) if extras else ''}: {out}")
     return 0
 

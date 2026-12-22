@@ -5,17 +5,20 @@ No guest, cross compiler or archive is needed; the hosted model test is
 tests/desktop/run_host_tests.py and the guest gate scripts/test_desktop_apps.py."""
 
 import hashlib
+import io
 import json
 import re
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_desktop  # noqa: E402
+import pinyin_dict  # noqa: E402
 import desktop_session as ds  # noqa: E402
 import ports  # noqa: E402
 
@@ -31,6 +34,8 @@ class PinTests(unittest.TestCase):
             "noto-sans": ("2026.12.01", "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823", "OFL-1.1"),
             "noto-sans-mono-cjk": ("2.004", "ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7",
                                    "OFL-1.1"),
+            "unihan": ("16.0.0", "b8f000df69de7828d21326a2ffea462b04bc7560022989f7cc704f10521ef3e0", "Unicode-3.0"),
+            "jieba": ("0.42.1", "055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2", "MIT"),
         }
         for name, (version, sha256, licence) in expected.items():
             port = loaded[name]
@@ -49,7 +54,7 @@ class FontSetTests(unittest.TestCase):
     def test_code_point_sets(self):
         sets = build_desktop.codepoint_sets()
         latin, cjk = sets["noto-sans"], sets["noto-sans-mono-cjk"]
-        self.assertEqual(len(build_desktop.gb2312_level1()), 3755)
+        self.assertEqual(len(build_desktop.gb2312_hanzi()), 6763)
         self.assertEqual(len(set(cjk)), len(cjk))
         self.assertTrue({ord("A"), 0xE9, 0x2014} <= set(latin))
         self.assertTrue({0x4E2D, 0x6587, 0x3042, 0x30AB, 0xFF21, 0x2500} <= set(cjk))
@@ -72,6 +77,59 @@ class FontSetTests(unittest.TestCase):
         header = (ROOT / "lib/gui/gui.h").read_text()
         for name in build_desktop.FONT_FILES.values():
             self.assertIn(f'"{name}"', header)
+
+
+class PinyinTests(unittest.TestCase):
+    """tools/desktop/pinyin_dict.py on small sources; the whole dictionary is
+    checked by tests/desktop/ime_tests.c."""
+
+    READINGS = ("U+4F60\tkMandarin\tn\u01d0\nU+597D\tkHanyuPinlu\th\u01ceo(90) h\u00e0o(10)\n"
+                "U+7EFF\tkMandarin\tl\u01dc\nU+7565\tkMandarin\tl\u00fc\u00e8\nU+570B\tkMandarin\tgu\u00f3\n")
+
+    def compile(self, words: str, fixed: str = "", phrases: str = "") -> tuple[bytes, dict]:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr("Unihan_Readings.txt", self.READINGS)
+        return pinyin_dict.compile_dictionary(buffer.getvalue(), words, fixed, phrases)
+
+    def test_small_dictionary(self):
+        data, summary = self.compile("你好 900 l\n你 60 r\n好 40 a\n國 9000 n\n绿 3 a\n", "你好 ni hao\n")
+        self.assertEqual((summary["syllables"], summary["characters"]), (4, 4))
+        self.assertEqual(data[:8], b"OKPY0001")
+        self.assertEqual(int.from_bytes(data[8:12], "little"), len(data))
+        names = [data[88 + 6 * i:94 + 6 * i].rstrip(b"\0") for i in range(4)]
+        self.assertEqual(names, [b"hao", b"lv", b"lve", b"ni"])
+        # Traditional characters are outside the font's set and are left out.
+        self.assertNotIn(ord("國").to_bytes(2, "little"), [data[112 + 2 * i:114 + 2 * i] for i in range(4)])
+        self.assertEqual(summary["records"][:3], [4, 1, 0])
+        self.assertEqual(self.compile("你好 900 l\n", "")[0], self.compile("你好 900 l\n", "")[0])
+
+    def test_lists(self):
+        with self.assertRaises(ValueError):
+            self.compile("你 9 r\n", "你好 ni\n")
+        with self.assertRaises(ValueError):
+            self.compile("你 9 r\n", phrases="50 你國\n")
+        # The project's lists stay inside the dictionary's characters.
+        allowed = set(pinyin_dict.gb2312())
+        for word in [*pinyin_dict.fixed_readings(pinyin_dict.READINGS.read_text(encoding="utf-8")),
+                     *pinyin_dict.phrases(pinyin_dict.PHRASES.read_text(encoding="utf-8"))]:
+            self.assertLessEqual(set(word), allowed, word)
+            self.assertLessEqual(len(word), pinyin_dict.MAX_WORD, word)
+
+    def test_everything_written_is_in_the_font(self):
+        cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
+        self.assertEqual({ord(c) for c in pinyin_dict.gb2312()} - cjk, set())
+        source = (ROOT / "apps/gui/ime/engine.c").read_text()
+        marks = source[source.index("static const char *punctuation"):source.index("static int type_letter")]
+        written = "".join(bytes.fromhex(text.replace("\\x", "")).decode()
+                          for text in re.findall(r'"((?:\\x[0-9a-f]{2})+)"', marks))
+        self.assertGreaterEqual(len(written), 23)
+        self.assertEqual({ord(c) for c in written} - cjk, set())
+        self.assertLessEqual({ord("中"), ord("英")}, cjk)
+
+    def test_licences(self):
+        self.assertIn("UNICODE LICENSE V3", (ROOT / "ports/unihan/LICENSE").read_text().upper())
+        self.assertIn("The MIT License", (ROOT / "ports/jieba/LICENSE").read_text())
 
 
 class ConfigTests(unittest.TestCase):
@@ -137,11 +195,11 @@ TERMINAL = (
     "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0 "
     "title=506f736572\n"
     "OK_TERM pty offset=0 hex=2320\n"
-    "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
-    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 digest=0x0000abcd\n"
+    "OK_COMPOSITOR content surface=1 frame=3 rect=34,21,572x437 digest=0x0000abcd\n"
+    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 select=- digest=0x0000abcd\n"
     "OK_TERM row=0 text=2320 wide=-\n"
     "OK_TERM pty offset=2 hex=e4b8ad41\n"
-    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 digest=0x12345678\n"
+    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 select=0,2-0,4 digest=0x12345678\n"
     "OK_TERM row=0 text=2320e4b8ad41 wide=2\n"
 )
 
@@ -150,8 +208,8 @@ class MarkerTests(unittest.TestCase):
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
         self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes
-        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd 1", "pty e4b8ad41",
-                                  "frame 2 6 0 12345678 0"])
+        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd 1 -", "pty e4b8ad41",
+                                  "frame 2 6 0 12345678 0 0,2-0,4"])
         self.assertEqual(summary["pty_bytes"], 6)
         row = summary["screen"][0]
         self.assertEqual(row, {"text": "# 中A", "wide": [2]})
@@ -181,6 +239,47 @@ class MarkerTests(unittest.TestCase):
                                          {"op": "save", "result": 0, "bytes": 1}])
         with self.assertRaises(RuntimeError):
             ds.editor_script(text.replace("ev=2 ", "ev=5 "))
+
+    def test_paste_and_motion(self):
+        ready = "OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT io=load path=2f61 result=2 bytes=0 " \
+                "fnv=0x811c9dc5 data=-\n"
+        script, _ = ds.editor_script(ready + "OK_EDIT ev=1 motion x=-4 y=20\n"
+                                     "OK_EDIT ev=2 paste=e4b8ad bytes=3 fnv=0x00000001\n"
+                                     "OK_EDIT ev=3 paste=- bytes=0 fnv=0x811c9dc5\nOK_EDIT ev=4 paste-error=110\n")
+        self.assertEqual(script[3:], ["motion -4 20", "paste e4b8ad", "paste -", "pastefail 110"])
+        with self.assertRaises(RuntimeError):  # reported by size only
+            ds.editor_script(ready + "OK_EDIT ev=1 paste=- bytes=9000 fnv=0x00000001\n")
+
+    def test_language_follows_the_open_lines(self):
+        # The replay opens the files before anything else.
+        text = "OK_EDIT ready window=560x400 font=15 path=2f61 language=1 title=41\n"
+        self.assertEqual(ds.editor_script(text)[0], ["editor 560 400 15 41", "open 2f61", "language 1"])
+        text = "OK_FILES ready window=560x452 font=15 path=2f61 language=0 title=41\n"
+        self.assertEqual(ds.app_script(text, "OK_FILES")[0], ["files 560 452 15 41", "open 2f61", "language 0"])
+        text = "OK_LOGS ready window=600x452 font=14 files=2f61,2f62 language=1 title=41\n"
+        self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "open 2f61", "open 2f62", "language 1"])
+        text = "OK_LOGS ready window=600x452 font=14 files=- language=1 title=41\n"
+        self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "language 1"])
+
+    def test_tasks_script(self):
+        text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"
+                "OK_TASKS ev=1 sample=54203120\n"
+                "OK_TASKS frame=1 events=1 tasks=2 shown=1 selected=7 step=0 focus=1 digest=0x00000011\n"
+                "OK_TASKS ev=2 key=28 mods=0 pressed=1\n"
+                "OK_TASKS io=kill pid=7 signal=15 result=1\n")
+        script, summary = ds.app_script(text, "OK_TASKS")
+        self.assertEqual(script, ["tasks 600 452 14 5461736b73", "language 1", "sample 54203120", "frame 1 1 00000011 1", "key 28 0 1",
+                                  "op 1"])
+        self.assertEqual(summary["io"], [{"op": "kill", "pid": 7, "signal": 15, "result": 1}])
+        self.assertEqual(ds.client_digests(text), {"00000011"})
+
+    def test_window_of(self):
+        text = ("OK_COMPOSITOR toplevel=mapped surface=4 title=A B app_id=org.obfuscationos.editor x=10 y=20 width=30 "
+                "height=40 decoration=client\nOK_COMPOSITOR toplevel=moved surface=5 x=1 y=1\n"
+                "OK_COMPOSITOR toplevel=moved surface=4 x=-3 y=60\n")
+        self.assertEqual(ds.window_of(text, "editor"), (-3, 60, 30, 40))
+        with self.assertRaises(RuntimeError):
+            ds.window_of(text, "terminal")
 
     def test_keys(self):
         self.assertEqual(ds.key_strokes("a$Z\n"), [("a", False), ("4", True), ("z", True), ("ret", False)])
