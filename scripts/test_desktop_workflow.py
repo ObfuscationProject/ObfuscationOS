@@ -30,7 +30,8 @@ Second boot, same disk
   document   after the login the editor shows the document; shut down, e2fsck
 
 On the host debugfs reads the document and the fetched file. The pointer is
-the mouse until the task manager and the tablet from there on. Every frame
+the mouse until the task manager and the tablet from there on (on the RISC-V
+boards, which have no slot for the mouse, always the tablet). Every frame
 of the greeter, the desktop and the editor is drawn again by the hosted
 reference and compared by digest; the editor's window and the login screens
 also by pixel in a screendump. The candidate window is only pictured here
@@ -83,7 +84,9 @@ class Guest(gate.Guest):
 
     def __init__(self, args, disk: Path, qmp_path: Path, out: Path, label: str):
         self.peer, self.wire, self.frames = ServicesPeer(seed=0x574F524B), None, bytearray()
-        self.offset, self.tablet = timedelta(minutes=args.clock_offset), False
+        self.offset = timedelta(minutes=args.clock_offset)
+        self.mouse = args.arch not in ("rv32", "rv64")  # no slot left: the tablet all day, as in `xmake qemu-desktop`
+        self.tablet = not self.mouse
         self.converted, self.converted_to = "", 0
         super().__init__(args, disk, qmp_path, out, label)
 
@@ -112,7 +115,7 @@ class Guest(gate.Guest):
         self.backend = backend  # open until QEMU has it
         size = tuple(int(value) for value in args.size.split("x"))
         command = desktop_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, size=size,
-                                  network=f"socket,fd={backend.fileno()}", mouse=True)
+                                  network=f"socket,fd={backend.fileno()}", mouse=self.mouse)
         base = datetime.now(timezone.utc) + self.offset
         return [*command, "-rtc", f"base={base:%Y-%m-%dT%H:%M:%S}",
                 "-qmp", f"unix:{qmp_path},server=on,wait=off"], (backend.fileno(),)

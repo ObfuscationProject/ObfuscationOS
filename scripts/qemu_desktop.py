@@ -40,7 +40,8 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
                     text_console: bool = False, restart: bool = False) -> list[str]:
     """The desktop's machine. `text_console` adds the ramfb the kernel's text
     console is drawn on where the board has one, a second window; `mouse` a
-    relative pointer beside the tablet; `restart` lets the guest restart."""
+    relative pointer beside the tablet, for which the RISC-V boards have no
+    virtio-mmio slot left; `restart` lets the guest restart."""
     command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc")
     if "ramfb" in command:
         at = command.index("ramfb")
@@ -53,9 +54,7 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
     devices = seat_devices(arch, size)[:4]
     if mouse:
         if arch in ("rv32", "rv64"):
-            # Eight virtio-mmio slots, all taken: the seat's mouse in place of the board's.
-            at = command.index("virtio-mouse-device")
-            del command[at - 1:at + 1]
+            raise ValueError(f"{arch} has eight virtio-mmio slots, and all are taken")
         devices += ["-device", f"virtio-mouse-{bus},id=seatmouse,display=gpu0"]
     devices += ["-device", f"virtio-tablet-{bus},id=seattablet,display=gpu0"]
     if network:

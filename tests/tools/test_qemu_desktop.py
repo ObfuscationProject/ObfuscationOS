@@ -2,6 +2,7 @@
 QEMU is a stand-in script here; scripts/test_desktop_workflow.py boots it."""
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -38,13 +39,16 @@ class QemuDesktopTests(unittest.TestCase):
     def test_options(self):
         for arch in ARCHES:
             with self.subTest(arch=arch):
-                command = self.command(arch, size=(800, 600), network="user", mouse=True, text_console=True, restart=True)
+                full = arch in ("rv32", "rv64")  # eight virtio-mmio slots
+                command = self.command(arch, size=(800, 600), network="user", mouse=not full, text_console=True, restart=True)
                 self.assertTrue(any(item.endswith("id=gpu0,xres=800,yres=600") for item in command))
                 self.assertIn("user,id=net0", command)
                 self.assertEqual(sum("netdev=net0" in item for item in command), 1)
-                self.assertTrue(any("id=seatmouse" in item for item in command))
-                if arch in ("rv32", "rv64"):  # the board has eight virtio-mmio slots
-                    self.assertLessEqual(sum(item.split(",")[0].endswith("-device") for item in command if item.startswith("virtio-")), 8)
+                self.assertEqual(any("id=seatmouse" in item for item in command), not full)
+                if full:
+                    self.assertEqual(sum(bool(re.match(r"virtio-\w+-device", item)) for item in command), 8)
+                    with self.assertRaises(ValueError):
+                        self.command(arch, mouse=True)
                 self.assertEqual("ramfb,id=ramfb0" in command, arch in RAMFB)
                 self.assertNotIn("-no-reboot", command)
         self.assertIn("socket,id=net0,fd=7", self.command("rv64", network="socket,fd=7"))
