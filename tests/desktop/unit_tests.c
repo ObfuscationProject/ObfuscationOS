@@ -1655,6 +1655,7 @@ static void test_text_input(gui_fontset *fonts)
     char *joined = gui_preedit_splice(&(gui_preedit){.text = "--", .length = 2}, "abcd", 4, 1);
     CHECK(joined && !strcmp(joined, "a--bcd"));
     free(joined);
+    gui_ui_free(&ui);
 
     struct fake_fs fs = {0};
     editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
