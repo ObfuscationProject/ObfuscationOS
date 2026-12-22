@@ -349,19 +349,23 @@ class Windows:
 
     def __init__(self, session: Session):
         self.session = session
-        self.editor = self.place("editor", 8, 60)     # mapped last or under the other: both titles
-        self.terminal = self.place("terminal", 600, 60)
-        self.editor = self.place("editor", 8, 60)
+        # The one on top first. Each is held where the other, once at its
+        # place, does not cover it.
+        top = ds.MAPPED.findall(session.text())[-1][1].rsplit(".", 1)[1]
+        places = {"editor": (8, 60, 90), "terminal": (600, 60, 300)}
+        found = {app: self.place(app, *places[app]) for app in sorted(places, key=lambda app: app != top)}
+        self.editor, self.terminal = found["editor"], found["terminal"]
 
-    def place(self, app: str, x: int, y: int) -> tuple[int, int, int, int]:
+    def place(self, app: str, x: int, y: int, hold: int) -> tuple[int, int, int, int]:
         """Drag a window by its title bar to (x, y); its rectangle."""
-        window = ds.window_of(self.session.text(), app)
-        if (window[0], window[1]) != (x, y):
-            grip = (window[0] + 90, window[1] + 10)
+        for _ in range(5):  # a slow client may ask for the move after the release
+            window = ds.window_of(self.session.text(), app)
+            if window[:2] == (x, y):
+                return window
+            grip = (window[0] + hold, window[1] + 10)
             self.session.drag(grip, (grip[0] + x - window[0], grip[1] + y - window[1]))
             self.session.settle(0.4)
-            window = ds.window_of(self.session.text(), app)
-        return window
+        raise AssertionError(f"the {app} window cannot be moved to {(x, y)}: {window}")
 
     def corner(self, window: tuple[int, int, int, int]) -> tuple[int, int]:
         return window[0] + 30, window[1] + window[3] - 60
