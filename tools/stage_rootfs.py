@@ -61,8 +61,12 @@ ACCEPTANCE_APPS = ("hello", "posix-check", "udp-probe", "seatprobe", "seatclient
 # Decision 0001 keeps these on okcrt even when the musl userland has the name.
 OKCRT_RESERVED = ("init", "oksh", "getty", "login", "posix-check", "sync")
 # musl name lookups (id, ls -l, whoami). No password hashes are ever staged.
-PASSWD = "root:x:0:0:root:/root:/bin/sh\n"
-GROUP = "root:x:0:\n"
+# display and greeter are the system users of apps/login/system_users.h: no
+# password, no home, no shell.
+PASSWD = ("root:x:0:0:root:/root:/bin/sh\n"
+          "display:x:71:71:display server:/:/bin/false\n"
+          "greeter:x:72:72:login screen:/:/bin/false\n")
+GROUP = "root:x:0:\ndisplay:x:71:\ngreeter:x:72:\n"
 USERLAND_TESTS = "usr/share/userland-tests"
 USERLAND_SCRIPTS = ("sh-acceptance.sh", "busybox-suite.sh")
 
@@ -183,8 +187,7 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
 def stage_desktop(out: Path, args, builds: dict) -> None:
     """/bin/compositor and the desktop programs without symbols or debug
     sections (the admitted builds keep them; HarfBuzz's symbol table alone is
-    37 MB on mips64), and the fonts, licences and samples under /usr/share
-    (docs/DESKTOP_APPS.md)."""
+    37 MB on mips64), and their data under /usr/share (docs/DESKTOP_APPS.md)."""
     programs = [(args.compositor_build.resolve() / "stage/bin/compositor", "compositor")]
     if builds["desktop"]:
         build = args.desktop_build.resolve()
@@ -195,20 +198,25 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
         if target.read_bytes()[7] != 3:
             raise SystemExit(f"{name}: stripping lost the Linux personality mark")
         target.chmod(0o755)
-    if not builds["desktop"]:
-        return
-    share = args.desktop_build.resolve() / "stage/share"
-    for directory in ("usr", "usr/share", "usr/share/licenses"):
+    # The compositor's keymap sources (/usr/share/X11/xkb, its default
+    # --xkb-root), and the desktop's fonts, licences and samples.
+    shares = [args.compositor_build.resolve() / "stage/share"]
+    if builds["desktop"]:
+        shares.append(args.desktop_build.resolve() / "stage/share")
+    for directory in ("usr", "usr/share"):
         (out / directory).mkdir(exist_ok=True)
         (out / directory).chmod(0o755)
-    for source in sorted(share.rglob("*")):
-        target = out / "usr/share" / source.relative_to(share)
-        if source.is_dir():
-            target.mkdir(exist_ok=True)
-            target.chmod(0o755)
-        else:
-            shutil.copyfile(source, target)
-            target.chmod(0o644)
+    for share in shares:
+        for source in sorted(share.rglob("*")):
+            target = out / "usr/share" / source.relative_to(share)
+            if source.is_dir():
+                target.mkdir(exist_ok=True)
+                target.chmod(0o755)
+            else:
+                shutil.copyfile(source, target)
+                target.chmod(0o644)
+
+
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
     """The package manager and its trusted key; the full profile also gets
     the gate repositories under /srv (docs/PACKAGES.md). Package state

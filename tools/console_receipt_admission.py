@@ -312,8 +312,10 @@ def check_unittest_log(data, row):
 
 
 def check_completion(value):
+    # What the receipt of 2026-10-17 says. None of these numbers is the current
+    # module ABI: an ABI restack leaves them alone.
     fields(value, dict(schema=2, status='qualified-and-promoted-bounded-native-console-control',
-        code_source_paths=94, documentation_paths=2, sdk_tuples=20, installed_module_abi=73,
+        code_source_paths=90, documentation_paths=2, sdk_tuples=20, installed_module_abi=73,
         installed_uapi='0.15.0', standalone_debug_architectures=10, native_guest_boots=2,
         native_authenticated_uid0_sessions=4, native_console_records=136, linux_console_records=12,
         supplied_musl_build_profiles=4, original_sdk_directories_retained=True,

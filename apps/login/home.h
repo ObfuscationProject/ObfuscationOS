@@ -3,7 +3,7 @@
 
 #include "users.h"
 
-/* All three operations require the serialized root console-login leader.
+/* available and prepare belong to the ADD transaction: hold the account lock.
  * Fresh ADD checks absence before staging; prepare can resume only the exact
  * staged principal after administrator authentication. */
 int ok_login_home_available(const struct ok_user *user);

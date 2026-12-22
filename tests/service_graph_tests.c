@@ -155,15 +155,16 @@ static void exhaustion_and_partial_launch(void)
 {
     const struct sg_spec spec = {"one", "/one", 0, SG_NOTIFY};
     struct service_graph graph;
+    const uint64_t launch = UINT64_MAX - SG_READY_MS - 10000;
     assert(sg_init(&graph, &spec, 1) == 0);
-    struct sg_action action = sg_next(&graph, UINT64_MAX - 10000);
+    struct sg_action action = sg_next(&graph, launch);
     assert(action.kind == SG_LAUNCH);
-    assert(sg_launch_failed(&graph, action.token, UINT64_MAX - 10000) == 0);
-    assert(graph.services[0].next_ms == UINT64_MAX - 9950 && graph.services[0].generation == 1);
-    assert(sg_launch_failed(&graph, action.token, UINT64_MAX - 9999) == -1);
-    assert(sg_launched(&graph, action.token, 40, UINT64_MAX - 9950) == -1);
-    struct sg_token token = start(&graph, 0, 40, UINT64_MAX - 9950);
-    assert(sg_ack(&graph, token, UINT64_MAX - 9949) == 0 && sg_exec(&graph, token, 1, UINT64_MAX - 9948) == 0);
+    assert(sg_launch_failed(&graph, action.token, launch) == 0);
+    assert(graph.services[0].next_ms == launch + 50 && graph.services[0].generation == 1);
+    assert(sg_launch_failed(&graph, action.token, launch + 1) == -1);
+    assert(sg_launched(&graph, action.token, 40, launch + 50) == -1);
+    struct sg_token token = start(&graph, 0, 40, launch + 50);
+    assert(sg_ack(&graph, token, launch + 51) == 0 && sg_exec(&graph, token, 1, launch + 52) == 0);
     sg_shutdown(&graph, UINT64_MAX - 2000);
     action = sg_next(&graph, UINT64_MAX - 2000);
     assert(action.kind == SG_TERM && sg_signaled(&graph, action, UINT64_MAX - 2000) == 0);
@@ -182,7 +183,7 @@ static void exhaustion_and_partial_launch(void)
     sg_settle(&graph, SG_READY_MS);
     assert(graph.services[0].phase == SG_RETIRING && sg_ack(&graph, token, SG_READY_MS) == -1);
     assert(sg_reaped(&graph, 41, 0, SG_READY_MS) == 0 && graph.services[0].failures == 1);
-    assert(sg_reaped(&graph, 999, 1, 3100) == -1 && graph.other_exits == 1);
+    assert(sg_reaped(&graph, 999, 1, SG_READY_MS + 100) == -1 && graph.other_exits == 1);
 }
 
 static void late_completion_and_reserved_launch(void)
@@ -210,8 +211,41 @@ static void late_completion_and_reserved_launch(void)
     assert(sg_ack(&graph, replacement, 58) == 0 && sg_exec(&graph, replacement, 1, 59) == 0);
 }
 
+/* Every service has its own dependency bit, the sixteenth too. */
+static void full_graph(void)
+{
+    static const char *const names[SG_CAPACITY] = {"a", "b", "c", "d", "e", "f", "g", "h",
+                                                   "i", "j", "k", "l", "m", "n", "o", "p"};
+    struct sg_spec specs[SG_CAPACITY + 1];
+    struct service_graph graph;
+    for (unsigned i = 0; i < SG_CAPACITY; ++i)
+        specs[i] = (struct sg_spec){names[i], "/bin/service", i ? (sg_mask)(1u << (i - 1)) : 0, SG_NOTIFY};
+    specs[SG_CAPACITY] = (struct sg_spec){"q", "/bin/service", 0, SG_SIMPLE};
+    assert(sg_init(&graph, specs, SG_CAPACITY + 1) == -1);
+    assert(sg_init(&graph, specs, SG_CAPACITY) == 0);
+    assert(graph.ancestors[SG_CAPACITY - 1] == (1u << (SG_CAPACITY - 1)) - 1);
+    struct sg_token first = {0, 0, 0};
+    for (unsigned i = 0; i < SG_CAPACITY; ++i) {
+        struct sg_token token = start(&graph, i, 100 + (int)i, i);
+        assert(sg_exec(&graph, token, 1, i) == 0 && sg_ack(&graph, token, i) == 0);
+        assert(graph.services[i].phase == SG_READY);
+        if (!i) first = token;
+    }
+    /* The first one's death withdraws all others, last to first. */
+    assert(sg_reaped(&graph, first.pid, 0, 1000) == 0);
+    for (unsigned i = SG_CAPACITY - 1; i; --i) {
+        struct sg_action stop = sg_next(&graph, 1000);
+        assert(stop.kind == SG_TERM && stop.token.index == i && sg_signaled(&graph, stop, 1000) == 0);
+        assert(sg_reaped(&graph, stop.token.pid, 1, 1000) == (int)i && graph.services[i].phase == SG_WAIT);
+    }
+    /* A dependency cycle that only closes through the last bit. */
+    specs[0].dependencies = (sg_mask)(1u << (SG_CAPACITY - 1));
+    assert(sg_init(&graph, specs, SG_CAPACITY) == -1);
+}
+
 int main(void)
 {
+    full_graph();
     admission();
     readiness_and_stale_tokens();
     oneshot_and_dependency_loss();

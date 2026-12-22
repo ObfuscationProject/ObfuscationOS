@@ -169,14 +169,16 @@ void gr_reply(gr_app *app, const struct sc_reply *reply)
     }
 }
 
-void gr_event(gr_app *app, const struct sc_reply *event)
+int gr_event(gr_app *app, const struct sc_reply *event)
 {
     if (event->kind != SC_EVENT)
-        return;
+        return 0;
     if (!strcmp(event->text, "shutdown")) {
         app->wanted = -1;
         enter(app, GR_POWER, GR_NOTHING);
     } else if (!strcmp(event->text, "locked")) {
+        if (app->session != event->id)
+            app->lock_user[0] = 0; /* a session this greeter did not open */
         app->session = event->id;
         app->wanted = -1;
         enter(app, GR_LOCK, GR_NOTHING);
@@ -185,7 +187,10 @@ void gr_event(gr_app *app, const struct sc_reply *event)
     } else if (!strcmp(event->text, "ended") && (app->mode == GR_OPENING || app->mode == GR_LOCK) &&
                event->id == app->session) {
         gr_begin(app, 0, 0, NULL);
+    } else {
+        return 0; /* `created` may come before the CREATED reply */
     }
+    return 1;
 }
 
 int gr_tick(gr_app *app, const struct tm *now, int busy_seconds)

@@ -4,8 +4,8 @@
 /* Reuse the actual server/client syscall seams. These remain hosted controls,
  * independent of the target's adopted-child quiescence witness. */
 static const char running_state[] = NC_PREFIX "STATE phase=running graph=running children=live started_ms=0 deadline_ms=0\nEND\n";
-static const char accepted_quiesce[] = NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=19000\nEND\n";
-static const char stopped_state[] = NC_PREFIX "STATE phase=quiesced graph=stopped children=empty started_ms=1000 deadline_ms=19000\nEND\n";
+static const char accepted_quiesce[] = NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=35000\nEND\n";
+static const char stopped_state[] = NC_PREFIX "STATE phase=quiesced graph=stopped children=empty started_ms=1000 deadline_ms=35000\nEND\n";
 
 static void quiesce_policy(void)
 {
@@ -67,21 +67,21 @@ static void quiesce_reply_framing(void)
     assert(!nc_response(accepted_quiesce, sizeof(accepted_quiesce) - 1));
     assert(!nc_response(stopped_state, sizeof(stopped_state) - 1));
     const char *bad[] = {
-        NC_PREFIX "QUIESCE accepted=0 started_ms=1000 deadline_ms=19000\nEND\n",
+        NC_PREFIX "QUIESCE accepted=0 started_ms=1000 deadline_ms=35000\nEND\n",
         NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=1000\nEND\n",
         NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=999\nEND\n",
-        NC_PREFIX "QUIESCE accepted=1 started_ms=18446744073709551616 deadline_ms=19000\nEND\n",
-        NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=19000\nEND\nextra",
+        NC_PREFIX "QUIESCE accepted=1 started_ms=18446744073709551616 deadline_ms=35000\nEND\n",
+        NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=35000\nEND\nextra",
         NC_PREFIX "STATE phase=running graph=stopping children=live started_ms=0 deadline_ms=0\nEND\n",
         NC_PREFIX "STATE phase=running graph=running children=live started_ms=1 deadline_ms=2\nEND\n",
-        NC_PREFIX "STATE phase=quiescing graph=running children=live started_ms=1000 deadline_ms=19000\nEND\n",
+        NC_PREFIX "STATE phase=quiescing graph=running children=live started_ms=1000 deadline_ms=35000\nEND\n",
         NC_PREFIX "STATE phase=quiescing graph=stopped children=live started_ms=1000 deadline_ms=1000\nEND\n",
-        NC_PREFIX "STATE phase=quiesced graph=stopped children=live started_ms=1000 deadline_ms=19000\nEND\n",
-        NC_PREFIX "STATE phase=quiesced graph=stopping children=empty started_ms=1000 deadline_ms=19000\nEND\n",
-        NC_PREFIX "STATE phase=failed graph=stopped children=empty started_ms=1000 deadline_ms=19000\nEND\n",
-        NC_PREFIX "STATE phase=quiesced graph=stopped children=none started_ms=1000 deadline_ms=19000\nEND\n",
-        NC_PREFIX "STATE phase=quiesced graph=stopped children=empty started_ms=1000 deadline_ms=19000\r\nEND\n",
-        NC_PREFIX "STATE phase=quiesced graph=stopped children=empty started_ms=1000 deadline_ms=19000\nEND\nEND\n"
+        NC_PREFIX "STATE phase=quiesced graph=stopped children=live started_ms=1000 deadline_ms=35000\nEND\n",
+        NC_PREFIX "STATE phase=quiesced graph=stopping children=empty started_ms=1000 deadline_ms=35000\nEND\n",
+        NC_PREFIX "STATE phase=failed graph=stopped children=empty started_ms=1000 deadline_ms=35000\nEND\n",
+        NC_PREFIX "STATE phase=quiesced graph=stopped children=none started_ms=1000 deadline_ms=35000\nEND\n",
+        NC_PREFIX "STATE phase=quiesced graph=stopped children=empty started_ms=1000 deadline_ms=35000\r\nEND\n",
+        NC_PREFIX "STATE phase=quiesced graph=stopped children=empty started_ms=1000 deadline_ms=35000\nEND\nEND\n"
     };
     for (unsigned i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i) assert(nc_response(bad[i], strlen(bad[i])) < 0);
     const char embedded[] = NC_PREFIX "STATE phase=running graph=running children=live started_ms=0 deadline_ms=0\0\nEND\n";

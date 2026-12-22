@@ -55,15 +55,14 @@ pg_child *pg_start(pg_table *table, int entry, char **argv, const char *director
     return child;
 }
 
-int pg_exec_result(pg_child *child)
+int pg_exec_result(int status_fd)
 {
     int error = 0;
     ssize_t got;
     do {
-        got = read(child->status_fd, &error, sizeof(error));
+        got = read(status_fd, &error, sizeof(error));
     } while (got < 0 && errno == EINTR);
-    close(child->status_fd);
-    child->status_fd = -1;
+    close(status_fd);
     return got == (ssize_t)sizeof(error) ? error : 0;
 }
 

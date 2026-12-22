@@ -9,7 +9,7 @@ struct sm_record {
     char name[SM_NAME_LIMIT + 1];
     char executable[SM_EXEC_LIMIT + 1];
     uint32_t uid, gid;
-    uint8_t dependencies;
+    sg_mask dependencies;
     enum sg_mode mode;
 };
 struct service_manifest { unsigned count; struct sm_record records[SG_CAPACITY]; };
@@ -126,7 +126,7 @@ static inline int sm_parse(struct service_manifest *manifest, const char *bytes,
                 if (sm_word(bytes + cursor, next - cursor, prepared.records[j].name)) { found = j; break; }
             if (found == prepared.count || found == i ||
                 (prepared.records[i].dependencies & (1u << found))) return -1;
-            prepared.records[i].dependencies |= (uint8_t)(1u << found);
+            prepared.records[i].dependencies |= (sg_mask)(1u << found);
             if (next < end && next + 1 == end) return -1;
             cursor = next + 1;
         }

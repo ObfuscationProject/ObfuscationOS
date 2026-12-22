@@ -2,7 +2,9 @@
 from pathlib import Path
 import ctypes
 import os
+import re
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -44,6 +46,7 @@ def bind(lib):
     lib.ok_users_validate.argtypes = [ctypes.POINTER(Users), ctypes.c_char_p]
     lib.ok_users_find.argtypes = [ctypes.POINTER(Users), ctypes.c_char_p, ctypes.c_size_t]
     lib.ok_users_next_uid.argtypes = [ctypes.POINTER(Users), ctypes.POINTER(ctypes.c_uint32)]
+    lib.ok_account_name_available.argtypes = [ctypes.c_char_p]
     lib.ok_user_home.argtypes = [ctypes.POINTER(User), ctypes.c_void_p]
 
 
@@ -52,7 +55,7 @@ class NativeUsersTests(unittest.TestCase):
     def setUpClass(cls):
         cls.directory = tempfile.TemporaryDirectory(prefix='native-users-host-')
         output = Path(cls.directory.name) / 'users.so'
-        subprocess.run(flags() + ['-shared', str(ROOT / 'apps/login/users.c'),
+        subprocess.run(flags() + ['-shared', str(ROOT / 'apps/login/users.c'), str(ROOT / 'apps/login/system_users.c'),
             str(ROOT / 'apps/login/accounts.c'), str(ROOT / 'apps/login/password.c'), '-o', str(output)], check=True)
         cls.lib = ctypes.CDLL(str(output), use_errno=True)
         bind(cls.lib)
@@ -139,6 +142,27 @@ class NativeUsersTests(unittest.TestCase):
         uid.value = 99
         self.assertEqual(self.lib.ok_users_next_uid(ctypes.byref(full), ctypes.byref(uid)), -1)
         self.assertEqual(uid.value, 99)
+
+    def test_system_users_are_outside_the_registry_and_the_allocator(self):
+        header = (ROOT / 'apps/login/system_users.h').read_text()
+        system = {name.lower(): int(number) for name, number in
+                  re.findall(r'OK_SYSTEM_([A-Z]+)_UID = (\d+)', header)}
+        self.assertEqual(system, {'display': 71, 'greeter': 72})
+        sys.path.insert(0, str(ROOT / 'tools'))
+        import stage_rootfs
+        passwd = {fields[0]: fields[2:4] for fields in (line.split(':') for line in stage_rootfs.PASSWD.splitlines())}
+        groups = {fields[0]: fields[2] for fields in (line.split(':') for line in stage_rootfs.GROUP.splitlines())}
+        empty, uid = Users(), ctypes.c_uint32(0)
+        self.assertEqual(self.lib.ok_users_next_uid(ctypes.byref(empty), ctypes.byref(uid)), 0)
+        self.assertEqual(uid.value, 1000)
+        for name, number in system.items():
+            self.assertEqual((passwd[name], groups[name]), ([str(number)] * 2, str(number)))
+            data = registry(record(b'alice', number))
+            output = Users()
+            self.assertEqual(self.lib.ok_users_parse(data, len(data), ctypes.byref(output)), -1)
+            self.assertFalse(self.lib.ok_account_name_available(name.encode()))
+        for name in (b'alice', b'displays', b'root', b'greete'):
+            self.assertTrue(self.lib.ok_account_name_available(name))
 
 
 if __name__ == '__main__':
