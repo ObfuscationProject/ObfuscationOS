@@ -2,7 +2,8 @@
 // only, polled). The framebuffer is module memory attached to the host
 // resource as its backing; flush transfers the changed rectangle and flushes
 // it. Modes 640x480, 800x600 and 1024x768 switch by creating a resource of
-// the new size over the same memory. It is published as "virtio-gpu0" with the kernel's scanout interface
+// the new size over the same memory; it starts in the largest mode the host's
+// display has room for (QEMU: xres= and yres=). It is published as "virtio-gpu0" with the kernel's scanout interface
 // (ok/display/device.hpp) and attached to seat0 by the boot glue.
 //
 // Virtio 1.2 section 5.7. virtio-gpu has no vblank; the kernel's software
@@ -150,7 +151,8 @@ class VirtioGpu final : public display::ScanoutDevice
         auto request = header(get_display_info);
         if (auto status = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info); !status)
             return fail(status);
-        if (auto status = create_resource(1, modes[0]); !status) return fail(status);
+        active_ = preferred_mode();
+        if (auto status = create_resource(1, modes[active_]); !status) return fail(status);
         resource_ = 1;
         return Status::success();
     }
@@ -213,6 +215,22 @@ class VirtioGpu final : public display::ScanoutDevice
     }
 
   private:
+    // From the get_display_info response in memory_: the host's size of
+    // scanout 0. The smallest mode without one, or when nothing fits.
+    usize preferred_mode() const
+    {
+        DisplayInfo info{};
+        auto *target = reinterpret_cast<std::byte *>(&info);
+        for (usize index = 0; index < sizeof(info); ++index) target[index] = memory_.response[index];
+        const auto &host = info.modes[0];
+        usize best = 0;
+        if (!vio::little(host.enabled)) return best;
+        for (usize index = 1; index < mode_total; ++index)
+            if (modes[index].width <= vio::little(host.rect.width) &&
+                modes[index].height <= vio::little(host.rect.height))
+                best = index;
+        return best;
+    }
     Status create_resource(u32 id, Mode mode)
     {
         Create2d create{header(resource_create_2d), vio::little(id), vio::little(resource_format),
