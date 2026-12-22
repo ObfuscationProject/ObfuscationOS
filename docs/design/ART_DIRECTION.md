@@ -103,6 +103,9 @@ decorations, and the client draws a square window with its ink border.
 - **Entry:** paper-hi, ink border, 2 px cinnabar caret.
 - **List:** paper-hi. The selection is ink with paper text when the list
   has the focus, aged otherwise.
+- **Selected text:** as a list's selection: ink with paper text where the
+  keyboard is, aged without the focus. In the terminal the cell's default
+  colours swap.
 - **Segmented toggle:** the selected segment is ink-filled with bold paper
   text. Settings uses it for the display names (整活名 / 正常名, with
   正常名 selected by default) and the language.
