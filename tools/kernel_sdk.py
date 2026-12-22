@@ -1628,6 +1628,7 @@ def assemble_image(elf: Path, output: Path, sdk: Path, image_format: str, objcop
 NATIVE_MODULE_PROFILE = "okmod-elf-rel-v1"
 NATIVE_MODULE_HEADERS = ("include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp")
 NATIVE_MODULE_MAGIC = 0x4F4B4D44  # "OKMD"
+NATIVE_MODULE_MAX_SYMBOLS = 16384  # The kernel loader's bound (src/core/module_elf.hpp, max_symbols).
 ELF_MACHINES = {"i386": (3, 1, 1), "x86_64": (62, 2, 1), "aarch64": (183, 2, 1), "arm32": (40, 1, 1),
                 "rv64": (243, 2, 1), "rv32": (243, 1, 1), "loongarch64": (258, 2, 1), "mips": (8, 1, 2),
                 "mips64": (8, 2, 2), "ppc": (20, 1, 2)}
@@ -1687,6 +1688,21 @@ def module_descriptor(module: Path, arch: str) -> tuple[str, int]:
     return raw[:raw.index(b"\0")].decode(), abi
 
 
+def module_symbol_count(module: Path, arch: str) -> int:
+    """Entries of the symbol table of one ELF object."""
+    data = module.read_bytes()
+    _, elf_class, encoding = ELF_MACHINES[arch]
+    order, wide = "<" if encoding == 1 else ">", elf_class == 2
+    shoff = struct.unpack_from(order + ("Q" if wide else "I"), data, 40 if wide else 32)[0]
+    entsize, count = struct.unpack_from(order + "HH", data, 58 if wide else 46)
+    total = 0
+    for index in range(count):
+        at = shoff + index * entsize
+        if struct.unpack_from(order + "I", data, at + 4)[0] == 2:  # SHT_SYMTAB
+            total += struct.unpack_from(order + ("Q" if wide else "I"), data, at + (32 if wide else 20))[0] // (24 if wide else 16)
+    return total
+
+
 def package_module(sdk: Path, manifest: dict, compiler: Path, name: str, objects: list[Path], out: Path) -> None:
     """`ld -r` the objects into one native module and check it against this SDK before it ships."""
     tools = compiler.parent
@@ -1696,6 +1712,14 @@ def package_module(sdk: Path, manifest: dict, compiler: Path, name: str, objects
     # Debug information stays in the objects; the boot archive carries code.
     subprocess.run([str(tools / f"{triple}-ld"), "-r", "--strip-debug", *manifest["module_ldflags"], "-o", str(staged),
                     *map(str, objects)], check=True)
+    # The mips64 assembler keeps the compiler's debug labels (`$L` names) as
+    # symbols, about a hundred for each real one, and the loader bounds them.
+    # Local symbols that a relocation names stay.
+    if manifest["arch"] == "mips64":
+        subprocess.run([str(tools / f"{triple}-objcopy"), "--discard-all", str(staged)], check=True)
+    symbols = module_symbol_count(staged, manifest["arch"])
+    if symbols > NATIVE_MODULE_MAX_SYMBOLS:
+        raise ValueError(f"module {name} has {symbols} symbols, the kernel loads at most {NATIVE_MODULE_MAX_SYMBOLS}")
     found, abi = module_descriptor(staged, manifest["arch"])
     if found != name or abi != manifest["abi_version"]:
         raise ValueError(f"{staged.name} describes module {found!r} ABI {abi}, expected {name!r} ABI {manifest['abi_version']}")
