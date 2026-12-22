@@ -17,7 +17,7 @@
  * and may take the seat without a broker (--seatd none).
  *
  * The second form, chosen by any of its options or a client, is the gates':
- * it creates the Wayland socket DIR/NAME (default /tmp/wayland-runtime and
+ * it creates the Wayland socket DIR/NAME (default /run/wayland and
  * wayland-0), starts CLIENT with WAYLAND_DISPLAY and XDG_RUNTIME_DIR set, and
  * with --exit-with-client stops when that client disconnects, returning the
  * client's exit status. The seat lease is taken at once and ends with it.
@@ -165,7 +165,7 @@ static int number(const char *text, uint32_t limit, uint32_t *value)
 static int parse(int argc, char **argv, struct options *options)
 {
     *options = (struct options){
-        .runtime_dir = "/tmp/wayland-runtime", .socket_name = "wayland-0", .session_dir = "/run/wayland",
+        .runtime_dir = "/run/wayland", .socket_name = "wayland-0", .session_dir = "/run/wayland",
         .seatd_path = SP_PATH, .idle_period = 60, .xkb_root = "/usr/share/X11/xkb", .repeat_rate = 25,
         .repeat_delay = 400};
     for (int index = 1; index < argc; ++index) {
