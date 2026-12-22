@@ -112,7 +112,7 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   every frame compared with `tests/desktop/shell_reference.c`, the
   compositor's screen compared at checkpoints, passwords searched for in every
   output. Its two scenarios are described in the file.
-- `tests/tools/test_desktop_shell.py`: entries, icons, glyph coverage of the
+- `tests/tools/test_desktop_shell_tools.py`: entries, icons, glyph coverage of the
   Chinese strings, marker parsing.
 
 ```sh
