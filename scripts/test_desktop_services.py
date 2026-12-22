@@ -48,7 +48,7 @@ from test_seat_broker import Guest as SeatGuest
 
 ADMIN, ADMIN_PASSWORD = 'ada', 'correct horse'
 USER, USER_PASSWORD = 'bob', 'battery staple'
-FAILURES = ('KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
+FAILURES = ('login: unable to establish', 'KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
 SEALED = 'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable'
 
 
