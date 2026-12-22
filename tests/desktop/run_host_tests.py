@@ -175,6 +175,12 @@ def last_dump(session: Session) -> Path:
     """The screen with the pointer out of the windows' way, in the corner."""
     session.move(9998, 9998)
     session.settle(0.3, "OK_COMPOSITOR ")
+
+    def presented(text: str) -> bool:  # the frame of the newest content completed
+        contents = re.findall(r"OK_COMPOSITOR content surface=\d+ frame=(\d+) ", text)
+        # (its record is thinned out after frame 400)
+        return not contents or int(contents[-1]) > 400 or f"OK_COMPOSITOR frame={contents[-1]} " in text
+    session.until(presented, "the newest content's present")
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
@@ -574,11 +580,14 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
 
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
-    for _ in range(5):
+    def digests(pattern: str) -> str:
+        return re.findall(pattern + r".* digest=(0x[0-9a-f]{8})\n", session.text())[-1]
+
+    for _ in range(20):
         session.settle(marker="OK_TASKS frame=")
-        frames = session.text().count("OK_TASKS frame=")
+        drawn = digests("OK_TASKS frame=")
         screen = read_ppm(last_dump(session))
-        if session.text().count("OK_TASKS frame=") == frames:
+        if digests("OK_TASKS frame=") == drawn == digests("OK_COMPOSITOR content surface="):
             break
     else:
         raise AssertionError("the task manager never rests between samples")
