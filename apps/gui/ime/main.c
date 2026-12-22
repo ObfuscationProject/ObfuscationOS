@@ -75,6 +75,7 @@ struct ime {
     uint8_t passed[96]; /* keys whose press the application got */
     uint32_t mods;
     gui_repeat repeat;
+    struct gui_pace pace;
     ime_dict dict;
     ime_learn learn;
     ime_engine engine;
@@ -619,6 +620,7 @@ static int run(struct ime *ime)
         struct pollfd fds[3] = {{.fd = wl_display_get_fd(ime->display), .events = POLLIN},
                                 {.fd = stop_pipe[0], .events = POLLIN},
                                 {.fd = ime->panel_fd, .events = POLLIN}};
+        gui_pace_ask(&ime->pace, ime->display, &ime->repeat);
         if (wl_display_flush(ime->display) < 0) {
             if (errno != EAGAIN) {
                 wl_display_cancel_read(ime->display);
@@ -627,7 +629,7 @@ static int run(struct ime *ime)
             fds[0].events |= POLLOUT;
         }
         const uint64_t now = gui_now_ms();
-        int timeout = gui_repeat_timeout(&ime->repeat, now);
+        int timeout = gui_pace_timeout(&ime->pace, &ime->repeat);
         timeout = sooner(timeout, ime->save_at, now);
         if (ime->panel_fd < 0 && ime->panel_path[0])
             timeout = sooner(timeout, ime->panel_retry, now);
@@ -647,7 +649,7 @@ static int run(struct ime *ime)
         if (ready > 0 && fds[2].revents && fds[2].fd == ime->panel_fd)
             panel_read(ime);
         gui_key repeated;
-        if (gui_repeat_fire(&ime->repeat, ime->mods, gui_now_ms(), &repeated)) {
+        if (gui_pace_answered(&ime->pace) && gui_repeat_fire(&ime->repeat, ime->mods, gui_now_ms(), &repeated)) {
             /* Only what is composed repeats: a held Backspace stops at its start. */
             if (!ime->active || !ime_engine_composing(&ime->engine) || !engine_key(ime, &repeated))
                 gui_repeat_stop(&ime->repeat);
@@ -665,6 +667,7 @@ static int run(struct ime *ime)
 static void disconnect(struct ime *ime)
 {
     gui_shm_destroy(&ime->pool);
+    gui_pace_drop(&ime->pace);
     if (ime->popup)
         zwp_input_popup_surface_v2_destroy(ime->popup);
     if (ime->surface)
