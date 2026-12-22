@@ -29,6 +29,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -373,10 +374,30 @@ void comp_control_suspended(struct comp_server *server)
 
 /* The directory must be this user's and nobody else's to write: names in it
  * are unlinked and trusted. */
+/* /run is a RAM filesystem, whose nodes the kernel does not stat for Linux
+ * programs (EOPNOTSUPP). Only its owner may change a node's mode, so for an
+ * unprivileged compositor a successful fchmod is the same check. */
+static int claim_directory(const char *path)
+{
+    if (geteuid() == 0) {
+        errno = EOPNOTSUPP; /* root may change anybody's */
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int result = fchmod(fd, 0711), error = errno;
+    close(fd);
+    errno = error;
+    return result;
+}
+
 static int check_directory(const char *path)
 {
     struct stat info;
     if (stat(path, &info) != 0) {
+        if (errno == EOPNOTSUPP)
+            return claim_directory(path);
         if (errno != ENOENT || mkdir(path, 0711) != 0 || chmod(path, 0711) != 0 || stat(path, &info) != 0)
             return -1;
     }
@@ -399,8 +420,10 @@ int comp_control_init(struct comp_server *server)
         errno = ENAMETOOLONG;
         return -1;
     }
-    if (check_directory(server->session_dir) != 0)
+    if (check_directory(server->session_dir) != 0) {
+        comp_log("OK_COMPOSITOR control=unavailable step=directory errno=%d path=%s\n", errno, server->session_dir);
         return -1;
+    }
     strcpy(address.sun_path, control.path);
     /* Another compositor that still answers keeps its sockets. */
     int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -420,9 +443,13 @@ int comp_control_init(struct comp_server *server)
     int bound = bind(fd, (struct sockaddr *)&address, sizeof(address));
     int error = errno;
     umask(previous);
-    if (bound != 0 || listen(fd, 4) != 0 ||
-        !(control.listen_source = wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, control_accept, server))) {
+    const char *step = bound != 0 ? "bind" : listen(fd, 4) != 0 ? "listen" : NULL;
+    if (!step && !(control.listen_source =
+                       wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, control_accept, server)))
+        step = "poll";
+    if (step) {
         error = bound != 0 ? error : errno;
+        comp_log("OK_COMPOSITOR control=unavailable step=%s errno=%d path=%s\n", step, error, control.path);
         close(fd);
         if (bound == 0)
             unlink(control.path);
