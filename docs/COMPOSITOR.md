@@ -365,10 +365,16 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
    pixman and libxkbcommon as shared objects.
-2. Limits of the session mode: one process has 64 descriptors, about 36 of
-   them the compositor's own on a machine with six input devices, and a client
-   takes two, so about fourteen clients fit; one more is refused. The `closed` event is not used:
-   there is one output and it does not go away.
+2. Limits of the session mode: one process has 64 descriptors. The
+   compositor uses 22 itself on a machine with 6 input devices (one per
+   device), keeps eight free for what clients pass, and a client takes one
+   (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
+   one more is refused. With real programs the kernel's eight PTYs (one per
+   terminal), its 64 processes and the memory of the buffers bind sooner:
+   thirty editors, file managers and terminals with 768 MiB gave 28 windows,
+   the last two terminals had no PTY. The kernel queues four
+   connections: a client waits for its turn (patch 0003). The `closed` event is
+   not used: there is one output and it does not go away.
 3. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
