@@ -233,6 +233,15 @@ int ok_login_home_enter(const char *name, uint32_t uid, uint32_t gid)
     snprintf(path, sizeof(path), "/home/%s", name);
     return host_setresgid(gid, gid, gid) || host_setresuid(uid, uid, uid) || host_chdir(path) ? -1 : 0;
 }
+/* With `linger` present a child that is done takes its time to be gone, as on
+   a loaded guest: whoever waits for the exit instead of the result shows. */
+_Noreturn void host_exit(int status)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/linger", base());
+    if (status == 0 && access(path, F_OK) == 0) usleep(500000);
+    _Exit(status);
+}
 /* A check takes a while, as PBKDF2 does; "crash" ends the worker mid-way. */
 int ok_password_derive(const void *password, size_t size, const unsigned char salt[OK_PASSWORD_SALT_BYTES],
                        unsigned char result[OK_PASSWORD_VERIFIER_BYTES])

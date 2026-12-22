@@ -318,6 +318,24 @@ class SessiondTests(unittest.TestCase):
                          (session + 1, 1000, '/home/bob', '/run/user/1000'))
         self.assertTrue(leader['cwd'].endswith('/home/bob'))
 
+    def test_a_retry_at_once_is_checked_and_not_busy(self):
+        self.start()
+        self.greeter()
+        (self.base / 'linger').write_text('')  # the worker is still there when its verdict is answered
+        for _ in range(3):
+            begun = time.monotonic()
+            self.assertEqual(self.ask('AUTHENTICATE user=ada secret=00', 72), ['OKSESS1 ERROR code=denied'])
+            self.assertGreater(time.monotonic() - begun, 1.0)  # every refusal costs its delay
+        # One check at a time, its delay included: guesses cannot run side by side.
+        first = self.connect('AUTHENTICATE user=ada secret=00', 72)
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=busy'])
+        time.sleep(0.8)  # past the derivation, inside the delay
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=busy'])
+        self.assertEqual(self.log('wldesktop'), [])
+        with first.makefile() as lines:
+            self.assertEqual(lines.read(), 'OKSESS1 ERROR code=denied\n')
+        self.login()
+
     def test_lock_and_unlock(self):
         self.start()
         self.greeter()
