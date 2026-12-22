@@ -39,7 +39,9 @@
  *   own affinity by its tid reads a file until the worker closes it (reads
  *   succeed until one fails EBADF), and the worker and a child append
  *   records through two descriptions with pwrite on O_APPEND at once (none
- *   is lost or overwritten).
+ *   is lost or overwritten); a thread in short futex waits runs beside the
+ *   worker's mmap and munmap, and a child write-protects or unmaps the code
+ *   its other thread spins in and dies of SIGSEGV, alone.
  *
  * Each worker sends its counts, or where its first check failed, through one
  * pipe all workers share and exits 0 only if every check held. The parent reaps and checks
@@ -74,6 +76,7 @@
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <termios.h>
@@ -622,6 +625,86 @@ static __attribute__((noreturn)) void churn(unsigned seed)
     _exit(0);
 }
 
+/* Waits on a word nobody changes until the worker stops it: each wait arms,
+   times out and produces its result while the worker replaces the space. */
+struct sleeper
+{
+    int word, stop, bad;
+    unsigned long waits;
+};
+#ifdef SYS_futex_time64
+#define WAIT_CALL SYS_futex_time64
+#else
+#define WAIT_CALL SYS_futex
+#endif
+#define WAIT_PRIVATE 128 /* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */
+static void *sleep_shortly(void *opaque)
+{
+    struct sleeper *s = opaque;
+    while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
+    {
+        struct timespec limit = {0, 200000};
+        errno = 0;
+        if (syscall(WAIT_CALL, &s->word, WAIT_PRIVATE, 0, &limit, 0, 0) == 0 ||
+            (errno != ETIMEDOUT && errno != EINTR))
+            __atomic_store_n(&s->bad, 1, __ATOMIC_RELEASE);
+        __atomic_store_n(&s->waits, s->waits + 1, __ATOMIC_RELEASE);
+    }
+    return 0;
+}
+static void map_beside_waits(void)
+{
+    enum { PAGE = 4096, CHANGES = 100 };
+    struct sleeper s = {0, 0, 0, 0};
+    pthread_t thread;
+    CHECK(pthread_create(&thread, 0, sleep_shortly, &s) == 0);
+    for (unsigned i = 0; i < CHANGES || __atomic_load_n(&s.waits, __ATOMIC_ACQUIRE) < 8; ++i)
+    {
+        unsigned char *page = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        CHECK(page != MAP_FAILED);
+        page[0] = 1;
+        CHECK(munmap(page, PAGE) == 0);
+    }
+    __atomic_store_n(&s.stop, 1, __ATOMIC_RELEASE);
+    CHECK(pthread_join(thread, 0) == 0);
+    CHECK(!__atomic_load_n(&s.bad, __ATOMIC_ACQUIRE));
+}
+
+/* Code alone in its page: the space after the endless loop fills the rest. */
+static volatile uint32_t spinning;
+static __attribute__((noinline, aligned(4096))) void *spin_alone(void *opaque)
+{
+    volatile uint32_t *flag = opaque;
+    *flag = 1;
+    while (*flag) __asm__ volatile("" ::: "memory");
+    __asm__ volatile(".space 4096");
+    return 0;
+}
+/* A child's thread spins there while the child takes the page away. The
+   thread is stopped in it, on this CPU or another, and must die of SIGSEGV
+   with its process; nothing else may. */
+static void lose_code(unsigned seed)
+{
+    const pid_t child = fork();
+    CHECK(child >= 0);
+    if (child == 0)
+    {
+        pthread_t thread;
+        spinning = 0;
+        if (pthread_create(&thread, 0, spin_alone, (void *)&spinning)) _exit(2);
+        while (!spinning) sched_yield();
+        /* A thread pointer may carry a mode bit (Thumb). */
+        void *page = (void *)((uintptr_t)spin_alone & ~(uintptr_t)4095);
+        if (seed % 2 ? munmap(page, 4096) : mprotect(page, 4096, PROT_READ)) _exit(3);
+        const struct timespec limit = {5, 0};
+        nanosleep(&limit, 0);
+        _exit(4);
+    }
+    int status = 0;
+    CHECK(reap(child, &status) == child);
+    CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGSEGV);
+}
+
 /* Every eighth round: a read racing the munmap of its buffer, a fork storm
    writing copy-on-write pages, and (worker 0) eight processes churning their
    address spaces at once. */
@@ -725,6 +808,8 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
     CHECK(seen[0] == (1u << APPEND_RECORDS) - 1 && seen[1] == (1u << APPEND_RECORDS) - 1);
     CHECK(close(fd) == 0);
     CHECK(unlink(path) == 0);
+    map_beside_waits();
+    lose_code(seed);
     ++result.mm;
 }
 
