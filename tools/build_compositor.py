@@ -83,16 +83,19 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
 COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
-    "main.c", "output.c", "launch.c", "surface.c", "window.c", "render.c", "xdg.c", "seat.c")]
+    "main.c", "output.c", "launch.c", "session.c", "control.c", "seat_client.c", "surface.c", "window.c", "render.c",
+    "xdg.c", "shell.c", "seat.c", "data_device.c")] + [ROOT / "apps/seat/seat_protocol.c"]
 # The private shell protocol (docs/plans/DESKTOP_CONTRACT.md), generated for the
 # compositor here and for the toolkit by tools/build_desktop.py.
 OK_SHELL = ROOT / "protocols/ok-shell-v1.xml"
 SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
+# Hosted tests only: a raw wl_data_device client.
+CLIP_CLIENT = ROOT / "tests/compositor/clip_client.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h")] + \
-    [ROOT / "apps/wlprobe/pattern.h"]
+    [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
@@ -371,6 +374,9 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
                                 system),
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
     }
+    if builder.host:
+        clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
+        programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
 
 
@@ -383,7 +389,7 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, *WLPROBE, *WLGROW, *APP_HEADERS, OK_SHELL,
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, *WLPROBE, *WLGROW, *APP_HEADERS, OK_SHELL,
              Path(__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}

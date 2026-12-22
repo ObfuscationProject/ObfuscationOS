@@ -75,11 +75,11 @@ FREETYPE_OFF = ["#define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES", "#define FT_C
                 "#define FT_CONFIG_OPTION_SVG"]
 HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
-GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "text.c", "keymap.c", "widget.c", "report.c",
+GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
                                              "secret.c", "repeat.c")]
-GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "shell.c", "shm.c")]
-TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "view.c")]
+GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "clipboard.c", "shell.c", "shm.c")]
+TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
 EDITOR_MAIN = ROOT / "apps/gui/editor/main.c"
@@ -100,7 +100,7 @@ SHELL_MAIN = [ROOT / "apps/gui/desktop" / name for name in ("main.c", "programs.
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",

@@ -57,6 +57,13 @@ module's `module_restart_syscall` (`-ERESTARTSYS`) restarts the call under
 `SA_RESTART` or fails it with `EINTR` (`OK_MODULE_FILE_SIGNALS`); the gate's
 `--require-signals` exercises them.
 
+Module ABI 97 (ObfuscationKernel `fix/ds-base`) changes the layout of the RAM
+namespace (`RamNode`, `VirtualFileSystem`, `Kernel`): 512 nodes instead of
+128, ENOSPC instead of ENOMEM when they run out, and `statfs` on RAM
+filesystems. A boot archive may hold at most 256 entries; `tools/mkarchive.py`
+refuses more at build time and the kernel at boot. Modules need only the
+rebuild; public UAPI stays 0.18.0.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each

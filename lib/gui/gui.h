@@ -6,6 +6,7 @@
  *   canvas.c   XRGB8888 canvases, fills, frames and the frame digest
  *   utf8.c     UTF-8 decoding/encoding and East Asian cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
+ *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
  *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
  *   widget.c   label, button, text entry, list, scroll view, menu, segmented
  *              toggle; focus and pointer routing
@@ -16,10 +17,11 @@
  *   secret.c   the text of a password field; repeat.c  key repeat
  *   window.c   the Wayland client: wl_shm buffers, xdg_toplevel, wl_seat,
  *              frame callbacks and a poll loop with application descriptors
+ *   clipboard.c  the window's clipboard: wl_data_device and its transfers
  *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
  *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c, shell.c and shm.c is independent of Wayland, so the hosted model
+ * Everything except window.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted model
  * tests (tests/desktop) render the same widgets and terminal grids headless
  * and compare digests with the guest. Pixels are native-endian uint32
  * 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
@@ -132,6 +134,22 @@ int gui_utf8_encode(uint32_t codepoint, char out[4]);
  * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
 int gui_wcwidth(uint32_t codepoint);
 
+/* Clusters: what a user sees as one character (a letter with its marks, a
+ * joined emoji, a flag). The caret, selections and deletion move by them.
+ * The next boundary after `offset`, the boundary at or before it, and the
+ * one before it. */
+size_t gui_cluster_next(const char *text, size_t length, size_t offset);
+size_t gui_cluster_floor(const char *text, size_t length, size_t offset);
+size_t gui_cluster_previous(const char *text, size_t length, size_t offset);
+/* The word a double click at `offset` selects: a run of one class (letters
+ * and digits, ideographs, kana, punctuation, blanks) within its line. */
+void gui_word_at(const char *text, size_t length, size_t offset, size_t *from, size_t *to);
+int gui_same_word(uint32_t first, uint32_t second);
+/* Text from outside made fit for a document, malloc'd and NUL-terminated:
+ * valid UTF-8 (U+FFFD for the rest), LF line ends, no controls but tab;
+ * with `single_line` line ends and tabs become blanks. */
+char *gui_clean_text(const char *text, size_t length, int single_line, size_t *out_length);
+
 /* ---- fonts and text ----------------------------------------------------- */
 
 typedef struct gui_fontset gui_fontset;
@@ -205,6 +223,12 @@ int gui_draw_text(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, c
 int gui_text_caret_x(gui_fontset *fonts, const char *utf8, size_t length, size_t offset);
 /* Byte offset of the cluster boundary nearest to pixel x. */
 size_t gui_text_offset_at(gui_fontset *fonts, const char *utf8, size_t length, int x);
+/* gui_draw_text of a string whose bytes [from, to) are selected: the
+ * selection's box is `height` high from `top`, ink with paper text with the
+ * focus, aged without (as a list's). `newline` extends it past the end of
+ * the text, for a selected line end. */
+void gui_draw_selected_text(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int top, int height,
+                            const char *utf8, size_t length, size_t from, size_t to, int focused, int newline);
 /* Draw one code point's nominal glyph (HarfBuzz cmap lookup, no shaping)
  * centred in a box of `box_width` pixels; for terminal cells. */
 void gui_draw_codepoint(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int box_width,
@@ -283,6 +307,11 @@ void gui_secret_clear(gui_secret *secret);
 int gui_secret_equal(const gui_secret *a, const gui_secret *b);
 int gui_secret_key(gui_secret *secret, const gui_key *key);
 
+/* The editing shortcuts every text field shares: Ctrl+A/C/X/V/Z/Y,
+ * Ctrl+Shift+Z, Ctrl+Insert, Shift+Insert, Shift+Delete. */
+enum gui_edit { GUI_EDIT_NONE, GUI_EDIT_ALL, GUI_EDIT_COPY, GUI_EDIT_CUT, GUI_EDIT_PASTE, GUI_EDIT_UNDO, GUI_EDIT_REDO };
+int gui_edit_command(const gui_key *key);
+
 /* ---- widgets ------------------------------------------------------------ */
 
 enum gui_widget_kind {
@@ -301,6 +330,18 @@ typedef struct gui_ui gui_ui;
 
 typedef void (*gui_action)(gui_widget *widget, int index, void *user);
 
+/* The clipboard as the widgets use it (gui_window_clipboard connects a
+ * window's; NULL functions: none). paste() only asks: the text arrives later
+ * through gui_ui_paste, in the widget that asked. */
+typedef struct gui_clipboard {
+    void (*copy)(void *context, const char *text, size_t length);
+    void (*paste)(void *context);
+    void *context;
+} gui_clipboard;
+
+/* The longest text a GUI_ENTRY takes, in bytes. */
+#define GUI_ENTRY_LIMIT 4096
+
 struct gui_widget {
     enum gui_widget_kind kind;
     int x, y, width, height;
@@ -311,6 +352,9 @@ struct gui_widget {
     char *text;        /* label/button caption; entry contents (UTF-8) */
     size_t length, capacity;
     size_t caret;      /* entry: byte offset */
+    size_t mark;       /* entry: the selection's other end, when `marked` */
+    int marked;
+    int secret;        /* entry: a password: drawn as dots, never copied or cut */
     int scroll_x;      /* entry: horizontal scroll in pixels */
     /* list and menu */
     char **items;
@@ -320,7 +364,7 @@ struct gui_widget {
     int dark;          /* button: on ink (dai, paper text) */
     int icon;          /* button: an icon before the caption (its index + 1), 0: none */
     int disabled;      /* drawn muted, takes no input */
-    gui_secret *secret; /* password field: the caller's storage */
+    gui_secret *password; /* password field: the caller's storage */
     /* scroll view: content height and offset; the child draws through
      * `draw_content` in content coordinates. */
     int content_height, offset;
@@ -329,6 +373,12 @@ struct gui_widget {
      * click at content coordinates. */
     int (*content_key)(gui_widget *scroll, const gui_key *key, void *user);
     void (*content_click)(gui_widget *scroll, int x, int y, void *user);
+    /* scroll view: the pointer moved with the button held since a click
+     * (`clicks` counts the press: 2 for a double click), also outside it. */
+    void (*content_drag)(gui_widget *scroll, int x, int y, void *user);
+    int clicks;
+    /* scroll view: pasted text, as it came (gui_clean_text it). */
+    void (*content_paste)(gui_widget *scroll, const char *text, size_t length, void *user);
     /* menu: the button that opens it */
     gui_widget *anchor;
 };
@@ -344,6 +394,9 @@ struct gui_ui {
     int menu_open;   /* index of the open menu or -1 */
     int dirty;
     int pointer_x, pointer_y;
+    gui_clipboard clipboard;
+    int drag;         /* index of the widget a held button selects in, or -1 */
+    int paste_target; /* index of the widget that asked for the clipboard, or -1 */
 };
 
 void gui_ui_init(gui_ui *ui, gui_fontset *fonts);
@@ -379,9 +432,17 @@ void gui_menu_toggle(gui_ui *ui, gui_widget *menu);
 void gui_ui_draw(gui_ui *ui, gui_canvas *canvas);
 /* Returns 1 when the UI consumed the key. Tab and Shift+Tab move the focus. */
 int gui_ui_key(gui_ui *ui, const gui_key *key);
-/* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down). */
+/* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down).
+ * `pressed` is 0 for a release, else the click count (1, 2 for a double
+ * click, 3 for a triple one). Motion matters only while a button that began
+ * in a text selects: gui_ui_pointer_motion then returns 1. */
+int gui_ui_pointer_motion(gui_ui *ui, int x, int y);
 int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed);
 int gui_ui_wheel(gui_ui *ui, int x, int y, int steps);
+/* The clipboard's text for the widget that asked for it. */
+int gui_ui_paste(gui_ui *ui, const char *text, size_t length);
+/* An entry's selected bytes (from == to: none). */
+void gui_entry_selection(const gui_widget *entry, size_t *from, size_t *to);
 
 /* ---- window chrome (chrome.c, theme.h) ----------------------------------- */
 
@@ -502,7 +563,10 @@ typedef struct gui_window gui_window;
 typedef struct gui_window_handlers {
     void (*draw)(void *user, gui_canvas *canvas);
     void (*key)(void *user, const gui_key *key);
+    /* `pressed`: 0 for a release, else the click count (1 to 3). */
     void (*pointer_button)(void *user, int x, int y, uint32_t button, int pressed);
+    /* Until the last release after a press the coordinates may lie outside
+     * the window (the compositor's implicit grab). */
     void (*pointer_motion)(void *user, int x, int y);
     void (*wheel)(void *user, int x, int y, int steps);
     /* An application descriptor added with gui_window_watch became ready. */
@@ -514,9 +578,15 @@ typedef struct gui_window_handlers {
     void (*timer)(void *user);
     /* The keyboard focus arrived (1) or left (0). */
     void (*focus)(void *user, int focused);
+    /* gui_window_paste's answer: the clipboard's text as its owner sent it
+     * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
+     * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
+    void (*paste)(void *user, const char *text, size_t length, int error);
 } gui_window_handlers;
 
-/* Connects, creates the toplevel and waits for its first configure. */
+/* Connects, creates the toplevel and waits for its first configure. SIGPIPE
+ * at its default action is ignored from here on: a program that starts others
+ * resets it for them. */
 gui_window *gui_window_open(const char *title, const char *app_id, int width, int height,
                             const gui_window_handlers *handlers, void *user);
 int gui_window_watch(gui_window *window, int fd, short events);
@@ -531,6 +601,19 @@ void gui_window_minimize(gui_window *window);
 /* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
 int gui_window_run(gui_window *window);
 void gui_window_quit(gui_window *window, int status);
+
+/* The clipboard (clipboard.c). Nothing here blocks: transfers run in the
+ * window's loop on non-blocking descriptors with a deadline of
+ * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
+#define GUI_PASTE_LIMIT (1u << 20)
+#define GUI_CLIPBOARD_TIMEOUT_MS 5000
+/* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1
+ * with errno (ENOTCONN no clipboard or no input yet, EFBIG, ENOMEM). */
+int gui_window_copy(gui_window *window, const char *text, size_t length);
+/* Ask for the selection; handlers.paste gets it later, exactly once. */
+void gui_window_paste(gui_window *window);
+/* The two as a gui_clipboard for a gui_ui's widgets. */
+gui_clipboard gui_window_clipboard(gui_window *window);
 void gui_window_close(gui_window *window);
 
 #ifdef __cplusplus

@@ -7,10 +7,13 @@
  * Environment:
  *   COMPOSITOR_FAKE_MODE=WxH   display size (default 640x480)
  *   COMPOSITOR_FAKE_INPUT=PATH a FIFO of commands, one per line:
- *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke
+ *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke |
+ *                              vblank hold | vblank go (presents complete late: on "go") |
+ *                              withhold 0|1 (the clipboard, as a session lock does)
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
- * loop, with sequence = present count. The lease markers mirror seat0's.
+ * loop, with sequence = present count. The lease markers mirror seat0's;
+ * input and presents without the lease are errors of the model.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -28,7 +31,8 @@ static struct {
     int input;
     uint64_t sequence;
     struct wl_event_source *sources[2];
-} fake = {{-1, -1}, -1, 0, {NULL, NULL}};
+    int leased, hold, held, revoked;
+} fake = {{-1, -1}, -1, 0, {NULL, NULL}, 0, 0, 0, 0};
 static char line[256];
 static size_t line_used;
 
@@ -50,9 +54,11 @@ static int display_event(int fd, uint32_t mask, void *data)
     (void)mask;
     struct fake_event event;
     while (read(fd, &event, sizeof(event)) == (ssize_t)sizeof(event)) {
-        if (event.type == 2)
+        if (event.type == 2) {
+            fake.revoked = 1;
             comp_revoked(server);
-        else if (server->present_pending)
+        }
+        else if (server->present_pending && event.sequence >= fake.sequence)
             comp_frame_presented(server, event.sequence, (uint32_t)(now_ns() / 1000000u));
     }
     return 0;
@@ -60,7 +66,8 @@ static int display_event(int fd, uint32_t mask, void *data)
 
 static void emit(struct comp_server *server, uint32_t type, uint32_t code, int32_t value)
 {
-    comp_seat_input(server, 0, type, code, value, now_ns());
+    if (fake.leased) /* as the kernel: queues fill only for a lease holder */
+        comp_seat_input(server, 0, type, code, value, now_ns());
 }
 
 static void command(struct comp_server *server, const char *text)
@@ -76,6 +83,17 @@ static void command(struct comp_server *server, const char *text)
     } else if (sscanf(text, "wheel %d", &a) == 1) {
         emit(server, COMP_EV_REL, COMP_REL_WHEEL, a);
         emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (!strcmp(text, "vblank hold")) {
+        fake.hold = 1;
+    } else if (!strcmp(text, "vblank go")) {
+        fake.hold = 0;
+        struct fake_event event = {1, fake.sequence};
+        if (fake.held && write(fake.events[1], &event, sizeof(event)) != (ssize_t)sizeof(event))
+            return;
+        fake.held = 0;
+    } else if (sscanf(text, "withhold %d", &a) == 1) {
+        if (server->shown)
+            comp_selection_withhold(&server->shown->selection, a);
     } else if (!strncmp(text, "revoke", 6)) {
         struct fake_event event = {2, fake.sequence};
         if (write(fake.events[1], &event, sizeof(event)) != (ssize_t)sizeof(event))
@@ -116,7 +134,6 @@ int backend_open(struct comp_server *server)
     server->height = height;
     server->pitch = width * 4;
     server->refresh_mhz = 60000;
-    server->lease_generation = 1;
     server->frame_pixels = calloc((size_t)width * height, 4);
     snprintf(server->output_name, sizeof(server->output_name), "fake-display0");
     if (!server->frame_pixels ||
@@ -131,11 +148,36 @@ int backend_open(struct comp_server *server)
         snprintf(server->device_names[0], sizeof(server->device_names[0]), "fake-input0");
         server->device_count = 1;
     }
-    comp_log("OK_COMPOSITOR seat lease=pass generation=1 display=fake-display0 node=/fake/display0 mode=%ux%u "
-             "pitch=%u refresh_mhz=60000 inputs=%u\n", width, height, width * 4, server->device_count);
     if (input)
         comp_log("OK_COMPOSITOR input index=0 device=fake-input0 node=fifo capabilities=0x00000007\n");
     return 0;
+}
+
+int backend_acquire(struct comp_server *server)
+{
+    static uint64_t generation;
+    const char *busy = getenv("COMPOSITOR_FAKE_BUSY"); /* a file that exists while another process has the lease */
+    if (busy && access(busy, F_OK) == 0) {
+        errno = EBUSY;
+        return -1;
+    }
+    fake.leased = 1;
+    server->lease_generation = ++generation;
+    comp_log("OK_COMPOSITOR seat lease=pass generation=%llu display=fake-display0 node=/fake/display0 mode=%ux%u "
+             "pitch=%u refresh_mhz=60000 inputs=%u\n", (unsigned long long)generation, server->width, server->height,
+             server->pitch, server->device_count);
+    return 0;
+}
+
+void backend_release(struct comp_server *server)
+{
+    if (!fake.leased)
+        return;
+    fake.leased = 0;
+    fake.held = 0;
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", server->revoked || fake.revoked ? "revoked" : "pass",
+             server->presents);
+    fake.revoked = 0;
 }
 
 static void dump(const struct comp_server *server)
@@ -160,8 +202,16 @@ static void dump(const struct comp_server *server)
 
 int backend_present(struct comp_server *server)
 {
+    if (!fake.leased) {
+        errno = EACCES;
+        return -1;
+    }
     ++fake.sequence;
     dump(server);
+    if (fake.hold) {
+        fake.held = 1;
+        return 0;
+    }
     struct fake_event event = {1, fake.sequence};
     return write(fake.events[1], &event, sizeof(event)) == (ssize_t)sizeof(event) ? 0 : -1;
 }
@@ -171,7 +221,7 @@ void backend_close(struct comp_server *server)
     for (int index = 0; index < 2; ++index)
         if (fake.sources[index])
             wl_event_source_remove(fake.sources[index]);
-    comp_log("OK_COMPOSITOR release=%s presents=%u\n", server->revoked ? "revoked" : "pass", server->presents);
+    backend_release(server);
     free(server->frame_pixels);
     server->frame_pixels = NULL;
 }
