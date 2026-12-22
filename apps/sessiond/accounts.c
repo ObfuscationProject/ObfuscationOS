@@ -1,0 +1,210 @@
+#include "sessiond.h"
+#include "../login/home.h"
+#include "../login/lock.h"
+#include "../login/store.h"
+#include "../login/system_users.h"
+#include "../login/users_store.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <string.h>
+#include <sys/random.h>
+#include <time.h>
+#include <unistd.h>
+
+enum { WORKER_LOCK_MS = 30000, SERVER_LOCK_MS = 250, DENIAL_MS = 1000 };
+
+/* The registry workspace is too large for a stack; each process uses one. */
+static struct ok_account_store store = {.directory = -1};
+static struct ok_users_store users = {.directory = -1};
+
+static void close_stores(void)
+{
+    int saved = errno;
+    (void)ok_users_store_close(&users);
+    (void)ok_account_store_close(&store);
+    errno = saved;
+}
+
+/* Both stores as one state. Without an administrator there are no users. */
+static int open_stores(void)
+{
+    if (ok_account_store_open(&store) < 0) return -1;
+    if (store.account.state != OK_ACCOUNT_UNCONFIGURED && ok_users_store_open(&users, store.account.name) < 0) {
+        close_stores();
+        return -1;
+    }
+    return 0;
+}
+
+int ac_state(void)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    if (ok_account_lock(&lock, SERVER_LOCK_MS) < 0) return -1;
+    int result = ok_account_store_open(&store);
+    if (!result) result = store.account.state != OK_ACCOUNT_UNCONFIGURED;
+    close_stores();
+    ok_account_unlock(&lock);
+    return result;
+}
+
+int ac_users(void (*report)(void *context, uint32_t uid, const char *name), void *context)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    if (ok_account_lock(&lock, SERVER_LOCK_MS) < 0) return -1;
+    int result = open_stores();
+    if (!result && store.account.state != OK_ACCOUNT_UNCONFIGURED) {
+        report(context, 0, store.account.name);
+        /* A staged addition is not a user yet. */
+        for (uint32_t i = 0; i < users.observed.count; ++i)
+            report(context, users.observed.entries[i].uid, users.observed.entries[i].name);
+    }
+    close_stores();
+    ok_account_unlock(&lock);
+    return result;
+}
+
+/* The credentials to check, as apps/login selects them. */
+struct candidate {
+    int known, administrator, index, publish;
+    uint32_t uid, gid;
+    unsigned char salt[OK_PASSWORD_SALT_BYTES], verifier[OK_PASSWORD_VERIFIER_BYTES];
+};
+
+static int select_account(const char *name, struct candidate *c)
+{
+    *c = (struct candidate){.index = -1};
+    if (open_stores() < 0) return AC_FAILED;
+    if (store.account.state == OK_ACCOUNT_UNCONFIGURED) return AC_UNCONFIGURED;
+    const int adding = users.recovering && users.recovery_kind == OK_USERS_ADD;
+    c->index = ok_users_find(&users.users, name, strlen(name));
+    if (c->index >= 0) {
+        const struct ok_user *user = &users.users.entries[c->index];
+        memcpy(c->salt, user->salt, sizeof(c->salt));
+        memcpy(c->verifier, user->verifier, sizeof(c->verifier));
+        c->uid = user->uid;
+        c->gid = user->gid;
+        /* An interrupted administrator transaction is the administrator's to finish first. */
+        c->known = !adding && !store.recovering && store.account.state == OK_ACCOUNT_ACTIVE;
+        c->publish = c->known && users.recovering && users.change_index == (uint32_t)c->index;
+    } else {
+        /* An unknown name costs the same derivation as the administrator's. */
+        memcpy(c->salt, store.account.salt, sizeof(c->salt));
+        memcpy(c->verifier, store.account.verifier, sizeof(c->verifier));
+        c->administrator = c->known = !strcmp(name, store.account.name);
+        c->publish = c->known && (adding || store.recovering || store.account.state == OK_ACCOUNT_PENDING);
+    }
+    return AC_GRANTED;
+}
+
+/* Finish what an interrupted console login left staged, now that its owner is
+ * authenticated: the order of apps/login/main.c. */
+static int publish(const char *name, const struct candidate *checked)
+{
+    struct candidate c;
+    int result = -1;
+    if (select_account(name, &c) == AC_GRANTED && c.known && c.index == checked->index &&
+        !memcmp(c.verifier, checked->verifier, sizeof(c.verifier)) && !memcmp(c.salt, checked->salt, sizeof(c.salt))) {
+        result = 0;
+        if (c.publish && !c.administrator) {
+            result = ok_users_store_recover(&users);
+        } else if (c.publish) {
+            if (store.recovering) result = ok_account_store_recover(&store);
+            if (!result && store.account.state == OK_ACCOUNT_PENDING) {
+                struct ok_account active = store.account;
+                active.state = OK_ACCOUNT_ACTIVE;
+                result = ok_account_store_commit(&store, &active);
+                ok_password_clear(&active, sizeof(active));
+            }
+            if (!result && users.recovering && users.recovery_kind == OK_USERS_ADD)
+                result = users.change_index < users.users.count &&
+                    !ok_login_home_prepare(&users.users.entries[users.change_index]) ? ok_users_store_recover(&users) : -1;
+        }
+    }
+    close_stores();
+    ok_password_clear(&c, sizeof(c));
+    return result ? -1 : 0;
+}
+
+static int authenticate(const char *name, const unsigned char *secret, size_t size, struct ac_result *result)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    struct candidate c;
+    if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0) return AC_FAILED;
+    int verdict = select_account(name, &c);
+    close_stores();
+    ok_account_unlock(&lock);
+    if (verdict != AC_GRANTED) return verdict;
+    int verified = ok_password_verify(secret, size, c.salt, c.verifier);
+    verdict = verified < 0 ? AC_FAILED : verified == 1 && c.known ? AC_GRANTED : AC_DENIED;
+    if (verdict == AC_GRANTED && c.publish) {
+        if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0 || publish(name, &c) < 0) verdict = AC_FAILED;
+        ok_account_unlock(&lock);
+    }
+    result->uid = c.uid;
+    result->gid = c.gid;
+    memcpy(result->name, name, strlen(name) + 1);
+    ok_password_clear(&c, sizeof(c));
+    return verdict;
+}
+
+static int enroll(const char *name, const unsigned char *secret, size_t size)
+{
+    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
+    struct ok_account next = {.state = OK_ACCOUNT_PENDING};
+    int verdict = AC_FAILED;
+    size_t used = 0;
+    if (!ok_account_name_valid(name, strlen(name)) || !ok_account_name_available(name)) return AC_NAME;
+    /* Refuse early; the check that counts is the one under the lock below. */
+    int state = ac_state();
+    if (state == 1) return AC_CONFIGURED;
+    memcpy(next.name, name, strlen(name) + 1);
+    while (used < sizeof(next.salt)) {
+        ssize_t count = getrandom(next.salt + used, sizeof(next.salt) - used, 0);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return AC_FAILED;
+        used += (size_t)count;
+    }
+    if (ok_password_derive(secret, size, next.salt, next.verifier) == 0 && ok_account_lock(&lock, WORKER_LOCK_MS) == 0 &&
+        ok_account_store_open(&store) == 0) {
+        if (store.account.state != OK_ACCOUNT_UNCONFIGURED) {
+            verdict = AC_CONFIGURED;
+        } else if (ok_account_store_commit(&store, &next) == 0) {
+            next.state = OK_ACCOUNT_ACTIVE;
+            if (ok_account_store_commit(&store, &next) == 0) verdict = AC_GRANTED;
+        }
+    }
+    close_stores();
+    ok_account_unlock(&lock);
+    ok_password_clear(&next, sizeof(next));
+    return verdict;
+}
+
+pid_t ac_start(enum ss_kind kind, const char *name, const unsigned char *secret, size_t size, int *descriptor)
+{
+    int channel[2];
+    if (pipe2(channel, O_CLOEXEC | O_NONBLOCK) < 0) return -1;
+    pid_t pid = fork();
+    if (pid) {
+        int error = errno;
+        close(channel[1]);
+        if (pid < 0) close(channel[0]);
+        else *descriptor = channel[0];
+        errno = error;
+        return pid;
+    }
+    /* No connection, no guard pipe: nothing of sessiond stays open in here. */
+    pr_close_from(channel[1]);
+    unsigned char copy[SS_SECRET];
+    char account[SS_NAME] = {0};
+    struct ac_result result = {0};
+    memcpy(copy, secret, size);
+    memcpy(account, name, strlen(name));
+    result.verdict = kind == SS_ENROLL ? enroll(account, copy, size) : authenticate(account, copy, size, &result);
+    ok_password_clear(copy, sizeof(copy));
+    if (result.verdict == AC_DENIED) {
+        const struct timespec delay = {.tv_sec = DENIAL_MS / 1000, .tv_nsec = DENIAL_MS % 1000 * 1000000L};
+        nanosleep(&delay, 0);
+    }
+    (void)!write(channel[1], &result, sizeof(result));
+    _Exit(0);
+}

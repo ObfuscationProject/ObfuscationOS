@@ -121,6 +121,16 @@ local function define_app(name, login)
         if name == "sessiond" or name == "sessionctl" then
             add_files(path.join(project, "apps", "session", "session.c"))
         end
+        if name == "sessiond" then
+            -- The greeter's password checks use the console login's stores.
+            add_files(path.join(project, "apps", "session", "compositor_protocol.c"),
+                      path.join(project, "apps", "sessiond", "accounts.c"),
+                      path.join(project, "apps", "sessiond", "process.c"),
+                      path.join(project, "apps", "init", "native_control_client.c"))
+            for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do
+                add_files(path.join(project, "apps", "login", source .. ".c"))
+            end
+        end
         if name == "seatd" or name == "seatctl" or name == "seatclient" or name == "sessiond" or name == "sessionctl" then
             add_files(path.join(project, "apps", "seat", "seat_protocol.c"),
                       path.join(project, "apps", "seat", "seat_transport.c"))
