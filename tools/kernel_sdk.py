@@ -933,7 +933,7 @@ def validate_unix_pathname_profile(headers: Path) -> None:
             raise ValueError("SDK97 UNIX pathname profile mismatch: " + name)
     for name, kind, expected in (("unix_pathname_module_abi", "u32", "97"),
             ("unix_pathname_endpoint_capacity", "usize", "128"),
-            ("unix_pathname_backlog_capacity", "usize", "4"),
+            ("unix_pathname_backlog_capacity", "usize", "16"),
             ("unix_pathname_address_capacity", "usize", "110"),
             ("unix_pathname_text_capacity", "usize", "107"),
             ("unix_pathname_peer_credentials_bytes", "usize", "12")):
