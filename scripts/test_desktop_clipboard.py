@@ -285,7 +285,8 @@ def procps_session(guest: Guest) -> dict:
         guest.until(lambda: "oksh> " in guest.view()[guest.view().find("\n"):], command)
         return guest.view()
     ps = output("/root/busybox-procps ps -o pid,user,vsz,stat,args")
-    if not re.search(r"^\s*1 root .*init", ps, re.M) or "busybox-procps ps" not in ps:
+    # A kernel record taken out of the view may leave a row on the line before.
+    if not re.search(r"(?<!\d)1 root .*init", ps) or "busybox-procps ps" not in ps:
         raise RuntimeError("ps: " + ps[:1500])
     free = output("/root/busybox-procps free")
     if not re.search(r"^Mem:\s+[1-9]\d* +[1-9]\d* +[1-9]\d*", free, re.M):

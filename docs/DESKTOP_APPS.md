@@ -267,7 +267,7 @@ another process counts in both).
   nothing. The task gets SIGTERM. One that is still there after three
   seconds is offered "Force end" (SIGKILL), which Shift+Delete asks for at
   once.
-- PID 1, an ended process and a process this user may not signal
+- PID 1, an ended process, the kernel's own records and a process this user may not signal
   (`kill(pid, 0)`) are refused with the reason; the kernel's own check
   decides in the end. Before a signal the start time is read again, so a
   reused PID is never hit.
@@ -370,4 +370,12 @@ them; default images are unchanged. Model tests (scope=model): the unit tests
 and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan
 and UBSan, and `tests/tools/test_desktop_tools.py` (build configuration,
 pins, code point sets, the shared marker parsing). Guest test
-(scope=hardware, QEMU devices): `scripts/test_desktop_apps.py`.
+(scope=hardware, QEMU devices): `scripts/test_desktop_apps.py`, and
+`scripts/test_desktop_clipboard.py` with the same options. That one copies a
+word and a line of Chinese by double click and drag from wlterm into wledit,
+saves, and reads the file on the disk image after a power cut; then wltasks
+refuses PID 1, ends one busy shell with SIGTERM and one that ignores it with
+SIGKILL. It fails when the debug kernel's lock counters are not zero. With
+`--procps BUSYBOX` (a static BusyBox with `ps`, `top`, `free` and `pidof`,
+which the distribution's port does not select yet) those run on the kernel's
+`/proc` first.
