@@ -7,7 +7,8 @@
  * Environment:
  *   COMPOSITOR_FAKE_MODE=WxH   display size (default 640x480)
  *   COMPOSITOR_FAKE_INPUT=PATH a FIFO of commands, one per line:
- *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke
+ *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke |
+ *                              lose (the next present's vblank never comes)
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's.
@@ -58,6 +59,8 @@ static int display_event(int fd, uint32_t mask, void *data)
     return 0;
 }
 
+static int lose_vblank;
+
 static void emit(struct comp_server *server, uint32_t type, uint32_t code, int32_t value)
 {
     comp_seat_input(server, 0, type, code, value, now_ns());
@@ -76,6 +79,8 @@ static void command(struct comp_server *server, const char *text)
     } else if (sscanf(text, "wheel %d", &a) == 1) {
         emit(server, COMP_EV_REL, COMP_REL_WHEEL, a);
         emit(server, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    } else if (!strcmp(text, "lose")) {
+        lose_vblank = 1;
     } else if (!strncmp(text, "revoke", 6)) {
         struct fake_event event = {2, fake.sequence};
         if (write(fake.events[1], &event, sizeof(event)) != (ssize_t)sizeof(event))
@@ -162,6 +167,10 @@ int backend_present(struct comp_server *server)
 {
     ++fake.sequence;
     dump(server);
+    if (lose_vblank) {
+        lose_vblank = 0;
+        return 0;
+    }
     struct fake_event event = {1, fake.sequence};
     return write(fake.events[1], &event, sizeof(event)) == (ssize_t)sizeof(event) ? 0 : -1;
 }
