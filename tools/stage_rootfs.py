@@ -195,20 +195,25 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
         if target.read_bytes()[7] != 3:
             raise SystemExit(f"{name}: stripping lost the Linux personality mark")
         target.chmod(0o755)
-    if not builds["desktop"]:
-        return
-    share = args.desktop_build.resolve() / "stage/share"
+    # The compositor's share tree is the xkeyboard-config subset it compiles
+    # its keymap from (/usr/share/X11/xkb): without it no session starts.
+    shares = [args.compositor_build.resolve() / "stage/share"]
+    if builds["desktop"]:
+        shares.append(args.desktop_build.resolve() / "stage/share")
     for directory in ("usr", "usr/share", "usr/share/licenses"):
         (out / directory).mkdir(exist_ok=True)
         (out / directory).chmod(0o755)
-    for source in sorted(share.rglob("*")):
-        target = out / "usr/share" / source.relative_to(share)
-        if source.is_dir():
-            target.mkdir(exist_ok=True)
-            target.chmod(0o755)
-        else:
-            shutil.copyfile(source, target)
-            target.chmod(0o644)
+    for share in shares:
+        for source in sorted(share.rglob("*")):
+            target = out / "usr/share" / source.relative_to(share)
+            if source.is_dir():
+                target.mkdir(exist_ok=True)
+                target.chmod(0o755)
+            else:
+                shutil.copyfile(source, target)
+                target.chmod(0o644)
+
+
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
     """The package manager and its trusted key; the full profile also gets
     the gate repositories under /srv (docs/PACKAGES.md). Package state
