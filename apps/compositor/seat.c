@@ -32,6 +32,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "compositor.h"
+#include "text_input.h"
 #include "xdg-shell-server-protocol.h"
 
 /* The keymap: explicit components, no rules file (xkeyboard-config's rules
@@ -132,28 +133,31 @@ void comp_seat_keymap_fini(struct comp_server *server)
 }
 
 /* One memfd per keyboard with the keymap text: ftruncate, map, copy. */
-static void send_keymap(struct comp_server *server, struct wl_resource *keyboard)
+int comp_seat_keymap_fd(struct comp_server *server)
 {
     struct comp_seat *seat = &server->seat;
     int fd = memfd_create("wl-keymap", MFD_CLOEXEC);
     if (fd < 0)
-        return;
-    if (!seat->keymap_text) {
-        wl_keyboard_send_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_NO_KEYMAP, fd, 0);
-        close(fd);
-        return;
-    }
+        return -1;
     void *map = MAP_FAILED;
     if (ftruncate(fd, (off_t)seat->keymap_size) == 0)
         map = mmap(NULL, seat->keymap_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (map == MAP_FAILED) {
         comp_log("OK_COMPOSITOR fail=keymap-memfd errno=%d\n", errno);
         close(fd);
-        return;
+        return -1;
     }
     memcpy(map, seat->keymap_text, seat->keymap_size);
     munmap(map, seat->keymap_size);
-    wl_keyboard_send_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)seat->keymap_size);
+    return fd;
+}
+
+static void send_keymap(struct comp_server *server, struct wl_resource *keyboard)
+{
+    int fd = comp_seat_keymap_fd(server);
+    if (fd < 0)
+        return;
+    wl_keyboard_send_keymap(keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, (uint32_t)server->seat.keymap_size);
     close(fd);
 }
 
@@ -205,6 +209,7 @@ void comp_seat_focus_keyboard(struct comp_server *server, struct comp_surface *s
         comp_xdg_set_activated(surface, 1);
         comp_trace("OK_COMPOSITOR focus=keyboard surface=%u\n", surface->id);
     }
+    comp_text_input_focus(server, surface);
 }
 
 /* The masks clients get, from the seat's state; nonzero when they changed. */
@@ -341,6 +346,7 @@ void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *sur
     if (seat->keyboard_focus == surface) {
         seat->keyboard_focus = NULL;
         comp_selection_focus(&surface->session->selection, NULL);
+        comp_text_input_focus(server, NULL);
     }
     if (seat->pointer_focus == surface)
         seat->pointer_focus = NULL;
@@ -351,6 +357,27 @@ void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *sur
     if (seat->cursor_surface == surface) {
         seat->cursor_surface = NULL;
         comp_cursor_changed(server);
+    }
+}
+
+/* A key for the focused client: every press, and the release of a press it got. */
+static void deliver_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state)
+{
+    struct comp_seat *seat = &server->seat;
+    const uint8_t bit = (uint8_t)(1u << (code % 8));
+    const int pressed = state == WL_KEYBOARD_KEY_STATE_PRESSED;
+    if (!pressed && !(seat->keys_sent[code / 8] & bit))
+        return;
+    seat->keys_sent[code / 8] = (uint8_t)(pressed && seat->keyboard_focus ? seat->keys_sent[code / 8] | bit
+                                                                         : seat->keys_sent[code / 8] & ~bit);
+    if (!seat->keyboard_focus)
+        return;
+    uint32_t serial = input_serial(server, seat->keyboard_focus);
+    struct wl_resource *keyboard;
+    wl_resource_for_each(keyboard, &seat->keyboards)
+    {
+        if (same_client(keyboard, seat->keyboard_focus))
+            wl_keyboard_send_key(keyboard, serial, time_ms, code, state);
     }
 }
 
@@ -373,22 +400,37 @@ static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t 
         comp_trace("OK_COMPOSITOR input=key code=%u state=%u focus=%u sym=0x%x mods=0x%x\n", code, state,
                    focus ? focus->id : 0, (unsigned)xkb_state_key_get_one_sym(seat->xkb_state, code + 8),
                    seat->depressed);
-    const int deliver = value || (seat->keys_sent[code / 8] & bit);
-    seat->keys_sent[code / 8] =
-        (uint8_t)(value && focus ? seat->keys_sent[code / 8] | bit : seat->keys_sent[code / 8] & ~bit);
-    if (!focus)
+    if (comp_input_method_key(server, time_ms, code, state, modifiers_changed, seat->keys_sent[code / 8] & bit))
         return;
-    uint32_t serial = input_serial(server, seat->keyboard_focus);
+    deliver_key(server, time_ms, code, state);
+    if (modifiers_changed)
+        comp_seat_sync_modifiers(server);
+}
+
+void comp_seat_virtual_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state)
+{
+    if (code < 8 * sizeof(server->seat.keys_sent))
+        deliver_key(server, time_ms, code,
+                    state ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED);
+}
+
+void comp_seat_virtual_modifiers(struct comp_server *server, uint32_t depressed, uint32_t latched, uint32_t locked,
+                                 uint32_t group)
+{
+    struct comp_seat *seat = &server->seat;
+    uint32_t serial = next_serial(server);
     struct wl_resource *keyboard;
     wl_resource_for_each(keyboard, &seat->keyboards)
     {
-        if (!same_client(keyboard, focus))
-            continue;
-        if (deliver)
-            wl_keyboard_send_key(keyboard, serial, time_ms, code, state);
-        if (modifiers_changed)
-            send_modifiers(server, keyboard, serial);
+        if (same_client(keyboard, seat->keyboard_focus))
+            wl_keyboard_send_modifiers(keyboard, serial, depressed, latched, locked, group);
     }
+}
+
+void comp_seat_sync_modifiers(struct comp_server *server)
+{
+    const struct comp_seat *seat = &server->seat;
+    comp_seat_virtual_modifiers(server, seat->depressed, seat->latched, seat->locked, seat->group);
 }
 
 static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)

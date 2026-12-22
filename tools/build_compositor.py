@@ -84,19 +84,27 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
 COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
     "main.c", "output.c", "launch.c", "session.c", "control.c", "seat_client.c", "surface.c", "window.c", "render.c",
-    "xdg.c", "shell.c", "seat.c", "data_device.c")] + [ROOT / "apps/seat/seat_protocol.c"]
+    "xdg.c", "shell.c", "seat.c", "data_device.c", "text_input.c", "input_method.c")] + [ROOT / "apps/seat/seat_protocol.c"]
 # The private shell protocol (docs/plans/DESKTOP_CONTRACT.md), generated for the
 # compositor here and for the toolkit by tools/build_desktop.py.
 OK_SHELL = ROOT / "protocols/ok-shell-v1.xml"
+# Upstream XML that wayland-protocols does not carry: pins.json holds the
+# source, licence and SHA-256.
+PROTOCOL_PINS = ROOT / "protocols/pins.json"
+INPUT_METHOD = ROOT / "protocols/input-method-unstable-v2.xml"
+VIRTUAL_KEYBOARD = ROOT / "protocols/virtual-keyboard-unstable-v1.xml"
+INPUT_PROTOCOL_STEMS = ("text-input-unstable-v3", "input-method-unstable-v2", "virtual-keyboard-unstable-v1")
 SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
 # Hosted tests only: a raw wl_data_device client.
 CLIP_CLIENT = ROOT / "tests/compositor/clip_client.c"
+# Hosted tests only: a raw text-input application and input-method engine.
+TEXT_CLIENT = ROOT / "tests/compositor/text_client.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
 WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
-                                                              "pointer_frame.h")] + \
+                                                              "pointer_frame.h", "text_input.h")] + \
     [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell")
 
@@ -239,6 +247,21 @@ def prepare_sources(archives: Path, work: Path, log) -> dict:
     return {"trees": trees, "records": records, "descriptors": descriptors}
 
 
+def imported_protocol(path: Path) -> Path:
+    """An upstream XML under protocols/, admitted by its pin."""
+    pin = json.loads(PROTOCOL_PINS.read_text())[path.name]
+    if digest(path) != pin["sha256"]:
+        raise ValueError(f"{path.name} differs from its pin in protocols/pins.json")
+    return path
+
+
+def input_protocols(protocols: Path) -> dict[str, Path]:
+    """Text input and the input method: generated file stem -> XML."""
+    return {"text-input-unstable-v3": protocols / "unstable/text-input/text-input-unstable-v3.xml",
+            "input-method-unstable-v2": imported_protocol(INPUT_METHOD),
+            "virtual-keyboard-unstable-v1": imported_protocol(VIRTUAL_KEYBOARD)}
+
+
 def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run) -> None:
     """Scanner output, version headers and configs into `generated`."""
     generated.mkdir(parents=True)
@@ -259,6 +282,10 @@ def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run)
                                  ("client-header", OK_SHELL, "ok-shell-v1-client-protocol.h"),
                                  ("private-code", OK_SHELL, "ok-shell-v1-protocol.c")):
         run([str(scanner), "-s", mode, str(source), str(generated / target)])
+    for stem, source in input_protocols(protocols).items():
+        run([str(scanner), "-s", "server-header", str(source), str(generated / f"{stem}-server-protocol.h")])
+        run([str(scanner), "-s", "client-header", str(source), str(generated / f"{stem}-client-protocol.h")])
+        run([str(scanner), "-s", "private-code", str(source), str(generated / f"{stem}-protocol.c")])
     xkb = trees["libxkbcommon"]
     (generated / "xkbcommon").mkdir()
     run(["bison", f"--defines={generated / 'xkbcommon/parser.h'}", "-o", str(generated / "xkbcommon/parser.c"),
@@ -363,8 +390,9 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(xkb / "include"), "-I" + str(ROOT / "apps/compositor"),
                                             "-I" + str(ROOT / "apps/wlprobe")]
     protocols = [generated / "xdg-shell-protocol.c", generated / "xdg-decoration-unstable-v1-protocol.c"]
-    compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"],
-                                 app_flags)
+    text_protocols = [generated / f"{stem}-protocol.c" for stem in INPUT_PROTOCOL_STEMS]
+    compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"] +
+                                 text_protocols, app_flags)
     compositor += builder.objects("backend", [backend], app_flags + backend_flags)
     wlprobe = builder.objects("wlprobe", WLPROBE + protocols, app_flags)
     wlgrow = builder.objects("wlgrow", WLGROW + [generated / "xdg-shell-protocol.c"], app_flags)
@@ -381,6 +409,8 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     if builder.host:
         clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
         programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
+        text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
+        programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}
 
 
@@ -393,7 +423,8 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS, OK_SHELL,
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
+             OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
              Path(__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}

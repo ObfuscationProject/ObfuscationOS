@@ -159,6 +159,8 @@ struct comp_session *comp_session_create(struct comp_server *server, enum comp_s
     for (int layer = 0; layer < COMP_LAYERS; ++layer)
         wl_list_init(&session->layers[layer]);
     wl_list_init(&session->toplevel_lists);
+    wl_list_init(&session->text_inputs);
+    wl_list_init(&session->input_popups);
     comp_selection_init(&session->selection);
     session->usable[2] = (int)server->width;
     session->usable[3] = (int)server->height;

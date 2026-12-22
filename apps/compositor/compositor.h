@@ -67,6 +67,7 @@ enum comp_role {
     COMP_ROLE_POPUP,
     COMP_ROLE_SUBSURFACE,
     COMP_ROLE_CURSOR,
+    COMP_ROLE_INPUT_POPUP, /* an input method's candidate window (input_method.c) */
     COMP_ROLE_LAYER,
 };
 
@@ -229,6 +230,9 @@ struct comp_session {
     struct comp_surface *focus;  /* the window or on-demand layer surface last chosen for the keyboard */
     uint32_t next_toplevel;
     struct wl_list toplevel_lists; /* ok_toplevel_list_v1 resources */
+    struct wl_list text_inputs;    /* comp_text_input.link (text_input.c) */
+    struct comp_input_method *input_method; /* the engine, or NULL (input_method.c) */
+    struct wl_list input_popups;   /* its mapped candidate windows, above the overlays */
     struct comp_selection selection; /* the clipboard; withheld while locked */
     int ready;  /* it mapped its first surface */
     int locked;
@@ -531,6 +535,14 @@ void comp_seat_reset_input(struct comp_server *server);
 /* XKB: builds the keymap from `root` (an xkeyboard-config tree). */
 int comp_seat_keymap_init(struct comp_server *server);
 void comp_seat_keymap_fini(struct comp_server *server);
+/* A new memfd with the keymap's text, for a client; -1 when it cannot be made. */
+int comp_seat_keymap_fd(struct comp_server *server);
+/* The input method's virtual keyboard: a key and the masks for the focused client. */
+void comp_seat_virtual_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state);
+void comp_seat_virtual_modifiers(struct comp_server *server, uint32_t depressed, uint32_t latched, uint32_t locked,
+                                 uint32_t group);
+/* Tells the focused client the seat's modifiers again: the engine's grab ended. */
+void comp_seat_sync_modifiers(struct comp_server *server);
 
 /* data_device.c */
 int comp_data_device_init(struct comp_server *server); /* the global */

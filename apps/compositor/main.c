@@ -81,6 +81,7 @@
 
 #include "../seat/seat_protocol.h"
 #include "compositor.h"
+#include "text_input.h"
 
 int comp_tracing;
 
@@ -325,6 +326,7 @@ int main(int argc, char **argv)
         return fail("shm-init", errno);
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
         comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server) ||
+        comp_text_input_init(&server) || comp_input_method_init(&server) ||
         comp_output_init(&server))
         return fail("globals", ENOMEM);
     if (comp_launch_init(&server) != 0 || comp_session_init(&server) != 0)

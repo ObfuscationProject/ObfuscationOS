@@ -84,6 +84,8 @@ pixman.
 | `wl_output` | 3 | the leased display's mode |
 | `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
 | `wl_data_device_manager` | 3 | the clipboard selection (below); a drag is refused by cancelling its source |
+| `zwp_text_input_manager_v3` | 1 | text fields of applications (below) |
+| `zwp_input_method_manager_v2`, `zwp_virtual_keyboard_manager_v1` | 1 | the session's input-method engine (below) |
 | `xdg_wm_base` | 1 | toplevels (centred, stacked, click to focus and raise, `activated` and `resizing` states, configure sizes from interactive resizes, `move`/`resize` requests on a button press) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
 | `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it: a 24-pixel title bar in the focus colour, a 4-pixel border, a close box; the title bar moves the window, the bottom-right corner resizes it |
 
@@ -256,6 +258,30 @@ The pointer has an implicit grab: from a press to the last release the
 surface that got the press keeps the pointer, so a text selection may leave
 its window.
 
+## Text input and the input method
+
+`apps/compositor/text_input.c` (applications) and `input_method.c` (the
+engine); the contract is in `docs/plans/DESKTOP_CONTRACT.md`. The engine's
+XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
+`tools/build_compositor.py` checks each file against `protocols/pins.json`.
+
+- The text-input focus is the keyboard focus. The active text input is the
+  enabled one of the focused surface, unless its purpose is `password` or
+  `pin` or its hints hold `hidden_text` or `sensitive_data`: then the engine
+  is not told and the keys go to the application.
+- One engine per session. While a text input is active its keyboard grab gets
+  the keys; the release of a key goes where its press went. The keys it does
+  not use come back through its virtual keyboard; no other client may create
+  one. When the engine exits, its preedit is withdrawn and the keys go to the
+  application again. An engine that hangs without exiting keeps the keys of
+  active text fields until it is killed.
+- An edit is dropped when its serial is older than the current activation, so
+  text composed for one field never lands in the next.
+- The candidate popup is drawn above the session's windows and shell surfaces
+  and below the lock layer, under the caret or, at the lower edge, above it.
+  Clicking it does not move the focus.
+- Markers carry sizes and positions, never text.
+
 ## Next increments
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
@@ -264,7 +290,7 @@ its window.
    control socket and per-session sockets, a private shell protocol, the
    greeter and the panel, against WT3.5's `seatd` and `sessiond`; then
    `modules/system-gui` stops at boot.
-3. Compositor breadth: input regions, drag and drop, text input, touch, `wl_output` hot plug and several
+3. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
 4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
