@@ -310,10 +310,10 @@ void comp_session_update_shown(struct comp_server *server)
      * cursor image before the other one gets any of them. */
     if (server->seat.grab != COMP_GRAB_NONE)
         comp_window_grab_end(server, comp_now_ms());
-    comp_seat_focus_keyboard(server, NULL);
-    comp_seat_release_pointer(server);
     if (server->shown)
         comp_input_method_hidden(server->shown);
+    comp_seat_focus_keyboard(server, NULL);
+    comp_seat_release_pointer(server);
     server->shown = next;
     server->last_input_ms = comp_now_ms();
     comp_damage_all(server);

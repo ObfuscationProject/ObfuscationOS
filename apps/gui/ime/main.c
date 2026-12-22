@@ -406,6 +406,9 @@ static void method_done(void *data, struct zwp_input_method_v2 *method)
         ime->preedit_shown = 0;
         ime->redraw = 1;
     }
+    /* Every key of the last field was given back: the next ones may go on. */
+    if (ime->active && !ime->next_active)
+        zwp_input_method_v2_commit(ime->method, ime->serial);
     ime->activated = 0;
     ime->active = ime->next_active;
     ime->purpose = ime->next_purpose;

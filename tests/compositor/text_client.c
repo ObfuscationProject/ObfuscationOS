@@ -15,6 +15,7 @@
  * Engine commands:
  *   edit BEFORE AFTER BEGIN END COMMIT PREEDIT   one commit with the current serial ("-": empty)
  *   stale                    a commit_string with the serial of the first activation's predecessor
+ *   ack                      an empty commit with the current serial
  *   grab | ungrab | popup W H | unpopup
  *   keymap | key CODE STATE | mods MASK          the virtual keyboard
  * Both: quit | die
@@ -255,6 +256,8 @@ static int command(const char *line)
     } else if (sscanf(line, "stale %d", &n[0]) == 1) {
         zwp_input_method_v2_commit_string(app.method, "stale");
         zwp_input_method_v2_commit(app.method, app.done - (uint32_t)n[0]);
+    } else if (!strcmp(line, "ack")) {
+        zwp_input_method_v2_commit(app.method, app.done);
     } else if (!strcmp(line, "grab")) {
         app.grab = zwp_input_method_v2_grab_keyboard(app.method);
         zwp_input_method_keyboard_grab_v2_add_listener(app.grab, &grab_listener, NULL);

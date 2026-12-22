@@ -329,6 +329,7 @@ void comp_seat_release_pointer(struct comp_server *server)
 void comp_seat_reset_input(struct comp_server *server)
 {
     struct comp_seat *seat = &server->seat;
+    comp_input_method_forget(server);
     for (uint32_t code = 0; code < 8 * sizeof(seat->keys_down); ++code)
         if (seat->keys_down[code / 8] & (1u << (code % 8)))
             xkb_state_update_key(seat->xkb_state, code + 8, XKB_KEY_UP);
@@ -381,11 +382,13 @@ static void deliver_key(struct comp_server *server, uint32_t time_ms, uint32_t c
     }
 }
 
-static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)
+void comp_seat_key(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat *seat = &server->seat;
     if (value == 2)
         return; /* clients repeat keys themselves (wl_keyboard.repeat_info) */
+    if (comp_input_method_hold(server, time_ms, code, value))
+        return;
     uint32_t state = value ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED;
     if (code >= 8 * sizeof(seat->keys_down))
         return;
@@ -570,7 +573,7 @@ void comp_seat_input(struct comp_server *server, unsigned device, uint32_t type,
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
     if (type == COMP_EV_KEY) {
         if (code < COMP_BTN_MISC || code >= 0x160u) {
-            keyboard_key(server, time_ms, code, value);
+            comp_seat_key(server, time_ms, code, value);
             return;
         }
         /* A digitizer's contact is the primary button; its tool codes (pen,

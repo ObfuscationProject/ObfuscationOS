@@ -625,6 +625,46 @@ def scenario_text_input(work: Path, compositor: Path, probe: Path, program: Path
         b.send("quit")
         b.expect("exit")
         a.expect("ti-enter")
+        # Keys around a focus change: each reaches one window, once and in
+        # order, with its release, though the engine still has the first.
+        def keys(client: Text) -> list[str]:
+            return re.findall(r"^OK_TEXT \w+ (key=.*)$", client.output[client.mark:], re.M)
+
+        last = start("last", "engine")
+        for line in ("grab", "keyboard", "keymap"):
+            last.send(line)
+        last.expect("grab-keymap=ok")
+        for early, late, acknowledged in ((108, 28, True), (105, 15, False)):
+            a.send("enable 0 0 20 30 1 16 0 0 -")
+            last.expect("activate")
+            session.send(f"key {early} 1")
+            last.expect(f"grab-key={early} state=1")
+            menu = start(f"menu{early}", 100, 80)  # a new window takes the focus
+            last.expect("deactivate")
+            session.send(f"key {late} 1", f"key {late} 0", f"key {early} 0")
+            if acknowledged:
+                time.sleep(0.3)
+                last.send(f"key {early} 1")
+                last.send("ack")
+                wanted = [f"key={early} state=1", f"key={late} state=1", f"key={late} state=0", f"key={early} state=0"]
+            else:  # an engine that never answers holds up nothing for long, and is too late then
+                wanted = [f"key={late} state=1", f"key={late} state=0"]
+            before = menu.mark
+            menu.expect(wanted[-1])
+            last.expect(f"grab-key={early} state=0")
+            last.send(f"key {early} {0 if acknowledged else 1}")
+            session.send("key 57 1", "key 57 0")
+            menu.expect("key=57 state=0")
+            menu.mark = before
+            if keys(menu) != wanted + ["key=57 state=1", "key=57 state=0"]:
+                raise AssertionError(f"keys around the focus change: {keys(menu)}, expected {wanted}")
+            a.expect("focus=0")
+            a.quiet("key=")
+            menu.send("quit")
+            menu.expect("exit")
+            a.expect("focus=1")
+        last.send("quit")
+        last.expect("exit")
         a.send("quit")
         a.expect("exit")
         session.send("revoke")

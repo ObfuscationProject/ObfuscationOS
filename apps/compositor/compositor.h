@@ -541,6 +541,8 @@ int comp_seat_keymap_init(struct comp_server *server);
 void comp_seat_keymap_fini(struct comp_server *server);
 /* A new memfd with the keymap's text, for a client; -1 when it cannot be made. */
 int comp_seat_keymap_fd(struct comp_server *server);
+/* An evdev key event of the seat (value 0, 1 or 2). */
+void comp_seat_key(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value);
 /* The input method's virtual keyboard: a key and the masks for the focused client. */
 void comp_seat_virtual_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state);
 void comp_seat_virtual_modifiers(struct comp_server *server, uint32_t depressed, uint32_t latched, uint32_t locked,

@@ -14,12 +14,19 @@
  * field never lands in the next. The virtual keyboard is the engine's alone:
  * another client's create_virtual_keyboard is `unauthorized`.
  *
+ * Keys around a focus change: when the engine goes inactive it may still have
+ * presses it is about to give back. They go to the surface with the focus by
+ * then, once each, and later keys wait for them, so none is lost, doubled or
+ * overtaken. The engine ends the wait with an empty commit that carries the
+ * serial of the deactivation's done; one that does not is waited for
+ * HOLD_MS, and what it gives back after that is dropped.
+ *
  * A popup is a wl_surface role of its own, kept in session->input_popups and
  * drawn above everything but the lock layer.
  *
  * Markers carry sizes, never text:
  *   OK_COMPOSITOR input_method=ready|unavailable|gone session=N
- *   OK_COMPOSITOR input_method=grab|ungrab
+ *   OK_COMPOSITOR input_method=grab|ungrab | input_method=late keys=N (no answer in time)
  *   OK_COMPOSITOR input_method=edit commit=BYTES preedit=BYTES delete=B,A | input_method=stale serial=N
  *   OK_COMPOSITOR input_popup=mapped|placed surface=S x=X y=Y width=W height=H caret=X,Y,WxH
  *   OK_COMPOSITOR input_popup=unmapped surface=S
@@ -33,6 +40,14 @@
 #include "text_input.h"
 #include "virtual-keyboard-unstable-v1-server-protocol.h"
 
+#define HOLD_MS 1000
+#define HOLD_KEYS 64
+
+struct held_key {
+    uint32_t time_ms, code;
+    int32_t value;
+};
+
 struct comp_input_method {
     struct wl_resource *resource;
     struct comp_session *session;
@@ -41,6 +56,13 @@ struct comp_input_method {
     struct comp_text_edit pending;
     struct wl_resource *grab;
     uint8_t grab_keys[sizeof(((struct comp_seat *)0)->keys_down)]; /* pressed in the grab, one bit a code */
+    uint8_t owed[sizeof(((struct comp_seat *)0)->keys_down)];      /* and not given back yet */
+    int sent;                                                       /* a press since the activation */
+    int holding;                                                    /* until `hold_done` is acknowledged */
+    uint32_t hold_done;
+    struct wl_event_source *hold_timer;
+    struct held_key held[HOLD_KEYS];
+    unsigned held_count;
     struct wl_list popups; /* input_popup.link */
 };
 
@@ -223,6 +245,10 @@ int comp_input_method_key(struct comp_server *server, uint32_t time_ms, uint32_t
     /* The release of a key the grab got stays the grab's after a deactivation. */
     const int take = press ? method->active : (*keys & bit) != 0;
     *keys = (uint8_t)(press && take ? *keys | bit : *keys & ~bit);
+    if (press && take) {
+        method->owed[code / 8] |= bit;
+        method->sent = 1;
+    }
     if (take)
         zwp_input_method_keyboard_grab_v2_send_key(method->grab, wl_display_next_serial(server->display), time_ms,
                                                    code, state);
@@ -233,10 +259,71 @@ int comp_input_method_key(struct comp_server *server, uint32_t time_ms, uint32_t
     return take && method->active;
 }
 
+/* Keys held back around a deactivation */
+
+static void hold_begin(struct comp_input_method *method)
+{
+    if (!method->sent || !method->grab)
+        return;
+    method->sent = 0;
+    method->holding = 1;
+    method->hold_done = method->done;
+    wl_event_source_timer_update(method->hold_timer, HOLD_MS);
+}
+
+/* What the engine had to give back is here: the keys behind it follow. */
+static void hold_end(struct comp_input_method *method)
+{
+    if (!method->holding)
+        return;
+    struct held_key held[HOLD_KEYS];
+    const unsigned count = method->held_count;
+    memcpy(held, method->held, count * sizeof(held[0]));
+    method->holding = 0;
+    method->held_count = 0;
+    memset(method->owed, 0, sizeof(method->owed));
+    wl_event_source_timer_update(method->hold_timer, 0);
+    for (unsigned index = 0; index < count; ++index)
+        comp_seat_key(method->session->server, held[index].time_ms, held[index].code, held[index].value);
+}
+
+static int hold_timeout(void *data)
+{
+    struct comp_input_method *method = data;
+    comp_trace("OK_COMPOSITOR input_method=late keys=%u\n", method->held_count);
+    hold_end(method);
+    return 0;
+}
+
+int comp_input_method_hold(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)
+{
+    struct comp_input_method *method = server->shown ? server->shown->input_method : NULL;
+    if (!method || !method->holding)
+        return 0;
+    if (method->held_count == HOLD_KEYS) {
+        hold_end(method);
+        return 0;
+    }
+    method->held[method->held_count++] = (struct held_key){time_ms, code, value};
+    return 1;
+}
+
 void comp_input_method_hidden(struct comp_session *session)
 {
-    if (session->input_method)
-        memset(session->input_method->grab_keys, 0, sizeof(session->input_method->grab_keys));
+    struct comp_input_method *method = session->input_method;
+    if (!method)
+        return;
+    hold_end(method); /* typed before the switch, for this session */
+    method->sent = 0;
+    memset(method->grab_keys, 0, sizeof(method->grab_keys));
+    memset(method->owed, 0, sizeof(method->owed));
+}
+
+void comp_input_method_forget(struct comp_server *server)
+{
+    struct comp_input_method *method = server->shown ? server->shown->input_method : NULL;
+    if (method)
+        method->held_count = 0;
 }
 
 /* zwp_input_method_v2 */
@@ -289,6 +376,13 @@ static void method_commit(struct wl_client *client, struct wl_resource *resource
     struct comp_input_method *method = method_of(resource);
     if (!method)
         return;
+    const struct comp_text_edit *pending = &method->pending;
+    const int answers = method->holding && (int32_t)(serial - method->hold_done) >= 0;
+    if (answers)
+        hold_end(method);
+    if (!pending->commit && !pending->preedit && !pending->before && !pending->after &&
+        (answers || (!method->active && serial == method->done)))
+        return; /* an acknowledgement edits nothing */
     struct comp_text_input *input = method->active ? comp_text_input_active(method->session) : NULL;
     if (!input || (int32_t)(serial - method->activation) < 0) {
         comp_trace("OK_COMPOSITOR input_method=stale serial=%u\n", serial);
@@ -383,6 +477,8 @@ static void method_resource_destroyed(struct wl_resource *resource)
     if (method->grab)
         wl_resource_set_user_data(method->grab, NULL);
     session->input_method = NULL;
+    hold_end(method); /* nobody else gives a key back */
+    wl_event_source_remove(method->hold_timer);
     comp_log("OK_COMPOSITOR input_method=gone session=%u\n", session->id);
     /* What it was composing goes with it. */
     struct comp_text_input *input = method->active ? comp_text_input_active(session) : NULL;
@@ -409,6 +505,7 @@ void comp_input_method_update(struct comp_session *session, struct comp_text_inp
         place_popups(method);
         if (method->grab)
             comp_seat_sync_modifiers(session->server);
+        hold_begin(method);
         return;
     }
     const struct comp_text_state *state = &input->current;
@@ -446,6 +543,11 @@ static void manager_get_input_method(struct wl_client *client, struct wl_resourc
     const int allowed = session->kind != COMP_SESSION_GREETER && !session->input_method;
     struct comp_input_method *method = allowed ? calloc(1, sizeof(*method)) : NULL;
     wl_resource_set_implementation(created, &method_implementation, method, method_resource_destroyed);
+    if (method && !(method->hold_timer = wl_event_loop_add_timer(session->server->loop, hold_timeout, method))) {
+        wl_resource_set_user_data(created, NULL);
+        free(method);
+        method = NULL;
+    }
     if (!method) {
         comp_log("OK_COMPOSITOR input_method=unavailable session=%u\n", session->id);
         zwp_input_method_v2_send_unavailable(created);
@@ -479,11 +581,11 @@ static void bind_manager(struct wl_client *client, void *data, uint32_t version,
 /* zwp_virtual_keyboard_v1. The user data is the server once a keymap was
  * set. The keymap itself is not used: the engine sends the seat's own codes. */
 
-/* The keyboard's client is still the shown session's engine. */
-static int engine_shown(struct comp_server *server, struct wl_client *client)
+/* The shown session's engine, when this client is it. */
+static struct comp_input_method *shown_engine(struct comp_server *server, struct wl_client *client)
 {
     struct comp_input_method *method = server->shown ? server->shown->input_method : NULL;
-    return method && method->active && wl_resource_get_client(method->resource) == client;
+    return method && wl_resource_get_client(method->resource) == client ? method : NULL;
 }
 
 static void keyboard_keymap(struct wl_client *client, struct wl_resource *resource, uint32_t format, int32_t fd,
@@ -504,9 +606,16 @@ static void keyboard_key(struct wl_client *client, struct wl_resource *resource,
         wl_resource_post_error(resource, ZWP_VIRTUAL_KEYBOARD_V1_ERROR_NO_KEYMAP, "no keymap was set");
         return;
     }
-    if (engine_shown(server, client) || (server->shown && comp_session_of(client) == server->shown &&
-                                         state == WL_KEYBOARD_KEY_STATE_RELEASED))
+    struct comp_input_method *method = shown_engine(server, client);
+    if (!method || key >= 8 * sizeof(method->owed))
+        return;
+    /* Inactive, it gives back a press its grab got, and any release. */
+    uint8_t *owed = &method->owed[key / 8];
+    const uint8_t bit = (uint8_t)(1u << (key % 8));
+    if (state == WL_KEYBOARD_KEY_STATE_RELEASED || method->active || (*owed & bit))
         comp_seat_virtual_key(server, time, key, state);
+    if (state != WL_KEYBOARD_KEY_STATE_RELEASED)
+        *owed &= (uint8_t)~bit;
 }
 
 static void keyboard_modifiers(struct wl_client *client, struct wl_resource *resource, uint32_t depressed,
@@ -517,7 +626,8 @@ static void keyboard_modifiers(struct wl_client *client, struct wl_resource *res
         wl_resource_post_error(resource, ZWP_VIRTUAL_KEYBOARD_V1_ERROR_NO_KEYMAP, "no keymap was set");
         return;
     }
-    if (engine_shown(server, client))
+    struct comp_input_method *method = shown_engine(server, client);
+    if (method && method->active)
         comp_seat_virtual_modifiers(server, depressed, latched, locked, group);
 }
 

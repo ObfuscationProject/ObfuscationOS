@@ -346,7 +346,9 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   text input is active, and no key, release or modifier of the lock screen
   ever: `tests/compositor/hosted_lock_input.py` and
   `scripts/test_input_method_lock.py` lock a session with a composition in
-  the grab, then with a hostile engine. The keys it does
+  the grab, then with a hostile engine. When the focus moves while the engine
+  still has keys to give back, later keys wait for its acknowledgement (an
+  empty commit), at most a second (`input_method=late`). The keys it does
   not use come back through its virtual keyboard; no other client may create
   one. When the engine exits, its preedit is withdrawn and the keys go to the
   application again. An engine that hangs without exiting keeps the keys of

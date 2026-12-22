@@ -58,7 +58,13 @@ void comp_input_method_update(struct comp_session *session, struct comp_text_inp
  * the release of every key whose press it got, and of no other. */
 int comp_input_method_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state,
                           int modifiers_changed);
-/* The session leaves the screen: keys down in its grab are forgotten, since
+/* A key event of the seat (as comp_seat_key gets it) that must wait for keys
+ * the engine still has to give back: 1 when kept, for comp_seat_key later. */
+int comp_input_method_hold(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value);
+/* The seat's input was reset: nothing kept is delivered. */
+void comp_input_method_forget(struct comp_server *server);
+/* The session leaves the screen, which still has the focus: what is kept is
+ * delivered, and keys down in its grab are forgotten, since
  * they are released, or pressed again, where the session must not see it. */
 void comp_input_method_hidden(struct comp_session *session);
 /* wl_surface.commit and destruction of a candidate popup's surface. */
