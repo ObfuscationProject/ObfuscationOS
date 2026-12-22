@@ -1,0 +1,123 @@
+#!/usr/bin/env python3
+"""Run the desktop image in a QEMU window (docs/RUNNING_THE_DESKTOP.md).
+
+`xmake qemu-desktop` builds the kernel and the image and calls this. The
+machine keeps its state in --disk, a copy of the image made on the first run:
+accounts, documents and settings are there the next time. The machine has a
+virtio-gpu of --size, a keyboard and a tablet (the pointer follows the host's
+without being captured), a network card when this QEMU has user networking,
+and its serial console, which has a login of its own, on this terminal.
+
+`desktop_command` is also the machine of scripts/test_desktop_workflow.py.
+"""
+from __future__ import annotations
+
+import argparse
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+
+from qemu_distro import command_for, normalize_arch
+from test_display_input import MMIO, seat_devices
+
+# The sizes the virtio-gpu driver offers (drivers/display/virtio_gpu.cpp).
+SIZES = ("640x480", "800x600", "1024x768")
+
+
+def network_card(arch: str, backend: str) -> list[str]:
+    """A virtio-net on `backend` (a -netdev value without its id)."""
+    device = "virtio-net-device" if arch in MMIO else "virtio-net-pci"
+    kind, _, options = backend.partition(",")
+    return ["-nic", "none", "-netdev", f"{kind},id=net0" + (f",{options}" if options else ""),
+            "-device", f"{device},netdev=net0,mac=02:11:22:33:44:55" + ("" if arch in MMIO else ",disable-legacy=on")]
+
+
+def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
+                    size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
+                    text_console: bool = False, restart: bool = False) -> list[str]:
+    """The desktop's machine. `text_console` adds the ramfb the kernel's text
+    console is drawn on where the board has one, a second window; `mouse` a
+    relative pointer beside the tablet; `restart` lets the guest restart."""
+    command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc")
+    if "ramfb" in command:
+        at = command.index("ramfb")
+        command[at - 1:at + 1] = ["-device", "ramfb,id=ramfb0"] if text_console else []
+    if restart:
+        command.remove("-no-reboot")
+    bus = "device" if arch in MMIO else "pci"
+    # Only the seat's own display, keyboard and pointers, without the USB
+    # devices the input gates add.
+    devices = seat_devices(arch, size)[:4]
+    if mouse:
+        devices += ["-device", f"virtio-mouse-{bus},id=seatmouse,display=gpu0"]
+    devices += ["-device", f"virtio-tablet-{bus},id=seattablet,display=gpu0"]
+    if network:
+        devices += network_card(arch, network)
+    else:
+        devices += ["-nic", "none"]
+    # The order seat_devices documents: before the board's on virtio-mmio.
+    return [command[0], *devices, *command[1:]] if arch in MMIO else [*command, *devices]
+
+
+def has_user_network(qemu: Path) -> bool:
+    found = subprocess.run([str(qemu), "-netdev", "help"], capture_output=True, text=True)
+    return "user" in (found.stdout + found.stderr).split()
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--arch", required=True)
+    parser.add_argument("--qemu", required=True, type=Path)
+    parser.add_argument("--kernel", required=True, type=Path)
+    parser.add_argument("--rootfs", required=True, type=Path, help="rootfs.desktop.img")
+    parser.add_argument("--disk", required=True, type=Path, help="The machine's disk; copied from --rootfs if missing")
+    parser.add_argument("--fresh", action="store_true", help="Start over: replace --disk, losing what is on it")
+    parser.add_argument("--size", default="1024x768", choices=SIZES)
+    parser.add_argument("--display", default="sdl", help="QEMU -display value (sdl, gtk, vnc=:1, none, ...)")
+    parser.add_argument("--no-network", action="store_true")
+    parser.add_argument("--text-console", action="store_true",
+                        help="A second window with the kernel's text console, on boards that have one")
+    parser.add_argument("--print", action="store_true", dest="print_only", help="Print the QEMU command and stop")
+    args = parser.parse_args()
+    arch = normalize_arch(args.arch)
+    for name in ("qemu", "kernel", "rootfs"):
+        path = getattr(args, name).resolve()
+        if not path.is_file():
+            raise SystemExit(f"missing {name}: {path}")
+        setattr(args, name, path)
+    network = None
+    if not args.no_network:
+        if has_user_network(args.qemu):
+            network = "user"
+        else:
+            print(f"[qemu-desktop] {args.qemu} has no user networking: the machine starts without a network. "
+                  "Another QEMU can be chosen with --qemu.")
+    size = tuple(int(value) for value in re.findall(r"\d+", args.size))
+    command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
+                              network=network, text_console=args.text_console, restart=True)
+    if args.print_only:
+        print(" ".join(command))
+        return 0
+    if args.fresh or not args.disk.exists():
+        partial = args.disk.with_name(args.disk.name + ".partial")
+        shutil.copyfile(args.rootfs, partial)
+        os.replace(partial, args.disk)
+        print(f"[qemu-desktop] new disk {args.disk}")
+    else:
+        print(f"[qemu-desktop] using {args.disk} (--fresh starts over)")
+        if args.rootfs.stat().st_mtime > args.disk.stat().st_mtime:
+            print("[qemu-desktop] the image was built after this disk was last used: the disk keeps its older programs")
+    print("[qemu-desktop] the login appears in the window; this terminal is the serial console", flush=True)
+    process = subprocess.Popen(command)
+    try:
+        return process.wait()
+    except KeyboardInterrupt:
+        process.terminate()
+        return process.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

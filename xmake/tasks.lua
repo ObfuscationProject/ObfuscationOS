@@ -568,45 +568,44 @@ task("getty-login-test")
     end)
 task_end()
 
-task("qemu-distro-window")
+task("qemu-desktop")
     set_menu {
-        usage = "xmake qemu-distro-window --fs=simplefs",
-        description = "Build/run the system GUI distro path with a graphical display and keep the window open",
+        usage = "xmake qemu-desktop [--size=1024x768] [--fresh]",
+        description = "Build the desktop image and run it in a window; the machine keeps its disk between runs",
         options = {
-            {"f", "fs", "kv", "simplefs", "Root filesystem image to run: simplefs"},
-            {"k", "kernel", "kv", nil, "Explicit kernel image override (otherwise build distro_image from the selected SDK)"},
-            {nil, "display", "kv", "sdl", "QEMU display backend: sdl or none"},
-            {nil, "timeout", "kv", nil, "Run headless marker validation instead of keeping the window open"}
+            {nil, "size", "kv", "1024x768", "Screen size: 640x480, 800x600 or 1024x768"},
+            {nil, "fresh", "k", nil, "Start over with a new disk; accounts and documents on the old one are lost"},
+            {nil, "disk", "kv", nil, "The machine's disk (default build/<arch>/<mode>/desktop-disk.img)"},
+            {nil, "qemu", "kv", nil, "Explicit QEMU executable, such as one with user networking"},
+            {nil, "display", "kv", "sdl", "QEMU display backend"},
+            {nil, "no-network", "k", nil, "No network card"},
+            {nil, "text-console", "k", nil, "A second window with the kernel's text console"}
         }
     }
     on_run(function ()
         import("core.base.option")
         import("core.project.config")
+        import("core.project.project")
         config.load()
-        local project = os.projectdir()
-        local fs = option.get("fs") or "simplefs"
-        if fs ~= "simplefs" then
-            raise("qemu-distro-window currently requires simplefs so the early System GUI module loader can read /boot/modules")
+        local arch, spec = task_require_arch(config.get("arch") or "x86_64")
+        for _, name in ipairs({"compositor_build", "desktop_build", "userland_build"}) do
+            if not config.get(name) then
+                raise("this configuration has no desktop: --%s is not set (docs/RUNNING_THE_DESKTOP.md)", name)
+            end
         end
-        -- Build the OS extension against the configured SDK; never enter a
-        -- kernel source checkout or select a globbed architecture artifact.
-        local kernel = option.get("kernel")
-        if not kernel then
-            os.execv("xmake", {"-y", "-b", "distro_image"})
-            kernel = path.join(task_builddir(config), "distro", "kernel.bin")
+        local qemu = task_qemu(config, project, spec, option.get("qemu"))
+        assert(qemu and os.isfile(qemu), "QEMU executable is missing: %s", tostring(qemu))
+        os.execv("xmake", {"-y", "-b", "distro_image"})
+        os.execv("xmake", {"-y", "-b", "rootfs-desktop"})
+        local build = task_builddir(config)
+        local args = {"-B", path.join(os.projectdir(), "scripts", "qemu_desktop.py"), "--arch", arch, "--qemu", qemu,
+            "--kernel", path.join(build, "distro", "kernel.bin"),
+            "--rootfs", path.join(build, "rootfs.desktop.img"),
+            "--disk", option.get("disk") or path.join(build, "desktop-disk.img"),
+            "--size", option.get("size") or "1024x768", "--display", option.get("display") or "sdl"}
+        for _, flag in ipairs({"fresh", "no-network", "text-console"}) do
+            if option.get(flag) then table.insert(args, "--" .. flag) end
         end
-        local args = {
-            "qemu-distro",
-            "--fs=" .. fs,
-            "--display=" .. (option.get("display") or "sdl"),
-        }
-        if option.get("timeout") then
-            table.insert(args, "--timeout=" .. option.get("timeout"))
-        else
-            table.insert(args, "--interactive")
-        end
-        table.insert(args, "-k")
-        table.insert(args, kernel)
-        os.execv("xmake", args)
+        os.execv("python3", args)
     end)
 task_end()
