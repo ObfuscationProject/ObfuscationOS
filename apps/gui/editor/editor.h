@@ -64,6 +64,9 @@ void editor_pointer_motion(editor *ed, int x, int y);
 /* The clipboard's text, or why it did not come (an errno value). */
 void editor_paste(editor *ed, const char *text, size_t length);
 void editor_paste_failed(editor *ed, int error);
+/* The focused field for an input method, and its edits. */
+int editor_text_state(editor *ed, gui_text_state *out);
+void editor_text_edit(editor *ed, const gui_text_edit *edit);
 void editor_undo(editor *ed);
 void editor_redo(editor *ed);
 /* The selected bytes (from == to: none). */

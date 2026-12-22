@@ -19,6 +19,7 @@
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "textinput.h"
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -56,6 +57,7 @@ struct gui_window {
     int clicks, click_x, click_y;
     uint32_t click_time, click_button;
     struct gui_clip *clip;
+    struct gui_text_input *text;
     struct pollfd watched[MAX_WATCHED];
     int watched_count;
     gui_window_handlers handlers;
@@ -363,6 +365,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         wl_seat_add_listener(window->seat, &seat_listener, window);
     } else if (!strcmp(interface, wl_data_device_manager_interface.name)) {
         gui_clip_bind(window->clip, registry, name, version);
+    } else {
+        gui_text_input_bind(window->text, registry, name, interface);
     }
 }
 
@@ -413,7 +417,8 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
     window->handlers = *handlers;
     window->user = user;
     window->clip = gui_clip_new(clip_paste, window);
-    if (!window->clip)
+    window->text = gui_text_input_new(handlers->text_state, handlers->text_edit, user);
+    if (!window->clip || !window->text)
         goto fail;
     /* A client may close its pipe before we wrote all of a paste. */
     struct sigaction pipe_action;
@@ -431,6 +436,7 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
         goto fail;
     }
     gui_clip_seat(window->clip, window->seat);
+    gui_text_input_seat(window->text, window->seat);
     window->surface = wl_compositor_create_surface(window->compositor);
     window->xdg_surface = xdg_wm_base_get_xdg_surface(window->wm_base, window->surface);
     xdg_surface_add_listener(window->xdg_surface, &xdg_surface_listener, window);
@@ -514,6 +520,7 @@ int gui_window_run(gui_window *window)
     while (!window->quit) {
         if (window->redraw && !window->frame_due && window->configured)
             draw_frame(window);
+        gui_text_input_sync(window->text);
         while (wl_display_prepare_read(window->display) != 0)
             if (wl_display_dispatch_pending(window->display) < 0)
                 return 1;
@@ -598,6 +605,7 @@ void gui_window_close(gui_window *window)
     if (window->surface)
         wl_surface_destroy(window->surface);
     gui_shm_destroy(&window->pool);
+    gui_text_input_free(window->text);
     int release = window->seat_version >= 5;
     if (window->keyboard)
         release ? wl_keyboard_release(window->keyboard) : wl_keyboard_destroy(window->keyboard);

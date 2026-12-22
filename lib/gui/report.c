@@ -3,6 +3,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <unistd.h>
 
 void gui_report(const char *format, ...)
@@ -47,4 +48,18 @@ uint32_t gui_fnv1a(const void *data, size_t length)
         hash *= 0x01000193u;
     }
     return hash;
+}
+
+void gui_report_text(const char *marker, unsigned event, const gui_text_edit *edit)
+{
+    char *preedit = malloc(2 * edit->preedit_length + 1), *commit = malloc(2 * edit->commit_length + 1);
+    if (preedit && commit) {
+        gui_hex(preedit, edit->preedit, edit->preedit_length);
+        gui_hex(commit, edit->commit, edit->commit_length);
+        gui_report("%s ev=%u text preedit=%s caret=%d,%d commit=%s delete=%u,%u\n", marker, event,
+                   *preedit ? preedit : "-", edit->begin, edit->end, *commit ? commit : "-", edit->before,
+                   edit->after);
+    }
+    free(preedit);
+    free(commit);
 }

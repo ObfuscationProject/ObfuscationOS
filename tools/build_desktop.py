@@ -77,8 +77,8 @@ HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
-                                             "secret.c", "repeat.c")]
-GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "clipboard.c", "shell.c", "shm.c")]
+                                             "secret.c", "repeat.c", "preedit.c")]
+GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "textinput.c", "clipboard.c", "shell.c", "shm.c")]
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
@@ -100,7 +100,7 @@ SHELL_MAIN = [ROOT / "apps/gui/desktop" / name for name in ("main.c", "programs.
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
@@ -203,6 +203,9 @@ def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
                                  ("client-header", wl.OK_SHELL, "ok-shell-v1-client-protocol.h"),
                                  ("private-code", wl.OK_SHELL, "ok-shell-v1-protocol.c")):
         run([str(scanner), "-s", mode, str(source), str(generated / target)])
+    for stem, source in wl.input_protocols(protocols).items():
+        run([str(scanner), "-s", "client-header", str(source), str(generated / f"{stem}-client-protocol.h")])
+        run([str(scanner), "-s", "private-code", str(source), str(generated / f"{stem}-protocol.c")])
     version = json.loads((ROOT / "ports/wayland/port.json").read_text())["version"]
     major, minor, micro = version.split(".")
     (generated / "wayland-version.h").write_text(wl.substitute(wayland / "src/wayland-version.h.in", {
@@ -231,7 +234,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
     core = builder.objects("okgui", GUI, gui_flags)
     window = builder.objects("okgui-window", [*GUI_WAYLAND, generated / "xdg-shell-protocol.c",
-                                              generated / "ok-shell-v1-protocol.c"], gui_flags)
+                                              generated / "ok-shell-v1-protocol.c",
+                                              *[generated / f"{stem}-protocol.c" for stem in wl.INPUT_PROTOCOL_STEMS]],
+                             gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "session",
                                                                          "greeter", "desktop")]
