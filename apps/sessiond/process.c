@@ -227,12 +227,18 @@ static int32_t newest(void)
     return (int32_t)pid;
 }
 
-static void scan(struct pr_kill *k, int number_of_signal)
+/* Signals the members and forgets the ones that are gone; then looks for
+ * processes the session started since. That look costs a process of our own,
+ * so while members remain it happens every PR_PROBE_MS only: once a step, it
+ * took the CPU the leader needs to exit in time. With no member left it always
+ * happens, so the session never ends with one unseen. */
+static void scan(struct pr_kill *k, uint64_t now, int number_of_signal)
 {
     unsigned kept = 0;
     for (unsigned i = 0; i < k->count; ++i)
         if (kill(k->member[i], number_of_signal) == 0 || errno != ESRCH) k->member[kept++] = k->member[i];
     k->count = kept;
+    if (k->count && now - k->probed < PR_PROBE_MS) return;
     int32_t end = newest();
     for (int32_t pid = k->scanned + 1; pid < end; ++pid) {
         if (getsid(pid) != k->sid) continue;
@@ -242,18 +248,19 @@ static void scan(struct pr_kill *k, int number_of_signal)
         k->scanned = pid;
     }
     if (end > 0) k->scanned = end;
+    k->probed = now;
 }
 
 void pr_kill_begin(struct pr_kill *k, int32_t sid, uint64_t now)
 {
     *k = (struct pr_kill){.sid = sid, .scanned = sid - 1, .started = now, .termed = 1};
-    scan(k, SIGTERM);
+    scan(k, now, SIGTERM);
 }
 
 int pr_kill_step(struct pr_kill *k, uint64_t now, unsigned *left)
 {
     if (!k->sid) { *left = 0; return 1; }
-    scan(k, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
+    scan(k, now, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
     *left = k->count;
     if (k->count && now - k->started < PR_TERM_MS + PR_KILL_MS) return 0;
     k->sid = 0;
