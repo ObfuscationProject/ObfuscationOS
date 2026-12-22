@@ -117,7 +117,7 @@ static void toplevel_move(struct wl_client *client, struct wl_resource *resource
     (void)client, (void)seat;
     struct comp_xdg_surface *xdg = toplevel_xdg(resource);
     if (grab_allowed(xdg, serial))
-        comp_seat_begin_grab(xdg->surface->server, xdg->surface, COMP_GRAB_MOVE);
+        comp_window_grab_begin(xdg->surface->server, xdg->surface, COMP_GRAB_MOVE);
 }
 
 static void toplevel_resize(struct wl_client *client, struct wl_resource *resource, struct wl_resource *seat,
@@ -131,7 +131,7 @@ static void toplevel_resize(struct wl_client *client, struct wl_resource *resour
     }
     /* Every edge resizes from the bottom-right corner (the window keeps its origin). */
     if (grab_allowed(xdg, serial))
-        comp_seat_begin_grab(xdg->surface->server, xdg->surface, COMP_GRAB_RESIZE);
+        comp_window_grab_begin(xdg->surface->server, xdg->surface, COMP_GRAB_RESIZE);
 }
 
 static void toplevel_set_size(struct wl_client *client, struct wl_resource *resource, int32_t width, int32_t height)

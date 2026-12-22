@@ -82,7 +82,8 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "compat/xfree86", "keycodes/aliases", "keycodes/evdev", "symbols/inet", "symbols/keypad", "symbols/pc",
               "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
-COMPOSITOR = [ROOT / "apps/compositor" / name for name in ("main.c", "surface.c", "xdg.c", "seat.c")]
+COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
+    "main.c", "output.c", "launch.c", "surface.c", "window.c", "render.c", "xdg.c", "seat.c")]
 SEAT0_BACKEND = ROOT / "apps/compositor/backend_seat0.c"
 FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]

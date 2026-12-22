@@ -206,33 +206,56 @@ void comp_log(const char *format, ...) __attribute__((format(printf, 1, 2)));
 void comp_schedule_repaint(struct comp_server *server);
 uint32_t comp_now_ms(void);
 
+/* output.c */
+int comp_output_init(struct comp_server *server); /* wl_output and the present watchdog */
+
+/* launch.c: the `-- CLIENT` mode */
+int comp_launch_init(struct comp_server *server);
+int comp_launch_client(struct comp_server *server, char **argv);
+/* Ends and reaps the client; its exit status, or -1 when none was started. */
+int comp_launch_finish(struct comp_server *server);
+
 /* surface.c */
 int comp_surface_init(struct comp_server *server);
+int comp_subcompositor_init(struct comp_server *server);
 struct comp_surface *comp_surface_from_resource(struct wl_resource *resource);
 /* Gives a surface a role; posts the protocol error and returns -1 when it has another. */
 int comp_surface_set_role(struct comp_surface *surface, enum comp_role role, struct wl_resource *error_resource,
                           uint32_t error_code);
+/* The toplevel or popup a surface belongs to (itself, or a subsurface's root). */
+struct comp_surface *comp_surface_root(struct comp_surface *surface);
+/* Subsurface positions from their parents', after the parent moved. */
+void comp_surface_reposition(struct comp_surface *surface);
+/* Maps or unmaps the subsurfaces after `surface` was mapped or unmapped. */
+void comp_surface_map_children(struct comp_surface *surface);
+/* Damage helpers, in output coordinates: a rectangle; a surface and its subsurfaces. */
+void comp_damage_rect(struct comp_server *server, int x, int y, int width, int height);
+void comp_surface_damage_tree(struct comp_surface *surface);
+
+/* window.c */
 void comp_surface_map(struct comp_surface *surface);
 void comp_surface_unmap(struct comp_surface *surface);
 void comp_raise(struct comp_surface *surface);
-/* Subsurface positions from their parents', after the parent moved. */
-void comp_surface_reposition(struct comp_surface *surface);
 /* The topmost surface (subsurfaces included) under an output point, its
  * local coordinates in *sx, *sy; or NULL. */
 struct comp_surface *comp_surface_at(struct comp_server *server, int x, int y, int *sx, int *sy);
-/* The toplevel or popup a surface belongs to (itself, or a subsurface's root). */
-struct comp_surface *comp_surface_root(struct comp_surface *surface);
-/* Damage helpers, in output coordinates. */
-void comp_damage_rect(struct comp_server *server, int x, int y, int width, int height);
-void comp_damage_window(struct comp_surface *surface); /* a root, its frame, its subsurfaces */
-/* A window's outer rectangle (content plus a server-side frame). */
+/* A window's outer rectangle (content plus a server-side frame), and its damage. */
 void comp_window_box(struct comp_surface *surface, int box[4]);
+void comp_damage_window(struct comp_surface *surface); /* a root, its frame, its subsurfaces */
+/* What a press at local (sx, sy) of a toplevel's content does to its server-side frame. */
+enum comp_frame_part { COMP_FRAME_NONE, COMP_FRAME_TITLE, COMP_FRAME_CLOSE, COMP_FRAME_RESIZE };
+enum comp_frame_part comp_window_frame_part(struct comp_surface *root, int sx, int sy);
+/* Interactive move or resize of a toplevel at the pointer. */
+void comp_window_grab_begin(struct comp_server *server, struct comp_surface *surface, enum comp_grab grab);
+void comp_window_grab_motion(struct comp_server *server);
+void comp_window_grab_end(struct comp_server *server, uint32_t time_ms);
+
+/* render.c */
 void comp_repaint(struct comp_server *server);
 /* Backend callbacks: a presented frame's vblank `sequence` started at
  * `time_ms`; the kernel revoked the seat lease. */
 void comp_frame_presented(struct comp_server *server, uint64_t sequence, uint32_t time_ms);
-void comp_revoked(struct comp_server *server);
-int comp_subcompositor_init(struct comp_server *server);
+void comp_revoked(struct comp_server *server); /* main.c */
 /* The cursor image changed (role surface commit, set_cursor, default). */
 void comp_cursor_changed(struct comp_server *server);
 int comp_cursor_init(struct comp_server *server);
@@ -256,8 +279,8 @@ void comp_seat_input(struct comp_server *server, unsigned device, uint32_t type,
 void comp_seat_focus_keyboard(struct comp_server *server, struct comp_surface *surface);
 void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *surface);
 void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms);
-/* Starts an interactive move or resize of a toplevel at the pointer. */
-void comp_seat_begin_grab(struct comp_server *server, struct comp_surface *surface, enum comp_grab grab);
+/* Takes the pointer focus away from its client (a grab, a hidden session). */
+void comp_seat_release_pointer(struct comp_server *server);
 /* XKB: builds the keymap from `root` (an xkeyboard-config tree). */
 int comp_seat_keymap_init(struct comp_server *server);
 void comp_seat_keymap_fini(struct comp_server *server);
