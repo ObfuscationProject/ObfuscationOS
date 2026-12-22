@@ -170,7 +170,8 @@ in the child after use; no record or error contains one.
    step, so programs in other process groups are found too.
 6. `SHUTDOWN` and `REBOOT` end the graphical session first and then ask PID1
    (`/run/init.sock`), which stops the services and seals the root. If PID1
-   refuses five times the login screen comes back.
+   refuses five times the login screen comes back. Where the kernel cannot switch
+   the machine off, `SHUTDOWN` halts it instead.
 
 ### Failures
 

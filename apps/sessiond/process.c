@@ -22,7 +22,8 @@
 #define AT_REMOVEDIR 0x200
 #endif
 
-enum { DESCRIPTORS = 32, TREE_DEPTH = 8, SESSIONS = 4 };
+/* DESCRIPTORS is the kernel's per-process limit: nothing may be left out. */
+enum { DESCRIPTORS = 64, TREE_DEPTH = 8, SESSIONS = 4 };
 
 struct guard_record { int32_t sid, add; };
 

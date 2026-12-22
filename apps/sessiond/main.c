@@ -1069,21 +1069,38 @@ static void graphical_step(void)
 
 /* The sessions are over: PID1 stops the services, seals the root and powers
  * off. A refusal puts the login screen back. */
+/* PID1 answers `ERROR code=unsupported` where the kernel cannot switch the
+ * machine off (its reply is text without a terminator). */
+static int power_unsupported(const struct nc_buffer *reply)
+{
+    static const char code[] = "code=unsupported\n";
+    for (size_t at = 0; at + sizeof(code) - 1 <= reply->size && reply->size <= sizeof(reply->bytes); ++at)
+        if (!memcmp(reply->bytes + at, code, sizeof(code) - 1)) return 1;
+    return 0;
+}
+
 static void power_step(void)
 {
     if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid ||
         worker.pid) return;
     static struct nc_buffer reply;
-    const char *request = power.operation == NC_REBOOT ? NC_PREFIX "REBOOT\n" : NC_PREFIX "POWEROFF\n";
+    const char *request = power.operation == NC_REBOOT ? NC_PREFIX "REBOOT\n"
+                        : power.operation == NC_HALT   ? NC_PREFIX "HALT\n"
+                                                       : NC_PREFIX "POWEROFF\n";
+    memset(&reply, 0, sizeof(reply));
     int result = nc_exchange(request, strlen(request), &reply);
     struct text_line t;
     event_begin(&t, "power");
-    text_ks(&t, "operation", power.operation == NC_REBOOT ? "reboot" : "poweroff");
+    text_ks(&t, "operation", power.operation == NC_REBOOT ? "reboot" : power.operation == NC_HALT ? "halt" : "poweroff");
     text_ks(&t, "result", !result ? "accepted" : result > 0 ? "refused" : "failed");
     if (result < 0) text_kv(&t, "errno", (uint64_t)errno);
     emit(&t);
     power.next = now + 1000;
-    if (result && ++power.tries == POWER_TRIES) power.operation = NC_INVALID;
+    if (result > 0 && power.operation == NC_POWEROFF && power_unsupported(&reply)) {
+        /* The next best: everything stopped and the root sealed. */
+        power.operation = NC_HALT;
+        power.next = now;
+    } else if (result && ++power.tries == POWER_TRIES) power.operation = NC_INVALID;
     else if (!result) power.next = UINT64_MAX;
 }
 

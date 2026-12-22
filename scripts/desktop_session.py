@@ -299,19 +299,22 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
-            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|interval=\d+) "
-                             r"title=([0-9a-f]+)(?: titles=([0-9a-f]+),([0-9a-f]+))?$", body)
+            ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|"
+                             r"interval=\d+ language=(?P<language>\d)) title=(?P<title>[0-9a-f]+)"
+                             r"(?: titles=(?P<fun>[0-9a-f]+),(?P<plain>[0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
             started = True
             kind = APP_KINDS[marker]
-            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(7)}")
+            lines.append(f"{kind} {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready['title']}")
             if ready.group(4) is not None:
                 lines.append(f"open {ready.group(4)}")
             elif ready.group(6) is not None:
-                titles = f" {ready.group(8)} {ready.group(9)}" if ready.group(8) else ""
+                titles = f" {ready['fun']} {ready['plain']}" if ready["fun"] else ""
                 lines.append(f"style {ready.group(6)}{titles}")
-            elif ready.group(5) not in (None, "-"):
+            elif ready["language"] is not None:
+                lines.append(f"language {ready['language']}")
+            elif ready.group(5) != "-":
                 lines += [f"open {item}" for item in ready.group(5).split(",")]
             continue
         if not started:

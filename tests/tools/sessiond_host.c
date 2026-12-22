@@ -155,8 +155,7 @@ ssize_t ok_recvmsg(int fd, struct ok_msghdr *m, int flags)
 /* PID1: records the request and answers what the test put there. */
 int nc_exchange(const char *request, size_t size, struct nc_buffer *reply)
 {
-    char path[256], answer[8] = "0";
-    (void)reply;
+    char path[256], answer[32] = "0";
     snprintf(path, sizeof(path), "%s/power", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0 || write(fd, request, size) != (ssize_t)size) return -1;
@@ -165,6 +164,11 @@ int nc_exchange(const char *request, size_t size, struct nc_buffer *reply)
     fd = open(path, O_RDONLY);
     if (fd >= 0) { (void)!read(fd, answer, sizeof(answer) - 1); close(fd); }
     errno = EIO;
+    if (!strcmp(answer, "no-poweroff")) {
+        if (!memmem(request, size, "POWEROFF", 8)) return 0;
+        nc_text(reply, NC_PREFIX "ERROR code=unsupported\nEND\n");
+        return 1;
+    }
     return atoi(answer);
 }
 
