@@ -165,6 +165,13 @@ popup without a panel of its own.
   them, and none for keys pressed at the lock screen and released after the
   unlock. Nothing the engine or an application sends while the session is
   locked reaches the greeter or a text input.
+- After the `done` of a `deactivate` the engine first gives back the keys it
+  still has, then sends an empty `commit` with that `done`'s serial. Until it
+  arrives the compositor keeps later keys, at most a second, and an inactive
+  engine may give back each press its grab got once: it goes to the surface
+  with the focus by then. So a key pressed while a menu opens reaches exactly
+  one surface, in order. A key the engine used for a composition ends with
+  that composition.
 - The compositor activates the engine for the focused surface's enabled text
   input, except when its purpose is `password` or `pin` or its hints hold
   `hidden_text` or `sensitive_data`, and never on the greeter's socket or
