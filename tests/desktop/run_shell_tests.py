@@ -224,6 +224,8 @@ class Session(shell.PanelDriver):
         self.write_entry("files", f"{args.desktop}/stage/bin/wlfiles {fonts} .", "files", 20)
         self.write_entry("logs", f"{args.desktop}/stage/bin/wllogs {fonts}", "logs", 30)
         self.write_entry("gone", "/no/such/program", "pkg", 40)
+        self.write_entry("editor", f"{args.desktop}/stage/bin/wledit {fonts} notes.txt", "editor", 42)
+        self.write_entry("settings", f"{args.desktop}/stage/bin/wlsettings {fonts}", "settings", 44)
         self.write_entry("fails", "/bin/false", "recovery", 50)
         (self.entries / "broken.desktop").write_text("[Desktop Entry]\nName=x\n")
         os.mkfifo(work / "input")
@@ -401,7 +403,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.type(PASSWORD)
     s.tap("ret")
     s.until("greeter", r"busy=1 running=3 elapsed=1", "the waiting state")
-    s.until("desktop", r"OK_DESKTOP ready output=%dx%d entries=5 skipped=1 session=1" % mode, "the desktop")
+    s.until("desktop", r"OK_DESKTOP ready output=%dx%d entries=7 skipped=1 session=1" % mode, "the desktop")
     s.until("desktop", r"frame=1 surface=panel", "the panel")
     s.until("compositor", r"shown=user id=1", "the session on the screen")
     s.screen("desktop-empty", {"background": (0, 0), "panel": (0, 0)}, [])
@@ -475,12 +477,25 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.until("desktop", r"im=e4b8ad [\s\S]*surface=panel .* im=- ", "the empty slot")
 
     # Settings and the network follow their files.
-    s.settings.write_text(f"locale = {locale}\nwallpaper = paper\n")
+    s.press_panel("menu")
+    s.until("desktop", r"open=menu", "the launcher", 6)
+    s.settle()
+    for name in ("down", "right", "right", "ret"):
+        s.tap(name)
+    s.until("desktop", r"start=settings pid=\d+ result=0", "Settings")
+    s.until_tasks(lambda t: [state for _, state in t] == [0, 1], "Settings")
+    s.settle()
+    for name in ("tab", "tab", "right"):
+        s.tap(name)
     s.until("desktop", r"surface=background .* wallpaper=1$", "the other wallpaper")
     s.net.unlink()
     s.screen("desktop-paper", {"panel": (0, 0)}, [])
-    s.settings.write_text(f"locale = {locale}\nwallpaper = mountains\n")
+    if f"locale = {locale}" not in s.settings.read_text() or "wallpaper = paper" not in s.settings.read_text():
+        raise AssertionError(f"Settings saved {s.settings.read_text()!r}")
+    s.tap("left")
     s.until("desktop", r"surface=background .* wallpaper=0$", "the first wallpaper", 2)
+    s.tap("q", "ctrl")
+    s.until_tasks(lambda t: len(t) == 1, "Settings gone")
 
     # Lock and unlock.
     s.press_panel("power")

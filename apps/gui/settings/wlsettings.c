@@ -14,6 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays):
  *   OK_PREFS ready window=WxH font=PX style=N title=HEX titles=FUNHEX,PLAINHEX
+ *     (N: plain names + 2 * locale mode + 6 * wallpaper + 18 * a Chinese window)
  *            N = plain + 2 * locale mode + 6 * wallpaper; titles: the title in each style
  *   OK_PREFS io=save path=HEX to=- result=E
  *   OK_PREFS retitle=HEX                    the style changed the window title
@@ -186,7 +187,8 @@ int main(int argc, char **argv)
     report_hex(fun_hex, sizeof(fun_hex), app.prefs.titles[0]);
     report_hex(plain_hex, sizeof(plain_hex), app.prefs.titles[1]);
     gui_report("OK_PREFS ready window=%dx%d font=%d style=%d title=%s titles=%s,%s\n", width, height, size,
-               (style == GUI_NAMES_PLAIN) + 2 * locale_mode + 6 * app.prefs.wallpaper_choice, title_hex, fun_hex, plain_hex);
+               (style == GUI_NAMES_PLAIN) + 2 * locale_mode + 6 * app.prefs.wallpaper_choice + 18 * app.prefs.chinese,
+               title_hex, fun_hex, plain_hex);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     if (status)
