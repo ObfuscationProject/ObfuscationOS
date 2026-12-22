@@ -118,8 +118,9 @@ def main() -> int:
             match = guest.wait(rf'name={program} directories cwd=(\S+) runtime_uid=(\d+) runtime_mode=(\d+)', 'directories', start)
             facts.update(cwd=match[1], runtime=(int(match[2]), int(match[3])))
             match = guest.wait(rf'name={program} nodes uid=\d+ seat=(\d+) display=(\d+) input=(\d+)', 'the seat nodes', start)
-            if match.groups() != ('13', '13', '13'):
-                raise RuntimeError(f'{program} could open a seat node: {match[0]}')
+            # Only root, so also the administrator's own session, may open them.
+            if match.groups() != (('13',) * 3 if facts['uid'] else ('0',) * 3):
+                raise RuntimeError(f'{program} and the seat nodes: {match[0]}')
             if (facts['leader'], facts['runtime']) != (1, (facts['uid'], 0o700)):
                 raise RuntimeError(f'{program} was started wrongly: {facts}')
             if program == 'wldesktop':
