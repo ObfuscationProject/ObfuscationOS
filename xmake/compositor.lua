@@ -114,6 +114,7 @@ target("compositor-fixture-image")
         add_files(path.join(compositor_project, "modules/system-gui/system_gui_tests.cpp"))
     end
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(compositor_package, "boot.okar.inc") .. '"')
+    add_defines("OK_MAINTAINED_ROOT=1") -- Linux stat on the ext4 root of the session gate
     add_includedirs(compositor_project, path.join(compositor_project, "modules/system-gui"))
     on_load(function (target)
         import("core.base.json")

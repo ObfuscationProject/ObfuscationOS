@@ -399,8 +399,10 @@ int comp_control_init(struct comp_server *server)
         errno = ENAMETOOLONG;
         return -1;
     }
-    if (check_directory(server->session_dir) != 0)
+    if (check_directory(server->session_dir) != 0) {
+        comp_log("OK_COMPOSITOR control=unavailable step=directory errno=%d path=%s\n", errno, server->session_dir);
         return -1;
+    }
     strcpy(address.sun_path, control.path);
     /* Another compositor that still answers keeps its sockets. */
     int probe = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
@@ -420,9 +422,13 @@ int comp_control_init(struct comp_server *server)
     int bound = bind(fd, (struct sockaddr *)&address, sizeof(address));
     int error = errno;
     umask(previous);
-    if (bound != 0 || listen(fd, 4) != 0 ||
-        !(control.listen_source = wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, control_accept, server))) {
+    const char *step = bound != 0 ? "bind" : listen(fd, 4) != 0 ? "listen" : NULL;
+    if (!step && !(control.listen_source =
+                       wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, control_accept, server)))
+        step = "poll";
+    if (step) {
         error = bound != 0 ? error : errno;
+        comp_log("OK_COMPOSITOR control=unavailable step=%s errno=%d path=%s\n", step, error, control.path);
         close(fd);
         if (bound == 0)
             unlink(control.path);
