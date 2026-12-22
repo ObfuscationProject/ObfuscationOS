@@ -29,6 +29,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -373,10 +374,26 @@ void comp_control_suspended(struct comp_server *server)
 
 /* The directory must be this user's and nobody else's to write: names in it
  * are unlinked and trusted. */
+/* The kernel answers no Linux stat below /run (its RAM nodes keep no times).
+ * Only the owner may change the mode, so a successful fchmod proves the owner
+ * and leaves nothing writable by others. Root could change anybody's. */
+static int claim_directory(const char *path)
+{
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int result = geteuid() ? fchmod(fd, 0711) : 0, error = errno;
+    close(fd);
+    errno = error;
+    return result;
+}
+
 static int check_directory(const char *path)
 {
     struct stat info;
     if (stat(path, &info) != 0) {
+        if (errno == EOPNOTSUPP)
+            return claim_directory(path);
         if (errno != ENOENT || mkdir(path, 0711) != 0 || chmod(path, 0711) != 0 || stat(path, &info) != 0)
             return -1;
     }
