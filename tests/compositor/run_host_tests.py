@@ -74,6 +74,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compositor_features import (Driver, Image, check_window_image, frame_checks,  # noqa: E402
                                  MAPPED, run_features)
+import hosted_lock_input
 import hosted_session  # noqa: E402
 
 MODE = (640, 480)
@@ -533,6 +534,17 @@ def scenario_text_input(work: Path, compositor: Path, probe: Path, program: Path
         a.expect("key=31 state=1")
         a.expect("key=31 state=0")
         a.expect("mods=0")
+        # A key given back while it is held: its release is the grab's first.
+        session.send("key 42 1")
+        im.expect("grab-key=42 state=1")
+        im.send("key 42 1")
+        a.expect("key=42 state=1")
+        session.send("key 42 0")
+        im.expect("grab-key=42 state=0")
+        im.expect("grab-mods=0")
+        a.quiet("key=42 state=0")
+        im.send("key 42 0")
+        a.expect("key=42 state=0")
         # The popup: under the caret, drawn there, not moving the focus; moved
         # with the caret; above it at the output's lower edge.
         mark = len(session.text())
@@ -849,6 +861,7 @@ def main() -> int:
         result["results"]["text-input"] = scenario_text_input(out / "text-input", compositor, bin_dir / "wlprobe",
                                                               bin_dir / "text_client")
         result["results"]["sessions"] = hosted_session.scenario_sessions(out / "sessions", bin_dir, XKB_ROOT)
+        result["results"]["lock-input"] = hosted_lock_input.scenario_lock_input(out / "lock-input", bin_dir, XKB_ROOT)
         result["results"]["descriptors"] = {"refused": hosted_session.out_of_descriptors(out / "descriptors", bin_dir,
                                                                                          XKB_ROOT)}
         result["results"]["seatd"] = hosted_session.scenario_seatd(out / "seatd", bin_dir, XKB_ROOT)

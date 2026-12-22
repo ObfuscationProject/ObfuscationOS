@@ -6,7 +6,10 @@
  *
  * A session has one engine; a second one gets `unavailable`. The engine is
  * active while text_input.c names an active text input; only then does its
- * grab take the seat's keys. Edits it commits for a text input that is gone
+ * grab take the seat's keys, and hear of the modifiers: what is typed into a
+ * password field or at the lock screen never reaches it. The grab gets the
+ * release of a key exactly when it got the press, whoever else has the key by
+ * then, unless the session left the screen in between. Edits it commits for a text input that is gone
  * (a serial older than the activation) are dropped, so text composed for one
  * field never lands in the next. The virtual keyboard is the engine's alone:
  * another client's create_virtual_keyboard is `unauthorized`.
@@ -37,6 +40,7 @@ struct comp_input_method {
     uint32_t done, activation; /* done events sent; their count at the last activation */
     struct comp_text_edit pending;
     struct wl_resource *grab;
+    uint8_t grab_keys[sizeof(((struct comp_seat *)0)->keys_down)]; /* pressed in the grab, one bit a code */
     struct wl_list popups; /* input_popup.link */
 };
 
@@ -208,21 +212,31 @@ static void grab_resource_destroyed(struct wl_resource *resource)
 }
 
 int comp_input_method_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state,
-                          int modifiers_changed, int client_has_it)
+                          int modifiers_changed)
 {
     struct comp_input_method *method = server->shown ? server->shown->input_method : NULL;
-    if (!method || !method->grab)
+    if (!method || !method->grab || code >= 8 * sizeof(method->grab_keys))
         return 0;
-    const int release = state == WL_KEYBOARD_KEY_STATE_RELEASED;
+    uint8_t *keys = &method->grab_keys[code / 8];
+    const uint8_t bit = (uint8_t)(1u << (code % 8));
+    const int press = state == WL_KEYBOARD_KEY_STATE_PRESSED;
     /* The release of a key the grab got stays the grab's after a deactivation. */
-    const int take = release ? !client_has_it : method->active;
+    const int take = press ? method->active : (*keys & bit) != 0;
+    *keys = (uint8_t)(press && take ? *keys | bit : *keys & ~bit);
     if (take)
         zwp_input_method_keyboard_grab_v2_send_key(method->grab, wl_display_next_serial(server->display), time_ms,
                                                    code, state);
-    if (modifiers_changed)
+    if (modifiers_changed && method->active)
         grab_send_modifiers(method);
-    /* Without an active text input the client follows the modifiers itself. */
+    /* Without an active text input the client follows the modifiers itself;
+     * the engine is told of them when it is active again. */
     return take && method->active;
+}
+
+void comp_input_method_hidden(struct comp_session *session)
+{
+    if (session->input_method)
+        memset(session->input_method->grab_keys, 0, sizeof(session->input_method->grab_keys));
 }
 
 /* zwp_input_method_v2 */
@@ -327,6 +341,7 @@ static void method_grab_keyboard(struct wl_client *client, struct wl_resource *r
         return;
     struct comp_server *server = method->session->server;
     method->grab = grab;
+    memset(method->grab_keys, 0, sizeof(method->grab_keys));
     int fd = comp_seat_keymap_fd(server);
     if (fd >= 0) {
         zwp_input_method_keyboard_grab_v2_send_keymap(grab, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd,
@@ -334,7 +349,8 @@ static void method_grab_keyboard(struct wl_client *client, struct wl_resource *r
         close(fd);
     }
     zwp_input_method_keyboard_grab_v2_send_repeat_info(grab, server->seat.repeat_rate, server->seat.repeat_delay);
-    grab_send_modifiers(method);
+    if (method->active)
+        grab_send_modifiers(method);
     comp_trace("OK_COMPOSITOR input_method=grab\n");
 }
 

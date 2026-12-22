@@ -54,11 +54,13 @@ void comp_text_input_send(struct comp_text_input *input, const struct comp_text_
 int comp_input_method_init(struct comp_server *server); /* the globals */
 /* The session's active text input changed or committed new state. */
 void comp_input_method_update(struct comp_session *session, struct comp_text_input *input, int restarted);
-/* A key of the shown session: 1 when the engine's grab took it. The release of
- * a key whose press the focused client got (`client_has_it`) stays the
- * client's; the grab follows the modifiers either way. */
+/* A key of the shown session: 1 when the engine's grab took it. The grab gets
+ * the release of every key whose press it got, and of no other. */
 int comp_input_method_key(struct comp_server *server, uint32_t time_ms, uint32_t code, uint32_t state,
-                          int modifiers_changed, int client_has_it);
+                          int modifiers_changed);
+/* The session leaves the screen: keys down in its grab are forgotten, since
+ * they are released, or pressed again, where the session must not see it. */
+void comp_input_method_hidden(struct comp_session *session);
 /* wl_surface.commit and destruction of a candidate popup's surface. */
 void comp_input_popup_commit(struct comp_surface *surface);
 void comp_input_popup_surface_gone(struct comp_surface *surface);

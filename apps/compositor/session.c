@@ -24,6 +24,7 @@
 #include <unistd.h>
 
 #include "compositor.h"
+#include "text_input.h"
 
 #define SESSION_CLIENTS 64
 #define END_GRACE_MS 5000
@@ -311,6 +312,8 @@ void comp_session_update_shown(struct comp_server *server)
         comp_window_grab_end(server, comp_now_ms());
     comp_seat_focus_keyboard(server, NULL);
     comp_seat_release_pointer(server);
+    if (server->shown)
+        comp_input_method_hidden(server->shown);
     server->shown = next;
     server->last_input_ms = comp_now_ms();
     comp_damage_all(server);

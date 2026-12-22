@@ -400,7 +400,7 @@ static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t 
         comp_trace("OK_COMPOSITOR input=key code=%u state=%u focus=%u sym=0x%x mods=0x%x\n", code, state,
                    focus ? focus->id : 0, (unsigned)xkb_state_key_get_one_sym(seat->xkb_state, code + 8),
                    seat->depressed);
-    if (comp_input_method_key(server, time_ms, code, state, modifiers_changed, seat->keys_sent[code / 8] & bit))
+    if (comp_input_method_key(server, time_ms, code, state, modifiers_changed))
         return;
     deliver_key(server, time_ms, code, state);
     if (modifiers_changed)
