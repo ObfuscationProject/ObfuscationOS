@@ -44,30 +44,38 @@ CONTENT = f"clip42\n{HANZI}\n"
 
 
 def buttons(guest: Guest, *states: bool) -> None:
+    """Presses and releases, then their confirmation: the keyboard is another
+    device, whose events may overtake these."""
+    before = guest.view().count("OK_COMPOSITOR input=button ")
     for down in states:
         guest.qmp.command("input-send-event", device="gpu0",
                           events=[{"type": "btn", "data": {"down": down, "button": "left"}}])
+    guest.until(lambda: guest.view().count("OK_COMPOSITOR input=button ") == before + len(states), "the compositor's buttons")
+
+
+def at(guest: Guest, x: int, y: int) -> None:
+    guest.until(lambda: re.findall(r"OK_COMPOSITOR frame=.* pointer=(-?\d+,-?\d+)\n", guest.view())[-1:] == [f"{x},{y}"],
+                f"a frame with the pointer at {x},{y}")
 
 
 def move(guest: Guest, x: int, y: int) -> None:
     guest.pointer(-9999, -9999)
+    at(guest, 0, 0)
     guest.pointer(x, y)
-    # The seat queue is drained when the compositor reads (docs/DESKTOP_APPS.md).
-    guest.settle(0.4, "OK_COMPOSITOR frame=")
+    at(guest, x, y)
 
 
 def click(guest: Guest, point: tuple[int, int], count: int = 1) -> None:
     move(guest, *point)
     buttons(guest, *[True, False] * count)
-    guest.settle(0.5, "OK_COMPOSITOR frame=")
 
 
 def drag(guest: Guest, start: tuple[int, int], end: tuple[int, int]) -> None:
     move(guest, *start)
     buttons(guest, True)
-    guest.settle(0.3, "OK_COMPOSITOR frame=")
+    guest.settle(1.0, "OK_")  # a title press: the client asks for the move
     guest.pointer(end[0] - start[0], end[1] - start[1])
-    guest.settle(0.5, "OK_COMPOSITOR frame=")
+    at(guest, *end)
     buttons(guest, False)
     guest.settle(0.5, "OK_COMPOSITOR frame=")
 
@@ -88,8 +96,11 @@ def clipboard_session(guest: Guest, reference: dict) -> dict:
     guest.settle(2.0)
 
     def place(app: str, x: int, y: int) -> tuple[int, int, int, int]:
-        window = ds.window_of(guest.view(), app)
-        drag(guest, (window[0] + 250, window[1] + 10), (x + 250, y + 10))  # clear of the other window
+        for _ in range(3):  # a slow client may ask after the release
+            window = ds.window_of(guest.view(), app)
+            if window[:2] == (x, y):
+                break
+            drag(guest, (window[0] + 250, window[1] + 10), (x + 250, y + 10))  # clear of the other window
         window = ds.window_of(guest.view(), app)
         if window[:2] != (x, y):
             raise RuntimeError(f"the {app} window is at {window[:2]} after a drag of its title to {(x, y)}")
@@ -186,6 +197,11 @@ def runaway_session(guest: Guest, reference: dict) -> dict:
     def tap(name: str, modifier: str | None = None) -> None:
         guest.tap(name, modifier, ("OK_TASKS ev=", 4 if modifier else 2))
 
+    def drawn() -> None:
+        """Until the newest frame shows every event."""
+        guest.until(lambda: state()["events"] == int(re.findall(r"OK_TASKS ev=(\d+) ", guest.view())[-1]),
+                    "a frame showing every input")
+
     first, last = samples(guest.view())[-2:]
     spent = {pid: row["ticks"] - first["rows"].get(pid, {"ticks": 0})["ticks"] for pid, row in last["rows"].items()}
     busiest = sorted(sorted(spent, key=spent.get)[-2:])
@@ -203,15 +219,17 @@ def runaway_session(guest: Guest, reference: dict) -> dict:
             tap(qcode)
         tap("tab")
         tap("home")
-        guest.until(lambda: state()["selected"] > 0, "a selected task")
+        drawn()
 
     choose(1)
     while state()["selected"] != 1:  # other PIDs begin with 1 as well; sorted by CPU
         before = state()["selected"]
         tap("down")
-        guest.until(lambda: state()["selected"] != before, "the next task")
+        drawn()
+        if state()["selected"] == before:
+            raise RuntimeError("PID 1 is not listed")
     tap("delete")
-    guest.settle(1.0, "OK_TASKS frame=")
+    drawn()
     if state()["step"] or "io=kill" in guest.view():
         raise RuntimeError("PID 1 was not refused")
 
