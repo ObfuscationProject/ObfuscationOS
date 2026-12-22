@@ -164,7 +164,8 @@ in the child after use; no record or error contains one.
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
 5. The end: `END` at the compositor, which closes the windows and allows 5 s,
-   then SIGTERM and after 2 s SIGKILL to every process of the kernel session.
+   then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
+   (the desktop gives its programs 2 s and then exits by itself).
    The kernel lists no processes; sessiond asks `getsid()` for each process ID
    issued since the leader's (IDs only grow within a boot), again after each
    step, so programs in other process groups are found too.
