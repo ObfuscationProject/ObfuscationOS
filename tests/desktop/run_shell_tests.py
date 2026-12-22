@@ -31,6 +31,7 @@ guest gate.
 from __future__ import annotations
 
 import argparse
+import atexit
 import json
 import os
 from pathlib import Path
@@ -40,6 +41,7 @@ import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -63,13 +65,13 @@ class Sessiond(threading.Thread):
         self.requests: list[str] = []
         self.sessions: dict[int, dict] = {}
         self.next_id = 1
-        self.path = session.work / "sessiond.sock"
+        self.path = session.sockets / "sessiond.sock"
         self.server = socket.socket(socket.AF_UNIX)
         self.server.bind(str(self.path))
         self.server.listen(16)
         self.control = socket.socket(socket.AF_UNIX)
         self.control.settimeout(20)
-        self.control.connect(str(session.work / "run/control"))
+        self.control.connect(str(session.sockets / "run/control"))
         self.control_buffer = b""
         self.greeter: subprocess.Popen | None = None
         self.leader: subprocess.Popen | None = None
@@ -99,7 +101,7 @@ class Sessiond(threading.Thread):
 
     def start_leader(self, number: int) -> None:
         reply = self.ask(f"START id={number} uid={os.getuid()}")
-        runtime = self.session.work / f"user-{number}"
+        runtime = self.session.sockets / f"user-{number}"
         runtime.mkdir(mode=0o700)
         self.leader = self.session.spawn(
             "desktop", ["wldesktop", "--sessiond", str(self.path), "--entries", str(self.session.entries),
@@ -220,8 +222,13 @@ class Session(shell.PanelDriver):
     def __init__(self, work: Path, args, mode: tuple[int, int], locale: str, accounts: dict[str, str],
                  persistent: bool = True, delay: float = 2.3):
         self.work, self.mode, self.args, self.locale = work, mode, args, locale
-        for name in ("dump", "run", "home", "entries"):
+        for name in ("dump", "home", "entries"):
             (work / name).mkdir(parents=True)
+        # Not below the output: a socket's path has at most 107 bytes, and a
+        # checkout may lie deep.
+        self.sockets = Path(tempfile.mkdtemp(prefix="okshell-"))
+        atexit.register(shutil.rmtree, self.sockets, ignore_errors=True)
+        (self.sockets / "run").mkdir()
         self.home, self.entries, self.net = work / "home", work / "entries", work / "net-state"
         self.settings = work / "home/.config/okgui/settings.conf"
         self.settings.parent.mkdir(parents=True)
@@ -244,7 +251,7 @@ class Session(shell.PanelDriver):
         self.files: dict[str, Path] = {}
         self.processes: list[subprocess.Popen] = []
         self.compositor = self.spawn(
-            "compositor", [str(args.compositor / "stage/bin/compositor"), "--session-dir", str(work / "run"),
+            "compositor", [str(args.compositor / "stage/bin/compositor"), "--session-dir", str(self.sockets / "run"),
                            "--seatd", "none", "--control-uid", str(os.getuid()), "--trace", "--xkb-root",
                            str(args.compositor / "stage/share/X11/xkb")],
             {"COMPOSITOR_FAKE_MODE": f"{mode[0]}x{mode[1]}", "COMPOSITOR_FAKE_INPUT": str(work / "input"),
@@ -497,7 +504,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     # The input method's slot.
     engine = socket.socket(socket.AF_UNIX)
     engine.settimeout(20)
-    engine.connect(str(work / "user-1/panel.sock"))
+    engine.connect(str(s.sockets / "user-1/panel.sock"))
     engine.sendall(b"OKPANEL1 IM label=" + "中".encode().hex().encode() + b"\n")
     s.until("desktop", r"surface=panel .* im=e4b8ad ", "the label")
     s.press_panel("im")
