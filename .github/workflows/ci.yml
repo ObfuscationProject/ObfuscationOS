@@ -250,6 +250,12 @@ jobs:
           python3 -B tests/desktop/run_host_tests.py --archives "$HOME/desktop-archives" \
             --fonts "$PWD/build/desktop/fonts" --scanner "$PWD/build/desktop/scanner" \
             --output "$PWD/build/desktop/host-desktop" --sanitize
+      - name: Greeter and desktop shell model tests
+        run: |
+          python3 -B tests/desktop/run_shell_tests.py --desktop "$PWD/build/desktop/host-desktop/build" \
+            --compositor "$PWD/build/desktop/host-desktop/compositor" \
+            --fonts "$PWD/build/desktop/fonts/share/fonts/okgui" --output "$PWD/build/desktop/host-shell" \
+            --mode 640x480 --mode 1024x768 --locale en --locale zh
   desktop-guest:
     # desktop-host first: it fills the archive cache, so the upstream sites are
     # asked once.

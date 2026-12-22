@@ -74,7 +74,7 @@ class PortsFrameworkTests(unittest.TestCase):
         for held in ("SYNC", "DF", "MKFIFO", "KILLALL", "ASH_JOB_CONTROL"):
             self.assertNotIn("CONFIG_" + held, names)
         # The kernel routes link, symlink, uname, sysinfo, fchownat and utimensat, and has /proc.
-        for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH", "PS", "TOP", "FREE", "PIDOF"):
+        for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH", "PS", "TOP", "FREE", "PIDOF", "KILL"):
             self.assertIn("CONFIG_" + routed, names)
 
     def test_cli_validate(self):
