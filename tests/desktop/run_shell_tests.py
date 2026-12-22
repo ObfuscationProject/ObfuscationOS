@@ -206,7 +206,7 @@ class Sessiond(threading.Thread):
             after()
 
 
-class Session:
+class Session(shell.PanelDriver):
     """The hosted compositor, the fake sessiond and what the clients print."""
 
     def __init__(self, work: Path, args, mode: tuple[int, int], locale: str, accounts: dict[str, str],
@@ -278,6 +278,13 @@ class Session:
                                      + self.text(name)[-2500:])
             time.sleep(0.05)
 
+    def wait(self, predicate, what: str, timeout: float = 30) -> None:
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() > deadline:
+                raise AssertionError(f"timeout waiting for {what}")
+            time.sleep(0.05)
+
     def settle(self, quiet: float = 0.6) -> None:
         """Until no process printed a frame for `quiet` seconds."""
         last, stamp = None, time.monotonic()
@@ -318,30 +325,6 @@ class Session:
         self.move(x, y)
         self.send(f"button {button} 1")
         self.send(f"button {button} 0")
-
-    # The panel
-    def state(self) -> str:
-        return shell.frames(self.text("desktop"), "panel")[-1].line
-
-    def place(self, kind: str, task: int = -1) -> int:
-        """The middle of a part of the panel as it is now."""
-        for found in shell.places(self.tools(), self.state(), self.entries):
-            if found[0] == kind and found[1] == task:
-                return (found[2] + found[3]) // 2
-        raise AssertionError(f"no {kind} {task} on the panel: {self.state()}")
-
-    def press_panel(self, kind: str, task: int = -1, button: int = 0x110) -> None:
-        self.click(self.place(kind, task), 14, button)
-
-    def tasks(self) -> list[tuple[str, int]]:
-        return shell.tasks(self.state())
-
-    def until_tasks(self, predicate, what: str) -> None:
-        deadline = time.monotonic() + 30
-        while not predicate(self.tasks()):
-            if time.monotonic() > deadline:
-                raise AssertionError(f"timeout waiting for {what}: {self.tasks()}")
-            time.sleep(0.05)
 
     def tools(self) -> dict:
         return {"reference": self.args.desktop / "stage/bin/shell_reference", "fonts": self.args.fonts,
@@ -400,19 +383,6 @@ class Session:
 GREETER_FRAME = r"^OK_GREETER frame=\d+ .*"
 
 
-def popup_at(session: Session, surface: str) -> tuple[int, int]:
-    """Where the panel puts a popup (apps/gui/desktop/main.c)."""
-    size = shell.frames(session.text("desktop"), surface)[-1].size
-    width, height = session.mode
-    if surface == "menu":
-        return 8, 40
-    if surface == "power":
-        return width - 8 - size[0], 40
-    if surface == "notice":
-        return width - 16 - size[0], 50
-    return (width - size[0]) // 2, (height - size[1]) // 3
-
-
 def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> dict:
     s = Session(work, args, mode, locale, {})
     d = s.sessiond
@@ -440,7 +410,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.press_panel("menu")
     s.until("desktop", r"frame=1 surface=menu", "the launcher")
     s.move(mode[0] - 200, mode[1] - 100)
-    s.screen("launcher", {"panel": (0, 0), "menu": popup_at(s, "menu")}, [])
+    s.screen("launcher", {"panel": (0, 0), "menu": s.popup_at("menu")}, [])
     s.press_panel("menu")
     s.until("desktop", r"close=menu", "the launcher closed by its button")
     s.settle()
@@ -483,7 +453,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("ret")
     s.until("desktop", r"start=gone pid=\d+ result=2", "the missing program")
     s.until("desktop", r"frame=1 surface=notice", "its notice")
-    s.screen("notice", {"panel": (0, 0), "notice": popup_at(s, "notice")}, [])
+    s.screen("notice", {"panel": (0, 0), "notice": s.popup_at("notice")}, [])
     s.press_panel("menu")
     s.until("desktop", r"open=menu", "the launcher", 5)
     s.settle()
@@ -515,7 +485,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     # Lock and unlock.
     s.press_panel("power")
     s.until("desktop", r"frame=1 surface=power", "the power menu")
-    s.screen("power", {"panel": (0, 0), "power": popup_at(s, "power")}, [])
+    s.screen("power", {"panel": (0, 0), "power": s.popup_at("power")}, [])
     s.tap("ret")
     s.until("desktop", r"request=lock result=ok", "the lock")
     s.until("greeter", r"mode=lock message=none", "the lock screen")
@@ -539,7 +509,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("down")
     s.tap("ret")
     s.until("desktop", r"frame=1 surface=confirm", "the confirmation")
-    s.screen("confirm", {"panel": (0, 0), "confirm": popup_at(s, "confirm")}, [])
+    s.screen("confirm", {"panel": (0, 0), "confirm": s.popup_at("confirm")}, [])
     s.tap("ret")
     s.until("desktop", r"close=confirm", "the cancelled confirmation")
     s.settle()
