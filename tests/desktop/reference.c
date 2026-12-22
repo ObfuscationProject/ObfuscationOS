@@ -551,7 +551,7 @@ static int run_logs(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-static int replay_prefs_save(void *context, int plain, int locale_mode)
+static int replay_prefs_save(void *context, int plain, int locale_mode, int wallpaper)
 {
     (void)plain, (void)locale_mode;
     return replay_op(context);
@@ -593,7 +593,7 @@ static int run_settings(const struct line_list *script, const char *font_dir)
     static prefs_app app;
     if (prefs_init(&app, fonts, &chrome, &io, width, height))
         return 2;
-    prefs_set(&app, style % 2, style / 2);
+    prefs_set(&app, style % 2, style / 2 % 3, style / 6);
     if (titles[0] && titles[1])
         prefs_titles(&app, (const char *)titles[0], (const char *)titles[1]);
     free(titles[0]);
