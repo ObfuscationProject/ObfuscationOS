@@ -23,10 +23,11 @@ typedef struct pg_table {
 /* Start argv in `directory`; the child, or NULL with errno. Its status_fd
  * becomes readable when execve worked (end of file) or failed. */
 pg_child *pg_start(pg_table *table, int entry, char **argv, const char *directory);
-/* Read the exec result of `child`: 0 it runs, else the errno of execve. */
-int pg_exec_result(pg_child *child);
+/* The exec result from a child's status_fd, which is closed: 0 it ran, else
+ * the errno of execve. */
+int pg_exec_result(int status_fd);
 /* One child that ended: 1 and its entry (-1: a stranger, for example an
- * orphan) and wait status. */
+ * orphan), wait status and exec pipe, still open when nobody read it. */
 int pg_reap(pg_table *table, pid_t *pid, int *entry, int *status, int *status_fd);
 /* SIGTERM to every child, up to `grace_ms` for them to end, then SIGKILL. */
 void pg_stop_all(pg_table *table, int grace_ms);

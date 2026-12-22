@@ -145,9 +145,8 @@ static void ready(void *user, int fd, short revents)
                 gui_shell_unwatch(g->shell, fd);
                 break;
             }
-            if (reply.kind == SC_EVENT)
+            if (gr_event(&g->app, &reply))
                 drop_call(g);
-            gr_event(&g->app, &reply);
         }
     } else if (fd == g->call.fd) {
         while (g->call.fd >= 0 && sc_read(&g->call, &reply)) {

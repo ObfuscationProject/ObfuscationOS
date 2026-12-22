@@ -300,12 +300,14 @@ static void test_greeter(const gui_font_data *fonts)
     tap(&app, K_ENTER);
     CHECK(asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "bob"));
     gr_sent(&app, 0);
+    struct sc_reply event = parsed("EVENT created id=4"); /* it may overtake the reply */
+    CHECK(!gr_event(&app, &event) && app.busy);
     reply(&app, "OKSESS1 CREATED id=4");
     CHECK(app.mode == GR_OPENING && app.session == 4 && wiped(&app));
 
     /* The running greeter becomes the lock screen of that session. */
-    struct sc_reply event = parsed("EVENT locked id=4");
-    gr_event(&app, &event);
+    event = parsed("EVENT locked id=4");
+    CHECK(gr_event(&app, &event));
     CHECK(app.mode == GR_LOCK && !strcmp(app.lock_user, "bob"));
     type(&app, "right");
     tap(&app, K_ESC);
@@ -317,7 +319,7 @@ static void test_greeter(const gui_font_data *fonts)
     reply(&app, "OKSESS1 OK");
     CHECK(app.mode == GR_OPENING && wiped(&app));
     event = parsed("EVENT ended id=4");
-    gr_event(&app, &event);
+    CHECK(gr_event(&app, &event));
     CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call));
 
     /* A greeter started as a lock screen; the service going away is not an unlock. */

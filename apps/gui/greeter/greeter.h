@@ -90,7 +90,8 @@ int gr_take(gr_app *app, gr_call *call);
 /* It was sent (error 0) or could not be (an errno value). */
 void gr_sent(gr_app *app, int error);
 void gr_reply(gr_app *app, const struct sc_reply *reply);
-void gr_event(gr_app *app, const struct sc_reply *event); /* a WATCH line */
+/* A WATCH line. 1 when it changed the mode: an answer still on its way is moot. */
+int gr_event(gr_app *app, const struct sc_reply *event);
 /* The time and the seconds since the busy state began: 1 when a visible
  * value changed. */
 int gr_tick(gr_app *app, const struct tm *now, int busy_seconds);
