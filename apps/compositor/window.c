@@ -300,8 +300,8 @@ void comp_window_minimize(struct comp_surface *surface)
     if (surface->session->focus == surface)
         surface->session->focus = NULL;
     comp_log("OK_COMPOSITOR toplevel=minimized surface=%u\n", surface->id);
+    comp_focus_update(server); /* first: the list never shows it active and minimized */
     comp_shell_toplevel_changed(surface);
-    comp_focus_update(server);
     comp_seat_pointer_update(server, comp_now_ms());
 }
 
