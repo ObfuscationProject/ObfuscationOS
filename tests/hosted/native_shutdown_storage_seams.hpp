@@ -124,6 +124,12 @@ class CpuSysFileSystem {
   private:
     int root_{};
 };
+class ProcFileSystem {
+  public:
+    int &root() { return root_; }
+  private:
+    int root_{};
+};
 enum class FatVariant { fat32, exfat };
 struct FatMountInfo { FatVariant variant{FatVariant::fat32}; };
 class FatVolume {
@@ -184,4 +190,8 @@ template <unsigned> class Ext4MountedMetadata {
         return status;
     }
 };
+}
+namespace ok
+{
+inline fs::ProcFileSystem kernel_procfs;
 }
