@@ -4,7 +4,7 @@
  * One process, one output, software composition with pixman. Globals:
  * wl_compositor (5), wl_subcompositor (1), wl_shm (libwayland's, ARGB8888 and
  * XRGB8888), wl_output (3), wl_seat (5: keyboard with an XKB keymap, pointer
- * with cursor images), xdg_wm_base (1: toplevels and popups),
+ * with cursor images), wl_data_device_manager (3: the clipboard), xdg_wm_base (1: toplevels and popups),
  * zxdg_decoration_manager_v1 (1: server-side frames) and ok_shell_v1 (1:
  * layers and the task list). Output and input come from the seat backend
  * (backend.h): the kernel's seat0 UAPI in the distribution.
@@ -21,6 +21,7 @@
  *   window.c       mapping, stacking, focus policy, frames, move and resize
  *   xdg.c          xdg-shell and xdg-decoration
  *   shell.c        ok_shell_v1: layer surfaces, exclusive zones, the task list
+ *   data_device.c  wl_data_device: each session's clipboard
  *   seat.c         wl_seat: keyboard and pointer events
  *   render.c       composition, presents, the cursor plane
  *   output.c       wl_output and the present watchdog
@@ -183,6 +184,28 @@ enum comp_session_kind {
     COMP_SESSION_USER,
 };
 
+/* One clipboard (data_device.c): everything a session needs to own. */
+#define COMP_SELECTION_TYPES 32
+#define COMP_SELECTION_TYPE_LENGTH 255
+#define COMP_SELECTION_SERIALS 64
+
+struct comp_data_source;
+
+struct comp_selection {
+    struct comp_data_source *source; /* the selection, or NULL */
+    struct wl_list devices;          /* wl_data_device resources */
+    struct wl_client *focus;         /* the client with the keyboard focus, or NULL */
+    int withheld;                    /* locked: offered to nobody */
+    uint32_t serial;                 /* of the event that set the selection */
+    int serial_valid;
+    /* The latest input serials and the clients they were sent to. */
+    struct {
+        const struct wl_client *client;
+        uint32_t serial;
+    } serials[COMP_SELECTION_SERIALS];
+    int next_serial;
+};
+
 struct comp_session {
     struct comp_server *server;
     struct wl_list link; /* server->sessions */
@@ -202,9 +225,7 @@ struct comp_session {
     struct comp_surface *focus;  /* the window or on-demand layer surface last chosen for the keyboard */
     uint32_t next_toplevel;
     struct wl_list toplevel_lists; /* ok_toplevel_list_v1 resources */
-    /* The clipboard: data_device.c's, NULL without a selection. It is offered
-     * only to clients of this session, and only while the session is shown. */
-    struct comp_selection *selection;
+    struct comp_selection selection; /* the clipboard; withheld while locked */
     int ready;  /* it mapped its first surface */
     int locked;
     int ending; /* END: waiting for its toplevels to close */
@@ -506,5 +527,17 @@ void comp_seat_reset_input(struct comp_server *server);
 /* XKB: builds the keymap from `root` (an xkeyboard-config tree). */
 int comp_seat_keymap_init(struct comp_server *server);
 void comp_seat_keymap_fini(struct comp_server *server);
+
+/* data_device.c */
+int comp_data_device_init(struct comp_server *server); /* the global */
+void comp_selection_init(struct comp_selection *selection);
+void comp_selection_fini(struct comp_selection *selection);
+/* An input event with `serial` was sent to `client`: it may set the selection. */
+void comp_selection_input_serial(struct comp_selection *selection, struct wl_client *client, uint32_t serial);
+/* The keyboard focus moves to a surface of `client` (NULL: nowhere). Called
+ * before wl_keyboard.enter. */
+void comp_selection_focus(struct comp_selection *selection, struct wl_client *client);
+/* Hide (1) or show (0) the selection: a locked session's clients get none. */
+void comp_selection_withhold(struct comp_selection *selection, int withheld);
 
 #endif

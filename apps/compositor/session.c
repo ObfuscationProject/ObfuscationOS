@@ -159,6 +159,7 @@ struct comp_session *comp_session_create(struct comp_server *server, enum comp_s
     for (int layer = 0; layer < COMP_LAYERS; ++layer)
         wl_list_init(&session->layers[layer]);
     wl_list_init(&session->toplevel_lists);
+    comp_selection_init(&session->selection);
     session->usable[2] = (int)server->width;
     session->usable[3] = (int)server->height;
     session->end_timer = wl_event_loop_add_timer(server->loop, end_timeout, session);
@@ -197,6 +198,7 @@ void comp_session_destroy(struct comp_session *session)
         unlink(session->path);
     struct comp_client *record, *next;
     wl_list_for_each_safe(record, next, &session->clients, link) wl_client_destroy(record->client);
+    comp_selection_fini(&session->selection);
     if (server->active == session)
         server->active = NULL;
     if (server->greeter == session)

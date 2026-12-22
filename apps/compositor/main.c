@@ -55,6 +55,9 @@
  * * OK_COMPOSITOR toplevel=resize-requested surface=S width=W height=H; toplevel=sized surface=S width=W height=H
  * * OK_COMPOSITOR focus=keyboard surface=S | focus=pointer surface=S x=X y=Y
  * * OK_COMPOSITOR input=key code=C state=0|1 focus=S sym=0x... mods=0x... | input=button code=C state=0|1 focus=S x=X y=Y
+ *   OK_COMPOSITOR selection=set|offered pid=P types=N | selection=receive pid=P result=sent|dead-offer|type-not-offered
+ *   OK_COMPOSITOR selection=refused pid=P reason=serial|withheld | selection=cleared reason=R | selection=withheld|available
+ *   OK_COMPOSITOR drag=refused pid=P
  * * OK_COMPOSITOR content surface=S frame=N rect=X,Y,WxH digest=0x...
  * * OK_COMPOSITOR frame=N sequence=Q damage=X,Y,WxH rects=K damage_digest=0x... frame_digest=0x... pointer=X,Y
  *   OK_COMPOSITOR sigchld=signalfd pid=P status=S
@@ -320,7 +323,8 @@ int main(int argc, char **argv)
     if (wl_display_init_shm(server.display) != 0)
         return fail("shm-init", errno);
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
-        comp_shell_init(&server) || comp_seat_init(&server) || comp_output_init(&server))
+        comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server) ||
+        comp_output_init(&server))
         return fail("globals", ENOMEM);
     if (comp_launch_init(&server) != 0 || comp_session_init(&server) != 0)
         return fail("event-sources", errno);

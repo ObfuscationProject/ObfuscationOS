@@ -63,6 +63,15 @@ static uint32_t next_serial(struct comp_server *server)
     return wl_display_next_serial(server->display);
 }
 
+/* The serial of an input event sent to the surface's client, which may set
+ * the clipboard with it (data_device.c). */
+static uint32_t input_serial(struct comp_server *server, struct comp_surface *surface)
+{
+    uint32_t serial = next_serial(server);
+    comp_selection_input_serial(&surface->session->selection, wl_resource_get_client(surface->resource), serial);
+    return serial;
+}
+
 static uint32_t bytes_digest(const char *data, size_t size)
 {
     uint32_t hash = FRAME_DIGEST_INIT;
@@ -157,7 +166,7 @@ static void keyboard_send_enter(struct wl_resource *keyboard, struct comp_server
 {
     struct wl_array keys;
     wl_array_init(&keys);
-    uint32_t serial = next_serial(server);
+    uint32_t serial = input_serial(server, surface);
     wl_keyboard_send_enter(keyboard, serial, surface->resource, &keys);
     wl_array_release(&keys);
     send_modifiers(server, keyboard, serial);
@@ -182,6 +191,10 @@ void comp_seat_focus_keyboard(struct comp_server *server, struct comp_surface *s
     memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
     if (previous)
         comp_xdg_set_activated(previous, 0);
+    if (previous && (!surface || surface->session != previous->session))
+        comp_selection_focus(&previous->session->selection, NULL);
+    if (surface)
+        comp_selection_focus(&surface->session->selection, wl_resource_get_client(surface->resource));
     if (surface) {
         wl_resource_for_each(keyboard, &seat->keyboards)
         {
@@ -264,7 +277,7 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
             wl_resource_get_client(under->resource) != wl_resource_get_client(previous->resource))
             cursor_reset(server);
         if (under) {
-            uint32_t serial = next_serial(server);
+            uint32_t serial = input_serial(server, under);
             wl_resource_for_each(pointer, &seat->pointers)
             {
                 if (same_client(pointer, under)) {
@@ -324,8 +337,10 @@ void comp_seat_reset_input(struct comp_server *server)
 void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *surface)
 {
     struct comp_seat *seat = &server->seat;
-    if (seat->keyboard_focus == surface)
+    if (seat->keyboard_focus == surface) {
         seat->keyboard_focus = NULL;
+        comp_selection_focus(&surface->session->selection, NULL);
+    }
     if (seat->pointer_focus == surface)
         seat->pointer_focus = NULL;
     if (seat->grab_surface == surface) {
@@ -362,7 +377,7 @@ static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t 
         (uint8_t)(value && focus ? seat->keys_sent[code / 8] | bit : seat->keys_sent[code / 8] & ~bit);
     if (!focus)
         return;
-    uint32_t serial = next_serial(server);
+    uint32_t serial = input_serial(server, seat->keyboard_focus);
     struct wl_resource *keyboard;
     wl_resource_for_each(keyboard, &seat->keyboards)
     {
@@ -428,6 +443,7 @@ static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_
         return; /* its press went to nobody, or to a surface that is gone */
     }
     if (focus) {
+        comp_selection_input_serial(&focus->session->selection, wl_resource_get_client(focus->resource), serial);
         struct wl_resource *pointer;
         wl_resource_for_each(pointer, &seat->pointers)
         {

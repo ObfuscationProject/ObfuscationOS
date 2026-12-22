@@ -157,6 +157,7 @@ static void request_start(struct comp_server *server, uint32_t id, uid_t uid)
 static void request_lock(struct comp_server *server, struct comp_session *session)
 {
     session->locked = 1;
+    comp_selection_withhold(&session->selection, 1);
     comp_session_update_shown(server);
     comp_log("OK_COMPOSITOR locked id=%u\n", session->id);
     if (!server->lease_held) {
@@ -174,6 +175,7 @@ static void request_lock(struct comp_server *server, struct comp_session *sessio
 static void request_unlock(struct comp_server *server, struct comp_session *session)
 {
     session->locked = 0;
+    comp_selection_withhold(&session->selection, 0);
     server->active = session;
     comp_log("OK_COMPOSITOR unlocked id=%u\n", session->id);
     comp_session_update_shown(server);
