@@ -19,6 +19,7 @@
  *   seat_client.c  OKSEAT1, seatd's client: when the seat lease is held
  *   surface.c      wl_surface, subsurfaces, buffers
  *   window.c       mapping, stacking, focus policy, frames, move and resize
+ *   title.c        the title in a server-side frame
  *   xdg.c          xdg-shell and xdg-decoration
  *   shell.c        ok_shell_v1: layer surfaces, exclusive zones, the task list
  *   data_device.c  wl_data_device: each session's clipboard
@@ -158,6 +159,7 @@ struct comp_xdg_surface {
     uint32_t toplevel_id;
     char title[256];
     char app_id[128];
+    pixman_image_t *title_mask; /* the title as drawn in the frame, once it was (title.c) */
 };
 
 /* ok_layer_surface_v1. Requests set `pending`; wl_surface.commit applies it. */
@@ -303,6 +305,7 @@ struct comp_server {
     char device_names[COMP_MAX_DEVICES][32];
     struct comp_abs_axis device_axes[COMP_MAX_DEVICES][2]; /* X and Y of absolute devices */
     const char *xkb_root;
+    const char *font_dir; /* of the titles in server-side frames */
     /* Scene. */
     struct wl_list surfaces;
     uint32_t next_surface_id;
@@ -505,6 +508,12 @@ void comp_revoked(struct comp_server *server); /* main.c */
 /* The cursor image changed (role surface commit, set_cursor, default). */
 void comp_cursor_changed(struct comp_server *server);
 int comp_cursor_init(struct comp_server *server);
+
+/* title.c */
+void comp_title_draw(struct comp_server *server, pixman_image_t *target, struct comp_xdg_surface *xdg, int x, int y,
+                     int width, uint32_t rgb);
+void comp_title_changed(struct comp_xdg_surface *xdg); /* also before the surface is freed */
+void comp_title_fini(void);
 
 /* xdg.c */
 int comp_xdg_init(struct comp_server *server);

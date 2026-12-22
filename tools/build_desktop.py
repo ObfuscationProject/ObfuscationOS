@@ -49,6 +49,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools/desktop"))
 
 import build_compositor as wl  # noqa: E402
+import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
 
 SCHEMA = 1
@@ -63,21 +64,6 @@ PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "d
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
 FONT_FILES = {"noto-sans": "NotoSans-Regular-subset.ttf", "noto-sans-mono-cjk": "NotoSansMonoCJKsc-subset.otf"}
 
-FREETYPE = ["src/base/ftsystem.c", "src/base/ftinit.c", "src/base/ftdebug.c", "src/base/ftbase.c",
-            "src/base/ftbbox.c", "src/base/ftbitmap.c", "src/base/ftglyph.c", "src/base/ftmm.c",
-            "src/truetype/truetype.c", "src/cff/cff.c", "src/sfnt/sfnt.c", "src/smooth/smooth.c",
-            "src/psaux/psaux.c", "src/pshinter/pshinter.c", "src/psnames/psnames.c"]
-FREETYPE_MODULES = [("FT_Driver_ClassRec", "tt_driver_class"), ("FT_Driver_ClassRec", "cff_driver_class"),
-                    ("FT_Module_Class", "psaux_module_class"), ("FT_Module_Class", "psnames_module_class"),
-                    ("FT_Module_Class", "pshinter_module_class"), ("FT_Module_Class", "sfnt_module_class"),
-                    ("FT_Renderer_Class", "ft_smooth_renderer_class")]
-# ftoption.h lines switched off: no zlib/LZW (no compressed fonts or WOFF),
-# no SVG hooks, no environment properties (the same rendering everywhere),
-# no Mac resource forks, no incremental loading.
-FREETYPE_OFF = ["#define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES", "#define FT_CONFIG_OPTION_USE_LZW",
-                "#define FT_CONFIG_OPTION_USE_ZLIB", "#define FT_CONFIG_OPTION_MAC_FONTS",
-                "#define FT_CONFIG_OPTION_GUESSING_EMBEDDED_RFORK", "#define FT_CONFIG_OPTION_INCREMENTAL",
-                "#define FT_CONFIG_OPTION_SVG"]
 HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
@@ -127,7 +113,6 @@ REFERENCE = ROOT / "tests/desktop/reference.c"
 SHELL_TESTS = [ROOT / "tests/desktop/shell_tests.c", ROOT / "tests/desktop/shell_reference.c"]
 IME_TESTS = [ROOT / "tests/desktop/ime_tests.c", ROOT / "tests/desktop/ime_reference.c"]
 
-FT_CFLAGS = ["-std=gnu99", "-O2", "-DFT2_BUILD_LIBRARY", "-Wno-unused-parameter"]
 HB_CXXFLAGS = ["-std=c++11", "-O2", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
                "-fno-use-cxa-atexit", "-DHB_NO_MT", "-Wno-unused-parameter"]
 APP_CFLAGS = ["-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
@@ -192,19 +177,6 @@ def prepare(archives: Path, work: Path, log) -> dict:
     return {"trees": trees, "records": records}
 
 
-def freetype_config(tree: Path, generated: Path) -> None:
-    config = generated / "freetype/config"
-    config.mkdir(parents=True)
-    text = (tree / "include/freetype/config/ftoption.h").read_text()
-    for line in FREETYPE_OFF:
-        if text.count(line) != 1:
-            raise ValueError(f"ftoption.h: expected exactly one '{line}'")
-        text = text.replace(line, "/* tools/build_desktop.py: off */ /* " + line + " */")
-    (config / "ftoption.h").write_text(text)
-    (config / "ftmodule.h").write_text("/* Written by tools/build_desktop.py. */\n" + "".join(
-        f"FT_USE_MODULE( {kind}, {name} )\n" for kind, name in FREETYPE_MODULES))
-
-
 def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
     generated.mkdir(parents=True)
     wayland, protocols = trees["wayland"], trees["wayland-protocols"]
@@ -226,7 +198,7 @@ def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
         "WAYLAND_VERSION_MAJOR": major, "WAYLAND_VERSION_MINOR": minor, "WAYLAND_VERSION_MICRO": micro,
         "WAYLAND_VERSION": version}))
     (wayland / "config.h").write_text(wl.wayland_config(version))
-    freetype_config(trees["freetype"], generated)
+    freetype_sources.config(trees["freetype"], generated)
 
 
 def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: list[str], host: bool,
@@ -241,7 +213,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
             "wayland-client", [wayland / s for s in wl.WAYLAND_CLIENT + wl.WAYLAND_PRIVATE + wl.WAYLAND_UTIL] +
             [generated / "wayland-protocol.c"], wflags)),
         "libfreetype.a": builder.archive("libfreetype.a", builder.objects(
-            "freetype", [freetype / s for s in FREETYPE], FT_CFLAGS + ftinc)),
+            "freetype", [freetype / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc)),
         "libharfbuzz.a": builder.archive("libharfbuzz.a", builder.objects(
             "harfbuzz", [harfbuzz / s for s in HARFBUZZ], HB_CXXFLAGS + cxx_includes + hbinc)),
     }
@@ -328,6 +300,7 @@ def source_hashes() -> dict:
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *sorted(ENTRIES.iterdir()), NAMES, *HEADERS, FONTSUBSET,
              *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
+             Path(freetype_sources.__file__).resolve(),
              *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE, *SHELL_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in LIB_PORTS + FONT_PORTS + DICTIONARY_PORTS]]

@@ -3,10 +3,8 @@
  * its focus line, the title "<display name> — <document>", minimise and
  * close squares, the window's ink border and the status bar (its 12 px
  * text in OK_THEME_MUTED_ON_AGED, which keeps 4.5:1 on aged). Drawn by the
- * client inside its own surface (the compositor draws no decorations yet;
- * its server-side decorations will use the same tokens). XRGB surfaces have
- * no alpha, so the window's rounded corners and hard shadow are the
- * compositor's to draw later.
+ * client inside its own surface; the compositor frames other clients' windows
+ * from the same tokens (apps/compositor/render.c, title.c).
  */
 #include "gui.h"
 

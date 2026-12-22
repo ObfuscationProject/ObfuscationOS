@@ -49,8 +49,10 @@ from pathlib import Path, PurePosixPath
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
+import freetype_sources  # noqa: E402
+
 SCHEMA = 1
-PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config")
+PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype")
 BIG_ENDIAN = {"mips", "mips64", "ppc"}
 LP64 = {"x86_64", "aarch64", "rv64", "loongarch64", "mips64"}
 
@@ -84,7 +86,7 @@ STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete"
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
 COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
     "main.c", "output.c", "launch.c", "session.c", "control.c", "seat_client.c", "surface.c", "window.c", "render.c",
-    "xdg.c", "shell.c", "seat.c", "data_device.c", "text_input.c", "input_method.c")] + [ROOT / "apps/seat/seat_protocol.c"]
+    "title.c", "xdg.c", "shell.c", "seat.c", "data_device.c", "text_input.c", "input_method.c")] + [ROOT / "apps/seat/seat_protocol.c"]
 # The private shell protocol (docs/plans/DESKTOP_CONTRACT.md), generated for the
 # compositor here and for the toolkit by tools/build_desktop.py.
 OK_SHELL = ROOT / "protocols/ok-shell-v1.xml"
@@ -303,6 +305,7 @@ def generate(scanner: Path, trees: dict, generated: Path, arch: str | None, run)
         "PIXMAN_VERSION_MAJOR": pversion[0], "PIXMAN_VERSION_MINOR": pversion[1],
         "PIXMAN_VERSION_MICRO": pversion[2]}))
     (generated / "pixman/pixman-config.h").write_text(pixman_config(arch))
+    freetype_sources.config(trees["freetype"], generated)
 
 
 def ctors_size(readelf: str, program: Path) -> int:
@@ -380,15 +383,18 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
             "-I" + str(xkb / "src/xkbcomp")]
     xkb_objects = builder.objects("xkbcommon", [xkb / s for s in XKBCOMMON] + [generated / "xkbcommon/parser.c"],
                                   XKBCOMMON_CFLAGS + ["-include", str(generated / "xkbcommon/config.h")] + xinc)
+    ftinc = ["-I" + str(generated), "-I" + str(trees["freetype"] / "include")]
     libraries = {
         "libwayland-server.a": builder.archive("libwayland-server.a", server + protocol + private + util),
         "libwayland-client.a": builder.archive("libwayland-client.a", client + protocol + private + util),
         "libpixman-1.a": builder.archive("libpixman-1.a", builder.objects(
             "pixman", [pixman / "pixman" / s for s in PIXMAN], PIXMAN_CFLAGS + pinc)),
         "libxkbcommon.a": builder.archive("libxkbcommon.a", xkb_objects),
+        "libfreetype.a": builder.archive("libfreetype.a", builder.objects(
+            "freetype", [trees["freetype"] / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc)),
     }
     app_flags = APP_CFLAGS + winc + pinc + ["-I" + str(xkb / "include"), "-I" + str(ROOT / "apps/compositor"),
-                                            "-I" + str(ROOT / "apps/wlprobe")]
+                                            "-I" + str(ROOT / "apps/wlprobe")] + ftinc
     protocols = [generated / "xdg-shell-protocol.c", generated / "xdg-decoration-unstable-v1-protocol.c"]
     text_protocols = [generated / f"{stem}-protocol.c" for stem in INPUT_PROTOCOL_STEMS]
     compositor = builder.objects("compositor", COMPOSITOR + protocols + [generated / "ok-shell-v1-protocol.c"] +
@@ -400,7 +406,8 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     system = ["-lm"] if builder.host else []
     programs = {
         "compositor": builder.link("compositor", compositor, [libraries["libwayland-server.a"],
-                                   libraries["libpixman-1.a"], libraries["libxkbcommon.a"]], system),
+                                   libraries["libpixman-1.a"], libraries["libxkbcommon.a"],
+                                   libraries["libfreetype.a"]], system),
         "wlprobe": builder.link("wlprobe", wlprobe, [libraries["libwayland-client.a"], libraries["libxkbcommon.a"]],
                                 system),
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
@@ -425,7 +432,7 @@ def new_output(out: Path) -> Path:
 def source_hashes() -> dict:
     files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
-             Path(__file__).resolve(),
+             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
 

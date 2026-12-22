@@ -244,7 +244,7 @@ jobs:
       - name: Compositor model tests
         run: |
           python3 -B tests/compositor/run_host_tests.py --archives "$HOME/desktop-archives" \
-            --output "$PWD/build/desktop/host-compositor" --sanitize
+            --fonts "$PWD/build/desktop/fonts" --output "$PWD/build/desktop/host-compositor" --sanitize
       - name: Toolkit and application model tests
         run: |
           python3 -B tests/desktop/run_host_tests.py --archives "$HOME/desktop-archives" \
