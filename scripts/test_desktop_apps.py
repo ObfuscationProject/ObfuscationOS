@@ -225,15 +225,16 @@ def session_window(text: str, app: str) -> dict:
     mapped = [m for m in ds.MAPPED.finditer(text) if m.group(2) == f"org.obfuscationos.{app}"]
     if not mapped:
         raise RuntimeError(f"the compositor did not map the {app} window")
-    m = mapped[-1]
-    return {"x": int(m.group(3)), "y": int(m.group(4)), "width": int(m.group(5)), "height": int(m.group(6))}
+    return dict(zip(("x", "y", "width", "height"), ds.window_of(text, app)))
 
 
-def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str | None = None) -> dict:
+def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str | None = None,
+               alone: bool = True) -> dict:
     """Replay the session so far; the screendump's window must equal the
     reference's last frame and every reported frame must match. The window
-    is found by the client's app_id (its title is a display name)."""
-    marker = {"files": "OK_FILES", "logs": "OK_LOGS", "settings": "OK_PREFS"}.get(kind)
+    is found by the client's app_id (its title is a display name). With other
+    clients (not `alone`) the compositor also draws frames those report later."""
+    marker = {"files": "OK_FILES", "logs": "OK_LOGS", "settings": "OK_PREFS", "tasks": "OK_TASKS"}.get(kind)
 
     def parsed():
         text = guest.view()
@@ -251,8 +252,6 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
             return summary["frames"][-1]["consumed"] == summary["pty_bytes"]
         if kind == "logs":
             return True  # follow ticks are events that draw nothing; the callers wait for their frames
-        if kind == "settings":
-            return summary["frames"][-1]["events"] == summary["events"]
         return summary["frames"][-1]["events"] == summary["events"]
 
     guest.park()
@@ -272,7 +271,7 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
     if differing:
         raise RuntimeError(f"{name}: the screendump's window differs from the reference in {differing} pixels")
     compositor = ds.compositor_matches(text, ds.client_digests(text))
-    if compositor["unmatched"] or not compositor["matched"]:
+    if (alone and compositor["unmatched"]) or not compositor["matched"]:
         raise RuntimeError(f"{name}: compositor window digests not reported by the client: {compositor}")
     look = theme_checks(read_ppm(dump), window, kind, summary["frames"][-1].get("focus", 1))
     return {"frames": replay["frames"], "window": window, "screendump": dump.name, "compositor": compositor,
