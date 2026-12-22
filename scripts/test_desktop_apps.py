@@ -175,6 +175,19 @@ class Guest:
                          events=[{"type": "rel", "data": {"axis": "x", "value": dx}},
                                  {"type": "rel", "data": {"axis": "y", "value": dy}}])
 
+    def park(self) -> None:
+        """The pointer into the screen's lower right corner, off every window:
+        the compositor draws its cursor into the scanout, and a screendump
+        must show the window alone."""
+        mode = re.findall(r"OK_COMPOSITOR ready .* mode=(\d+)x(\d+) ", self.view())[-1]
+        corner = f"pointer={int(mode[0]) - 1},{int(mode[1]) - 1}"
+        self.pointer(9998, 9998)
+
+        def parked() -> bool:
+            drawn = re.findall(r"OK_COMPOSITOR frame=.* (pointer=-?\d+,-?\d+)\n", self.view())
+            return bool(drawn) and drawn[-1] == corner
+        self.until(parked, "a frame with the pointer in the corner")
+
     def click(self) -> None:
         for down in (True, False):
             self.qmp.command("input-send-event", device="gpu0",
@@ -242,6 +255,7 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
             return summary["frames"][-1]["events"] == summary["events"]
         return summary["frames"][-1]["events"] == summary["events"]
 
+    guest.park()
     guest.settle(marker=marker + " frame=" if marker else None)
     guest.until(caught_up, f"{name}: a frame showing every input")
     text = guest.view()
