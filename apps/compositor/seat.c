@@ -260,39 +260,9 @@ void comp_seat_pointer_update(struct comp_server *server, uint32_t time_ms)
     }
 }
 
-void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *surface)
+void comp_seat_release_pointer(struct comp_server *server)
 {
     struct comp_seat *seat = &server->seat;
-    if (seat->keyboard_focus == surface)
-        seat->keyboard_focus = NULL;
-    if (seat->pointer_focus == surface)
-        seat->pointer_focus = NULL;
-    if (seat->grab_surface == surface) {
-        seat->grab = COMP_GRAB_NONE;
-        seat->grab_surface = NULL;
-    }
-    if (seat->cursor_surface == surface) {
-        seat->cursor_surface = NULL;
-        comp_cursor_changed(server);
-    }
-}
-
-void comp_seat_begin_grab(struct comp_server *server, struct comp_surface *surface, enum comp_grab grab)
-{
-    struct comp_seat *seat = &server->seat;
-    if (!surface || surface->role != COMP_ROLE_TOPLEVEL || !surface->mapped)
-        return;
-    seat->grab = grab;
-    seat->grab_surface = surface;
-    seat->grab_pointer_x = seat->pointer_x;
-    seat->grab_pointer_y = seat->pointer_y;
-    seat->grab_x = surface->x;
-    seat->grab_y = surface->y;
-    seat->grab_width = surface->width;
-    seat->grab_height = surface->height;
-    comp_log("OK_COMPOSITOR grab=%s surface=%u x=%d y=%d\n", grab == COMP_GRAB_MOVE ? "move" : "resize", surface->id,
-             wl_fixed_to_int(seat->pointer_x), wl_fixed_to_int(seat->pointer_y));
-    /* The client loses the pointer while the compositor drives the window. */
     if (seat->pointer_focus) {
         struct wl_resource *pointer;
         uint32_t serial = next_serial(server);
@@ -308,71 +278,20 @@ void comp_seat_begin_grab(struct comp_server *server, struct comp_surface *surfa
     cursor_reset(server);
 }
 
-static void move_window(struct comp_surface *surface, int x, int y);
-
-static void grab_motion(struct comp_server *server)
+void comp_seat_surface_gone(struct comp_server *server, struct comp_surface *surface)
 {
     struct comp_seat *seat = &server->seat;
-    struct comp_surface *surface = seat->grab_surface;
-    int dx = wl_fixed_to_int(seat->pointer_x - seat->grab_pointer_x);
-    int dy = wl_fixed_to_int(seat->pointer_y - seat->grab_pointer_y);
-    if (seat->grab == COMP_GRAB_MOVE) {
-        move_window(surface, seat->grab_x + dx, seat->grab_y + dy);
-    } else if (seat->grab == COMP_GRAB_RESIZE) {
-        int width = seat->grab_width + dx, height = seat->grab_height + dy;
-        if (width < 64)
-            width = 64;
-        if (height < 48)
-            height = 48;
-        if (surface->xdg && (width != surface->xdg->configure_width || height != surface->xdg->configure_height))
-            comp_xdg_request_size(surface, width, height, 1);
+    if (seat->keyboard_focus == surface)
+        seat->keyboard_focus = NULL;
+    if (seat->pointer_focus == surface)
+        seat->pointer_focus = NULL;
+    if (seat->grab_surface == surface) {
+        seat->grab = COMP_GRAB_NONE;
+        seat->grab_surface = NULL;
     }
-}
-
-static void end_grab(struct comp_server *server, uint32_t time_ms)
-{
-    struct comp_seat *seat = &server->seat;
-    struct comp_surface *surface = seat->grab_surface;
-    enum comp_grab grab = seat->grab;
-    seat->grab = COMP_GRAB_NONE;
-    seat->grab_surface = NULL;
-    if (surface && grab == COMP_GRAB_MOVE)
-        comp_log("OK_COMPOSITOR toplevel=moved surface=%u x=%d y=%d\n", surface->id, surface->x, surface->y);
-    if (surface && grab == COMP_GRAB_RESIZE && surface->xdg) {
-        int width = surface->xdg->configure_width ? surface->xdg->configure_width : surface->width;
-        int height = surface->xdg->configure_height ? surface->xdg->configure_height : surface->height;
-        comp_xdg_request_size(surface, width, height, 0);
-        comp_log("OK_COMPOSITOR toplevel=resize-requested surface=%u width=%d height=%d\n", surface->id, width,
-                 height);
-    }
-    comp_seat_pointer_update(server, time_ms);
-}
-
-/* Moves a toplevel, its subsurfaces and its popups. */
-static void move_window(struct comp_surface *surface, int x, int y)
-{
-    struct comp_server *server = surface->server;
-    if (x == surface->x && y == surface->y)
-        return;
-    int dx = x - surface->x, dy = y - surface->y;
-    comp_damage_window(surface);
-    surface->x = x;
-    surface->y = y;
-    struct comp_surface *popup;
-    wl_list_for_each(popup, &server->stack, stack_link)
-    {
-        if (popup->role == COMP_ROLE_POPUP && popup->xdg && popup->xdg->parent == surface) {
-            comp_damage_window(popup);
-            popup->x += dx;
-            popup->y += dy;
-        }
-    }
-    comp_surface_reposition(surface);
-    comp_damage_window(surface);
-    wl_list_for_each(popup, &server->stack, stack_link)
-    {
-        if (popup->role == COMP_ROLE_POPUP && popup->xdg && popup->xdg->parent == surface)
-            comp_damage_window(popup);
+    if (seat->cursor_surface == surface) {
+        seat->cursor_surface = NULL;
+        comp_cursor_changed(server);
     }
 }
 
@@ -413,26 +332,6 @@ static void keyboard_key(struct comp_server *server, uint32_t time_ms, uint32_t 
     }
 }
 
-/* What a press on a server-side frame does at local (sx, sy) of its content. */
-enum frame_part { FRAME_NONE, FRAME_TITLE, FRAME_CLOSE, FRAME_RESIZE };
-
-static enum frame_part frame_part(struct comp_surface *root, int sx, int sy)
-{
-    if (!root->xdg || !root->xdg->ssd || root->role != COMP_ROLE_TOPLEVEL)
-        return FRAME_NONE;
-    if (sx >= 0 && sy >= 0 && sx < root->width && sy < root->height)
-        return FRAME_NONE;
-    if (sy < 0 && sy >= -COMP_TITLE_HEIGHT && sx >= 0 && sx < root->width) {
-        if (sx >= root->width - 18 && sx < root->width - 6 && sy >= -COMP_TITLE_HEIGHT + 6 &&
-            sy < -COMP_TITLE_HEIGHT + 18)
-            return FRAME_CLOSE;
-        return FRAME_TITLE;
-    }
-    if (sx >= root->width - 16 && sy >= root->height - 16)
-        return FRAME_RESIZE;
-    return FRAME_NONE;
-}
-
 static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat *seat = &server->seat;
@@ -447,7 +346,7 @@ static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_
     if (seat->grab != COMP_GRAB_NONE) {
         comp_log("OK_COMPOSITOR input=button code=%u state=%u focus=0 x=%d y=%d grab=1\n", code, state, px, py);
         if (state == WL_POINTER_BUTTON_STATE_RELEASED && !seat->buttons_down)
-            end_grab(server, time_ms);
+            comp_window_grab_end(server, time_ms);
         return;
     }
     struct comp_surface *focus = seat->pointer_focus;
@@ -465,17 +364,17 @@ static void pointer_button(struct comp_server *server, uint32_t time_ms, uint32_
             comp_raise(root);
             comp_seat_focus_keyboard(server, root);
             if (hit == root) {
-                enum frame_part part = frame_part(root, sx, sy);
-                if (part == FRAME_CLOSE && root->xdg && root->xdg->toplevel) {
+                enum comp_frame_part part = comp_window_frame_part(root, sx, sy);
+                if (part == COMP_FRAME_CLOSE && root->xdg && root->xdg->toplevel) {
                     xdg_toplevel_send_close(root->xdg->toplevel);
                     return;
                 }
-                if (part == FRAME_TITLE) {
-                    comp_seat_begin_grab(server, root, COMP_GRAB_MOVE);
+                if (part == COMP_FRAME_TITLE) {
+                    comp_window_grab_begin(server, root, COMP_GRAB_MOVE);
                     return;
                 }
-                if (part == FRAME_RESIZE) {
-                    comp_seat_begin_grab(server, root, COMP_GRAB_RESIZE);
+                if (part == COMP_FRAME_RESIZE) {
+                    comp_window_grab_begin(server, root, COMP_GRAB_RESIZE);
                     return;
                 }
             }
@@ -512,7 +411,7 @@ static void pointer_frame(struct comp_server *server, uint32_t time_ms)
         server->cursor_changed = 1;
         comp_schedule_repaint(server);
         if (seat->grab != COMP_GRAB_NONE)
-            grab_motion(server);
+            comp_window_grab_motion(server);
         else
             comp_seat_pointer_update(server, time_ms);
     }
