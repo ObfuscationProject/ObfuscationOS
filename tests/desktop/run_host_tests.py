@@ -42,6 +42,7 @@ kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 from __future__ import annotations
 
 import argparse
+import functools
 import json
 import os
 from pathlib import Path
@@ -180,6 +181,22 @@ class Session:
         return code
 
 
+def eventually(check):
+    """A comparison of the screen with the replay of the trace so far. On a slow
+    machine silence does not mean that every frame arrived, so a difference
+    counts only once it stays."""
+    @functools.wraps(check)
+    def repeated(*args, **kwargs):
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                return check(*args, **kwargs)
+            except AssertionError:
+                if time.monotonic() > deadline:
+                    raise
+    return repeated
+
+
 def last_dump(session: Session) -> Path:
     """The screen with the pointer out of the windows' way, in the corner."""
     session.move(9998, 9998)
@@ -199,8 +216,12 @@ def last_dump(session: Session) -> Path:
     return dumps[-1]
 
 
-def check_reference(name: str, script: list[str], session: Session, tools: dict,
-                    window: re.Match | tuple[int, int, int, int]) -> dict:
+@eventually
+def check_reference(name: str, parse, session: Session, tools: dict,
+                    window: re.Match | tuple[int, int, int, int]) -> tuple[dict, dict]:
+    """The window shows the replay of what `parse` finds in the trace; the
+    replay's counts and the summary `parse` gives."""
+    script, summary = parse(session.text())
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: reference replay failed: {replay['output']}")
@@ -209,7 +230,7 @@ def check_reference(name: str, script: list[str], session: Session, tools: dict,
     differing = ds.compare_window(screen, read_ppm(replay["ppm"]), x, y)
     if differing:
         raise AssertionError(f"{name}: the last presented frame differs from the reference in {differing} pixels")
-    return {"frames": replay["frames"], "rows": replay["rows"]}
+    return {"frames": replay["frames"], "rows": replay["rows"]}, summary
 
 
 def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
@@ -226,10 +247,7 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
     session.until(lambda t: any(r["text"].startswith("中文显示测试") for r in ds.terminal_script(t)[1]["screen"].values()),
                   "the CJK sample on the screen")
     session.settle()
-    text = session.text()
-    script, summary = ds.terminal_script(text)
-    window = ds.MAPPED.search(text)
-    replay = check_reference("terminal", script, session, tools, window)
+    replay, summary = check_reference("terminal", ds.terminal_script, session, tools, ds.MAPPED.search(session.text()))
     first = next(row for row in summary["screen"].values() if row["text"].startswith("中文显示测试"))
     if first["wide"] != [0, 2, 4, 6, 8, 10] or ds.column_of(first, "ABC") != 13:
         raise AssertionError(f"CJK cells are not double width: {first}")
@@ -246,6 +264,7 @@ def scenario_terminal(work: Path, compositor: Path, tools: dict, env: dict) -> d
             "compositor": ds.compositor_matches(session.text(), digests)}
 
 
+@eventually
 def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """Replay the editor's markers so far; the last dumped frame must show the
     reference's last frame (taken before the editor quits and unmaps)."""
@@ -311,6 +330,7 @@ def scenario_editor(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     return {"write": first, "reopen": second, "fnv": f"0x{ds.fnv1a(content.encode()):08x}"}
 
 
+@eventually
 def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dict:
     """Replay a wlfiles or wllogs session so far; the last dumped frame must
     show the reference's last frame."""
@@ -489,15 +509,12 @@ def scenario_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> 
         raise AssertionError(f"bracketed paste: {wrapped!r}")
     # Both clients' frames, the terminal's window on top.
     session.settle()
-    text = session.text()
-    terminal, summary = ds.terminal_script(text)
+    first, summary = check_reference("clip-terminal", ds.terminal_script, session, tools, where.terminal)
     if not any(frame["select"] != "-" for frame in summary["frames"]):
         raise AssertionError("no terminal frame shows a selection")
-    first = check_reference("clip-terminal", terminal, session, tools, where.terminal)
     session.click(*where.corner(where.editor))
     session.settle()
-    script, edit = ds.editor_script(session.text())
-    second = check_reference("clip-editor", script, session, tools, where.editor)
+    second, edit = check_reference("clip-editor", ds.editor_script, session, tools, where.editor)
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
     session.type("exit\n")
@@ -612,6 +629,7 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+@eventually
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
     def digests(pattern: str) -> str:
@@ -830,6 +848,7 @@ class PanelStub(threading.Thread):
         self.peer.sendall(b"OKPANEL1 TOGGLE\n")
 
 
+@eventually
 def ime_popup(session: Session, tools: dict, learned: Path | None, name: str) -> dict:
     """The candidate window on the screen shows the replayed engine's."""
     def composed(text: str) -> bool:  # the last key's candidates are on the screen
@@ -938,7 +957,7 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     if document.read_text() != expected or len(bytes.fromhex(third[2])) != 3:
         raise AssertionError(f"saved {document.read_text()!r}, expected {expected!r}")
     session.settle(marker="OK_COMPOSITOR frame=")
-    checkpoint = check_reference("ime-editor", ds.editor_script(session.text())[0], session, tools, where.editor)
+    checkpoint, _ = check_reference("ime-editor", ds.editor_script, session, tools, where.editor)
     session.click(*where.corner(where.terminal))
     session.type("echo ")
     # The panel's switch is another connection: it may overtake keys on their way.

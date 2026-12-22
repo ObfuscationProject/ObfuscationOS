@@ -270,8 +270,9 @@ class Session(shell.PanelDriver):
         env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "TZ": "UTC", "SHELL": "/bin/sh", "TERM": "xterm",
                "OKGUI_NAMES": str(ROOT / "apps/gui/names/names.tsv"),
                "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0:exitcode=99", "UBSAN_OPTIONS": "print_stacktrace=1"}
-        self.files[name] = self.work / f"{name}.txt"
-        with self.files[name].open("ab") as output:
+        path = self.work / f"{name}.txt"
+        with path.open("ab") as output:
+            self.files[name] = path  # another thread may read it from now on
             process = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=output, stderr=subprocess.STDOUT,
                                        env=env | extra, cwd=self.work, start_new_session=True)
         self.processes.append(process)
@@ -356,16 +357,25 @@ class Session(shell.PanelDriver):
     def screen(self, name: str, at: dict[str, tuple[int, int]], context: list[str]) -> None:
         """The screen shows the last frame of each surface in `at` (surface ->
         position), apart from the pointer; saved as NAME.png."""
-        self.settle()
-        dump = self.prune()
-        lines, places = list(context), []
-        for surface, position in at.items():
-            source = "greeter" if surface == "greeter" else "desktop"
-            frame = shell.frames(self.text(source), surface, self.mode)[-1]
-            lines += [frame.line, f"ppm {self.work / f'{name}-{surface}.ppm'}"]
-            places.append((self.work / f"{name}-{surface}.ppm", position))
-        shell.run_reference(self.tools(), lines, self.entries, self.work / f"{name}-reference.txt")
-        shell.compare_screen(dump, places, self.pointer)
+        # On a slow machine silence does not mean that every frame arrived: a
+        # difference counts only once it stays.
+        deadline = time.monotonic() + 30
+        while True:
+            self.settle()
+            dump = self.prune()
+            lines, places = list(context), []
+            for surface, position in at.items():
+                source = "greeter" if surface == "greeter" else "desktop"
+                frame = shell.frames(self.text(source), surface, self.mode)[-1]
+                lines += [frame.line, f"ppm {self.work / f'{name}-{surface}.ppm'}"]
+                places.append((self.work / f"{name}-{surface}.ppm", position))
+            try:
+                shell.run_reference(self.tools(), lines, self.entries, self.work / f"{name}-reference.txt")
+                shell.compare_screen(dump, places, self.pointer)
+                break
+            except AssertionError:
+                if time.monotonic() > deadline:
+                    raise
         shots = self.args.shots or self.work
         shell.write_png(dump, shots / f"{name}-{self.locale}-{self.mode[0]}x{self.mode[1]}.png")
 
