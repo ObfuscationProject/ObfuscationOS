@@ -76,6 +76,7 @@ struct desktop {
     dk_powermenu power;
     dk_confirm confirm;
     dk_notice notice;
+    int leaving; /* sessiond granted a log out, restart or shut down */
     int notice_left; /* seconds */
     dk_net net;
     const char *sessiond, *net_path;
@@ -400,10 +401,12 @@ static void session_reply(struct desktop *d)
         return;
     gui_shell_unwatch(d->shell, fd);
     sc_stop(&d->call);
-    if (reply.kind == SC_OK)
+    if (reply.kind == SC_OK) {
         gui_report("OK_DESKTOP request=%s result=ok\n", request_name(request));
-    else
+        d->leaving |= request != SC_LOCK;
+    } else {
         request_failed(d, request, reply.kind == SC_ERROR ? reply.text : "closed");
+    }
 }
 
 static void choose_power(struct desktop *d, int what)
@@ -891,6 +894,13 @@ int main(int argc, char **argv)
     if (!access(d.input_method, X_OK))
         start_program(&d, INPUT_METHOD_ENTRY);
     int status = gui_shell_run(d.shell);
+    /* sessiond has the compositor close the session before it signals the
+     * leader: after a granted request, a lost connection is that end. The
+     * answer may still wait beside it. */
+    if (status && d.call.fd >= 0)
+        session_reply(&d);
+    if (d.leaving)
+        status = 0;
     int programs = d.programs.count;
     pg_stop_all(&d.programs, STOP_GRACE_MS);
     drop_call(&d);
