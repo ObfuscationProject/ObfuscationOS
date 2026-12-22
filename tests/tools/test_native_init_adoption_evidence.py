@@ -6,7 +6,7 @@ import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'tools'))
 from native_init_adoption_evidence import PASS, lines_of, validate_execution
 
-TRANSCRIPT = b'''OK_SYSTEM_GUI boot=complete
+TRANSCRIPT = b'''OK_DISTRIBUTION boot=complete
 OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none
 OK_NATIVE_FRAMES version=2 source=firmware used=0 total=1024 allocations=10 releases=10 pinned=0 user=0 objects=0 free=1024 pending=0 reserve=38 user_limit=986 object_quarantine=0
 OK_ENTRY_STACKS version=1 scope=actual-user cpu=0 capacity=128 usable_bytes=65536 backing_bytes=9437184 leased=0 active=0 quarantine=0 peak=0 reservations=0 releases=0 activations=0 syscalls=0 timers=0 faults=0 rejected=0 guards=mapped-canaries smp=0

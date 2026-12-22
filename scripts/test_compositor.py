@@ -136,7 +136,7 @@ def main() -> int:
 
         try:
             qmp = Qmp(qmp_path, deadline)
-            receive_until(lambda: b"OK_SYSTEM_GUI boot=complete" in serial and b"oksh> " in serial, "the shell")
+            receive_until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial, "the shell")
             result["sessions"] = []
             for index, command_line in enumerate(SESSIONS):
                 start = len(serial)

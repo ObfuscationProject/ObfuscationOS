@@ -103,18 +103,9 @@ target("compositor-fixture-image")
     set_targetdir(path.join(compositor_builddir, "fixtures/compositor", "distro"))
     add_deps("compositor-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(compositor_project, "modules/boot/archive.cpp"),
-              path.join(compositor_project, "modules/boot/archive.S"),
-              path.join(compositor_project, "modules/boot/storage.cpp"),
-              path.join(compositor_project, "modules/boot/driver_modules.cpp"),
-              path.join(compositor_project, "modules/boot/entropy.cpp"),
-              path.join(compositor_project, "modules/system-gui/external_module.cpp"),
-              path.join(compositor_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(compositor_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(compositor_project)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(compositor_package, "boot.okar.inc") .. '"')
-    add_includedirs(compositor_project, path.join(compositor_project, "modules/system-gui"))
+    add_includedirs(compositor_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(compositor_project, "tools/kernel_sdk.py"), "validate",

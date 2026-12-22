@@ -91,20 +91,11 @@ local function services_fixture_image(name, directory, defines)
     set_targetdir(path.join(services_build, directory, "distro"))
     add_deps("net-services-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(services_project, "modules/boot/archive.cpp"),
-              path.join(services_project, "modules/boot/archive.S"),
-              path.join(services_project, "modules/boot/storage.cpp"),
-              path.join(services_project, "modules/boot/driver_modules.cpp"),
-              path.join(services_project, "modules/boot/entropy.cpp"),
-              path.join(services_project, "modules/system-gui/external_module.cpp"),
-              path.join(services_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(services_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(services_project)
     -- The routed interface and the kernel link probe come up first (OS_NET_PROBE).
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(services_package, "boot.okar.inc") .. '"', "OS_NET_PROBE=1")
     if defines then add_defines(defines) end
-    add_includedirs(services_project, path.join(services_project, "modules/system-gui"))
+    add_includedirs(services_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(services_project, "tools/kernel_sdk.py"), "validate",

@@ -98,18 +98,9 @@ target("musl-udp-sockname-fixture-image")
     set_targetdir(path.join(fixture_build, "fixtures/musl-udp-sockname/distro"))
     add_deps("musl-udp-sockname-fixture-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(musl_udp_sockname_project, "modules/boot/archive.cpp"),
-              path.join(musl_udp_sockname_project, "modules/boot/archive.S"),
-              path.join(musl_udp_sockname_project, "modules/boot/storage.cpp"),
-              path.join(musl_udp_sockname_project, "modules/boot/driver_modules.cpp"),
-              path.join(musl_udp_sockname_project, "modules/boot/entropy.cpp"),
-              path.join(musl_udp_sockname_project, "modules/system-gui/external_module.cpp"),
-              path.join(musl_udp_sockname_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(musl_udp_sockname_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(musl_udp_sockname_project)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(fixture_package, "boot.okar.inc") .. '"')
-    add_includedirs(musl_udp_sockname_project, path.join(musl_udp_sockname_project, "modules/system-gui"))
+    add_includedirs(musl_udp_sockname_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(musl_udp_sockname_project, "tools/kernel_sdk.py"), "validate",

@@ -38,7 +38,7 @@ def fixture(kind='raw', leases=None, arch='x86_64'):
             success = IMAGE + evidence.ALTSTACK_EXEC.replace(b'x86_64', arch.encode()) + b'\n' + success
     success = IMAGE + success
     parts = [
-        b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_SYSTEM_GUI boot=complete\n' +
+        b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\nOK_DISTRIBUTION boot=complete\n' +
         frames(0, 0) + stacks(0, 0, 0, peak=0) + frames(40, 0) + stacks(7, 5, 100) + b'oksh> ',
         b'hello | cat\nhello from ObfuscationOS userland\n' + frames(100, 60) + stacks(10, 8, 200) + b'oksh> ',
         command + b'\n' + success + frames(200, 160) + stacks(10+n, 8+n, 300) + b'oksh> ',

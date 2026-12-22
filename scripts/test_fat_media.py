@@ -46,7 +46,7 @@ def validate_boot(data, filesystem):
     check_failures(data)
     expected = f'OK_STORAGE scope=hardware source=virtio filesystem={filesystem} mode=rw mount=/media'.encode()
     lines = complete_lines(data)
-    if lines.count(expected) != 1 or lines.count(b'OK_SYSTEM_GUI boot=complete') != 1:
+    if lines.count(expected) != 1 or lines.count(b'OK_DISTRIBUTION boot=complete') != 1:
         raise ValueError('missing unique actual FAT /media mount and distribution boot markers')
     if not data.endswith(b'oksh> '):
         raise ValueError('FAT boot did not reach a complete native shell prompt')

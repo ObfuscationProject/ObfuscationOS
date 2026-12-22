@@ -270,7 +270,7 @@ def run_until_marker(command: list[str], timeout: float, require_native: bool = 
             observed.add("storage")
             if line.rstrip().endswith("journal=ordered-data"):
                 observed.add("journalled-storage")
-        if line.startswith("OK_SYSTEM_GUI boot=complete"):
+        if line.startswith("OK_DISTRIBUTION boot=complete"):
             observed.add("gui")
         nonlocal debug_kernel
         debug_kernel = debug_kernel or line.startswith("OK_MODE debug")

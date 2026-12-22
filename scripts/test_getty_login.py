@@ -55,7 +55,7 @@ PASSWORD = b"Getty-S5-correct-horse"
 WRONG = b"Getty-S5-wrong-battery"
 USER, USER_PASSWORD = b"alice", b"Getty-S5-ordinary-staple"
 PROMPT = b"oksh> "
-FAILURES = (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_SYSTEM_GUI boot=failed", b"event=fatal-hold",
+FAILURES = (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_DISTRIBUTION boot=failed", b"event=fatal-hold",
             b"login: unable to establish", b"GETTY event=error", b"oksh: console input is not available")
 # The serial line shows every newline as CRLF; the pts adds its own CR (ONLCR).
 OPEN = re.compile(rb"GETTY event=open pts=([0-9]+) pid=([0-9]+)\r*\n")

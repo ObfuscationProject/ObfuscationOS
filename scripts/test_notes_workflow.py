@@ -72,7 +72,7 @@ def main():
                 serial.extend(chunk)
                 for bad in (b'OK_TEST_FAIL ', b'POSIX_CHECK failed:', b'Kernel panic', b'ASSERTION FAILED'):
                     need(bad not in serial, 'guest failure marker: ' + repr(bad))
-        receive(lambda: b'OK_SYSTEM_GUI boot=complete' in serial and b'oksh> ' in serial)
+        receive(lambda: b'OK_DISTRIBUTION boot=complete' in serial and b'oksh> ' in serial)
         need(b'OK_NATIVE' in serial or b'OK_USER' in serial, 'missing native boot evidence')
         def command(text, expected=None, absent=None):
             start = len(serial)

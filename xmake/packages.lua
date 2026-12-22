@@ -101,19 +101,10 @@ target("recovery_image")
     set_targetdir(path.join(recovery_build, "recovery"))
     add_deps("recovery-archive", {inherit = false})
     add_ok_user_toolchain()
-    add_files(path.join(recovery_project, "modules/boot/archive.cpp"),
-              path.join(recovery_project, "modules/boot/archive.S"),
-              path.join(recovery_project, "modules/boot/storage.cpp"),
-              path.join(recovery_project, "modules/boot/driver_modules.cpp"),
-              path.join(recovery_project, "modules/boot/entropy.cpp"),
-              path.join(recovery_project, "modules/system-gui/external_module.cpp"),
-              path.join(recovery_project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(recovery_project, "modules/system-gui/system_gui_tests.cpp"))
-    end
+    add_ok_distribution_sources(recovery_project)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. recovery_archive .. '.inc"', "OS_RECOVERY_TARGET=1")
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
-    add_includedirs(recovery_project, path.join(recovery_project, "modules/system-gui"))
+    add_includedirs(recovery_project)
     on_load(function (target)
         import("core.base.json")
         os.execv("python3", {"-B", path.join(recovery_project, "tools/kernel_sdk.py"), "validate",

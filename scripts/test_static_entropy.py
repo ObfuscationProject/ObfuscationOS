@@ -94,7 +94,7 @@ def main():
     serial = bytearray()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        receive(process, serial, b'OK_SYSTEM_GUI boot=complete', time.monotonic() + args.timeout)
+        receive(process, serial, b'OK_DISTRIBUTION boot=complete', time.monotonic() + args.timeout)
         receive(process, serial, b'oksh> ', time.monotonic() + args.timeout)
         if b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in serial:
             raise RuntimeError('guest did not mount actual prepared ext4 storage')

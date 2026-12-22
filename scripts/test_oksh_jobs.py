@@ -37,7 +37,7 @@ from kernel_sdk import ARCH_TRIPLES  # noqa: E402
 from musl_source import inspect_elf  # noqa: E402
 
 PROMPT = b"oksh> "
-FAILURES = (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_SYSTEM_GUI boot=failed")
+FAILURES = (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_DISTRIBUTION boot=failed")
 ARCH_ALIASES = {"x64": "x86_64", "amd64": "x86_64", "arm64": "aarch64", "riscv64": "rv64",
                 "loong64": "loongarch64", "loongarch": "loongarch64"}
 
@@ -80,7 +80,7 @@ class Guest:
                 raise RuntimeError("guest reported a kernel or boot failure")
 
     def boot(self) -> None:
-        self.receive(lambda: b"OK_SYSTEM_GUI boot=complete" in self.serial and PROMPT in self.serial)
+        self.receive(lambda: b"OK_DISTRIBUTION boot=complete" in self.serial and PROMPT in self.serial)
         self.offset = self.serial.rindex(PROMPT) + len(PROMPT)
 
     def step(self, line: str) -> bytes:

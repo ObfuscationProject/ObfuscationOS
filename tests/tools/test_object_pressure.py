@@ -25,7 +25,7 @@ SUCCESS = b'OK_MUSL_OBJECT_PRESSURE children=4 pages=800 first=256 last=32 poll=
 
 def serial(source='firmware'):
     boot = (b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw\n'
-            b'OK_SYSTEM_GUI boot=complete\n' + frame(source=source) +
+            b'OK_DISTRIBUTION boot=complete\n' + frame(source=source) +
             b'hello from ObfuscationOS userland\n' + frame(40, 100, 60, source=source) + b'oksh> ')
     baseline = (b'hello from ObfuscationOS userland\n' +
                 frame(59, 180, 121, source=source) + frame(40, 180, 140, source=source) + b'oksh> ')
@@ -235,7 +235,7 @@ class EvidenceTests(unittest.TestCase):
 
     def test_boot_markers_must_precede_baseline_command(self):
         data, baseline, start, end = serial()
-        for marker in (b'OK_SYSTEM_GUI boot=complete\n',
+        for marker in (b'OK_DISTRIBUTION boot=complete\n',
                        b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw\n'):
             changed = data[:baseline].replace(marker, b'') + marker + data[baseline:]
             with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, 'boot evidence'):

@@ -216,7 +216,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
         raise ValueError('ordinary MIPS64 platform admission is missing, duplicated, misplaced or malformed')
     if arch == 'mips64' and complete_lines(boot)[0] != PLATFORM_PASS:
         raise ValueError('ordinary MIPS64 platform admission must precede compiled boot output')
-    for prefix, expected in ((b'OK_SYSTEM_GUI boot=', b'OK_SYSTEM_GUI boot=complete'),
+    for prefix, expected in ((b'OK_DISTRIBUTION boot=', b'OK_DISTRIBUTION boot=complete'),
                             (b'OK_STORAGE ', b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none')):
         if [line for line in complete_lines(boot) if prefix in line] != [expected]:
             raise ValueError('missing unique ordinary distribution boot')

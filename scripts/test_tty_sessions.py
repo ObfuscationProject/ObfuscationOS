@@ -33,7 +33,7 @@ from musl_source import inspect_elf  # noqa: E402
 
 PROMPT = b"oksh> "
 CASES = 20  # entries of cases[] in tests/native/native_tty_sessions.c
-FAILURES = (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_SYSTEM_GUI boot=failed", b"OK_TEST_FAIL")
+FAILURES = (b"KERNEL PANIC", b"ASSERTION FAILED", b"OK_DISTRIBUTION boot=failed", b"OK_TEST_FAIL")
 # init prints this only when it runs startup acceptance before the shell.
 STARTUP_ACCEPTANCE = b"OK_USERLAND scope=hardware"
 ACCEPTANCE_OPTIONS = ("native_init_acceptance", "native_vm_acceptance", "native_udp_probe")
@@ -156,7 +156,7 @@ def main() -> None:
     serial = bytearray()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        receive(process, serial, lambda: b"OK_SYSTEM_GUI boot=complete" in serial and PROMPT in serial,
+        receive(process, serial, lambda: b"OK_DISTRIBUTION boot=complete" in serial and PROMPT in serial,
                 time.monotonic() + args.timeout)
         if b"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw" not in serial:
             raise RuntimeError("guest did not mount the prepared ext4 root")

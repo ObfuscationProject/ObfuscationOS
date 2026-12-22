@@ -223,7 +223,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
     boot,baseline = serial[:baseline_begin],serial[baseline_begin:probe_begin]
     first,second,native = serial[probe_begin:probe_mid],serial[probe_mid:probe_end],serial[native_begin:]
     child_baseline = boot_baseline(boot,arch)
-    for boot_prefix,expected in ((b'OK_SYSTEM_GUI boot=',b'OK_SYSTEM_GUI boot=complete'),
+    for boot_prefix,expected in ((b'OK_DISTRIBUTION boot=',b'OK_DISTRIBUTION boot=complete'),
         (b'OK_STORAGE ',b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none')):
         rows = [line for line in boot.splitlines(keepends=True) if boot_prefix in line]
         if len(rows)!=1 or rows[0] not in (expected+b'\n',expected+b'\r\n'):

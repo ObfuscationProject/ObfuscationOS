@@ -232,6 +232,20 @@ def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> No
             (out / "bin" / name).chmod(0o755)
 
 
+# getty shows /etc/issue on the serial console before each login.
+ISSUE = """ObfuscationOS
+The desktop is on the display. This is the console login.
+"""
+ISSUE_NO_DESKTOP = """ObfuscationOS
+This image has no desktop. Log in here, on the serial console.
+"""
+
+
+def console_service_config(config: bytes, network: bool) -> bytes:
+    """services-login.conf, with netd in an image that has it."""
+    return config + (b"# netd is present because the network programs are.\nservice netd simple /bin/netd - 0 0\n" if network else b"")
+
+
 def desktop_service_config(config: bytes, network: bool) -> bytes:
     """services-desktop.conf, without netd in an image that has no netd."""
     lines = config.split(b"\n")
@@ -290,6 +304,9 @@ def main() -> int:
     parser.add_argument("--desktop-manifest-sha256")
     parser.add_argument("--desktop-session", action="store_true",
                         help="full: boot the graphical service graph (config/services-desktop.conf) with the console login")
+    parser.add_argument("--no-desktop", action="store_true",
+                        help="full: the distribution image of a configuration without the desktop builds: the console "
+                             "login, which says so")
     parser.add_argument("--session-stand-ins", action="store_true",
                         help="with --desktop-session: the gate's stand-ins instead of the compositor and desktop builds")
     parser.add_argument("--objcopy", type=Path, help="The profile's objcopy, to stage desktop programs without symbols")
@@ -331,6 +348,10 @@ def main() -> int:
     if args.desktop_session and (args.profile != "full" or args.console_login or args.acceptance or
                                  args.managed_init_build or args.service_graph_build):
         raise SystemExit("the desktop session is staged in the full tree with the ordinary native PID1 and no startup acceptance")
+    if args.no_desktop and (args.desktop_session or args.desktop_build or args.compositor_build or args.profile != "full" or
+                            args.console_login or args.acceptance or args.managed_init_build or args.service_graph_build):
+        raise SystemExit("an image without a desktop is staged in the full tree with the ordinary native PID1, "
+                         "no desktop builds and no startup acceptance")
     if args.desktop_session and not args.session_stand_ins and not (args.desktop_build and args.userland_build):
         raise SystemExit("the desktop session needs the compositor, desktop and userland builds")
     if bool(args.shared_musl_build) != bool(args.shared_musl_manifest_sha256):
@@ -356,15 +377,17 @@ def main() -> int:
         raise SystemExit("native console login requires the ordinary native PID1")
     project = Path(__file__).resolve().parent.parent
     service_config = service_config_snapshot(project / "config" /
-        ("services-login.conf" if args.console_login else "services-desktop.conf" if args.desktop_session
+        ("services-login.conf" if args.console_login or args.no_desktop else "services-desktop.conf" if args.desktop_session
          else "services.conf"))
     if args.desktop_session:
         service_config = desktop_service_config(service_config, bool(args.net_services_build))
+    if args.no_desktop:
+        service_config = console_service_config(service_config, bool(args.net_services_build))
     if args.console_login and service_config != CONSOLE_SERVICES:
         raise SystemExit("native console login requires the exact selected service configuration")
     hosts = hosts_snapshot(project / "config/hosts")
     # getty and login on the console, under the PID1 that falls back to them.
-    login_console = args.console_login or args.desktop_session
+    login_console = args.console_login or args.desktop_session or args.no_desktop
     apps = APPS + ("getty", "login") if login_console else APPS
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
@@ -480,7 +503,6 @@ def main() -> int:
             raise SystemExit(str(error)) from error
 
     apps_dir = Path(args.apps_dir)
-    system_gui_module = project / "modules" / "system-gui" / "system-gui.okmod"
 
     def source(app: str) -> Path:
         # A login tree's PID1 is built with the getty fallback manifest.
@@ -490,8 +512,6 @@ def main() -> int:
         src = source(app)
         if not src.is_file():
             raise SystemExit(f"missing app: {src}")
-    if not system_gui_module.is_file():
-        raise SystemExit(f"missing system GUI module package: {system_gui_module}")
     stand_in = apps_dir / f"{SESSION_STAND_IN}.elf" if args.session_stand_ins else None
     if stand_in and not stand_in.is_file():
         raise SystemExit(f"missing session stand-in: {stand_in}")
@@ -501,11 +521,10 @@ def main() -> int:
 
     bin_dir = out / "bin"
     etc_dir = out / "etc"
-    modules_dir = out / "boot" / "modules"
     out.mkdir(parents=True)
     out.chmod(0o755)
     # Host umask and SGID ancestry must not choose guest directory permissions.
-    directories = ["bin", "etc", "boot", "boot/modules", "home", "root", "run", "dev", "tmp", "var", "var/log"]
+    directories = ["bin", "etc", "boot", "home", "root", "run", "dev", "tmp", "var", "var/log"]
     if userland:
         directories += ["rescue", "usr", "usr/share", "usr/share/licenses"]
         if args.profile == "full":
@@ -557,11 +576,12 @@ def main() -> int:
     (etc_dir / "hosts").chmod(0o644)
     (etc_dir / "accounts.db").write_bytes(ACCOUNT_DATABASE_SEED)
     (etc_dir / "accounts.db").chmod(0o600)
+    if args.desktop_session or args.no_desktop:
+        (etc_dir / "issue").write_text(ISSUE_NO_DESKTOP if args.no_desktop else ISSUE, encoding="ascii")
+        (etc_dir / "issue").chmod(0o644)
     if login_console:
         (out / "var/log/system.log").write_bytes(CHECKPOINT0)
         (out / "var/log/system.log").chmod(0o600)
-    shutil.copy2(system_gui_module, modules_dir / "system-gui.okmod")
-    (modules_dir / "system-gui.okmod").chmod(0o644)
     # Driver modules are loaded from the boot archive while it is the root
     # (modules/boot/driver_modules.cpp), before the disk root is mounted.
     for module in args.driver_module:
@@ -571,6 +591,8 @@ def main() -> int:
                                          ("the shared musl loader", shared_musl),
                                          ("package manager", packages),
                                          ("the desktop session", args.desktop_session)) if present]
+    if args.no_desktop:
+        extras.append("NO DESKTOP (the console login only)")
     print(f"[rootfs] staged {args.profile} profile{' with ' + ' and '.join(extras) if extras else ''}: {out}")
     return 0
 

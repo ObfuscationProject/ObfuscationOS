@@ -14,7 +14,15 @@ local mode = get_config("mode") or "release"
 local startup_acceptance = get_config("native_init_acceptance") or get_config("native_vm_acceptance") or
     get_config("native_udp_probe")
 local login_everywhere = get_config("native_console_login") == true
+-- rootfs-desktop, the distribution image: the graphical session when it is
+-- asked for (y) or, unset, when its three builds are configured; "stand-ins"
+-- for scripts/test_desktop_services.py; false: a console login that says that
+-- the image has no desktop.
 local desktop_session = get_config("desktop_session")
+if desktop_session == nil then
+    desktop_session = get_config("compositor_build") and get_config("desktop_build") and
+        get_config("userland_build") and true or false
+end
 local login_product = login_everywhere or (get_config("native_console_login") == nil and not startup_acceptance and
     not get_config("managed_init_build") and not get_config("service_graph_build"))
 
@@ -183,7 +191,7 @@ end
 for _, name in ipairs(app_names) do
     define_app(name, false)
 end
-if login_product or desktop_session then
+if login_product or not startup_acceptance then
     define_app("init", true)
 end
 
@@ -375,7 +383,7 @@ target("apps")
     for _, name in ipairs(app_names) do
         add_deps("app-" .. name)
     end
-    if login_product or desktop_session then add_deps("app-init-login", "app-getty", "app-login") end
+    if login_product or not startup_acceptance then add_deps("app-init-login", "app-getty", "app-login") end
     if desktop_session == "stand-ins" then add_deps("app-session-stand-in") end
 target_end()
 
@@ -571,6 +579,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if session then table.insert(args, "--desktop-session") end
+    if session == false then table.insert(args, "--no-desktop") end
     if session == "stand-ins" then table.insert(args, "--session-stand-ins") end
     if startup_acceptance then
         table.insert(args, "--acceptance")
@@ -664,7 +673,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     -- applications join the full maintenance tree when both are configured.
     local compositor = get_config("compositor_build")
     local desktop = get_config("desktop_build")
-    if desktop and profile == "full" and session ~= "stand-ins" and not (login or login_everywhere) then
+    if desktop and profile == "full" and session ~= "stand-ins" and session ~= false and not (login or login_everywhere) then
         if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
             raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
         end
@@ -712,8 +721,9 @@ target("rootfs-release-stage")
     end)
 target_end()
 
--- The graphical image: the full tree under config/services-desktop.conf.
-if desktop_session then
+-- The distribution image: the full tree under config/services-desktop.conf,
+-- or under config/services-login.conf when it has no desktop.
+if not startup_acceptance then
     target("rootfs-desktop")
         set_kind("phony")
         set_default(false)
@@ -957,12 +967,11 @@ target("linux-driver-compat")
     end)
 target_end()
 
-target("distro_image")
+local function distribution_image(name, directory, prelinked_desktop)
+    target(name)
     add_deps("boot-archive", {inherit = false})
     -- Drivers are native modules in the boot archive, not linked here.
-    add_files(path.join(project, "modules/boot/archive.cpp"), path.join(project, "modules/boot/archive.S"),
-              path.join(project, "modules/boot/storage.cpp"), path.join(project, "modules/boot/entropy.cpp"),
-              path.join(project, "modules/boot/driver_modules.cpp"))
+    add_ok_distribution_sources(project, prelinked_desktop)
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
     -- with maintained timestamps (modules/boot/storage.cpp); the console login
@@ -971,17 +980,15 @@ target("distro_image")
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end
+    -- netd configures the graphical image's link; without it the link is static.
+    if desktop_session and get_config("net_services_build") then add_defines("OS_NET_DHCP=1") end
     set_kind("binary")
     set_default(false)
     set_languages("c++23")
     set_filename("kernel.elf")
-    set_targetdir(path.join(build, "distro"))
+    set_targetdir(path.join(build, directory))
     add_ok_user_toolchain()
-    add_files(path.join(project, "modules/system-gui/external_module.cpp"), path.join(project, "modules/system-gui/system_gui_runtime.cpp"))
-    if is_mode("debug") then
-        add_files(path.join(project, "modules/system-gui/system_gui_tests.cpp"))
-    end
-    add_includedirs(project, path.join(project, "modules/system-gui"))
+    add_includedirs(project)
     on_load(function (target)
         add_kernel_sdk_flags(target)
         target:add("ldflags", "-nostdlib", "-static", "-no-pie", "-Wl,--build-id=none",
@@ -1005,7 +1012,14 @@ target("distro_image")
             "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
             "--objcopy", path.join(path.directory(target:tool("cxx")), arch_spec.triple .. "-objcopy")})
     end)
-target_end()
+    target_end()
+end
+
+distribution_image("distro_image", "distro")
+-- The prelinked desktop of modules/system-gui, frozen by decision 0002, in an
+-- image of its own: its model tests run in the debug kernel's self-test and
+-- tests/gui/capture_qemu.py photographs it. No distribution image links it.
+distribution_image("system-gui-fixture-image", "fixtures/system-gui/distro", true)
 
 
 target("compat-test")

@@ -180,7 +180,7 @@ def validate_execution(serial, baseline_begin, pressure_begin, pressure_end, nat
         raise ValueError('guest failure: ' + failure)
     boot, baseline_serial = serial[:baseline_begin], serial[baseline_begin:pressure_begin]
     pressure, native = serial[pressure_begin:pressure_end], serial[native_begin:]
-    if b'OK_SYSTEM_GUI boot=complete' not in boot or b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in boot:
+    if b'OK_DISTRIBUTION boot=complete' not in boot or b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw' not in boot:
         raise ValueError('missing ext4 distribution boot evidence')
     if b'hello from ObfuscationOS userland' not in baseline_serial.splitlines():
         raise ValueError('missing pre-pressure native pipeline baseline')

@@ -89,7 +89,7 @@ def main() -> None:
             deadline = time.monotonic() + 30
             while True:
                 transcript = serial.read_bytes() if serial.exists() else b""
-                if b"OK_SYSTEM_GUI boot=complete" in transcript and b"oksh> " in transcript:
+                if b"OK_DISTRIBUTION boot=complete" in transcript and b"oksh> " in transcript:
                     break
                 if process.poll() is not None:
                     raise RuntimeError(process.stderr.read().decode(errors="replace"))

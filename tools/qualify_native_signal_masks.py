@@ -255,7 +255,7 @@ def run(args):
                         continue
                     raise RuntimeError('guest assertion failed: ' + error)
 
-        receive(lambda: b'OK_SYSTEM_GUI boot=complete' in serial and serial.endswith(b'oksh> '))
+        receive(lambda: b'OK_DISTRIBUTION boot=complete' in serial and serial.endswith(b'oksh> '))
         baseline_start = len(serial)
         process.stdin.write(b'hello | cat\n')
         process.stdin.flush()

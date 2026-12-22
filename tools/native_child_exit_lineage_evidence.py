@@ -48,7 +48,7 @@ def validate_execution(serial, baseline_begin, probe_begin, probe_mid, probe_end
     boot_exits = exit_events(boot, arch)
     child_baseline = boot_baseline(wait_ledger_view(boot, boot_exits), required=True)
     native_parent = next(iter(child_baseline.values()))['selector']
-    for start, expected in ((b'OK_SYSTEM_GUI boot=',b'OK_SYSTEM_GUI boot=complete'),
+    for start, expected in ((b'OK_DISTRIBUTION boot=',b'OK_DISTRIBUTION boot=complete'),
             (b'OK_STORAGE ',b'OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none')):
         if [line for line in boot.splitlines() if start in line] != [expected]:
             raise ValueError('missing unique child-lineage distribution boot')
