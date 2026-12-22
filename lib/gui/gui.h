@@ -354,7 +354,6 @@ struct gui_widget {
     size_t caret;      /* entry: byte offset */
     size_t mark;       /* entry: the selection's other end, when `marked` */
     int marked;
-    int secret;        /* entry: a password: drawn as dots, never copied or cut */
     int scroll_x;      /* entry: horizontal scroll in pixels */
     /* list and menu */
     char **items;

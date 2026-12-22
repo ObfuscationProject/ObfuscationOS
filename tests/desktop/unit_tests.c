@@ -387,8 +387,8 @@ static void test_entry_selection(gui_fontset *fonts)
     gui_ui_init(&ui, fonts);
     ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
     gui_widget *entry = gui_entry(&ui, 0, 0, 300, 24, "one " ZHONG WEN " two", count_action, NULL);
-    gui_widget *secret = gui_entry(&ui, 0, 30, 300, 24, "pass word", NULL, NULL);
-    secret->secret = 1;
+    gui_secret secret = {.bytes = "word", .length = 4};
+    gui_widget *field = gui_secret_field(&ui, 0, 30, 300, 24, &secret, NULL, NULL);
     gui_focus(&ui, entry);
     size_t from, to;
     press(&ui, 107, 0);              /* End */
@@ -445,27 +445,17 @@ static void test_entry_selection(gui_fontset *fonts)
     gui_entry_selection(entry, &from, &to);
     CHECK(from == 0 && to == entry->length);
 
-    /* A password is never copied or cut, and does not show its words. */
+    /* A password field has no selection and copies nothing. */
     int copies = clip.copies;
-    gui_ui_pointer_button(&ui, 20, 40, 0x110, 2);
-    gui_ui_pointer_button(&ui, 20, 40, 0x110, 0);
-    gui_entry_selection(secret, &from, &to);
-    CHECK(from == 0 && to == 9);
+    gui_focus(&ui, field);
+    press(&ui, 30, GUI_MOD_CTRL);
     press(&ui, 46, GUI_MOD_CTRL);
     press(&ui, 45, GUI_MOD_CTRL);
-    press(&ui, 111, GUI_MOD_SHIFT);
-    CHECK(clip.copies == copies && !strcmp(secret->text, "pass word"));
-    uint32_t pixels[320 * 60], digests[2];
-    gui_canvas canvas;
-    gui_canvas_init(&canvas, pixels, 320, 60, 320);
-    for (int index = 0; index < 2; ++index) {
-        gui_set_text(secret, index ? "WWWWWWWWW" : "iiiiiiiii");
-        secret->caret = 9;
-        gui_fill(&canvas, 0, 0, 320, 60, GUI_CANVAS_BG);
-        gui_ui_draw(&ui, &canvas);
-        digests[index] = gui_canvas_digest(&canvas);
-    }
-    CHECK(digests[0] == digests[1]);
+    press(&ui, 110, GUI_MOD_CTRL);
+    gui_ui_pointer_button(&ui, 20, 40, 0x110, 2);
+    gui_ui_pointer_button(&ui, 20, 40, 0x110, 0);
+    press(&ui, 46, GUI_MOD_CTRL);
+    CHECK(clip.copies == copies && secret.length == 4);
     gui_ui_free(&ui);
 }
 

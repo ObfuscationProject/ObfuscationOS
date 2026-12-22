@@ -277,46 +277,13 @@ void gui_entry_selection(const gui_widget *entry, size_t *from, size_t *to)
         *to = entry->mark;
 }
 
-/* What an entry shows: its text, or a password as one dot per cluster (the
- * offsets of the caret and the selection follow). */
-#define DOT "\xe2\x80\xa2"
-static char *dots_for(const gui_widget *widget, size_t *length, size_t *caret, size_t *from, size_t *to)
-{
-    char *dots = malloc(widget->length * 3 + 1);
-    size_t used = 0, new_caret = 0, new_from = 0, new_to = 0;
-    if (!dots)
-        return NULL;
-    for (size_t offset = 0;; offset = gui_cluster_next(widget->text, widget->length, offset)) {
-        if (offset <= *caret)
-            new_caret = used;
-        if (offset <= *from)
-            new_from = used;
-        if (offset <= *to)
-            new_to = used;
-        if (offset >= widget->length)
-            break;
-        memcpy(dots + used, DOT, 3);
-        used += 3;
-    }
-    dots[used] = 0;
-    *length = used;
-    *caret = new_caret;
-    *from = new_from;
-    *to = new_to;
-    return dots;
-}
-
 static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int focused)
 {
     control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
     int inner = widget->width - 2 * PADDING;
-    size_t length = widget->length, at = widget->caret, from, to;
+    size_t from, to;
     gui_entry_selection(widget, &from, &to);
-    char *dots = widget->secret ? dots_for(widget, &length, &at, &from, &to) : NULL;
-    if (widget->secret && !dots)
-        return;
-    const char *text = dots ? dots : widget->text;
-    int caret = gui_text_caret_x(ui->fonts, text, length, at);
+    int caret = gui_text_caret_x(ui->fonts, widget->text, widget->length, widget->caret);
     if (caret - widget->scroll_x > inner)
         widget->scroll_x = caret - inner;
     if (caret < widget->scroll_x)
@@ -324,12 +291,11 @@ static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int f
     gui_canvas_clip(canvas, widget->x + PADDING, widget->y + 2, inner + 2, widget->height - 4);
     int baseline = baseline_in(ui, widget->y, widget->height);
     int top = baseline - gui_fontset_ascent(ui->fonts), line = gui_fontset_line_height(ui->fonts);
-    gui_draw_selected_text(canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, baseline, top, line, text,
-                           length, from, to, focused, 0);
+    gui_draw_selected_text(canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, baseline, top, line,
+                           widget->text, widget->length, from, to, focused, 0);
     if (focused)
         gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, top, 2, line, GUI_ACCENT);
     gui_canvas_unclip(canvas);
-    free(dots);
 }
 
 static void draw_secret(gui_widget *widget, gui_canvas *canvas, int focused)
@@ -610,8 +576,6 @@ static int entry_command(gui_widget *widget, int command)
         return 1;
     case GUI_EDIT_COPY:
     case GUI_EDIT_CUT:
-        if (widget->secret)
-            return 1; /* a password never leaves its field */
         copy_text(widget->ui, widget->text + from, to - from);
         if (command == GUI_EDIT_CUT && from != to)
             entry_replace(widget, "", 0);
@@ -673,15 +637,8 @@ static int entry_key(gui_widget *widget, const gui_key *key)
 /* The byte offset under a point of an entry. */
 static size_t entry_offset(gui_widget *widget, int x)
 {
-    int at = x - widget->x - PADDING + widget->scroll_x;
-    if (!widget->secret)
-        return gui_text_offset_at(widget->ui->fonts, widget->text, widget->length, at);
-    int step = gui_text_width(widget->ui->fonts, DOT DOT DOT DOT, 12);
-    int clusters = step > 0 && at > 0 ? (at * 4 + step / 2) / step : 0;
-    size_t offset = 0;
-    while (clusters-- > 0)
-        offset = gui_cluster_next(widget->text, widget->length, offset);
-    return offset;
+    return gui_text_offset_at(widget->ui->fonts, widget->text, widget->length,
+                              x - widget->x - PADDING + widget->scroll_x);
 }
 
 static void entry_press(gui_widget *widget, int x, int clicks)
@@ -689,7 +646,7 @@ static void entry_press(gui_widget *widget, int x, int clicks)
     size_t offset = entry_offset(widget, x);
     widget->marked = 1;
     widget->mark = widget->caret = offset;
-    if (clicks >= 3 || (clicks == 2 && widget->secret)) {
+    if (clicks >= 3) {
         widget->mark = 0;
         widget->caret = widget->length;
     } else if (clicks == 2) {
