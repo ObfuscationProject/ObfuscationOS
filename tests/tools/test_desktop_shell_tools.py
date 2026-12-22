@@ -61,7 +61,7 @@ class SourceTests(unittest.TestCase):
     def test_chinese_text_has_glyphs(self):
         fonts = build_desktop.codepoint_sets()
         have = {point for points in fonts.values() for point in points}
-        for path in SHELL_SOURCES + sorted((ROOT / "lib/gui").glob("*.c")):
+        for path in sorted((ROOT / "apps/gui").glob("*/*.c")) + sorted((ROOT / "lib/gui").glob("*.c")):
             code = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
             missing = {char for char in code if ord(char) > 0x7E and ord(char) not in have}
             self.assertEqual(missing, set(), path)

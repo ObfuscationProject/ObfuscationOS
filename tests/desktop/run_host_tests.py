@@ -996,6 +996,14 @@ def main() -> int:
         result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        chinese = out / "chinese.conf"
+        chinese.write_text("locale = zh\n")
+        for name, scenario in (("editor", scenario_editor), ("files", scenario_files), ("logs", scenario_logs)):
+            result["results"][f"{name}-zh"] = scenario(out / f"{name}-zh", compositor, tools,
+                                                       dict(env, OKGUI_SETTINGS=str(chinese)))
+            if not all(" language=1 " in path.read_text(errors="replace")
+                       for path in (out / f"{name}-zh").rglob("output.txt")):
+                raise AssertionError(f"{name}: not in Chinese")
         result["results"]["tasks"] = scenario_tasks(out / "tasks", compositor, tools, env)
         result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
         result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)

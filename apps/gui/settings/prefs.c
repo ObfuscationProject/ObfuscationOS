@@ -164,8 +164,8 @@ void prefs_draw(prefs_app *app, gui_canvas *canvas)
     heading(app, canvas, SECTION_NAMES, text(app, "Display names", "显示名称"),
             text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。"));
     heading(app, canvas, SECTION_LANGUAGE, text(app, "Language", "语言"),
-            text(app, "Auto follows $LANG. Applies to names, the panel and Settings.",
-                 "自动即跟随 $LANG。对名称、面板和设置生效。"));
+            text(app, "Auto follows $LANG. Applies to every window.",
+                 "自动即跟随 $LANG。对所有窗口生效。"));
     heading(app, canvas, SECTION_WALLPAPER, text(app, "Wallpaper", "壁纸"),
             text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。"));
     gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_LANGUAGE - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,

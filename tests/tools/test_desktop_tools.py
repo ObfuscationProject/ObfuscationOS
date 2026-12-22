@@ -250,6 +250,17 @@ class MarkerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):  # reported by size only
             ds.editor_script(ready + "OK_EDIT ev=1 paste=- bytes=9000 fnv=0x00000001\n")
 
+    def test_language_follows_the_open_lines(self):
+        # The replay opens the files before anything else.
+        text = "OK_EDIT ready window=560x400 font=15 path=2f61 language=1 title=41\n"
+        self.assertEqual(ds.editor_script(text)[0], ["editor 560 400 15 41", "open 2f61", "language 1"])
+        text = "OK_FILES ready window=560x452 font=15 path=2f61 language=0 title=41\n"
+        self.assertEqual(ds.app_script(text, "OK_FILES")[0], ["files 560 452 15 41", "open 2f61", "language 0"])
+        text = "OK_LOGS ready window=600x452 font=14 files=2f61,2f62 language=1 title=41\n"
+        self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "open 2f61", "open 2f62", "language 1"])
+        text = "OK_LOGS ready window=600x452 font=14 files=- language=1 title=41\n"
+        self.assertEqual(ds.app_script(text, "OK_LOGS")[0], ["logs 600 452 14 41", "language 1"])
+
     def test_tasks_script(self):
         text = ("OK_TASKS ready window=600x452 font=14 interval=2000 language=1 title=5461736b73\n"
                 "OK_TASKS ev=1 sample=54203120\n"

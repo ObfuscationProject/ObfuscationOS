@@ -12,17 +12,17 @@
  *   frame N CONSUMED VIEW DIGEST FOCUS SELECT   every presented frame (SELECT: L,C-L,C or -)
  * or
  *   editor WIDTH HEIGHT FONT_SIZE         then
- *   open PATH_HEX
+ *   open PATH_HEX, language N (1: Chinese)
  *   load RESULT DATA_HEX|-  /  save RESULT     file results, in order
  *   key CODE MODS PRESSED / button B PRESSED X Y / wheel S X Y
  *   motion X Y / paste HEX|- / pastefail ERRNO
  *   text PREEDIT_HEX|- BEGIN END COMMIT_HEX|- BEFORE AFTER     an input method's edit
  *   frame N EVENTS DIGEST
  * or
- *   files WIDTH HEIGHT FONT_SIZE, open PATH_HEX, list RESULT DATA_HEX|-,
+ *   files WIDTH HEIGHT FONT_SIZE, open PATH_HEX, language N, list RESULT DATA_HEX|-,
  *   op RESULT (copy, rename, remove, mkdir, open), events and frames as above
  * or
- *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source),
+ *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source), language N,
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
  *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
@@ -736,10 +736,6 @@ static int run_tasks(const struct line_list *script, const char *font_dir)
     if (open_app(script->lines[0], "tasks", font_dir, &width, &height, &fonts, &chrome))
         return 2;
     struct replay replay = {.script = script};
-    int language = 0;
-    for (size_t index = 1; index < script->count && sscanf(script->lines[index], "language %d", &language) != 1; ++index)
-        ;
-    gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     tasks_io io = {.kill = replay_kill, .context = &replay};
     static tasks_app app;
     if (tasks_init(&app, fonts, &chrome, &io, width, height))
@@ -768,6 +764,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "reference: cannot read %s\n", argv[1]);
         return 2;
     }
+    /* The language the program opened with; "settings" has its own in "style". */
+    int language = 0;
+    for (size_t index = 1; index < script.count && sscanf(script.lines[index], "language %d", &language) != 1; ++index)
+        ;
+    gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     int status = !strncmp(script.lines[0], "terminal ", 9) ? run_terminal(&script, argv[2])
                  : !strncmp(script.lines[0], "editor ", 7) ? run_editor(&script, argv[2])
                  : !strncmp(script.lines[0], "files ", 6) ? run_files(&script, argv[2])

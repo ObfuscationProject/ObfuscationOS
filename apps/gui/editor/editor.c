@@ -22,7 +22,7 @@ static void set_message(editor *ed, const char *message)
 static void update_status(editor *ed)
 {
     char text[200];
-    snprintf(text, sizeof(text), "%s%s", ed->message, ed->dirty ? "  [modified]" : "");
+    snprintf(text, sizeof(text), "%s%s", ed->message, ed->dirty ? gui_text("  [modified]", "  [已修改]") : "");
     gui_set_text(ed->status, text);
 }
 
@@ -206,7 +206,7 @@ static void record(editor *ed, int kind, size_t from, size_t to, const char *tex
 static int splice(editor *ed, size_t from, size_t to, const char *text, size_t length)
 {
     if (length > to - from && reserve(ed, length - (to - from))) {
-        set_message(ed, "Document too large");
+        set_message(ed, gui_text("Document too large", "文档太大"));
         return -1;
     }
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
@@ -224,7 +224,7 @@ static void change(editor *ed, int kind, size_t from, size_t to, const char *tex
     if (from == to && !length)
         return;
     if (length > to - from && ed->length + (length - (to - from)) > EDITOR_MAX_DOCUMENT) {
-        set_message(ed, "Document too large");
+        set_message(ed, gui_text("Document too large", "文档太大"));
         return;
     }
     record(ed, kind, from, to, text, length);
@@ -336,7 +336,7 @@ static void restore(editor *ed, size_t at, size_t length, const char *text, size
 void editor_undo(editor *ed)
 {
     if (!ed->change_at) {
-        set_message(ed, "Nothing to undo");
+        set_message(ed, gui_text("Nothing to undo", "没有可撤销的操作"));
     } else {
         const editor_change *last = &ed->changes[--ed->change_at];
         size_t caret = last->caret, mark = last->mark;
@@ -345,7 +345,7 @@ void editor_undo(editor *ed)
         ed->caret = caret <= ed->length ? caret : ed->length;
         ed->mark = mark <= ed->length ? mark : ed->length;
         ed->marked = marked;
-        set_message(ed, "Undone");
+        set_message(ed, gui_text("Undone", "已撤销"));
     }
     after_change(ed);
 }
@@ -353,11 +353,11 @@ void editor_undo(editor *ed)
 void editor_redo(editor *ed)
 {
     if (ed->change_at == ed->change_count) {
-        set_message(ed, "Nothing to redo");
+        set_message(ed, gui_text("Nothing to redo", "没有可重做的操作"));
     } else {
         const editor_change *next = &ed->changes[ed->change_at++];
         restore(ed, next->at, next->removed_length, next->inserted, next->inserted_length);
-        set_message(ed, "Redone");
+        set_message(ed, gui_text("Redone", "已重做"));
     }
     after_change(ed);
 }
@@ -586,14 +586,14 @@ void editor_open(editor *ed, const char *path)
         ed->length = length;
         ed->capacity = length;
         reserve(ed, 1);
-        snprintf(message, sizeof(message), "Opened %lu bytes", (unsigned long)length);
+        snprintf(message, sizeof(message), gui_text("Opened %lu bytes", "已打开，%lu 字节"), (unsigned long)length);
     } else {
         free(data);
         reserve(ed, 64);
         if (error == ENOENT)
-            snprintf(message, sizeof(message), "New file");
+            snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
         else
-            snprintf(message, sizeof(message), "Open failed (errno %d)", error ? error : EFBIG);
+            snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error ? error : EFBIG);
     }
     if (ed->data)
         ed->data[ed->length] = 0;
@@ -617,9 +617,10 @@ void editor_save(editor *ed)
         ed->dirty = 0;
         ed->saved_at = ed->change_at;
         ed->sealed = 1;
-        snprintf(message, sizeof(message), "Saved (probably). %lu bytes", (unsigned long)ed->length);
+        snprintf(message, sizeof(message), gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
+                 (unsigned long)ed->length);
     } else {
-        snprintf(message, sizeof(message), "Save failed (errno %d)", error);
+        snprintf(message, sizeof(message), gui_text("Save failed (errno %d)", "保存失败（错误 %d）"), error);
     }
     set_message(ed, message);
     update_status(ed);
@@ -632,7 +633,7 @@ static void request_quit(editor *ed)
         return;
     }
     ed->quit_armed = 1;
-    set_message(ed, "Unsaved changes: Ctrl+Q again to discard");
+    set_message(ed, gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃"));
     update_status(ed);
 }
 
@@ -667,17 +668,18 @@ int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor
     gui_ui_init(&ed->ui, fonts);
     ed->ui.bold = chrome ? chrome->title : NULL;
     const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8;
-    ed->menu_button = gui_button(&ed->ui, left, TOP, 64, 26, "File", NULL, ed);
+    ed->menu_button = gui_button(&ed->ui, left, TOP, 64, 26, gui_text("File", "文件"), NULL, ed);
     ed->path_entry = gui_entry(&ed->ui, left + 64 + 8, TOP, right - 64 - 8 - (left + 64 + 8), 26, "", open_action, ed);
-    ed->open_button = gui_button(&ed->ui, right - 64, TOP, 64, 26, "Open", open_action, ed);
+    ed->open_button = gui_button(&ed->ui, right - 64, TOP, 64, 26, gui_text("Open", "打开"), open_action, ed);
     ed->text = gui_scroll(&ed->ui, left, TOOLBAR, right - left, height - TOOLBAR - 8 - STATUSBAR, draw_text, ed);
     /* The status text lives in a hidden label and is drawn in the status bar. */
     ed->status = gui_label(&ed->ui, left, height - STATUSBAR, right - left, OK_THEME_STATUS_HEIGHT, "");
     if (!ed->menu_button || !ed->path_entry || !ed->open_button || !ed->text || !ed->status)
         return -1;
     ed->menu = gui_menu(&ed->ui, ed->menu_button, menu_action, ed);
-    if (!ed->menu || gui_list_add(ed->menu, "Save        Ctrl+S") || gui_list_add(ed->menu, "Reload") ||
-        gui_list_add(ed->menu, "Quit        Ctrl+Q"))
+    if (!ed->menu || gui_list_add(ed->menu, gui_text("Save        Ctrl+S", "保存        Ctrl+S")) ||
+        gui_list_add(ed->menu, gui_text("Reload", "重新载入")) ||
+        gui_list_add(ed->menu, gui_text("Quit        Ctrl+Q", "退出        Ctrl+Q")))
         return -1;
     ed->status->visible = 0;
     ed->text->content_key = text_key;
@@ -748,13 +750,14 @@ void editor_paste_failed(editor *ed, int error)
     char message[sizeof(ed->message)];
     ed->ui.paste_target = -1;
     if (error == ENOENT)
-        snprintf(message, sizeof(message), "Nothing to paste");
+        snprintf(message, sizeof(message), "%s", gui_text("Nothing to paste", "没有可粘贴的内容"));
     else if (error == EFBIG)
-        snprintf(message, sizeof(message), "Paste failed: more than %u KiB", GUI_PASTE_LIMIT / 1024);
+        snprintf(message, sizeof(message), gui_text("Paste failed: more than %u KiB", "粘贴失败：超过 %u KiB"), GUI_PASTE_LIMIT / 1024);
     else if (error == ETIMEDOUT)
-        snprintf(message, sizeof(message), "Paste failed: the other program did not answer");
+        snprintf(message, sizeof(message), "%s",
+                 gui_text("Paste failed: the other program did not answer", "粘贴失败：对方程序没有回应"));
     else
-        snprintf(message, sizeof(message), "Paste failed (errno %d)", error);
+        snprintf(message, sizeof(message), gui_text("Paste failed (errno %d)", "粘贴失败（错误 %d）"), error);
     set_message(ed, message);
     update_status(ed);
 }

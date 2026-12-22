@@ -23,7 +23,8 @@ TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor
                         r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})\n")
 TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
-EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) title=([0-9a-f]+)\n")
+EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) "
+                        r"(?:language=(?P<language>\d) )?title=(?P<title>[0-9a-f]+)\n")
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
@@ -195,7 +196,10 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     ready = EDIT_READY.search(text)
     if not ready:
         raise RuntimeError("no OK_EDIT ready line")
-    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(5)}", f"open {ready.group(4)}"]
+    lines = [f"editor {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready['title']}",
+             f"open {ready.group(4)}"]
+    if ready["language"] is not None:
+        lines.append(f"language {ready['language']}")
     events, frames, io = 0, [], []
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
@@ -335,7 +339,7 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
         body = raw[len(marker) + 1:].strip()
         if body.startswith("ready "):
             ready = re.match(r"ready window=(\d+)x(\d+) font=(\d+) (?:path=([0-9a-f]*)|files=(\S+)|style=(\d+)|"
-                             r"interval=\d+ language=(?P<language>\d)) title=(?P<title>[0-9a-f]+)"
+                             r"interval=\d+)(?: language=(?P<language>\d))? title=(?P<title>[0-9a-f]+)"
                              r"(?: titles=(?P<fun>[0-9a-f]+),(?P<plain>[0-9a-f]+))?$", body)
             if not ready or started:
                 raise RuntimeError(f"bad or repeated {marker} ready line: {body}")
@@ -347,10 +351,10 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             elif ready.group(6) is not None:
                 titles = f" {ready['fun']} {ready['plain']}" if ready["fun"] else ""
                 lines.append(f"style {ready.group(6)}{titles}")
-            elif ready["language"] is not None:
-                lines.append(f"language {ready['language']}")
-            elif ready.group(5) != "-":
+            elif ready.group(5) not in (None, "-"):
                 lines += [f"open {item}" for item in ready.group(5).split(",")]
+            if ready["language"] is not None:  # after the "open" lines, which come first
+                lines.append(f"language {ready['language']}")
             continue
         if not started:
             continue
