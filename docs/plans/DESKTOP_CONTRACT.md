@@ -158,6 +158,13 @@ popup without a panel of its own.
   engine's keyboard grab takes keys only while a text input is active; keys it
   does not use go back through its virtual keyboard, which only the session's
   engine may create. An engine that exits releases the grab.
+- The grab gets the release of exactly the keys whose press it got, and the
+  modifiers only while a text input is active, the current ones at each
+  activation. When its session leaves the screen (a lock, another session)
+  the keys down in the grab are forgotten: the engine gets no release for
+  them, and none for keys pressed at the lock screen and released after the
+  unlock. Nothing the engine or an application sends while the session is
+  locked reaches the greeter or a text input.
 - The compositor activates the engine for the focused surface's enabled text
   input, except when its purpose is `password` or `pin` or its hints hold
   `hidden_text` or `sensitive_data`, and never on the greeter's socket or
