@@ -14,7 +14,6 @@
 #include <ok/arch/pci_window.hpp>
 #include <ok/core/types.hpp>
 
-#include <utility>
 
 namespace os::drivers::pci
 {
@@ -47,8 +46,11 @@ template <typename Read, typename Write>
             if (base >= first) return true;
             // In the MiB of its own slot: these drivers put it there, so it
             // fits that MiB, and the device may be running. It is not probed.
-            if (const u64 own = ok::arch::pci_driver_slot(slot); base >= own && base < own + ok::arch::pci_driver_slot_size)
-                continue;
+            const auto in_own_slot = [&](bool spare) {
+                const u64 own = ok::arch::pci_driver_slot(slot, spare);
+                return own && base >= own && base < own + ok::arch::pci_driver_slot_size;
+            };
+            if (in_own_slot(false) || in_own_slot(true)) continue;
             // A BAR is aligned to its size, which bounds how far it can reach.
             if (!overlaps(base, base & (~base + 1))) continue;
             write(u16{4}, command & ~u32{2});
@@ -105,16 +107,17 @@ template <typename Read, typename Write>
 // (modules/boot/driver_modules.cpp).
 inline constexpr auto window_covered = ok::StatusCode::no_space;
 
-// The check of a driver that is about to place its BARs, with the
-// selectors and accessors above.
+// The MiB in which a driver may place its BARs, with the selectors and
+// accessors above: the slot's own one, or its spare where the profile has one
+// and something else decodes the first. 0 on a profile without a PCI window.
 template <typename Read, typename Write>
-[[nodiscard]] ok::Status require_slot_window(ok::u8 &slot, ok::u8 &function, Read &&read, Write &&write)
+[[nodiscard]] ok::Result<ok::uptr> slot_window(ok::u8 &slot, ok::u8 &function, Read &&read, Write &&write)
 {
-    const ok::u64 window = ok::arch::pci_driver_slot(slot);
-    if (window == 0 || range_is_free(slot, function, window, ok::arch::pci_driver_slot_size, std::forward<Read>(read),
-                                     std::forward<Write>(write)))
-        return ok::Status::success();
-    return {window_covered, "another PCI device or PCIe configuration space covers this slot's driver window"};
+    const ok::uptr first = ok::arch::pci_driver_slot(slot);
+    if (!first) return first;
+    for (const ok::uptr window : {first, ok::arch::pci_driver_slot(slot, true)})
+        if (window && range_is_free(slot, function, window, ok::arch::pci_driver_slot_size, read, write)) return window;
+    return ok::Status{window_covered, "other PCI devices or PCIe configuration space cover this slot's driver windows"};
 }
 
 } // namespace os::drivers::pci

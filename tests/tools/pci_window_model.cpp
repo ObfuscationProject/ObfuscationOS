@@ -74,6 +74,14 @@ struct Bus
             if (functions.at(at).registers != one.registers) std::puts("registers not restored"), std::exit(1);
         return result;
     }
+    // Where slot 2's driver puts its BARs; 0 when it is refused.
+    u64 place()
+    {
+        const auto chosen = os::drivers::pci::slot_window(
+            slot, function, [&](u16 offset) { return read(offset); }, [&](u16 offset, u32 value) { write(offset, value); });
+        if (!chosen && chosen.status().code() != os::drivers::pci::window_covered) std::puts("wrong status"), std::exit(1);
+        return chosen ? chosen.value() : 0;
+    }
 };
 
 int failures;
@@ -157,6 +165,19 @@ int main()
         expect(!bus.free(), "Q35 configuration space over the window");
         host.registers[0x60 / 4] = 0xe0000000;
         expect(bus.free(), "Q35 configuration space switched off");
+    }
+    {
+        constexpr u64 spare = 0xf8200000;
+        auto bus = board();
+        expect(bus.place() == window, "the first window of a default PC");
+        Bus::bar(bus.functions[{3, 0}], 0, 0xe0000000, 0x10000000, 12);
+        expect(bus.place() == spare, "the second window beside a 256 MiB BAR");
+        // Slot 1 went there as well and may be running.
+        Bus::bar(bus.add(4, 0, 0x10441af4), 1, 0xf8400000, 0x1000);
+        bus.slot = 2;
+        expect(bus.place() == spare, "neighbours in the second window");
+        Bus::bar(bus.add(5, 0, 0x11111234), 0, 0xf8000000, 0x8000000, 8);
+        expect(bus.place() == 0, "both windows covered");
     }
     if (!failures) std::puts("OK_HOST pci_window=pass scope=model");
     return failures != 0;

@@ -24,11 +24,12 @@ class PciWindowTests(unittest.TestCase):
 
     def test_every_driver_that_places_bars_asks_first(self):
         placing = [path for path in (ROOT / 'drivers').rglob('*.[ch]pp')
-                   if 'pci_driver_slot(slot_)' in path.read_text()]
+                   if 'next = window.value();' in path.read_text()]
         self.assertEqual(len(placing), 5)
         for path in placing:
             text = path.read_text()
-            self.assertLess(text.index('require_slot_window('), text.index('pci_driver_slot(slot_)'), path)
+            self.assertLess(text.index('slot_window('), text.index('next = window.value();'), path)
+            self.assertNotIn('pci_driver_slot(slot_', text, path)
 
 
 if __name__ == '__main__':
