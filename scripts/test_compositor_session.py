@@ -242,14 +242,18 @@ def seat(peer: Guest, client: int) -> dict:
     peer.client("last", peer.user_uid, display)
     window(peer, "last", "w", (400, 300), ONE)
     peer.ctl("LOCK id=9")
+    # seatd may count a compositor that PID1 ended as forced: the kernel closes
+    # the descriptors of an exiting process a moment before it is gone.
+    asked = r"OKSEAT1 STATUS active=(\d+) [^\n]*forced=(\d+)"
+    forced = peer.run("/bin/seatctl status", asked).group(2)
     peer.act()
     began = time.monotonic()
     peer.line("run /bin/seatctl revoke")
     peer.wait(r"OK_COMPOSITOR seat=released reason=disable\n", "the lease released for seatd")
     peer.wait(r"OKSEAT1 OK", "seatd's answer")
     released = time.monotonic() - began
-    status = peer.run("/bin/seatctl status", r"OKSEAT1 STATUS active=(\d+) [^\n]*forced=(\d+)")
-    if status.groups() != ("0", "0"):
+    status = peer.run("/bin/seatctl status", asked)
+    if status.groups() != ("0", forced):
         raise AssertionError(f"the seat after revoke: {status.group(0)}")
     peer.run(f"/bin/seatctl switch {client}", r"OK_COMPOSITOR seat=enabled grant=\d+ generation=\d+\n")
     peer.wait(r"shown=greeter id=0\n", "the greeter, not the session")
