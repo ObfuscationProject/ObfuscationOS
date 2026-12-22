@@ -17,11 +17,18 @@
 #define COMP_EV_SYN 0u
 #define COMP_EV_KEY 1u
 #define COMP_EV_REL 2u
+#define COMP_EV_ABS 3u
 #define COMP_SYN_REPORT 0u
 #define COMP_REL_X 0u
 #define COMP_REL_Y 1u
 #define COMP_REL_WHEEL 8u
+#define COMP_ABS_X 0u
+#define COMP_ABS_Y 1u
 #define COMP_BTN_MISC 0x100u
+#define COMP_BTN_LEFT 0x110u
+#define COMP_BTN_DIGI 0x140u  /* pen and touch tools: 0x140 to 0x14f */
+#define COMP_BTN_TOUCH 0x14au
+#define COMP_BTN_WHEEL 0x150u
 
 #define FRAME_DIGEST_INIT 0x811c9dc5u
 

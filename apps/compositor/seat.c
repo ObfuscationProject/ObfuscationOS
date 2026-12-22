@@ -8,13 +8,15 @@
  * xkb_state follows every key and wl_keyboard.modifiers carries its
  * serialized masks. Keys go to the focused toplevel; clients repeat them
  * themselves from wl_keyboard.repeat_info.
- * Pointer: relative motion, the wheel and buttons, applied at SYN_REPORT; the
- * pointer starts at the output's centre and is clamped to it. A click
+ * Pointer: relative and absolute motion (a tablet's position scaled from its
+ * axes' ranges to the output), the wheel and buttons, applied per device at
+ * SYN_REPORT (pointer_frame.h); every device moves the one pointer, which
+ * starts at the output's centre and is clamped to it. A click
  * focuses and raises a toplevel and dismisses popups it misses. A server-side
  * frame's title bar moves its window, its bottom-right corner resizes it and
  * its close box sends xdg_toplevel.close. The cursor is the client's
  * wl_pointer.set_cursor surface over its windows, else the built-in arrow.
- * Absolute devices (tablets) and touch are not routed yet.
+ * Touch is not routed.
  */
 #define _GNU_SOURCE
 #include <errno.h>
@@ -502,55 +504,92 @@ static wl_fixed_t clamp_fixed(wl_fixed_t value, uint32_t limit)
     return value > maximum ? maximum : value;
 }
 
-static void pointer_frame(struct comp_server *server, uint32_t time_ms)
+/* Moves the pointer to an output position. */
+static void pointer_move(struct comp_server *server, wl_fixed_t x, wl_fixed_t y, uint32_t time_ms)
 {
     struct comp_seat *seat = &server->seat;
-    if (seat->pending_dx || seat->pending_dy) {
-        seat->pointer_x = clamp_fixed(seat->pointer_x + wl_fixed_from_int(seat->pending_dx), server->width);
-        seat->pointer_y = clamp_fixed(seat->pointer_y + wl_fixed_from_int(seat->pending_dy), server->height);
-        seat->pending_dx = seat->pending_dy = 0;
-        server->cursor_changed = 1;
-        comp_schedule_repaint(server);
-        if (seat->grab != COMP_GRAB_NONE)
-            grab_motion(server);
-        else
-            comp_seat_pointer_update(server, time_ms);
-    }
-    if (seat->pending_wheel && seat->pointer_focus && seat->grab == COMP_GRAB_NONE) {
-        struct wl_resource *pointer;
-        wl_resource_for_each(pointer, &seat->pointers)
-        {
-            if (same_client(pointer, seat->pointer_focus)) {
-                /* One wheel detent scrolls ten units, as libinput's default. */
-                wl_pointer_send_axis(pointer, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL,
-                                     wl_fixed_from_int(-10 * seat->pending_wheel));
-                pointer_send_frame(pointer);
-            }
+    x = clamp_fixed(x, server->width);
+    y = clamp_fixed(y, server->height);
+    if (x == seat->pointer_x && y == seat->pointer_y)
+        return;
+    seat->pointer_x = x;
+    seat->pointer_y = y;
+    server->cursor_changed = 1;
+    comp_schedule_repaint(server);
+    if (seat->grab != COMP_GRAB_NONE)
+        grab_motion(server);
+    else
+        comp_seat_pointer_update(server, time_ms);
+}
+
+static void pointer_wheel(struct comp_server *server, uint32_t time_ms, int32_t detents)
+{
+    struct comp_seat *seat = &server->seat;
+    if (!seat->pointer_focus || seat->grab != COMP_GRAB_NONE)
+        return;
+    struct wl_resource *pointer;
+    wl_resource_for_each(pointer, &seat->pointers)
+    {
+        if (same_client(pointer, seat->pointer_focus)) {
+            /* One wheel detent scrolls ten units, as libinput's default. */
+            wl_pointer_send_axis(pointer, time_ms, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-10 * detents));
+            pointer_send_frame(pointer);
         }
     }
-    seat->pending_wheel = 0;
+}
+
+/* Applies a device's frame: position, relative motion, buttons, wheel. */
+static void pointer_frame(struct comp_server *server, struct comp_pointer_frame *pending, uint32_t time_ms)
+{
+    struct comp_seat *seat = &server->seat;
+    const struct comp_pointer_frame frame = *pending;
+    memset(pending, 0, sizeof(*pending));
+    if (frame.has_abs[0] || frame.has_abs[1] || frame.dx || frame.dy)
+        pointer_move(server, (frame.has_abs[0] ? frame.abs[0] : seat->pointer_x) + wl_fixed_from_int(frame.dx),
+                     (frame.has_abs[1] ? frame.abs[1] : seat->pointer_y) + wl_fixed_from_int(frame.dy), time_ms);
+    for (unsigned index = 0; index < frame.buttons; ++index)
+        pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+    if (frame.wheel)
+        pointer_wheel(server, time_ms, frame.wheel);
 }
 
 void comp_seat_input(struct comp_server *server, unsigned device, uint32_t type, uint32_t code, int32_t value,
                      uint64_t timestamp_ns)
 {
-    (void)device;
-    struct comp_seat *seat = &server->seat;
+    if (device >= COMP_MAX_DEVICES)
+        return;
+    struct comp_pointer_frame *pending = &server->seat.pending[device];
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
     if (type == COMP_EV_KEY) {
-        if (code >= COMP_BTN_MISC && code < 0x160u)
-            pointer_button(server, time_ms, code, value);
-        else
+        if (code < COMP_BTN_MISC || code >= 0x160u) {
             keyboard_key(server, time_ms, code, value);
+            return;
+        }
+        /* A digitizer's contact is the primary button; its tool codes (pen,
+         * finger) say what is near and press nothing. */
+        if (code == COMP_BTN_TOUCH)
+            code = COMP_BTN_LEFT;
+        else if (code >= COMP_BTN_DIGI && code < COMP_BTN_WHEEL)
+            return;
+        if (!comp_frame_button(pending, code, value)) {
+            pointer_frame(server, pending, time_ms);
+            comp_frame_button(pending, code, value);
+        }
     } else if (type == COMP_EV_REL) {
         if (code == COMP_REL_X)
-            seat->pending_dx += value;
+            pending->dx += value;
         else if (code == COMP_REL_Y)
-            seat->pending_dy += value;
+            pending->dy += value;
         else if (code == COMP_REL_WHEEL)
-            seat->pending_wheel += value;
+            pending->wheel += value;
+    } else if (type == COMP_EV_ABS && code <= COMP_ABS_Y) {
+        const struct comp_abs_axis *axis = &server->device_axes[device][code];
+        if (axis->minimum >= axis->maximum)
+            return; /* no known range: the position means nothing */
+        pending->abs[code] = comp_abs_scale(axis, value, code == COMP_ABS_X ? server->width : server->height);
+        pending->has_abs[code] = 1;
     } else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT) {
-        pointer_frame(server, time_ms);
+        pointer_frame(server, pending, time_ms);
     }
 }
 

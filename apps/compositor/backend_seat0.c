@@ -82,6 +82,26 @@ static int input_event(int fd, uint32_t mask, void *data)
     }
 }
 
+/* The X and Y ranges of an absolute device; an axis without one is ignored. */
+static void read_axes(struct comp_server *server, unsigned device, int fd)
+{
+    for (uint32_t code = 0; code < 2; ++code) {
+        struct ok_input_axis_info axis;
+        memset(&axis, 0, sizeof(axis));
+        axis.size = sizeof(axis);
+        axis.axis = code == 0 ? OK_INPUT_ABS_X : OK_INPUT_ABS_Y;
+        if (ioctl(fd, OK_INPUT_IOC_GET_AXIS, &axis) != 0) {
+            comp_log("OK_COMPOSITOR axis device=%s code=%u state=unknown errno=%d\n", server->device_names[device], code,
+                     errno);
+            continue;
+        }
+        server->device_axes[device][code].minimum = axis.minimum;
+        server->device_axes[device][code].maximum = axis.maximum;
+        comp_log("OK_COMPOSITOR axis device=%s code=%u minimum=%d maximum=%d\n", server->device_names[device], code,
+                 axis.minimum, axis.maximum);
+    }
+}
+
 static int open_display(struct comp_server *server)
 {
     for (unsigned index = 0; index < OK_DISPLAY_MAX_DEVICES; ++index) {
@@ -150,7 +170,7 @@ int backend_open(struct comp_server *server)
     seat0.sources[seat0.source_count++] = display_source;
     char nodes[OK_INPUT_MAX_DEVICES][24];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
-    for (unsigned index = 0; index < OK_INPUT_MAX_DEVICES && seat0.inputs < 8; ++index) {
+    for (unsigned index = 0; index < OK_INPUT_MAX_DEVICES && seat0.inputs < COMP_MAX_DEVICES; ++index) {
         char node[24];
         snprintf(node, sizeof(node), "/dev/input/event%u", index);
         int fd = open(node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
@@ -169,6 +189,8 @@ int backend_open(struct comp_server *server)
         info.name[OK_INPUT_DEVICE_NAME_CAPACITY - 1] = '\0';
         snprintf(server->device_names[seat0.inputs], sizeof(server->device_names[0]), "%s", info.name);
         memcpy(nodes[seat0.inputs], node, sizeof(node));
+        if (info.capabilities & (1u << OK_INPUT_TYPE_ABS))
+            read_axes(server, seat0.inputs, fd);
         capabilities[seat0.inputs] = info.capabilities;
         seat0.input_fds[seat0.inputs++] = fd;
     }

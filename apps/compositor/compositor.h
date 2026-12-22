@@ -24,6 +24,7 @@
 
 #include "backend.h"
 #include "frame_digest.h"
+#include "pointer_frame.h"
 
 struct comp_server;
 struct xkb_context;
@@ -37,6 +38,9 @@ struct xkb_state;
 #define COMP_TITLE_FOCUSED 0x003a6ea5u
 #define COMP_TITLE_UNFOCUSED 0x00606060u
 #define COMP_BORDER_COLOUR 0x00202020u
+
+/* Input devices the compositor reads (OK_INPUT_MAX_DEVICES). */
+#define COMP_MAX_DEVICES 8
 
 enum comp_role {
     COMP_ROLE_NONE,
@@ -128,8 +132,7 @@ struct comp_seat {
     struct comp_surface *keyboard_focus;
     struct comp_surface *pointer_focus;
     wl_fixed_t pointer_x, pointer_y; /* output coordinates */
-    int32_t pending_dx, pending_dy;
-    int32_t pending_wheel;
+    struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
     uint32_t buttons_down;
     uint32_t last_button_serial;
     /* XKB: the keymap every keyboard gets, and the seat's state. */
@@ -168,7 +171,8 @@ struct comp_server {
     pixman_image_t *scene;
     uint32_t background;
     unsigned device_count;
-    char device_names[8][32];
+    char device_names[COMP_MAX_DEVICES][32];
+    struct comp_abs_axis device_axes[COMP_MAX_DEVICES][2]; /* X and Y of absolute devices */
     const char *xkb_root;
     /* Scene. */
     struct wl_list surfaces;

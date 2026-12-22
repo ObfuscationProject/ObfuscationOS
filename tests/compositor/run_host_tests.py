@@ -18,6 +18,11 @@ the xkeyboard-config subset, then runs:
   grow        compositor -> wlgrow: an unsealed pool grown twice (the third
               size no multiple of the page) with wl_shm_pool.resize, which
               libwayland's server follows with mremap; patterns D, E and F;
+  tablet      an absolute device next to the relative mouse: every position
+              hits the pixel its value scales to (the marker's pointer and
+              the arrow in the dumped frame), a button reported before the
+              position of its frame lands at that position, the wheel, and
+              relative motion continuing from the tablet's position;
   revocation  a revoked lease: the compositor stops with status 3 and
               reports release=revoked;
   musl        (with --musl-x86_64) the session and grow scenarios again with
@@ -249,6 +254,74 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
     return {"window": window, "frames": frames, "pool_sizes": sizes}
 
 
+def tablet_value(pixel: int, extent: int) -> int:
+    """The smallest value of a 0..32767 axis that lands in `pixel`."""
+    return -(-pixel * 32768 // extent)
+
+
+def arrow_tip(path: Path, x: int, y: int) -> None:
+    """The built-in arrow with its hot spot (1,1) at (x, y): its tip is black
+    and the pixels above and left of the tip are not."""
+    image = dump_image(path)
+    x, y = x - 1, y - 1
+    if image.at(x, y) != (0, 0, 0):
+        raise AssertionError(f"{path.name}: no cursor tip at {x},{y}: {image.at(x, y)}")
+    for ox, oy in ((-1, 0), (0, -1)):
+        if x + ox >= 0 and y + oy >= 0 and image.at(x + ox, y + oy) == (0, 0, 0):
+            raise AssertionError(f"{path.name}: the cursor starts before {x},{y}")
+
+
+def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
+    session = Session(work, compositor, client)
+    points = {}
+
+    def pointer_at(x: int, y: int) -> int:
+        frame = session.until(rf"OK_COMPOSITOR frame=\d+ sequence=(\d+) [^\n]* pointer={x},{y}\n")
+        return int(frame.group(1))
+
+    def move(x: int, y: int) -> None:
+        session.send(f"abs {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])}")
+
+    try:
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A size=\d+x\d+ digest=0x[0-9a-f]{8}\n")
+        mapped = session.until(MAPPED.pattern + r"\n")
+        left, top = int(mapped.group(3)), int(mapped.group(4))
+        # Outside the window, where the compositor's own arrow shows.
+        for x, y in ((1, 1), (37, 411), (639, 1), (1, 479), (639, 479), (100, 37)):
+            move(x, y)
+            points[f"{x},{y}"] = pointer_at(x, y)
+        # One frame with the button first: the press lands in the window.
+        x, y = left + 41, top + 57
+        session.send(f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272 1")
+        session.until(rf"OK_COMPOSITOR input=button code=272 state=1 focus=\d+ x={x} y={y}\n")
+        session.until(r"OK_WL_CLIENT pointer=enter x=41 y=57")
+        session.until(r"OK_WL_CLIENT button=272 state=1")
+        session.send(f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272 0")
+        session.until(r"OK_WL_CLIENT button=272 state=0")
+        session.send("abswheel -1")
+        session.until(r"OK_WL_CLIENT axis=0 value=10")
+        # The relative mouse goes on from there, then the tablet takes over again.
+        session.send("rel -3 9")
+        session.until(r"OK_WL_CLIENT pointer=motion x=38 y=66")
+        move(left + 5, top + 6)
+        session.until(r"OK_WL_CLIENT pointer=motion x=5 y=6")
+        # A digitizer's contact is the primary button, its tool codes nothing.
+        presses = session.text().count("OK_WL_CLIENT button=272 state=1")
+        session.send("button 325 1", "button 330 1", "button 330 0", "button 325 0")
+        session.until(rf"(?s)(?:OK_WL_CLIENT button=272 state=1.*){{{presses + 1}}}OK_WL_CLIENT button=272 state=0")
+        if "button=325" in session.text() or "button=330" in session.text():
+            raise AssertionError("a digitizer tool code reached the client")
+        session.send("revoke")  # wlprobe leaves on KEY_ESC only after its features
+        session.until(r"OK_COMPOSITOR exit=\S+ client_exit=\S+ frames=\d+\n")
+    finally:
+        code = session.finish()
+    if code != 3:
+        raise AssertionError(f"the compositor exited {code}, expected 3")
+    for name, sequence in points.items():
+        arrow_tip(work / "dump" / f"frame-{sequence}.ppm", *map(int, name.split(",")))
+    return {"points": points}
+
+
 def scenario_revocation(work: Path, compositor: Path, client: Path) -> dict:
     session = Session(work, compositor, client)
     try:
@@ -292,6 +365,7 @@ def main() -> int:
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
+        result["results"]["tablet"] = scenario_tablet(out / "tablet", compositor, bin_dir / "wlprobe")
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
         if args.musl_x86_64:
             from build_compositor import admit

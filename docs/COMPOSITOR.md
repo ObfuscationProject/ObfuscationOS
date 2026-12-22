@@ -90,8 +90,16 @@ Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at
 install, and they are not staged) and sent to every keyboard as a memfd.
-Pointer: relative devices and the wheel; absolute devices (tablets) are not
-routed. Markers are listed in `apps/compositor/main.c`.
+Pointer: every pointing device moves the one pointer. Relative devices (mice)
+add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
+ABS_X and ABS_Y axes, read with `OK_INPUT_IOC_GET_AXIS` when the device is
+opened, onto the output: value v of [min, max] is the position
+(v - min) * extent / (max - min + 1), so every pixel is reachable and
+max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
+does not tell is reported (`axis device=... state=unknown`) and its absolute
+events are ignored. Events apply per device at SYN_REPORT: position first, then
+buttons, then the wheel, whatever order the device sent them in. Clients see
+ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):
 
@@ -229,7 +237,7 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
    greeter and the panel, against WT3.5's `seatd` and `sessiond`; then
    `modules/system-gui` stops at boot.
 3. Compositor breadth: input regions, `wl_data_device_manager` (clipboard),
-   text input, absolute pointers and touch, `wl_output` hot plug and several
+   text input, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
 4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake

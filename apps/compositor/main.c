@@ -18,6 +18,7 @@
  *   OK_COMPOSITOR seat lease=pass generation=G display=NAME node=PATH mode=WxH pitch=P refresh_mhz=R inputs=N
  *   OK_COMPOSITOR keymap=xkb_v1 size=N digest=0x... keys=K root=DIR layout=L
  *   OK_COMPOSITOR input index=I device=NAME node=PATH capabilities=0xC
+ *   OK_COMPOSITOR axis device=NAME code=0|1 minimum=A maximum=B | axis device=NAME code=C state=unknown errno=E
  *   OK_COMPOSITOR ready socket=PATH output=NAME mode=WxH devices=N
  *   OK_COMPOSITOR client=spawned pid=P
  *   OK_COMPOSITOR toplevel=mapped surface=S title=T app_id=A x=X y=Y width=W height=H decoration=server|client
