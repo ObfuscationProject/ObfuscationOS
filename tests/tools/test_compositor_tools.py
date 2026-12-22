@@ -3,6 +3,7 @@ ports descriptors, and the guest harness's digest, frame and screendump checks.
 No guest, cross compiler or archive is needed here; the hosted model test is
 tests/compositor/run_host_tests.py and the guest gate scripts/test_compositor.py."""
 
+import argparse
 import hashlib
 import importlib
 import importlib.util
@@ -17,6 +18,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
 import build_compositor  # noqa: E402
 import ports  # noqa: E402
+import stage_rootfs  # noqa: E402
 
 spec = importlib.util.spec_from_file_location("compositor_harness", ROOT / "scripts/test_compositor.py")
 harness = importlib.util.module_from_spec(spec)
@@ -205,7 +207,7 @@ class XkbTests(unittest.TestCase):
         self.assertNotIn("HAVE_MMAP", text)  # read, not mapped: no fstat of boot-archive files
 
     def test_the_staged_subset_fits_the_boot_archive(self):
-        # 128 RAM nodes: the rescue root, the programs, the subset and its directories.
+        # tools/mkarchive.py's MAX_ENTRIES, shared with the rescue root and the programs.
         directories = {str(Path(p).parent) for p in build_compositor.STAGED_XKB}
         self.assertEqual(len(build_compositor.STAGED_XKB), 27)
         self.assertLessEqual(len(build_compositor.STAGED_XKB) + len(directories) + 4, 40)
@@ -265,6 +267,23 @@ class AdmissionTests(unittest.TestCase):
         root = self.build_tree()
         pin = hashlib.sha256((root / "manifest.json").read_bytes()).hexdigest()
         self.assertEqual(build_compositor.admit(root, pin, "x86_64", "debug")["name"], "compositor")
+
+    def test_the_full_root_carries_the_keymap_sources(self):
+        # The compositor refuses to start without /usr/share/X11/xkb.
+        build = self.build_tree()
+        with tempfile.TemporaryDirectory() as directory:
+            out = Path(directory)
+            (out / "bin").mkdir()
+            objcopy = out / "objcopy"
+            objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
+            objcopy.chmod(0o755)
+            args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy=objcopy)
+            stage_rootfs.stage_desktop(out, args, {"compositor": {}, "desktop": None})
+            for relative in build_compositor.STAGED_XKB:
+                staged = out / "usr/share/X11/xkb" / relative
+                self.assertEqual(staged.read_text(), f"// {relative}\n")
+                self.assertEqual(staged.stat().st_mode & 0o7777, 0o644)
+            self.assertEqual((out / "usr/share/X11").stat().st_mode & 0o7777, 0o755)
 
     def test_refusals(self):
         root = self.build_tree()
