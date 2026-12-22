@@ -6,6 +6,11 @@ import stat
 import struct
 from pathlib import Path
 
+# The kernel's max_ram_nodes - ram_runtime_reserve (ok/fs/vfs.hpp): a larger
+# archive is refused at boot, so that userland keeps RAM nodes for sockets and
+# runtime directories.
+MAX_ENTRIES = 256
+
 
 def pack(root: Path) -> bytes:
     try:
@@ -15,6 +20,8 @@ def pack(root: Path) -> bytes:
     if not directory:
         raise ValueError(f"archive root is not an existing directory: {root}")
     entries = sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix())
+    if len(entries) > MAX_ENTRIES:
+        raise ValueError(f"archive has {len(entries)} entries; the kernel admits {MAX_ENTRIES}")
     output = bytearray(struct.pack("<4sIII", b"OKAR", 1, len(entries), 0))
     for entry in entries:
         host_mode = entry.lstat().st_mode

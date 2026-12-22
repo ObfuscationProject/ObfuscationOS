@@ -25,11 +25,9 @@ toolkit.
 ```
 
 Every program is a static Linux-personality musl executable; the compositor
-holds the seat0 lease. On the durable (ext4) root the compositor needs
-`--runtime-dir` under `/run`: the kernel creates AF_UNIX pathname sockets
-only in its RAM namespace, which `/run` is and the ext4 `/tmp` is not (the
-compositor's default `/tmp/wayland-runtime` works on the boot-archive root
-only).
+holds the seat0 lease. The compositor's runtime directory is `/run/wayland`
+by default (`--runtime-dir`): `/run` is in the kernel's RAM namespace on the
+ext4 root and on the boot-archive root, so its sockets never outlive a boot.
 
 ## okgui (lib/gui)
 
@@ -180,14 +178,10 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 
 ## Notes for the compositor
 
-- On the durable root the compositor's default `--runtime-dir
-  /tmp/wayland-runtime` lies on ext4. With kernel
-  `fix/ext4-names-and-sockets` a socket binds there; without it bind fails.
-  Either way the runtime directory belongs under `/run` (the RAM namespace,
-  like Linux's `$XDG_RUNTIME_DIR` on tmpfs): the default should become
-  `/run/wayland` or `$XDG_RUNTIME_DIR`. The desktop gate passes
-  `--runtime-dir /run/wayland`, and for the file manager's session
-  `/tmp/wayland-ext4` to exercise sockets on ext4.
+- The runtime directory belongs under `/run` (the RAM namespace, like
+  Linux's `$XDG_RUNTIME_DIR` on tmpfs), so the compositor's default is
+  `/run/wayland`. The desktop gate passes `--runtime-dir /tmp/wayland-ext4`
+  for the file manager's session to exercise sockets on ext4.
 - Window titles carry display names with spaces and UTF-8 (for example
   "Text Editor", "文本编辑器"); the compositor's `toplevel=mapped title=...`
   marker prints them as they are, so its readers match up to ` app_id=`.

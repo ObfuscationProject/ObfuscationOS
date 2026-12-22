@@ -8,9 +8,10 @@
  * `app` (plain by default, the name fields are the opt-in fun names),
  * `platform` (a proper name shown in every mode; the plain fields describe
  * it) or `reserved` (a platform name with no code yet).
- * Settings: GUI_SETTINGS (or $OKGUI_SETTINGS), `key = value` lines:
- * `names = plain|fun` (plain by default) and `locale = zh|en` (else $LANG:
- * zh* is zh, anything else en).
+ * Settings: GUI_SETTINGS, then the user's own file ($HOME/.config/okgui/
+ * settings.conf, unless root), or $OKGUI_SETTINGS alone; `key = value` lines:
+ * `names = plain|fun` (plain by default), `locale = zh|en` (else $LANG:
+ * zh* is zh, anything else en) and `wallpaper = NAME` (wallpaper.c).
  */
 #include "gui.h"
 
@@ -19,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 #define MAX_ENTRIES 48
 #define FIELD 96
@@ -136,28 +138,44 @@ void gui_names_configure(gui_name_style style, gui_locale locale)
     names.loaded = 1;
 }
 
+/* One settings file over the values so far; a malformed file changes nothing. */
+static int read_settings(const char *path, gui_name_style *style, gui_locale *locale, int *locale_set)
+{
+    char *data = NULL;
+    size_t length = 0;
+    int error = gui_read_file(path, 4096, &data, &length);
+    if (error)
+        return error;
+    gui_name_style next_style = *style;
+    gui_locale next_locale = *locale;
+    int next_set = 0;
+    if (!gui_settings_parse(data, &next_style, &next_locale, &next_set)) {
+        *style = next_style;
+        if (next_set) {
+            *locale = next_locale;
+            *locale_set = 1;
+        }
+    }
+    free(data);
+    return 0;
+}
+
 int gui_names_load(const char *registry, const char *settings)
 {
     const char *registry_path = registry ? registry : getenv("OKGUI_NAMES");
-    const char *settings_path = settings ? settings : getenv("OKGUI_SETTINGS");
     char *data = NULL;
     size_t length = 0;
     gui_name_style style = GUI_NAMES_PLAIN;
     const char *lang = getenv("LANG");
-    gui_locale locale = lang && !strncmp(lang, "zh", 2) ? GUI_LOCALE_ZH : GUI_LOCALE_EN;
+    gui_locale locale = GUI_LOCALE_EN;
     int locale_set = 0, error = 0;
-    if (!gui_read_file(settings_path ? settings_path : GUI_SETTINGS, 4096, &data, &length)) {
-        gui_name_style parsed_style = style;
-        gui_locale parsed_locale = locale;
-        if (!gui_settings_parse(data, &parsed_style, &parsed_locale, &locale_set)) {
-            style = parsed_style;
-            if (locale_set)
-                locale = parsed_locale;
-        }
-        free(data);
-    }
+    if (settings)
+        read_settings(settings, &style, &locale, &locale_set);
+    else
+        gui_settings_read(&style, &locale, &locale_set);
+    if (!locale_set)
+        locale = lang && !strncmp(lang, "zh", 2) ? GUI_LOCALE_ZH : GUI_LOCALE_EN;
     gui_names_configure(style, locale);
-    data = NULL;
     error = gui_read_file(registry_path ? registry_path : GUI_NAMES_REGISTRY, 65536, &data, &length);
     if (!error && gui_names_parse(data))
         error = EINVAL;
@@ -216,10 +234,24 @@ const char *gui_names_id(int index)
 gui_name_style gui_names_style(void) { return names.style; }
 gui_locale gui_names_locale(void) { return names.locale; }
 
+const char *gui_text(const char *en, const char *zh)
+{
+    if (!names.loaded)
+        gui_names_load(NULL, NULL);
+    return names.locale == GUI_LOCALE_ZH ? zh : en;
+}
+
 const char *gui_settings_path(void)
 {
-    const char *path = getenv("OKGUI_SETTINGS");
-    return path ? path : GUI_SETTINGS;
+    static char own[512];
+    const char *path = getenv("OKGUI_SETTINGS"), *home = getenv("HOME");
+    if (path)
+        return path;
+    /* Root administers the system's file; anyone else has a file of their own. */
+    if (geteuid() == 0 || !home || home[0] != '/' ||
+        snprintf(own, sizeof(own), "%s/.config/okgui/settings.conf", home) >= (int)sizeof(own))
+        return GUI_SETTINGS;
+    return own;
 }
 
 int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set)
@@ -227,36 +259,124 @@ int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set
     *style = GUI_NAMES_PLAIN;
     *locale = GUI_LOCALE_EN;
     *locale_set = 0;
-    char *data = NULL;
-    size_t length = 0;
-    int error = gui_read_file(gui_settings_path(), 4096, &data, &length);
-    if (!error) {
-        gui_settings_parse(data, style, locale, locale_set);
-        free(data);
-    }
-    return error;
+    const char *path = gui_settings_path();
+    int layered = strcmp(path, GUI_SETTINGS) != 0 && !getenv("OKGUI_SETTINGS");
+    int system = layered ? read_settings(GUI_SETTINGS, style, locale, locale_set) : ENOENT;
+    int error = read_settings(path, style, locale, locale_set);
+    return error && system ? error : 0;
 }
 
-static int make_parent(const char *path)
+/* The value of `key` in settings text (the last line wins), or 0. */
+static int setting(const char *text, const char *key, char *value, size_t capacity)
+{
+    int found = 0;
+    for (const char *line = text; line && *line; line = strchr(line, '\n'), line = line ? line + 1 : NULL) {
+        char copy[160];
+        size_t length = strcspn(line, "\n");
+        snprintf(copy, sizeof(copy), "%.*s", (int)(length < sizeof(copy) - 1 ? length : sizeof(copy) - 1), line);
+        char *body = trim(copy), *equals = strchr(body, '=');
+        if (*body == '#' || !equals)
+            continue;
+        *equals = 0;
+        if (!strcmp(trim(body), key)) {
+            snprintf(value, capacity, "%s", trim(equals + 1));
+            found = 1;
+        }
+    }
+    return found;
+}
+
+int gui_settings_get(const char *key, char *value, size_t capacity)
+{
+    const char *paths[2] = {gui_settings_path(), GUI_SETTINGS};
+    int count = getenv("OKGUI_SETTINGS") ? 1 : 2;
+    for (int index = 0; index < count; ++index) {
+        char *data = NULL;
+        size_t length = 0;
+        if (gui_read_file(paths[index], 4096, &data, &length))
+            continue;
+        int found = setting(data, key, value, capacity);
+        free(data);
+        if (found)
+            return 1;
+    }
+    return 0;
+}
+
+static int make_parents(const char *path)
 {
     char directory[512];
     snprintf(directory, sizeof(directory), "%s", path);
-    char *slash = strrchr(directory, '/');
-    if (!slash || slash == directory)
+    char *last = strrchr(directory, '/');
+    if (!last || last == directory)
         return 0;
-    *slash = 0;
-    if (mkdir(directory, 0755) == 0)
-        return gui_sync_parent(directory);
-    return errno == EEXIST ? 0 : errno;
+    *last = 0;
+    for (char *slash = directory + 1;; ++slash) {
+        slash += strcspn(slash, "/");
+        char kept = *slash;
+        *slash = 0;
+        if (mkdir(directory, 0755) == 0) {
+            int error = gui_sync_parent(directory);
+            if (error)
+                return error;
+        } else if (errno != EEXIST) {
+            /* An ancestor this user may not write or even name: only a
+             * missing last directory is an error. */
+            struct stat status;
+            if (stat(directory, &status))
+                return errno;
+        }
+        if (!kept)
+            return 0;
+        *slash = kept;
+    }
+}
+
+int gui_settings_set(const char *const *keys, const char *const *values, int count)
+{
+    const char *path = gui_settings_path();
+    char *old = NULL, text[4096];
+    size_t length = 0, used = 0;
+    int error = gui_read_file(path, sizeof(text) - 512, &old, &length);
+    if (error && error != ENOENT)
+        return error;
+    if (error)
+        used = (size_t)snprintf(text, sizeof(text), "# okgui settings (docs/NAMING.md)\n");
+    /* Every line that does not set one of the keys stays as it is. */
+    for (const char *line = old; line && *line;) {
+        size_t size = strcspn(line, "\n");
+        char copy[160];
+        snprintf(copy, sizeof(copy), "%.*s", (int)(size < sizeof(copy) - 1 ? size : sizeof(copy) - 1), line);
+        char *body = trim(copy), *equals = strchr(body, '=');
+        int replaced = 0;
+        if (*body != '#' && equals) {
+            *equals = 0;
+            for (int index = 0; index < count; ++index)
+                replaced |= !strcmp(trim(body), keys[index]);
+        }
+        if (!replaced) {
+            memcpy(text + used, line, size);
+            used += size;
+            text[used++] = '\n';
+        }
+        line += size + (line[size] == '\n');
+    }
+    free(old);
+    for (int index = 0; index < count; ++index)
+        if (values[index]) {
+            int wrote = snprintf(text + used, sizeof(text) - used, "%s = %s\n", keys[index], values[index]);
+            if (wrote < 0 || (size_t)wrote >= sizeof(text) - used)
+                return EFBIG;
+            used += (size_t)wrote;
+        }
+    error = make_parents(path);
+    return error ? error : gui_durable_write(path, text, used);
 }
 
 int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale)
 {
-    char text[128];
-    int used = snprintf(text, sizeof(text), "# okgui settings (docs/NAMING.md)\nnames = %s\n%s%s%s",
-                        style == GUI_NAMES_PLAIN ? "plain" : "fun", locale_set ? "locale = " : "",
-                        locale_set ? (locale == GUI_LOCALE_ZH ? "zh" : "en") : "", locale_set ? "\n" : "");
-    const char *path = gui_settings_path();
-    int error = make_parent(path);
-    return error ? error : gui_durable_write(path, text, (size_t)used);
+    const char *const keys[] = {"names", "locale"};
+    const char *const values[] = {style == GUI_NAMES_PLAIN ? "plain" : "fun",
+                                  !locale_set ? NULL : locale == GUI_LOCALE_ZH ? "zh" : "en"};
+    return gui_settings_set(keys, values, 2);
 }

@@ -39,10 +39,26 @@ static uint32_t colour(uint8_t index, int foreground, int bold)
     return palette[index & 15];
 }
 
-void term_view_draw(const term_view *view, const vt *term, int scrollback, gui_canvas *canvas, const char *title)
+void term_view_cell(const term_view *view, int x, int y, int *row, int *cell, int *edge)
+{
+    x -= GUI_CONTENT_X + TERM_PAD;
+    y -= TERM_HEADER + TERM_PAD;
+    *row = y < 0 ? -1 : y / view->cell_height;
+    *cell = x < 0 ? 0 : x / view->cell_width;
+    *edge = x < 0 ? 0 : (x + view->cell_width / 2) / view->cell_width;
+    if (*cell >= view->cols)
+        *cell = view->cols - 1;
+    if (*edge > view->cols)
+        *edge = view->cols;
+}
+
+void term_view_draw(const term_view *view, const vt *term, int scrollback, const term_select *select,
+                    gui_canvas *canvas, const char *title)
 {
     int origin_x = GUI_CONTENT_X + TERM_PAD, origin_y = TERM_HEADER + TERM_PAD;
     gui_fill(canvas, 0, TERM_HEADER, view->width, view->height - TERM_HEADER, DEFAULT_BG);
+    int back = scrollback > term->history_count ? term->history_count : scrollback > 0 ? scrollback : 0;
+    long long first_line = (long long)term->history_total - back;
     int show_cursor = term->cursor_visible && scrollback == 0;
     for (int row = 0; row < view->rows && row < term->rows; ++row) {
         int y = origin_y + row * view->cell_height;
@@ -58,6 +74,10 @@ void term_view_draw(const term_view *view, const vt *term, int scrollback, gui_c
                 uint32_t swap = fg;
                 fg = bg;
                 bg = swap;
+            }
+            if (select && term_selected(select, first_line + row, col)) {
+                bg = DEFAULT_FG;
+                fg = DEFAULT_BG;
             }
             if (show_cursor && row == term->y && col == term->x) {
                 bg = OK_THEME_GAMBOGE; /* the block cursor */

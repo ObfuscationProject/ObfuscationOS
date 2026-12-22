@@ -6,15 +6,16 @@
 
 #define SECTION_NAMES (GUI_CONTENT_Y + 16)
 #define SECTION_LANGUAGE (SECTION_NAMES + 100)
+#define SECTION_WALLPAPER (SECTION_LANGUAGE + 100)
 
 static void save(prefs_app *app)
 {
-    int error = app->io.save(app->io.context, app->plain, app->locale_mode);
+    int error = app->io.save(app->io.context, app->plain, app->locale_mode, app->wallpaper_choice);
     char text[160];
     if (error)
         snprintf(text, sizeof(text), "Not saved (errno %d). Nothing changed, as far as we know.", error);
     else
-        snprintf(text, sizeof(text), "Saved. Apps believe it when they restart.");
+        snprintf(text, sizeof(text), "Saved. The desktop follows now, apps when they restart.");
     gui_set_text(app->status, text);
 }
 
@@ -44,6 +45,14 @@ static void language_action(gui_widget *widget, int index, void *user)
     save(app);
 }
 
+static void wallpaper_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget;
+    prefs_app *app = user;
+    app->wallpaper_choice = index;
+    save(app);
+}
+
 static void done_action(gui_widget *widget, int index, void *user)
 {
     (void)widget, (void)index;
@@ -64,13 +73,16 @@ int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const pre
     const int left = GUI_CONTENT_X + 16, right = width - GUI_CONTENT_X - 16;
     app->names = gui_segmented(ui, left, SECTION_NAMES + 44, 240, 32, names_action, app);
     app->language = gui_segmented(ui, left, SECTION_LANGUAGE + 44, 300, 32, language_action, app);
+    app->wallpaper = gui_segmented(ui, left, SECTION_WALLPAPER + 44, 300, 32, wallpaper_action, app);
     app->done = gui_button(ui, right - 88, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 16 - 30, 88, 30, "Done",
                            done_action, app);
     app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
                             OK_THEME_STATUS_HEIGHT, "");
-    if (!app->names || !app->language || !app->done || !app->status || gui_list_add(app->names, "整活名") ||
+    if (!app->names || !app->language || !app->wallpaper || !app->done || !app->status || gui_list_add(app->names, "整活名") ||
         gui_list_add(app->names, "正常名") || gui_list_add(app->language, "Auto") ||
-        gui_list_add(app->language, "中文") || gui_list_add(app->language, "English"))
+        gui_list_add(app->language, "中文") || gui_list_add(app->language, "English") ||
+        gui_list_add(app->wallpaper, "Night hills") || gui_list_add(app->wallpaper, "Paper") ||
+        gui_list_add(app->wallpaper, "Plain ink"))
         return -1;
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
@@ -83,12 +95,14 @@ int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const pre
 
 void prefs_free(prefs_app *app) { gui_ui_free(&app->ui); }
 
-void prefs_set(prefs_app *app, int plain, int locale_mode)
+void prefs_set(prefs_app *app, int plain, int locale_mode, int wallpaper)
 {
     app->plain = plain != 0;
     app->locale_mode = locale_mode >= 0 && locale_mode <= PREFS_LOCALE_EN ? locale_mode : PREFS_LOCALE_AUTO;
+    app->wallpaper_choice = wallpaper >= 0 && wallpaper < GUI_WALLPAPERS ? wallpaper : GUI_WALLPAPER_MOUNTAINS;
     app->names->selected = app->plain;
     app->language->selected = app->locale_mode;
+    app->wallpaper->selected = app->wallpaper_choice;
     app->ui.dirty = 1;
     show_title(app);
 }
@@ -142,8 +156,11 @@ void prefs_draw(prefs_app *app, gui_canvas *canvas)
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
     heading(app, canvas, SECTION_NAMES, "Display names",
             "Plain by default. Commands keep their technical names.");
-    heading(app, canvas, SECTION_LANGUAGE, "Language", "Auto follows $LANG. Applies to names for now.");
+    heading(app, canvas, SECTION_LANGUAGE, "Language", "Auto follows $LANG. Applies to names, the login screen and the panel.");
+    heading(app, canvas, SECTION_WALLPAPER, "Wallpaper", "Drawn on the spot; no photograph was harmed.");
     gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_LANGUAGE - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
+             OK_THEME_AGED_LINE);
+    gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_WALLPAPER - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
              OK_THEME_AGED_LINE);
     gui_ui_draw(&app->ui, canvas);
     gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);

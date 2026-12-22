@@ -1,0 +1,289 @@
+/* The launcher, the power menu, the confirmation and notices (desktop.h).
+ * Popups are paper cards with a hard shadow on a transparent surface. */
+#include "desktop.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define SHADOW OK_THEME_SHADOW_WINDOW
+#define PAD 16
+#define CELL_WIDTH 112
+#define CELL_HEIGHT 104
+#define COLUMNS 3
+#define TILE 60
+#define ROW 38
+
+static int middle(gui_fontset *fonts, int y, int height)
+{
+    return y + (height - gui_fontset_line_height(fonts)) / 2 + gui_fontset_ascent(fonts);
+}
+
+static void card(gui_canvas *canvas, uint32_t fill, uint32_t border)
+{
+    int width = canvas->width - SHADOW, height = canvas->height - SHADOW;
+    gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_TRANSPARENT);
+    gui_box_shadow(canvas, 0, 0, width, height, OK_THEME_RADIUS_WINDOW, SHADOW, OK_THEME_SHADOW);
+    gui_box(canvas, 0, 0, width, height, OK_THEME_RADIUS_WINDOW, fill, border, OK_THEME_BORDER_WINDOW);
+}
+
+/* ---- launcher -------------------------------------------------------------------- */
+
+static int menu_rows(const dk_menu *menu) { return menu->count ? (menu->count + COLUMNS - 1) / COLUMNS : 1; }
+
+void dk_menu_size(const dk_menu *menu, int *width, int *height)
+{
+    *width = 2 * PAD + COLUMNS * CELL_WIDTH + SHADOW;
+    *height = 2 * PAD + menu_rows(menu) * CELL_HEIGHT + SHADOW;
+}
+
+int dk_menu_hit(const dk_menu *menu, int x, int y)
+{
+    x -= PAD;
+    y -= PAD;
+    if (x < 0 || y < 0 || x >= COLUMNS * CELL_WIDTH)
+        return -1;
+    int index = y / CELL_HEIGHT * COLUMNS + x / CELL_WIDTH;
+    return index < menu->count ? index : -1;
+}
+
+int dk_menu_key(dk_menu *menu, const gui_key *key)
+{
+    int next = menu->selected;
+    if (!key->pressed)
+        return 0;
+    switch (key->sym) {
+    case GUI_KEY_ESCAPE: return -1;
+    case GUI_KEY_ENTER: return menu->selected < menu->count ? 1 : 0;
+    case GUI_KEY_LEFT: --next; break;
+    case GUI_KEY_RIGHT: ++next; break;
+    case GUI_KEY_TAB: next = (next + ((key->mods & GUI_MOD_SHIFT) ? menu->count - 1 : 1)) % (menu->count ? menu->count : 1); break;
+    case GUI_KEY_UP: next -= COLUMNS; break;
+    case GUI_KEY_DOWN: next += COLUMNS; break;
+    case GUI_KEY_HOME: next = 0; break;
+    case GUI_KEY_END: next = menu->count - 1; break;
+    case GUI_KEY_CHAR: return key->utf8[0] == ' ' && menu->selected < menu->count ? 1 : 0;
+    default: return 0;
+    }
+    if (next >= 0 && next < menu->count)
+        menu->selected = next;
+    return 0;
+}
+
+void dk_menu_draw(const dk_menu *menu, const dk_fonts *fonts, gui_canvas *canvas)
+{
+    card(canvas, OK_THEME_PAPER, OK_THEME_INK);
+    if (!menu->count) {
+        const char *none = gui_text("No programs are installed.", "还没有安装程序。");
+        gui_draw_text(canvas, fonts->ui, PAD + 8, middle(fonts->ui, PAD, CELL_HEIGHT), none, strlen(none),
+                      OK_THEME_MUTED);
+    }
+    for (int index = 0; index < menu->count; ++index) {
+        const dk_entry *entry = &menu->entries[index];
+        int x = PAD + index % COLUMNS * CELL_WIDTH, y = PAD + index / COLUMNS * CELL_HEIGHT;
+        const char *name = gui_display_name(entry->name_key, entry->id);
+        if (index == menu->selected)
+            gui_box(canvas, x + 4, y + 2, CELL_WIDTH - 8, CELL_HEIGHT - 4, OK_THEME_RADIUS_WINDOW, OK_THEME_AGED,
+                    OK_THEME_CINNABAR, OK_THEME_BORDER_FOCUS);
+        gui_icon_tile(canvas, gui_icon_find(entry->icon), x + (CELL_WIDTH - TILE) / 2, y + 10, TILE);
+        int width = gui_text_width(fonts->small, name, strlen(name));
+        gui_canvas_clip(canvas, x + 6, y, CELL_WIDTH - 12, CELL_HEIGHT);
+        gui_draw_text(canvas, fonts->small, width < CELL_WIDTH - 12 ? x + (CELL_WIDTH - width) / 2 : x + 6,
+                      middle(fonts->small, y + 74, 24), name, strlen(name), OK_THEME_TEXT);
+        gui_canvas_unclip(canvas);
+    }
+}
+
+/* ---- power menu --------------------------------------------------------------------- */
+
+static const char *const power_icons[DK_POWERS] = {"lockscreen", "logout", "restart", "shutdown"};
+
+static const char *power_label(int what)
+{
+    switch (what) {
+    case DK_LOCK: return gui_text("Lock", "锁屏");
+    case DK_LOGOUT: return gui_text("Log out", "注销");
+    case DK_RESTART: return gui_text("Restart", "重启");
+    default: return gui_text("Shut down", "关机");
+    }
+}
+
+void dk_power_size(int *width, int *height)
+{
+    *width = 180 + SHADOW;
+    *height = 16 + DK_POWERS * ROW + SHADOW;
+}
+
+int dk_power_hit(int x, int y)
+{
+    return x >= 8 && x < 172 && y >= 8 && y < 8 + DK_POWERS * ROW ? (y - 8) / ROW : -1;
+}
+
+int dk_power_key(dk_powermenu *menu, const gui_key *key)
+{
+    if (!key->pressed)
+        return 0;
+    switch (key->sym) {
+    case GUI_KEY_ESCAPE: return -1;
+    case GUI_KEY_ENTER: return 1;
+    case GUI_KEY_CHAR: return key->utf8[0] == ' ';
+    case GUI_KEY_UP: menu->selected = (menu->selected + DK_POWERS - 1) % DK_POWERS; break;
+    case GUI_KEY_DOWN: menu->selected = (menu->selected + 1) % DK_POWERS; break;
+    case GUI_KEY_TAB:
+        menu->selected = (menu->selected + ((key->mods & GUI_MOD_SHIFT) ? DK_POWERS - 1 : 1)) % DK_POWERS;
+        break;
+    default: break;
+    }
+    return 0;
+}
+
+void dk_power_draw(const dk_powermenu *menu, const dk_fonts *fonts, gui_canvas *canvas)
+{
+    card(canvas, OK_THEME_PAPER, OK_THEME_INK);
+    for (int index = 0; index < DK_POWERS; ++index) {
+        int y = 8 + index * ROW;
+        const char *label = power_label(index);
+        if (index == menu->selected)
+            gui_box(canvas, 8, y + 1, 164, ROW - 2, OK_THEME_RADIUS_CONTROL, OK_THEME_AGED, OK_THEME_CINNABAR,
+                    OK_THEME_BORDER_FOCUS);
+        gui_icon_draw(canvas, gui_icon_find(power_icons[index]), 20, y + (ROW - 20) / 2, 20, OK_THEME_TEXT,
+                      OK_THEME_CINNABAR);
+        gui_draw_text(canvas, fonts->ui, 52, middle(fonts->ui, y, ROW), label, strlen(label), OK_THEME_TEXT);
+    }
+}
+
+/* ---- confirmation ---------------------------------------------------------------------- */
+
+#define CONFIRM_WIDTH 380
+#define CONFIRM_HEIGHT 172
+
+void dk_confirm_size(int *width, int *height)
+{
+    *width = CONFIRM_WIDTH + SHADOW;
+    *height = CONFIRM_HEIGHT + SHADOW;
+}
+
+static void answer_no(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    ((dk_confirm *)user)->answer = -1;
+}
+
+static void answer_yes(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    ((dk_confirm *)user)->answer = 1;
+}
+
+int dk_confirm_open(dk_confirm *confirm, const dk_fonts *fonts, enum dk_power what, int windows)
+{
+    memset(confirm, 0, sizeof(*confirm));
+    confirm->what = what;
+    confirm->windows = windows;
+    gui_ui_init(&confirm->ui, fonts->ui);
+    confirm->ui.bold = fonts->bold;
+    const int y = CONFIRM_HEIGHT - 24 - 38;
+    gui_widget *no = gui_button(&confirm->ui, CONFIRM_WIDTH - 24 - 2 * 120 - 12, y, 120, 38, gui_text("Cancel", "取消"),
+                                answer_no, confirm);
+    gui_widget *yes = gui_button(&confirm->ui, CONFIRM_WIDTH - 24 - 120, y, 120, 38, power_label((int)what),
+                                 answer_yes, confirm);
+    if (!no || !yes)
+        return -1;
+    yes->primary = 1;
+    /* Enter alone must not end the session. */
+    gui_focus(&confirm->ui, no);
+    return 0;
+}
+
+void dk_confirm_close(dk_confirm *confirm) { gui_ui_free(&confirm->ui); }
+
+void dk_confirm_key(dk_confirm *confirm, const gui_key *key)
+{
+    if (key->pressed && key->sym == GUI_KEY_ESCAPE)
+        confirm->answer = -1;
+    else if (key->pressed && (key->sym == GUI_KEY_LEFT || key->sym == GUI_KEY_RIGHT))
+        gui_focus(&confirm->ui, &confirm->ui.widgets[key->sym == GUI_KEY_RIGHT]);
+    else
+        gui_ui_key(&confirm->ui, key);
+}
+
+void dk_confirm_button(dk_confirm *confirm, int x, int y, uint32_t button, int pressed)
+{
+    gui_ui_pointer_button(&confirm->ui, x, y, button, pressed);
+}
+
+void dk_confirm_draw(dk_confirm *confirm, const dk_fonts *fonts, gui_canvas *canvas)
+{
+    const char *title = confirm->what == DK_LOGOUT ? gui_text("Log out?", "要注销吗？")
+                        : confirm->what == DK_RESTART ? gui_text("Restart?", "要重启吗？")
+                                                      : gui_text("Shut down?", "要关机吗？");
+    char body[160];
+    if (!confirm->windows)
+        snprintf(body, sizeof(body), "%s", gui_text("No program is open.", "没有打开的程序。"));
+    else if (gui_names_locale() == GUI_LOCALE_ZH)
+        snprintf(body, sizeof(body), "有 %d 个窗口开着，没有保存的内容会丢失。", confirm->windows);
+    else
+        snprintf(body, sizeof(body), "%d window%s open. Unsaved work will be lost.", confirm->windows,
+                 confirm->windows == 1 ? " is" : "s are");
+    card(canvas, OK_THEME_PAPER, OK_THEME_INK);
+    gui_icon_draw(canvas, gui_icon_find(power_icons[confirm->what]), 24, 24, 28, OK_THEME_TEXT, OK_THEME_CINNABAR);
+    gui_draw_text(canvas, fonts->heading, 64, middle(fonts->heading, 24, 28), title, strlen(title), OK_THEME_TEXT);
+    gui_draw_text(canvas, fonts->ui, 24, middle(fonts->ui, 66, 24), body, strlen(body), OK_THEME_MUTED);
+    gui_ui_draw(&confirm->ui, canvas);
+}
+
+/* ---- notices ------------------------------------------------------------------------------ */
+
+#define NOTICE_WIDTH 300
+#define NOTICE_TEXT (NOTICE_WIDTH - 52 - 14)
+#define LINE 20
+
+/* The bytes of `text` that fit a line, broken after a space or, in CJK text,
+ * anywhere. */
+static size_t fit(gui_fontset *fonts, const char *text)
+{
+    size_t length = strlen(text), best = 0;
+    if (gui_text_width(fonts, text, length) <= NOTICE_TEXT)
+        return length;
+    for (size_t at = 0; at < length;) {
+        uint32_t codepoint;
+        size_t next = at + gui_utf8_next(text + at, length - at, &codepoint);
+        if (gui_text_width(fonts, text, next) > NOTICE_TEXT)
+            return best ? best : at ? at : next;
+        if (codepoint == ' ' || codepoint >= 0x2e80)
+            best = next;
+        at = next;
+    }
+    return length;
+}
+
+static int notice_lines(const dk_notice *notice, const dk_fonts *fonts)
+{
+    int lines = 0;
+    for (const char *at = notice->body; *at && lines < 4; ++lines)
+        at += fit(fonts->small, at);
+    return lines;
+}
+
+void dk_notice_size(const dk_notice *notice, const dk_fonts *fonts, int *width, int *height)
+{
+    int lines = notice_lines(notice, fonts);
+    *width = NOTICE_WIDTH + SHADOW;
+    *height = 12 + 24 + lines * LINE + 12 + SHADOW;
+}
+
+void dk_notice_draw(const dk_notice *notice, const dk_fonts *fonts, gui_canvas *canvas)
+{
+    const int seal = OK_THEME_SEAL_SIZE;
+    card(canvas, OK_THEME_DAI, OK_THEME_LINE_DARK);
+    gui_fill_round(canvas, 12, 12, seal, seal, 5, OK_THEME_CINNABAR);
+    gui_seal(canvas, fonts->seal_large, 12, 12, seal, "哄", OK_THEME_PAPER);
+    gui_draw_text(canvas, fonts->bold, 52, middle(fonts->bold, 12, 24), notice->title, strlen(notice->title),
+                  OK_THEME_PAPER);
+    const char *at = notice->body;
+    for (int line = 0; *at && line < 4; ++line) {
+        size_t length = fit(fonts->small, at);
+        gui_draw_text(canvas, fonts->small, 52, middle(fonts->small, 36 + line * LINE, LINE), at, length,
+                      OK_THEME_NOTE_TEXT);
+        at += length;
+    }
+}

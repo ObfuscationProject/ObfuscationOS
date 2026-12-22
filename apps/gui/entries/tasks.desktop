@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=tasks
+EXEC=/bin/wltasks
+NAME_KEY=tasks
+ORDER=50

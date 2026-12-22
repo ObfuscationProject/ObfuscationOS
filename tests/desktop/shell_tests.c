@@ -1,0 +1,521 @@
+/*
+ * Unit tests of the shell's pure parts (hosted model tests): sessiond's
+ * client lines, secrets, key repeat, the settings files, the desktop entries,
+ * the greeter's states and the panel's geometry.
+ *
+ *   shell_tests FONT_DIR NAMES_TSV ENTRIES_DIR SCRATCH_DIR
+ */
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include "desktop.h"
+#include "greeter.h"
+
+static int checks, failures;
+
+#define CHECK(condition)                                                                   \
+    do {                                                                                   \
+        ++checks;                                                                          \
+        if (!(condition)) {                                                                \
+            ++failures;                                                                    \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);                    \
+        }                                                                                  \
+    } while (0)
+
+static gui_key press(uint32_t code, uint32_t mods)
+{
+    gui_key key;
+    gui_key_translate(code, mods, 1, &key);
+    return key;
+}
+
+enum { K_ESC = 1, K_BACKSPACE = 14, K_TAB = 15, K_ENTER = 28, K_CTRL = 29, K_A = 30, K_LEFT = 105, K_RIGHT = 106,
+       K_DOWN = 108, K_U = 22 };
+
+/* ---- the client of sessiond ------------------------------------------------------- */
+
+static struct sc_reply parsed(const char *line)
+{
+    struct sc_reply reply;
+    sc_parse(line, &reply);
+    return reply;
+}
+
+static void test_client(void)
+{
+    char line[SC_LINE], small[40];
+    CHECK(sc_encode(SC_STATE, NULL, 0, NULL, 0, line, sizeof(line)) == 14 && !strcmp(line, "OKSESS1 STATE\n"));
+    CHECK(sc_encode(SC_AUTHENTICATE, "ann", 0, "Pw\xff", 3, line, sizeof(line)) &&
+          !strcmp(line, "OKSESS1 AUTHENTICATE user=ann secret=5077ff\n"));
+    CHECK(sc_encode(SC_UNLOCK, NULL, 7, "a", 1, line, sizeof(line)) &&
+          !strcmp(line, "OKSESS1 UNLOCK id=7 secret=61\n"));
+    CHECK(sc_encode(SC_LOGOUT, NULL, 3, NULL, 0, line, sizeof(line)) && !strcmp(line, "OKSESS1 LOGOUT id=3\n"));
+    /* The longest valid request fits; nothing is cut. */
+    char longest[GUI_SECRET_MAX];
+    memset(longest, 'x', sizeof(longest));
+    CHECK(sc_encode(SC_ENROLL, "abcdefghijabcdefghijabcdefghija", 0, longest, sizeof(longest), line, sizeof(line)) > 300);
+    CHECK(!sc_encode(SC_ENROLL, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
+    CHECK(!sc_encode(SC_LOCK, NULL, 0, NULL, 0, line, sizeof(line)));
+    CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
+    CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
+    CHECK(sc_name_valid("_a-9") && !sc_name_valid("") && !sc_name_valid("9a") && !sc_name_valid("Ann") &&
+          !sc_name_valid("a b") && !sc_name_valid("abcdefghijabcdefghijabcdefghijab"));
+
+    struct sc_reply reply = parsed("OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    CHECK(reply.kind == SC_STATE_LINE && reply.unconfigured && !reply.active);
+    reply = parsed("OKSESS1 STATE accounts=ready greeter=1 active=12");
+    CHECK(reply.kind == SC_STATE_LINE && !reply.unconfigured && reply.active == 12);
+    CHECK(parsed("OKSESS1 STATE accounts=maybe active=1").kind == SC_BAD);
+    reply = parsed("USER uid=1000 name=ann");
+    CHECK(reply.kind == SC_USER && reply.uid == 1000 && !strcmp(reply.text, "ann"));
+    CHECK(parsed("USER uid=01 name=ann").kind == SC_BAD && parsed("USER uid=1 name=A/B").kind == SC_BAD);
+    CHECK(parsed("END").kind == SC_END && parsed("OKSESS1 OK").kind == SC_OK);
+    reply = parsed("OKSESS1 ERROR code=denied");
+    CHECK(reply.kind == SC_ERROR && !strcmp(reply.text, "denied"));
+    CHECK(parsed("OKSESS1 CREATED id=4").id == 4 && parsed("OKSESS1 CREATED id=0").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4294967296").kind == SC_BAD);
+    reply = parsed("EVENT locked id=9");
+    CHECK(reply.kind == SC_EVENT && reply.id == 9 && !strcmp(reply.text, "locked"));
+    CHECK(parsed("EVENT shutdown").kind == SC_EVENT && parsed("EVENT locked").kind == SC_BAD);
+    CHECK(parsed("").kind == SC_BAD && parsed("HTTP/1.1 200 OK").kind == SC_BAD);
+}
+
+/* ---- toolkit parts ------------------------------------------------------------------ */
+
+static void test_secret(void)
+{
+    gui_secret secret = {0}, other = {0};
+    gui_key a = press(K_A, 0), shift_a = press(K_A, GUI_MOD_SHIFT), back = press(K_BACKSPACE, 0);
+    CHECK(gui_secret_key(&secret, &a) && gui_secret_key(&secret, &shift_a) && secret.length == 2);
+    CHECK(!memcmp(secret.bytes, "aA", 2));
+    CHECK(gui_secret_key(&secret, &back) && secret.length == 1 && secret.bytes[1] == 0);
+    CHECK(!gui_secret_equal(&secret, &other));
+    gui_secret_key(&other, &a);
+    CHECK(gui_secret_equal(&secret, &other));
+    for (int index = 0; index < 200; ++index)
+        gui_secret_key(&secret, &a);
+    CHECK(secret.length == GUI_SECRET_MAX);
+    gui_key ctrl_u = press(K_U, GUI_MOD_CTRL);
+    CHECK(gui_secret_key(&secret, &ctrl_u) && secret.length == 0);
+    int left = 0;
+    for (size_t index = 0; index < sizeof(secret.bytes); ++index)
+        left |= secret.bytes[index];
+    CHECK(left == 0);
+}
+
+static void test_repeat(void)
+{
+    gui_repeat repeat = {0};
+    gui_key a = press(K_A, 0), enter = press(K_ENTER, 0), ctrl_a = press(K_A, GUI_MOD_CTRL), out;
+    gui_repeat_key(&repeat, &a, 0);
+    CHECK(gui_repeat_timeout(&repeat, 0) == -1); /* no repeat_info yet */
+    gui_repeat_configure(&repeat, 25, 400);
+    gui_repeat_key(&repeat, &a, 1000);
+    CHECK(gui_repeat_timeout(&repeat, 1000) == 400 && !gui_repeat_fire(&repeat, 0, 1399, &out));
+    CHECK(gui_repeat_fire(&repeat, GUI_MOD_SHIFT, 1400, &out) && out.pressed == 2 && !strcmp(out.utf8, "A"));
+    CHECK(gui_repeat_timeout(&repeat, 1400) == 40);
+    /* A client that was away for a second sends one repetition, not 25. */
+    CHECK(gui_repeat_fire(&repeat, 0, 2400, &out) && !gui_repeat_fire(&repeat, 0, 2401, &out));
+    a.pressed = 0;
+    gui_repeat_key(&repeat, &a, 2500);
+    CHECK(gui_repeat_timeout(&repeat, 2500) == -1);
+    gui_repeat_key(&repeat, &enter, 3000);
+    CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
+    gui_repeat_key(&repeat, &ctrl_a, 3000);
+    CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
+}
+
+static void test_settings(const char *scratch)
+{
+    char path[512], value[32], *text = NULL;
+    size_t length;
+    gui_name_style style;
+    gui_locale locale;
+    int locale_set;
+    /* A nested path that does not exist: the directories are made. */
+    snprintf(path, sizeof(path), "%s/home/.config/okgui/settings.conf", scratch);
+    unlink(path);
+    setenv("OKGUI_SETTINGS", path, 1);
+    CHECK(!gui_settings_get("wallpaper", value, sizeof(value)));
+    const char *key = "wallpaper", *paper = "paper";
+    CHECK(gui_settings_set(&key, &paper, 1) == 0 && gui_settings_get("wallpaper", value, sizeof(value)) &&
+          !strcmp(value, "paper"));
+    CHECK(gui_settings_save(GUI_NAMES_FUN, 1, GUI_LOCALE_ZH) == 0);
+    CHECK(gui_settings_read(&style, &locale, &locale_set) == 0 && style == GUI_NAMES_FUN && locale_set &&
+          locale == GUI_LOCALE_ZH);
+    CHECK(gui_settings_get("wallpaper", value, sizeof(value)) && !strcmp(value, "paper"));
+    /* Unknown keys and comments stay; a set key is not doubled. */
+    CHECK(gui_durable_write(path, "# mine\nfuture = 1\nnames = fun\nwallpaper=plain", 45) == 0);
+    CHECK(gui_settings_save(GUI_NAMES_PLAIN, 0, GUI_LOCALE_EN) == 0);
+    CHECK(gui_read_file(path, 4096, &text, &length) == 0 &&
+          !strcmp(text, "# mine\nfuture = 1\nwallpaper=plain\nnames = plain\n"));
+    free(text);
+    unsetenv("OKGUI_SETTINGS");
+}
+
+static void test_entries(const char *directory)
+{
+    static const char good[] = "# c\nID=x\nEXEC=/bin/x -a b\nNAME_KEY=files\nORDER=5\n";
+    dk_entry entry, all[DK_MAX_ENTRIES];
+    char buffer[256], *argv[8];
+    CHECK(dk_entry_parse("x", good, &entry) == 0 && entry.order == 5 && !strcmp(entry.icon, "files") &&
+          !strcmp(entry.app_id, "org.obfuscationos.files"));
+    CHECK(dk_entry_argv(&entry, buffer, sizeof(buffer), argv, 8) == 3 && !strcmp(argv[2], "b") && !argv[3]);
+    CHECK(dk_entry_argv(&entry, buffer, sizeof(buffer), argv, 3) == -1);
+    CHECK(dk_entry_parse("y", good, &entry) == -1);
+    static const char *const bad[] = {
+        "ID=x\nEXEC=/bin/x\nNAME_KEY=files\n",                      /* no ORDER */
+        "ID=x\nEXEC=bin/x\nNAME_KEY=files\nORDER=1\n",              /* a relative path */
+        "ID=x\nEXEC=/bin/x  a\nNAME_KEY=files\nORDER=1\n",          /* two spaces */
+        "ID=x\nEXEC=/bin/x\nNAME_KEY=files\nORDER=1000\n",
+        "ID=x\nID=x\nEXEC=/bin/x\nNAME_KEY=files\nORDER=1\n",       /* twice */
+        "ID=x\nEXEC=/bin/x\nNAME_KEY=files\nORDER=1\nSHELL=yes\n",  /* unknown */
+        "ID=x\nEXEC=/bin/x\nNAME_KEY=files\nORDER=1\nnonsense\n",
+        "", "[Desktop Entry]\nName=X\n",
+    };
+    for (size_t index = 0; index < sizeof(bad) / sizeof(bad[0]); ++index)
+        CHECK(dk_entry_parse("x", bad[index], &entry) == -1);
+    int skipped, count = dk_entries_load(directory, all, DK_MAX_ENTRIES, &skipped, NULL);
+    CHECK(count == 6 && skipped == 0 && !strcmp(all[0].id, "terminal"));
+    for (int index = 0; index < count; ++index) {
+        CHECK(gui_icon_find(all[index].icon) >= 0);
+        CHECK(gui_name_kind_of(all[index].name_key) == GUI_NAME_APP);
+        CHECK(!index || all[index].order >= all[index - 1].order);
+    }
+    dk_net net;
+    dk_net_parse("interface eth0\nmethod dhcp\naddress 10.0.2.15/24\ngateway 10.0.2.2\n", &net);
+    CHECK(net.state == DK_NET_UP && !strcmp(net.address, "10.0.2.15/24") && !strcmp(net.gateway, "10.0.2.2"));
+    dk_net_parse("interface eth0\n", &net);
+    CHECK(net.state == DK_NET_WAIT);
+    dk_net_parse(NULL, &net);
+    CHECK(net.state == DK_NET_OFF);
+}
+
+/* ---- the greeter -------------------------------------------------------------------------- */
+
+static void reply(gr_app *app, const char *line)
+{
+    struct sc_reply r = parsed(line);
+    gr_reply(app, &r);
+}
+
+static int asks(gr_app *app, enum sc_request request, gr_call *call)
+{
+    return gr_take(app, call) && call->request == request;
+}
+
+static void type(gr_app *app, const char *text)
+{
+    /* a..z only: the evdev codes of the letters. */
+    static const unsigned char codes[] = {30, 48, 46, 32, 18, 33, 34, 35, 23, 36, 37, 38, 50,
+                                          49, 24, 25, 16, 19, 31, 20, 22, 47, 17, 45, 21, 44};
+    for (; *text; ++text) {
+        gui_key key = press(codes[*text - 'a'], 0);
+        gr_key(app, &key);
+    }
+}
+
+static void tap(gr_app *app, uint32_t code)
+{
+    gui_key key = press(code, 0);
+    gr_key(app, &key);
+}
+
+static int wiped(const gr_app *app)
+{
+    int left = 0;
+    for (size_t index = 0; index < GUI_SECRET_MAX; ++index)
+        left |= app->secret.bytes[index] | app->again.bytes[index];
+    return !left && !app->secret.length && !app->again.length;
+}
+
+static void test_greeter(const gui_font_data *fonts)
+{
+    static gr_app app;
+    gr_call call;
+    CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call) && !call.secret && !gr_take(&app, &call));
+    /* No sessiond yet: said, and asked again with the clock. */
+    gr_sent(&app, ECONNREFUSED);
+    CHECK(app.message == GR_NO_SERVICE);
+    struct tm now = {.tm_hour = 21, .tm_min = 30, .tm_mday = 18, .tm_mon = 11, .tm_wday = 5};
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_STATE, &call));
+    gr_sent(&app, 0);
+
+    /* The first account. */
+    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
+    tap(&app, K_ENTER);
+    tap(&app, K_ENTER);
+    CHECK(gui_focused(&app.ui) == app.again_field);
+    tap(&app, K_ENTER);
+    CHECK(app.message == GR_BAD_NAME && !gr_take(&app, &call) && gui_focused(&app.ui) == app.name_entry);
+    type(&app, "ann");
+    tap(&app, K_ENTER);
+    type(&app, "secret");
+    tap(&app, K_ENTER);
+    type(&app, "secres");
+    CHECK(gr_filled(&app));
+    tap(&app, K_ENTER);
+    CHECK(app.message == GR_MISMATCH && app.again.length == 0 && app.secret.length == 6 && !gr_take(&app, &call));
+    type(&app, "secret");
+    CHECK(app.message == GR_NOTHING);
+    tap(&app, K_ENTER);
+    CHECK(app.busy && asks(&app, SC_ENROLL, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 OK");
+    CHECK(app.busy && asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "ann") && call.secret->length == 6 &&
+          !memcmp(call.secret->bytes, "secret", 6));
+    gr_sent(&app, 0);
+    CHECK(wiped(&app));
+    /* Keys and clicks do nothing while the check runs; the seconds count. */
+    type(&app, "x");
+    CHECK(wiped(&app) && gr_tick(&app, &now, 5) == 1 && app.elapsed == 5);
+    reply(&app, "OKSESS1 ERROR code=denied");
+    CHECK(app.mode == GR_LOGIN && app.message == GR_DENIED && !app.busy);
+
+    /* Login with several users, a wrong and then a good password. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_STATE, &call));
+    reply(&app, "OKSESS1 STATE accounts=ready greeter=1 active=0");
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=1000 name=ann");
+    reply(&app, "USER uid=1001 name=bob");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN && app.user_count == 2 && app.user_list && gui_focused(&app.ui) == app.secret_field);
+    tap(&app, K_ENTER);
+    CHECK(app.message == GR_EMPTY && !gr_take(&app, &call));
+    type(&app, "wrong");
+    gui_focus(&app.ui, app.user_list);
+    tap(&app, K_DOWN);
+    CHECK(app.user == 1 && wiped(&app)); /* another user, another password */
+    tap(&app, K_ENTER);
+    type(&app, "right");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "bob"));
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 CREATED id=4");
+    CHECK(app.mode == GR_OPENING && app.session == 4 && wiped(&app));
+
+    /* The running greeter becomes the lock screen of that session. */
+    struct sc_reply event = parsed("EVENT locked id=4");
+    gr_event(&app, &event);
+    CHECK(app.mode == GR_LOCK && !strcmp(app.lock_user, "bob"));
+    type(&app, "right");
+    tap(&app, K_ESC);
+    CHECK(wiped(&app));
+    type(&app, "right");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_UNLOCK, &call) && call.id == 4 && !call.user && call.secret->length == 5);
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 OK");
+    CHECK(app.mode == GR_OPENING && wiped(&app));
+    event = parsed("EVENT ended id=4");
+    gr_event(&app, &event);
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call));
+
+    /* A greeter started as a lock screen; the service going away is not an unlock. */
+    gr_begin(&app, 1, 7, "ann");
+    CHECK(app.mode == GR_LOCK && app.session == 7 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
+    type(&app, "pw");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_UNLOCK, &call));
+    struct sc_reply closed = {.kind = SC_CLOSED};
+    gr_reply(&app, &closed);
+    CHECK(app.mode == GR_LOCK && app.message == GR_NO_SERVICE && wiped(&app));
+
+    /* Shutdown asks first; Enter alone cancels, and typed passwords go. */
+    type(&app, "pw");
+    int count = app.ui.count;
+    gui_widget *off = NULL;
+    for (int index = 0; index < count; ++index)
+        if (app.ui.widgets[index].icon == gui_icon_find("shutdown") + 1)
+            off = &app.ui.widgets[index];
+    CHECK(off != NULL);
+    int x = off ? off->x + 4 : 0, y = off ? off->y + 4 : 0;
+    gr_pointer_button(&app, x, y, 0x110, 1);
+    gr_pointer_button(&app, x, y, 0x110, 0);
+    CHECK(app.confirm == SC_SHUTDOWN && wiped(&app) && !gr_take(&app, &call));
+    tap(&app, K_ENTER);
+    CHECK(!app.confirm && !gr_take(&app, &call));
+    gr_pointer_button(&app, x, y, 0x110, 1);
+    gr_pointer_button(&app, x, y, 0x110, 0);
+    tap(&app, K_TAB);
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_SHUTDOWN, &call) && !call.secret);
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 OK");
+    CHECK(app.mode == GR_POWER);
+
+    /* describe and restore give the same frame. */
+    uint32_t *pixels = calloc(2 * 640 * 480, 4);
+    gui_canvas first, second;
+    gui_canvas_init(&first, pixels, 640, 480, 640);
+    gui_canvas_init(&second, pixels + 640 * 480, 640, 480, 640);
+    char state[400], again[400];
+    CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
+    gr_begin(&app, 1, 7, "ann");
+    gr_draw(&app, &first);
+    gr_describe(&app, state, sizeof(state));
+    CHECK(!strstr(state, "ann"));
+    app.message = GR_DENIED;
+    gr_draw(&app, &second);
+    CHECK(gui_canvas_digest(&first) != gui_canvas_digest(&second));
+    CHECK(gr_restore(&app, state) == 0);
+    gr_draw(&app, &second);
+    gr_describe(&app, again, sizeof(again));
+    CHECK(gui_canvas_digest(&first) == gui_canvas_digest(&second) && !strcmp(state, again));
+    CHECK(gr_restore(&app, "mode=root") == -1);
+    /* The state tells that a password was typed, never what or how much. */
+    type(&app, "abcdef");
+    gr_describe(&app, again, sizeof(again));
+    CHECK(gr_filled(&app) && !strcmp(state, again));
+    /* Every card fits the small output too. */
+    gr_begin(&app, 0, 0, NULL);
+    asks(&app, SC_STATE, &call);
+    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    CHECK(app.card_y + app.card_height <= app.height - 44);
+    free(pixels);
+    gr_free(&app);
+}
+
+/* ---- the desktop ----------------------------------------------------------------------------- */
+
+static void test_panel(const gui_font_data *data, const char *directory)
+{
+    dk_fonts fonts;
+    static dk_entry entries[DK_MAX_ENTRIES];
+    static dk_panel panel, copy;
+    int skipped, count = dk_entries_load(directory, entries, DK_MAX_ENTRIES, &skipped, NULL), task;
+    CHECK(dk_fonts_open(&fonts, data) == 0);
+    panel.width = 1024;
+    panel.now = (struct tm){.tm_hour = 9, .tm_min = 5, .tm_mday = 1, .tm_wday = 2};
+    CHECK(dk_panel_hit(&panel, &fonts, 5, 5, &task) == DK_HIT_MENU);
+    CHECK(dk_panel_hit(&panel, &fonts, 1020, 5, &task) == DK_HIT_POWER);
+    CHECK(dk_panel_hit(&panel, &fonts, 500, 5, &task) == DK_HIT_NONE);
+    CHECK(dk_panel_hit(&panel, &fonts, 5, OK_THEME_PANEL_HEIGHT, &task) == DK_HIT_NONE);
+    CHECK(dk_panel_task(&panel, 3, 1, "org.obfuscationos.files", "Files") == 1);
+    CHECK(dk_panel_task(&panel, 3, 1, "org.obfuscationos.files", "Files") == 0);
+    CHECK(dk_panel_task(&panel, 3, 2, "org.obfuscationos.files", "Files") == 1 && panel.task_count == 1);
+    int seen_task = 0, seen_close = 0;
+    for (int x = 0; x < panel.width; ++x) {
+        enum dk_hit hit = dk_panel_hit(&panel, &fonts, x, 10, &task);
+        seen_task += hit == DK_HIT_TASK && task == 0;
+        seen_close += hit == DK_HIT_TASK_CLOSE && task == 0;
+    }
+    CHECK(seen_task > 100 && seen_close == 24);
+    /* A cut title ends between characters. */
+    char longer[200] = "";
+    for (int index = 0; index < 60; ++index)
+        strcat(longer, "中");
+    dk_panel_task(&panel, 4, 0, "x", longer);
+    CHECK(strlen(panel.tasks[1].title) == 93);
+    /* Many tasks: every one is reachable through the +N button. */
+    for (uint32_t id = 10; id < 40; ++id)
+        dk_panel_task(&panel, id, 0, "org.obfuscationos.terminal", "Terminal");
+    CHECK(panel.task_count == 32);
+    char reached[32] = {0};
+    for (int round = 0; round < 12; ++round) {
+        for (int x = 0; x < panel.width; ++x)
+            if (dk_panel_hit(&panel, &fonts, x, 10, &task) == DK_HIT_TASK && task >= 0 && task < 32)
+                reached[task] = 1;
+        dk_panel_scroll(&panel, &fonts, 1);
+    }
+    CHECK(!memchr(reached, 0, sizeof(reached)));
+    snprintf(panel.im, sizeof(panel.im), "中");
+    static char line[DK_LINE], again[DK_LINE];
+    dk_panel_describe(&panel, line, sizeof(line));
+    CHECK(dk_panel_restore(&copy, line) == 0);
+    dk_panel_describe(&copy, again, sizeof(again));
+    CHECK(!strcmp(line, again));
+    static uint32_t pixels[2][1024 * OK_THEME_PANEL_HEIGHT];
+    gui_canvas a, b;
+    gui_canvas_init(&a, pixels[0], 1024, OK_THEME_PANEL_HEIGHT, 1024);
+    gui_canvas_init(&b, pixels[1], 1024, OK_THEME_PANEL_HEIGHT, 1024);
+    copy.width = 1024;
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    dk_panel_draw(&copy, &fonts, entries, count, &b);
+    CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    CHECK(dk_panel_restore(&copy, "time=1-1-1-1-1 net=0 im=- open=0 first=0 tasks=2 1:1:61:62") == -1);
+    CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
+
+    dk_menu menu = {.entries = entries, .count = count};
+    gui_key right = press(K_RIGHT, 0), down = press(K_DOWN, 0), enter = press(K_ENTER, 0), escape = press(K_ESC, 0);
+    CHECK(dk_menu_key(&menu, &right) == 0 && menu.selected == 1);
+    CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
+    CHECK(dk_menu_key(&menu, &down) == 0 && menu.selected == 4);
+    CHECK(dk_menu_key(&menu, &enter) == 1 && dk_menu_key(&menu, &escape) == -1);
+    int width, height;
+    dk_menu_size(&menu, &width, &height);
+    CHECK(dk_menu_hit(&menu, 20, 20) == 0 && dk_menu_hit(&menu, width - 30, height - 30) == 5 &&
+          dk_menu_hit(&menu, 2, 2) == -1 && dk_menu_hit(&menu, 20, height) == -1);
+    dk_powermenu power = {0};
+    CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
+    CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
+    /* The confirmation never says yes to a bare Enter. */
+    dk_confirm confirm;
+    CHECK(dk_confirm_open(&confirm, &fonts, DK_SHUTDOWN, 2) == 0);
+    dk_confirm_key(&confirm, &enter);
+    CHECK(confirm.answer == -1);
+    confirm.answer = 0;
+    dk_confirm_key(&confirm, &right);
+    dk_confirm_key(&confirm, &enter);
+    CHECK(confirm.answer == 1);
+    dk_confirm_close(&confirm);
+    dk_notice notice = {.title = "T"};
+    int one, more;
+    snprintf(notice.body, sizeof(notice.body), "short");
+    dk_notice_size(&notice, &fonts, &width, &one);
+    snprintf(notice.body, sizeof(notice.body), "有三个窗口开着，没有保存的内容会丢失。有三个窗口开着，没有保存的内容会丢失。");
+    dk_notice_size(&notice, &fonts, &width, &more);
+    CHECK(more > one);
+    dk_fonts_close(&fonts);
+}
+
+static void test_wallpaper(const gui_font_data *fonts)
+{
+    static const int sizes[][2] = {{640, 480}, {1024, 768}, {1280, 800}, {1920, 1080}, {800, 1280}, {1, 1}};
+    for (size_t index = 0; index < sizeof(sizes) / sizeof(sizes[0]); ++index) {
+        int width = sizes[index][0], height = sizes[index][1];
+        uint32_t digests[GUI_WALLPAPERS], *pixels = calloc((size_t)width * (size_t)height, 4);
+        gui_canvas canvas;
+        for (int wallpaper = 0; wallpaper < GUI_WALLPAPERS; ++wallpaper) {
+            gui_canvas_init(&canvas, pixels, width, height, width);
+            gui_wallpaper_draw(&canvas, wallpaper, fonts);
+            digests[wallpaper] = gui_canvas_digest(&canvas);
+        }
+        CHECK(width == 1 || (digests[0] != digests[1] && digests[1] != digests[2] && digests[0] != digests[2]));
+        free(pixels);
+    }
+    CHECK(gui_wallpaper_find("paper") == GUI_WALLPAPER_PAPER && gui_wallpaper_find("") == -1);
+}
+
+int main(int argc, char **argv)
+{
+    if (argc != 5) {
+        fprintf(stderr, "usage: shell_tests FONT_DIR NAMES_TSV ENTRIES_DIR SCRATCH_DIR\n");
+        return 2;
+    }
+    gui_font_data *fonts = gui_font_data_load(argv[1]);
+    if (!fonts || gui_names_load(argv[2], "/dev/null")) {
+        fprintf(stderr, "shell_tests: fonts or names: %s\n", strerror(errno));
+        return 2;
+    }
+    test_client();
+    test_secret();
+    test_repeat();
+    test_settings(argv[4]);
+    test_entries(argv[3]);
+    test_greeter(fonts);
+    test_panel(fonts, argv[3]);
+    test_wallpaper(fonts);
+    gui_font_data_free(fonts);
+    printf("checks=%d failures=%d\n", checks, failures);
+    return failures != 0;
+}
