@@ -851,8 +851,12 @@ int main(int argc, char **argv)
     const gui_shell_handlers handlers = {.ready = ready, .timer = tick, .toplevel = toplevel,
                                          .toplevel_removed = toplevel_removed};
     d.shell = gui_shell_open(&handlers, &d);
-    if (!d.shell)
-        return fail("connect");
+    if (!d.shell) {
+        int status = fail("connect");
+        dk_fonts_close(&d.fonts);
+        gui_font_data_free(fonts);
+        return status;
+    }
     int width, height, skipped;
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;

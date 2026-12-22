@@ -249,8 +249,11 @@ int main(int argc, char **argv)
         return fail("fonts");
     const gui_shell_handlers handlers = {.ready = ready, .timer = tick};
     g.shell = gui_shell_open(&handlers, &g);
-    if (!g.shell)
-        return fail("connect");
+    if (!g.shell) {
+        int status = fail("connect");
+        gui_font_data_free(fonts);
+        return status;
+    }
     int width, height;
     gui_shell_output(g.shell, &width, &height);
     char name[32] = "";

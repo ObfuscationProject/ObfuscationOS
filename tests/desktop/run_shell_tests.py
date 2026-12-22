@@ -644,7 +644,9 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
     if Path(f"/proc/{stubborn}").exists():
         raise AssertionError("a program that ignores SIGTERM outlived the session")
     took = time.monotonic() - started
-    s.until("greeter", r"mode=login message=none .*users=2 ", "the login screen after the session", 2)
+    # The fourth greeter: login, two lock screens, login.
+    s.until("greeter", r"OK_GREETER ready(?:(?!OK_GREETER ready)[\s\S])*? mode=login message=none .*users=2 ",
+            "the login screen after the session", 2)
     return s.finish([PASSWORD]) | {"stop_seconds": round(took, 2)}
 
 
