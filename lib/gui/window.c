@@ -11,16 +11,15 @@
 #include "gui.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "wayland.h"
 #include "xdg-shell-client-protocol.h"
 
 #define MAX_WATCHED 8
@@ -28,12 +27,6 @@
 /* A press this soon after the last and this near it counts further. */
 #define CLICK_MS 400
 #define CLICK_DISTANCE 4
-
-struct shm_buffer {
-    struct wl_buffer *buffer;
-    uint32_t *pixels;
-    int busy;
-};
 
 struct gui_window {
     struct wl_display *display;
@@ -49,9 +42,7 @@ struct gui_window {
     struct wl_callback *frame_callback; /* the frame callback not yet done */
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
-    void *pool_data;
-    size_t pool_size;
-    struct shm_buffer buffers[2];
+    struct gui_shm pool;
     int width, height;
     int configured, redraw, frame_due, quit, status;
     int timer_ms;
@@ -59,6 +50,7 @@ struct gui_window {
     unsigned frames;
     uint32_t pending_digest;
     uint32_t mods;
+    gui_repeat repeat;
     int pointer_x, pointer_y;
     int left_down;
     int clicks, click_x, click_y;
@@ -69,46 +61,6 @@ struct gui_window {
     gui_window_handlers handlers;
     void *user;
 };
-
-/* wl_buffer */
-
-static void buffer_release(void *data, struct wl_buffer *buffer)
-{
-    (void)buffer;
-    ((struct shm_buffer *)data)->busy = 0;
-}
-
-static const struct wl_buffer_listener buffer_listener = {.release = buffer_release};
-
-static int create_buffers(gui_window *window)
-{
-    size_t stride = (size_t)window->width * 4, size = stride * (size_t)window->height;
-    window->pool_size = (size * 2 + 4095u) & ~(size_t)4095u;
-    int fd = memfd_create("okgui-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    if (fd < 0)
-        return -1;
-    if (ftruncate(fd, (off_t)window->pool_size) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
-        close(fd);
-        return -1;
-    }
-    window->pool_data = mmap(NULL, window->pool_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (window->pool_data == MAP_FAILED) {
-        window->pool_data = NULL;
-        close(fd);
-        return -1;
-    }
-    struct wl_shm_pool *pool = wl_shm_create_pool(window->shm, fd, (int32_t)window->pool_size);
-    for (int index = 0; index < 2; ++index) {
-        struct shm_buffer *buffer = &window->buffers[index];
-        buffer->pixels = (uint32_t *)window->pool_data + (size / 4) * (size_t)index;
-        buffer->buffer = wl_shm_pool_create_buffer(pool, (int32_t)(size * (size_t)index), window->width,
-                                                   window->height, (int32_t)stride, WL_SHM_FORMAT_XRGB8888);
-        wl_buffer_add_listener(buffer->buffer, &buffer_listener, buffer);
-    }
-    wl_shm_pool_destroy(pool);
-    close(fd);
-    return 0;
-}
 
 /* frames */
 
@@ -128,8 +80,7 @@ static const struct wl_callback_listener frame_listener = {.done = frame_done};
 
 static void draw_frame(gui_window *window)
 {
-    struct shm_buffer *buffer = !window->buffers[0].busy ? &window->buffers[0]
-                                : !window->buffers[1].busy ? &window->buffers[1] : NULL;
+    struct gui_shm_buffer *buffer = gui_shm_idle(&window->pool);
     if (!buffer)
         return; /* a release will arrive; the redraw stays pending */
     gui_canvas canvas;
@@ -226,6 +177,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
     (void)keyboard, (void)serial, (void)surface;
     gui_window *window = data;
     window->mods = 0;
+    gui_repeat_stop(&window->repeat);
     if (window->handlers.focus)
         window->handlers.focus(window->user, 0);
 }
@@ -238,6 +190,7 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t seri
     gui_clip_serial(window->clip, serial);
     gui_key translated;
     gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
+    gui_repeat_key(&window->repeat, &translated, gui_now_ms());
     if (window->handlers.key)
         window->handlers.key(window->user, &translated);
 }
@@ -253,7 +206,8 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_
 
 static void keyboard_repeat_info(void *data, struct wl_keyboard *keyboard, int32_t rate, int32_t delay)
 {
-    (void)data, (void)keyboard, (void)rate, (void)delay;
+    (void)keyboard;
+    gui_repeat_configure(&((gui_window *)data)->repeat, rate, delay);
 }
 
 static const struct wl_keyboard_listener keyboard_listener = {
@@ -481,7 +435,7 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
     while (!window->configured)
         if (wl_display_dispatch(window->display) < 0)
             goto fail;
-    if (create_buffers(window))
+    if (gui_shm_create(&window->pool, window->shm, window->width, window->height, 2, WL_SHM_FORMAT_XRGB8888))
         goto fail;
     return window;
 fail: {
@@ -579,6 +533,9 @@ int gui_window_run(gui_window *window)
                              (window->timer_due.tv_nsec - now.tv_nsec) / 1000000LL;
             timeout = left < 0 ? 0 : left > 60000 ? 60000 : (int)left;
         }
+        int repeat = gui_repeat_timeout(&window->repeat, gui_now_ms());
+        if (repeat >= 0 && (timeout < 0 || repeat < timeout))
+            timeout = repeat;
         int clip_count = gui_clip_prepare(window->clip, fds + 1 + count, &timeout);
         int ready = poll(fds, (nfds_t)(1 + count + clip_count), timeout);
         if (ready < 0) {
@@ -595,6 +552,11 @@ int gui_window_run(gui_window *window)
         }
         if (wl_display_dispatch_pending(window->display) < 0)
             return 1;
+        /* After the events just read: a release that arrived ends the repeat. */
+        gui_key repeated;
+        if (!window->quit && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
+            window->handlers.key)
+            window->handlers.key(window->user, &repeated);
         if (!window->quit)
             gui_clip_dispatch(window->clip, fds + 1 + count, clip_count);
         for (int index = 0; index < count && !window->quit; ++index)
@@ -628,11 +590,7 @@ void gui_window_close(gui_window *window)
         xdg_surface_destroy(window->xdg_surface);
     if (window->surface)
         wl_surface_destroy(window->surface);
-    for (int index = 0; index < 2; ++index)
-        if (window->buffers[index].buffer)
-            wl_buffer_destroy(window->buffers[index].buffer);
-    if (window->pool_data)
-        munmap(window->pool_data, window->pool_size);
+    gui_shm_destroy(&window->pool);
     int release = window->seat_version >= 5;
     if (window->keyboard)
         release ? wl_keyboard_release(window->keyboard) : wl_keyboard_destroy(window->keyboard);

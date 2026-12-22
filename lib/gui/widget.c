@@ -116,6 +116,19 @@ gui_widget *gui_entry(gui_ui *ui, int x, int y, int width, int height, const cha
     return widget;
 }
 
+gui_widget *gui_secret_field(gui_ui *ui, int x, int y, int width, int height, gui_secret *secret, gui_action action,
+                             void *user)
+{
+    gui_widget *widget = add(ui, GUI_SECRET, x, y, width, height, NULL);
+    if (widget) {
+        widget->focusable = 1;
+        widget->password = secret;
+        widget->action = action;
+        widget->user = user;
+    }
+    return widget;
+}
+
 gui_widget *gui_list(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user)
 {
     gui_widget *widget = add(ui, GUI_LIST, x, y, width, height, NULL);
@@ -213,6 +226,8 @@ static int row_height(gui_ui *ui)
 {
     return gui_fontset_line_height(ui->fonts) + ROW_PADDING;
 }
+
+int gui_row_height(gui_ui *ui) { return row_height(ui); }
 
 static int visible_rows(gui_widget *widget)
 {
@@ -317,6 +332,21 @@ static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int f
     free(dots);
 }
 
+static void draw_secret(gui_widget *widget, gui_canvas *canvas, int focused)
+{
+    control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
+    /* A dot per character, the last ones when they do not all fit. */
+    const int step = 12, middle = widget->y + widget->height / 2;
+    int fit = (widget->width - 2 * PADDING - 4) / step, count = (int)widget->password->length;
+    if (count > fit)
+        count = fit;
+    int x = widget->x + PADDING + 2;
+    for (int index = 0; index < count; ++index, x += step)
+        gui_disc(canvas, (x + 4) * GUI_UNIT, middle * GUI_UNIT, 4 * GUI_UNIT, GUI_TEXT);
+    if (focused)
+        gui_fill(canvas, x + (count ? 1 : 0), widget->y + 8, 2, widget->height - 16, GUI_ACCENT);
+}
+
 static void draw_rows(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int focused, int menu)
 {
     int height = row_height(ui);
@@ -384,21 +414,34 @@ static void draw_widget(gui_ui *ui, gui_widget *widget, gui_canvas *canvas)
         if (!widget->pressed)
             gui_box_shadow(canvas, widget->x, widget->y, widget->width, widget->height, OK_THEME_RADIUS_CONTROL,
                            OK_THEME_SHADOW_BUTTON, OK_THEME_SHADOW);
-        uint32_t fill = widget->primary ? OK_THEME_CINNABAR : OK_THEME_PAPER_HI;
-        uint32_t border = focused ? (widget->primary ? OK_THEME_INK : GUI_ACCENT) : GUI_BORDER;
+        uint32_t fill = widget->primary ? OK_THEME_CINNABAR : widget->dark ? OK_THEME_DAI : OK_THEME_PAPER_HI;
+        uint32_t border = focused ? (widget->primary ? OK_THEME_INK : GUI_ACCENT)
+                          : widget->dark ? OK_THEME_LINE_DARK : GUI_BORDER;
+        uint32_t colour = widget->primary || widget->dark ? OK_THEME_PAPER_HI : GUI_TEXT;
+        if (widget->disabled) {
+            fill = widget->dark ? OK_THEME_DAI : OK_THEME_AGED;
+            colour = widget->dark ? OK_THEME_SMOKE : OK_THEME_MUTED_ON_AGED;
+        }
         gui_box(canvas, widget->x + shift, widget->y + shift, widget->width, widget->height, OK_THEME_RADIUS_CONTROL,
                 fill, border, focused ? OK_THEME_BORDER_FOCUS : OK_THEME_BORDER_CONTROL);
         gui_fontset *fonts = widget->primary && ui->bold ? ui->bold : ui->fonts;
-        int width = gui_text_width(fonts, widget->text, widget->length);
+        const int glyph = 18, before = widget->icon ? glyph + PADDING : 0;
+        int width = gui_text_width(fonts, widget->text, widget->length) + before;
+        int x = widget->x + shift + (widget->width - width) / 2;
         gui_canvas_clip(canvas, widget->x + shift + 2, widget->y + shift + 2, widget->width - 4, widget->height - 4);
-        gui_draw_text(canvas, fonts, widget->x + shift + (widget->width - width) / 2,
-                      baseline_in(ui, widget->y + shift, widget->height), widget->text, widget->length,
-                      widget->primary ? OK_THEME_PAPER_HI : GUI_TEXT);
+        if (widget->icon)
+            gui_icon_draw(canvas, widget->icon - 1, x, widget->y + shift + (widget->height - glyph) / 2, glyph, colour,
+                          widget->disabled ? colour : widget->dark ? OK_THEME_GAMBOGE : GUI_ACCENT);
+        gui_draw_text(canvas, fonts, x + before, baseline_in(ui, widget->y + shift, widget->height), widget->text,
+                      widget->length, colour);
         gui_canvas_unclip(canvas);
         break;
     }
     case GUI_ENTRY:
         draw_entry(ui, widget, canvas, focused);
+        break;
+    case GUI_SECRET:
+        draw_secret(widget, canvas, focused);
         break;
     case GUI_LIST:
         control_box(canvas, widget, 0, 0, GUI_SURFACE, focused, 0);
@@ -479,6 +522,8 @@ static gui_widget *menu_of(gui_ui *ui, gui_widget *anchor)
 
 static void activate(gui_ui *ui, gui_widget *widget, int index)
 {
+    if (widget->disabled)
+        return;
     if (widget->kind == GUI_BUTTON) {
         gui_widget *menu = menu_of(ui, widget);
         if (menu) {
@@ -501,7 +546,7 @@ static void focus_step(gui_ui *ui, int step)
     for (int tries = 1; tries <= ui->count; ++tries) {
         int index = ((ui->focus < 0 ? (step > 0 ? -1 : 0) : ui->focus) + step * tries + ui->count * 2) % ui->count;
         gui_widget *widget = &ui->widgets[index];
-        if (widget->focusable && widget->visible) {
+        if (widget->focusable && widget->visible && !widget->disabled) {
             gui_focus(ui, widget);
             return;
         }
@@ -739,6 +784,14 @@ int gui_ui_key(gui_ui *ui, const gui_key *key)
     case GUI_ENTRY:
         used = entry_key(widget, key);
         break;
+    case GUI_SECRET:
+        if (key->sym == GUI_KEY_ENTER) {
+            activate(ui, widget, 0);
+            used = 1;
+        } else if (!widget->disabled) {
+            used = gui_secret_key(widget->password, key);
+        }
+        break;
     case GUI_LIST:
         used = rows_key(widget, key, visible_rows(widget));
         break;
@@ -834,7 +887,7 @@ int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed
     }
     for (int index = ui->count - 1; index >= 0; --index) {
         gui_widget *widget = &ui->widgets[index];
-        if (widget->kind == GUI_MENU || !inside(widget, x, y))
+        if (widget->kind == GUI_MENU || widget->disabled || !inside(widget, x, y))
             continue;
         if (widget->focusable && pressed)
             gui_focus(ui, widget);

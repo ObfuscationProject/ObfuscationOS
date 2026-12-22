@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Build the WT3.3 desktop applications: FreeType, HarfBuzz, libwayland-client,
-the okgui toolkit (lib/gui), the terminal (wlterm) and the editor (wledit),
+the okgui toolkit (lib/gui), the applications, the greeter, the desktop shell
 and the subset font set they use.
 
   build_desktop.py fonts --archives DIR [--cc CC] [--cxx CXX] --out NEW_DIR
@@ -52,7 +52,7 @@ import build_compositor as wl  # noqa: E402
 SCHEMA = 1
 LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
 FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
-PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "desktop-settings")
+PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "desktop-settings", "wlgreeter", "wldesktop")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
@@ -76,8 +76,9 @@ FREETYPE_OFF = ["#define FT_CONFIG_OPTION_ENVIRONMENT_PROPERTIES", "#define FT_C
 HARFBUZZ = ["src/harfbuzz.cc"]
 HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
-                                             "fileio.c", "names.c", "chrome.c")]
-GUI_WINDOW = [ROOT / "lib/gui" / name for name in ("window.c", "clipboard.c")]
+                                             "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
+                                             "secret.c", "repeat.c")]
+GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "clipboard.c", "shell.c", "shm.c")]
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
@@ -89,10 +90,21 @@ LOGS_MAIN = ROOT / "apps/gui/logs/main.c"
 SETTINGS_MAIN = ROOT / "apps/gui/settings/main.c"
 PREFS_CORE = [ROOT / "apps/gui/settings/prefs.c"]
 PREFS_MAIN = ROOT / "apps/gui/settings/wlsettings.c"
+# The greeter and the desktop shell (docs/DESKTOP_SHELL.md).
+SESSION_CLIENT = [ROOT / "apps/gui/session/client.c"]
+GREETER_CORE = [ROOT / "apps/gui/greeter/greeter.c"]
+GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
+SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c")]
+SHELL_MAIN = [ROOT / "apps/gui/desktop" / name for name in ("main.c", "programs.c")]
+# Launcher entries, staged as share/applications.
+ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
 HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
-           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h"]
+           ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h",
+           ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
+           ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
+           ROOT / "apps/gui/desktop/programs.h"]
 CXX_SHIM = ROOT / "tools/desktop/cxx"
 # libgcc helpers the profile's libgcc cannot supply (tools/desktop/runtime).
 RUNTIME = {"mips64": [ROOT / "tools/desktop/runtime/popcount.c"]}
@@ -100,6 +112,7 @@ FONTSUBSET = ROOT / "tools/desktop/fontsubset.c"
 SAMPLES = ROOT / "apps/gui/samples"
 HOST_TESTS = [ROOT / "tests/desktop/unit_tests.c"]
 REFERENCE = ROOT / "tests/desktop/reference.c"
+SHELL_TESTS = [ROOT / "tests/desktop/shell_tests.c", ROOT / "tests/desktop/shell_reference.c"]
 
 FT_CFLAGS = ["-std=gnu99", "-O2", "-DFT2_BUILD_LIBRARY", "-Wno-unused-parameter"]
 HB_CXXFLAGS = ["-std=c++11", "-O2", "-fno-exceptions", "-fno-rtti", "-fno-threadsafe-statics",
@@ -217,10 +230,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     }
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
     core = builder.objects("okgui", GUI, gui_flags)
-    window = builder.objects("okgui-window", [*GUI_WINDOW, generated / "xdg-shell-protocol.c",
+    window = builder.objects("okgui-window", [*GUI_WAYLAND, generated / "xdg-shell-protocol.c",
                                               generated / "ok-shell-v1-protocol.c"], gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
-    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings")]
+    app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "session",
+                                                                         "greeter", "desktop")]
     terminal_core = builder.objects("terminal-core", TERMINAL_CORE, app_flags)
     editor_core = builder.objects("editor-core", EDITOR_CORE, app_flags)
     terminal = builder.objects("terminal", [TERMINAL_MAIN], app_flags)
@@ -232,6 +246,11 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
     prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags)
     prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
+    session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
+    greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
+    greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
+    shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags)
+    desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client
     toolkit = [libraries[name] for name in ("libokgui.a", "libwayland-client.a", "libharfbuzz.a", "libfreetype.a")]
     if RUNTIME.get(arch):
         libraries["libokgui-runtime.a"] = builder.archive("libokgui-runtime.a", builder.objects(
@@ -245,6 +264,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
+        "wlgreeter": builder.link("wlgreeter", greeter + greeter_core, toolkit, system),
+        "wldesktop": builder.link("wldesktop", desktop + shell_core, toolkit, system),
     }
     if host:
         # Hosted model tests: no Wayland, the same toolkit and app cores.
@@ -254,6 +275,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
                                               headless, ["-lm"])
         programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core,
                                              headless, ["-lm"])
+        shell_tests = builder.objects("shell-tests", SHELL_TESTS, app_flags)
+        for name, test in zip(("shell_tests", "shell_reference"), shell_tests):
+            programs[name] = builder.link(name, [test] + core + greeter_core + shell_core, headless, ["-lm"])
         # The C++ runtime of the host is linked only where the host compiler
         # needs it for sanitizers; the target links none.
     return {"libraries": libraries, "programs": programs}
@@ -272,10 +296,11 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 
 
 def source_hashes() -> dict:
-    files = [*GUI, *GUI_WINDOW, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
-             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, NAMES, *HEADERS, FONTSUBSET,
+    files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
+             *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
+             *SHELL_CORE, *SHELL_MAIN, *sorted(ENTRIES.iterdir()), NAMES, *HEADERS, FONTSUBSET,
              *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
-             *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE, wl.OK_SHELL,
+             *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE, *SHELL_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in LIB_PORTS + FONT_PORTS]]
     return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}
@@ -382,6 +407,7 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict) -> None:
     shutil.copytree(SAMPLES, share / "desktop-apps")
     (share / "okgui").mkdir()
     shutil.copyfile(NAMES, share / "okgui/names.tsv")
+    shutil.copytree(ENTRIES, share / "applications")
     check_components(out / "stage")
 
 

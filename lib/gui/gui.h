@@ -11,11 +11,17 @@
  *   widget.c   label, button, text entry, list, scroll view, menu, segmented
  *              toggle; focus and pointer routing
  *   chrome.c   the window's title bar, border and status bar (theme.h)
+ *   shape.c    anti-aliased strokes, discs and ridges in integer arithmetic
+ *   icons.c    the desktop's icons (written by tools/desktop/icons.py)
+ *   wallpaper.c  the wallpapers and the seal
+ *   secret.c   the text of a password field; repeat.c  key repeat
  *   window.c   the Wayland client: wl_shm buffers, xdg_toplevel, wl_seat,
  *              frame callbacks and a poll loop with application descriptors
  *   clipboard.c  the window's clipboard: wl_data_device and its transfers
+ *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
+ *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c and clipboard.c is independent of Wayland, so the hosted model
+ * Everything except window.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted model
  * tests (tests/desktop) render the same widgets and terminal grids headless
  * and compare digests with the guest. Pixels are native-endian uint32
  * 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
@@ -63,6 +69,31 @@ void gui_box(gui_canvas *canvas, int x, int y, int width, int height, int radius
              int thickness);
 void gui_box_shadow(gui_canvas *canvas, int x, int y, int width, int height, int radius, int offset, uint32_t rgb);
 void gui_line(gui_canvas *canvas, int x0, int y0, int x1, int y1, int thickness, uint32_t rgb);
+
+/* ---- shapes (shape.c) -----------------------------------------------------
+ * Coordinates and radii in 1/GUI_UNIT pixel, in canvas space. */
+#define GUI_UNIT 64
+#define GUI_MASK_MAX 512
+typedef struct gui_mask {
+    int x, y, width, height; /* pixels */
+    uint16_t *samples;       /* sixteen samples per pixel */
+} gui_mask;
+int gui_mask_init(gui_mask *mask, int x, int y, int width, int height);
+void gui_mask_free(gui_mask *mask);
+/* A stroke with round ends, or a disc; `set` 0 takes the disc out. */
+void gui_mask_segment(gui_mask *mask, int x0, int y0, int x1, int y1, int radius);
+void gui_mask_disc(gui_mask *mask, int x, int y, int radius, int set);
+void gui_mask_paint(gui_canvas *canvas, const gui_mask *mask, uint32_t rgb);
+void gui_disc(gui_canvas *canvas, int x, int y, int radius, uint32_t rgb);
+/* Everything below the polyline `points` (x increasing), given in a design
+ * space of unit_width x unit_height stretched to the canvas. */
+void gui_ridge(gui_canvas *canvas, const int (*points)[2], int count, int unit_width, int unit_height, uint32_t rgb);
+
+/* An icon by name ("terminal", "shutdown", ...), -1: none (drawn as "app"). */
+int gui_icon_find(const char *name);
+/* The bare strokes in a square of `size` pixels, or on a paper tile. */
+void gui_icon_draw(gui_canvas *canvas, int icon, int x, int y, int size, uint32_t ink, uint32_t mark);
+void gui_icon_tile(gui_canvas *canvas, int icon, int x, int y, int size);
 
 /* Visual tokens: 朱印夜墨 (theme.h, docs/design/ART_DIRECTION.md). The roles
  * the widgets use, mapped onto the shared tokens. */
@@ -152,6 +183,14 @@ gui_fontset *gui_open_mono_fonts(const char *directory, int pixel_size);
 /* The UI faces emboldened (titles, primary buttons): FreeType outline
  * emboldening, since no bold or serif face ships. */
 gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size);
+/* The same faces read once for several sizes; the sets borrow the data, so
+ * free it after closing them. */
+typedef struct gui_font_data gui_font_data;
+enum gui_face { GUI_FACE_UI, GUI_FACE_BOLD, GUI_FACE_MONO };
+gui_font_data *gui_font_data_load(const char *directory);
+void gui_font_data_free(gui_font_data *data);
+gui_fontset *gui_font_data_open(const gui_font_data *data, enum gui_face face, int pixel_size);
+int gui_fontset_size(const gui_fontset *fonts); /* the em size in pixels */
 /* Emboldening strength in 26.6 pixels (0: none); flushes the glyph cache. */
 void gui_fontset_set_embolden(gui_fontset *fonts, int strength);
 
@@ -231,7 +270,7 @@ typedef struct gui_key {
     uint32_t mods;    /* GUI_MOD_* at the time of the press */
     int sym;          /* enum gui_keysym */
     char utf8[8];     /* NUL-terminated text for GUI_KEY_CHAR */
-    int pressed;
+    int pressed;      /* 0 released, 1 pressed, 2 repeated (as evdev) */
 } gui_key;
 
 /* Translate an evdev key code with the built-in US layout. `mods` is the
@@ -241,6 +280,32 @@ void gui_key_translate(uint32_t code, uint32_t mods, int pressed, gui_key *out);
 /* Track modifiers from key events when the compositor sends no modifier
  * event for them; returns the updated mask. */
 uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
+
+/* Key repeat (repeat.c): times are monotonic milliseconds. */
+typedef struct gui_repeat {
+    int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
+    int held;
+    uint32_t code;
+    uint64_t due;
+} gui_repeat;
+void gui_repeat_configure(gui_repeat *repeat, int rate, int delay);
+void gui_repeat_key(gui_repeat *repeat, const gui_key *key, uint64_t now);
+void gui_repeat_stop(gui_repeat *repeat);
+/* The wait for the next repetition, -1: none. */
+int gui_repeat_timeout(const gui_repeat *repeat, uint64_t now);
+/* 1 and the repeated press in *key when it is due. */
+int gui_repeat_fire(gui_repeat *repeat, uint32_t mods, uint64_t now, gui_key *key);
+
+/* Secrets (secret.c). */
+#define GUI_SECRET_MAX 128u
+typedef struct gui_secret {
+    char bytes[GUI_SECRET_MAX];
+    size_t length;
+} gui_secret;
+void gui_wipe(void *data, size_t length); /* clear; never optimised away */
+void gui_secret_clear(gui_secret *secret);
+int gui_secret_equal(const gui_secret *a, const gui_secret *b);
+int gui_secret_key(gui_secret *secret, const gui_key *key);
 
 /* The editing shortcuts every text field shares: Ctrl+A/C/X/V/Z/Y,
  * Ctrl+Shift+Z, Ctrl+Insert, Shift+Insert, Shift+Delete. */
@@ -257,6 +322,7 @@ enum gui_widget_kind {
     GUI_SCROLL,
     GUI_MENU,
     GUI_SEGMENTED, /* a segmented toggle: items, one selected */
+    GUI_SECRET,    /* a password field: dots, no selection, no input method */
 };
 
 typedef struct gui_widget gui_widget;
@@ -295,6 +361,10 @@ struct gui_widget {
     int item_count, item_capacity, selected, top;
     int pressed;
     int primary;       /* button: the primary action (cinnabar) */
+    int dark;          /* button: on ink (dai, paper text) */
+    int icon;          /* button: an icon before the caption (its index + 1), 0: none */
+    int disabled;      /* drawn muted, takes no input */
+    gui_secret *password; /* password field: the caller's storage */
     /* scroll view: content height and offset; the child draws through
      * `draw_content` in content coordinates. */
     int content_height, offset;
@@ -336,6 +406,9 @@ gui_widget *gui_button(gui_ui *ui, int x, int y, int width, int height, const ch
                        void *user);
 gui_widget *gui_entry(gui_ui *ui, int x, int y, int width, int height, const char *text, gui_action action,
                       void *user);
+/* A password field over the caller's `secret`; Enter calls the action. */
+gui_widget *gui_secret_field(gui_ui *ui, int x, int y, int width, int height, gui_secret *secret, gui_action action,
+                             void *user);
 gui_widget *gui_list(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
 gui_widget *gui_scroll(gui_ui *ui, int x, int y, int width, int height,
                        void (*draw_content)(gui_widget *, gui_canvas *, int, int, void *), void *user);
@@ -348,6 +421,7 @@ gui_widget *gui_menu(gui_ui *ui, gui_widget *anchor, gui_action action, void *us
 
 int gui_set_text(gui_widget *widget, const char *text);
 int gui_list_add(gui_widget *widget, const char *text);
+int gui_row_height(gui_ui *ui); /* of a list; its box is 4 px higher than its rows */
 void gui_list_clear(gui_widget *widget);
 void gui_focus(gui_ui *ui, gui_widget *widget);
 gui_widget *gui_focused(gui_ui *ui);
@@ -424,8 +498,9 @@ int gui_sync_parent(const char *path);
 /* User-visible names come from the registry; binaries and identifiers stay
  * technical. The settings file picks plain (default) or fun names for
  * applications and the locale; platform names are proper names, the same in
- * both styles (decision 0009). $OKGUI_NAMES and $OKGUI_SETTINGS replace the
- * paths (tests). */
+ * both styles (decision 0009). A user other than root has a settings file of
+ * their own, $HOME/.config/okgui/settings.conf, over the system's.
+ * $OKGUI_NAMES and $OKGUI_SETTINGS replace the paths (tests). */
 #define GUI_NAMES_REGISTRY "/usr/share/okgui/names.tsv"
 #define GUI_SETTINGS "/etc/okgui/settings.conf"
 
@@ -457,11 +532,29 @@ int gui_names_parse(const char *text);
 void gui_names_configure(gui_name_style style, gui_locale locale);
 /* Parse settings text; *locale_set tells whether it named a locale. */
 int gui_settings_parse(const char *text, gui_name_style *style, gui_locale *locale, int *locale_set);
-/* The settings file ($OKGUI_SETTINGS or GUI_SETTINGS), read (defaults when
- * absent; returns its errno) and replaced durably (0 or an errno value). */
+/* `zh` in the zh locale, else `en`: the shell's own strings. */
+const char *gui_text(const char *en, const char *zh);
+/* The settings file this user writes ($OKGUI_SETTINGS, the user's own or
+ * GUI_SETTINGS), read over the system's (defaults when absent; returns its
+ * errno) and replaced durably (0 or an errno value). */
 const char *gui_settings_path(void);
 int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set);
 int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
+/* One value: 1 when some file sets `key`. */
+int gui_settings_get(const char *key, char *value, size_t capacity);
+/* Set (or with a NULL value remove) keys, keeping every other line. */
+int gui_settings_set(const char *const *keys, const char *const *values, int count);
+
+/* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
+
+enum { GUI_WALLPAPER_MOUNTAINS, GUI_WALLPAPER_PAPER, GUI_WALLPAPER_PLAIN, GUI_WALLPAPERS };
+const char *gui_wallpaper_name(int wallpaper);  /* the settings value */
+int gui_wallpaper_find(const char *name);       /* -1: unknown */
+int gui_wallpaper_light(int wallpaper);         /* text on it is dark */
+/* `fonts` NULL: without the seal's watermark (behind the greeter's buttons). */
+void gui_wallpaper_draw(gui_canvas *canvas, int wallpaper, const gui_font_data *fonts);
+/* One character, or 哄蒙 stacked, centred in a square of `size` pixels. */
+void gui_seal(gui_canvas *canvas, gui_fontset *bold, int x, int y, int size, const char *text, uint32_t rgb);
 
 /* ---- the Wayland window (window.c) ------------------------------------ */
 

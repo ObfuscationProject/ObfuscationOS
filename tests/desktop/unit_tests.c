@@ -1340,13 +1340,14 @@ static void test_theme(gui_fontset *ui, const char *font_dir)
     gui_ui_free(&toggles);
 }
 
-static int prefs_saves, prefs_plain, prefs_locale;
-static int fake_prefs_save(void *context, int plain, int locale_mode)
+static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper;
+static int fake_prefs_save(void *context, int plain, int locale_mode, int wallpaper)
 {
     (void)context;
     ++prefs_saves;
     prefs_plain = plain;
     prefs_locale = locale_mode;
+    prefs_wallpaper = wallpaper;
     return 0;
 }
 
@@ -1354,12 +1355,12 @@ static void test_prefs(gui_fontset *fonts)
 {
     static prefs_app app;
     prefs_io io = {.save = fake_prefs_save};
-    CHECK(prefs_init(&app, fonts, NULL, &io, 440, 320) == 0);
+    CHECK(prefs_init(&app, fonts, NULL, &io, 440, 420) == 0);
     /* 正常名 (plain) is selected before any stored choice. */
     CHECK(app.plain == 1 && app.names->selected == 1 && prefs_title(&app) == NULL);
     prefs_titles(&app, "Upsettings", "Settings");
     CHECK(!strcmp(prefs_title(&app), "Settings"));
-    prefs_set(&app, 1, PREFS_LOCALE_AUTO);
+    prefs_set(&app, 1, PREFS_LOCALE_AUTO, GUI_WALLPAPER_MOUNTAINS);
     gui_key right, left, tab;
     gui_key_translate(106, 0, 1, &right);
     gui_key_translate(105, 0, 1, &left);
@@ -1373,9 +1374,13 @@ static void test_prefs(gui_fontset *fonts)
     prefs_key(&app, &right); /* 中文 */
     CHECK(prefs_saves == 3 && prefs_locale == PREFS_LOCALE_ZH && prefs_plain == 1);
     CHECK(strstr(app.status->text, "Saved") != NULL);
-    static uint32_t pixels[440 * 320];
+    prefs_key(&app, &tab);
+    prefs_key(&app, &right); /* the paper wallpaper; the others keep their values */
+    CHECK(prefs_saves == 4 && prefs_wallpaper == GUI_WALLPAPER_PAPER && prefs_plain == 1 &&
+          prefs_locale == PREFS_LOCALE_ZH);
+    static uint32_t pixels[440 * 420];
     gui_canvas canvas;
-    gui_canvas_init(&canvas, pixels, 440, 320, 440);
+    gui_canvas_init(&canvas, pixels, 440, 420, 440);
     prefs_draw(&app, &canvas);
     uint32_t digest = gui_canvas_digest(&canvas);
     prefs_draw(&app, &canvas);
@@ -1395,7 +1400,7 @@ static void test_prefs_title(gui_fontset *fonts, const char *font_dir)
     static gui_chrome chrome;
     prefs_io io = {.save = fake_prefs_save};
     CHECK(gui_chrome_open(&chrome, font_dir, "Settings") == 0);
-    CHECK(prefs_init(&app, fonts, &chrome, &io, 440, 320) == 0);
+    CHECK(prefs_init(&app, fonts, &chrome, &io, 440, 420) == 0);
     prefs_titles(&app, "Upsettings", "Settings");
     CHECK(!app.retitled && !strcmp(chrome.name, "Settings"));
     gui_key left;

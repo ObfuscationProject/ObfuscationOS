@@ -233,14 +233,19 @@ void gui_fontset_set_embolden(gui_fontset *fonts, int strength)
     }
 }
 
-gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size)
+static void embolden_for(gui_fontset *fonts, int pixel_size)
 {
-    gui_fontset *fonts = gui_open_ui_fonts(directory, pixel_size);
     /* About pixel_size / 24 px of extra stroke on each side, at least 1/2 px:
      * a heavy weight from the regular faces (no bold or serif CJK face ships;
      * docs/design/ART_DIRECTION.md). */
+    gui_fontset_set_embolden(fonts, pixel_size * 64 / 24 > 32 ? pixel_size * 64 / 24 : 32);
+}
+
+gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size)
+{
+    gui_fontset *fonts = gui_open_ui_fonts(directory, pixel_size);
     if (fonts)
-        gui_fontset_set_embolden(fonts, pixel_size * 64 / 24 > 32 ? pixel_size * 64 / 24 : 32);
+        embolden_for(fonts, pixel_size);
     return fonts;
 }
 
@@ -250,6 +255,47 @@ gui_fontset *gui_open_mono_fonts(const char *directory, int pixel_size)
     return open_named(directory ? directory : GUI_FONT_DIR, names, 1, pixel_size);
 }
 
+struct gui_font_data {
+    unsigned char *data[2]; /* the UI face, the monospaced CJK face */
+    size_t sizes[2];
+};
+
+gui_font_data *gui_font_data_load(const char *directory)
+{
+    static const char *const names[] = {GUI_FONT_UI, GUI_FONT_MONO};
+    gui_font_data *data = calloc(1, sizeof(*data));
+    for (int index = 0; data && index < 2; ++index) {
+        char path[512];
+        if (snprintf(path, sizeof(path), "%s/%s", directory ? directory : GUI_FONT_DIR, names[index]) >=
+                (int)sizeof(path) ||
+            !(data->data[index] = read_file(path, &data->sizes[index]))) {
+            gui_font_data_free(data);
+            return NULL;
+        }
+    }
+    return data;
+}
+
+void gui_font_data_free(gui_font_data *data)
+{
+    if (!data)
+        return;
+    free(data->data[0]);
+    free(data->data[1]);
+    free(data);
+}
+
+gui_fontset *gui_font_data_open(const gui_font_data *data, enum gui_face face, int pixel_size)
+{
+    const int first = face == GUI_FACE_MONO ? 1 : 0;
+    gui_fontset *fonts = gui_fontset_open_memory((const unsigned char *const *)data->data + first,
+                                                 data->sizes + first, 2 - first, pixel_size);
+    if (fonts && face == GUI_FACE_BOLD)
+        embolden_for(fonts, pixel_size);
+    return fonts;
+}
+
+int gui_fontset_size(const gui_fontset *fonts) { return fonts->pixel_size; }
 int gui_fontset_ascent(const gui_fontset *fonts) { return fonts->ascent; }
 int gui_fontset_descent(const gui_fontset *fonts) { return fonts->descent; }
 int gui_fontset_line_height(const gui_fontset *fonts) { return fonts->ascent + fonts->descent; }
