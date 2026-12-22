@@ -275,7 +275,7 @@ static int command(const char *line)
         wl_surface_commit(app.popup_surface);
     } else if (!strcmp(line, "keymap")) {
         int fd = memfd_create("keymap", MFD_CLOEXEC);
-        if (fd < 0 || write(fd, "", 1) != 1)
+        if (fd < 0 || ftruncate(fd, 1)) /* a write does not grow a memfd on ObfuscationKernel */
             _exit(3);
         zwp_virtual_keyboard_v1_keymap(app.keyboard, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, fd, 1);
         close(fd);
