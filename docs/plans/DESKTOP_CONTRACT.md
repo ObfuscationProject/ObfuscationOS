@@ -93,10 +93,44 @@ user's own programs. The lock layer is the greeter's alone.
 
 - Clipboard: `wl_data_device_manager` 3. `text/plain;charset=utf-8` is the
   required type. Selections are per session and are not offered while locked.
-- Input methods: `zwp_text_input_v3` for applications and an input-method
-  protocol for the engine (upstream XML, pinned by SHA-256 and with its
-  licence recorded). Never active for the greeter or a password field.
+- Input methods: `zwp_text_input_v3` for applications, `zwp_input_method_v2`
+  for the engine; see [Input method](#input-method). Never active for the
+  greeter or a password field.
 - Pointers: absolute devices reach clients as ordinary `wl_pointer` motion.
+
+## Input method
+
+Applications use `zwp_text_input_manager_v3` version 1 (wayland-protocols).
+The engine uses `zwp_input_method_manager_v2` and
+`zwp_virtual_keyboard_manager_v1`, upstream XML from wlroots 0.18.2 (MIT),
+in `protocols/` with their SHA-256 in `protocols/pins.json`; wayland-protocols
+has no input-method protocol that carries a keyboard grab, preedit and a
+popup without a panel of its own.
+
+- One engine per session: a second `get_input_method` gets `unavailable`. The
+  engine's keyboard grab takes keys only while a text input is active; keys it
+  does not use go back through its virtual keyboard, which only the session's
+  engine may create. An engine that exits releases the grab.
+- The compositor activates the engine for the focused surface's enabled text
+  input, except when its purpose is `password` or `pin` or its hints hold
+  `hidden_text` or `sensitive_data`, and never on the greeter's socket or
+  while the session is locked. An application never enables a text input for
+  a password field either.
+- The candidate popup is composed above the session's windows, panel and
+  overlays and below the lock layer, at the caret: under it, or above it
+  where the output ends. A click in it does not move the keyboard focus.
+- The engine is `/bin/wlime` (pinyin, native to this project). `wldesktop`
+  starts it once per session, in the session's environment and process group,
+  before other clients or after them; it exits with the compositor's
+  connection, and with status 3 when the session already has an engine.
+- State: Chinese (`中`) or English (`英`). A session starts in English.
+  Shift pressed and released alone, Ctrl+Space, and the panel's `TOGGLE`
+  switch it. The engine sends the label to the panel's indicator (`OKPANEL1
+  IM label=...`, the indicator section) at every change and after connecting;
+  without a panel it works the same.
+- Learned words: `$HOME/.config/okgui/pinyin-learned`, replaced atomically; a
+  file that fails its checksum is set aside as `pinyin-learned.bad` and
+  learning starts again. Dictionary: `/usr/share/okgui/pinyin.dat`.
 
 ## Desktop entries
 
