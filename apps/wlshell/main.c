@@ -693,9 +693,20 @@ static int spawn(const char *name, uid_t uid, char **arguments, char **environme
     return 0;
 }
 
-/* /run/wayland, as the desktop contract wants it. */
+/* /run/wayland, as the desktop contract wants it. Where the kernel keeps the
+ * seat's nodes root's, the distribution's policy gives them to `display`; the
+ * gate does it here (refused, and not needed, where they are open to all). */
 static int make_directory(void)
 {
+    char node[40];
+    int given = chown("/dev/seat0", DISPLAY_UID, DISPLAY_UID) == 0;
+    for (int index = 0; index < 16; ++index) {
+        snprintf(node, sizeof(node), "/dev/display%d", index);
+        given += chown(node, DISPLAY_UID, DISPLAY_UID) == 0;
+        snprintf(node, sizeof(node), "/dev/input/event%d", index);
+        given += chown(node, DISPLAY_UID, DISPLAY_UID) == 0;
+    }
+    note("seat_nodes_given=%d", given);
     if (mkdir("/run/wayland", 0711) != 0 && errno != EEXIST)
         return -1;
     return chown("/run/wayland", DISPLAY_UID, DISPLAY_UID) != 0 || chmod("/run/wayland", 0711) != 0 ? -1 : 0;
