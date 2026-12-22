@@ -256,6 +256,24 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "not an ELF object"):
             module_descriptor(module, "ppc")
 
+    def test_module_symbols_are_counted_in_both_elf_classes(self):
+        from kernel_sdk import module_symbol_count
+        import struct
+        def elf(wide, order, entries):
+            shoff = 64
+            header = bytearray(64)
+            header[:7] = b"\x7fELF" + bytes((2 if wide else 1, 1 if order == "<" else 2, 1))
+            struct.pack_into(order + ("Q" if wide else "I"), header, 40 if wide else 32, shoff)
+            struct.pack_into(order + "HH", header, 58 if wide else 46, 64 if wide else 40, 2)
+            layout, entry = ("IIQQQQIIQQ", 24) if wide else ("IIIIIIIIII", 16)
+            size = struct.calcsize(order + layout)
+            return bytes(header) + bytes(size) + struct.pack(order + layout, 0, 2, 0, 0, 0, entries * entry, 0, 0, 8, entry)
+        module = self.root / "count.okmod"
+        for arch, wide, order in (("x86_64", True, "<"), ("mips64", True, ">"), ("i386", False, "<"), ("ppc", False, ">")):
+            module.write_bytes(elf(wide, order, 17017))
+            with self.subTest(arch=arch):
+                self.assertEqual(module_symbol_count(module, arch), 17017)
+
     def test_module_private_kernel_state_names_vague_kernel_objects(self):
         from kernel_sdk import module_private_kernel_state
         listing = ("0000000000000000 V _ZN2ok3smp12spin_serviceE\n"
