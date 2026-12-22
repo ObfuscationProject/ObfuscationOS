@@ -24,8 +24,9 @@ PATTERNS = {
     "F": (0x00a0a000, 0x0000a0a0, 0x00a000a0, 0x00602000),
 }
 # apps/compositor/compositor.h: server-side frame.
-TITLE_HEIGHT, FRAME_BORDER = 24, 4
-TITLE_FOCUSED = 0x003a6ea5
+# lib/gui/theme.h: the title bar (its focus line included) and the frame's border.
+TITLE_HEIGHT, FRAME_BORDER = 32, 2
+TITLE_FOCUSED = 0x00e6dcc6
 DAMAGE_COLOUR = 0x00123456  # apps/wlprobe/main.c KEY_D
 # evdev codes the gate sends (KEY_*, BTN_LEFT).
 KEY = {"esc": 1, "w": 17, "p": 25, "a": 30, "s": 31, "d": 32, "shift": 42}

@@ -86,8 +86,21 @@ static pid_t spawn_client(char **argv)
     return pid;
 }
 
+/* SIGTERM (PID1 stopping the service) and SIGINT: an orderly end. */
+static int stop_signal(int signal_number, void *data)
+{
+    struct comp_server *server = data;
+    comp_log("OK_COMPOSITOR stopping signal=%d\n", signal_number);
+    server->quit = 1;
+    return 0;
+}
+
 int comp_launch_init(struct comp_server *server)
 {
+    server->sigterm_source = wl_event_loop_add_signal(server->loop, SIGTERM, stop_signal, server);
+    server->sigint_source = wl_event_loop_add_signal(server->loop, SIGINT, stop_signal, server);
+    if (!server->sigterm_source || !server->sigint_source)
+        return -1;
     /* libwayland's signal source is a signalfd, its timer a timerfd. */
     server->sigchld_source = wl_event_loop_add_signal(server->loop, SIGCHLD, child_signal, server);
     server->reap_timeout = wl_event_loop_add_timer(server->loop, reap_timeout, server);
