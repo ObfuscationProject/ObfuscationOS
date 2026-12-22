@@ -210,9 +210,8 @@ static int entry_icon(const dk_entry *entries, int count, const char *app_id)
     return -1;
 }
 
-/* Text cut with an ellipsis to `width` pixels. */
-static void draw_cut(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int width, const char *text,
-                     uint32_t rgb)
+void dk_draw_cut(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int width, const char *text,
+                 uint32_t rgb)
 {
     size_t length = strlen(text);
     if (gui_text_width(fonts, text, length) > width) {
@@ -241,7 +240,7 @@ static void draw_task(const dk_task *task, const dk_fonts *fonts, int icon, int 
     }
     gui_icon_draw(canvas, icon, x + 8, (HEIGHT - 18) / 2 + (active ? 1 : 0), 18, text,
                   active ? OK_THEME_CINNABAR : minimized ? OK_THEME_SMOKE : OK_THEME_GAMBOGE);
-    draw_cut(canvas, fonts->ui, x + 32, middle(fonts->ui, active ? 1 : 0, HEIGHT), width - 32 - 26,
+    dk_draw_cut(canvas, fonts->ui, x + 32, middle(fonts->ui, active ? 1 : 0, HEIGHT), width - 32 - 26,
              task->title[0] ? task->title : task->app_id, text);
     int cx = x + width - 18, cy = HEIGHT / 2 - 4 + (active ? 1 : 0);
     gui_line(canvas, cx, cy, cx + 7, cy + 7, 1, text);
