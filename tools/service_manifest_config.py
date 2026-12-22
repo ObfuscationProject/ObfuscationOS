@@ -5,7 +5,7 @@ import re
 import stat
 
 BYTE_LIMIT = 4096
-CAPACITY = 8
+CAPACITY = 16
 NAME = re.compile(r"[A-Za-z0-9_-]{1,31}\Z")
 MODES = {'simple': 0, 'notify': 1, 'oneshot': 2}
 IDENTITY = re.compile(r"(?:0|[1-9][0-9]{0,9})\Z")

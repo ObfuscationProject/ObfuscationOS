@@ -8,11 +8,11 @@ struct power_case {
 };
 static const struct power_case power_cases[] = {
     {NC_HALT, OK_POWER_HALT, "HALT", NC_PREFIX "HALT\n",
-     NC_PREFIX "HALT accepted=1 started_ms=1000 deadline_ms=19000\nEND\n", "halt"},
+     NC_PREFIX "HALT accepted=1 started_ms=1000 deadline_ms=35000\nEND\n", "halt"},
     {NC_REBOOT, OK_POWER_REBOOT, "REBOOT", NC_PREFIX "REBOOT\n",
-     NC_PREFIX "REBOOT accepted=1 started_ms=1000 deadline_ms=19000\nEND\n", "reboot"},
+     NC_PREFIX "REBOOT accepted=1 started_ms=1000 deadline_ms=35000\nEND\n", "reboot"},
     {NC_POWEROFF, OK_POWER_POWEROFF, "POWEROFF", NC_PREFIX "POWEROFF\n",
-     NC_PREFIX "POWEROFF accepted=1 started_ms=1000 deadline_ms=19000\nEND\n", "poweroff"}
+     NC_PREFIX "POWEROFF accepted=1 started_ms=1000 deadline_ms=35000\nEND\n", "poweroff"}
 };
 
 static void power_prepare_policy(const struct power_case *test)
@@ -69,7 +69,7 @@ static void power_prepare_policy(const struct power_case *test)
     assert(graph.stopping && lifecycle.requested && lifecycle.power_requested && !lifecycle.completed);
     assert(lifecycle.power_operation == test->operation && power_prepared_action == test->action);
     assert(lifecycle.power_token == OK_POWER_TOKEN_MAX && power_prepares == prepares + 1 && !power_commits);
-    assert(milliseconds == 6000 && lifecycle.started_ms == 1000 && lifecycle.deadline_ms == 19000);
+    assert(milliseconds == 6000 && lifecycle.started_ms == 1000 && lifecycle.deadline_ms == 35000);
     before = graph; old = lifecycle;
     nc_dispatch(&graph, &lifecycle, 0, test->request, strlen(test->request), 18000, &reply);
     assert(!nc_response(reply.bytes, reply.size) && power_prepares == prepares + 1);
@@ -154,13 +154,13 @@ static void power_transport_cli_and_framing(const struct power_case *test)
     for (unsigned step = 0; step < 200 && !ends[4].closed; ++step) assert(!nc_step(&control, &graph, 1000 + step));
     assert(ends[4].closed && !nc_response(ends[4].output, ends[4].written) && power_prepares == 1);
     assert(lifecycle.power_requested && lifecycle.power_operation == test->operation && !power_commits && control.listener == 3);
-    const char *suffixes[] = {" accepted=0 started_ms=1000 deadline_ms=19000\nEND\n",
+    const char *suffixes[] = {" accepted=0 started_ms=1000 deadline_ms=35000\nEND\n",
         " accepted=1 started_ms=1000 deadline_ms=1000\nEND\n",
-        " accepted=1 started_ms=1000 deadline_ms=19000 token=1\nEND\n",
-        " accepted=1 started_ms=1000 deadline_ms=19000\nEND\nextra",
-        "X accepted=1 started_ms=1000 deadline_ms=19000\nEND\n",
-        " accepted=1 started_ms=1000 deadline_ms=19000\r\nEND\n",
-        " accepted=1 started_ms=1000 deadline_ms=19000\nEND\nEND\n"};
+        " accepted=1 started_ms=1000 deadline_ms=35000 token=1\nEND\n",
+        " accepted=1 started_ms=1000 deadline_ms=35000\nEND\nextra",
+        "X accepted=1 started_ms=1000 deadline_ms=35000\nEND\n",
+        " accepted=1 started_ms=1000 deadline_ms=35000\r\nEND\n",
+        " accepted=1 started_ms=1000 deadline_ms=35000\nEND\nEND\n"};
     for (unsigned i = 0; i < sizeof(suffixes) / sizeof(suffixes[0]); ++i) {
         char bad[NC_REPLY_BYTES]; int size = snprintf(bad, sizeof(bad), NC_PREFIX "%s%s", test->name, suffixes[i]);
         assert(size > 0 && (size_t)size < sizeof(bad) && nc_response(bad, (size_t)size) < 0);
@@ -176,7 +176,7 @@ static void power_transport_cli_and_framing(const struct power_case *test)
     reset(); ends[3].input = test->accepted; ends[3].size = strlen(test->accepted);
     ends[3].chunk = 2; ends[3].send_chunk = 3;
     assert(!nc_exchange(test->request, strlen(test->request), &reply));
-    const char *quiesce = NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=19000\nEND\n";
+    const char *quiesce = NC_PREFIX "QUIESCE accepted=1 started_ms=1000 deadline_ms=35000\nEND\n";
     reset(); ends[3].input = quiesce; ends[3].size = strlen(quiesce);
     assert(nc_exchange(test->request, strlen(test->request), &reply) < 0 && errno == EIO);
     reset(); ends[3].input = test->accepted; ends[3].size = strlen(test->accepted);
