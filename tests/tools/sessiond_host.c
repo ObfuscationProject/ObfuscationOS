@@ -49,6 +49,15 @@ int host_open(const char *path, int flags, ...)
     va_end(list);
     return open(in(path), flags, mode);
 }
+/* With $SESSIOND_HOST/slow-exit a process lives on for a while: the kernel need
+ * not run it between its last write and its exit. */
+void host_exit(int status)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/slow-exit", base());
+    if (!access(path, F_OK)) usleep(700000);
+    _Exit(status);
+}
 int host_mkdir(const char *path, mode_t mode) { return mkdir(in(path), mode); }
 int host_rmdir(const char *path) { return rmdir(in(path)); }
 int host_unlink(const char *path) { return unlink(in(path)); }

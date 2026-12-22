@@ -37,6 +37,7 @@ int host_setresgid(gid_t r, gid_t e, gid_t s);
 int host_getresuid(uid_t *r, uid_t *e, uid_t *s);
 int host_getresgid(gid_t *r, gid_t *e, gid_t *s);
 ssize_t host_getdents64(int fd, void *buffer, size_t size);
+_Noreturn void host_exit(int status);
 
 #ifndef SESSIOND_HOST_IMPLEMENTATION
 #define open host_open
@@ -54,6 +55,7 @@ ssize_t host_getdents64(int fd, void *buffer, size_t size);
 #define getresuid host_getresuid
 #define getresgid host_getresgid
 #define getdents64 host_getdents64
+#define _Exit host_exit
 #define geteuid() 0u
 #define getegid() 0u
 #endif

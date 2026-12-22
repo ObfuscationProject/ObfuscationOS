@@ -392,6 +392,14 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask('AUTHENTICATE user=bob secret=796f', 72), ['OKSESS1 ERROR code=busy'])
         self.assertEqual(check.recv(64), b'OKSESS1 ERROR code=denied\n')
 
+    def test_an_answered_check_is_over_before_its_process_is(self):
+        # The greeter logs a new account in as soon as it exists.
+        self.start(administrator=False)
+        self.greeter()
+        (self.base / 'slow-exit').touch()
+        self.assertEqual(self.ask('ENROLL user=ada secret=6869', 72), ['OKSESS1 OK'])
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 CREATED id=1'])
+
     def test_a_dying_greeter_backs_off(self):
         (self.base / 'wlgreeter-exits').touch()
         self.start()

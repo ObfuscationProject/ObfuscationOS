@@ -96,7 +96,7 @@ static int accounts_ready;    /* an administrator exists: that never changes bac
 
 /* The one account worker, for the one client that waits for it. */
 static struct {
-    pid_t pid;                /* 0: idle */
+    pid_t pid;                /* 0: idle, or its result was read */
     int fd;
     enum ss_kind kind;
     uint32_t id;              /* UNLOCK: the session */
@@ -707,6 +707,9 @@ static void worker_readable(void)
     if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1]) r = (struct ac_result){.verdict = AC_FAILED};
     close(worker.fd);
     worker.fd = -1;
+    /* Its work is over, whenever the kernel says that it exited: the greeter
+     * logs a new account in as soon as it has the answer. */
+    worker.pid = 0;
     worker_done(&r);
 }
 
@@ -1026,7 +1029,7 @@ static void reap_children(void)
         if (pid == greeter.pid) {
             greeter_exited(status);
         } else if (pid == worker.pid) {
-            /* Its result is read from the pipe: this only frees the slot. */
+            /* It exited before its result was read (below), or without one. */
             worker.pid = 0;
         } else if (pid == guard.pid) {
             close(guard.fd);
