@@ -94,9 +94,10 @@ FAKE_BACKEND = ROOT / "tests/compositor/backend_fake.c"
 CLIP_CLIENT = ROOT / "tests/compositor/clip_client.c"
 WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
+WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h")] + \
     [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
-PROGRAMS = ("compositor", "wlprobe", "wlgrow")
+PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
 PIXMAN_CFLAGS = ["-std=gnu99", "-DHAVE_CONFIG_H", "-O2", "-fno-strict-aliasing", "-Wno-unused-parameter"]
@@ -366,6 +367,7 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     compositor += builder.objects("backend", [backend], app_flags + backend_flags)
     wlprobe = builder.objects("wlprobe", WLPROBE + protocols, app_flags)
     wlgrow = builder.objects("wlgrow", WLGROW + [generated / "xdg-shell-protocol.c"], app_flags)
+    wlshell = builder.objects("wlshell", WLSHELL + protocols + [generated / "ok-shell-v1-protocol.c"], app_flags)
     system = ["-lm"] if builder.host else []
     programs = {
         "compositor": builder.link("compositor", compositor, [libraries["libwayland-server.a"],
@@ -373,6 +375,7 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
         "wlprobe": builder.link("wlprobe", wlprobe, [libraries["libwayland-client.a"], libraries["libxkbcommon.a"]],
                                 system),
         "wlgrow": builder.link("wlgrow", wlgrow, [libraries["libwayland-client.a"]], system),
+        "wlshell": builder.link("wlshell", wlshell, [libraries["libwayland-client.a"]], system),
     }
     if builder.host:
         clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
@@ -389,7 +392,7 @@ def new_output(out: Path) -> Path:
 
 
 def source_hashes() -> dict:
-    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, *WLPROBE, *WLGROW, *APP_HEADERS, OK_SHELL,
+    files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS, OK_SHELL,
              Path(__file__).resolve(),
              *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
     return {str(path.relative_to(ROOT)): digest(path) for path in files}
