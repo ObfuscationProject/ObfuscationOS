@@ -11,7 +11,6 @@
 #include <poll.h>
 #include <signal.h>
 #include <stddef.h>
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -22,13 +21,41 @@
 
 enum { QUEUE_CAP = 16, SETTLE_MS = 300, DEADLINE_MS = 20000 };
 
+/* One line of text and numbers without printf: its floating point formatting
+   needs run-time support that a plain probe does not link on mips64 and ppc. */
+static struct line { char text[256]; size_t size; } line;
+static void put(const char *text)
+{
+    while (*text && line.size < sizeof(line.text)) line.text[line.size++] = *text++;
+}
+static void put_number(const char *text, long long value)
+{
+    char digits[24];
+    size_t count = 0;
+    unsigned long long rest = value < 0 ? -(unsigned long long)value : (unsigned long long)value;
+    put(text);
+    if (value < 0) put("-");
+    do digits[count++] = (char)('0' + rest % 10); while ((rest /= 10) != 0);
+    while (count && line.size < sizeof(line.text)) line.text[line.size++] = digits[--count];
+}
+static void send_line(int fd)
+{
+    if (write(fd, line.text, line.size) < 0) _Exit(3);
+    line.size = 0;
+}
+
 static const char *check;
 static unsigned checks;
 #define REQUIRE(condition) do { if (!(condition)) fail(__LINE__); } while (0)
-static _Noreturn void fail(int line)
+static _Noreturn void fail(int at)
 {
-    printf("UNIX_WAIT_FAIL check=%s line=%d errno=%d\n", check, line, errno);
-    fflush(stdout);
+    const int reason = errno;
+    put("UNIX_WAIT_FAIL check=");
+    put(check);
+    put_number(" line=", at);
+    put_number(" errno=", reason);
+    put("\n");
+    send_line(1);
     _Exit(1);
 }
 
@@ -146,19 +173,15 @@ static void begin(const char *name) { check = name; ++checks; }
 static void storm(void)
 {
     enum { CLIENTS = 8, SERVERS = 3, EACH = 40 };
-    int listener = listening(2, 0), report[2];
+    int listener = listening(2, 0);
     pid_t client[CLIENTS], server[SERVERS];
-    REQUIRE(!pipe(report));
     for (int i = 0; i < SERVERS; ++i) {
         REQUIRE((server[i] = fork()) >= 0);
         if (!server[i])
             for (;;) { /* Blocking accept, one byte in, one byte back. */
                 char byte;
                 int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
-                if (fd < 0 || read(fd, &byte, 1) != 1 || ++byte == 0 || write(fd, &byte, 1) != 1) {
-                    dprintf(report[1], "s%d", errno);
-                    _Exit(1);
-                }
+                if (fd < 0 || read(fd, &byte, 1) != 1 || ++byte == 0 || write(fd, &byte, 1) != 1) _Exit(1);
                 close(fd);
             }
     }
@@ -187,7 +210,7 @@ static void storm(void)
         int status = ended(server[i]);
         REQUIRE(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
     }
-    close(report[0]), close(report[1]), close(listener);
+    close(listener);
 }
 
 int main(void)
@@ -283,6 +306,8 @@ int main(void)
     storm();
 
     unlink("/run/unix-wait");
-    printf("UNIX_WAIT_PASS checks=%u\n", checks);
+    put_number("UNIX_WAIT_PASS checks=", checks);
+    put("\n");
+    send_line(1);
     return 0;
 }
