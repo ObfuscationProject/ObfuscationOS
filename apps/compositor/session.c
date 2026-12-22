@@ -15,6 +15,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
@@ -72,12 +73,30 @@ static void client_created(struct wl_listener *listener, void *data)
     ++session->client_count;
 }
 
+static int reserve = -1; /* given up to accept, and close, a peer without room for it */
+
+int comp_accept(int fd, int flags)
+{
+    int peer = accept4(fd, NULL, NULL, SOCK_CLOEXEC | flags);
+    if (peer >= 0 || (errno != EMFILE && errno != ENFILE))
+        return peer;
+    comp_log("OK_COMPOSITOR client=refused reason=descriptors errno=%d\n", errno);
+    if (reserve >= 0) {
+        close(reserve);
+        peer = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
+        if (peer >= 0)
+            close(peer);
+        reserve = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    }
+    return -1;
+}
+
 static int session_accept(int fd, uint32_t mask, void *data)
 {
     (void)mask;
     struct comp_session *session = data;
     struct comp_server *server = session->server;
-    int peer = accept4(fd, NULL, NULL, SOCK_CLOEXEC);
+    int peer = comp_accept(fd, 0);
     if (peer < 0)
         return 0;
     struct ucred credentials;
@@ -325,6 +344,7 @@ int comp_session_init(struct comp_server *server)
     wl_list_init(&server->sessions);
     server->client_created.notify = client_created;
     wl_display_add_client_created_listener(server->display, &server->client_created);
+    reserve = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (!server->idle_period_ms)
         return 0;
     server->last_input_ms = comp_now_ms();
@@ -342,4 +362,6 @@ void comp_session_fini(struct comp_server *server)
     if (server->idle_timer)
         wl_event_source_remove(server->idle_timer);
     wl_list_remove(&server->client_created.link);
+    if (reserve >= 0)
+        close(reserve);
 }
