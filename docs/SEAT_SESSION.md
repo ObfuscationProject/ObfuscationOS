@@ -110,7 +110,8 @@ it. Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. Launch the compositor through
 `sessionctl launch` (or, later, login) so `sessionctl activate` can switch to
-its session. The compositor branches are not edited from this worktree.
+its session. `apps/compositor/seat_client.c` implements this
+(docs/COMPOSITOR.md, "Sessions").
 
 ## Evidence
 

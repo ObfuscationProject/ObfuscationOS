@@ -5,9 +5,8 @@ Approved by the project owner for the desktop. Decision 0008.
 **Tokens:** `lib/gui/theme.h`, the one header every desktop surface
 includes:
 
-- the okgui applications today;
-- the compositor's server-side decorations, panel, greeter and wallpaper
-  later.
+- the okgui applications, the panel, the greeter and the wallpaper;
+- the compositor's server-side decorations and window shadows.
 
 It depends on nothing, so a C or C++ program can include it alone.
 
@@ -76,7 +75,9 @@ muted-on-aged step (5.0:1). It is the one place the build departs from
 
 Clients draw into XRGB surfaces without alpha. A window's rounded corners
 and its hard shadow therefore belong to the compositor's server-side
-decorations, and the client draws a square window with its ink border.
+decorations, and the client draws a square window with its ink border. The
+compositor draws the hard shadow under both kinds of window, unless they are
+maximized, and rounds the top corners of its own frames only.
 
 ## Windows
 
@@ -86,8 +87,8 @@ decorations, and the client draws a square window with its ink border.
   is the file name in the editor, the folder in Files, the source in Logs
   and the program's own title in the terminal. The xdg toplevel title stays
   the display name alone.
-- **Minimise:** a paper square with an ink border. It asks the compositor,
-  which may ignore it.
+- **Minimise:** a paper square with an ink border. The compositor hides the
+  window until the task list activates it.
 - **Close:** a 24 px cinnabar square with a paper "×". It acts like Ctrl+Q,
   so the editor still asks about unsaved changes.
 - **Status bar:** aged with a 12 px text line.

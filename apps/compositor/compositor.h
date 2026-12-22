@@ -332,7 +332,7 @@ struct comp_server {
     int client_reaped;
     int client_gone;
     struct wl_event_source *reap_timeout;
-    struct wl_event_source *sigchld_source, *sigterm_source, *sigint_source;
+    struct wl_event_source *signal_source; /* SIGCHLD with a client of our own, else SIGTERM */
     struct wl_client *client;
     struct wl_listener client_destroy;
     int exit_with_client;
@@ -361,6 +361,9 @@ struct comp_session *comp_session_create(struct comp_server *server, enum comp_s
                                          uid_t uid, const char *path);
 struct comp_session *comp_session_find(struct comp_server *server, uint32_t id);
 /* The session a client connected to. */
+/* accept4 for our own sockets. Out of descriptors it closes the peer instead
+ * of leaving it queued, which would keep the loop spinning. */
+int comp_accept(int fd, int flags);
 struct comp_session *comp_session_of(struct wl_client *client);
 /* Closes the session's toplevels, then (at once when it has none, after 5 s
  * at most) destroys its clients and socket and calls comp_control_ended. */
@@ -399,7 +402,7 @@ void comp_seat_client_revoked(struct comp_server *server);
 int comp_output_init(struct comp_server *server); /* wl_output and the present watchdog */
 
 /* launch.c: the `-- CLIENT` mode */
-int comp_launch_init(struct comp_server *server);
+int comp_launch_init(struct comp_server *server, int with_client);
 int comp_launch_client(struct comp_server *server, char **argv);
 /* Ends and reaps the client; its exit status, or -1 when none was started. */
 int comp_launch_finish(struct comp_server *server);

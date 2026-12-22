@@ -326,7 +326,7 @@ int main(int argc, char **argv)
         comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server) ||
         comp_output_init(&server))
         return fail("globals", ENOMEM);
-    if (comp_launch_init(&server) != 0 || comp_session_init(&server) != 0)
+    if (comp_launch_init(&server, options.local) != 0 || comp_session_init(&server) != 0)
         return fail("event-sources", errno);
     if (options.local) {
         server.local = comp_session_create(&server, COMP_SESSION_LOCAL, 0, geteuid(), NULL);
@@ -368,9 +368,7 @@ int main(int argc, char **argv)
     comp_seat_client_fini(&server);
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
-    wl_event_source_remove(server.sigchld_source);
-    wl_event_source_remove(server.sigterm_source);
-    wl_event_source_remove(server.sigint_source);
+    wl_event_source_remove(server.signal_source);
     pixman_image_unref(server.frame);
     pixman_image_unref(server.scene);
     free(server.scene_pixels);

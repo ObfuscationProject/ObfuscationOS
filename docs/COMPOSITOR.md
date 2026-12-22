@@ -18,14 +18,15 @@ Increments:
    and clients use ordinary resizable memfds. `seatbridge`, `lib/epoll-shim`
    and libwayland patches 2 (no mremap) and 3 (bind with the terminator) are
    gone.
-3. (This state, `feat/compositor-2` on kernel `feat/linux-desktop-abi-2`.)
+3. (`feat/compositor-2` on kernel `feat/linux-desktop-abi-2`.)
    Damage tracking, a software cursor plane and `wl_pointer.set_cursor`,
    `xdg_popup` and `wl_subcompositor`, server-side decorations
    (xdg-decoration) with interactive move and resize, an XKB keymap from
    libxkbcommon and a staged xkeyboard-config subset, clients repeating keys
-   on a timerfd, and the compositor's own timerfd and signalfd sources. The
-   greeter, panel and session handoff are planned in
-   `docs/plans/DESKTOP_SESSION.md`.
+   on a timerfd, and the compositor's own timerfd and signalfd sources.
+4. (`feat/ds-core`.) The graphical session's display server: sessions, the
+   OKCOMP1 control socket, the seatd client, `ok_shell_v1`, minimize and
+   maximize, resizing from every edge, and frames in the desktop's theme.
 
 ## Processes
 
@@ -34,12 +35,17 @@ Increments:
    /dev/seat0, /dev/displayN, /dev/input/eventN
         |
  compositor  (static musl, Linux)     apps/compositor
+   sessions, OKCOMP1 (sessiond), OKSEAT1 (seatd), ok_shell_v1
    seat backend (backend_seat0.c): lease, dumb buffer, present + vblank, input
    libwayland-server, pixman, libxkbcommon, xdg-shell, xdg-decoration
-        |  $XDG_RUNTIME_DIR/wayland-0
- clients     (static musl, Linux)     apps/wlprobe, apps/wlgrow (test clients)
+        |  /run/wayland/greeter, /run/wayland/session-N
+ clients     (static musl, Linux)     the greeter, the desktop, applications
+                                      apps/wlprobe, wlgrow, wlshell (test clients)
 ```
 
+Without arguments the compositor is the session mode described below. Any of
+`--runtime-dir`, `--socket`, `--exit-with-client` or `-- CLIENT` selects the
+gates' mode instead, which takes the lease directly:
 `compositor [OPTIONS] [-- CLIENT ARGS...]` compiles its keymap from the
 xkeyboard-config tree (`--xkb-root`, default `/usr/share/X11/xkb`) before it
 takes the lease, opens the first display (or `--display NAME`) and every
@@ -55,6 +61,44 @@ The seat backend is chosen at link time (`apps/compositor/backend.h`):
 `backend_seat0.c` in the distribution, `tests/compositor/backend_fake.c` (an
 in-memory display and scripted input) in the hosted model test.
 
+## Sessions
+
+[DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md) has the interfaces. Started by
+PID1 as the user `display` with no arguments, the compositor compiles the
+keymap, opens the devices (no lease yet), listens on `/run/wayland/control`,
+writes one byte to `OK_SERVICE_READY_FD` and connects to `seatd`. Options:
+`--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
+(seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;
+without it no input, frame, title or content record is written, and a key
+typed into the greeter never is).
+
+- `session.c`: a session is one socket and everything its clients own:
+  windows, layers, the focus, the task list, the clipboard. The peer's
+  `SO_PEERCRED` uid is checked at accept, before a request is read. Exactly
+  one session is *shown*, or none; `comp_session_update_shown` alone decides:
+  nothing without the lease, the active user session once it mapped a surface
+  and while it is unlocked, the greeter otherwise. Composition, hit testing,
+  focus, input and frame callbacks look at the shown session only, so a
+  locked session cannot be drawn or typed into by a forgotten check. A client
+  gets the release of a key only if it got the press.
+- `control.c`: OKCOMP1. `LOCK` hides the session and answers when a frame
+  composed afterwards was presented (never for one already on its way, and
+  not for a lost vblank); without the lease it answers at once. Losing the
+  connection drops replies and events and nothing else.
+- `seat_client.c`: OKSEAT1. The lease is taken on `ENABLE` and given back
+  inside `DISABLE`'s handler; sessions and sockets stay meanwhile. The nodes
+  leave the event loop with the lease (they poll as errors without it). A
+  lost `seatd` releases the lease, and the client reconnects every 500 ms.
+  Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,
+  reports `ACQUIRE-FAILED errno=13` and does not take the lease back;
+  `seatctl revoke` and then `seatctl switch ID` give it the seat again.
+- `shell.c`: `ok_shell_v1`. `window.c` keeps toplevels inside the exclusive
+  zones: new ones open centred there, maximized ones fill the area and follow
+  it when a panel appears.
+
+`tests/compositor/hosted_session.py` runs a greeter and a session leader on
+the hosted compositor without a guest (its header has the commands).
+
 ## Rendering
 
 Every commit copies only the damaged part of the client's buffer (all of it
@@ -62,9 +106,10 @@ when its size changes) into the surface's image, so the client gets
 `wl_buffer.release` at once, and adds that part at the surface's position to
 the output damage; mapping, unmapping, moving, restacking and focus changes
 add the window's outer box. A repaint composes an offscreen scene image
-inside the damage only: the background, then every toplevel bottom to top
-(its server-side frame, subsurfaces below it, itself, subsurfaces above it)
-and the popups. The damaged part of the scene plus the cursor's old and new
+inside the damage only: the background colour, then the shown session's
+background layer, its toplevels and popups bottom to top (hard shadow,
+server-side frame, subsurfaces below, itself, subsurfaces above), and the
+panel, overlay and lock layers. The damaged part of the scene plus the cursor's old and new
 rectangles is copied to the leased dumb buffer and the cursor drawn on top:
 a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
@@ -84,8 +129,9 @@ pixman.
 | `wl_output` | 3 | the leased display's mode |
 | `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
 | `wl_data_device_manager` | 3 | the clipboard selection (below); a drag is refused by cancelling its source |
-| `xdg_wm_base` | 1 | toplevels (centred, stacked, click to focus and raise, `activated` and `resizing` states, configure sizes from interactive resizes, `move`/`resize` requests on a button press) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
-| `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it: a 24-pixel title bar in the focus colour, a 4-pixel border, a close box; the title bar moves the window, the bottom-right corner resizes it |
+| `xdg_wm_base` | 1 | toplevels (centred in the usable area, stacked, click to focus and raise, `activated`, `resizing` and `maximized` states, minimum and maximum sizes for interactive resizes, `move`/`resize` from every edge on a button press, `set_minimized`; fullscreen is answered with a configure without the state) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
+| `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it, drawn from `lib/gui/theme.h` like okgui's own: a 32-pixel title bar with the cinnabar focus line, a 2-pixel ink border, minimize and close boxes, a hard shadow. The title bar moves the window; its border and the 6 pixels outside it resize. The title text is not drawn (no font stack in the compositor) |
+| `ok_shell_v1` | 1 | layer surfaces, exclusive zones and the task list (private: `protocols/ok-shell-v1.xml`) |
 
 Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
@@ -101,6 +147,9 @@ Test clients (patterns in `apps/wlprobe/pattern.h`):
   (a popup), KEY_S (a subsurface); it compiles the keymap, repeats held keys
   on a timerfd, sets a 16x16 cursor surface and redraws at configured sizes;
   KEY_ESC exits.
+- `wlshell`: flat layer surfaces and toplevels, the task list and every event
+  it gets, driven by lines on stdin; `wlshell --driver` stands in for
+  `sessiond` in the guest gate.
 - `wlgrow`: an ordinary memfd (no `MFD_ALLOW_SEALING`, no seals) that grows
   with `ftruncate` and `wl_shm_pool.resize` by one buffer per KEY_SPACE, the
   third time to a size that is no multiple of the page; patterns D, E and F
@@ -183,7 +232,13 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
   sources -- scripted input, frame dumps, the feature sequence below, the
   growing unsealed pool, a revocation -- and, given `--musl-x86_64`, the
   cross-built static musl x86_64 clients against it; once more with ASan,
-  UBSan and LeakSanitizer.
+  UBSan and LeakSanitizer (any report but pixman's known signed shift fails
+  the run). The session mode runs there against a fake `sessiond`
+  (`scripts/compositor_session.py`: greeter, peers of a wrong uid, forbidden
+  layers, task list, overlay, lock, a lost control connection, two sessions,
+  END's grace, idle time) and a scripted `seatd` (late start, a key held at
+  DISABLE, a busy seat, the rescue chord, a new `seatd`, malformed input),
+  and with no descriptors left.
 - Guest (scope=hardware, QEMU devices): `scripts/test_compositor.py` boots the
   compositor fixture (`xmake compositor-fixture-image`, the distribution image
   whose boot archive also carries `/bin/compositor`, `/bin/wlprobe`,
@@ -206,6 +261,14 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
   sessions end with exit status 0, the client reaped through the signalfd
   SIGCHLD source, and the lease released.
 
+- Guest, session mode (scope=hardware): `scripts/test_compositor_session.py`
+  puts the programs and a service manifest into the ext4 root: PID1 starts
+  `seatd` and the compositor (user 71, no arguments, notify readiness), then
+  the same scenario runs with real uids (greeter 72, users 1000 and 1001) and
+  QMP input and screendumps, and the seat is revoked, switched, taken by the
+  rescue chord and lost with a restarted `seatd`, under a locked session.
+  `sessiond` is played by `wlshell --driver` here.
+
 ```sh
 python3 tools/ports.py fetch --name wayland --dir ARCHIVES  # also wayland-protocols, pixman, libxkbcommon, xkeyboard-config
 python3 tools/build_compositor.py scanner --archives ARCHIVES --out SCANNER
@@ -218,14 +281,19 @@ xmake -y -b compositor-fixture-image && xmake -y -b rootfs-simplefs
 python3 scripts/test_compositor.py --arch A --qemu QEMU \
     --kernel build/A/debug/fixtures/compositor/distro/kernel.bin \
     --rootfs build/A/debug/rootfs.simplefs.img --out OUT [--native-profile]
+xmake -y -b rootfs-ext4
+python3 scripts/test_compositor_session.py --arch A --qemu QEMU \
+    --kernel build/A/debug/fixtures/compositor/distro/kernel.bin \
+    --rootfs build/A/debug/rootfs.ext4.img \
+    --package build/A/debug/fixtures/compositor/package/root --out OUT3
 xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
 ```
 
 ## Clipboard
 
 `apps/compositor/data_device.c`. All state of one clipboard is a
-`struct comp_selection`, chosen for a client by `selection_of()` alone, so a
-session can own one.
+`struct comp_selection`; each session owns one, chosen for a client by
+`selection_of()` alone.
 
 - Setting it needs the serial of a key, button or enter event the compositor
   sent to that client (its last 64 input serials) that is not older than the
@@ -252,13 +320,16 @@ its window.
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
    pixman and libxkbcommon as shared objects.
-2. The graphical session (`docs/plans/DESKTOP_SESSION.md`): the compositor's
-   control socket and per-session sockets, a private shell protocol, the
-   greeter and the panel, against WT3.5's `seatd` and `sessiond`; then
-   `modules/system-gui` stops at boot.
-3. Compositor breadth: input regions, drag and drop, text input, absolute pointers and touch, `wl_output` hot plug and several
+2. The graphical session as the default boot (`docs/plans/DESKTOP_SESSION.md`);
+   then `modules/system-gui` stops at boot.
+3. Limits of the session mode: one process has 64 descriptors, about 36 of
+   them the compositor's own on a machine with six input devices, and a client
+   takes two, so about fourteen clients fit; one more is refused. Window
+   titles are not drawn in server-side frames. The `closed` event is not used:
+   there is one output and it does not go away.
+4. Compositor breadth: input regions, drag and drop, text input, absolute pointers and touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
-4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
+5. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
    for signalfd, and a memfd shrink while mapped (with a file-fault path).
-5. Desktop applications on the toolkit (WT3.3).
+6. Desktop applications on the toolkit (WT3.3).
