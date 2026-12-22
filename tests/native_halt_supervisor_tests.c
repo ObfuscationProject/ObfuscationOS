@@ -79,6 +79,29 @@ static void fresh_echild_then_closed_descriptors_then_exact_commit(void)
         !memcmp(&runtime.lifecycle, &queued, sizeof(queued)));
 }
 
+/* A program left in the background neither ends with the graph nor may it keep
+ * the machine on: every process above PID1 is told, then killed. */
+static void strays_are_ended(void)
+{
+    struct ns_runtime runtime; power_actor(&runtime); stop_services(&runtime);
+    unsigned first = 2, count = (unsigned)next_pid - 1 - 2, old_forks = forks;
+    assert(count >= 10 && signals == first + count && runtime.lifecycle.children == NC_CHILDREN_LIVE);
+    for (unsigned i = 0; i < count; ++i)
+        assert(signal_calls[first + i].pid == (int)i + 2 && signal_calls[first + i].number == SIGTERM);
+    time_ms(1000 + PID1_STOP_TERM_MS - 1); assert(!ns_step(&runtime) && signals == first + count && forks == old_forks);
+    signals = 0; time_ms(1000 + PID1_STOP_TERM_MS); assert(!ns_step(&runtime) && forks == old_forks + 1);
+    assert(signals == count + 1);
+    for (unsigned i = 0; i < signals; ++i)
+        assert(signal_calls[i].pid == (int)i + 2 && signal_calls[i].number == SIGKILL);
+    reap(5, SIGKILL); wait_empty = 1;
+    assert(ns_step(&runtime) == 1 && control_commits == 1 && signals == count + 1);
+    /* Without a process to signal the deadline still ends the wait. */
+    power_actor(&runtime); fork_error = ENOMEM; stop_services(&runtime);
+    assert(signals == 2); time_ms(1000 + NC_QUIESCE_MS);
+    assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits); fork_error = 0;
+    assert_terminal(&runtime, EIO);
+}
+
 static void terminal_failures_do_not_retry_commit_or_resume_services(void)
 {
     struct ns_runtime runtime;
@@ -129,6 +152,7 @@ int main(void)
     for (unsigned i = 0; i < sizeof(operations) / sizeof(operations[0]); ++i) {
         control_power_operation = operations[i];
         fresh_echild_then_closed_descriptors_then_exact_commit();
+        strays_are_ended();
         terminal_failures_do_not_retry_commit_or_resume_services();
         one_deadline_includes_echild_closure_and_commit();
     }

@@ -76,3 +76,6 @@ because the compositor maps its buffers and probes its seat first, on an
 emulated CPU. An orderly shutdown has 34 s for the whole graph and every
 adopted process: a TERM and a KILL period for each possible service and one
 more (`NC_QUIESCE_MS`).
+Before a power action PID1 ends whatever is left when the graph has stopped, such as
+a program left in the background at the console: SIGTERM to every process, SIGKILL
+1.5 s later. `quiesce` signals only the services and waits for the rest.

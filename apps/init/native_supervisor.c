@@ -32,6 +32,8 @@ struct ns_runtime {
     uint64_t now;
     int clock_seen;
     int terminal_error;
+    uint64_t strays_ms;     /* when the next signal to the strays is due */
+    int strays_signal;      /* 0: none was sent */
 };
 
 static int ns_now(struct ns_runtime *runtime)
@@ -396,6 +398,21 @@ static int ns_collect(struct ns_runtime *runtime)
     return 0;
 }
 
+/* Before a power action nothing may be left, a program somebody left behind in
+ * the background included: SIGTERM, then SIGKILL until none is. The kernel has
+ * no kill(-1), but its process IDs only grow, so a new child's is above all. */
+static void ns_end_strays(struct ns_runtime *runtime)
+{
+    if (runtime->strays_signal && runtime->now < runtime->strays_ms) return;
+    const int signal_number = runtime->strays_signal ? SIGKILL : SIGTERM;
+    pid_t end = fork();
+    if (!end) _Exit(0); /* reaped like any other child */
+    if (end < 0) return; /* the next step tries again, the deadline holds */
+    for (pid_t pid = 2; pid < end; ++pid) (void)kill(pid, signal_number);
+    runtime->strays_signal = signal_number;
+    runtime->strays_ms = runtime->now + (signal_number == SIGTERM ? PID1_STOP_TERM_MS : PID1_STOP_KILL_MS);
+}
+
 static int ns_quiesce_progress(struct ns_runtime *runtime)
 {
     struct nc_lifecycle *lifecycle = &runtime->lifecycle;
@@ -420,7 +437,10 @@ static int ns_quiesce_progress(struct ns_runtime *runtime)
     /* A stopped graph says nothing about adopted descendants. Reset and drain
      * again after the graph boundary, accepting only a fresh actual ECHILD. */
     if (ns_collect(runtime) < 0) return -1;
-    if (lifecycle->children != NC_CHILDREN_EMPTY) return 0;
+    if (lifecycle->children != NC_CHILDREN_EMPTY) {
+        if (lifecycle->power_requested) ns_end_strays(runtime);
+        return 0;
+    }
     if (ns_now(runtime) < 0) return -1;
     if (runtime->now >= lifecycle->deadline_ms) { errno = EIO; return -1; }
     if (ns_event(runtime, owner, "quiesced", 0, 0) < 0) return -1;
