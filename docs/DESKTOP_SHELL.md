@@ -85,7 +85,9 @@ digest=-`, because its digest would tell the length.
 - **Programs** start in the home directory with the session's environment
   and a clean descriptor table and signal state. The leader reaps every
   child, its orphans too. On SIGTERM it sends SIGTERM to its programs, waits
-  two seconds, sends SIGKILL, and exits with 0. The input method's engine
+  two seconds, sends SIGKILL, and exits with 0. After a granted log out,
+  restart or shut down the compositor closes the session before that signal
+  comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
 It follows its settings files (one-second poll) and the network state
