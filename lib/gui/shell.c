@@ -686,8 +686,9 @@ int gui_shell_run(gui_shell *shell)
         }
         if (wl_display_dispatch_pending(shell->display) < 0)
             return 1;
+        /* As in window.c: a release that waits to be read ends the repeat. */
         gui_key repeated;
-        if (!shell->quit && gui_repeat_fire(&shell->repeat, shell->mods, gui_now_ms(), &repeated)) {
+        if (!shell->quit && !fds[0].revents && gui_repeat_fire(&shell->repeat, shell->mods, gui_now_ms(), &repeated)) {
             send_key(shell, &repeated);
             gui_wipe(&repeated, sizeof(repeated));
         }

@@ -6,6 +6,10 @@
  *   sessionctl list                           sessions
  *   sessionctl activate ID                    give seat0 to session ID (root)
  *   sessionctl terminate ID                   SIGTERM session ID (root)
+ *   sessionctl state                          accounts, greeter, active session
+ *   sessionctl lock ID | logout ID            a graphical session (its user, root)
+ *   sessionctl shutdown | reboot              end the sessions, then PID1's path
+ *   sessionctl watch                          session events until sessiond ends
  *
  * launch forks; the child creates a kernel session (setsid), registers it,
  * prints "sessionctl: session id=N pid=P" and executes PROGRAM, which stays
@@ -22,13 +26,15 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { DEADLINE_MS = 2000 };
+/* LOCK is answered once the locked frame is shown, which takes a software
+ * renderer on an emulated CPU a while. */
+enum { DEADLINE_MS = 2000, LOCK_MS = 40000 };
 
 static int exchange(const struct ss_message *request, int print_all, uint64_t *created)
 {
     uint64_t now;
     if (st_clock(&now) < 0) return 3;
-    const uint64_t deadline = now + DEADLINE_MS;
+    const uint64_t deadline = request->kind == SS_WATCH ? UINT64_MAX : now + (request->kind == SS_LOCK ? LOCK_MS : DEADLINE_MS);
     char line[SS_LINE + 1], buffer[2 * SP_LINE];
     size_t size = ss_encode(request, line, sizeof(line)), used = 0;
     int fd = st_connect_to(SS_PATH);
@@ -45,6 +51,9 @@ static int exchange(const struct ss_message *request, int print_all, uint64_t *c
             if (length == 4 && !memcmp(line, "END\n", 4)) { result = 0; break; }
             continue;
         }
+        /* One line of its own form; the events follow WATCH's OK. */
+        if (request->kind == SS_STATE && !strncmp(line, "OKSESS1 STATE ", 14)) { result = 0; break; }
+        if (request->kind == SS_WATCH && !strncmp(line, "OKSESS1 EVENT ", 14)) continue;
         struct ss_message reply;
         if (ss_parse(line, (size_t)length, &reply) < 0) break;
         if (reply.kind == SS_ERROR && !print_all) {
@@ -56,6 +65,7 @@ static int exchange(const struct ss_message *request, int print_all, uint64_t *c
             text_emit(STDERR_FILENO, &t);
         }
         if (reply.kind == SS_CREATED && created) *created = reply.id;
+        if (request->kind == SS_WATCH && reply.kind == SS_OK) { result = 0; continue; }
         result = reply.kind == SS_OK || reply.kind == SS_CREATED ? 0 : reply.kind == SS_ERROR ? 1 : 3;
         break;
     }
@@ -107,11 +117,18 @@ int main(int argc, char **argv, char **environment)
     if (argc == 2 && !strcmp(argv[1], "list")) request.kind = SS_LIST;
     else if (argc == 3 && !strcmp(argv[1], "activate") && !number(argv[2], &request.id)) request.kind = SS_ACTIVATE;
     else if (argc == 3 && !strcmp(argv[1], "terminate") && !number(argv[2], &request.id)) request.kind = SS_TERMINATE;
+    else if (argc == 3 && !strcmp(argv[1], "lock") && !number(argv[2], &request.id)) request.kind = SS_LOCK;
+    else if (argc == 3 && !strcmp(argv[1], "logout") && !number(argv[2], &request.id)) request.kind = SS_LOGOUT;
+    else if (argc == 2 && !strcmp(argv[1], "state")) request.kind = SS_STATE;
+    else if (argc == 2 && !strcmp(argv[1], "shutdown")) request.kind = SS_SHUTDOWN;
+    else if (argc == 2 && !strcmp(argv[1], "reboot")) request.kind = SS_REBOOT;
+    else if (argc == 2 && !strcmp(argv[1], "watch")) request.kind = SS_WATCH;
     else goto usage;
     int result = exchange(&request, 1, 0);
     if (result == 3) perror("sessionctl");
     return result;
 usage:
-    fputs("usage: sessionctl launch TTY PROGRAM [ARGS...] | list | activate ID | terminate ID\n", stderr);
+    fputs("usage: sessionctl launch TTY PROGRAM [ARGS...] | list | activate ID | terminate ID |\n"
+          "                  state | lock ID | logout ID | shutdown | reboot | watch\n", stderr);
     return 2;
 }

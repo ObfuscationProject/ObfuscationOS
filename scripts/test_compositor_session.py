@@ -91,6 +91,7 @@ class Guest(Peer):
     def __init__(self, command: list[str], qmp_path: Path, out: Path, timeout: float):
         super().__init__()
         self.serial = bytearray()
+        self.log = (out / "serial.log").open("wb", buffering=0)
         self.out = out
         self.deadline = time.monotonic() + timeout
         self.process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -114,6 +115,7 @@ class Guest(Peer):
             if not chunk:
                 raise AssertionError("QEMU exited")
             self.serial.extend(chunk)
+            self.log.write(chunk)
             wait, grown = 0, True
         if grown:
             for bad in FAILURES:
@@ -175,8 +177,8 @@ class Guest(Peer):
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait()
-        self.serial.extend(self.process.stdout.read() or b"")
-        (self.out / "serial.log").write_bytes(bytes(self.serial))
+        self.log.write(self.process.stdout.read() or b"")
+        self.log.close()
 
 
 def supervised(peer: Guest) -> dict:

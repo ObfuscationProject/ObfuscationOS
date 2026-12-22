@@ -19,6 +19,7 @@
  */
 #include "../seat/seat_broker.h"
 #include "../seat/seat_transport.h"
+#include "../login/system_users.h"
 #include <errno.h>
 #include <poll.h>
 #include <signal.h>
@@ -211,6 +212,13 @@ static void handle(struct connection *c, const struct sp_message *m, uint64_t no
         c->deadline = 0;
         switch (m->kind) {
         case SP_OPEN: {
+            /* An enabled client may take the lease and so the screen and the
+             * keyboard: only root's and the display user's programs register. */
+            if (c->peer.uid && c->peer.uid != OK_SYSTEM_DISPLAY_UID) {
+                control_result(c, "OPEN", EPERM);
+                c->closing = 1;
+                return;
+            }
             int slot = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid, now, &actions);
             if (slot < 0) {
                 control_result(c, "OPEN", errno);

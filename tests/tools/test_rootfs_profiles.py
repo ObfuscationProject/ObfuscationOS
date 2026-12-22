@@ -90,6 +90,36 @@ class RootfsProfileTests(unittest.TestCase):
             self.assertFalse((out / "rescue").exists())
             self.assertFalse((out / "etc/passwd").exists())
 
+    def test_desktop_session_boots_the_graphical_graph_with_the_console_login(self):
+        (self.project / "config/services-desktop.conf").write_bytes((ROOT / "config/services-desktop.conf").read_bytes())
+        (self.project / "config/devd-desktop.conf").write_bytes((ROOT / "config/devd-desktop.conf").read_bytes())
+        for app in ("getty", "login", "init-login", "session-stand-in"):
+            (self.apps / (app + ".elf")).write_bytes(b"okcrt " + app.encode())
+        with self.assertRaisesRegex(SystemExit, "compositor, desktop and userland"):
+            self.run_stage("bare", "--desktop-session")
+        with self.assertRaisesRegex(SystemExit, "--desktop-session"):
+            self.run_stage("no-session", "--session-stand-ins")
+        for refused in (("--profile", "release"), ("--console-login",), ("--acceptance",)):
+            with self.assertRaisesRegex(SystemExit, "full tree"):
+                self.run_stage("refused", "--desktop-session", "--session-stand-ins", *refused)
+        out = self.run_stage("desktop", "--desktop-session", "--session-stand-ins")
+        self.assertEqual((out / "init").read_bytes(), b"okcrt init-login")
+        self.assertEqual((out / "bin/getty").read_bytes(), b"okcrt getty")
+        for name in ("compositor", "wlgreeter", "wldesktop", "session-stand-in"):
+            self.assertEqual((out / "bin" / name).read_bytes(), b"okcrt session-stand-in")
+            self.assertEqual(stat.S_IMODE((out / "bin" / name).stat().st_mode), 0o755)
+        services = (out / "etc/services.conf").read_bytes()
+        # No network programs in this tree, so no netd; everything else as configured.
+        self.assertNotIn(b"service netd", services)
+        self.assertIn(b"service compositor notify /bin/compositor sessiond 71 71\n", services)
+        self.assertEqual(len(services.splitlines()), len((ROOT / "config/services-desktop.conf").read_bytes().splitlines()) - 1)
+        self.assertEqual((out / "etc/devd.conf").read_bytes(), (ROOT / "config/devd-desktop.conf").read_bytes())
+        self.assertEqual(stat.S_IMODE((out / "var/log/system.log").stat().st_mode), 0o600)
+        # A tree without the option is the maintenance tree.
+        plain = self.run_stage("plain")
+        self.assertFalse((plain / "etc/devd.conf").exists())
+        self.assertFalse((plain / "bin/session-stand-in").exists())
+
     def test_release_omits_acceptance_programs_and_refuses_acceptance(self):
         out = self.run_stage("release", "--profile", "release")
         for app in stage.ACCEPTANCE_APPS:

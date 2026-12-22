@@ -58,13 +58,14 @@ socket or a first published state:
 | --- | --- | --- | --- |
 | `devd` | `/bin/devd` | first inventory published in `/run/devd/devices` | [DEVICE_MANAGER](DEVICE_MANAGER.md) |
 | `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
-| `sessiond` | `/bin/sessiond` | `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
+| `sessiond` | `/bin/sessiond` | `/run/wayland` made, `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
+| `compositor` | `/bin/compositor` (static musl) | control socket listening | [COMPOSITOR](COMPOSITOR.md) |
 | `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
 | `netd` | `/bin/netd` (static musl) | simple: a DHCP exchange with retransmissions has no bound worth restarting the client for; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
 
-A desktop manifest orders them `devd`, `seatd` (after devd), `sessiond`
-(after seatd), then the console or greeter; scripts/test_session_devices.py
-uses exactly that graph. The console must not depend on a service an
+`config/services-desktop.conf` orders them `devd`, `seatd` (after devd),
+`sessiond` (after seatd) and `compositor` (after sessiond, as user 71);
+sessiond starts the greeter and the session itself. The console must not depend on a service an
 operator restarts: `service-ctl restart` restarts dependents, so
 `config/services-net.conf` keeps the console independent of netd.
 
