@@ -608,7 +608,7 @@ static void ready_tests(void)
         if (kind == 1) notify_interrupt = 20;
         if (kind == 2) clock_failure = EIO;
         if (kind == 3) file_uid = 1000;
-        if (kind == 4) file_delay = 2500;
+        if (kind == 4) file_delay = 25000;
         if (kind == 5) set_file("127.0.0.1 bad_name\n", 19);
         assert(rs_service_open(&server, &table, &fixture_workspace, 30) < 0 && !notify_bytes && notify_closed == 1); finish(&server);
     }

@@ -125,8 +125,8 @@ accounts yet.
 ## Known limits
 
 - Without a network time client running, the clock is the machine's own. The ppc
-  machine has a clock the kernel cannot read; `sntp` in the administrator's
-  terminal sets the time from the network.
+  and loongarch64 machines have a clock the kernel cannot read; `sntp` in the
+  administrator's terminal sets the time from the network.
 - The screen has one size for the whole run.
 - One person uses the screen at a time; logging in as somebody else means
   logging out.
