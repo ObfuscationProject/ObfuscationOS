@@ -21,6 +21,7 @@ TERM_READY = re.compile(r"OK_TERM ready cols=(\d+) rows=(\d+) font=(\d+) cell=(\
 TERM_PTY = re.compile(r"OK_TERM pty offset=(\d+) hex=([0-9a-f]*)\n")
 TERM_FRAME = re.compile(r"OK_TERM frame=(\d+) consumed=(\d+) view=(-?\d+) cursor=(\d+),(\d+) "
                         r"focus=(\d) select=(\S+) digest=0x([0-9a-f]{8})\n")
+TERM_PREEDIT = re.compile(r"OK_TERM preedit=([0-9a-f]+|-) caret=(-?\d+),(-?\d+)\n")
 TERM_ROW = re.compile(r"OK_TERM row=(\d+) text=([0-9a-f]*) wide=([0-9,]+|-)\n")
 EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9a-f]+) title=([0-9a-f]+)\n")
 # One input event of an application, after its marker word. A paste longer
@@ -30,6 +31,8 @@ EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
               r"|motion x=(?P<mx>-?\d+) y=(?P<my>-?\d+)"
               r"|paste=(?P<paste>[0-9a-f]+|-) bytes=(?P<pasted>\d+) fnv=0x[0-9a-f]{8}"
+              r"|text preedit=(?P<preedit>[0-9a-f]+|-) caret=(?P<begin>-?\d+),(?P<end>-?\d+) "
+              r"commit=(?P<commit>[0-9a-f]+|-) delete=(?P<before>\d+),(?P<after>\d+)"
               r"|paste-error=(?P<failed>\d+)|sample=(?P<sample>[0-9a-f]+)|(?P<tick>tick)|select=(?P<select>-?\d+))")
 EDIT_LINE = re.compile(r"OK_EDIT (?:io=load path=[0-9a-f]+ result=(?P<load>\d+) bytes=(?P<loaded>\d+) "
                        r"fnv=0x[0-9a-f]{8} data=(?P<data>[0-9a-f]*|-)"
@@ -56,6 +59,32 @@ def window_of(text: str, app: str) -> tuple[int, int, int, int]:
                             text[found[-1].end():]):
         x, y = int(move.group(1)), int(move.group(2))
     return x, y, width, height
+
+
+INPUT_POPUP = re.compile(r"OK_COMPOSITOR input_popup=(?:unmapped surface=\d+|\w+ surface=\d+ x=(-?\d+) y=(-?\d+) "
+                         r"width=(\d+) height=(\d+) caret=(-?\d+),(-?\d+),(-?\d+)x(-?\d+))")
+
+
+def input_popup(text: str) -> dict | None:
+    """The input method's candidate window as the compositor last placed it
+    (its size then: a new size at the same place is not reported)."""
+    found = list(INPUT_POPUP.finditer(text))
+    if not found or found[-1].group(1) is None:
+        return None
+    x, y, width, height, *caret = map(int, found[-1].groups())
+    return {"x": x, "y": y, "width": width, "height": height, "caret": caret}
+
+
+def run_ime_reference(tool: Path, fonts: Path, dictionary: Path, learned: Path | None, text: str, ppm: Path) -> dict:
+    """Replay wlime's --trace markers (tests/desktop/ime_reference.c)."""
+    log = "".join(line + "\n" for line in text.replace("\r", "").split("\n") if "OK_IME " in line)
+    done = subprocess.run([str(tool), str(fonts), str(dictionary), str(learned or "-"), str(ppm)], input=log,
+                          capture_output=True, text=True)
+    summary = re.search(r"frames=(\d+) mismatched=(\d+) events=(\d+)", done.stdout)
+    if done.returncode != 0 or not summary or summary.group(2) != "0":
+        raise RuntimeError(f"the candidate windows' replay failed ({done.returncode}): {done.stdout[-1500:]}"
+                           f"{done.stderr[-1500:]}")
+    return {"frames": int(summary.group(1)), "events": int(summary.group(3)), "ppm": ppm}
 
 
 def sha256_file(path: Path) -> str:
@@ -85,6 +114,7 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
     lines = [f"terminal {ready.group(1)} {ready.group(2)} {ready.group(3)} {ready.group(11)}"]
     total = 0
     events = sorted([(m.start(), "pty", m) for m in TERM_PTY.finditer(text)] +
+                    [(m.start(), "preedit", m) for m in TERM_PREEDIT.finditer(text)] +
                     [(m.start(), "frame", m) for m in TERM_FRAME.finditer(text)], key=lambda item: item[0])
     frames = []
     for _, kind, match in events:
@@ -93,6 +123,8 @@ def terminal_script(text: str) -> tuple[list[str], dict]:
                 raise RuntimeError(f"PTY report gap: offset {match.group(1)}, expected {total}")
             total += len(match.group(2)) // 2
             lines.append(f"pty {match.group(2)}")
+        elif kind == "preedit":
+            lines.append(f"preedit {match.group(1)} {match.group(2)} {match.group(3)}")
         else:
             frames.append({"frame": int(match.group(1)), "consumed": int(match.group(2)),
                            "view": int(match.group(3)), "cursor": [int(match.group(4)), int(match.group(5))],
@@ -149,6 +181,9 @@ def event_line(match: re.Match) -> str:
         if match["paste"] == "-" and int(match["pasted"]):
             raise RuntimeError("a paste too large to replay")
         return f"paste {match['paste']}"
+    if match["preedit"] is not None:
+        return (f"text {match['preedit']} {match['begin']} {match['end']} {match['commit']} {match['before']} "
+                f"{match['after']}")
     if match["sample"] is not None:
         return f"sample {match['sample']}"
     if match["failed"] is not None:

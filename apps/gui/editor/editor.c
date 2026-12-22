@@ -290,12 +290,25 @@ static void draw_text(gui_widget *scroll, gui_canvas *canvas, int origin_x, int 
         int y = origin_y + TEXT_PAD + line * height;
         if (line >= first && y < canvas->clip_y1) {
             size_t a = from < start ? start : from > end ? end : from, b = to > end ? end : to < a ? a : to;
-            gui_draw_selected_text(canvas, ed->fonts, origin_x + TEXT_PAD, y + ascent + 1, y, height,
-                                   ed->data + start, end - start, a - start, b - start, focused,
-                                   from <= end && to > end);
-            if (focused && ed->caret >= start && ed->caret <= end) {
-                int x = gui_text_caret_x(ed->fonts, ed->data + start, end - start, ed->caret - start);
-                gui_fill(canvas, origin_x + TEXT_PAD + x, y, 1, height, GUI_ACCENT);
+            const int here = focused && ed->caret >= start && ed->caret <= end;
+            char *joined = here && ed->ui.preedit.length ? gui_preedit_splice(&ed->ui.preedit, ed->data + start,
+                                                                              end - start, ed->caret - start) : NULL;
+            if (joined) {
+                size_t length = end - start + ed->ui.preedit.length;
+                gui_draw_text(canvas, ed->fonts, origin_x + TEXT_PAD, y + ascent + 1, joined, length, GUI_TEXT);
+                int x = gui_preedit_draw(&ed->ui.preedit, canvas, ed->fonts, origin_x + TEXT_PAD, y, height, joined,
+                                         length, ed->caret - start);
+                if (x >= 0)
+                    gui_fill(canvas, origin_x + TEXT_PAD + x, y, 1, height, GUI_ACCENT);
+                free(joined);
+            } else {
+                gui_draw_selected_text(canvas, ed->fonts, origin_x + TEXT_PAD, y + ascent + 1, y, height,
+                                       ed->data + start, end - start, a - start, b - start, focused,
+                                       from <= end && to > end);
+                if (here) {
+                    int x = gui_text_caret_x(ed->fonts, ed->data + start, end - start, ed->caret - start);
+                    gui_fill(canvas, origin_x + TEXT_PAD + x, y, 1, height, GUI_ACCENT);
+                }
             }
         }
         if (end >= ed->length || y >= canvas->clip_y1)
@@ -361,6 +374,41 @@ static void text_paste(gui_widget *scroll, const char *text, size_t length, void
     }
     replace_selection(ed, CHANGE_OTHER, clean, used);
     ed->sealed = 1;
+    free(clean);
+    after_change(ed);
+}
+
+/* The document for an input method, and its edits. */
+static void text_state(gui_widget *scroll, gui_text_state *out, void *user)
+{
+    (void)scroll;
+    const editor *ed = user;
+    size_t start = line_start(ed, ed->caret);
+    out->text = ed->data;
+    out->length = ed->length;
+    out->caret = ed->caret;
+    out->mark = ed->marked ? ed->mark : ed->caret;
+    out->x = TEXT_PAD + gui_text_caret_x(ed->fonts, ed->data + start, line_end(ed, start) - start, ed->caret - start);
+    out->y = TEXT_PAD + line_index(ed, ed->caret) * line_height(ed);
+    out->height = line_height(ed);
+}
+
+static void text_edit(gui_widget *scroll, const gui_text_edit *edit, void *user)
+{
+    (void)scroll;
+    editor *ed = user;
+    if (edit->before || edit->after) {
+        size_t from = edit->before < ed->caret ? ed->caret - edit->before : 0;
+        size_t to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
+        change(ed, CHANGE_OTHER, gui_cluster_floor(ed->data, ed->length, from),
+               gui_cluster_floor(ed->data, ed->length, to), "", 0);
+    }
+    size_t used, from, to;
+    editor_selection(ed, &from, &to);
+    char *clean = gui_clean_text(edit->commit, edit->commit_length, 0, &used);
+    /* Composing replaces the selection, as the text it becomes would. */
+    if (clean && (used || (edit->preedit_length && from != to)))
+        replace_selection(ed, CHANGE_TYPED, clean, used);
     free(clean);
     after_change(ed);
 }
@@ -494,6 +542,7 @@ static void unit_at(const editor *ed, int clicks, size_t offset, size_t *from, s
 static void text_click(gui_widget *scroll, int x, int y, void *user)
 {
     editor *ed = user;
+    gui_ui_text_reset(&ed->ui);
     unit_at(ed, scroll->clicks, offset_under(ed, x, y), &ed->press_from, &ed->press_to);
     ed->mark = ed->press_from;
     ed->caret = ed->press_to;
@@ -635,6 +684,8 @@ int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor
     ed->text->content_click = text_click;
     ed->text->content_drag = text_drag;
     ed->text->content_paste = text_paste;
+    ed->text->content_text_state = text_state;
+    ed->text->content_text_edit = text_edit;
     ed->changes = calloc(EDITOR_MAX_CHANGES, sizeof(*ed->changes));
     if (!ed->changes || reserve(ed, 64))
         return -1;
@@ -687,6 +738,10 @@ void editor_pointer_button(editor *ed, int x, int y, unsigned button, int presse
 void editor_pointer_motion(editor *ed, int x, int y) { gui_ui_pointer_motion(&ed->ui, x, y); }
 
 void editor_paste(editor *ed, const char *text, size_t length) { gui_ui_paste(&ed->ui, text, length); }
+
+int editor_text_state(editor *ed, gui_text_state *out) { return gui_ui_text_state(&ed->ui, out); }
+
+void editor_text_edit(editor *ed, const gui_text_edit *edit) { gui_ui_text_edit(&ed->ui, edit); }
 
 void editor_paste_failed(editor *ed, int error)
 {

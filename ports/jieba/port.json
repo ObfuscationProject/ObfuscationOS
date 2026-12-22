@@ -1,0 +1,16 @@
+{
+  "name": "jieba",
+  "version": "0.42.1",
+  "archive": "jieba-0.42.1.tar.gz",
+  "url": "https://files.pythonhosted.org/packages/source/j/jieba/jieba-0.42.1.tar.gz",
+  "sha256": "055ca12f62674fafed09427f176506079bc135638a14e23e25be909131928db2",
+  "license": "MIT",
+  "depends": [],
+  "profiles": [],
+  "state": "builds",
+  "build": {
+    "system": "sources",
+    "builder": "tools/build_desktop.py"
+  },
+  "notes": "Only jieba/dict.txt, a word list with frequencies, is read, by tools/desktop/pinyin_dict.py for the input method's dictionary; no code of it is run or shipped. The source distribution carries no licence file: LICENSE is the one of the tag v0.42.1 in github.com/fxsjy/jieba."
+}

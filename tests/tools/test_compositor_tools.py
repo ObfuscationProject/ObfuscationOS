@@ -10,6 +10,8 @@ import importlib.util
 import json
 from pathlib import Path
 import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -26,6 +28,21 @@ harness = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(harness)
 
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
+
+
+@unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")
+class PointerFrameTests(unittest.TestCase):
+    """Absolute axis scaling and the per-frame button queue (scope=model)."""
+
+    def test_scaling_and_buttons(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "pointer-frame"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=address,undefined",
+                            "-I" + str(ROOT), str(ROOT / "tests/compositor/pointer_frame_tests.c"), "-o", str(binary)],
+                           check=True)
+            run = subprocess.run([str(binary)], capture_output=True, text=True, timeout=60)
+            self.assertEqual(run.returncode, 0, run.stderr)
+            self.assertIn("checks passed", run.stdout)
 
 
 class DigestTests(unittest.TestCase):

@@ -107,8 +107,8 @@ class NativeSessionsSdkTests(unittest.TestCase):
                 self.rehash(self.uapi)
                 with self.subTest(macro=name, replacement=replacement):
                     self.refused()
-        for minor in (12, 13, 14, 15, 16, 17, 19):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 18', f'MINOR {minor}'))
+        for minor in (12, 13, 14, 15, 16, 17, 18, 20):
+            self.uapi.write_text(self.good_uapi.replace('MINOR 19', f'MINOR {minor}'))
             self.rehash(self.uapi)
             with self.subTest(minor=minor):
                 self.refused()

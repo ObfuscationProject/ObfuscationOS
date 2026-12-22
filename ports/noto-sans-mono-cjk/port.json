@@ -12,5 +12,5 @@
     "system": "sources",
     "builder": "tools/build_desktop.py"
   },
-  "notes": "Noto Sans Mono CJK SC Regular (OpenType CFF) from the noto-cjk tag Sans2.004, the release Alpine aports community/font-noto-cjk packages. Its git blob SHA-1 5ff7011ee3c76bb800e3c7ed0ed496427c3477de equals the GitHub tree entry at that tag. tools/build_desktop.py subsets it to ASCII, Latin-1, punctuation, box drawing, CJK symbols, kana, fullwidth forms and the 3755 GB 2312 level-1 hanzi: the terminal font and the UI font's CJK fallback. LICENSE is the OFL text from the same repository (Reserved Font Name 'Source')."
+  "notes": "Noto Sans Mono CJK SC Regular (OpenType CFF) from the noto-cjk tag Sans2.004, the release Alpine aports community/font-noto-cjk packages. Its git blob SHA-1 5ff7011ee3c76bb800e3c7ed0ed496427c3477de equals the GitHub tree entry at that tag. tools/build_desktop.py subsets it to ASCII, Latin-1, punctuation, box drawing, CJK symbols, kana, fullwidth forms and the 6763 GB 2312 hanzi (all that the input method writes): the terminal font and the UI font's CJK fallback. LICENSE is the OFL text from the same repository (Reserved Font Name 'Source')."
 }

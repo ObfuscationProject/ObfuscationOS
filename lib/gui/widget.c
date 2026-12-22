@@ -214,6 +214,7 @@ void gui_focus(gui_ui *ui, gui_widget *widget)
     if (index != ui->focus) {
         ui->focus = index;
         ui->dirty = 1;
+        gui_ui_text_reset(ui);
     }
 }
 
@@ -283,7 +284,15 @@ static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int f
     int inner = widget->width - 2 * PADDING;
     size_t from, to;
     gui_entry_selection(widget, &from, &to);
-    int caret = gui_text_caret_x(ui->fonts, widget->text, widget->length, widget->caret);
+    /* With a preedit the line shown is the text with it at the caret. */
+    char *joined = focused && ui->preedit.length
+                       ? gui_preedit_splice(&ui->preedit, widget->text, widget->length, widget->caret) : NULL;
+    const char *text = joined ? joined : widget->text;
+    size_t length = joined ? widget->length + ui->preedit.length : widget->length;
+    if (joined)
+        from = to = widget->caret;
+    int caret = gui_text_caret_x(ui->fonts, text, length,
+                                 widget->caret + (joined && ui->preedit.begin > 0 ? (size_t)ui->preedit.begin : 0));
     if (caret - widget->scroll_x > inner)
         widget->scroll_x = caret - inner;
     if (caret < widget->scroll_x)
@@ -292,8 +301,13 @@ static void draw_entry(gui_ui *ui, gui_widget *widget, gui_canvas *canvas, int f
     int baseline = baseline_in(ui, widget->y, widget->height);
     int top = baseline - gui_fontset_ascent(ui->fonts), line = gui_fontset_line_height(ui->fonts);
     gui_draw_selected_text(canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, baseline, top, line,
-                           widget->text, widget->length, from, to, focused, 0);
-    if (focused)
+                           text, length, from, to, focused, 0);
+    int shown = 1;
+    if (joined)
+        shown = gui_preedit_draw(&ui->preedit, canvas, ui->fonts, widget->x + PADDING - widget->scroll_x, top, line,
+                                 text, length, widget->caret) >= 0;
+    free(joined);
+    if (focused && shown)
         gui_fill(canvas, widget->x + PADDING + caret - widget->scroll_x, top, 2, line, GUI_ACCENT);
     gui_canvas_unclip(canvas);
 }
@@ -643,6 +657,7 @@ static size_t entry_offset(gui_widget *widget, int x)
 
 static void entry_press(gui_widget *widget, int x, int clicks)
 {
+    gui_ui_text_reset(widget->ui);
     size_t offset = entry_offset(widget, x);
     widget->marked = 1;
     widget->mark = widget->caret = offset;
@@ -652,6 +667,73 @@ static void entry_press(gui_widget *widget, int x, int clicks)
     } else if (clicks == 2) {
         gui_word_at(widget->text, widget->length, offset, &widget->mark, &widget->caret);
     }
+}
+
+int gui_ui_text_state(gui_ui *ui, gui_text_state *out)
+{
+    gui_widget *widget = gui_focused(ui);
+    if (!widget || !widget->visible || widget->disabled || ui->menu_open >= 0)
+        return 0;
+    if (widget->kind == GUI_ENTRY) {
+        out->text = widget->text;
+        out->length = widget->length;
+        out->caret = widget->caret;
+        out->mark = widget->marked ? widget->mark : widget->caret;
+        out->x = widget->x + PADDING - widget->scroll_x +
+                 gui_text_caret_x(ui->fonts, widget->text, widget->length, widget->caret);
+        out->y = baseline_in(ui, widget->y, widget->height) - gui_fontset_ascent(ui->fonts);
+        out->height = gui_fontset_line_height(ui->fonts);
+    } else if (widget->kind == GUI_SCROLL && widget->content_text_state && widget->content_text_edit) {
+        widget->content_text_state(widget, out, widget->user);
+        out->x += widget->x + 2;
+        out->y += widget->y + 2 - widget->offset;
+    } else {
+        return 0; /* also a password field: no input method */
+    }
+    out->width = 1;
+    out->field = ui->text_field;
+    /* A caret scrolled out of the widget is held at its edge. */
+    if (out->x < widget->x)
+        out->x = widget->x;
+    if (out->x > widget->x + widget->width)
+        out->x = widget->x + widget->width;
+    if (out->y < widget->y)
+        out->y = widget->y;
+    if (out->y > widget->y + widget->height - out->height)
+        out->y = widget->y + widget->height - out->height;
+    return 1;
+}
+
+int gui_ui_text_edit(gui_ui *ui, const gui_text_edit *edit)
+{
+    gui_widget *widget = gui_focused(ui);
+    ui->preedit.length = 0;
+    ui->preedit.text[0] = 0;
+    ui->dirty = 1;
+    if (!widget)
+        return 0;
+    if (widget->kind == GUI_ENTRY) {
+        if (edit->before || edit->after) {
+            size_t from = edit->before < widget->caret ? widget->caret - edit->before : 0;
+            size_t to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
+            widget->mark = gui_cluster_floor(widget->text, widget->length, from);
+            widget->caret = gui_cluster_floor(widget->text, widget->length, to);
+            widget->marked = 1;
+            entry_replace(widget, "", 0);
+        }
+        size_t used;
+        char *clean = gui_clean_text(edit->commit, edit->commit_length, 1, &used);
+        /* Composing replaces the selection, as the text it becomes would. */
+        if (clean && (used || (edit->preedit_length && widget->marked)))
+            entry_replace(widget, clean, used);
+        free(clean);
+    } else if (widget->kind == GUI_SCROLL && widget->content_text_edit) {
+        widget->content_text_edit(widget, edit, widget->user);
+    } else {
+        return 0;
+    }
+    gui_preedit_set(&ui->preedit, edit);
+    return 1;
 }
 
 int gui_ui_paste(gui_ui *ui, const char *text, size_t length)

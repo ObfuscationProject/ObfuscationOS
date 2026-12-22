@@ -89,7 +89,7 @@ CREDENTIALS_DEFINITIONS = (
     ('OK_SYS_GETRESUID', '118ULL'), ('OK_SYS_SETRESGID', '119ULL'),
     ('OK_SYS_GETRESGID', '120ULL'), ('OK_ID_UNCHANGED', 'UINT32_C(0xffffffff)'))
 UAPI_HEADER = ('#ifndef OK_UAPI_SYSCALL_H\n#define OK_UAPI_SYSCALL_H\n#include <stdint.h>\n'
-               '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 18\n'
+               '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 19\n'
                '#define OK_UAPI_VERSION_PATCH 0\n' +
                ''.join('#define ' + name + ' ' + value + '\n'
                        for name, value in CREDENTIALS_DEFINITIONS + CONSOLE_INPUT_DEFINITIONS +
@@ -1292,17 +1292,17 @@ class KernelSdkTests(unittest.TestCase):
 
     def test_reject_wrong_hashed_uapi_version(self):
         header = self.sdk / "include/ok/uapi/syscall.h"
-        for source in (UAPI_HEADER.replace("MINOR 18", "MINOR 9"),
-                       UAPI_HEADER.replace("MINOR 18", "MINOR 16"),
-                       UAPI_HEADER.replace("MINOR 18", "MINOR 19"),
+        for source in (UAPI_HEADER.replace("MINOR 19", "MINOR 9"),
+                       UAPI_HEADER.replace("MINOR 19", "MINOR 16"),
+                       UAPI_HEADER.replace("MINOR 19", "MINOR 20"),
                        UAPI_HEADER.replace("PATCH 0", "PATCH 1"),
                        UAPI_HEADER.replace("MAJOR 0", "MAJOR 1"),
-                       UAPI_HEADER.replace("#define OK_UAPI_VERSION_MINOR 18\n", ""),
-                       UAPI_HEADER + "#define OK_UAPI_VERSION_MINOR 18\n"):
+                       UAPI_HEADER.replace("#define OK_UAPI_VERSION_MINOR 19\n", ""),
+                       UAPI_HEADER + "#define OK_UAPI_VERSION_MINOR 19\n"):
             header.write_text(source)
             self.manifest["files"]["include/ok/uapi/syscall.h"] = hashlib.sha256(header.read_bytes()).hexdigest()
             self.save()
-            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "UAPI 0.18.0"):
+            with self.subTest(source=source), self.assertRaisesRegex(ValueError, "UAPI 0.19.0"):
                 validate_sdk(self.sdk, "x86_64", "debug")
 
     def test_all_ten_profile_contracts(self):

@@ -21,6 +21,7 @@ typedef struct term_view {
     int cols, rows;
     int cell_width, cell_height, ascent;
     int width, height;
+    const gui_preedit *preedit; /* shown at the cursor, or NULL */
 } term_view;
 
 void term_view_init(term_view *view, gui_chrome *chrome, gui_fontset *mono, int cols, int rows);
