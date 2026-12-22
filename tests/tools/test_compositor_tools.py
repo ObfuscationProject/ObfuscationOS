@@ -9,6 +9,7 @@ import importlib
 import importlib.util
 import json
 from pathlib import Path
+import re
 import sys
 import tempfile
 import unittest
@@ -168,6 +169,51 @@ class CommandTests(unittest.TestCase):
                     # Before the board's own (rescue) keyboard and mouse: a higher transport address.
                     self.assertLess(mouse, command.index("virtio-mouse-device"))
                 self.assertEqual(command[-2:], ["-qmp", "unix:/s.sock,server=on,wait=off"])
+
+
+class ThemeTests(unittest.TestCase):
+    """The gates' constants and colours against lib/gui/theme.h."""
+
+    def tokens(self):
+        text = (ROOT / "lib/gui/theme.h").read_text()
+        return {name: int(value, 0) for name, value in
+                re.findall(r"#define OK_THEME_(\w+) (0x[0-9a-f]+|\d+)u?\b", text)}
+
+    def test_frame_constants_follow_the_theme(self):
+        tokens, features = self.tokens(), importlib.import_module("compositor_features")
+        self.assertEqual(features.TITLE_HEIGHT, tokens["TITLE_HEIGHT"])
+        self.assertEqual(features.FRAME_BORDER, tokens["BORDER_WINDOW"])
+        self.assertEqual(features.TITLE_FOCUSED, tokens["AGED"])
+
+    def test_session_scenario_colours_are_told_apart_from_the_theme(self):
+        tokens, session = self.tokens(), importlib.import_module("compositor_session")
+        self.assertEqual((session.TITLE, session.BORDER), (tokens["TITLE_HEIGHT"], tokens["BORDER_WINDOW"]))
+        self.assertEqual(session.Peer.background, tokens["INK"])
+        colours = [session.LOCK, session.WALL, session.PANEL, session.ONE, session.TWO, session.MENU, session.OTHER]
+        self.assertEqual(len(set(colours)), len(colours))
+        self.assertFalse(set(colours) & set(tokens.values()))
+
+
+class SessionGateTests(unittest.TestCase):
+    def test_the_supervised_compositor_is_an_unprivileged_notify_service(self):
+        gate = importlib.import_module("test_compositor_session")
+        self.assertEqual(len(importlib.import_module("service_manifest_config").parse(gate.SERVICES)), 4)
+        lines = [line.split() for line in gate.SERVICES.decode().splitlines()]
+        self.assertEqual(lines[0], ["OK_SERVICE_MANIFEST", "2"])
+        services = {line[1]: line[2:] for line in lines[1:]}
+        kind, path, dependencies, uid, gid = services["compositor"]
+        self.assertEqual((kind, path, uid, gid), ("notify", "/bin/compositor", "71", "71"))
+        self.assertEqual(set(dependencies.split(",")), {"seatd", "rundir"})
+        uids = {gate.Guest.greeter_uid, gate.Guest.user_uid, gate.Guest.other_session_uid, gate.Guest.other_uid, 0, 71}
+        self.assertEqual(len(uids), 6)
+
+    def test_failure_patterns_see_the_records_and_not_the_refusals_it_asks_for(self):
+        gate = importlib.import_module("test_compositor_session")
+        for line, bad in (("OK_COMPOSITOR fail=present errno=5", True), ("OK_WLSHELL name=a fail=buffer errno=12", True),
+                          ("OK_DRIVER fail=connect errno=111", True), ("OK_WLSHELL name=a error interface=x code=0", False),
+                          ("OK_COMPOSITOR control=refused code=invalid", False)):
+            with self.subTest(line=line):
+                self.assertEqual(any(re.search(pattern, line + "\n") for pattern in gate.FAILURES), bad)
 
 
 class ConfigurationTests(unittest.TestCase):
