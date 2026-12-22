@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=settings
+EXEC=/bin/wlsettings
+NAME_KEY=settings
+ORDER=40

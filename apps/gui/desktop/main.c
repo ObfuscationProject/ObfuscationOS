@@ -1,0 +1,885 @@
+/*
+ * wldesktop: the desktop shell and leader of a graphical session
+ * (docs/DESKTOP_SHELL.md): the wallpaper, the panel with the launcher, the
+ * task list, the input-method slot, the network state, the clock and the
+ * power menu. It starts programs, reaps them, and ends them with itself.
+ *
+ *   wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH]
+ *
+ * SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
+ * then SIGKILL; exit status 0. A program that fails or dies becomes a notice.
+ *
+ * Markers (tests/desktop/shell_reference.c redraws a frame from its STATE):
+ *   OK_DESKTOP ready output=WxH entries=N skipped=N session=N
+ *   OK_DESKTOP skip=FILE
+ *   OK_DESKTOP frame=F surface=NAME size=WxH digest=0x... locale=L style=S STATE
+ *   OK_DESKTOP open=menu|power|confirm|notice / close=...
+ *   OK_DESKTOP start=ID pid=P result=0|E / exit pid=P id=ID|- status=S
+ *   OK_DESKTOP request=lock|logout|reboot|shutdown result=ok|CODE
+ *   OK_DESKTOP exit=N programs=N | fail=STEP errno=E
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <net/if.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "client.h"
+#include "desktop.h"
+#include "programs.h"
+#include "shell.h"
+
+#define NOTICE_SECONDS 6
+#define STOP_GRACE_MS 2000
+
+enum { SURFACE_BACKGROUND, SURFACE_PANEL, SURFACE_MENU, SURFACE_POWER, SURFACE_CONFIRM, SURFACE_NOTICE, SURFACES };
+static const char *const surface_names[SURFACES] = {"background", "panel", "menu", "power", "confirm", "notice"};
+
+struct desktop;
+struct surface {
+    struct desktop *desktop;
+    gui_layer *layer;
+    int kind, width, height;
+    char *state; /* of the frame on its way */
+};
+
+struct file_stamp {
+    long long size, seconds, nanoseconds, inode;
+};
+
+struct desktop {
+    gui_shell *shell;
+    dk_fonts fonts;
+    dk_entry entries[DK_MAX_ENTRIES];
+    int entry_count;
+    struct surface surfaces[SURFACES];
+    int wallpaper;
+    dk_panel panel;
+    dk_menu menu;
+    dk_powermenu power;
+    dk_confirm confirm;
+    dk_notice notice;
+    int notice_left; /* seconds */
+    dk_net net;
+    const char *sessiond, *net_path;
+    unsigned session;
+    struct sc_call call;
+    pg_table programs;
+    int im_listen, im_fd;
+    char im_path[108], im_line[96];
+    size_t im_used;
+    struct file_stamp settings[2];
+    unsigned ticks;
+    int popup_was; /* the popup a press on the panel just dismissed */
+};
+
+static int signal_pipe[2] = {-1, -1};
+
+static int fail(const char *step)
+{
+    gui_report("OK_DESKTOP fail=%s errno=%d\n", step, errno);
+    return 1;
+}
+
+static void on_signal(int number)
+{
+    int saved = errno;
+    char byte = (char)number;
+    (void)!write(signal_pipe[1], &byte, 1);
+    errno = saved;
+}
+
+/* ---- surfaces -------------------------------------------------------------------- */
+
+static void close_surface(struct desktop *d, int kind)
+{
+    struct surface *s = &d->surfaces[kind];
+    if (!s->layer)
+        return;
+    gui_layer_close(s->layer);
+    s->layer = NULL;
+    if (kind == SURFACE_CONFIRM)
+        dk_confirm_close(&d->confirm);
+    gui_report("OK_DESKTOP close=%s\n", surface_names[kind]);
+}
+
+static void panel_changed(struct desktop *d)
+{
+    if (d->surfaces[SURFACE_PANEL].layer)
+        gui_layer_redraw(d->surfaces[SURFACE_PANEL].layer);
+}
+
+/* Which panel button a popup belongs to. */
+static void set_open(struct desktop *d, int hit)
+{
+    if (d->panel.open != hit) {
+        d->panel.open = hit;
+        panel_changed(d);
+    }
+}
+
+static void close_popups(struct desktop *d)
+{
+    close_surface(d, SURFACE_MENU);
+    close_surface(d, SURFACE_POWER);
+    close_surface(d, SURFACE_CONFIRM);
+    set_open(d, DK_HIT_NONE);
+}
+
+static void describe(struct surface *s, char *out, size_t capacity)
+{
+    struct desktop *d = s->desktop;
+    switch (s->kind) {
+    case SURFACE_BACKGROUND: snprintf(out, capacity, "wallpaper=%d", d->wallpaper); break;
+    case SURFACE_PANEL: dk_panel_describe(&d->panel, out, capacity); break;
+    case SURFACE_MENU: snprintf(out, capacity, "selected=%d", d->menu.selected); break;
+    case SURFACE_POWER: snprintf(out, capacity, "selected=%d", d->power.selected); break;
+    case SURFACE_CONFIRM: {
+        int pressed = d->confirm.ui.widgets[0].pressed ? 0 : d->confirm.ui.widgets[1].pressed ? 1 : -1;
+        snprintf(out, capacity, "what=%d windows=%d focus=%d pressed=%d", (int)d->confirm.what, d->confirm.windows,
+                 d->confirm.ui.focus, pressed);
+        break;
+    }
+    default: {
+        char title[2 * sizeof(d->notice.title)], body[2 * sizeof(d->notice.body)];
+        gui_hex(title, d->notice.title, strlen(d->notice.title));
+        gui_hex(body, d->notice.body, strlen(d->notice.body));
+        snprintf(out, capacity, "title=%s body=%s", title, body[0] ? body : "-");
+        break;
+    }
+    }
+}
+
+static void draw(void *user, gui_canvas *canvas)
+{
+    struct surface *s = user;
+    struct desktop *d = s->desktop;
+    s->width = canvas->width;
+    s->height = canvas->height;
+    switch (s->kind) {
+    case SURFACE_BACKGROUND: gui_wallpaper_draw(canvas, d->wallpaper, d->fonts.data); break;
+    case SURFACE_PANEL:
+        d->panel.width = canvas->width;
+        dk_panel_draw(&d->panel, &d->fonts, d->entries, d->entry_count, canvas);
+        break;
+    case SURFACE_MENU: dk_menu_draw(&d->menu, &d->fonts, canvas); break;
+    case SURFACE_POWER: dk_power_draw(&d->power, &d->fonts, canvas); break;
+    case SURFACE_CONFIRM: dk_confirm_draw(&d->confirm, &d->fonts, canvas); break;
+    default: dk_notice_draw(&d->notice, &d->fonts, canvas); break;
+    }
+    if (!s->state)
+        s->state = malloc(DK_LINE);
+    if (s->state)
+        describe(s, s->state, DK_LINE);
+}
+
+static void presented(void *user, unsigned frame, uint32_t digest)
+{
+    struct surface *s = user;
+    gui_report("OK_DESKTOP frame=%u surface=%s size=%dx%d digest=0x%08x locale=%d style=%d %s\n", frame,
+               surface_names[s->kind], s->width, s->height, digest, (int)gui_names_locale(), (int)gui_names_style(),
+               s->state ? s->state : "");
+}
+
+static void surface_key(void *user, const gui_key *key);
+static void surface_button(void *user, int x, int y, uint32_t button, int pressed);
+static void surface_motion(void *user, int x, int y);
+static void surface_wheel(void *user, int x, int y, int steps);
+
+static void dismissed(void *user)
+{
+    struct surface *s = user;
+    struct desktop *d = s->desktop;
+    if (s->kind == SURFACE_NOTICE) {
+        close_surface(d, SURFACE_NOTICE);
+        return;
+    }
+    /* The press that dismisses a popup may be the one on its own button. */
+    d->popup_was = d->panel.open;
+    close_popups(d);
+}
+
+static void surface_closed(void *user)
+{
+    struct surface *s = user;
+    if (s->kind == SURFACE_BACKGROUND || s->kind == SURFACE_PANEL)
+        gui_shell_quit(s->desktop->shell, 1); /* no desktop without them */
+    else
+        dismissed(s);
+}
+
+static int open_surface(struct desktop *d, int kind, const gui_layer_options *options)
+{
+    static const gui_layer_handlers handlers = {
+        .draw = draw, .key = surface_key, .pointer_button = surface_button, .pointer_motion = surface_motion,
+        .wheel = surface_wheel, .presented = presented, .dismissed = dismissed, .closed = surface_closed};
+    struct surface *s = &d->surfaces[kind];
+    s->desktop = d;
+    s->kind = kind;
+    s->layer = gui_layer_open(d->shell, options, &handlers, s);
+    if (!s->layer)
+        return -1;
+    if (kind > SURFACE_PANEL)
+        gui_report("OK_DESKTOP open=%s\n", surface_names[kind]);
+    return 0;
+}
+
+static void open_popup(struct desktop *d, int kind)
+{
+    gui_layer_options options = {.layer = GUI_LAYER_OVERLAY, .keyboard = GUI_KEYBOARD_EXCLUSIVE, .transparent = 1,
+                                 .top = OK_THEME_PANEL_HEIGHT + 6, .left = 8, .right = 8};
+    close_popups(d);
+    if (kind == SURFACE_MENU) {
+        d->menu = (dk_menu){.entries = d->entries, .count = d->entry_count};
+        options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_LEFT;
+        dk_menu_size(&d->menu, &options.width, &options.height);
+        set_open(d, DK_HIT_MENU);
+    } else if (kind == SURFACE_POWER) {
+        d->power.selected = 0;
+        options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT;
+        dk_power_size(&options.width, &options.height);
+        set_open(d, DK_HIT_POWER);
+    } else {
+        int width, height;
+        gui_shell_output(d->shell, &width, &height);
+        dk_confirm_size(&options.width, &options.height);
+        options.anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_LEFT;
+        options.left = width > options.width ? (width - options.width) / 2 : 0;
+        options.top = height > options.height ? (height - options.height) / 3 : 0;
+    }
+    if (open_surface(d, kind, &options))
+        close_popups(d);
+}
+
+static void notify(struct desktop *d, const char *title, const char *body)
+{
+    close_surface(d, SURFACE_NOTICE);
+    snprintf(d->notice.title, sizeof(d->notice.title), "%s", title);
+    snprintf(d->notice.body, sizeof(d->notice.body), "%s", body);
+    d->notice_left = NOTICE_SECONDS;
+    gui_layer_options options = {.layer = GUI_LAYER_OVERLAY, .anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_RIGHT,
+                                 .keyboard = GUI_KEYBOARD_NONE, .transparent = 1, .buffers = 1, .right = 16,
+                                 .top = OK_THEME_PANEL_HEIGHT + 16};
+    dk_notice_size(&d->notice, &d->fonts, &options.width, &options.height);
+    open_surface(d, SURFACE_NOTICE, &options);
+}
+
+/* ---- programs ----------------------------------------------------------------------- */
+
+static void program_failed(struct desktop *d, int entry, const char *en, const char *zh, int code)
+{
+    char body[160];
+    const dk_entry *what = entry >= 0 && entry < d->entry_count ? &d->entries[entry] : NULL;
+    if (!what)
+        return;
+    snprintf(body, sizeof(body), gui_names_locale() == GUI_LOCALE_ZH ? zh : en, code);
+    notify(d, gui_display_name(what->name_key, what->id), body);
+}
+
+static void start_program(struct desktop *d, int entry)
+{
+    char buffer[256], *argv[16];
+    pg_child *child = NULL;
+    errno = EINVAL;
+    if (dk_entry_argv(&d->entries[entry], buffer, sizeof(buffer), argv, 16) > 0)
+        child = pg_start(&d->programs, entry, argv, getenv("HOME"));
+    if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN)) {
+        int error = errno;
+        gui_report("OK_DESKTOP start=%s pid=0 result=%d\n", d->entries[entry].id, error);
+        if (!child)
+            program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+    }
+}
+
+static int exec_result(struct desktop *d, int fd)
+{
+    for (int index = 0; index < d->programs.count; ++index) {
+        pg_child *child = &d->programs.children[index];
+        if (child->status_fd != fd)
+            continue;
+        gui_shell_unwatch(d->shell, fd);
+        int error = pg_exec_result(child);
+        gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", d->entries[child->entry].id, (int)child->pid, error);
+        if (error) {
+            program_failed(d, child->entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+            child->entry = -1; /* said once */
+        }
+        return 1;
+    }
+    return 0;
+}
+
+static void reap(struct desktop *d)
+{
+    pid_t pid;
+    int entry, status, fd;
+    while (pg_reap(&d->programs, &pid, &entry, &status, &fd)) {
+        if (fd >= 0) {
+            gui_shell_unwatch(d->shell, fd);
+            close(fd);
+        }
+        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, entry >= 0 ? d->entries[entry].id : "-",
+                   status);
+        if (WIFSIGNALED(status))
+            program_failed(d, entry, "It stopped unexpectedly (signal %d).", "意外停止了（信号 %d）。",
+                           WTERMSIG(status));
+        else if (WEXITSTATUS(status))
+            program_failed(d, entry, "It ended with an error (%d).", "出错退出了（%d）。", WEXITSTATUS(status));
+    }
+}
+
+/* ---- session requests ------------------------------------------------------------------- */
+
+static const char *request_name(enum sc_request request)
+{
+    return request == SC_LOCK ? "lock" : request == SC_LOGOUT ? "logout" : request == SC_REBOOT ? "reboot"
+                                                                                               : "shutdown";
+}
+
+static void request_failed(struct desktop *d, enum sc_request request, const char *code)
+{
+    gui_report("OK_DESKTOP request=%s result=%s\n", request_name(request), code);
+    notify(d, gui_text("Session", "会话"), gui_text("The session service refused this.", "会话服务拒绝了这个请求。"));
+}
+
+static void drop_call(struct desktop *d)
+{
+    if (d->call.fd >= 0)
+        gui_shell_unwatch(d->shell, d->call.fd);
+    sc_stop(&d->call);
+}
+
+static void ask_session(struct desktop *d, enum sc_request request)
+{
+    char code[32];
+    drop_call(d);
+    int error = sc_start(&d->call, d->sessiond, request, NULL, d->session, NULL, 0);
+    if (!error && gui_shell_watch(d->shell, d->call.fd, POLLIN))
+        error = errno;
+    if (!error)
+        return;
+    sc_stop(&d->call);
+    snprintf(code, sizeof(code), "errno-%d", error);
+    request_failed(d, request, code);
+}
+
+static void session_reply(struct desktop *d)
+{
+    struct sc_reply reply;
+    enum sc_request request = d->call.request;
+    int fd = d->call.fd;
+    if (!sc_read(&d->call, &reply))
+        return;
+    gui_shell_unwatch(d->shell, fd);
+    sc_stop(&d->call);
+    if (reply.kind == SC_OK)
+        gui_report("OK_DESKTOP request=%s result=ok\n", request_name(request));
+    else
+        request_failed(d, request, reply.kind == SC_ERROR ? reply.text : "closed");
+}
+
+static void choose_power(struct desktop *d, int what)
+{
+    if (what == DK_LOCK) {
+        close_popups(d);
+        ask_session(d, SC_LOCK);
+        return;
+    }
+    open_popup(d, SURFACE_CONFIRM);
+    struct surface *s = &d->surfaces[SURFACE_CONFIRM];
+    if (s->layer && dk_confirm_open(&d->confirm, &d->fonts, (enum dk_power)what, d->panel.task_count))
+        close_popups(d);
+}
+
+static void confirm_answered(struct desktop *d)
+{
+    static const enum sc_request requests[DK_POWERS] = {SC_LOCK, SC_LOGOUT, SC_REBOOT, SC_SHUTDOWN};
+    int answer = d->confirm.answer;
+    enum dk_power what = d->confirm.what;
+    if (!answer)
+        return;
+    close_popups(d);
+    if (answer > 0)
+        ask_session(d, requests[what]);
+}
+
+/* ---- input ---------------------------------------------------------------------------------- */
+
+static void menu_open_entry(struct desktop *d, int entry)
+{
+    close_popups(d);
+    start_program(d, entry);
+}
+
+static void surface_key(void *user, const gui_key *key)
+{
+    struct surface *s = user;
+    struct desktop *d = s->desktop;
+    if (!s->layer)
+        return;
+    if (s->kind == SURFACE_MENU) {
+        int before = d->menu.selected, result = dk_menu_key(&d->menu, key);
+        if (result > 0 && key->pressed == 1)
+            menu_open_entry(d, d->menu.selected);
+        else if (result < 0)
+            close_popups(d);
+        else if (before != d->menu.selected)
+            gui_layer_redraw(s->layer);
+    } else if (s->kind == SURFACE_POWER) {
+        int before = d->power.selected, result = dk_power_key(&d->power, key);
+        if (result > 0 && key->pressed == 1)
+            choose_power(d, d->power.selected);
+        else if (result < 0)
+            close_popups(d);
+        else if (before != d->power.selected)
+            gui_layer_redraw(s->layer);
+    } else if (s->kind == SURFACE_CONFIRM) {
+        dk_confirm_key(&d->confirm, key);
+        if (key->pressed)
+            gui_layer_redraw(s->layer);
+        confirm_answered(d);
+    }
+}
+
+static void net_notice(struct desktop *d)
+{
+    char body[160];
+    const dk_net *net = &d->net;
+    if (net->state == DK_NET_OFF)
+        snprintf(body, sizeof(body), "%s", gui_text("Not connected.", "没有连接。"));
+    else if (net->state == DK_NET_WAIT)
+        snprintf(body, sizeof(body), "%s", gui_text("Waiting for an address.", "正在等待地址。"));
+    else
+        snprintf(body, sizeof(body), "%s %s%s%s", net->interface, net->address,
+                 !net->gateway[0] ? "" : gui_names_locale() == GUI_LOCALE_ZH ? " 网关 " : " gateway ", net->gateway);
+    notify(d, gui_text("Network", "网络"), body);
+}
+
+static void im_send_toggle(struct desktop *d)
+{
+    static const char line[] = "OKPANEL1 TOGGLE\n";
+    if (d->im_fd >= 0)
+        (void)!send(d->im_fd, line, sizeof(line) - 1, MSG_NOSIGNAL | MSG_DONTWAIT);
+}
+
+static void panel_button(struct desktop *d, int x, int y, uint32_t button, int pressed)
+{
+    int task, was = d->popup_was;
+    enum dk_hit hit = dk_panel_hit(&d->panel, &d->fonts, x, y, &task);
+    if (!pressed)
+        return;
+    d->popup_was = DK_HIT_NONE;
+    if (hit == DK_HIT_TASK || hit == DK_HIT_TASK_CLOSE) {
+        const dk_task *t = &d->panel.tasks[task];
+        close_popups(d);
+        if (button == 0x112u || (hit == DK_HIT_TASK_CLOSE && button == 0x110u))
+            gui_shell_close_toplevel(d->shell, t->id);
+        else if (button == 0x110u && (t->state & GUI_TOPLEVEL_ACTIVATED) && !(t->state & GUI_TOPLEVEL_MINIMIZED))
+            gui_shell_minimize(d->shell, t->id);
+        else if (button == 0x110u)
+            gui_shell_activate(d->shell, t->id);
+        return;
+    }
+    if (button != 0x110u)
+        return;
+    int open = d->panel.open ? d->panel.open : was;
+    close_popups(d);
+    switch (hit) {
+    case DK_HIT_MENU:
+        if (open != DK_HIT_MENU)
+            open_popup(d, SURFACE_MENU);
+        break;
+    case DK_HIT_POWER:
+        if (open != DK_HIT_POWER)
+            open_popup(d, SURFACE_POWER);
+        break;
+    case DK_HIT_MORE:
+        dk_panel_scroll(&d->panel, &d->fonts, 1);
+        panel_changed(d);
+        break;
+    case DK_HIT_NET: net_notice(d); break;
+    case DK_HIT_IM: im_send_toggle(d); break;
+    default: break;
+    }
+}
+
+static void surface_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct surface *s = user;
+    struct desktop *d = s->desktop;
+    if (!s->layer)
+        return;
+    switch (s->kind) {
+    case SURFACE_PANEL: panel_button(d, x, y, button, pressed); break;
+    case SURFACE_MENU:
+        /* On the release, so the press never lands on the new window. */
+        if (button == 0x110u && !pressed && dk_menu_hit(&d->menu, x, y) >= 0)
+            menu_open_entry(d, dk_menu_hit(&d->menu, x, y));
+        break;
+    case SURFACE_POWER:
+        if (button == 0x110u && !pressed && dk_power_hit(x, y) >= 0)
+            choose_power(d, dk_power_hit(x, y));
+        break;
+    case SURFACE_CONFIRM:
+        dk_confirm_button(&d->confirm, x, y, button, pressed);
+        gui_layer_redraw(s->layer);
+        confirm_answered(d);
+        break;
+    case SURFACE_NOTICE:
+        if (pressed)
+            close_surface(d, SURFACE_NOTICE);
+        break;
+    default: break;
+    }
+}
+
+static void surface_motion(void *user, int x, int y)
+{
+    struct surface *s = user;
+    struct desktop *d = s->desktop;
+    int hit = -1, *selected = NULL;
+    if (s->kind == SURFACE_MENU) {
+        hit = dk_menu_hit(&d->menu, x, y);
+        selected = &d->menu.selected;
+    } else if (s->kind == SURFACE_POWER) {
+        hit = dk_power_hit(x, y);
+        selected = &d->power.selected;
+    }
+    if (s->layer && hit >= 0 && *selected != hit) {
+        *selected = hit;
+        gui_layer_redraw(s->layer);
+    }
+}
+
+static void surface_wheel(void *user, int x, int y, int steps)
+{
+    (void)x, (void)y;
+    struct surface *s = user;
+    struct desktop *d = s->desktop;
+    if (s->kind == SURFACE_PANEL) {
+        dk_panel_scroll(&d->panel, &d->fonts, steps);
+        panel_changed(d);
+    }
+}
+
+static void toplevel(void *user, uint32_t id, uint32_t pid, uint32_t state, const char *app_id, const char *title)
+{
+    (void)pid;
+    struct desktop *d = user;
+    if (dk_panel_task(&d->panel, id, state, app_id, title))
+        panel_changed(d);
+}
+
+static void toplevel_removed(void *user, uint32_t id)
+{
+    struct desktop *d = user;
+    if (dk_panel_task_gone(&d->panel, id))
+        panel_changed(d);
+}
+
+/* ---- the input method's slot: OKPANEL1 ------------------------------------------------------- */
+
+static void im_listen(struct desktop *d)
+{
+    const char *runtime = getenv("XDG_RUNTIME_DIR");
+    struct sockaddr_un address = {.sun_family = AF_UNIX};
+    d->im_listen = d->im_fd = -1;
+    if (!runtime || snprintf(d->im_path, sizeof(d->im_path), "%s/panel.sock", runtime) >= (int)sizeof(d->im_path)) {
+        d->im_path[0] = 0;
+        return;
+    }
+    memcpy(address.sun_path, d->im_path, sizeof(address.sun_path));
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    unlink(d->im_path);
+    mode_t mask = umask(0177);
+    int bad = fd < 0 || bind(fd, (const struct sockaddr *)&address, sizeof(address)) || listen(fd, 2) ||
+              gui_shell_watch(d->shell, fd, POLLIN);
+    umask(mask);
+    if (bad) {
+        gui_report("OK_DESKTOP fail=panel-socket errno=%d\n", errno);
+        if (fd >= 0)
+            close(fd);
+        return;
+    }
+    d->im_listen = fd;
+}
+
+static void im_label(struct desktop *d, const char *label)
+{
+    if (strcmp(d->panel.im, label)) {
+        snprintf(d->panel.im, sizeof(d->panel.im), "%s", label);
+        panel_changed(d);
+    }
+}
+
+static void im_drop(struct desktop *d)
+{
+    if (d->im_fd >= 0) {
+        gui_shell_unwatch(d->shell, d->im_fd);
+        close(d->im_fd);
+    }
+    d->im_fd = -1;
+    d->im_used = 0;
+}
+
+static void im_accept(struct desktop *d)
+{
+    int fd = accept4(d->im_listen, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    if (fd < 0)
+        return;
+    im_drop(d);
+    if (gui_shell_watch(d->shell, fd, POLLIN))
+        close(fd);
+    else
+        d->im_fd = fd;
+}
+
+/* One line of the engine; 0 when it is well-formed. */
+static int im_command(struct desktop *d, const char *line)
+{
+    static const char prefix[] = "OKPANEL1 IM label=";
+    char label[16] = "";
+    if (strncmp(line, prefix, sizeof(prefix) - 1))
+        return -1;
+    line += sizeof(prefix) - 1;
+    if (strcmp(line, "-")) {
+        size_t length = strlen(line), used = 0;
+        int characters = 0;
+        if (!length || length % 2 || length / 2 >= sizeof(label) || strspn(line, "0123456789abcdef") != length)
+            return -1;
+        for (size_t index = 0; index < length; index += 2) {
+            unsigned value;
+            sscanf(line + index, "%2x", &value);
+            label[index / 2] = (char)value;
+        }
+        while (used < length / 2) {
+            uint32_t codepoint;
+            used += gui_utf8_next(label + used, length / 2 - used, &codepoint);
+            if (codepoint < 0x20 || codepoint == GUI_REPLACEMENT || ++characters > 2)
+                return -1;
+        }
+    }
+    im_label(d, label);
+    return 0;
+}
+
+static void im_read(struct desktop *d)
+{
+    for (;;) {
+        ssize_t got = recv(d->im_fd, d->im_line + d->im_used, sizeof(d->im_line) - d->im_used, 0);
+        if (got < 0 && errno == EINTR)
+            continue;
+        if (got < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+            return;
+        int bad = got <= 0;
+        if (!bad) {
+            d->im_used += (size_t)got;
+            char *end;
+            while (!bad && (end = memchr(d->im_line, '\n', d->im_used))) {
+                *end = 0;
+                bad = im_command(d, d->im_line) != 0;
+                d->im_used -= (size_t)(end + 1 - d->im_line);
+                memmove(d->im_line, end + 1, d->im_used);
+            }
+            bad |= d->im_used == sizeof(d->im_line);
+        }
+        if (bad) {
+            im_drop(d);
+            im_label(d, "");
+            return;
+        }
+    }
+}
+
+/* ---- the clock, the network and the settings ---------------------------------------------------- */
+
+/* Without netd: any interface but lo that is up with an address. */
+static int interface_up(void)
+{
+    struct ifreq requests[8];
+    struct ifconf list = {.ifc_len = sizeof(requests), .ifc_req = requests};
+    int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0), up = 0;
+    if (fd < 0)
+        return 0;
+    memset(requests, 0, sizeof(requests));
+    if (ioctl(fd, SIOCGIFCONF, &list) == 0)
+        for (int index = 0; index < (int)(list.ifc_len / (int)sizeof(requests[0])); ++index)
+            up |= strcmp(requests[index].ifr_name, "lo") != 0;
+    close(fd);
+    return up;
+}
+
+static void read_net(struct desktop *d)
+{
+    char *text = NULL;
+    size_t length;
+    int error = gui_read_file(d->net_path, 4096, &text, &length);
+    dk_net_parse(error ? NULL : text, &d->net);
+    free(text);
+    if (error && interface_up())
+        d->net.state = DK_NET_UP;
+    if (d->panel.net != d->net.state) {
+        d->panel.net = d->net.state;
+        panel_changed(d);
+    }
+}
+
+static int stamp_changed(struct file_stamp *stamp, const char *path)
+{
+    struct stat status;
+    struct file_stamp now = {.size = -1};
+    if (stat(path, &status) == 0)
+        now = (struct file_stamp){status.st_size, status.st_mtim.tv_sec, status.st_mtim.tv_nsec,
+                                  (long long)status.st_ino};
+    int changed = now.size != stamp->size || now.seconds != stamp->seconds || now.nanoseconds != stamp->nanoseconds ||
+                  now.inode != stamp->inode;
+    *stamp = now;
+    return changed;
+}
+
+static void read_settings(struct desktop *d)
+{
+    /* Both, always: a skipped stat would report the same change again. */
+    int system = stamp_changed(&d->settings[0], GUI_SETTINGS);
+    int own = stamp_changed(&d->settings[1], gui_settings_path());
+    if (!system && !own)
+        return;
+    char name[32] = "";
+    gui_names_load(NULL, NULL);
+    gui_settings_get("wallpaper", name, sizeof(name));
+    int wallpaper = gui_wallpaper_find(name);
+    wallpaper = wallpaper < 0 ? GUI_WALLPAPER_MOUNTAINS : wallpaper;
+    if (d->wallpaper != wallpaper) {
+        d->wallpaper = wallpaper;
+        if (d->surfaces[SURFACE_BACKGROUND].layer)
+            gui_layer_redraw(d->surfaces[SURFACE_BACKGROUND].layer);
+    }
+    panel_changed(d);
+}
+
+static void tick(void *user)
+{
+    struct desktop *d = user;
+    time_t now = time(NULL);
+    struct tm local;
+    localtime_r(&now, &local);
+    int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour ||
+                  local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
+    d->panel.now = local;
+    if (changed)
+        panel_changed(d);
+    read_settings(d);
+    if (d->ticks++ % 5 == 0)
+        read_net(d);
+    if (d->surfaces[SURFACE_NOTICE].layer && --d->notice_left <= 0)
+        close_surface(d, SURFACE_NOTICE);
+}
+
+static void ready(void *user, int fd, short revents)
+{
+    (void)revents;
+    struct desktop *d = user;
+    if (fd == signal_pipe[0]) {
+        char numbers[32];
+        ssize_t got = read(fd, numbers, sizeof(numbers));
+        for (ssize_t index = 0; index < got; ++index)
+            if (numbers[index] != SIGCHLD)
+                gui_shell_quit(d->shell, 0);
+        reap(d);
+    } else if (fd == d->call.fd) {
+        session_reply(d);
+    } else if (fd == d->im_listen) {
+        im_accept(d);
+    } else if (fd == d->im_fd) {
+        im_read(d);
+    } else if (!exec_result(d, fd)) {
+        gui_shell_unwatch(d->shell, fd);
+    }
+}
+
+/* ---- start and end ---------------------------------------------------------------------------------- */
+
+static void report_skip(const char *file) { gui_report("OK_DESKTOP skip=%s\n", file); }
+
+int main(int argc, char **argv)
+{
+    static struct desktop d;
+    const char *font_dir = NULL, *entries = DK_ENTRIES_DIR, *session = getenv("OK_SESSION_ID");
+    d.sessiond = SC_PATH;
+    d.net_path = "/run/netd/state";
+    d.call.fd = d.im_fd = d.im_listen = -1;
+    for (int index = 1; index < argc; ++index) {
+        const char **target = !strcmp(argv[index], "--sessiond") ? &d.sessiond
+                              : !strcmp(argv[index], "--font-dir") ? &font_dir
+                              : !strcmp(argv[index], "--entries") ? &entries
+                              : !strcmp(argv[index], "--net-state") ? &d.net_path : NULL;
+        if (!target || index + 1 >= argc) {
+            fprintf(stderr, "usage: wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH]\n");
+            return 2;
+        }
+        *target = argv[++index];
+    }
+    d.session = session ? (unsigned)strtoul(session, NULL, 10) : 0;
+    if (pipe2(signal_pipe, O_CLOEXEC | O_NONBLOCK))
+        return fail("pipe");
+    struct sigaction action = {.sa_handler = on_signal, .sa_flags = SA_RESTART};
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    sigaction(SIGHUP, &action, NULL);
+    sigaction(SIGCHLD, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    gui_font_data *fonts = gui_font_data_load(font_dir);
+    if (!fonts || dk_fonts_open(&d.fonts, fonts))
+        return fail("fonts");
+    const gui_shell_handlers handlers = {.ready = ready, .timer = tick, .toplevel = toplevel,
+                                         .toplevel_removed = toplevel_removed};
+    d.shell = gui_shell_open(&handlers, &d);
+    if (!d.shell)
+        return fail("connect");
+    int width, height, skipped;
+    gui_shell_output(d.shell, &width, &height);
+    d.panel.width = width;
+    d.entry_count = dk_entries_load(entries, d.entries, DK_MAX_ENTRIES, &skipped, report_skip);
+    im_listen(&d);
+    tick(&d); /* the clock, the settings and the network before the first frame */
+    const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
+    const gui_layer_options panel = {.layer = GUI_LAYER_PANEL,
+                                     .anchor = GUI_ANCHOR_TOP | GUI_ANCHOR_LEFT | GUI_ANCHOR_RIGHT,
+                                     .height = OK_THEME_PANEL_HEIGHT, .exclusive = OK_THEME_PANEL_HEIGHT};
+    if (open_surface(&d, SURFACE_BACKGROUND, &background) || open_surface(&d, SURFACE_PANEL, &panel) ||
+        gui_shell_list_toplevels(d.shell) || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
+        return fail("surfaces");
+    gui_report("OK_DESKTOP ready output=%dx%d entries=%d skipped=%d session=%u\n", width, height, d.entry_count,
+               skipped, d.session);
+    gui_shell_set_timer(d.shell, 1000);
+    int status = gui_shell_run(d.shell);
+    int programs = d.programs.count;
+    pg_stop_all(&d.programs, STOP_GRACE_MS);
+    drop_call(&d);
+    im_drop(&d);
+    if (d.im_listen >= 0) {
+        close(d.im_listen);
+        unlink(d.im_path);
+    }
+    if (d.surfaces[SURFACE_CONFIRM].layer)
+        dk_confirm_close(&d.confirm);
+    gui_shell_close(d.shell);
+    for (int index = 0; index < SURFACES; ++index)
+        free(d.surfaces[index].state);
+    dk_fonts_close(&d.fonts);
+    gui_font_data_free(fonts);
+    gui_report("OK_DESKTOP exit=%d programs=%d\n", status, programs);
+    return status;
+}

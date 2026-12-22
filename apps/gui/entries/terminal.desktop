@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=terminal
+EXEC=/bin/wlterm
+NAME_KEY=terminal
+ORDER=10
