@@ -1,10 +1,10 @@
 # CI
 
-The workflow has three isolated jobs. `kernel-sdk` checks out the independent
+The workflow has five jobs. `kernel-sdk` checks out the independent
 ObfuscationKernel repository, builds `kernel-sdk` (debug) for each fast-lane
 profile, and uploads the export. `distro` checks out only ObfuscationOS and downloads that artifact;
 it has no kernel source checkout, gitlink, or recursive-submodule requirement.
-`musl-userland` consumes the same artifact (below).
+`musl-userland`, `desktop-host` and `desktop-guest` are described below.
 
 The distro job validates manifest architecture/mode, compiler ABI, artifact
 hashes, UAPI and libc, host compatibility models, rootfs formats, and links the
@@ -68,6 +68,22 @@ the SysToolchain 0.1.1 `powerpc-eabi` archive is `--disable-multilib`, has no
 soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 (SysToolchain issue #1); the ppc `distro` job says so in a notice and runs the
 okcrt lane only.
+
+Two jobs cover the Wayland compositor and the desktop applications
+([COMPOSITOR](COMPOSITOR.md), [DESKTOP_APPS](DESKTOP_APPS.md)). Both fetch the
+port archives with `tools/ports.py fetch` into one cache keyed by the port
+descriptors; cached bytes are checked against their SHA-256 pins on every use.
+`desktop-host` (scope=model, no guest) builds the scanner and the font subsets
+and runs `tests/compositor/run_host_tests.py` and `tests/desktop/run_host_tests.py`
+under ASan and UBSan. `desktop-guest` (x86_64 and arm32) builds musl, BusyBox,
+the compositor and the desktop with the profile's SysToolchain package against
+the downloaded SDK, stages the compositor fixture and the full ext4 root, and
+runs `scripts/test_compositor.py` and `scripts/test_desktop_apps.py` in QEMU.
+`xmake toolchain-dir` gives the steps that need an explicit toolchain the
+configured one. Manifests, serial logs, screendumps and results are uploaded as
+`desktop-<arch>-debug`. The other eight profiles run locally; ppc cannot join
+for the reason `musl-userland` cannot.
+
 `distro-test` still builds ext4 images on MIPS/MIPS64/PPC but explicitly skips
 their native ext4 boot check until those platforms have a block transport.
 Broader packaging checks remain available through `xmake distro-test`. The model
