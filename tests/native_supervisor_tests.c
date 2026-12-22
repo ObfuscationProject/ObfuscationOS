@@ -388,7 +388,7 @@ static void independent_failure_and_notify(void)
     assert(!strstr(events, "notify-ready") && strstr(events, "notify-failed"));
     runtime = actor_config("OK_SERVICE_MANIFEST 1\nservice delayed notify /bin/notify -\n");
     assert(!launch_next(&runtime, 0)); descriptors[3].again = 1;
-    time_ms(4000); assert(!ns_step(&runtime) && signals == 1);
+    time_ms(1000 + SG_READY_MS); assert(!ns_step(&runtime) && signals == 1);
     descriptors[3].again = 0; reap(9, SIGTERM);
     assert(!ns_collect(&runtime) && !runtime.graph.services[0].pid && !strstr(events, "notify-ready"));
 }

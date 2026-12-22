@@ -222,7 +222,10 @@ What changed:
   `ordinary-native-console-getty-login-logging-time-mount-resolver-v1`) and the
   staging (`tools/stage_rootfs.py` stages getty and login; `getty` joins the
   okcrt-reserved names). Disks of the previous direct-login profile are refused
-  before inspection.
+  before inspection. Since then the profile is
+  `ordinary-native-console-getty-login-logging-time-mount-resolver-session-v2`:
+  it adds the `sessiond` service, `/bin/sessiond` and `/bin/sessionctl`, because
+  login registers its session there. Earlier disks are refused the same way.
 
 Hosted model tests (no guest execution):
 

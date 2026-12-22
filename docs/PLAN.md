@@ -487,10 +487,13 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
   just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame
   callback pending when a window closes); guest gate on ten profiles.
-- Remaining: Tasks; a serif CJK title face; a kernel log read interface
+- Sixth increment (`feat/ds-clipboard`): text selection, the clipboard and
+  undo in okgui, wledit and wlterm over `wl_data_device` in the compositor,
+  and `wltasks` over the kernel's `/proc`; guest gate
+  `scripts/test_desktop_clipboard.py`.
+- Remaining: a serif CJK title face; a kernel log read interface
   (kernel); compositor decorations, background and wallpaper on the same
-  tokens; clipboard, selection, IME and
-  an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
+  tokens; IME; shared libraries once WT3.1 merges;
   the scripted novice workflow, which needs WT3.5 sessions.
 
 ### WT3.4 `feat/packages-installer` (L)
@@ -571,10 +574,16 @@ linux-desktop-abi's 90 and refuses 84 to 90 and 92; results and kernel gaps in
   default root) and `feat/platform-power` (power-off and reset on all ten
   profiles: the power gate passes 10/10, QEMU exiting by itself and reboot
   booting the same disk); `tools/kernel_sdk.py` admits the backend names.
-- Remaining: login registering with sessiond, netd and the resolver in the
-  console-login product manifest, per-service output collection, the seat0
-  broker revoke, lease query and node access control, the devd event
-  channel, and the round-2 kernel branches merging.
+- Round 3 (`feat/ds-services`, paired with the kernel branch of that name): the
+  graphical session of [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md).
+  `sessiond` checks passwords in a child, starts the greeter and the desktop
+  with their credentials, locks, ends and shuts down; the console login
+  registers its session; the seat nodes belong to the `display` user; the
+  account stores have a writer lock; `config/services-desktop.conf` and
+  `xmake -b rootfs-desktop`. Gate: `scripts/test_desktop_services.py`.
+- Remaining: netd and the resolver in the console-login product manifest,
+  per-service output collection, the seat0 broker revoke and lease query, the
+  devd event channel.
 
 ## P4
 

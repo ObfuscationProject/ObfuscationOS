@@ -137,11 +137,11 @@ TERMINAL = (
     "OK_TERM ready cols=80 rows=18 font=14 cell=7x22 window=572x437 pid=7 program=/bin/sh pty=/dev/pts/0 "
     "title=506f736572\n"
     "OK_TERM pty offset=0 hex=2320\n"
-    "OK_COMPOSITOR frame=3 sequence=9 rect=34,21,572x437 rect_digest=0x0000abcd frame_digest=0x00000001\n"
-    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 digest=0x0000abcd\n"
+    "OK_COMPOSITOR content surface=1 frame=3 rect=34,21,572x437 digest=0x0000abcd\n"
+    "OK_TERM frame=1 consumed=2 view=0 cursor=2,0 focus=1 select=- digest=0x0000abcd\n"
     "OK_TERM row=0 text=2320 wide=-\n"
     "OK_TERM pty offset=2 hex=e4b8ad41\n"
-    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 digest=0x12345678\n"
+    "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 select=0,2-0,4 digest=0x12345678\n"
     "OK_TERM row=0 text=2320e4b8ad41 wide=2\n"
 )
 
@@ -150,8 +150,8 @@ class MarkerTests(unittest.TestCase):
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
         self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes
-        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd 1", "pty e4b8ad41",
-                                  "frame 2 6 0 12345678 0"])
+        self.assertEqual(script, ["terminal 80 18 14 506f736572", "pty 2320", "frame 1 2 0 0000abcd 1 -", "pty e4b8ad41",
+                                  "frame 2 6 0 12345678 0 0,2-0,4"])
         self.assertEqual(summary["pty_bytes"], 6)
         row = summary["screen"][0]
         self.assertEqual(row, {"text": "# 中A", "wide": [2]})
@@ -181,6 +181,36 @@ class MarkerTests(unittest.TestCase):
                                          {"op": "save", "result": 0, "bytes": 1}])
         with self.assertRaises(RuntimeError):
             ds.editor_script(text.replace("ev=2 ", "ev=5 "))
+
+    def test_paste_and_motion(self):
+        ready = "OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT io=load path=2f61 result=2 bytes=0 " \
+                "fnv=0x811c9dc5 data=-\n"
+        script, _ = ds.editor_script(ready + "OK_EDIT ev=1 motion x=-4 y=20\n"
+                                     "OK_EDIT ev=2 paste=e4b8ad bytes=3 fnv=0x00000001\n"
+                                     "OK_EDIT ev=3 paste=- bytes=0 fnv=0x811c9dc5\nOK_EDIT ev=4 paste-error=110\n")
+        self.assertEqual(script[3:], ["motion -4 20", "paste e4b8ad", "paste -", "pastefail 110"])
+        with self.assertRaises(RuntimeError):  # reported by size only
+            ds.editor_script(ready + "OK_EDIT ev=1 paste=- bytes=9000 fnv=0x00000001\n")
+
+    def test_tasks_script(self):
+        text = ("OK_TASKS ready window=600x452 font=14 interval=2000 title=5461736b73\n"
+                "OK_TASKS ev=1 sample=54203120\n"
+                "OK_TASKS frame=1 events=1 tasks=2 shown=1 selected=7 step=0 focus=1 digest=0x00000011\n"
+                "OK_TASKS ev=2 key=28 mods=0 pressed=1\n"
+                "OK_TASKS io=kill pid=7 signal=15 result=1\n")
+        script, summary = ds.app_script(text, "OK_TASKS")
+        self.assertEqual(script, ["tasks 600 452 14 5461736b73", "sample 54203120", "frame 1 1 00000011 1", "key 28 0 1",
+                                  "op 1"])
+        self.assertEqual(summary["io"], [{"op": "kill", "pid": 7, "signal": 15, "result": 1}])
+        self.assertEqual(ds.client_digests(text), {"00000011"})
+
+    def test_window_of(self):
+        text = ("OK_COMPOSITOR toplevel=mapped surface=4 title=A B app_id=org.obfuscationos.editor x=10 y=20 width=30 "
+                "height=40 decoration=client\nOK_COMPOSITOR toplevel=moved surface=5 x=1 y=1\n"
+                "OK_COMPOSITOR toplevel=moved surface=4 x=-3 y=60\n")
+        self.assertEqual(ds.window_of(text, "editor"), (-3, 60, 30, 40))
+        with self.assertRaises(RuntimeError):
+            ds.window_of(text, "terminal")
 
     def test_keys(self):
         self.assertEqual(ds.key_strokes("a$Z\n"), [("a", False), ("4", True), ("z", True), ("ret", False)])

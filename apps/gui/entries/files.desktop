@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=files
+EXEC=/bin/wlfiles .
+NAME_KEY=files
+ORDER=20

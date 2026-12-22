@@ -18,6 +18,13 @@ tests and the reference renderer with the host compilers
              digest equals the reference renderer's replay of the reported
              PTY bytes, and the compositor's last dumped frame shows the
              reference's last frame pixel for pixel;
+  clipboard  two clients in one session, wledit and wlterm: lines selected
+             in the terminal by mouse (a CJK line by triple click, words by
+             double click and drag) are pasted into the editor and saved, the
+             editor's text is pasted back into `cat > file` with and without
+             bracketed paste, and undo removes a paste; every frame of both
+             replayed; then a 300 KB document crosses from the editor to the
+             terminal byte for byte, and a paste too large is refused;
   editor     compositor -> wledit in a scratch directory: type, Ctrl+S (the
              durable save), Ctrl+Q; reopen and compare; open the CJK sample
              through Ctrl+O; every frame replayed by the reference.
@@ -62,7 +69,7 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
 class Session:
     """The host compositor (fake seat) running one client with arguments."""
 
-    def __init__(self, work: Path, compositor: Path, client: list[str], env: dict):
+    def __init__(self, work: Path, compositor: Path, client: list[str], env: dict, mode: tuple[int, int] = MODE):
         self.work = work
         work.mkdir(parents=True)
         (work / "dump").mkdir()
@@ -70,9 +77,9 @@ class Session:
         os.mkfifo(self.fifo)
         self.keep = os.open(self.fifo, os.O_RDWR | os.O_NONBLOCK)
         full = dict(env, COMPOSITOR_FAKE_INPUT=str(self.fifo), COMPOSITOR_FAKE_DUMP=str(work / "dump"),
-                    COMPOSITOR_FAKE_MODE=f"{MODE[0]}x{MODE[1]}")
-        self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--exit-with-client",
-                                         "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
+                    COMPOSITOR_FAKE_MODE=f"{mode[0]}x{mode[1]}")
+        self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root",
+                                         env["XKB_ROOT"], "--exit-with-client", "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
                                         cwd=work)
         self.output = bytearray()
 
@@ -110,18 +117,44 @@ class Session:
     def key(self, name: str, down: bool) -> None:
         os.write(self.keep, f"key {ds.EVDEV[name]} {int(down)}\n".encode())
 
-    def tap(self, name: str, modifier: str | None = None) -> None:
-        if modifier:
-            self.key(modifier, True)
+    def tap(self, name: str, modifier: str | tuple[str, ...] | None = None) -> None:
+        modifiers = (modifier,) if isinstance(modifier, str) else modifier or ()
+        for held in modifiers:
+            self.key(held, True)
         self.key(name, True)
         self.key(name, False)
-        if modifier:
-            self.key(modifier, False)
+        for held in modifiers:
+            self.key(held, False)
         time.sleep(0.02)
 
     def type(self, text: str) -> None:
         for name, shift in ds.key_strokes(text):
             self.tap(name, "shift" if shift else None)
+
+    def move(self, x: int, y: int) -> None:
+        """The pointer to (x, y): into the corner, then out."""
+        os.write(self.keep, f"rel -9999 -9999\nrel {x} {y}\n".encode())
+        time.sleep(0.02)
+
+    def button(self, down: bool) -> None:
+        os.write(self.keep, f"button {0x110} {int(down)}\n".encode())
+        time.sleep(0.02)
+
+    def click(self, x: int, y: int, count: int = 1) -> None:
+        self.move(x, y)
+        for _ in range(count):
+            self.button(True)
+            self.button(False)
+
+    def drag(self, start: tuple[int, int], end: tuple[int, int], count: int = 1) -> None:
+        """Press (the last of `count` clicks), move in steps, release."""
+        self.click(*start, count - 1)
+        self.move(*start)
+        self.button(True)
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        os.write(self.keep, f"rel {dx // 2} {dy // 2}\nrel {dx - dx // 2} {dy - dy // 2}\n".encode())
+        time.sleep(0.05)
+        self.button(False)
 
     def finish(self, timeout: float = 30) -> int:
         try:
@@ -137,18 +170,23 @@ class Session:
 
 
 def last_dump(session: Session) -> Path:
+    """The screen with the pointer out of the windows' way, in the corner."""
+    session.move(9998, 9998)
+    session.settle(0.3, "OK_COMPOSITOR ")
     dumps = sorted(session.work.glob("dump/frame-*.ppm"), key=lambda p: int(re.search(r"(\d+)", p.name).group(1)))
     if not dumps:
         raise AssertionError("the compositor dumped no frame")
     return dumps[-1]
 
 
-def check_reference(name: str, script: list[str], session: Session, tools: dict, window: re.Match) -> dict:
+def check_reference(name: str, script: list[str], session: Session, tools: dict,
+                    window: re.Match | tuple[int, int, int, int]) -> dict:
     replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
     if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
         raise AssertionError(f"{name}: reference replay failed: {replay['output']}")
     screen = read_ppm(last_dump(session))
-    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)), int(window.group(4)))
+    x, y = (int(window.group(3)), int(window.group(4))) if isinstance(window, re.Match) else window[:2]
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), x, y)
     if differing:
         raise AssertionError(f"{name}: the last presented frame differs from the reference in {differing} pixels")
     return {"frames": replay["frames"], "rows": replay["rows"]}
@@ -270,6 +308,203 @@ def app_checkpoint(session: Session, tools: dict, marker: str, name: str) -> dic
     return {"frames": replay["frames"], "events": summary["events"], "io": summary["io"]}
 
 
+CLIP_MODE = (1280, 800)
+
+
+def two_clients(work: Path, compositor: Path, tools: dict, env: dict, document: Path) -> Session:
+    """One session with wledit on `document` and wlterm with a shell."""
+    fonts, binaries = tools["fonts"], tools["bin"]
+    command = (f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
+               f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
+    session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
+    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and
+                  len(ds.MAPPED.findall(t)) == 2, "both windows")
+    session.settle()
+    return session
+
+
+class Windows:
+    """The two windows side by side (both open in the middle of the screen),
+    and points in them."""
+
+    def __init__(self, session: Session):
+        self.session = session
+        self.editor = self.place("editor", 8, 60)     # mapped last or under the other: both titles
+        self.terminal = self.place("terminal", 600, 60)
+        self.editor = self.place("editor", 8, 60)
+
+    def place(self, app: str, x: int, y: int) -> tuple[int, int, int, int]:
+        """Drag a window by its title bar to (x, y); its rectangle."""
+        window = ds.window_of(self.session.text(), app)
+        if (window[0], window[1]) != (x, y):
+            grip = (window[0] + 90, window[1] + 10)
+            self.session.drag(grip, (grip[0] + x - window[0], grip[1] + y - window[1]))
+            self.session.settle(0.4)
+            window = ds.window_of(self.session.text(), app)
+        return window
+
+    def corner(self, window: tuple[int, int, int, int]) -> tuple[int, int]:
+        return window[0] + 30, window[1] + window[3] - 60
+
+    def cell(self, row: int, column: int) -> tuple[int, int]:
+        """The left part of a terminal cell."""
+        x, y = ds.cell_point(ds.terminal_script(self.session.text())[1], row, column)
+        return self.terminal[0] + x, self.terminal[1] + y
+
+
+def screen_row(session: Session, predicate) -> tuple[int, dict]:
+    screen = ds.terminal_script(session.text())[1]["screen"]
+    found = [(index, row) for index, row in screen.items() if predicate(row["text"])]
+    if not found:
+        raise AssertionError(f"no such row on the terminal: {screen}")
+    return found[-1]
+
+
+def pasted(text: str) -> list[bytes]:
+    return [bytes.fromhex(h) for h in re.findall(r"OK_EDIT ev=\d+ paste=([0-9a-f]+) ", text)]
+
+
+def scenario_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    work.mkdir(parents=True)
+    document, back, bracketed = work / "clip.txt", work / "back.txt", work / "bracketed.txt"
+    sample = tools["share"] / "desktop-apps/cjk-sample.txt"
+    session = two_clients(work / "session", compositor, tools, env, document)
+    where = Windows(session)
+    session.click(*where.corner(where.terminal))
+    session.type(f"head -n 1 {sample}; echo alpha beta/gamma delta\n")
+    session.until(lambda t: any(r["text"] == "alpha beta/gamma delta" for r in
+                                ds.terminal_script(t)[1]["screen"].values()), "the lines to copy")
+    session.settle()
+    line, cjk = screen_row(session, lambda t: t.startswith("中文显示测试"))
+    words, _ = screen_row(session, lambda t: t == "alpha beta/gamma delta")
+
+    def copies(count: int, how) -> None:
+        how()
+        session.tap("c", ("ctrl", "shift"))
+        session.until(lambda t: len(re.findall(r"OK_TERM copy bytes=\d+ fnv=0x[0-9a-f]{8} result=0", t)) == count,
+                      f"copy {count} in the terminal")
+
+    def paste_into_editor(count: int) -> None:
+        session.click(*where.corner(where.editor))
+        session.tap("end", "ctrl")
+        session.tap("v", "ctrl")
+        session.until(lambda t: len(pasted(t)) == count, f"paste {count} in the editor")
+
+    def into_terminal(count: int) -> None:
+        session.click(*where.corner(where.terminal))
+        session.tap("v", ("ctrl", "shift"))
+        session.until(lambda t: len(re.findall(r"OK_TERM paste bytes=", t)) == count, f"paste {count} in the terminal")
+
+    # A line, a word that is a path, and words by dragging on from the first.
+    copies(1, lambda: session.click(*where.cell(line, 4), 3))
+    paste_into_editor(1)
+    session.type("\n")
+    time.sleep(0.5)  # no double click with the presses above
+    session.click(*where.corner(where.terminal))
+    time.sleep(0.5)
+    copies(2, lambda: session.click(*where.cell(words, 8), 2))
+    paste_into_editor(2)
+    session.type(" ")
+    session.click(*where.corner(where.terminal))
+    time.sleep(0.5)
+    copies(3, lambda: session.drag(where.cell(words, 2), where.cell(words, 13), 2))
+    paste_into_editor(3)
+    text = session.text()
+    expected = [cjk["text"].encode(), b"beta/gamma", b"alpha beta/gamma"]
+    if pasted(text) != expected:
+        raise AssertionError(f"pasted {pasted(text)}, expected {expected}")
+    session.tap("z", "ctrl")                    # the last paste goes ...
+    session.tap("y", "ctrl")                    # ... and comes back
+    session.tap("s", "ctrl")
+    session.until(lambda t: "OK_EDIT io=save" in t, "the save")
+    content = expected[0] + b"\n" + expected[1] + b" " + expected[2]
+    if document.read_bytes() != content:
+        raise AssertionError(f"the saved document is {document.read_bytes()!r}, not {content!r}")
+    # Back: all of the editor's text into a file through the terminal.
+    session.tap("a", "ctrl")
+    session.tap("c", "ctrl")
+    session.until(lambda t: "OK_EDIT copy bytes=" in t, "the editor's copy")
+    session.click(*where.corner(where.terminal))
+    session.type(f"cat > {back}\n")
+    session.settle()
+    into_terminal(1)
+    session.type("\n")
+    session.tap("d", "ctrl")
+    session.type(f"printf '\\033[?2004h'; cat -v > {bracketed}\n")
+    session.settle()
+    into_terminal(2)
+    session.type("\n")
+    session.tap("d", "ctrl")
+    session.type("printf '\\033[?2004l'; echo done$((40+2))\n")
+    session.until(lambda t: any(r["text"] == "done42" for r in ds.terminal_script(t)[1]["screen"].values()), "done42")
+    if back.read_bytes() != content + b"\n":
+        raise AssertionError(f"the terminal got {back.read_bytes()!r}")
+    wrapped = bracketed.read_bytes()
+    if not wrapped.startswith(b"^[[200~") or not wrapped.endswith(b"beta/gamma^[[201~\n"):
+        raise AssertionError(f"bracketed paste: {wrapped!r}")
+    # Both clients' frames, the terminal's window on top.
+    session.settle()
+    text = session.text()
+    terminal, summary = ds.terminal_script(text)
+    if not any(frame["select"] != "-" for frame in summary["frames"]):
+        raise AssertionError("no terminal frame shows a selection")
+    first = check_reference("clip-terminal", terminal, session, tools, where.terminal)
+    session.click(*where.corner(where.editor))
+    session.settle()
+    script, edit = ds.editor_script(session.text())
+    second = check_reference("clip-editor", script, session, tools, where.editor)
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    session.type("exit\n")
+    if session.finish() != 0:
+        raise AssertionError("the clipboard session failed")
+    return {"terminal_frames": first["frames"], "editor_frames": second["frames"], "editor_events": edit["events"],
+            "pastes": [item.decode() for item in expected], "large": large_clipboard(work, compositor, tools, env)}
+
+
+def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """More than a pipe and a PTY hold: neither program may block on it."""
+    document, back = work / "large.txt", work / "large-back.txt"
+    content = "".join(f"{index:06d} 中文 {'x' * 40}\n" for index in range(5300)).encode()
+    document.write_bytes(content)
+    session = two_clients(work / "large", compositor, tools, env, document)
+    where = Windows(session)
+    session.click(*where.corner(where.editor))
+    session.tap("a", "ctrl")
+    session.tap("c", "ctrl")
+    session.until(lambda t: f"OK_EDIT copy bytes={len(content)} " in t, "the large copy")
+    session.click(*where.corner(where.terminal))
+    session.type(f"stty -echo; cat > {back}\n")
+    session.settle()
+    session.tap("v", ("ctrl", "shift"))
+    session.until(lambda t: f"OK_TERM paste bytes={len(content)} " in t, "the large paste")
+    deadline = time.monotonic() + 60
+    while back.stat().st_size < len(content) and time.monotonic() < deadline:
+        session.pump(0.1)
+    if back.read_bytes() != content:
+        raise AssertionError(f"the large paste arrived as {back.stat().st_size} of {len(content)} bytes")
+    session.tap("d", "ctrl")
+    session.type("stty echo\n")
+    # The document would exceed its limit: refused, unchanged.
+    session.click(*where.corner(where.editor))
+    for _ in range(3):
+        session.tap("end", "ctrl")
+        session.tap("v", "ctrl")
+    session.until(lambda t: len(re.findall(rf"OK_EDIT ev=\d+ paste=- bytes={len(content)} ", t)) == 3,
+                  "three large pastes in the editor")
+    session.settle()
+    sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
+    if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
+        raise AssertionError(f"document sizes after the pastes: {sorted(set(sizes))}")
+    session.tap("q", "ctrl")
+    session.tap("q", "ctrl")
+    session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    session.type("exit\n")
+    if session.finish() != 0:
+        raise AssertionError("the large clipboard session failed")
+    return {"bytes": len(content), "document": sizes[-1]}
+
+
 def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     root = work / "tree"
     (root / "docs").mkdir(parents=True)
@@ -330,6 +565,108 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     if code != 0:
         raise AssertionError(f"logs session ended with {code}")
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
+
+
+def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
+    """app_checkpoint between two samples: the screen first, then its replay."""
+    for _ in range(5):
+        session.settle(marker="OK_TASKS frame=")
+        frames = session.text().count("OK_TASKS frame=")
+        screen = read_ppm(last_dump(session))
+        if session.text().count("OK_TASKS frame=") == frames:
+            break
+    else:
+        raise AssertionError("the task manager never rests between samples")
+    script, summary = ds.app_script(session.text(), "OK_TASKS")
+    replay = ds.run_reference(tools["reference"], tools["fonts"], script, session.work, name)
+    if replay["status"] != 0 or replay["mismatched"] or not replay["frames"]:
+        raise AssertionError(f"{name}: replay failed: {replay['output']}")
+    window = ds.MAPPED.search(session.text())
+    differing = ds.compare_window(screen, read_ppm(replay["ppm"]), int(window.group(3)), int(window.group(4)))
+    if differing:
+        raise AssertionError(f"{name}: the presented frame differs from the reference in {differing} pixels")
+    return {"frames": replay["frames"], "events": summary["events"], "io": summary["io"]}
+
+
+def scenario_tasks(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """wltasks over real processes of this test, named by a directory of links
+    into /proc so that it neither sees nor can end any other: one ends when
+    asked, one only when forced, and PID 1 is refused."""
+    work.mkdir(parents=True)
+    proc = work / "proc"
+    proc.mkdir()
+    for name in ("stat", "meminfo", "uptime", "1"):
+        (proc / name).symlink_to(f"/proc/{name}")
+    polite = subprocess.Popen(["/bin/sleep", "600"])
+    stubborn = subprocess.Popen(["/bin/sh", "-c", "trap '' TERM; echo set; while :; do :; done"], stdout=subprocess.PIPE)
+    try:
+        stubborn.stdout.readline()
+        for child in (polite, stubborn):
+            (proc / str(child.pid)).symlink_to(f"/proc/{child.pid}")
+        session = Session(work / "session", compositor, [str(tools["bin"] / "wltasks"), "--font-dir",
+                                                         str(tools["fonts"]), "--interval", "2000", "--proc", str(proc)], env)
+        session.until(lambda t: re.search(r"OK_TASKS frame=\d+ events=[2-9] tasks=3 shown=3 ", t) is not None,
+                      "a second sample of three tasks")
+
+        def shown(name: str, count: int) -> None:
+            session.tap("f", "ctrl")
+            session.tap("a", "ctrl")
+            session.type(name)
+            session.until(lambda t: re.findall(r"OK_TASKS frame=\d+ events=\d+ tasks=\d+ shown=(\d+) ", t)[-1] == str(count),
+                          f"the search for {name}")
+            session.tap("tab")  # the button is disabled: nothing is selected
+            session.tap("down")
+
+        def kills() -> list[dict]:
+            return [item for item in ds.app_script(session.text(), "OK_TASKS")[1]["io"] if item["op"] == "kill"]
+
+        # The button is disabled for PID 1, so Tab goes from the search to the list.
+        session.tap("f", "ctrl")
+        session.type("1")
+        session.tap("tab")
+        session.tap("2", "ctrl")
+        session.tap("home")
+        session.until(lambda t: re.search(r"OK_TASKS frame=\d+ .* selected=1 ", t) is not None, "PID 1 selected")
+        session.tap("delete")
+        session.settle(marker="OK_TASKS frame=")
+        refused = tasks_checkpoint(session, tools, "refused")
+        if kills() or "step=1" in session.text():
+            raise AssertionError("PID 1 was not refused")
+        shown(str(polite.pid), 1)
+        session.tap("delete")
+        session.until(lambda t: "step=1" in t, "the question")
+        session.tap("tab", "shift")
+        session.tap("ret")
+        session.until(lambda t: f"io=kill pid={polite.pid} signal=15 result=0" in t, "SIGTERM")
+        if polite.wait(timeout=10) != -15:
+            raise AssertionError(f"the polite task ended with {polite.returncode}")
+        session.until(lambda t: "tasks=2 " in t, "the ended task gone")
+        shown(str(stubborn.pid), 1)
+        session.tap("delete")
+        session.tap("tab", "shift")
+        session.tap("ret")
+        session.until(lambda t: f"io=kill pid={stubborn.pid} signal=15 result=0" in t, "SIGTERM to the stubborn task")
+        session.until(lambda t: "step=3" in t, "the forced end offered")
+        forced = tasks_checkpoint(session, tools, "forced")
+        if stubborn.poll() is not None:
+            raise AssertionError("the stubborn task ended when asked")
+        session.tap("tab", "shift")
+        session.tap("ret")
+        session.until(lambda t: f"io=kill pid={stubborn.pid} signal=9 result=0" in t, "SIGKILL")
+        if stubborn.wait(timeout=10) != -9:
+            raise AssertionError(f"the stubborn task ended with {stubborn.returncode}")
+        session.until(lambda t: "tasks=1 " in t, "the killed task gone")
+        checkpoint = tasks_checkpoint(session, tools, "tasks")
+        session.tap("q", "ctrl")
+        session.until(lambda t: "OK_TASKS exit=0" in t, "the task manager's exit")
+        if (code := session.finish()) != 0:
+            raise AssertionError(f"tasks session ended with {code}")
+        return {"refused": refused, "forced": forced, "checkpoint": checkpoint}
+    finally:
+        for child in (polite, stubborn):
+            if child.poll() is None:
+                child.kill()
+                child.wait()
 
 
 def prefs_titles(text: str) -> tuple[str, list[str]]:
@@ -458,21 +795,27 @@ def main() -> int:
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
         env = {"PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
+               "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
                "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),
                "OKGUI_SETTINGS": str(out / "no-settings.conf")}
         compositor = out / "compositor/stage/bin/compositor"
         result["results"]["terminal"] = scenario_terminal(out / "terminal", compositor, tools, env)
+        result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, tools, env)
         result["results"]["editor"] = scenario_editor(out / "editor", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        result["results"]["tasks"] = scenario_tasks(out / "tasks", compositor, tools, env)
         result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
         result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)
         result["status"] = "passed"
         print(f"PASS scope=model desktop host tests: unit {counts.group(1)} checks, terminal "
-              f"{result['results']['terminal']['frames']} frames, editor "
+              f"{result['results']['terminal']['frames']} frames, clipboard "
+              f"{result['results']['clipboard']['terminal_frames']}+{result['results']['clipboard']['editor_frames']} "
+              f"frames and {result['results']['clipboard']['large']['bytes']} bytes, editor "
               f"{result['results']['editor']['write']['frames']}+{result['results']['editor']['reopen']['frames']} frames, files "
               f"{result['results']['files']['checkpoint']['frames']} frames, logs "
-              f"{result['results']['logs']['checkpoint']['frames']} frames, settings "
+              f"{result['results']['logs']['checkpoint']['frames']} frames, tasks "
+              f"{result['results']['tasks']['checkpoint']['frames']} frames, settings "
               f"{result['results']['settings']['plain']['frames']} frames ({' > '.join(result['results']['settings']['titles'])}), "
               f"titles {result['results']['names']}")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError, RuntimeError) as error:

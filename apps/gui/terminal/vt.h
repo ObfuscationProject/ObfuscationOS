@@ -22,6 +22,11 @@ enum {
     VT_BOLD = 1,
     VT_UNDERLINE = 2,
     VT_REVERSE = 4,
+    /* Not drawn; they keep the text of a wrapped line together. On a row's
+     * last cell: the next row continues it. On a blank last cell: it only
+     * makes room, a double-width character did not fit. */
+    VT_WRAPPED = 8,
+    VT_WRAP_PAD = 16,
 };
 
 /* width: 1 or 2 for a cell that starts a character, 0 for the right half
@@ -40,7 +45,7 @@ typedef struct vt {
     uint8_t saved_fg, saved_bg, saved_attrs;
     uint8_t fg, bg, attrs;
     int top, bottom; /* scroll region, inclusive rows */
-    int autowrap, cursor_visible, app_cursor, insert_mode;
+    int autowrap, cursor_visible, app_cursor, insert_mode, bracketed_paste;
     uint8_t tabs[VT_MAX_COLS];
     /* parser */
     int state;
@@ -57,6 +62,7 @@ typedef struct vt {
     /* scrollback: lines scrolled off the top of the primary screen */
     vt_cell *history;
     int history_count, history_head;
+    unsigned long long history_total; /* lines ever scrolled off: numbers lines (vt_line) */
     unsigned long long bytes; /* bytes consumed */
 } vt;
 
@@ -67,6 +73,10 @@ size_t vt_take_response(vt *term, char *out, size_t capacity);
 /* Cell at (row, col) of the view `view` lines back into the scrollback
  * (0: the live screen). */
 const vt_cell *vt_view_cell(const vt *term, int view, int row, int col);
+/* The cells of line `line`, NULL when it is gone. Lines are numbered from the
+ * first one that scrolled off the primary screen; row 0 of the screen is line
+ * history_total, so a line keeps its number while it scrolls. */
+const vt_cell *vt_line(const vt *term, long long line);
 /* One row as UTF-8 (continuation cells skipped, trailing blanks trimmed);
  * returns its length. `wide` receives the columns of double-width cells
  * (up to `wide_capacity`), *wide_count their number. */

@@ -1,0 +1,286 @@
+/*
+ * wlgreeter: the login screen, the first account and the lock screen
+ * (docs/DESKTOP_SHELL.md), a Wayland client on okgui's shell part. It runs as
+ * the greeter user, draws one surface on the lock layer and asks sessiond
+ * (OKSESS1); it has no other right.
+ *
+ *   wlgreeter [--sessiond PATH] [--font-dir DIR]
+ *
+ * OK_GREETER_MODE=lock with OK_SESSION_ID=N and OK_GREETER_USER=NAME starts
+ * as the lock screen of that session; otherwise sessiond's STATE decides
+ * between the first account and login. WATCH events change the mode of a
+ * running greeter.
+ *
+ * Markers. Keys are never reported, and a frame that shows a filled password
+ * field has no digest, since that would tell the number of characters:
+ *   OK_GREETER ready output=WxH
+ *   OK_GREETER request=N result=sent|errno=E
+ *   OK_GREETER reply=ok|error|created|closed
+ *   OK_GREETER frame=F secret=empty|filled digest=0x...|- STATE    (gr_describe)
+ *   OK_GREETER exit=N | fail=STEP errno=E
+ */
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include "greeter.h"
+#include "shell.h"
+#include "wayland.h"
+
+struct greeter {
+    gr_app app;
+    gui_shell *shell;
+    gui_layer *layer;
+    const char *sessiond;
+    struct sc_call call, watch;
+    uint64_t busy_since;
+    int watch_wait; /* ticks until WATCH is tried again */
+    char drawn[400];
+    int drawn_filled;
+    int started;
+};
+
+static int signal_pipe[2] = {-1, -1};
+
+static int fail(const char *step)
+{
+    gui_report("OK_GREETER fail=%s errno=%d\n", step, errno);
+    return 1;
+}
+
+static void on_signal(int number)
+{
+    int saved = errno;
+    char byte = (char)number;
+    if (write(signal_pipe[1], &byte, 1) < 0) {
+        /* The pipe is full: a stop is already on its way. */
+    }
+    errno = saved;
+}
+
+/* Everything, or only the card when nothing around it changed. */
+static void refresh(struct greeter *g)
+{
+    char state[sizeof(g->drawn)];
+    gr_describe(&g->app, state, sizeof(state));
+    if (strcmp(state, g->drawn))
+        gui_layer_redraw(g->layer);
+    else
+        gui_layer_damage(g->layer, (g->app.width - OK_THEME_CARD_WIDTH) / 2, g->app.card_y, OK_THEME_CARD_WIDTH,
+                         g->app.card_height);
+}
+
+static void drop_call(struct greeter *g)
+{
+    if (g->call.fd >= 0)
+        gui_shell_unwatch(g->shell, g->call.fd);
+    sc_stop(&g->call);
+}
+
+/* Send what the core asks for. */
+static void pump(struct greeter *g)
+{
+    gr_call next;
+    while (gr_take(&g->app, &next)) {
+        drop_call(g);
+        int error = sc_start(&g->call, g->sessiond, next.request, next.user, next.id,
+                             next.secret ? next.secret->bytes : NULL, next.secret ? next.secret->length : 0);
+        if (!error && gui_shell_watch(g->shell, g->call.fd, POLLIN)) {
+            error = errno;
+            sc_stop(&g->call);
+        }
+        g->busy_since = gui_now_ms();
+        if (error)
+            gui_report("OK_GREETER request=%d result=errno=%d\n", (int)next.request, error);
+        else
+            gui_report("OK_GREETER request=%d result=sent\n", (int)next.request);
+        gr_sent(&g->app, error);
+        if (error)
+            break; /* the next tick tries again */
+    }
+}
+
+static void start_watch(struct greeter *g)
+{
+    if (g->watch.fd >= 0 || g->watch_wait-- > 0)
+        return;
+    g->watch_wait = 3;
+    if (!sc_start(&g->watch, g->sessiond, SC_WATCH, NULL, 0, NULL, 0) &&
+        gui_shell_watch(g->shell, g->watch.fd, POLLIN))
+        sc_stop(&g->watch);
+}
+
+static void tick(void *user)
+{
+    struct greeter *g = user;
+    time_t now = time(NULL);
+    struct tm local;
+    localtime_r(&now, &local);
+    start_watch(g);
+    int changed = gr_tick(&g->app, &local, (int)((gui_now_ms() - g->busy_since) / 1000));
+    pump(g);
+    if (changed || g->app.ui.dirty)
+        refresh(g);
+}
+
+static void ready(void *user, int fd, short revents)
+{
+    (void)revents;
+    struct greeter *g = user;
+    struct sc_reply reply;
+    if (fd == signal_pipe[0]) {
+        gui_shell_quit(g->shell, 0);
+        return;
+    }
+    if (fd == g->watch.fd) {
+        while (sc_read(&g->watch, &reply)) {
+            if (reply.kind == SC_CLOSED) {
+                gui_shell_unwatch(g->shell, fd);
+                break;
+            }
+            if (gr_event(&g->app, &reply))
+                drop_call(g);
+        }
+    } else if (fd == g->call.fd) {
+        while (g->call.fd >= 0 && sc_read(&g->call, &reply)) {
+            int last = sc_final(&g->call, &reply);
+            if (last) {
+                gui_report("OK_GREETER reply=%s\n", reply.kind == SC_ERROR ? "error" : reply.kind == SC_CREATED
+                           ? "created" : reply.kind == SC_CLOSED || reply.kind == SC_BAD ? "closed" : "ok");
+                gui_shell_unwatch(g->shell, fd);
+                sc_stop(&g->call);
+            }
+            if (reply.kind != SC_OTHER)
+                gr_reply(&g->app, &reply);
+            if (last)
+                break;
+        }
+    }
+    pump(g);
+    refresh(g);
+}
+
+static void key(void *user, const gui_key *event)
+{
+    struct greeter *g = user;
+    gr_key(&g->app, event);
+    pump(g);
+    if (g->app.ui.dirty)
+        refresh(g);
+}
+
+static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+{
+    struct greeter *g = user;
+    gr_pointer_button(&g->app, x, y, button, pressed);
+    pump(g);
+    refresh(g);
+}
+
+static void wheel(void *user, int x, int y, int steps)
+{
+    struct greeter *g = user;
+    gr_wheel(&g->app, x, y, steps);
+    if (g->app.ui.dirty)
+        refresh(g);
+}
+
+static void draw(void *user, gui_canvas *canvas)
+{
+    struct greeter *g = user;
+    if ((canvas->width != g->app.width || canvas->height != g->app.height) &&
+        gr_resize(&g->app, canvas->width, canvas->height)) {
+        gui_shell_quit(g->shell, fail("resize"));
+        return;
+    }
+    gr_draw(&g->app, canvas);
+    g->app.ui.dirty = 0;
+    gr_describe(&g->app, g->drawn, sizeof(g->drawn));
+    g->drawn_filled = gr_filled(&g->app);
+}
+
+static void presented(void *user, unsigned frame, uint32_t digest)
+{
+    struct greeter *g = user;
+    if (g->drawn_filled)
+        gui_report("OK_GREETER frame=%u secret=filled digest=- %s\n", frame, g->drawn);
+    else
+        gui_report("OK_GREETER frame=%u secret=empty digest=0x%08x %s\n", frame, digest, g->drawn);
+}
+
+static void closed(void *user)
+{
+    struct greeter *g = user;
+    gui_shell_quit(g->shell, 1);
+}
+
+int main(int argc, char **argv)
+{
+    static struct greeter g;
+    const char *font_dir = NULL;
+    g.sessiond = SC_PATH;
+    g.call.fd = g.watch.fd = -1;
+    for (int index = 1; index < argc; ++index) {
+        if (!strcmp(argv[index], "--sessiond") && index + 1 < argc) {
+            g.sessiond = argv[++index];
+        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+            font_dir = argv[++index];
+        } else {
+            fprintf(stderr, "usage: wlgreeter [--sessiond PATH] [--font-dir DIR]\n");
+            return 2;
+        }
+    }
+    if (pipe2(signal_pipe, O_CLOEXEC | O_NONBLOCK))
+        return fail("pipe");
+    struct sigaction action = {.sa_handler = on_signal};
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    signal(SIGPIPE, SIG_IGN);
+
+    gui_font_data *fonts = gui_font_data_load(font_dir);
+    if (!fonts)
+        return fail("fonts");
+    const gui_shell_handlers handlers = {.ready = ready, .timer = tick};
+    g.shell = gui_shell_open(&handlers, &g);
+    if (!g.shell) {
+        int status = fail("connect");
+        gui_font_data_free(fonts);
+        return status;
+    }
+    int width, height;
+    gui_shell_output(g.shell, &width, &height);
+    char name[32] = "";
+    gui_settings_get("wallpaper", name, sizeof(name));
+    int wallpaper = gui_wallpaper_find(name);
+    gui_text("", ""); /* loads the names and the locale */
+    if (width <= 0 || height <= 0 || gr_init(&g.app, fonts, width, height, wallpaper < 0 ? 0 : wallpaper))
+        return fail("init");
+    const char *mode = getenv("OK_GREETER_MODE"), *session = getenv("OK_SESSION_ID");
+    gr_begin(&g.app, mode && !strcmp(mode, "lock"), session ? (unsigned)strtoul(session, NULL, 10) : 0,
+             getenv("OK_GREETER_USER"));
+    const gui_layer_options options = {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL,
+                                       .keyboard = GUI_KEYBOARD_EXCLUSIVE};
+    const gui_layer_handlers layer = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
+                                      .presented = presented, .closed = closed};
+    g.layer = gui_layer_open(g.shell, &options, &layer, &g);
+    if (!g.layer || gui_shell_watch(g.shell, signal_pipe[0], POLLIN))
+        return fail("surface");
+    gui_report("OK_GREETER ready output=%dx%d\n", width, height);
+    tick(&g);
+    gui_shell_set_timer(g.shell, 1000);
+    int status = gui_shell_run(g.shell);
+    gr_free(&g.app);
+    sc_stop(&g.call);
+    sc_stop(&g.watch);
+    gui_shell_close(g.shell);
+    gui_font_data_free(fonts);
+    gui_report("OK_GREETER exit=%d\n", status);
+    return status;
+}

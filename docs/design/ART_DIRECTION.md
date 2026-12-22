@@ -104,6 +104,9 @@ maximized, and rounds the top corners of its own frames only.
 - **Entry:** paper-hi, ink border, 2 px cinnabar caret.
 - **List:** paper-hi. The selection is ink with paper text when the list
   has the focus, aged otherwise.
+- **Selected text:** as a list's selection: ink with paper text where the
+  keyboard is, aged without the focus. In the terminal the cell's default
+  colours swap.
 - **Segmented toggle:** the selected segment is ink-filled with bold paper
   text. Settings uses it for the display names (整活名 / 正常名, with
   正常名 selected by default) and the language.
@@ -118,7 +121,27 @@ wlterm gives the shell a gamboge prompt (`PS1` with ANSI yellow) when the
 environment sets none. The BusyBox shell has no line editing, so the
 escapes take no width.
 
-## For later surfaces (tokens in theme.h, not drawn yet)
+## The shell
+
+Drawn by `wldesktop` and `wlgreeter` (docs/DESKTOP_SHELL.md):
+
+- **Panel:** 34 px of dai along the top edge with an ink lower line. The menu
+  button is the seal and 桌面 / Desktop. The active window's button is paper
+  with a cinnabar top line; the others are outlined. Date and time at the
+  right in one line. The canvas's dock is left out: the launcher and the task
+  list already do its work.
+- **Launcher, power menu, dialogs:** paper cards with the window's ink border
+  and hard shadow. The selection is aged paper in a cinnabar outline.
+- **Greeter:** the wallpaper, a large clock, and one paper card with the logo.
+  Its corner buttons are dai.
+- **Wallpapers:** `mountains` is the night version below; `paper` is the same
+  ridges by day in aged paper with a cinnabar sun; `plain` is ink with the
+  watermark. The
+  ridges scale with the output's width and height, and the moon and the seal
+  keep their distance from the corners. The greeter leaves the watermark out,
+  since its power buttons are there.
+
+## Tokens for these and later surfaces
 
 - **Notification:** dai background, a 28 px cinnabar seal tile showing 哄, a
   bold title and body text in #C9C3B6.

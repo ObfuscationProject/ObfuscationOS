@@ -20,9 +20,9 @@ struct ok_account_store {
     struct ok_account account;
 };
 
-/* Callers serialize every write. The PID1 console login does not fork or
- * overlap a restart with its predecessor; other root writers are outside this
- * single-writer API. Open accepts only a fresh or already closed store.
+/* Callers serialize opens and writes with the account lock (lock.h): the
+ * console login and sessiond both use this store. Open accepts only a fresh or
+ * already closed store.
  * Opens only protected root paths and requires persistent sync. Missing,
  * malformed or unsupported state never becomes unconfigured. */
 int ok_account_store_open(struct ok_account_store *store);

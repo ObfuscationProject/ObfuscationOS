@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=logs
+EXEC=/bin/wllogs
+NAME_KEY=logs
+ORDER=60
