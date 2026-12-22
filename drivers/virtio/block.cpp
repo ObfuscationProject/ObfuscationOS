@@ -1,6 +1,7 @@
 #include "block.hpp"
 #include "poll.hpp"
 #include "ok/arch/clock.hpp"
+#include "ok/arch/pci_window.hpp"
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
 #include <utility>
@@ -407,16 +408,8 @@ class PciTransport
     Status configure_bars()
     {
         config16(4, static_cast<u16>(config32(4)) & ~u16(7));
-#if defined(__loongarch__)
-        uptr next = 0x50000000 + uptr{slot_} * 0x100000;
-#elif defined(__mips__)
-        uptr next = 0x10000000 + uptr{slot_} * 0x100000;
-#elif defined(__powerpc__) || defined(__PPC__)
-        uptr next = 0xc0000000 + uptr{slot_} * 0x100000;
-#else
-        uptr next = 0x30000000 + uptr{slot_} * 0x100000;
-#endif
-        const auto end = next + 0x100000;
+        uptr next = ok::arch::pci_driver_slot(slot_);
+        const auto end = next + ok::arch::pci_driver_slot_size;
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);

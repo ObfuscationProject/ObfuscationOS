@@ -318,13 +318,32 @@ class SessiondTests(unittest.TestCase):
                          (session + 1, 1000, '/home/bob', '/run/user/1000'))
         self.assertTrue(leader['cwd'].endswith('/home/bob'))
 
+    def test_a_retry_at_once_is_checked_and_not_busy(self):
+        self.start()
+        self.greeter()
+        (self.base / 'linger').write_text('')  # the worker is still there when its verdict is answered
+        for _ in range(3):
+            begun = time.monotonic()
+            self.assertEqual(self.ask('AUTHENTICATE user=ada secret=00', 72), ['OKSESS1 ERROR code=denied'])
+            self.assertGreater(time.monotonic() - begun, 1.0)  # every refusal costs its delay
+        # One check at a time, its delay included: guesses cannot run side by side.
+        first = self.connect('AUTHENTICATE user=ada secret=00', 72)
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=busy'])
+        time.sleep(0.8)  # past the derivation, inside the delay
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=busy'])
+        self.assertEqual(self.log('wldesktop'), [])
+        with first.makefile() as lines:
+            self.assertEqual(lines.read(), 'OKSESS1 ERROR code=denied\n')
+        self.login()
+
     def test_lock_and_unlock(self):
         self.start()
         self.greeter()
         session, leader = self.login('bob', '796f')
         watch = self.connect('WATCH', 1000).makefile()
+        self.assertEqual(watch.readline(), 'OKSESS1 OK\n')  # accepted as 1000, before the uid file changes
         other = self.connect('WATCH', 1001).makefile()
-        self.assertEqual((watch.readline(), other.readline()), ('OKSESS1 OK\n',) * 2)
+        self.assertEqual(other.readline(), 'OKSESS1 OK\n')
         (self.base / 'event').write_text(f'OKCOMP1 EVENT ready id={session}\n')
         self.until(lambda: 'event=ready' in self.output(), 'ready')
         self.assertEqual(self.ask(f'LOCK id={session}', 1001), ['OKSESS1 ERROR code=permission'])
@@ -376,7 +395,7 @@ class SessiondTests(unittest.TestCase):
             self.assertEqual(silent[-1].recv(64), b'OKSESS1 OK\n')
         try:
             self.assertEqual(self.ask('STATE', 1000), ['OKSESS1 ERROR code=busy'])
-        except ConnectionResetError:
+        except (ConnectionResetError, BrokenPipeError):
             pass  # closed before the request arrived
         self.assertEqual(self.active(), 'OKSESS1 STATE accounts=ready greeter=1 active=0')
         self.assertFalse((self.base / 'power').exists())
@@ -396,7 +415,7 @@ class SessiondTests(unittest.TestCase):
         # The greeter logs a new account in as soon as it exists.
         self.start(administrator=False)
         self.greeter()
-        (self.base / 'slow-exit').touch()
+        (self.base / 'linger').touch()
         self.assertEqual(self.ask('ENROLL user=ada secret=6869', 72), ['OKSESS1 OK'])
         self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 CREATED id=1'])
 
@@ -430,6 +449,7 @@ class SessiondTests(unittest.TestCase):
         self.assertFalse(self.wait_gone(leader['stubborn'], 9))
         self.assertFalse(self.wait_gone(lock['pid'], 9))
         self.assertNotIn('event=unlocked', self.output())
+        self.until(lambda: self.active().endswith('active=0'), 'the end of the session')  # until then it is busy
         self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=display'])
         self.start_compositor()
         self.greeter(3, 'login')

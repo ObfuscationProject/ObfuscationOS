@@ -49,15 +49,6 @@ int host_open(const char *path, int flags, ...)
     va_end(list);
     return open(in(path), flags, mode);
 }
-/* With $SESSIOND_HOST/slow-exit a process lives on for a while: the kernel need
- * not run it between its last write and its exit. */
-void host_exit(int status)
-{
-    char path[256];
-    snprintf(path, sizeof(path), "%s/slow-exit", base());
-    if (!access(path, F_OK)) usleep(700000);
-    _Exit(status);
-}
 int host_mkdir(const char *path, mode_t mode) { return mkdir(in(path), mode); }
 int host_rmdir(const char *path) { return rmdir(in(path)); }
 int host_unlink(const char *path) { return unlink(in(path)); }
@@ -241,6 +232,15 @@ int ok_login_home_enter(const char *name, uint32_t uid, uint32_t gid)
     char path[64];
     snprintf(path, sizeof(path), "/home/%s", name);
     return host_setresgid(gid, gid, gid) || host_setresuid(uid, uid, uid) || host_chdir(path) ? -1 : 0;
+}
+/* With `linger` present a child that is done takes its time to be gone, as on
+   a loaded guest: whoever waits for the exit instead of the result shows. */
+_Noreturn void host_exit(int status)
+{
+    char path[512];
+    snprintf(path, sizeof(path), "%s/linger", base());
+    if (status == 0 && access(path, F_OK) == 0) usleep(500000);
+    _Exit(status);
 }
 /* A check takes a while, as PBKDF2 does; "crash" ends the worker mid-way. */
 int ok_password_derive(const void *password, size_t size, const unsigned char salt[OK_PASSWORD_SALT_BYTES],

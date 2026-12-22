@@ -94,10 +94,12 @@ static struct client clients[CLIENTS];
 static uint64_t now;
 static int accounts_ready;    /* an administrator exists: that never changes back */
 
-/* The one account worker, for the one client that waits for it. */
+/* The one account check, for the one client that waits for it. It runs while
+   its result pipe is open, a refusal's delay included. The child still has to
+   exit after its verdict was read and answered; that is no check any more, so
+   whoever retypes a password at once is not told `busy`. */
 static struct {
-    pid_t pid;                /* 0: idle, or its result was read */
-    int fd;
+    int fd;                   /* -1: idle */
     enum ss_kind kind;
     uint32_t id;              /* UNLOCK: the session */
 } worker = {.fd = -1};
@@ -707,18 +709,14 @@ static void worker_readable(void)
     if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1]) r = (struct ac_result){.verdict = AC_FAILED};
     close(worker.fd);
     worker.fd = -1;
-    /* Its work is over, whenever the kernel says that it exited: the greeter
-     * logs a new account in as soon as it has the answer. */
-    worker.pid = 0;
     worker_done(&r);
 }
 
 static void start_worker(struct client *c, struct ss_message *m, const char *name)
 {
-    if (worker.pid || login.id) { refuse(c, "busy"); return; }
+    if (worker.fd >= 0 || login.id) { refuse(c, "busy"); return; }
     pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &worker.fd);
     if (pid < 0) { refuse(c, "failed"); return; }
-    worker.pid = pid;
     worker.kind = m->kind;
     worker.id = (uint32_t)m->id;
     c->state = WAIT_WORKER;
@@ -1028,21 +1026,17 @@ static void reap_children(void)
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
         if (pid == greeter.pid) {
             greeter_exited(status);
-        } else if (pid == worker.pid) {
-            /* It exited before its result was read (below), or without one. */
-            worker.pid = 0;
         } else if (pid == guard.pid) {
             close(guard.fd);
             guard.fd = -1;
             if (guard_start() < 0) { perror("sessiond: guard"); _Exit(1); }
         } else {
             struct ss_session *s = ss_find_graphical(&table);
-            if (!s || s->leader != pid) continue;
+            if (!s || s->leader != pid) continue; /* an account worker: its pipe told the result */
             graphical.leader_alive = 0;
             end_session(s, "leader-exit");
         }
     }
-    if (!worker.pid && worker.fd >= 0) worker_readable();
 }
 
 static void console_sessions(void)
@@ -1085,7 +1079,7 @@ static int power_unsupported(const struct nc_buffer *reply)
 static void power_step(void)
 {
     if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid ||
-        worker.pid) return;
+        worker.fd >= 0) return;
     static struct nc_buffer reply;
     const char *request = power.operation == NC_REBOOT ? NC_PREFIX "REBOOT\n"
                         : power.operation == NC_HALT   ? NC_PREFIX "HALT\n"
