@@ -48,12 +48,14 @@ from test_seat_broker import Guest as SeatGuest
 
 ADMIN, ADMIN_PASSWORD = 'ada', 'correct horse'
 USER, USER_PASSWORD = 'bob', 'battery staple'
-FAILURES = ('login: unable to establish', 'KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
+FAILURES = ('KERNEL PANIC', 'ASSERTION FAILED', 'event=fatal-hold', 'OK_TEST_FAIL ', 'state=failed')
 SEALED = 'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable'
 
 
 class Guest(SeatGuest):
     """The console's root shell, and the records of the services beside it."""
+
+    logins_from = 0
 
     def wait(self, pattern: str, what: str, start: int = 0, timeout: float = 90) -> re.Match:
         match = super().wait(pattern, what, start, timeout)
@@ -67,6 +69,9 @@ class Guest(SeatGuest):
         for bad in FAILURES:
             if bad in self.view():
                 raise RuntimeError(f'guest failure ({bad}) while waiting for {what}')
+        # Login gives up once on purpose: when its enrollment came too late.
+        if self.logins_from and 'login: unable to establish' in self.view(self.logins_from):
+            raise RuntimeError(f'login failed while waiting for {what}')
         return match
 
     def run(self, command: str, pattern: str, what: str, timeout: float = 90) -> re.Match:
@@ -202,6 +207,7 @@ def main() -> int:
             guest.send('intruder-secret')
             guest.wait(r'Login: ', 'the login prompt after the refused enrollment', start, enroll_s)
             step('console-enrollment-refused')
+            guest.logins_from = len(guest.serial)
 
             def console_login(password_prompt: int) -> None:
                 guest.wait(r'Password: ', 'the password prompt', password_prompt)
