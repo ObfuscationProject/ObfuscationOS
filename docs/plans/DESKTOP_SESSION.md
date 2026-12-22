@@ -151,11 +151,15 @@ per minute.
 
 ## Disabling modules/system-gui
 
-The kernel's prelinked desktop stays the boot and rescue UI until the
-greeter reaches its marker (`OK_GREETER ready`) on all ten profiles in the
-guest gate; then `seatd` starts the compositor at boot and the
-`modules/system-gui` renderer is no longer started in the distribution image
-(its renderer tests stay as visual fixtures, `docs/GUI.md`).
+Done. The greeter reaches its marker (`OK_GREETER ready`) on all ten profiles
+in the guest gate, so no distribution image links or stages the prelinked
+desktop (its renderer tests stay, `docs/GUI.md`). `rootfs-desktop` boots
+`config/services-desktop.conf`: devd, seatd, sessiond, then the compositor,
+which gets the greeter from sessiond. Until the compositor takes the display,
+and again whenever the seat is revoked, the kernel's text console is on it.
+A configuration without the compositor, desktop and userland builds stages
+`config/services-login.conf` instead: the login is on the serial console and
+both the console (`/etc/issue`) and the display say that there is no desktop.
 
 ## Tests
 

@@ -21,7 +21,8 @@ on:
 # The Wayland compositor and the desktop applications (docs/COMPOSITOR.md,
 # docs/DESKTOP_APPS.md) have two jobs: `desktop-host` runs the hosted model
 # tests under ASan and UBSan, `desktop-guest` cross-builds them for x86_64 and
-# arm32 and runs both QEMU gates. ppc stays local for the reason above.
+# arm32 and runs the QEMU gates, the last of them on the distribution's desktop
+# image. ppc stays local for the reason above.
 jobs:
   kernel-sdk:
     runs-on: ubuntu-24.04
@@ -98,10 +99,18 @@ jobs:
           xmake -y -b linux-driver-compat
           xmake -y -b rootfs-simplefs
           xmake -y -b rootfs-ext4
-      - name: Verify desktop and native userland in QEMU
+      - name: Verify native userland in QEMU
         # posix-check's quota, fork-copy and bulk-mapping probes push the
         # emulated x86_64 boot past 30 s on hosted runners.
         run: xmake qemu-distro --fs=simplefs --require-native --timeout=90
+      - name: Verify the frozen renderer fixture in QEMU
+        # modules/system-gui (docs/GUI.md) is in no distribution image; its
+        # model tests run when this image starts.
+        if: matrix.arch == 'x86_64'
+        run: |
+          xmake -y -b system-gui-fixture-image
+          xmake qemu-distro --fs=simplefs --timeout=90 \
+            --kernel=build/x86_64/debug/fixtures/system-gui/distro/kernel.bin
       - name: Verify terminals, sessions and job control in QEMU
         # Native probe on its own /dev/ptmx pairs from the maintenance shell
         # of an ext4 root; about 40 s locally per profile, two runs per boot.
@@ -225,7 +234,7 @@ jobs:
       - name: Fetch pinned archives
         run: |
           for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
-              freetype harfbuzz noto-sans noto-sans-mono-cjk; do
+              freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
             python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
           done
       - name: Build the scanner and the font subsets
@@ -280,7 +289,7 @@ jobs:
       - name: Fetch pinned archives
         run: |
           for name in musl busybox wayland wayland-protocols pixman libxkbcommon xkeyboard-config \
-              freetype harfbuzz noto-sans noto-sans-mono-cjk; do
+              freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
             python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
           done
       - name: Resolve the toolchain
@@ -305,20 +314,24 @@ jobs:
             --scanner=build/desktop/scanner --archives="$archives" --fonts=build/desktop/fonts \
             --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
             --out=build/desktop/desktop
+          python3 -B tools/build_net_services.py --arch $ARCH --mode debug --musl-build build/desktop/musl \
+            --toolchain "$TOOLCHAIN" --out build/desktop/net
           python3 -B tools/build_desktop.py host --scanner "$PWD/build/desktop/scanner" --archives "$archives" \
             --fonts "$PWD/build/desktop/fonts" --out "$PWD/build/desktop/reference"
-      - name: Build the compositor fixture and the desktop root
+      - name: Build the compositor fixture and the desktop images
         run: |
           pin() { sha256sum build/desktop/$1/manifest.json | cut -d' ' -f1; }
           xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
             --userland_build=build/desktop/busybox --userland_manifest_sha256=$(pin busybox) \
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
-            --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop)
+            --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop) \
+            --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
           xmake -y -b kernel-sdk-check
           xmake -y -b compositor-fixture-image
           xmake -y -b rootfs-simplefs
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
+          xmake -y -b rootfs-desktop
       - name: Compositor gate in QEMU
         run: |
           case $ARCH in arm32) qemu=qemu-system-arm;; *) qemu=qemu-system-$ARCH;; esac
@@ -332,6 +345,12 @@ jobs:
           python3 -B scripts/test_desktop_apps.py --arch $ARCH --qemu "$QEMU" \
             --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.ext4.img \
             --reference build/desktop/reference --out build/desktop/gate-desktop --timeout 1800
+      - name: Desktop workflow gate in QEMU
+        # The image that ships, from power on to shut down and a second boot.
+        run: |
+          python3 -B scripts/test_desktop_workflow.py --arch $ARCH --qemu "$QEMU" \
+            --kernel build/$ARCH/debug/distro/kernel.bin --rootfs build/$ARCH/debug/rootfs.desktop.img \
+            --reference build/desktop/reference --out build/desktop/gate-workflow --timeout 3000
       - name: Upload build manifests and guest receipts
         if: always()
         uses: actions/upload-artifact@v4
@@ -343,3 +362,4 @@ jobs:
             build/desktop/*/build.log
             build/desktop/gate-compositor
             build/desktop/gate-desktop
+            build/desktop/gate-workflow

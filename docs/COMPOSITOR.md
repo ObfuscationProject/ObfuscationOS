@@ -3,10 +3,10 @@
 `feat/compositor` and `feat/compositor-2`: a Wayland compositor process on
 seat0, built from pinned libwayland, pixman and libxkbcommon, with two test
 clients and a guest gate that checks presented frames, input round trips,
-growing wl_shm pools and the window-system features below. The prelinked
-desktop in `modules/system-gui` (docs/GUI.md) is unchanged and still renders;
-it is disabled only when the compositor reaches the completion marker of the
-plan (docs/PLAN.md, WT3.2). Results: docs/qualification/COMPOSITOR.md.
+growing wl_shm pools and the window-system features below. It is the
+distribution's display server: PID1 starts it in the graphical session
+(docs/plans/DESKTOP_SESSION.md), and no distribution image has the former
+prelinked desktop (docs/GUI.md). Results: docs/qualification/COMPOSITOR.md.
 
 Increments:
 
@@ -364,16 +364,13 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
    pixman and libxkbcommon as shared objects.
-2. The graphical session as the default boot (`docs/plans/DESKTOP_SESSION.md`);
-   then `modules/system-gui` stops at boot.
-3. Limits of the session mode: one process has 64 descriptors, about 36 of
+2. Limits of the session mode: one process has 64 descriptors, about 36 of
    them the compositor's own on a machine with six input devices, and a client
    takes two, so about fourteen clients fit; one more is refused. Window
    titles are not drawn in server-side frames. The `closed` event is not used:
    there is one output and it does not go away.
-4. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
+3. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
-5. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
+4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake
    for signalfd, and a memfd shrink while mapped (with a file-fault path).
-6. Desktop applications on the toolkit (WT3.3).
