@@ -51,6 +51,9 @@ class QemuDesktopTests(unittest.TestCase):
                         self.command(arch, mouse=True)
                 self.assertEqual("ramfb,id=ramfb0" in command, arch in RAMFB)
                 self.assertNotIn("-no-reboot", command)
+        for arch in ARCHES:
+            command = self.command(arch, memory="1024M")
+            self.assertEqual((command.count("-m"), command[command.index("-m") + 1]), (1, "1024M"))
         self.assertIn("socket,id=net0,fd=7", self.command("rv64", network="socket,fd=7"))
 
     def test_the_disk_is_kept_until_a_fresh_one_is_asked_for(self):

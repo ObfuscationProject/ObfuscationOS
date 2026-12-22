@@ -574,6 +574,7 @@ task("qemu-desktop")
         description = "Build the desktop image and run it in a window; the machine keeps its disk between runs",
         options = {
             {nil, "size", "kv", "1024x768", "Screen size: 640x480, 800x600 or 1024x768"},
+            {nil, "memory", "kv", nil, "RAM, such as 1024M (default: 512M on most profiles)"},
             {nil, "fresh", "k", nil, "Start over with a new disk; accounts and documents on the old one are lost"},
             {nil, "disk", "kv", nil, "The machine's disk (default build/<arch>/<mode>/desktop-disk.img)"},
             {nil, "qemu", "kv", nil, "Explicit QEMU executable, such as one with user networking"},
@@ -603,6 +604,10 @@ task("qemu-desktop")
             "--rootfs", path.join(build, "rootfs.desktop.img"),
             "--disk", option.get("disk") or path.join(build, "desktop-disk.img"),
             "--size", option.get("size") or "1024x768", "--display", option.get("display") or "sdl"}
+        if option.get("memory") then
+            table.insert(args, "--memory")
+            table.insert(args, option.get("memory"))
+        end
         for _, flag in ipairs({"fresh", "no-network", "text-console"}) do
             if option.get(flag) then table.insert(args, "--" .. flag) end
         end

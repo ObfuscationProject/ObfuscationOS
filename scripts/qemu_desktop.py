@@ -37,12 +37,15 @@ def network_card(arch: str, backend: str) -> list[str]:
 
 def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
                     size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
-                    text_console: bool = False, restart: bool = False) -> list[str]:
+                    text_console: bool = False, restart: bool = False, memory: str | None = None) -> list[str]:
     """The desktop's machine. `text_console` adds the ramfb the kernel's text
     console is drawn on where the board has one, a second window; `mouse` a
     relative pointer beside the tablet, for which the RISC-V boards have no
-    virtio-mmio slot left; `restart` lets the guest restart."""
+    virtio-mmio slot left; `restart` lets the guest restart;
+    `memory` a QEMU -m value in place of the profile's."""
     command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc")
+    if memory:
+        command[command.index("-m") + 1] = memory
     if "ramfb" in command:
         at = command.index("ramfb")
         command[at - 1:at + 1] = ["-device", "ramfb,id=ramfb0"] if text_console else []
@@ -79,6 +82,7 @@ def main() -> int:
     parser.add_argument("--disk", required=True, type=Path, help="The machine's disk; copied from --rootfs if missing")
     parser.add_argument("--fresh", action="store_true", help="Start over: replace --disk, losing what is on it")
     parser.add_argument("--size", default="1024x768", choices=SIZES)
+    parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: what the tests use)")
     parser.add_argument("--display", default="sdl", help="QEMU -display value (sdl, gtk, vnc=:1, none, ...)")
     parser.add_argument("--no-network", action="store_true")
     parser.add_argument("--text-console", action="store_true",
@@ -100,7 +104,7 @@ def main() -> int:
                   "Another QEMU can be chosen with --qemu.")
     size = tuple(int(value) for value in re.findall(r"\d+", args.size))
     command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
-                              network=network, text_console=args.text_console, restart=True)
+                              network=network, text_console=args.text_console, restart=True, memory=args.memory)
     if args.print_only:
         print(" ".join(command))
         return 0

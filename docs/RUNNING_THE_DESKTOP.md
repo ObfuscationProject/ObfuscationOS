@@ -74,6 +74,11 @@ This builds the kernel and the image if they changed and opens the machine in a
 window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
 follows yours without being captured.
 
+The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
+loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86
+and aarch64 and 256 MiB on arm32, mips, mips64 and ppc; it says at the start
+what it leaves unused.
+
 The machine's disk is `build/x86_64/debug/desktop-disk.img`. It is made from
 the image on the first start and then kept, with its accounts, documents and
 settings, and also with its programs: after a rebuild, `xmake qemu-desktop

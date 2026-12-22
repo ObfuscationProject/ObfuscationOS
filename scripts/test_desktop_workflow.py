@@ -115,7 +115,7 @@ class Guest(gate.Guest):
         self.backend = backend  # open until QEMU has it
         size = tuple(int(value) for value in args.size.split("x"))
         command = desktop_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, size=size,
-                                  network=f"socket,fd={backend.fileno()}", mouse=self.mouse)
+                                  network=f"socket,fd={backend.fileno()}", mouse=self.mouse, memory=args.memory)
         base = datetime.now(timezone.utc) + self.offset
         return [*command, "-rtc", f"base={base:%Y-%m-%dT%H:%M:%S}",
                 "-qmp", f"unix:{qmp_path},server=on,wait=off"], (backend.fileno(),)
@@ -570,6 +570,7 @@ def main() -> int:
     parser.add_argument("--reference", required=True, type=Path, help="tools/build_desktop.py host build")
     parser.add_argument("--out", required=True, type=Path, help="New directory for logs, pictures and the result")
     parser.add_argument("--size", default="640x480", choices=SIZES)
+    parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: the profile's)")
     parser.add_argument("--clock-offset", type=int, default=317, help="Minutes the machine's clock is ahead of the host's")
     parser.add_argument("--native-profile", action="store_true", help="Accepted; the machine is always ppc's native one")
     parser.add_argument("--timeout", type=float, default=3000, help="Seconds per boot")
