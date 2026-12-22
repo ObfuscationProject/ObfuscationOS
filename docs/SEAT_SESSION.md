@@ -194,6 +194,9 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 - A program that calls `setsid` itself leaves the kernel session and outlives
   its end. A terminal's shell does so on purpose: it is hung up when the
   terminal closes its pty.
+- The kernel's UNIX socket and stream buffer tables are system-wide and have no
+  share per user: a program that opens connections until they are full keeps
+  the lock screen from reaching sessiond (`ENFILE`) until it is ended.
 - One graphical session at a time; there is no switching between users.
 
 ## Seat client contract
@@ -232,10 +235,12 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
   runtime directory removal.
 - QEMU (`scripts/test_desktop_services.py`): the graphical graph as the image
   has it, with the real stores, credentials and seat, and stand-ins for the
-  three programs that draw: enrollment against a waiting console enrollment,
+  three programs that draw (x86_64, aarch64, ppc): enrollment against a waiting console enrollment,
   wrong and right passwords, lock and unlock, logout, a second user, a user
   refused on the seat, killed greeter, leader, compositor and sessiond, and a
   shutdown from the session.
+- QEMU (`scripts/test_desktop_shell.py`, [DESKTOP_SHELL](DESKTOP_SHELL.md)):
+  the real compositor, greeter and desktop on the same image.
 
 ## The graphical image
 
