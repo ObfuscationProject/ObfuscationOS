@@ -290,6 +290,10 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    /* The views join names to the path: make it absolute (the launcher passes "."). */
+    char *resolved = path[0] != '/' ? realpath(path, NULL) : NULL;
+    if (resolved)
+        path = resolved;
     /* Editors started from here are reaped by the kernel. */
     signal(SIGCHLD, SIG_IGN);
     app.font_dir = font_dir;
@@ -320,6 +324,7 @@ int main(int argc, char **argv)
         fail("dispatch");
     gui_window_close(app.window);
     files_free(&app.files);
+    free(resolved);
     gui_chrome_close(&app.chrome);
     gui_fontset_close(fonts);
     gui_report("OK_FILES exit=%d\n", status);

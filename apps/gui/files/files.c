@@ -305,6 +305,9 @@ void files_key(files_app *app, const gui_key *key)
         default: break;
         }
     }
+    /* A held Delete must not confirm itself, a held Backspace not climb to /. */
+    if (key->pressed == 2 && focused == app->list && (key->sym == GUI_KEY_DELETE || key->sym == GUI_KEY_BACKSPACE))
+        return;
     switch (key->sym) {
     case GUI_KEY_F2: to_name(app, 1); return;
     case GUI_KEY_F5: to_name(app, 0); return;

@@ -63,7 +63,13 @@
 #define OK_THEME_FOCUS_LINE 3           /* cinnabar line atop a focused window */
 #define OK_THEME_CLOSE_SIZE 24          /* cinnabar square with a paper cross */
 #define OK_THEME_STATUS_HEIGHT 24       /* status bar */
+#define OK_THEME_PANEL_HEIGHT 34        /* the panel along the top edge */
 #define OK_THEME_SEAL_SIZE 28           /* notification seal tile */
+#define OK_THEME_SEAL_PANEL 20          /* the seal on the panel's menu button */
+#define OK_THEME_CARD_WIDTH 400         /* the greeter's card */
+#define OK_THEME_RADIUS_CARD 10
+#define OK_THEME_SHADOW_CARD 7
+#define OK_THEME_SEAL_CARD 72
 
 /* ---- type ----------------------------------------------------------------- */
 
@@ -71,5 +77,8 @@
 #define OK_THEME_FONT_UI 14             /* 14-17 */
 #define OK_THEME_FONT_STATUS 12
 #define OK_THEME_FONT_TERMINAL 15
+#define OK_THEME_FONT_HEADING 24        /* the greeter's card, dialogs */
+#define OK_THEME_FONT_CLOCK 88          /* the greeter's clock; half on small outputs */
+#define OK_THEME_FONT_DATE 17
 
 #endif
