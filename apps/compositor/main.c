@@ -5,7 +5,7 @@
  *   compositor [--runtime-dir DIR] [--socket NAME] [--background 0xRRGGBB] [--display NAME]
  *              [--xkb-root DIR] [--repeat RATE,DELAY] [--exit-with-client] [-- CLIENT [ARGS...]]
  *
- * It creates the Wayland socket DIR/NAME (default /tmp/wayland-runtime and
+ * It creates the Wayland socket DIR/NAME (default /run/wayland and
  * wayland-0), starts CLIENT with WAYLAND_DISPLAY and XDG_RUNTIME_DIR set, and
  * with --exit-with-client stops when that client disconnects, returning the
  * client's exit status. The seat lease ends with it. The keymap comes from
@@ -232,7 +232,7 @@ struct options {
 
 static int parse(int argc, char **argv, struct options *options)
 {
-    options->runtime_dir = "/tmp/wayland-runtime";
+    options->runtime_dir = "/run/wayland";
     options->socket_name = "wayland-0";
     options->background = 0x00203040u;
     options->exit_with_client = 0;

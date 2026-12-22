@@ -57,6 +57,13 @@ module's `module_restart_syscall` (`-ERESTARTSYS`) restarts the call under
 `SA_RESTART` or fails it with `EINTR` (`OK_MODULE_FILE_SIGNALS`); the gate's
 `--require-signals` exercises them.
 
+Module ABI 97 (ObfuscationKernel `fix/ds-base`) changes the layout of the RAM
+namespace (`RamNode`, `VirtualFileSystem`, `Kernel`): 512 nodes instead of
+128, ENOSPC instead of ENOMEM when they run out, and `statfs` on RAM
+filesystems. A boot archive may hold at most 256 entries; `tools/mkarchive.py`
+refuses more at build time and the kernel at boot. Modules need only the
+rebuild.
+
 The same ABI 97, with public UAPI 0.19.0 (ObfuscationKernel
 `feat/ds-abs-input`), adds the virtual `InputDevice::axis(code)` (the range of
 an absolute axis; the default refuses) and `OK_INPUT_IOC_GET_AXIS` for user
