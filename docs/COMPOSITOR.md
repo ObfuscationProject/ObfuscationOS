@@ -370,8 +370,10 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
    compositor uses 22 itself on a machine with 6 input devices (one per
    device), keeps eight free for what clients pass, and a client takes one
    (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
-   one more is refused. The kernel's 64 processes and the memory of the
-   clients' buffers bind sooner with real programs. The kernel queues four
+   one more is refused. With real programs the kernel's eight PTYs (one per
+   terminal), its 64 processes and the memory of the buffers bind sooner:
+   thirty editors, file managers and terminals with 768 MiB gave 28 windows,
+   the last two terminals had no PTY. The kernel queues four
    connections: a client waits for its turn (patch 0003). Window titles are
    not drawn in server-side frames. The `closed` event is not used: there is
    one output and it does not go away.
