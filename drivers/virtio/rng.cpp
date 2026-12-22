@@ -2,7 +2,7 @@
 #include "poll.hpp"
 
 #include <ok/arch/clock.hpp>
-#include <ok/arch/pci_window.hpp>
+#include "../pci/window.hpp"
 #include <ok/smp/gate.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <utility>
@@ -303,6 +303,11 @@ class PciTransport
     }
     Status configure_bars()
     {
+        if (auto status = os::drivers::pci::require_slot_window(
+                slot_, function_, [this](u16 offset) { return config32(offset); },
+                [this](u16 offset, u32 value) { config32(offset, value); });
+            !status)
+            return status;
         config16(4, static_cast<u16>(config32(4)) & ~u16(7));
         uptr next = ok::arch::pci_driver_slot(slot_);
         const auto end = next + ok::arch::pci_driver_slot_size;

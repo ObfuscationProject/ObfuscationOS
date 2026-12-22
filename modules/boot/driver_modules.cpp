@@ -7,6 +7,7 @@
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
 
+#include "../../drivers/pci/window.hpp"
 #include "../../drivers/usb/usb.hpp"
 
 extern "C" void ok_platform_console_write_char(char);
@@ -92,6 +93,17 @@ ok::Status load_driver_module(std::string_view module)
     return loader.load_file(path.view()).status();
 }
 
+// The end of a module's OK_DRIVER_MODULE line.
+static void report_load(ok::Status status)
+{
+    report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed");
+    if (status || absent(status)) return;
+    if (status.code() == drivers::pci::window_covered)
+        report(" reason=pci-window-covered message=another PCI device or PCIe configuration space lies where this "
+               "driver places its registers, remove the device with the large BAR");
+    report("\n");
+}
+
 ok::Status preload_driver_modules()
 {
     for (const auto module : {drivers::block_module, drivers::entropy_module, drivers::ethernet_module})
@@ -110,7 +122,7 @@ ok::Status preload_driver_modules()
 #endif
         report("OK_DRIVER_MODULE name=");
         report(module);
-        report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed\n");
+        report_load(status);
         if (!status && !absent(status))
             return status;
     }
@@ -163,7 +175,7 @@ ok::Status attach_seat_devices()
         const auto status = load_driver_module(module);
         report("OK_DRIVER_MODULE name=");
         report(module);
-        report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed\n");
+        report_load(status);
     }
     // USB: bind the HID class driver to the xHCI host; it then publishes the
     // keyboard and mouse it found. Both references are held for the boot.
