@@ -14,7 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; the hosted reference renderer
  * tests/desktop/reference.c replays the events and file results):
- *   OK_EDIT ready window=WxH font=PX path=HEX title=HEX
+ *   OK_EDIT ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
  *   OK_EDIT ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
@@ -257,7 +257,8 @@ int main(int argc, char **argv)
     char path_hex[2 * 512 + 1], title_hex[2 * 127 + 1];
     report_path(path_hex, path);
     gui_hex(title_hex, name, strlen(name) < 127 ? strlen(name) : 127);
-    gui_report("OK_EDIT ready window=%dx%d font=%d path=%s title=%s\n", width, height, size, path_hex, title_hex);
+    gui_report("OK_EDIT ready window=%dx%d font=%d path=%s language=%d title=%s\n", width, height, size, path_hex,
+               gui_names_locale() == GUI_LOCALE_ZH, title_hex);
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);

@@ -14,7 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * the events and file results):
- *   OK_FILES ready window=WxH font=PX path=HEX title=HEX
+ *   OK_FILES ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
  *   OK_FILES io=list path=HEX result=E count=N data=HEX    (lines "d|f SIZE NAME")
  *   OK_FILES io=copy|rename|mkdir|remove|open path=HEX to=HEX result=E
  *   OK_FILES ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
@@ -359,7 +359,8 @@ int main(int argc, char **argv)
         return fail("window");
     app.files.ui.clipboard = gui_window_clipboard(app.window);
     char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
-    gui_report("OK_FILES ready window=%dx%d font=%d path=%s title=%s\n", width, height, size, path_hex ? path_hex : "",
+    gui_report("OK_FILES ready window=%dx%d font=%d path=%s language=%d title=%s\n", width, height, size,
+               path_hex ? path_hex : "", gui_names_locale() == GUI_LOCALE_ZH,
                title_hex ? title_hex : "");
     free(path_hex);
     free(title_hex);

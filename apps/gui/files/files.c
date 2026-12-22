@@ -53,7 +53,8 @@ static void sync_name(files_app *app)
 }
 
 /* Re-reads the directory; keeps the selection on `keep` when it is listed. */
-static void reload(files_app *app, const char *keep)
+/* Returns 0, or -1 with the reason in the status. */
+static int reload(files_app *app, const char *keep)
 {
     files_entry *entries = NULL;
     size_t count = 0;
@@ -64,7 +65,7 @@ static void reload(files_app *app, const char *keep)
     app->count = 0;
     gui_list_clear(app->list);
     if (error) {
-        snprintf(message, sizeof(message), "Cannot list %s (errno %d)", app->cwd, error);
+        snprintf(message, sizeof(message), gui_text("Cannot list %s (errno %d)", "无法列出 %s（错误 %d）"), app->cwd, error);
         set_message(app, message);
     } else {
         qsort(entries, count, sizeof(*entries), compare);
@@ -94,6 +95,7 @@ static void reload(files_app *app, const char *keep)
     sync_name(app);
     gui_set_text(app->path_entry, app->cwd);
     app->path_entry->caret = app->path_entry->length;
+    return error ? -1 : 0;
 }
 
 void files_chdir(files_app *app, const char *path)
@@ -104,10 +106,11 @@ void files_chdir(files_app *app, const char *path)
     app->list->selected = 0;
     app->list->top = 0;
     char message[FILES_PATH_MAX + 32];
-    reload(app, NULL);
-    if (!strncmp(app->message, "Cannot", 6))
+    if (reload(app, NULL))
         return;
-    snprintf(message, sizeof(message), "%lu entries", (unsigned long)app->count);
+    snprintf(message, sizeof(message),
+             app->count == 1 ? gui_text("%lu entry", "%lu 项") : gui_text("%lu entries", "%lu 项"),
+             (unsigned long)app->count);
     set_message(app, message);
 }
 
@@ -130,11 +133,11 @@ static void open_selected(files_app *app)
     files_entry *entry = selected(app);
     char path[FILES_PATH_MAX], message[FILES_PATH_MAX + 48];
     if (!entry) {
-        set_message(app, "Nothing selected");
+        set_message(app, gui_text("Nothing selected", "没有选中任何项"));
         return;
     }
     if (files_join(path, sizeof(path), app->cwd, entry->name)) {
-        set_message(app, "Path too long");
+        set_message(app, gui_text("Path too long", "路径太长"));
         return;
     }
     if (entry->directory) {
@@ -143,9 +146,9 @@ static void open_selected(files_app *app)
     }
     int error = app->io.open(app->io.context, path);
     if (error)
-        snprintf(message, sizeof(message), "Cannot open the editor (errno %d)", error);
+        snprintf(message, sizeof(message), gui_text("Cannot open the editor (errno %d)", "无法打开编辑器（错误 %d）"), error);
     else
-        snprintf(message, sizeof(message), "Opened %s in the editor", entry->name);
+        snprintf(message, sizeof(message), gui_text("Opened %s in the editor", "已在编辑器中打开 %s"), entry->name);
     set_message(app, message);
 }
 
@@ -156,41 +159,43 @@ static void to_name(files_app *app, int operation)
     files_entry *entry = selected(app);
     char from[FILES_PATH_MAX], to[FILES_PATH_MAX], message[FILES_PATH_MAX + 64];
     if (!*target_name || strchr(target_name, '/')) {
-        set_message(app, "Type a name (without /) in the name field");
+        set_message(app, gui_text("Type a name (without /) in the name field", "请先在名称栏输入名称（不含 /）"));
         return;
     }
     if (files_join(to, sizeof(to), app->cwd, target_name)) {
-        set_message(app, "Path too long");
+        set_message(app, gui_text("Path too long", "路径太长"));
         return;
     }
     int error;
-    const char *verb;
+    const char *done, *refused; /* formats: the name, the errno */
     if (operation == 2) {
-        verb = "Created folder";
+        done = gui_text("Created folder %s", "已新建文件夹 %s");
+        refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
         error = app->io.mkdir(app->io.context, to);
     } else {
         if (!entry || files_join(from, sizeof(from), app->cwd, entry->name)) {
-            set_message(app, "Select a file first");
+            set_message(app, gui_text("Select a file first", "请先选中一个文件"));
             return;
         }
         if (!strcmp(entry->name, target_name)) {
-            set_message(app, "The new name is the same");
+            set_message(app, gui_text("The new name is the same", "新名称和原来一样"));
             return;
         }
         if (operation == 0 && entry->directory) {
-            set_message(app, "Folders are not copied");
+            set_message(app, gui_text("Folders are not copied", "不能复制文件夹"));
             return;
         }
-        verb = operation == 0 ? "Copied to" : "Renamed to";
+        done = operation == 0 ? gui_text("Copied to %s", "已复制为 %s") : gui_text("Renamed to %s", "已重命名为 %s");
+        refused = operation == 0 ? gui_text("Copy failed (errno %d)", "复制失败（错误 %d）")
+                                 : gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
         error = operation == 0 ? app->io.copy(app->io.context, from, to) : app->io.rename(app->io.context, from, to);
     }
     char kept[FILES_NAME_MAX];
     snprintf(kept, sizeof(kept), "%s", target_name);
     if (error)
-        snprintf(message, sizeof(message), "%s failed (errno %d)", operation == 2 ? "Create folder"
-                                                                    : operation == 0 ? "Copy" : "Rename", error);
+        snprintf(message, sizeof(message), refused, error);
     else
-        snprintf(message, sizeof(message), "%s %s", verb, kept);
+        snprintf(message, sizeof(message), done, kept);
     reload(app, error ? NULL : kept);
     set_message(app, message);
 }
@@ -200,27 +205,27 @@ static void delete_selected(files_app *app)
     files_entry *entry = selected(app);
     char path[FILES_PATH_MAX], message[FILES_PATH_MAX + 64];
     if (!entry) {
-        set_message(app, "Nothing selected");
+        set_message(app, gui_text("Nothing selected", "没有选中任何项"));
         return;
     }
     if (app->confirm_delete != app->list->selected) {
         app->confirm_delete = app->list->selected;
-        snprintf(message, sizeof(message), "Delete %s? Press Delete again", entry->name);
+        snprintf(message, sizeof(message), gui_text("Delete %s? Press Delete again", "删除 %s？再按一次“删除”"), entry->name);
         set_message(app, message);
         return;
     }
     app->confirm_delete = -1;
     if (files_join(path, sizeof(path), app->cwd, entry->name)) {
-        set_message(app, "Path too long");
+        set_message(app, gui_text("Path too long", "路径太长"));
         return;
     }
     char name[FILES_NAME_MAX];
     snprintf(name, sizeof(name), "%s", entry->name);
     int error = app->io.remove(app->io.context, path, entry->directory);
     if (error)
-        snprintf(message, sizeof(message), "Delete failed (errno %d)", error);
+        snprintf(message, sizeof(message), gui_text("Delete failed (errno %d)", "删除失败（错误 %d）"), error);
     else
-        snprintf(message, sizeof(message), "Deleted %s", name);
+        snprintf(message, sizeof(message), gui_text("Deleted %s", "已删除 %s"), name);
     reload(app, NULL);
     set_message(app, message);
 }
@@ -265,16 +270,16 @@ int files_init(files_app *app, gui_fontset *fonts, gui_chrome *chrome, const fil
      * status bar, on the 4 px grid with 8 px gaps (theme.h). */
     const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
     const int actions = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - 26;
-    app->up_button = gui_button(ui, left, top, 48, 26, "Up", up_action, app);
+    app->up_button = gui_button(ui, left, top, 48, 26, gui_text("Up", "上级"), up_action, app);
     app->path_entry = gui_entry(ui, left + 56, top, right - left - 56, 26, "", path_action, app);
     app->list = gui_list(ui, left, top + 34, right - left, actions - 8 - (top + 34), list_action, app);
     app->name_entry = gui_entry(ui, left, actions, 180, 26, "", NULL, app);
     int x = left + 188, step = (right - x + 6) / 5, w = step - 6;
-    app->open_button = gui_button(ui, x, actions, w, 26, "Open", open_action, app);
-    app->copy_button = gui_button(ui, x + step, actions, w, 26, "Copy", copy_action, app);
-    app->rename_button = gui_button(ui, x + 2 * step, actions, w, 26, "Rename", rename_action, app);
-    app->delete_button = gui_button(ui, x + 3 * step, actions, w, 26, "Delete", delete_action, app);
-    app->folder_button = gui_button(ui, x + 4 * step, actions, w, 26, "Folder", folder_action, app);
+    app->open_button = gui_button(ui, x, actions, w, 26, gui_text("Open", "打开"), open_action, app);
+    app->copy_button = gui_button(ui, x + step, actions, w, 26, gui_text("Copy", "复制"), copy_action, app);
+    app->rename_button = gui_button(ui, x + 2 * step, actions, w, 26, gui_text("Rename", "重命名"), rename_action, app);
+    app->delete_button = gui_button(ui, x + 3 * step, actions, w, 26, gui_text("Delete", "删除"), delete_action, app);
+    app->folder_button = gui_button(ui, x + 4 * step, actions, w, 26, gui_text("Folder", "文件夹"), folder_action, app);
     app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
                             OK_THEME_STATUS_HEIGHT, "");
     if (!app->status || !app->folder_button)

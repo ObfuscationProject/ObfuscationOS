@@ -57,7 +57,10 @@ struct surface {
     struct desktop *desktop;
     gui_layer *layer;
     int kind, width, height;
-    char *state; /* of the frame on its way */
+    /* Of the frame on its way: what was drawn, not what holds when it shows. */
+    gui_locale locale;
+    gui_name_style style;
+    char *state;
 };
 
 struct file_stamp {
@@ -186,6 +189,8 @@ static void draw(void *user, gui_canvas *canvas)
     case SURFACE_CONFIRM: dk_confirm_draw(&d->confirm, &d->fonts, canvas); break;
     default: dk_notice_draw(&d->notice, &d->fonts, canvas); break;
     }
+    s->locale = gui_names_locale();
+    s->style = gui_names_style();
     if (!s->state)
         s->state = malloc(DK_LINE);
     if (s->state)
@@ -196,7 +201,7 @@ static void presented(void *user, unsigned frame, uint32_t digest)
 {
     struct surface *s = user;
     gui_report("OK_DESKTOP frame=%u surface=%s size=%dx%d digest=0x%08x locale=%d style=%d %s\n", frame,
-               surface_names[s->kind], s->width, s->height, digest, (int)gui_names_locale(), (int)gui_names_style(),
+               surface_names[s->kind], s->width, s->height, digest, (int)s->locale, (int)s->style,
                s->state ? s->state : "");
 }
 

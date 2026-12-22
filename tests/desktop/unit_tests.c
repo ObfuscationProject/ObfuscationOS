@@ -1683,6 +1683,57 @@ static void test_text_input(gui_fontset *fonts)
     editor_free(&ed);
 }
 
+/* Every button's label fits its button, with room to its border. */
+static void labels_fit(gui_ui *ui, gui_fontset *fonts, const char *app)
+{
+    for (int index = 0; index < ui->count; ++index) {
+        const gui_widget *widget = &ui->widgets[index];
+        if (widget->kind == GUI_BUTTON && gui_text_width(fonts, widget->text, widget->length) + 6 > widget->width) {
+            fprintf(stderr, "%s: \"%s\" is %d wide, its button %d\n", app, widget->text,
+                    gui_text_width(fonts, widget->text, widget->length), widget->width);
+            CHECK(!"the label fits");
+        }
+    }
+}
+
+/* The windows in both languages, at the sizes the programs open with. */
+static void test_languages(gui_fontset *fonts, const char *font_dir)
+{
+    gui_fontset *small = gui_open_ui_fonts(font_dir, 14); /* wllogs */
+    static struct fake_fs fs;
+    static struct fake_tree tree;
+    static struct fake_logs log = {.path = "/var/log/system.log"};
+    fake_add(&tree, "/root/one.txt", 0);
+    CHECK(small != NULL);
+    for (int chinese = 0; small && chinese < 2; ++chinese) {
+        gui_names_configure(GUI_NAMES_PLAIN, chinese ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+        editor_io document = {.load = fake_load, .save = fake_save, .context = &fs};
+        static editor ed;
+        CHECK(editor_init(&ed, fonts, NULL, &document, 560, 400 + GUI_CONTENT_Y) == 0);
+        labels_fit(&ed.ui, fonts, "wledit");
+        editor_paste_failed(&ed, ENOENT);
+        CHECK(!strcmp(ed.status->text, chinese ? "没有可粘贴的内容" : "Nothing to paste"));
+        editor_free(&ed);
+        files_io files = {.list = fake_list, .copy = fake_copy, .rename = fake_rename, .remove = fake_remove,
+                          .mkdir = fake_mkdir, .open = fake_open, .context = &tree};
+        static files_app app;
+        CHECK(files_init(&app, fonts, NULL, &files, 560, 420 + GUI_CONTENT_Y) == 0);
+        labels_fit(&app.ui, fonts, "wlfiles");
+        files_chdir(&app, "/root");
+        CHECK(!strcmp(app.message, chinese ? "1 项" : "1 entry"));
+        files_free(&app);
+        logs_io logs = {.size = fake_size, .read = fake_read, .context = &log};
+        static logs_app viewer;
+        CHECK(logs_init(&viewer, small, NULL, &logs, 600, 420 + GUI_CONTENT_Y) == 0);
+        labels_fit(&viewer.ui, small, "wllogs");
+        logs_select(&viewer, 2);
+        CHECK(!strcmp(viewer.title->text, chinese ? "上次的日志" : "Previous log"));
+        logs_free(&viewer);
+    }
+    gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
+    gui_fontset_close(small);
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3) {
@@ -1714,6 +1765,7 @@ int main(int argc, char **argv)
     test_tasks(ui);
     test_names(argv[2]);
     test_theme(ui, argv[1]);
+    test_languages(ui, argv[1]);
     test_prefs(ui);
     test_prefs_title(ui, argv[1]);
     gui_fontset_close(ui);

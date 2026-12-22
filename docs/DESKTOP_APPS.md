@@ -292,6 +292,10 @@ and the language on segmented toggles, saving each change at once;
 the command line. Both replace the user's settings file durably
 (`gui_settings_save`; for root the system's `/etc/okgui/settings.conf`, for
 others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
+Every window's own text follows the language too (`gui_text(en, zh)`): a
+window keeps the one it opened with, and its `ready` marker says which
+(`language=0|1`), for the replay. The terminal has no text of its own but its
+title. Text from the system (file names, log records) is never translated.
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
 the desktop is plain only: 桌面 / Desktop (decision 0010).
 
