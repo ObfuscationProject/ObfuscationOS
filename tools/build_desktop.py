@@ -78,7 +78,7 @@ HARFBUZZ_SUBSET = ["src/harfbuzz-subset.cc"]
 GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "text.c", "keymap.c", "widget.c", "report.c",
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
                                              "secret.c", "repeat.c")]
-GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "clipboard.c", "shell.c", "shm.c")]
+GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "clipboard.c", "shell.c", "shm.c", "pace.c")]
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]

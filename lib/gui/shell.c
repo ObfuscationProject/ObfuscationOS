@@ -63,6 +63,7 @@ struct gui_shell {
     gui_layer *key_focus, *pointer_focus;
     uint32_t mods;
     gui_repeat repeat;
+    struct gui_pace pace;
     int pointer_x, pointer_y;
     struct pollfd watched[MAX_WATCHED];
     int watched_count;
@@ -524,6 +525,7 @@ void gui_shell_close(gui_shell *shell)
     if (!shell)
         return;
     sweep(shell, 1);
+    gui_pace_drop(&shell->pace);
     int release = shell->seat_version >= 5;
     if (shell->toplevels)
         ok_toplevel_list_v1_destroy(shell->toplevels);
@@ -639,7 +641,7 @@ void gui_shell_quit(gui_shell *shell, int status)
 static int wait_ms(const gui_shell *shell)
 {
     uint64_t now = gui_now_ms();
-    int timeout = gui_repeat_timeout(&shell->repeat, now);
+    int timeout = gui_pace_timeout(&shell->pace, &shell->repeat);
     if (shell->timer_ms) {
         uint64_t left = shell->timer_due > now ? shell->timer_due - now : 0;
         int timer = left > 60000 ? 60000 : (int)left;
@@ -662,6 +664,7 @@ int gui_shell_run(gui_shell *shell)
         struct pollfd fds[1 + MAX_WATCHED];
         int count = shell->watched_count;
         fds[0] = (struct pollfd){.fd = wl_display_get_fd(shell->display), .events = POLLIN};
+        gui_pace_ask(&shell->pace, shell->display, &shell->repeat);
         if (wl_display_flush(shell->display) < 0) {
             if (errno != EAGAIN) {
                 wl_display_cancel_read(shell->display);
@@ -686,9 +689,9 @@ int gui_shell_run(gui_shell *shell)
         }
         if (wl_display_dispatch_pending(shell->display) < 0)
             return 1;
-        /* As in window.c: a release that waits to be read ends the repeat. */
         gui_key repeated;
-        if (!shell->quit && !fds[0].revents && gui_repeat_fire(&shell->repeat, shell->mods, gui_now_ms(), &repeated)) {
+        if (!shell->quit && gui_pace_answered(&shell->pace) &&
+            gui_repeat_fire(&shell->repeat, shell->mods, gui_now_ms(), &repeated)) {
             send_key(shell, &repeated);
             gui_wipe(&repeated, sizeof(repeated));
         }
