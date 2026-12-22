@@ -29,6 +29,7 @@
  */
 #define _GNU_SOURCE
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -373,10 +374,30 @@ void comp_control_suspended(struct comp_server *server)
 
 /* The directory must be this user's and nobody else's to write: names in it
  * are unlinked and trusted. */
+/* /run is a RAM filesystem, whose nodes the kernel does not stat for Linux
+ * programs (EOPNOTSUPP). Only its owner may change a node's mode, so for an
+ * unprivileged compositor a successful fchmod is the same check. */
+static int claim_directory(const char *path)
+{
+    if (geteuid() == 0) {
+        errno = EOPNOTSUPP; /* root may change anybody's */
+        return -1;
+    }
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+        return -1;
+    int result = fchmod(fd, 0711), error = errno;
+    close(fd);
+    errno = error;
+    return result;
+}
+
 static int check_directory(const char *path)
 {
     struct stat info;
     if (stat(path, &info) != 0) {
+        if (errno == EOPNOTSUPP)
+            return claim_directory(path);
         if (errno != ENOENT || mkdir(path, 0711) != 0 || chmod(path, 0711) != 0 || stat(path, &info) != 0)
             return -1;
     }
