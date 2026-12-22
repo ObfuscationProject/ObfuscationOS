@@ -133,6 +133,8 @@ accounts yet.
   and loongarch64 machines have a clock the kernel cannot read; `sntp` in the
   administrator's terminal sets the time from the network.
 - The screen has one size for the whole run.
+- An x86 machine with a card that asks for a very large PCI window, such as a VGA
+  or ivshmem device with 256 MiB, is not supported.
 - One person uses the screen at a time; logging in as somebody else means
   logging out.
 
