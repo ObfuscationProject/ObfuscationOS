@@ -43,6 +43,9 @@ static int present_watchdog(void *data)
     if (server->present_pending) {
         comp_log("OK_COMPOSITOR present=watchdog frame=%u\n", server->frame_serial);
         server->present_pending = 0;
+        /* Present again even if nothing changed: the clients whose frame
+         * callbacks wait for that vblank draw nothing until they get one. */
+        server->cursor_changed = 1;
         comp_schedule_repaint(server);
     }
     return 0;

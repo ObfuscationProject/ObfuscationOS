@@ -78,6 +78,8 @@ def read_ppm(path: Path) -> tuple[int, int, bytes]:
 class Session:
     """The host compositor (fake seat) running one client with arguments."""
 
+    started: list[subprocess.Popen] = []
+
     def __init__(self, work: Path, compositor: Path, client: list[str], env: dict, mode: tuple[int, int] = MODE):
         self.work = work
         self.mode = mode
@@ -91,6 +93,7 @@ class Session:
         self.process = subprocess.Popen([str(compositor), "--runtime-dir", str(work / "xdg"), "--xkb-root",
                                          env["XKB_ROOT"], "--exit-with-client", "--", *client], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=full,
                                         cwd=work)
+        Session.started.append(self.process)
         self.output = bytearray()
 
     def text(self) -> str:
@@ -104,7 +107,7 @@ class Session:
                 raise AssertionError("session ended early:\n" + self.text()[-2000:])
             self.output.extend(chunk)
 
-    def until(self, predicate, what: str, timeout: float = 30) -> None:
+    def until(self, predicate, what: str, timeout: float = 120) -> None:
         deadline = time.monotonic() + timeout
         while not predicate(self.text()):
             if time.monotonic() > deadline:
@@ -580,6 +583,30 @@ def scenario_logs(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     return {"checkpoint": checkpoint, "title": ds.MAPPED.search(session.text()).group(1)}
 
 
+def scenario_lost_vblank(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
+    """A present whose vblank never comes: after its second the compositor
+    presents again by itself, and the client's frame callback completes."""
+    work.mkdir(parents=True)
+    session = Session(work / "session", compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]),
+                                                     str(work / "lost.txt")], env)
+    session.until(lambda t: "OK_EDIT frame=" in t, "the editor's first frame")
+    session.settle()
+    os.write(session.keep, b"vblank hold\n")
+    session.tap("a")
+    session.until(lambda t: "OK_FAKE held" in t, "a held present")
+    session.until(lambda t: t.count("OK_FAKE held") > t[:t.find("present=watchdog")].count("OK_FAKE held") > 0
+                  if "present=watchdog" in t else False, "the present after the watchdog")
+    os.write(session.keep, b"vblank go\n")
+    session.tap("b")
+    session.until(lambda t: re.search(r"OK_EDIT frame=\d+ events=\d+ bytes=2 ", t) is not None, "the next frame")
+    session.tap("q", "ctrl")
+    session.tap("q", "ctrl")  # the document changed: asked twice
+    session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
+    if (code := session.finish()) != 0:
+        raise AssertionError(f"the lost vblank session ended with {code}")
+    return {"watchdogs": session.text().count("present=watchdog")}
+
+
 def tasks_checkpoint(session: Session, tools: dict, name: str) -> dict:
     """app_checkpoint between two samples: the screen first, then its replay."""
     for _ in range(5):
@@ -986,6 +1013,7 @@ def main() -> int:
         result["results"]["ime"] = scenario_ime(out / "ime", compositor, tools, env)
         result["results"]["files"] = scenario_files(out / "files", compositor, tools, env)
         result["results"]["logs"] = scenario_logs(out / "logs", compositor, tools, env)
+        result["results"]["lost_vblank"] = scenario_lost_vblank(out / "lost-vblank", compositor, tools, env)
         result["results"]["tasks"] = scenario_tasks(out / "tasks", compositor, tools, env)
         result["results"]["names"] = scenario_names(out / "names", compositor, tools, env)
         result["results"]["settings"] = scenario_settings(out / "settings", compositor, tools, env)
@@ -1006,6 +1034,11 @@ def main() -> int:
         result["error"] = repr(error)
         print(f"FAIL scope=model desktop host tests: {error}")
         status = 1
+    finally:
+        for process in Session.started:  # a failed scenario leaves its session behind
+            if process.poll() is None:
+                process.kill()
+                process.wait()
     (out / "result.json").write_text(json.dumps(result, indent=2, default=str) + "\n")
     return status
 

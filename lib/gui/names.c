@@ -369,8 +369,16 @@ int gui_settings_set(const char *const *keys, const char *const *values, int cou
                 return EFBIG;
             used += (size_t)wrote;
         }
+    /* Every user and the greeter read the system's file, whatever umask the
+     * administrator's session has (sessiond gives it 0077). */
+    int system = !strcmp(path, GUI_SETTINGS);
+    mode_t previous = system ? umask(022) : 0;
     error = make_parents(path);
-    return error ? error : gui_durable_write(path, text, used);
+    if (!error)
+        error = gui_durable_write(path, text, used);
+    if (system)
+        umask(previous);
+    return error;
 }
 
 int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale)

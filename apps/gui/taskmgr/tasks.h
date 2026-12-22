@@ -8,7 +8,7 @@
  *   T UPTIME_CS BUSY_CS ALL_CS TOTAL_KB FREE_KB
  *   P PID PPID UID STATE MAY START_CS TICKS RSS_KB USER NAME
  * BUSY and ALL are the CPUs' summed time in 1/100 s, MAY whether this user
- * may signal the process, and NAME runs to the end of the line.
+ * may signal the process (never one of the kernel's, RSS 0), and NAME runs to the end of the line.
  */
 #ifndef OK_TASKS_H
 #define OK_TASKS_H
