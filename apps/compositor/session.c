@@ -75,6 +75,19 @@ static void client_created(struct wl_listener *listener, void *data)
 }
 
 static int reserve = -1; /* given up to accept, and close, a peer without room for it */
+/* Descriptors kept free for those that clients pass (pools, clipboard pipes)
+ * and for keymaps: with none left, a message of an admitted client fails. */
+#define SPARE_DESCRIPTORS 8
+
+static bool room_beyond(int fd)
+{
+    /* The lowest free descriptor is used first, so those above are free. */
+    int spare = fcntl(fd, F_DUPFD_CLOEXEC, fd + SPARE_DESCRIPTORS);
+    if (spare < 0)
+        return false;
+    close(spare);
+    return true;
+}
 
 int comp_accept(int fd, int flags)
 {
@@ -100,6 +113,11 @@ static int session_accept(int fd, uint32_t mask, void *data)
     int peer = comp_accept(fd, 0);
     if (peer < 0)
         return 0;
+    if (!room_beyond(peer)) {
+        close(peer);
+        comp_log("OK_COMPOSITOR client=refused reason=descriptors errno=%d\n", EMFILE);
+        return 0;
+    }
     struct ucred credentials;
     socklen_t length = sizeof(credentials);
     if (getsockopt(peer, SOL_SOCKET, SO_PEERCRED, &credentials, &length) != 0 || length != sizeof(credentials) ||

@@ -366,11 +366,15 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
    pixman and libxkbcommon as shared objects.
 2. The graphical session as the default boot (`docs/plans/DESKTOP_SESSION.md`);
    then `modules/system-gui` stops at boot.
-3. Limits of the session mode: one process has 64 descriptors, about 36 of
-   them the compositor's own on a machine with six input devices, and a client
-   takes two, so about fourteen clients fit; one more is refused. Window
-   titles are not drawn in server-side frames. The `closed` event is not used:
-   there is one output and it does not go away.
+3. Limits of the session mode: one process has 64 descriptors. The
+   compositor uses 22 itself on a machine with 6 input devices (one per
+   device), keeps eight free for what clients pass, and a client takes one
+   (`ports/wayland` patch 0002; upstream takes two), so 34 clients fit there;
+   one more is refused. The kernel's 64 processes and the memory of the
+   clients' buffers bind sooner with real programs. The kernel queues four
+   connections: a client waits for its turn (patch 0003). Window titles are
+   not drawn in server-side frames. The `closed` event is not used: there is
+   one output and it does not go away.
 4. Compositor breadth: input regions, drag and drop, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
