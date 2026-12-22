@@ -28,6 +28,14 @@ the xkeyboard-config subset, then runs:
               leaves the others and the compositor working, protocol errors
               for reused sources and drag-and-drop requests on selections, a
               refused drag, and a withheld (locked) selection;
+  sessions    the session mode (tests/compositor/hosted_session.py): a fake
+              sessiond runs scripts/compositor_session.py's scenario (greeter,
+              peers of a wrong uid, layers, task list, overlay, LOCK, a lost
+              control connection, a second session, END, idle time), and LOCK
+              waits for a frame without the session to be presented;
+  seatd       the session mode against a scripted seatd: a late start, ENABLE,
+              DISABLE with a key held, a busy seat, the rescue chord, a new
+              seatd, malformed input;
   musl        (with --musl-x86_64) the session and grow scenarios again with
               the cross-built static musl x86_64 wlprobe and wlgrow from
               tools/build_compositor.py, which the host kernel can execute
@@ -51,8 +59,10 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compositor_features import (Driver, Image, check_window_image, frame_checks,  # noqa: E402
                                  MAPPED, run_features)
+import hosted_session  # noqa: E402
 
 MODE = (640, 480)
 BACKGROUND = (0x20, 0x30, 0x40)
@@ -514,6 +524,8 @@ def main() -> int:
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, bin_dir / "wlprobe",
                                                             bin_dir / "clip_client")
+        result["results"]["sessions"] = hosted_session.scenario_sessions(out / "sessions", bin_dir, XKB_ROOT)
+        result["results"]["seatd"] = hosted_session.scenario_seatd(out / "seatd", bin_dir, XKB_ROOT)
         if args.musl_x86_64:
             from build_compositor import admit
             admit(args.musl_x86_64, None, "x86_64")

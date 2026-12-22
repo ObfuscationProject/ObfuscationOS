@@ -210,6 +210,7 @@ int backend_present(struct comp_server *server)
     dump(server);
     if (fake.hold) {
         fake.held = 1;
+        comp_log("OK_FAKE held sequence=%u\n", (unsigned)fake.sequence);
         return 0;
     }
     struct fake_event event = {1, fake.sequence};
