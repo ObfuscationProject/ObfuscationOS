@@ -807,6 +807,16 @@ class PanelStub(threading.Thread):
 
 def ime_popup(session: Session, tools: dict, learned: Path | None, name: str) -> dict:
     """The candidate window on the screen shows the replayed engine's."""
+    def composed(text: str) -> bool:  # the last key's candidates are on the screen
+        keys = list(re.finditer(r"OK_COMPOSITOR input=key code=(\d+) state=(\d) ", text))
+        if not keys:
+            return False
+        last = re.search(rf"OK_IME ev=(\d+) key={keys[-1].group(1)} mods=\d+ pressed={keys[-1].group(2)}\n",
+                         text[keys[-1].end():])
+        drawn = re.findall(r"OK_IME frame=\d+ events=(\d+) .* digest=(0x\w+)\n", text)
+        shown = re.findall(r"OK_COMPOSITOR content surface=\d+ frame=\d+ rect=\S+ digest=(0x\w+)\n", text)
+        return last is not None and bool(drawn) and int(drawn[-1][0]) >= int(last.group(1)) - 1 and drawn[-1][1] in shown
+    session.until(composed, f"{name}: the engine's candidates")
     session.settle(marker="OK_COMPOSITOR frame=")
     replay = ds.run_ime_reference(tools["ime_reference"], tools["fonts"], tools["dictionary"], learned,
                                   session.text(), session.work / f"{name}.ppm")
@@ -875,6 +885,9 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     session.click(*where.corner(where.editor))
     session.type("a ")                                    # English at first
     session.until(lambda t: panel.labels == ["英"], "the panel's first label")
+    # The click's new text input reaches the engine through the editor: letters
+    # composed before it came would be dropped with the last field's.
+    session.until(lambda t: len(re.findall(r"OK_EDIT ev=\d+ key=57 ", t)) == 2, "the editor's keys after the click")
     session.tap("spc", "ctrl")
     session.until(lambda t: "OK_IME mode=chinese" in t, "Chinese")
     session.type("woaibeijingtiananmen")
@@ -905,6 +918,9 @@ def scenario_ime(work: Path, compositor: Path, tools: dict, env: dict) -> dict:
     checkpoint = check_reference("ime-editor", ds.editor_script(session.text())[0], session, tools, where.editor)
     session.click(*where.corner(where.terminal))
     session.type("echo ")
+    # The panel's switch is another connection: it may overtake keys on their way.
+    session.until(lambda t: any(r["text"].endswith("$ echo") or r["text"].endswith("$ echo ")
+                                for r in ds.terminal_script(t)[1]["screen"].values()), "the typed command")
     panel.toggle()
     session.until(lambda t: t.count("OK_IME mode=chinese") == 2, "Chinese by the panel")
     session.type("nihao")
