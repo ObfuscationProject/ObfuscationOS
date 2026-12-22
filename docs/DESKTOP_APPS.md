@@ -82,11 +82,12 @@ A window whose handlers answer `text_state` (where the text around the caret,
 the caret's rectangle and the field's purpose are) and `text_edit` takes part
 in `zwp_text_input_v3`: the editor's text and its path entry, the file
 manager's name entry and the terminal. The toolkit enables the text input
-when the window has the focus and such a field, sends at most 4000 bytes of
-surrounding text cut at characters, and applies each `done` as one edit:
-delete, commit, preedit. The preedit is drawn inline, underlined, at the
-caret; it is no part of the document, undo or the selection, and goes with
-the focus. A commit is one undo step. The terminal draws it over the cells
+when the window has the focus and such a field, sends 256 bytes of text on
+each side of the caret or the selection (at most 1024 bytes of it), cut at
+characters, and applies each `done` as one edit: delete, commit, preedit. The
+preedit is drawn inline, underlined, at the caret; it is no part of the
+document, undo or the selection, and goes with the focus. A commit undoes as
+typing does. The terminal draws it over the cells
 at the cursor and sends a commit to the PTY as typed text. A password field
 (`GUI_SECRET`), an open menu and the greeter report no field, so no engine
 sees their keys.
