@@ -74,7 +74,8 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `WATCH` | any (own sessions; root and greeter see all) | `EVENT created\|locked\|unlocked\|ended id=N` and `EVENT shutdown` lines until close |
 
 The greeter learns its mode from its environment and events:
-`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and the user.
+`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
+`OK_GREETER_USER=NAME`, the account that locked it.
 Every graphical session process gets `OK_SESSION_ID`, `HOME`, `USER`,
 `LOGNAME`, `PATH`, `SHELL`, `LANG`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
 `XDG_SESSION_TYPE=wayland`, its own kernel session (`setsid`) and process
@@ -104,7 +105,7 @@ user's own programs. The lock layer is the greeter's alone.
 and `#` comments: `ID=` (the file's stem, `[a-z0-9-]`), `EXEC=` (an absolute
 path, optionally followed by arguments separated by single spaces; no shell,
 no quoting), `NAME_KEY=` (display-name registry key), `ORDER=` (0 to 999), and
-the optional `ICON=` (an icon of `lib/gui/icons.h`; the key by default) and
+the optional `ICON=` (an icon of `lib/gui/icons.c`; the key by default) and
 `APP_ID=` (the toplevel's xdg app_id; `org.obfuscationos.NAME_KEY` by
 default). The launcher shows registry names, so plain and fun names follow the
 setting. A file with a missing or malformed key is skipped and reported.
