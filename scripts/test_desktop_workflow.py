@@ -380,13 +380,19 @@ def runaway(g: Guest) -> dict:
     show(g, "terminal")
     output(g, "while :; do :; done &", r"# *$", "a busy loop in the background")
     started(g, "tasks", "OK_TASKS")
-    g.until(lambda: len(samples(g)) >= 3, "three samples")
-    first, last = samples(g)[-2:]
-    spent = {pid: row["ticks"] - first["rows"].get(pid, row)["ticks"] for pid, row in last["rows"].items()}
-    # Beside the task manager, which on a slow machine takes its whole share too.
-    pid = max((pid for pid in spent if last["rows"][pid]["name"] != "wltasks"), key=spent.get)
-    if last["rows"][pid]["name"] != "sh" or last["rows"][pid]["user"] != "root":
-        raise RuntimeError(f"the busiest process is not the loop: {spent} {last['rows']}")
+    # The first samples still have the task manager's own start in them, and on
+    # a slow machine it takes its whole share beside the loop.
+    seen, limit = 2, time.monotonic() + 60
+    while True:
+        g.until(lambda: len(samples(g)) > seen, "a sample")
+        first, last = samples(g)[-2:]
+        spent = {pid: row["ticks"] - first["rows"].get(pid, row)["ticks"] for pid, row in last["rows"].items()}
+        pid = max((pid for pid in spent if last["rows"][pid]["name"] != "wltasks"), key=spent.get)
+        if (last["rows"][pid]["name"], last["rows"][pid]["user"]) == ("sh", "root"):
+            break
+        if time.monotonic() > limit:
+            raise RuntimeError(f"the busiest process is not the loop: {spent} {last['rows']}")
+        seen = len(samples(g))
     choose(g, pid)
     tasks_tap(g, "delete")
     g.until(lambda: tasks_state(g)["step"] == 1, "the question")
