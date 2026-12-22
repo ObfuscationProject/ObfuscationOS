@@ -1,0 +1,787 @@
+/* The greeter's core (greeter.h). */
+#include "greeter.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PAD 24
+#define FIELD 40
+
+static const char *const mode_names[GR_MODES] = {"starting", "enroll", "login", "lock", "opening", "power"};
+static const char *const message_names[GR_MESSAGES] = {"none", "denied", "no-service", "refused",
+                                                       "bad-name", "empty", "mismatch", "power-failed"};
+
+static void layout(gr_app *app);
+
+/* ---- state ---------------------------------------------------------------------- */
+
+static void clear_secrets(gr_app *app)
+{
+    gui_secret_clear(&app->secret);
+    gui_secret_clear(&app->again);
+}
+
+static void enter(gr_app *app, enum gr_mode mode, enum gr_message message)
+{
+    if (mode != app->mode)
+        clear_secrets(app);
+    app->mode = mode;
+    app->message = message;
+    app->busy = 0;
+    app->elapsed = 0;
+    app->confirm = 0;
+    layout(app);
+}
+
+static void ask(gr_app *app, enum sc_request request)
+{
+    app->wanted = (int)request;
+}
+
+static void check(gr_app *app, enum sc_request request)
+{
+    app->busy = 1;
+    app->elapsed = 0;
+    app->message = GR_NOTHING;
+    ask(app, request);
+    layout(app);
+}
+
+void gr_begin(gr_app *app, int lock, unsigned session, const char *user)
+{
+    app->session = session;
+    snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
+    if (lock && session) {
+        enter(app, GR_LOCK, GR_NOTHING);
+        return;
+    }
+    enter(app, GR_STARTING, GR_NOTHING);
+    ask(app, SC_STATE);
+}
+
+int gr_take(gr_app *app, gr_call *call)
+{
+    if (app->wanted < 0)
+        return 0;
+    memset(call, 0, sizeof(*call));
+    call->request = (enum sc_request)app->wanted;
+    if (call->request == SC_ENROLL)
+        call->user = app->name;
+    else if (call->request == SC_AUTHENTICATE)
+        call->user = app->users[app->user];
+    if (call->request == SC_UNLOCK)
+        call->id = app->session;
+    if (call->user || call->id)
+        call->secret = &app->secret;
+    app->running = call->request;
+    app->wanted = -1;
+    return 1;
+}
+
+static void failed(gr_app *app, enum gr_message message)
+{
+    if (app->running == SC_SHUTDOWN || app->running == SC_REBOOT) {
+        enter(app, app->mode, GR_POWER_FAILED);
+        return;
+    }
+    if (app->running == SC_STATE || app->running == SC_USERS) {
+        /* Shown, and asked again by the next gr_tick. */
+        app->message = GR_NO_SERVICE;
+        app->mode = GR_STARTING;
+        layout(app);
+        return;
+    }
+    clear_secrets(app);
+    enter(app, app->mode, message);
+}
+
+void gr_sent(gr_app *app, int error)
+{
+    /* ENROLL keeps the password for the login that follows it. */
+    if (error)
+        failed(app, GR_NO_SERVICE);
+    else if (app->running == SC_AUTHENTICATE || app->running == SC_UNLOCK)
+        clear_secrets(app);
+}
+
+void gr_reply(gr_app *app, const struct sc_reply *reply)
+{
+    if (reply->kind == SC_CLOSED || reply->kind == SC_BAD) {
+        failed(app, GR_NO_SERVICE);
+        return;
+    }
+    if (reply->kind == SC_ERROR) {
+        failed(app, !strcmp(reply->text, "denied") ? GR_DENIED : GR_REFUSED);
+        return;
+    }
+    switch (app->running) {
+    case SC_STATE:
+        if (reply->kind != SC_STATE_LINE)
+            break;
+        app->user_count = 0;
+        if (reply->unconfigured)
+            enter(app, GR_ENROLL, GR_NOTHING);
+        else
+            ask(app, SC_USERS);
+        break;
+    case SC_USERS:
+        if (reply->kind == SC_USER && app->user_count < GR_MAX_USERS) {
+            memcpy(app->users[app->user_count++], reply->text, SC_NAME);
+        } else if (reply->kind == SC_END) {
+            if (app->user >= app->user_count)
+                app->user = 0;
+            if (app->user_count)
+                enter(app, GR_LOGIN, GR_NOTHING);
+            else
+                failed(app, GR_NO_SERVICE);
+        }
+        break;
+    case SC_ENROLL:
+        if (reply->kind == SC_OK) {
+            /* Log the new account in with the password just set. */
+            memcpy(app->users[0], app->name, SC_NAME);
+            app->users[0][SC_NAME - 1] = 0;
+            app->user_count = 1;
+            app->user = 0;
+            app->mode = GR_LOGIN; /* not enter(): the password is still needed */
+            gui_secret_clear(&app->again);
+            check(app, SC_AUTHENTICATE);
+        }
+        break;
+    case SC_AUTHENTICATE:
+        if (reply->kind == SC_CREATED) {
+            app->session = reply->id;
+            memcpy(app->lock_user, app->users[app->user], SC_NAME);
+            enter(app, GR_OPENING, GR_NOTHING);
+        }
+        break;
+    case SC_UNLOCK:
+        if (reply->kind == SC_OK)
+            enter(app, GR_OPENING, GR_NOTHING);
+        break;
+    case SC_SHUTDOWN:
+    case SC_REBOOT:
+        if (reply->kind == SC_OK)
+            enter(app, GR_POWER, GR_NOTHING);
+        break;
+    default: break;
+    }
+}
+
+int gr_event(gr_app *app, const struct sc_reply *event)
+{
+    if (event->kind != SC_EVENT)
+        return 0;
+    if (!strcmp(event->text, "shutdown")) {
+        app->wanted = -1;
+        enter(app, GR_POWER, GR_NOTHING);
+    } else if (!strcmp(event->text, "locked")) {
+        if (app->session != event->id)
+            app->lock_user[0] = 0; /* a session this greeter did not open */
+        app->session = event->id;
+        app->wanted = -1;
+        enter(app, GR_LOCK, GR_NOTHING);
+    } else if (!strcmp(event->text, "unlocked") && app->mode == GR_LOCK) {
+        enter(app, GR_OPENING, GR_NOTHING);
+    } else if (!strcmp(event->text, "ended") && (app->mode == GR_OPENING || app->mode == GR_LOCK) &&
+               event->id == app->session) {
+        gr_begin(app, 0, 0, NULL);
+    } else {
+        return 0; /* `created` may come before the CREATED reply */
+    }
+    return 1;
+}
+
+int gr_tick(gr_app *app, const struct tm *now, int busy_seconds)
+{
+    int changed = now->tm_min != app->now.tm_min || now->tm_hour != app->now.tm_hour ||
+                  now->tm_mday != app->now.tm_mday || now->tm_mon != app->now.tm_mon;
+    app->now = *now;
+    if (app->busy && busy_seconds != app->elapsed) {
+        app->elapsed = busy_seconds;
+        changed = 1;
+    }
+    if (app->mode == GR_STARTING && app->message == GR_NO_SERVICE && app->wanted < 0)
+        ask(app, SC_STATE);
+    return changed;
+}
+
+/* ---- actions -------------------------------------------------------------------- */
+
+static void complain(gr_app *app, enum gr_message message, gui_widget *where)
+{
+    app->message = message;
+    gui_focus(&app->ui, where);
+    app->ui.dirty = 1;
+}
+
+static void submit(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    gr_app *app = user;
+    if (app->busy)
+        return;
+    if (app->mode == GR_ENROLL) {
+        snprintf(app->name, sizeof(app->name), "%s", app->name_entry->text);
+        if (!sc_name_valid(app->name)) {
+            complain(app, GR_BAD_NAME, app->name_entry);
+        } else if (!app->secret.length) {
+            complain(app, GR_EMPTY, app->secret_field);
+        } else if (!gui_secret_equal(&app->secret, &app->again)) {
+            gui_secret_clear(&app->again);
+            complain(app, GR_MISMATCH, app->again_field);
+        } else {
+            check(app, SC_ENROLL);
+        }
+        return;
+    }
+    if (!app->secret.length)
+        complain(app, GR_EMPTY, app->secret_field);
+    else
+        check(app, app->mode == GR_LOCK ? SC_UNLOCK : SC_AUTHENTICATE);
+}
+
+/* Enter in the name or the first password goes on to the next field. */
+static void next_field(gui_widget *widget, int index, void *user)
+{
+    (void)index;
+    gr_app *app = user;
+    gui_focus(&app->ui, widget == app->name_entry ? app->secret_field : app->again_field);
+}
+
+static void choose_user(gui_widget *widget, int index, void *user)
+{
+    (void)widget;
+    gr_app *app = user;
+    app->user = index;
+    gui_focus(&app->ui, app->secret_field);
+}
+
+static void ask_power(gr_app *app, int request)
+{
+    clear_secrets(app);
+    app->confirm = request;
+    app->message = GR_NOTHING;
+    layout(app);
+}
+
+static void shut_down(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    ask_power(user, SC_SHUTDOWN);
+}
+
+static void restart(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    ask_power(user, SC_REBOOT);
+}
+
+static void power_yes(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    gr_app *app = user;
+    check(app, (enum sc_request)app->confirm);
+}
+
+static void power_no(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    gr_app *app = user;
+    app->confirm = 0;
+    layout(app);
+}
+
+static void switch_language(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    gr_app *app = user;
+    if (app->name_entry)
+        snprintf(app->name, sizeof(app->name), "%s", app->name_entry->text);
+    gui_names_configure(gui_names_style(), gui_names_locale() == GUI_LOCALE_ZH ? GUI_LOCALE_EN : GUI_LOCALE_ZH);
+    layout(app);
+}
+
+/* ---- layout --------------------------------------------------------------------- */
+
+static int card_width(const gr_app *app)
+{
+    return app->width - 32 < OK_THEME_CARD_WIDTH ? app->width - 32 : OK_THEME_CARD_WIDTH;
+}
+static int card_x(const gr_app *app) { return (app->width - card_width(app)) / 2; }
+
+static int shows_fields(const gr_app *app)
+{
+    return !app->confirm && !app->busy && (app->mode == GR_ENROLL || app->mode == GR_LOGIN || app->mode == GR_LOCK);
+}
+
+/* The first account's three fields need the clock's place on a small output. */
+static int shows_clock(const gr_app *app) { return !app->compact || app->mode != GR_ENROLL; }
+
+/* The heights of the card's parts; gr_draw uses the same ones. */
+static int head_height(const gr_app *app)
+{
+    /* The seal, the heading and the line below it. */
+    return (app->compact ? 12 : PAD + OK_THEME_SEAL_CARD + 12) + 34 + 26;
+}
+#define LABEL_HEIGHT 22
+#define MESSAGE_HEIGHT 26
+
+static int list_rows(const gr_app *app)
+{
+    int most = app->compact ? 2 : 4;
+    return app->mode == GR_LOGIN && app->user_count > 1 ? (app->user_count < most ? app->user_count : most) : 0;
+}
+
+static gui_widget *dark_button(gr_app *app, int right, const char *text, const char *icon, gui_action action)
+{
+    int width = gui_text_width(app->ui_fonts, text, strlen(text)) + 32 + (icon ? 26 : 0);
+    gui_widget *button = gui_button(&app->ui, right - width, app->height - (app->compact ? 44 : 64), width, 36, text,
+                                    action, app);
+    if (button) {
+        button->dark = 1;
+        button->icon = icon ? gui_icon_find(icon) + 1 : 0;
+        button->disabled = app->busy;
+    }
+    return button;
+}
+
+static void layout(gr_app *app)
+{
+    gui_ui *ui = &app->ui;
+    gui_ui_free(ui);
+    gui_ui_init(ui, app->ui_fonts);
+    ui->bold = app->bold;
+    app->name_entry = app->secret_field = app->again_field = app->user_list = NULL;
+    const int x = card_x(app) + PAD, width = card_width(app) - 2 * PAD;
+    const int field = LABEL_HEIGHT + FIELD + (app->compact ? 4 : 10);
+    int body = MESSAGE_HEIGHT + 44; /* a message or the waiting line */
+    const int rows = list_rows(app);
+    if (shows_fields(app)) {
+        body = (app->mode == GR_ENROLL ? 3 : 1) * field + MESSAGE_HEIGHT + FIELD + 8;
+        if (rows)
+            body += rows * gui_row_height(ui) + 4 + 12;
+    } else if (app->confirm && !app->busy) {
+        body = FIELD + 24;
+    }
+    app->card_height = head_height(app) + 12 + body + (app->compact ? 10 : 18);
+    int above = !shows_clock(app) ? 20 : app->compact ? 100 : 230, room = app->height - above - (app->compact ? 52 : 84);
+    app->card_y = above + (room > app->card_height ? (room - app->card_height) / 4 : 0);
+    int y = app->card_y + head_height(app) + 12;
+    gui_widget *first = NULL;
+    if (shows_fields(app)) {
+        if (rows) {
+            int height = rows * gui_row_height(ui) + 4;
+            app->user_list = gui_list(ui, x, y, width, height, choose_user, app);
+            for (int index = 0; app->user_list && index < app->user_count; ++index)
+                gui_list_add(app->user_list, app->users[index]);
+            if (app->user_list)
+                app->user_list->selected = app->user;
+            y += height + 12;
+        }
+        if (app->mode == GR_ENROLL) {
+            app->name_entry = gui_entry(ui, x, y + LABEL_HEIGHT, width, FIELD, app->name, next_field, app);
+            y += field;
+        }
+        app->secret_field = gui_secret_field(ui, x, y + LABEL_HEIGHT, width, FIELD, &app->secret,
+                                             app->mode == GR_ENROLL ? next_field : submit, app);
+        y += field;
+        if (app->mode == GR_ENROLL) {
+            app->again_field = gui_secret_field(ui, x, y + LABEL_HEIGHT, width, FIELD, &app->again, submit, app);
+            y += field;
+        }
+        y += MESSAGE_HEIGHT;
+        gui_widget *go = gui_button(ui, x, y, width, FIELD,
+                                    app->mode == GR_ENROLL ? gui_text("Create account", "创建账户")
+                                    : app->mode == GR_LOCK ? gui_text("Unlock", "解锁") : gui_text("Log in", "登录"),
+                                    submit, app);
+        if (go)
+            go->primary = 1;
+        first = app->mode == GR_ENROLL && !app->name[0] ? app->name_entry : app->secret_field;
+    } else if (app->confirm && !app->busy) {
+        int half = (width - 12) / 2;
+        first = gui_button(ui, x, y + 8, half, FIELD, gui_text("Cancel", "取消"), power_no, app);
+        gui_widget *yes = gui_button(ui, x + half + 12, y + 8, half, FIELD,
+                                     app->confirm == SC_REBOOT ? gui_text("Restart", "重启")
+                                                               : gui_text("Shut down", "关机"), power_yes, app);
+        if (yes)
+            yes->primary = 1;
+    }
+    if (app->mode != GR_POWER && app->mode != GR_OPENING && !app->confirm) {
+        int edge = app->compact ? 16 : 32;
+        gui_widget *off = dark_button(app, app->width - edge, gui_text("Shut down", "关机"), "shutdown", shut_down);
+        if (off)
+            dark_button(app, off->x - 12, gui_text("Restart", "重启"), "restart", restart);
+        gui_widget *language = dark_button(app, app->width, gui_text("中文", "English"), NULL, switch_language);
+        if (language)
+            language->x = edge;
+    }
+    if (first)
+        gui_focus(ui, first);
+    ui->dirty = 1;
+}
+
+static void close_fonts(gui_fontset **fonts)
+{
+    if (*fonts)
+        gui_fontset_close(*fonts);
+    *fonts = NULL;
+}
+
+int gr_resize(gr_app *app, int width, int height)
+{
+    uint32_t *backdrop = realloc(app->backdrop, (size_t)width * (size_t)height * 4);
+    if (!backdrop)
+        return -1;
+    app->backdrop = backdrop;
+    app->backdrop_wallpaper = -1;
+    app->width = width;
+    app->height = height;
+    /* The full card with three fields needs about 750 lines. */
+    app->compact = height < 760;
+    close_fonts(&app->clock);
+    close_fonts(&app->date);
+    app->clock = gui_font_data_open(app->data, GUI_FACE_BOLD,
+                                    app->compact ? OK_THEME_FONT_CLOCK / 2 : OK_THEME_FONT_CLOCK);
+    app->date = gui_font_data_open(app->data, GUI_FACE_UI, app->compact ? 14 : OK_THEME_FONT_DATE);
+    if (!app->clock || !app->date)
+        return -1;
+    layout(app);
+    return 0;
+}
+
+int gr_init(gr_app *app, const gui_font_data *fonts, int width, int height, int wallpaper)
+{
+    memset(app, 0, sizeof(*app));
+    app->data = fonts;
+    app->wallpaper = wallpaper;
+    app->wanted = -1;
+    app->ui_fonts = gui_font_data_open(fonts, GUI_FACE_UI, 15);
+    app->bold = gui_font_data_open(fonts, GUI_FACE_BOLD, 15);
+    app->small = gui_font_data_open(fonts, GUI_FACE_UI, 13);
+    app->heading = gui_font_data_open(fonts, GUI_FACE_BOLD, OK_THEME_FONT_HEADING);
+    app->seal = gui_font_data_open(fonts, GUI_FACE_BOLD, 25);
+    if (!app->ui_fonts || !app->bold || !app->small || !app->heading || !app->seal)
+        return -1;
+    gui_ui_init(&app->ui, app->ui_fonts);
+    return gr_resize(app, width, height);
+}
+
+void gr_free(gr_app *app)
+{
+    clear_secrets(app);
+    gui_ui_free(&app->ui);
+    gui_fontset **sets[] = {&app->ui_fonts, &app->bold, &app->small, &app->heading, &app->clock, &app->date,
+                            &app->seal};
+    for (size_t index = 0; index < sizeof(sets) / sizeof(sets[0]); ++index)
+        close_fonts(sets[index]);
+    free(app->backdrop);
+    memset(app, 0, sizeof(*app));
+}
+
+/* ---- input ---------------------------------------------------------------------- */
+
+static void sync_fields(gr_app *app)
+{
+    if (app->name_entry)
+        snprintf(app->name, sizeof(app->name), "%s", app->name_entry->text);
+    if (app->user_list && app->user_list->selected != app->user) {
+        app->user = app->user_list->selected;
+        gui_secret_clear(&app->secret);
+        app->message = GR_NOTHING;
+    }
+}
+
+void gr_key(gr_app *app, const gui_key *key)
+{
+    int caps = (key->mods & GUI_MOD_CAPS) != 0;
+    if (caps != app->caps) {
+        app->caps = caps;
+        app->ui.dirty = 1;
+    }
+    if (!key->pressed || app->busy)
+        return;
+    if (key->sym == GUI_KEY_ESCAPE) {
+        if (app->confirm) {
+            power_no(NULL, 0, app);
+        } else {
+            clear_secrets(app);
+            app->message = GR_NOTHING;
+            app->ui.dirty = 1;
+        }
+        return;
+    }
+    size_t before = app->secret.length + app->again.length;
+    gui_ui_key(&app->ui, key);
+    /* Typing answers the complaint. */
+    if (app->message && app->secret.length + app->again.length > before)
+        app->message = GR_NOTHING;
+    sync_fields(app);
+}
+
+void gr_pointer_button(gr_app *app, int x, int y, uint32_t button, int pressed)
+{
+    if (app->busy)
+        return;
+    gui_ui_pointer_button(&app->ui, x, y, button, pressed);
+    sync_fields(app);
+}
+
+void gr_wheel(gr_app *app, int x, int y, int steps)
+{
+    gui_ui_wheel(&app->ui, x, y, steps);
+}
+
+/* ---- drawing -------------------------------------------------------------------- */
+
+static void text_at(gui_canvas *canvas, gui_fontset *fonts, int x, int y, const char *text, uint32_t rgb)
+{
+    gui_draw_text(canvas, fonts, x, y + gui_fontset_ascent(fonts), text, strlen(text), rgb);
+}
+
+static void text_centred(const gr_app *app, gui_canvas *canvas, gui_fontset *fonts, int y, const char *text,
+                         uint32_t rgb)
+{
+    text_at(canvas, fonts, (app->width - gui_text_width(fonts, text, strlen(text))) / 2, y, text, rgb);
+}
+
+static void chinese_number(char *out, size_t capacity, int value)
+{
+    static const char *const digits[] = {"", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+    int tens = value / 10;
+    snprintf(out, capacity, "%s%s%s", tens > 1 ? digits[tens % 10] : "", tens ? "十" : "", digits[value % 10]);
+}
+
+static void date_text(const struct tm *now, char *out, size_t capacity)
+{
+    static const char *const days[] = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+    static const char *const months[] = {"January", "February", "March", "April", "May", "June", "July", "August",
+                                         "September", "October", "November", "December"};
+    static const char *const week[] = {"日", "一", "二", "三", "四", "五", "六"};
+    int day = now->tm_wday >= 0 && now->tm_wday < 7 ? now->tm_wday : 0;
+    int month = now->tm_mon >= 0 && now->tm_mon < 12 ? now->tm_mon : 0;
+    if (gui_names_locale() == GUI_LOCALE_ZH) {
+        char m[24], d[24];
+        chinese_number(m, sizeof(m), month + 1);
+        chinese_number(d, sizeof(d), now->tm_mday);
+        snprintf(out, capacity, "%s月%s日 星期%s%s", m, d, week[day],
+                 gui_names_style() == GUI_NAMES_FUN ? "  宜装忙，忌较真" : "");
+    } else {
+        snprintf(out, capacity, "%s, %d %s%s", days[day], now->tm_mday, months[month],
+                 gui_names_style() == GUI_NAMES_FUN ? "  ·  Good day to look busy" : "");
+    }
+}
+
+static const char *heading_text(const gr_app *app, char *buffer, size_t capacity)
+{
+    if (app->confirm)
+        return app->confirm == SC_REBOOT ? gui_text("Restart?", "要重启吗？") : gui_text("Shut down?", "要关机吗？");
+    switch (app->mode) {
+    case GR_ENROLL: return gui_text("Create your account", "创建账户");
+    case GR_LOCK:
+        if (app->lock_user[0])
+            return app->lock_user;
+        return gui_display_name("lockscreen", "Lock Screen");
+    case GR_LOGIN:
+        if (app->user_count == 1 || app->busy)
+            return app->users[app->user];
+        break;
+    default: break;
+    }
+    snprintf(buffer, capacity, "%s", gui_display_name("greeter", "Welcome"));
+    return buffer;
+}
+
+static const char *subtitle_text(const gr_app *app)
+{
+    const int fun = gui_names_style() == GUI_NAMES_FUN;
+    if (app->confirm)
+        return gui_text("Unsaved work will be lost.", "没有保存的内容会丢失。");
+    switch (app->mode) {
+    case GR_ENROLL: return gui_text("This computer has no account yet.", "这台电脑还没有账户。");
+    case GR_LOCK: return gui_text("Locked. Enter the password to go on.", "已锁定，输入口令继续。");
+    case GR_LOGIN:
+        if (app->user_count > 1 && !app->busy)
+            return gui_text("Choose an account.", "请选择账户。");
+        return fun ? gui_text("Welcome back. Don't trust us just yet.", "欢迎回来。先别急着相信我们。")
+                   : gui_text("Welcome back.", "欢迎回来。");
+    default: return "";
+    }
+}
+
+static const char *message_text(const gr_app *app)
+{
+    switch (app->message) {
+    case GR_DENIED: return gui_text("Wrong password. Try again.", "口令不对，请再试一次。");
+    case GR_NO_SERVICE: return gui_text("The session service does not answer.", "会话服务没有回应。");
+    case GR_REFUSED: return gui_text("The session service refused this.", "会话服务拒绝了这个请求。");
+    case GR_BAD_NAME: return gui_text("Use a-z, 0-9, _ and -, starting with a letter.",
+                                      "只能用小写字母、数字、_ 和 -，以字母开头。");
+    case GR_EMPTY: return gui_text("Enter a password.", "请输入口令。");
+    case GR_MISMATCH: return gui_text("The two passwords differ.", "两次输入的口令不一样。");
+    case GR_POWER_FAILED: return gui_text("That did not work.", "没有成功。");
+    default: return "";
+    }
+}
+
+static void waiting_text(const gr_app *app, char *out, size_t capacity)
+{
+    const char *what;
+    if (app->mode == GR_POWER || app->running == SC_SHUTDOWN || app->running == SC_REBOOT)
+        what = app->running == SC_REBOOT ? gui_text("Restarting", "正在重启") : gui_text("Shutting down", "正在关机");
+    else if (app->mode == GR_OPENING)
+        what = gui_text("Opening the desktop", "正在打开桌面");
+    else if (app->mode == GR_STARTING)
+        what = gui_text("Waiting for the session service", "正在等待会话服务");
+    else if (app->running == SC_ENROLL)
+        what = gui_text("Creating the account", "正在创建账户");
+    else
+        what = gui_text("Checking the password", "正在核对口令");
+    /* A slow machine needs a while: say that it still works. */
+    if (app->busy && app->elapsed >= 2)
+        snprintf(out, capacity, gui_text("%s… %d s", "%s… %d 秒"), what, app->elapsed);
+    else
+        snprintf(out, capacity, "%s…", what);
+}
+
+static void draw_backdrop(gr_app *app, gui_canvas *canvas)
+{
+    if (app->backdrop_wallpaper != app->wallpaper) {
+        gui_canvas cached;
+        gui_canvas_init(&cached, app->backdrop, app->width, app->height, app->width);
+        gui_wallpaper_draw(&cached, app->wallpaper, NULL);
+        app->backdrop_wallpaper = app->wallpaper;
+    }
+    for (int row = 0; row < app->height; ++row)
+        memcpy(canvas->pixels + (size_t)row * (size_t)canvas->stride,
+               app->backdrop + (size_t)row * (size_t)app->width, (size_t)app->width * 4);
+}
+
+static void draw_labels(gr_app *app, gui_canvas *canvas)
+{
+    const struct {
+        const gui_widget *field;
+        const char *text;
+    } labels[] = {
+        {app->name_entry, gui_text("Name", "用户名")},
+        {app->secret_field, gui_text("Password", "口令")},
+        {app->again_field, gui_text("Password again", "再输入一次口令")},
+    };
+    for (size_t index = 0; index < sizeof(labels) / sizeof(labels[0]); ++index)
+        if (labels[index].field)
+            text_at(canvas, app->small, labels[index].field->x,
+                    labels[index].field->y - 2 - gui_fontset_line_height(app->small), labels[index].text,
+                    OK_THEME_MUTED);
+    if (app->caps && app->secret_field) {
+        const char *hint = gui_text("Caps Lock is on", "大写锁定已打开");
+        int right = app->secret_field->x + app->secret_field->width;
+        text_at(canvas, app->small, right - gui_text_width(app->small, hint, strlen(hint)),
+                app->secret_field->y - 2 - gui_fontset_line_height(app->small), hint, OK_THEME_CINNABAR);
+    }
+}
+
+void gr_draw(gr_app *app, gui_canvas *canvas)
+{
+    const int light = gui_wallpaper_light(app->wallpaper);
+    draw_backdrop(app, canvas);
+    char text[160];
+    snprintf(text, sizeof(text), "%02d:%02d", app->now.tm_hour, app->now.tm_min);
+    int y = app->compact ? 12 : 40;
+    if (shows_clock(app)) {
+        text_centred(app, canvas, app->clock, y, text, light ? OK_THEME_TEXT : OK_THEME_PAPER);
+        y += gui_fontset_line_height(app->clock) - (app->compact ? 2 : 6);
+        date_text(&app->now, text, sizeof(text));
+        text_centred(app, canvas, app->date, y, text, light ? OK_THEME_MUTED : OK_THEME_NOTE_TEXT);
+    }
+
+    const int x = card_x(app), width = card_width(app);
+    gui_box_shadow(canvas, x, app->card_y, width, app->card_height, OK_THEME_RADIUS_CARD, OK_THEME_SHADOW_CARD,
+                   OK_THEME_SHADOW);
+    gui_box(canvas, x, app->card_y, width, app->card_height, OK_THEME_RADIUS_CARD, OK_THEME_PAPER, OK_THEME_INK,
+            OK_THEME_BORDER_WINDOW);
+    y = app->card_y + 12;
+    if (!app->compact) {
+        const int size = OK_THEME_SEAL_CARD, left = (app->width - size) / 2;
+        y = app->card_y + PAD;
+        gui_fill_round(canvas, left, y, size, size, OK_THEME_RADIUS_CARD, OK_THEME_CINNABAR);
+        gui_box(canvas, left + 5, y + 5, size - 10, size - 10, 6, OK_THEME_CINNABAR, OK_THEME_PAPER, 1);
+        gui_seal(canvas, app->seal, left, y, size, "哄蒙", OK_THEME_PAPER);
+        y += size + 12;
+    }
+    char heading[64];
+    text_centred(app, canvas, app->heading, y, heading_text(app, heading, sizeof(heading)), OK_THEME_TEXT);
+    text_centred(app, canvas, app->ui_fonts, y + 36, subtitle_text(app), OK_THEME_MUTED);
+
+    const int body = app->card_y + head_height(app) + 12;
+    if (shows_fields(app)) {
+        draw_labels(app, canvas);
+        const gui_widget *last = app->again_field ? app->again_field : app->secret_field;
+        text_centred(app, canvas, app->small, last->y + FIELD + 7, message_text(app), OK_THEME_CINNABAR);
+    } else if (!app->confirm || app->busy) {
+        text_centred(app, canvas, app->small, body - 8, message_text(app), OK_THEME_CINNABAR);
+        waiting_text(app, text, sizeof(text));
+        text_centred(app, canvas, app->ui_fonts, body + 14, text, OK_THEME_TEXT);
+        /* Five seals; one is inked each second. */
+        for (int index = 0; index < 5; ++index)
+            gui_fill_round(canvas, app->width / 2 - 46 + index * 20, body + 44, 12, 12, 3,
+                           app->busy && index == app->elapsed % 5 ? OK_THEME_CINNABAR : OK_THEME_AGED_LINE);
+    }
+    gui_ui_draw(&app->ui, canvas);
+}
+
+/* ---- markers -------------------------------------------------------------------- */
+
+int gr_filled(const gr_app *app)
+{
+    return (app->secret_field && app->secret.length) || (app->again_field && app->again.length);
+}
+
+void gr_describe(const gr_app *app, char *out, size_t capacity)
+{
+    int pressed = -1;
+    for (int index = 0; index < app->ui.count; ++index)
+        if (app->ui.widgets[index].pressed)
+            pressed = index;
+    snprintf(out, capacity,
+             "mode=%s message=%s confirm=%d busy=%d running=%d elapsed=%d caps=%d user=%d users=%d focus=%d pressed=%d "
+             "locale=%d style=%d wallpaper=%d time=%d-%d-%d-%d-%d",
+             mode_names[app->mode], message_names[app->message], app->confirm, app->busy, (int)app->running,
+             app->elapsed, app->caps, app->user, app->user_count, app->ui.focus, pressed, (int)gui_names_locale(),
+             (int)gui_names_style(), app->wallpaper, app->now.tm_mon, app->now.tm_mday, app->now.tm_wday,
+             app->now.tm_hour, app->now.tm_min);
+}
+
+int gr_restore(gr_app *app, const char *line)
+{
+    char mode[16], message[16];
+    int running, focus, pressed, locale, style, users;
+    struct tm now = {0};
+    if (sscanf(line,
+               "mode=%15s message=%15s confirm=%d busy=%d running=%d elapsed=%d caps=%d user=%d users=%d focus=%d "
+               "pressed=%d locale=%d style=%d wallpaper=%d time=%d-%d-%d-%d-%d",
+               mode, message, &app->confirm, &app->busy, &running, &app->elapsed, &app->caps, &app->user, &users,
+               &focus, &pressed, &locale, &style, &app->wallpaper, &now.tm_mon, &now.tm_mday, &now.tm_wday,
+               &now.tm_hour, &now.tm_min) != 19)
+        return -1;
+    int found = 0;
+    for (int index = 0; index < GR_MODES; ++index)
+        if (!strcmp(mode, mode_names[index]))
+            app->mode = (enum gr_mode)index, found |= 1;
+    for (int index = 0; index < GR_MESSAGES; ++index)
+        if (!strcmp(message, message_names[index]))
+            app->message = (enum gr_message)index, found |= 2;
+    if (found != 3 || users != app->user_count || app->user < 0 || (users && app->user >= users))
+        return -1;
+    app->running = (enum sc_request)running;
+    app->now = now;
+    gui_names_configure(style == GUI_NAMES_PLAIN ? GUI_NAMES_PLAIN : GUI_NAMES_FUN,
+                        locale == GUI_LOCALE_ZH ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
+    layout(app);
+    if (focus >= app->ui.count || pressed >= app->ui.count)
+        return -1;
+    app->ui.focus = focus;
+    if (pressed >= 0)
+        app->ui.widgets[pressed].pressed = 1;
+    return 0;
+}

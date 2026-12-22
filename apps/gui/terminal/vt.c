@@ -52,6 +52,7 @@ static void reset_state(vt *term)
     term->cursor_visible = 1;
     term->app_cursor = 0;
     term->insert_mode = 0;
+    term->bracketed_paste = 0;
     term->state = GROUND;
     gui_utf8_reset(&term->utf8);
     reset_tabs(term);
@@ -118,6 +119,7 @@ static void push_history(vt *term, int row)
     } else {
         ++term->history_count;
     }
+    ++term->history_total;
     memcpy(term->history + (size_t)slot * (size_t)term->cols, row_of(term, row), (size_t)term->cols * sizeof(vt_cell));
 }
 
@@ -211,6 +213,7 @@ static void print(vt *term, uint32_t codepoint)
     if (width <= 0)
         return; /* combining marks and controls are not stored (a later increment) */
     if (term->wrap_pending && term->autowrap) {
+        row_of(term, term->y)[term->cols - 1].attrs |= VT_WRAPPED;
         term->x = 0;
         linefeed(term);
     }
@@ -219,6 +222,7 @@ static void print(vt *term, uint32_t codepoint)
         if (!term->autowrap)
             return;
         clear_cells(term, term->y, term->x, term->cols);
+        row_of(term, term->y)[term->cols - 1].attrs = VT_WRAPPED | VT_WRAP_PAD;
         term->x = 0;
         linefeed(term);
     }
@@ -362,6 +366,7 @@ static void set_mode(vt *term, int on)
             case 25: term->cursor_visible = on; break;
             case 47: case 1047: use_alternate(term, on, 0); break;
             case 1049: use_alternate(term, on, 1); break;
+            case 2004: term->bracketed_paste = on; break;
             default: break;
             }
         } else if (!term->private_marker && value == 4) {
@@ -643,6 +648,18 @@ const vt_cell *vt_view_cell(const vt *term, int view, int row, int col)
         return term->history + (size_t)slot * (size_t)term->cols + col;
     }
     return term->screen + (size_t)(line - term->history_count) * (size_t)term->cols + col;
+}
+
+const vt_cell *vt_line(const vt *term, long long line)
+{
+    long long screen = (long long)term->history_total, first = screen - term->history_count;
+    if (line < first || line >= screen + term->rows)
+        return NULL;
+    if (line < screen) {
+        int slot = (int)((term->history_head + (line - first)) % VT_SCROLLBACK);
+        return term->history + (size_t)slot * (size_t)term->cols;
+    }
+    return term->screen + (size_t)(line - screen) * (size_t)term->cols;
 }
 
 size_t vt_row_text(const vt *term, int view, int row, char *out, size_t capacity, int *wide, int wide_capacity,

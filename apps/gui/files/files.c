@@ -305,6 +305,9 @@ void files_key(files_app *app, const gui_key *key)
         default: break;
         }
     }
+    /* A held Delete must not confirm itself, a held Backspace not climb to /. */
+    if (key->pressed == 2 && focused == app->list && (key->sym == GUI_KEY_DELETE || key->sym == GUI_KEY_BACKSPACE))
+        return;
     switch (key->sym) {
     case GUI_KEY_F2: to_name(app, 1); return;
     case GUI_KEY_F5: to_name(app, 0); return;
@@ -340,6 +343,10 @@ void files_pointer_button(files_app *app, int x, int y, unsigned button, int pre
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
     sync_name(app);
 }
+
+void files_pointer_motion(files_app *app, int x, int y) { gui_ui_pointer_motion(&app->ui, x, y); }
+
+void files_paste(files_app *app, const char *text, size_t length) { gui_ui_paste(&app->ui, text, length); }
 
 void files_wheel(files_app *app, int x, int y, int steps)
 {

@@ -7,7 +7,10 @@
  * BusyBox shell) as a session leader with the slave as its controlling
  * terminal and the window's size in TIOCSWINSZ, feeds the master's output
  * through the VT model (vt.c) and draws the grid (view.c). Keys go to the
- * master in xterm encoding; Shift+PageUp/PageDown scroll the scrollback.
+ * master in xterm encoding; Shift+PageUp/PageDown and the wheel scroll the
+ * scrollback. The mouse selects text (double click: a word, triple: a
+ * line), Ctrl+Shift+C copies it and Ctrl+Shift+V pastes, bracketed when the
+ * program asked for that (Ctrl+Insert and Shift+Insert do the same).
  * The terminal exits with status 0 when the program's side of the PTY
  * closes.
  *
@@ -15,10 +18,12 @@
  * tests/desktop/reference.c, replay them):
  *   OK_TERM ready cols=C rows=R font=PX cell=WxH window=WxH pid=P program=PATH pty=PATH title=HEX
  *   OK_TERM pty offset=O hex=...          every chunk read from the master
- *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F digest=0x...
- *                                         a presented frame and the bytes it shows
+ *   OK_TERM frame=N consumed=B view=V cursor=X,Y focus=F select=L,C-L,C|- digest=0x...
+ *                                         a presented frame, the bytes and the selection it shows
  *   OK_TERM row=R text=HEX wide=C,C|-     rows that changed in that frame
  *   OK_TERM key=CODE mods=M bytes=N       a key sent to the master
+ *   OK_TERM copy bytes=N fnv=0x... result=E
+ *   OK_TERM paste bytes=N fnv=0x... sent=N bracketed=B | paste error=E
  *   OK_TERM child=exited status=S
  *   OK_TERM fail=STEP errno=E
  */
@@ -36,9 +41,13 @@
 #include <unistd.h>
 
 #include "gui.h"
+#include "select.h"
 #include "view.h"
 #include "vt.h"
 
+/* Bytes waiting for a program that does not read its terminal: a paste and
+ * some typing; more is refused. */
+#define QUEUE_LIMIT (2u * GUI_PASTE_LIMIT)
 #define ROW_TEXT (VT_MAX_COLS * 4 + 1)
 
 struct terminal {
@@ -50,10 +59,16 @@ struct terminal {
     int master;
     pid_t child;
     int scrollback, font_size;
+    term_select select;
+    /* output for the PTY that it has not taken yet */
+    char *queue;
+    size_t queue_length, queue_done, queue_capacity;
+    int queue_watched;
     const char *default_title; /* the registry's name for "terminal" */
     /* the frame being presented: what draw() showed */
     unsigned long long drawn_bytes;
     int drawn_view, drawn_x, drawn_y, drawn_focus;
+    term_select drawn_select;
     char (*drawn_rows)[ROW_TEXT];
     char *row_report;
     size_t row_report_length;
@@ -91,7 +106,9 @@ static void append_report(struct terminal *terminal, const char *line)
 static void draw(void *user, gui_canvas *canvas)
 {
     struct terminal *terminal = user;
-    term_view_draw(&terminal->view, &terminal->term, terminal->scrollback, canvas, document_of(terminal));
+    term_view_draw(&terminal->view, &terminal->term, terminal->scrollback, &terminal->select, canvas,
+                   document_of(terminal));
+    terminal->drawn_select = terminal->select;
     terminal->drawn_focus = terminal->chrome.focused;
     terminal->drawn_bytes = terminal->term.bytes;
     terminal->drawn_view = terminal->scrollback;
@@ -119,9 +136,13 @@ static void draw(void *user, gui_canvas *canvas)
 static void presented(void *user, unsigned frame, uint32_t digest)
 {
     struct terminal *terminal = user;
-    gui_report("OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d digest=0x%08x\n", frame,
+    char select[96] = "-";
+    if (!term_select_empty(&terminal->drawn_select))
+        snprintf(select, sizeof(select), "%lld,%d-%lld,%d", terminal->drawn_select.from.line,
+                 terminal->drawn_select.from.col, terminal->drawn_select.to.line, terminal->drawn_select.to.col);
+    gui_report("OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x\n", frame,
                terminal->drawn_bytes, terminal->drawn_view, terminal->drawn_x, terminal->drawn_y,
-               terminal->drawn_focus, digest);
+               terminal->drawn_focus, select, digest);
     if (terminal->row_report_length) {
         /* One write per row line. */
         char *line = terminal->row_report;
@@ -138,24 +159,115 @@ static void presented(void *user, unsigned frame, uint32_t digest)
     }
 }
 
-static void send_bytes(struct terminal *terminal, const char *data, size_t length)
+/* Writes what the PTY takes and watches it for the rest. The window never
+ * waits: a program that does not read must not stop its output, the drawing
+ * or the clipboard. */
+static void flush_queue(struct terminal *terminal)
 {
-    while (length) {
-        ssize_t wrote = write(terminal->master, data, length);
+    while (terminal->queue_done < terminal->queue_length) {
+        ssize_t wrote = write(terminal->master, terminal->queue + terminal->queue_done,
+                              terminal->queue_length - terminal->queue_done);
+        if (wrote < 0 && errno == EINTR)
+            continue;
+        if (wrote < 0 && errno == EAGAIN)
+            break;
         if (wrote < 0) {
-            if (errno == EINTR)
-                continue;
-            if (errno == EAGAIN) {
-                struct pollfd fd = {.fd = terminal->master, .events = POLLOUT};
-                poll(&fd, 1, 100);
-                continue;
-            }
             fail("pty-write");
-            return;
+            terminal->queue_done = terminal->queue_length;
+            break;
         }
-        data += wrote;
-        length -= (size_t)wrote;
+        terminal->queue_done += (size_t)wrote;
     }
+    int waiting = terminal->queue_done < terminal->queue_length;
+    if (!waiting)
+        terminal->queue_done = terminal->queue_length = 0;
+    if (waiting != terminal->queue_watched) {
+        terminal->queue_watched = waiting;
+        gui_window_unwatch(terminal->window, terminal->master);
+        gui_window_watch(terminal->window, terminal->master, (short)(waiting ? POLLIN | POLLOUT : POLLIN));
+    }
+}
+
+/* Returns 0 when all of it is on its way, else -1 and nothing is. */
+static int send_bytes(struct terminal *terminal, const char *data, size_t length)
+{
+    if (terminal->queue_done) {
+        memmove(terminal->queue, terminal->queue + terminal->queue_done,
+                terminal->queue_length - terminal->queue_done);
+        terminal->queue_length -= terminal->queue_done;
+        terminal->queue_done = 0;
+    }
+    if (length > QUEUE_LIMIT || terminal->queue_length + length > QUEUE_LIMIT)
+        return -1;
+    if (terminal->queue_length + length > terminal->queue_capacity) {
+        size_t grown = terminal->queue_length + length + 256;
+        char *next = realloc(terminal->queue, grown);
+        if (!next)
+            return -1;
+        terminal->queue = next;
+        terminal->queue_capacity = grown;
+    }
+    memcpy(terminal->queue + terminal->queue_length, data, length);
+    terminal->queue_length += length;
+    flush_queue(terminal);
+    return 0;
+}
+
+static void scroll_view(struct terminal *terminal, int view)
+{
+    if (view > terminal->term.history_count)
+        view = terminal->term.history_count;
+    if (view < 0)
+        view = 0;
+    if (view != terminal->scrollback) {
+        terminal->scrollback = view;
+        gui_window_redraw(terminal->window);
+    }
+}
+
+static void copy_selection(struct terminal *terminal)
+{
+    size_t length;
+    char *text = term_select_text(&terminal->select, &terminal->term, &length);
+    if (!text)
+        return;
+    int error = gui_window_copy(terminal->window, text, length) ? errno : 0;
+    gui_report("OK_TERM copy bytes=%lu fnv=0x%08x result=%d\n", (unsigned long)length, gui_fnv1a(text, length), error);
+    free(text);
+}
+
+static void paste(void *user, const char *text, size_t length, int error)
+{
+    struct terminal *terminal = user;
+    if (error) {
+        gui_report("OK_TERM paste error=%d\n", error);
+        return;
+    }
+    size_t sent;
+    int bracketed = terminal->term.bracketed_paste;
+    char *bytes = term_paste_bytes(text, length, bracketed, &sent);
+    scroll_view(terminal, 0);
+    if (!bytes || send_bytes(terminal, bytes, sent))
+        gui_report("OK_TERM paste error=%d\n", bytes ? EAGAIN : ENOMEM);
+    else
+        gui_report("OK_TERM paste bytes=%lu fnv=0x%08x sent=%lu bracketed=%d\n", (unsigned long)length,
+                   gui_fnv1a(text, length), (unsigned long)sent, bracketed);
+    free(bytes);
+}
+
+/* Ctrl+Shift+C and V (Ctrl+C belongs to the program), Ctrl+Insert, Shift+Insert. */
+static int clipboard_key(struct terminal *terminal, const gui_key *key)
+{
+    unsigned mods = key->mods & (GUI_MOD_SHIFT | GUI_MOD_CTRL | GUI_MOD_ALT);
+    char letter = key->sym == GUI_KEY_CHAR && mods == (GUI_MOD_SHIFT | GUI_MOD_CTRL) ? key->utf8[0] : 0;
+    int insert = key->sym == GUI_KEY_INSERT;
+    if (letter == 'c' || letter == 'C' || (insert && mods == GUI_MOD_CTRL))
+        copy_selection(terminal);
+    else if (letter == 'v' || letter == 'V' || (insert && mods == GUI_MOD_SHIFT))
+        gui_window_paste(terminal->window);
+    else
+        return 0;
+    return 1;
 }
 
 static void key(void *user, const gui_key *key_event)
@@ -166,23 +278,16 @@ static void key(void *user, const gui_key *key_event)
     if ((key_event->mods & GUI_MOD_SHIFT) &&
         (key_event->sym == GUI_KEY_PAGE_UP || key_event->sym == GUI_KEY_PAGE_DOWN)) {
         int step = terminal->term.rows / 2;
-        int view = terminal->scrollback + (key_event->sym == GUI_KEY_PAGE_UP ? step : -step);
-        if (view > terminal->term.history_count)
-            view = terminal->term.history_count;
-        if (view < 0)
-            view = 0;
-        terminal->scrollback = view;
-        gui_window_redraw(terminal->window);
+        scroll_view(terminal, terminal->scrollback + (key_event->sym == GUI_KEY_PAGE_UP ? step : -step));
         return;
     }
+    if (clipboard_key(terminal, key_event))
+        return;
     char bytes[16];
     size_t length = vt_key_bytes(key_event, terminal->term.app_cursor, bytes);
     if (!length)
         return;
-    if (terminal->scrollback) {
-        terminal->scrollback = 0;
-        gui_window_redraw(terminal->window);
-    }
+    scroll_view(terminal, 0);
     gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
     send_bytes(terminal, bytes, length);
 }
@@ -204,6 +309,8 @@ static void ready(void *user, int fd, short revents)
     struct terminal *terminal = user;
     if (fd != terminal->master)
         return;
+    if (revents & POLLOUT)
+        flush_queue(terminal);
     if (revents & POLLIN) {
         uint8_t data[512];
         char hex[2 * sizeof(data) + 1];
@@ -211,7 +318,12 @@ static void ready(void *user, int fd, short revents)
         if (got > 0) {
             gui_hex(hex, data, (size_t)got);
             gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
+            unsigned long long scrolled = terminal->term.history_total;
             vt_write(&terminal->term, data, (size_t)got);
+            term_select_check(&terminal->select, &terminal->term);
+            /* A view into the scrollback stays on its lines. */
+            if (terminal->scrollback)
+                scroll_view(terminal, terminal->scrollback + (int)(terminal->term.history_total - scrolled));
             char reply[128];
             size_t length = vt_take_response(&terminal->term, reply, sizeof(reply));
             if (length)
@@ -240,17 +352,52 @@ static void focus(void *user, int focused)
 static void close_request(void *user);
 
 /* The title bar's squares: close asks the shell to hang up, minimise asks
- * the compositor. */
+ * the compositor. On the text, a press starts a selection. */
 static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
 {
     struct terminal *terminal = user;
-    if (button != 0x110u || !pressed)
+    if (button != 0x110u)
         return;
+    if (!pressed) {
+        if (terminal->select.dragging) {
+            term_select_release(&terminal->select, &terminal->term);
+            gui_window_redraw(terminal->window);
+        }
+        return;
+    }
     switch (gui_chrome_hit(terminal->view.width, x, y)) {
-    case GUI_CHROME_CLOSE: close_request(user); break;
-    case GUI_CHROME_MINIMIZE: gui_window_minimize(terminal->window); break;
+    case GUI_CHROME_CLOSE: close_request(user); return;
+    case GUI_CHROME_MINIMIZE: gui_window_minimize(terminal->window); return;
+    case GUI_CHROME_TITLE: return;
     default: break;
     }
+    int row, cell, edge;
+    term_view_cell(&terminal->view, x, y, &row, &cell, &edge);
+    term_select_press(&terminal->select, &terminal->term, terminal->scrollback, row, cell, edge, pressed);
+    gui_window_redraw(terminal->window);
+}
+
+static void pointer_motion(void *user, int x, int y)
+{
+    struct terminal *terminal = user;
+    if (!terminal->select.dragging)
+        return;
+    int row, cell, edge;
+    term_view_cell(&terminal->view, x, y, &row, &cell, &edge);
+    /* Beyond the first or last row the view follows, a line per motion. */
+    if (row < 0)
+        scroll_view(terminal, terminal->scrollback + 1);
+    else if (row >= terminal->term.rows)
+        scroll_view(terminal, terminal->scrollback - 1);
+    term_select_drag(&terminal->select, &terminal->term, terminal->scrollback, row, cell, edge);
+    gui_window_redraw(terminal->window);
+}
+
+static void wheel(void *user, int x, int y, int steps)
+{
+    (void)x, (void)y;
+    struct terminal *terminal = user;
+    scroll_view(terminal, terminal->scrollback - 3 * steps);
 }
 
 static void close_request(void *user)
@@ -356,7 +503,8 @@ int main(int argc, char **argv)
     if (!terminal.drawn_rows)
         return fail("memory");
     gui_window_handlers handlers = {.draw = draw, .key = key, .ready = ready, .presented = presented,
-                                    .close = close_request, .focus = focus, .pointer_button = pointer_button};
+                                    .close = close_request, .focus = focus, .pointer_button = pointer_button,
+                                    .pointer_motion = pointer_motion, .wheel = wheel, .paste = paste};
     terminal.window = gui_window_open(terminal.default_title, "org.obfuscationos.terminal", terminal.view.width,
                                       terminal.view.height, &handlers, &terminal);
     if (!terminal.window)
@@ -376,6 +524,7 @@ int main(int argc, char **argv)
     gui_fontset_close(terminal.mono);
     free(terminal.drawn_rows);
     free(terminal.row_report);
+    free(terminal.queue);
     gui_report("OK_TERM exit=%d\n", status);
     return status;
 }

@@ -3,30 +3,30 @@
  * keyboard and pointer, frame callbacks, and a poll loop that also watches
  * application descriptors (a PTY master, a file). A frame is drawn only
  * when a redraw was requested and the previous frame's callback completed,
- * so the client draws at most one frame per compositor vblank.
+ * so the client draws at most one frame per compositor vblank. The clipboard's
+ * transfers (clipboard.c) run in the same loop.
  */
 #define _GNU_SOURCE
+#include "clipboard.h"
 #include "gui.h"
 
 #include <errno.h>
-#include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <time.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/mman.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
+#include "wayland.h"
 #include "xdg-shell-client-protocol.h"
 
 #define MAX_WATCHED 8
-
-struct shm_buffer {
-    struct wl_buffer *buffer;
-    uint32_t *pixels;
-    int busy;
-};
+#define BTN_LEFT 0x110u
+/* A press this soon after the last and this near it counts further. */
+#define CLICK_MS 400
+#define CLICK_DISTANCE 4
 
 struct gui_window {
     struct wl_display *display;
@@ -42,9 +42,7 @@ struct gui_window {
     struct wl_callback *frame_callback; /* the frame callback not yet done */
     struct xdg_surface *xdg_surface;
     struct xdg_toplevel *toplevel;
-    void *pool_data;
-    size_t pool_size;
-    struct shm_buffer buffers[2];
+    struct gui_shm pool;
     int width, height;
     int configured, redraw, frame_due, quit, status;
     int timer_ms;
@@ -52,52 +50,17 @@ struct gui_window {
     unsigned frames;
     uint32_t pending_digest;
     uint32_t mods;
+    gui_repeat repeat;
     int pointer_x, pointer_y;
+    int left_down;
+    int clicks, click_x, click_y;
+    uint32_t click_time, click_button;
+    struct gui_clip *clip;
     struct pollfd watched[MAX_WATCHED];
     int watched_count;
     gui_window_handlers handlers;
     void *user;
 };
-
-/* wl_buffer */
-
-static void buffer_release(void *data, struct wl_buffer *buffer)
-{
-    (void)buffer;
-    ((struct shm_buffer *)data)->busy = 0;
-}
-
-static const struct wl_buffer_listener buffer_listener = {.release = buffer_release};
-
-static int create_buffers(gui_window *window)
-{
-    size_t stride = (size_t)window->width * 4, size = stride * (size_t)window->height;
-    window->pool_size = (size * 2 + 4095u) & ~(size_t)4095u;
-    int fd = memfd_create("okgui-shm", MFD_CLOEXEC | MFD_ALLOW_SEALING);
-    if (fd < 0)
-        return -1;
-    if (ftruncate(fd, (off_t)window->pool_size) != 0 || fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW) != 0) {
-        close(fd);
-        return -1;
-    }
-    window->pool_data = mmap(NULL, window->pool_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    if (window->pool_data == MAP_FAILED) {
-        window->pool_data = NULL;
-        close(fd);
-        return -1;
-    }
-    struct wl_shm_pool *pool = wl_shm_create_pool(window->shm, fd, (int32_t)window->pool_size);
-    for (int index = 0; index < 2; ++index) {
-        struct shm_buffer *buffer = &window->buffers[index];
-        buffer->pixels = (uint32_t *)window->pool_data + (size / 4) * (size_t)index;
-        buffer->buffer = wl_shm_pool_create_buffer(pool, (int32_t)(size * (size_t)index), window->width,
-                                                   window->height, (int32_t)stride, WL_SHM_FORMAT_XRGB8888);
-        wl_buffer_add_listener(buffer->buffer, &buffer_listener, buffer);
-    }
-    wl_shm_pool_destroy(pool);
-    close(fd);
-    return 0;
-}
 
 /* frames */
 
@@ -117,8 +80,7 @@ static const struct wl_callback_listener frame_listener = {.done = frame_done};
 
 static void draw_frame(gui_window *window)
 {
-    struct shm_buffer *buffer = !window->buffers[0].busy ? &window->buffers[0]
-                                : !window->buffers[1].busy ? &window->buffers[1] : NULL;
+    struct gui_shm_buffer *buffer = gui_shm_idle(&window->pool);
     if (!buffer)
         return; /* a release will arrive; the redraw stays pending */
     gui_canvas canvas;
@@ -203,8 +165,9 @@ static void keyboard_keymap(void *data, struct wl_keyboard *keyboard, uint32_t f
 static void keyboard_enter(void *data, struct wl_keyboard *keyboard, uint32_t serial, struct wl_surface *surface,
                            struct wl_array *keys)
 {
-    (void)keyboard, (void)serial, (void)surface, (void)keys;
+    (void)keyboard, (void)surface, (void)keys;
     gui_window *window = data;
+    gui_clip_serial(window->clip, serial);
     if (window->handlers.focus)
         window->handlers.focus(window->user, 1);
 }
@@ -214,6 +177,7 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
     (void)keyboard, (void)serial, (void)surface;
     gui_window *window = data;
     window->mods = 0;
+    gui_repeat_stop(&window->repeat);
     if (window->handlers.focus)
         window->handlers.focus(window->user, 0);
 }
@@ -221,10 +185,12 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard, uint32_t se
 static void keyboard_key(void *data, struct wl_keyboard *keyboard, uint32_t serial, uint32_t time, uint32_t key,
                          uint32_t state)
 {
-    (void)keyboard, (void)serial, (void)time;
+    (void)keyboard, (void)time;
     gui_window *window = data;
+    gui_clip_serial(window->clip, serial);
     gui_key translated;
     gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
+    gui_repeat_key(&window->repeat, &translated, gui_now_ms());
     if (window->handlers.key)
         window->handlers.key(window->user, &translated);
 }
@@ -240,7 +206,8 @@ static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard, uint32_
 
 static void keyboard_repeat_info(void *data, struct wl_keyboard *keyboard, int32_t rate, int32_t delay)
 {
-    (void)data, (void)keyboard, (void)rate, (void)delay;
+    (void)keyboard;
+    gui_repeat_configure(&((gui_window *)data)->repeat, rate, delay);
 }
 
 static const struct wl_keyboard_listener keyboard_listener = {
@@ -265,7 +232,30 @@ static void pointer_enter(void *data, struct wl_pointer *pointer, uint32_t seria
 
 static void pointer_leave(void *data, struct wl_pointer *pointer, uint32_t serial, struct wl_surface *surface)
 {
-    (void)data, (void)pointer, (void)serial, (void)surface;
+    (void)pointer, (void)serial, (void)surface;
+    gui_window *window = data;
+    /* The compositor took the pointer from a held button (a window move):
+     * the application still sees the drag end. */
+    if (window->left_down) {
+        window->left_down = 0;
+        if (window->handlers.pointer_button)
+            window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, BTN_LEFT, 0);
+    }
+}
+
+static int near(int a, int b) { return a - b <= CLICK_DISTANCE && b - a <= CLICK_DISTANCE; }
+
+/* 1, then 2 and 3 for presses that follow at once in the same place. */
+static int count_click(gui_window *window, uint32_t button, uint32_t time)
+{
+    int again = window->clicks && button == window->click_button && time - window->click_time <= CLICK_MS &&
+                near(window->pointer_x, window->click_x) && near(window->pointer_y, window->click_y);
+    window->clicks = again && window->clicks < 3 ? window->clicks + 1 : 1;
+    window->click_button = button;
+    window->click_time = time;
+    window->click_x = window->pointer_x;
+    window->click_y = window->pointer_y;
+    return window->clicks;
 }
 
 static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y)
@@ -281,11 +271,21 @@ static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time
 static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, uint32_t time, uint32_t button,
                            uint32_t state)
 {
-    (void)pointer, (void)serial, (void)time;
+    (void)pointer;
     gui_window *window = data;
+    gui_clip_serial(window->clip, serial);
+    int pressed = state == WL_POINTER_BUTTON_STATE_PRESSED ? count_click(window, button, time) : 0;
+    /* The title bar moves the window: the compositor takes the pointer until
+     * the release, so the application sees nothing of it. */
+    if (button == BTN_LEFT && pressed && window->toplevel &&
+        gui_chrome_hit(window->width, window->pointer_x, window->pointer_y) == GUI_CHROME_TITLE) {
+        xdg_toplevel_move(window->toplevel, window->seat, serial);
+        return;
+    }
+    if (button == BTN_LEFT)
+        window->left_down = pressed != 0;
     if (window->handlers.pointer_button)
-        window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button,
-                                        state == WL_POINTER_BUTTON_STATE_PRESSED);
+        window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button, pressed);
 }
 
 static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time, uint32_t axis, wl_fixed_t value)
@@ -361,6 +361,8 @@ static void registry_global(void *data, struct wl_registry *registry, uint32_t n
         window->seat_version = at_most(version, 5);
         window->seat = wl_registry_bind(registry, name, &wl_seat_interface, window->seat_version);
         wl_seat_add_listener(window->seat, &seat_listener, window);
+    } else if (!strcmp(interface, wl_data_device_manager_interface.name)) {
+        gui_clip_bind(window->clip, registry, name, version);
     }
 }
 
@@ -373,6 +375,28 @@ static const struct wl_registry_listener registry_listener = {
     .global = registry_global,
     .global_remove = registry_global_remove,
 };
+
+static void clip_paste(void *context, const char *text, size_t length, int error)
+{
+    gui_window *window = context;
+    if (window->handlers.paste)
+        window->handlers.paste(window->user, text, length, error);
+}
+
+int gui_window_copy(gui_window *window, const char *text, size_t length)
+{
+    return gui_clip_copy(window->clip, text, length);
+}
+
+void gui_window_paste(gui_window *window) { gui_clip_paste(window->clip); }
+
+static void widget_copy(void *context, const char *text, size_t length) { gui_window_copy(context, text, length); }
+static void widget_paste(void *context) { gui_window_paste(context); }
+
+gui_clipboard gui_window_clipboard(gui_window *window)
+{
+    return (gui_clipboard){.copy = widget_copy, .paste = widget_paste, .context = window};
+}
 
 gui_window *gui_window_open(const char *title, const char *app_id, int width, int height,
                             const gui_window_handlers *handlers, void *user)
@@ -388,6 +412,13 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
     window->height = height;
     window->handlers = *handlers;
     window->user = user;
+    window->clip = gui_clip_new(clip_paste, window);
+    if (!window->clip)
+        goto fail;
+    /* A client may close its pipe before we wrote all of a paste. */
+    struct sigaction pipe_action;
+    if (sigaction(SIGPIPE, NULL, &pipe_action) == 0 && pipe_action.sa_handler == SIG_DFL)
+        signal(SIGPIPE, SIG_IGN);
     window->display = wl_display_connect(NULL);
     if (!window->display)
         goto fail;
@@ -399,6 +430,7 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
         errno = ENOENT;
         goto fail;
     }
+    gui_clip_seat(window->clip, window->seat);
     window->surface = wl_compositor_create_surface(window->compositor);
     window->xdg_surface = xdg_wm_base_get_xdg_surface(window->wm_base, window->surface);
     xdg_surface_add_listener(window->xdg_surface, &xdg_surface_listener, window);
@@ -410,7 +442,7 @@ gui_window *gui_window_open(const char *title, const char *app_id, int width, in
     while (!window->configured)
         if (wl_display_dispatch(window->display) < 0)
             goto fail;
-    if (create_buffers(window))
+    if (gui_shm_create(&window->pool, window->shm, window->width, window->height, 2, WL_SHM_FORMAT_XRGB8888))
         goto fail;
     return window;
 fail: {
@@ -485,7 +517,7 @@ int gui_window_run(gui_window *window)
         while (wl_display_prepare_read(window->display) != 0)
             if (wl_display_dispatch_pending(window->display) < 0)
                 return 1;
-        struct pollfd fds[1 + MAX_WATCHED];
+        struct pollfd fds[1 + MAX_WATCHED + GUI_CLIP_POLLS];
         fds[0].fd = wl_display_get_fd(window->display);
         fds[0].events = POLLIN;
         if (wl_display_flush(window->display) < 0) {
@@ -508,7 +540,11 @@ int gui_window_run(gui_window *window)
                              (window->timer_due.tv_nsec - now.tv_nsec) / 1000000LL;
             timeout = left < 0 ? 0 : left > 60000 ? 60000 : (int)left;
         }
-        int ready = poll(fds, (nfds_t)(1 + count), timeout);
+        int repeat = gui_repeat_timeout(&window->repeat, gui_now_ms());
+        if (repeat >= 0 && (timeout < 0 || repeat < timeout))
+            timeout = repeat;
+        int clip_count = gui_clip_prepare(window->clip, fds + 1 + count, &timeout);
+        int ready = poll(fds, (nfds_t)(1 + count + clip_count), timeout);
         if (ready < 0) {
             wl_display_cancel_read(window->display);
             if (errno == EINTR)
@@ -523,6 +559,13 @@ int gui_window_run(gui_window *window)
         }
         if (wl_display_dispatch_pending(window->display) < 0)
             return 1;
+        /* After the events just read: a release that arrived ends the repeat. */
+        gui_key repeated;
+        if (!window->quit && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
+            window->handlers.key)
+            window->handlers.key(window->user, &repeated);
+        if (!window->quit)
+            gui_clip_dispatch(window->clip, fds + 1 + count, clip_count);
         for (int index = 0; index < count && !window->quit; ++index)
             if (fds[1 + index].revents && window->handlers.ready)
                 window->handlers.ready(window->user, fds[1 + index].fd, fds[1 + index].revents);
@@ -554,11 +597,7 @@ void gui_window_close(gui_window *window)
         xdg_surface_destroy(window->xdg_surface);
     if (window->surface)
         wl_surface_destroy(window->surface);
-    for (int index = 0; index < 2; ++index)
-        if (window->buffers[index].buffer)
-            wl_buffer_destroy(window->buffers[index].buffer);
-    if (window->pool_data)
-        munmap(window->pool_data, window->pool_size);
+    gui_shm_destroy(&window->pool);
     int release = window->seat_version >= 5;
     if (window->keyboard)
         release ? wl_keyboard_release(window->keyboard) : wl_keyboard_destroy(window->keyboard);
@@ -572,6 +611,7 @@ void gui_window_close(gui_window *window)
         wl_shm_destroy(window->shm);
     if (window->compositor)
         wl_compositor_destroy(window->compositor);
+    gui_clip_free(window->clip);
     if (window->registry)
         wl_registry_destroy(window->registry);
     if (window->display) {

@@ -8,7 +8,9 @@
  * which is written, fsync'ed and closed, renamed over PATH, and then the
  * directory is fsync'ed; success is reported only after all of that. Keys:
  * Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
- * unsaved changes), F10 the File menu, Tab moves the focus.
+ * unsaved changes), F10 the File menu, Tab moves the focus. The mouse and
+ * Shift with the arrows, Home, End and the page keys select; Ctrl+A, C, X, V
+ * use the clipboard; Ctrl+Z undoes, Ctrl+Y or Ctrl+Shift+Z does it again.
  *
  * Markers (scripts/test_desktop_apps.py; the hosted reference renderer
  * tests/desktop/reference.c replays the events and file results):
@@ -16,6 +18,8 @@
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
  *   OK_EDIT ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
+ *   OK_EDIT ev=N motion x=X y=Y (while selecting) | paste=HEX|- bytes=B fnv=0x... | paste-error=E
+ *   OK_EDIT copy bytes=B fnv=0x... result=E
  *   OK_EDIT frame=F events=N bytes=L fnv=0x... dirty=D focus=F digest=0x...
  *   OK_EDIT exit=0 | fail=STEP errno=E
  */
@@ -128,6 +132,43 @@ static void pointer_button(void *user, int x, int y, uint32_t button, int presse
     after_event(app);
 }
 
+static void pointer_motion(void *user, int x, int y)
+{
+    struct app *app = user;
+    if (app->ed.ui.drag < 0)
+        return; /* nothing follows the bare pointer */
+    gui_report("OK_EDIT ev=%u motion x=%d y=%d\n", ++app->events, x, y);
+    editor_pointer_motion(&app->ed, x, y);
+    after_event(app);
+}
+
+static void copy_text(void *context, const char *text, size_t length)
+{
+    struct app *app = context;
+    int error = gui_window_copy(app->window, text, length) ? errno : 0;
+    gui_report("OK_EDIT copy bytes=%lu fnv=0x%08x result=%d\n", (unsigned long)length, gui_fnv1a(text, length), error);
+}
+
+static void ask_paste(void *context) { gui_window_paste(((struct app *)context)->window); }
+
+static void paste(void *user, const char *text, size_t length, int error)
+{
+    struct app *app = user;
+    if (error) {
+        gui_report("OK_EDIT ev=%u paste-error=%d\n", ++app->events, error);
+        editor_paste_failed(&app->ed, error);
+    } else {
+        char *hex = length <= DATA_REPORT_LIMIT ? malloc(2 * length + 1) : NULL;
+        if (hex)
+            gui_hex(hex, text, length);
+        gui_report("OK_EDIT ev=%u paste=%s bytes=%lu fnv=0x%08x\n", ++app->events, hex && length ? hex : "-",
+                   (unsigned long)length, gui_fnv1a(text, length));
+        free(hex);
+        editor_paste(&app->ed, text, length);
+    }
+    after_event(app);
+}
+
 static void wheel(void *user, int x, int y, int steps)
 {
     struct app *app = user;
@@ -195,10 +236,12 @@ int main(int argc, char **argv)
         return fail("init");
     }
     gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .presented = presented, .close = close_request, .focus = focus};
+                                    .presented = presented, .close = close_request, .focus = focus,
+                                    .pointer_motion = pointer_motion, .paste = paste};
     app.window = gui_window_open(name, "org.obfuscationos.editor", width, height, &handlers, &app);
     if (!app.window)
         return fail("window");
+    app.ed.ui.clipboard = (gui_clipboard){.copy = copy_text, .paste = ask_paste, .context = &app};
     char path_hex[2 * 512 + 1], title_hex[2 * 127 + 1];
     report_path(path_hex, path);
     gui_hex(title_hex, name, strlen(name) < 127 ? strlen(name) : 127);

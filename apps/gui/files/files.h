@@ -55,6 +55,9 @@ void files_free(files_app *app);
 void files_chdir(files_app *app, const char *path);
 void files_key(files_app *app, const gui_key *key);
 void files_pointer_button(files_app *app, int x, int y, unsigned button, int pressed);
+/* The pointer while a field's text is being selected; pasted text. */
+void files_pointer_motion(files_app *app, int x, int y);
+void files_paste(files_app *app, const char *text, size_t length);
 void files_wheel(files_app *app, int x, int y, int steps);
 void files_draw(files_app *app, gui_canvas *canvas);
 /* Join a directory and a name ("/" handled); returns -1 when too long. */

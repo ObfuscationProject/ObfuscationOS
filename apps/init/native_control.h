@@ -16,6 +16,7 @@ struct native_control { int listener; struct nc_client clients[NC_CLIENTS]; };
 enum nc_children { NC_CHILDREN_UNKNOWN, NC_CHILDREN_LIVE, NC_CHILDREN_EMPTY };
 /* Enough for eight serial dependency retirements and one bounded orphan drain.
  * QUIESCE remains service-only; each power action retains this absolute deadline. */
+_Static_assert((unsigned)NC_SERVICES == (unsigned)SG_CAPACITY, "a status reply names every service");
 enum { NC_QUIESCE_MS = (SG_CAPACITY + 1) * (PID1_STOP_TERM_MS + PID1_STOP_KILL_MS) };
 struct nc_lifecycle {
     enum nc_children children;

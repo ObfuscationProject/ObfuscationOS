@@ -19,6 +19,8 @@ BACKEND = r'''
 #include "store.h"
 #include "users_store.h"
 #include "home.h"
+#include "lock.h"
+#include "register.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <setjmp.h>
@@ -72,6 +74,8 @@ static uintptr_t candidate_address;
 static int candidate_cleared;
 static jmp_buf execution;
 
+/* The account lock: every open and transaction holds it, no prompt does. */
+static int lock_held, lock_calls, lock_failure, registrations;
 int login_application_main(int, char **, char **);
 static void event(char c) { if (event_count + 1 < sizeof(events)) events[event_count++] = c; else backend_bad = 1; }
 static void check(int condition) { if (!condition) backend_bad = 1; }
@@ -94,7 +98,26 @@ void login_main_begin(int state, int recovering, unsigned flags, int store_error
  terminal_uid = terminal_gid = 0; terminal_mode = 0620;
  memset(read_kinds, 0, sizeof(read_kinds)); memset(dispositions, 0, sizeof(dispositions));
  read_kind_count = 0;
+ lock_held = lock_calls = lock_failure = registrations = 0;
 }
+void login_main_fail_lock(int call) { lock_failure = call; }
+int login_main_locks(void) { return lock_calls; }
+int login_main_locked(void) { return lock_held; }
+int login_main_registrations(void) { return registrations; }
+int ok_account_lock(struct ok_account_lock *lock, uint32_t timeout)
+{
+ check(!lock_held && lock->directory == -1 && timeout == 30000);
+ if (++lock_calls == lock_failure) { errno = ETIMEDOUT; return -1; }
+ lock_held = 1; lock->directory = 20; return 0;
+}
+void ok_account_unlock(struct ok_account_lock *lock)
+{
+ if (lock->directory < 0) return;
+ check(lock_held && lock->directory == 20); lock_held = 0; lock->directory = -1;
+}
+/* After the credentials drop and the stores' close, before the shell. */
+int ok_login_register_session(void)
+{ check(!lock_held && !store_live && !users_live && home_entered && terminal_uid == session_uid); ++registrations; return 0; }
 void login_main_console_failures(int failures) { console_failures = failures; }
 void login_main_rotation(const unsigned char *salt, const unsigned char *verifier)
 { memcpy(rotation_salt, salt, 16); memcpy(rotation_verifier, verifier, 32); }
@@ -298,7 +321,7 @@ int test_read_secret(uint32_t epoch, const char *prompt, unsigned char *buffer, 
 }
 static int read_line(uint32_t epoch, const char *prompt, unsigned char *buffer, size_t capacity, size_t *length)
 {
- event('I'); check(epoch == 17 && prompt && buffer && length);
+ event('I'); check(!lock_held && epoch == 17 && prompt && buffer && length);
  size_t prompt_size = strlen(prompt);
  check(prompt_count + prompt_size + 2 < sizeof(prompts));
  if (prompt_count + prompt_size + 2 >= sizeof(prompts)) return -1;
@@ -339,7 +362,7 @@ int test_password_derive(const void *password, size_t size, const unsigned char 
 }
 int ok_account_store_open(struct ok_account_store *store)
 {
- event('O'); *store = (struct ok_account_store){.directory = -1};
+ event('O'); check(lock_held); *store = (struct ok_account_store){.directory = -1};
  if (opening_error) { errno = opening_error; return -1; }
  store->directory = 10; store->ready = store_live = 1; store->recovering = initial_recovering;
  store->account.state = initial_state;
@@ -357,7 +380,7 @@ int ok_account_store_open(struct ok_account_store *store)
 }
 int ok_account_store_commit(struct ok_account_store *store, const struct ok_account *next)
 {
- event(next->state == OK_ACCOUNT_PENDING ? 'p' : 'a'); ++commits;
+ event(next->state == OK_ACCOUNT_PENDING ? 'p' : 'a'); ++commits; check(lock_held);
  check(store_live && store->ready && !store->recovering);
  check(!strcmp(next->name, "chosen_admin") && !memcmp(next->verifier, expected, 32));
  check((store->account.state == 0 && next->state == 1) || (store->account.state == 1 && next->state == 2));
@@ -368,14 +391,14 @@ int ok_account_store_commit(struct ok_account_store *store, const struct ok_acco
 }
 int ok_account_store_recover(struct ok_account_store *store)
 {
- event('r'); ++recoveries; check(store_live && store->ready && store->recovering);
+ event('r'); ++recoveries; check(lock_held && store_live && store->ready && store->recovering);
  check(verify_calls > 0 && !strcmp(names, "chosen_admin"));
  if (options & RECOVER_ERROR) { store->ready = 0; errno = EIO; return -2; }
  store->recovering = 0; store->observed = store->account; return 0;
 }
 int ok_account_store_rotate(struct ok_account_store *store, const struct ok_account *next)
 {
- event('R'); ++rotations;
+ event('R'); ++rotations; check(lock_held);
  check(store_live && store->ready && !store->recovering && verify_calls > 0);
  check(store->observed.state == OK_ACCOUNT_ACTIVE && store->account.state == OK_ACCOUNT_ACTIVE);
  check(next->state == OK_ACCOUNT_ACTIVE && !memcmp(next->name, store->account.name, sizeof(next->name)));
@@ -405,7 +428,7 @@ static void prepare_user(struct ok_user *user, const char *name, uint32_t uid)
 }
 int ok_users_store_open(struct ok_users_store *store,const char *administrator)
 {
- *store=(struct ok_users_store){.directory=-1};
+ check(lock_held); *store=(struct ok_users_store){.directory=-1};
  if(user_failures&USERS_OPEN_ERROR) { errno=EIO; return -1; }
  store->directory=13; store->ready=users_live=1; strcpy(store->administrator,administrator);
  if(user_mode) {
@@ -430,7 +453,7 @@ int ok_users_store_close(struct ok_users_store *store)
 }
 int ok_users_store_stage_add(struct ok_users_store *store,const struct ok_user *user)
 {
- event('T');check(users_live && store->ready && !store->recovering && verify_calls && !strcmp(names,"chosen_admin"));
+ event('T');check(lock_held && users_live && store->ready && !store->recovering && verify_calls && !strcmp(names,"chosen_admin"));
  check(user->uid==1002 && user->gid==1002 && !strcmp(user->name,"carol"));
  if(user_failures&USERS_STAGE_ERROR) {store->ready=0;errno=EIO;return -2;}
  store->change_index=store->users.count;store->users.entries[store->users.count++]=*user;
@@ -438,14 +461,14 @@ int ok_users_store_stage_add(struct ok_users_store *store,const struct ok_user *
 }
 int ok_users_store_recover(struct ok_users_store *store)
 {
- event('Y');check(users_live && store->ready && store->recovering && verify_calls);
+ event('Y');check(lock_held && users_live && store->ready && store->recovering && verify_calls);
  check(store->recovery_kind==OK_USERS_ADD ? !strcmp(names,"chosen_admin") : !strcmp(names,"alice"));
  if(user_failures&USERS_RECOVER_ERROR) {store->ready=0;errno=EIO;return -2;}
  store->recovering=0;store->observed=store->users;return 0;
 }
 int ok_users_store_rotate(struct ok_users_store *store,const struct ok_user *user)
 {
- event('U');check(users_live && store->ready && !store->recovering && verify_calls);
+ event('U');check(lock_held && users_live && store->ready && !store->recovering && verify_calls);
  check(!strcmp(names,"alice") && user->uid==1000 && user->gid==1000);
  check(!memcmp(user->salt,rotation_salt,16) && !memcmp(user->verifier,rotation_verifier,32));
  if(user_failures&USERS_ROTATE_ERROR){store->ready=0;errno=EIO;return -2;}
@@ -456,7 +479,7 @@ int ok_login_user_next_uid(const struct ok_users *users,uint32_t *uid)
 int ok_login_home_available(const struct ok_user *user)
 {event('A');check(!strcmp(user->name,"carol"));if(user_failures&USERS_AVAILABLE_ERROR){errno=EEXIST;return -1;}return 0;}
 int ok_login_home_prepare(const struct ok_user *user)
-{event('B');check(!strcmp(user->name,user_mode==2?"bob":"carol"));if(user_failures&USERS_HOME_ERROR){errno=EIO;return -1;}return 0;}
+{event('B');check(lock_held && !strcmp(user->name,user_mode==2?"bob":"carol"));if(user_failures&USERS_HOME_ERROR){errno=EIO;return -1;}return 0;}
 int ok_login_home_enter(const char *name,uint32_t uid,uint32_t gid)
 {
  event('E');check(terminal_uid==uid&&terminal_gid==gid&&terminal_mode==0620&&!session_uid&&!users_live&&!store_live&&((!strcmp(name,"alice")&&uid==1000&&gid==1000)||(!strcmp(name,"bob")&&uid==1001&&gid==1001)));
@@ -467,7 +490,7 @@ int ok_login_home_enter(const char *name,uint32_t uid,uint32_t gid)
 int test_execve(const char *path, char *const arguments[], char *const environment[])
 {
  event('X'); ++exec_calls;
- check(!store_live && !users_live && home_entered && terminal_uid == session_uid && terminal_gid == session_uid);
+ check(!lock_held && registrations == 1 && !store_live && !users_live && home_entered && terminal_uid == session_uid && terminal_gid == session_uid);
  check(terminal_sid_calls == (session_uid ? 3 : 2) && terminal_group_calls == terminal_sid_calls);
  check(!strcmp(dispositions, "HdIiQiWiRiZi"));
  check(!strcmp(path, "/bin/oksh") && !strcmp(arguments[0], path) && !arguments[1]);
@@ -552,7 +575,8 @@ class NativeLoginMainTests(unittest.TestCase):
         output = temporary / 'login-main.so'
         subprocess.run(common + ['-shared', str(application),
             str(ROOT / 'apps/login/input.c'), str(ROOT / 'apps/login/accounts.c'),
-            str(ROOT / 'apps/login/password.c'), str(ROOT / 'apps/login/users.c'), str(temporary / 'backend.c'), '-o', str(output)], check=True)
+            str(ROOT / 'apps/login/password.c'), str(ROOT / 'apps/login/users.c'),
+            str(ROOT / 'apps/login/system_users.c'), str(temporary / 'backend.c'), '-o', str(output)], check=True)
         cls.lib = ctypes.CDLL(str(output), use_errno=True)
         cls.lib.login_main_begin.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint,
                                             ctypes.c_int, ctypes.c_void_p]
@@ -573,11 +597,12 @@ class NativeLoginMainTests(unittest.TestCase):
 
     def run_login(self, state=2, recovering=False, flags=0, lines=None, store_error=0,
                   environment=None, new_password=b'new-secret', fail_write=None, user_mode=0, user_failures=0,
-                  console_failures=0):
+                  console_failures=0, lock_failure=0):
         if lines is None:
             lines = [b'chosen_admin', b'secret'] if state else [b'chosen_admin', b'secret', b'secret']
         self.lib.login_main_begin(state, int(recovering), flags, store_error, self.verifier)
         self.lib.login_main_console_failures(console_failures)
+        self.lib.login_main_fail_lock(lock_failure)
         if new_password not in self.rotation_verifiers:
             self.rotation_verifiers[new_password] = hashlib.pbkdf2_hmac(
                 'sha256', new_password, bytes(range(16, 32)), 600000, 32)
@@ -596,6 +621,7 @@ class NativeLoginMainTests(unittest.TestCase):
         result = self.lib.login_main_run(env)
         self.assertEqual(self.lib.login_main_bad(), 0, self.lib.login_main_events())
         self.assertEqual(self.lib.login_main_uncleared(), 0, self.lib.login_main_events())
+        self.assertEqual(self.lib.login_main_locked(), 0, self.lib.login_main_events())
         return result, self.lib.login_main_events()
 
     @staticmethod
@@ -616,6 +642,37 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertEqual(self.lib.login_main_verifies(), 0)
         self.assertLess(events.index(b'C'), events.index(b'H'))
         self.assertTrue(events.endswith(b'FX'))
+
+    def test_store_transactions_hold_the_account_lock_and_prompts_do_not(self):
+        # The stand-in stores and prompts check it; here: how often it is taken, and that no failure is ignored.
+        useradd = [b':useradd', b'chosen_admin', b'secret', b'carol', b'new-secret', b'new-secret']
+        user_rotation = [b':passwd', b'alice', b'secret', b'new-secret', b'new-secret']
+        for name, count, forbidden, arguments in (
+                ('login', 1, b'O', {}), ('enroll', 3, b'paX', dict(state=0)),
+                ('activate', 2, b'aX', dict(state=1)), ('recover', 2, b'rX', dict(recovering=True)),
+                ('rotate', 2, b'RX', dict(lines=self.rotation_lines())),
+                ('useradd', 2, b'TBYX', dict(user_mode=1, lines=useradd)),
+                ('user-rotate', 2, b'UX', dict(user_mode=1, lines=user_rotation)),
+                ('staged-add', 2, b'BYX', dict(user_mode=2))):
+            with self.subTest(name=name):
+                result, _ = self.run_login(**arguments)
+                self.assertEqual(result, 0)
+                self.assertEqual(self.lib.login_main_locks(), count)
+                self.assertEqual(self.lib.login_main_registrations(), 1)
+            with self.subTest(name=name, refused=True):
+                result, events = self.run_login(lock_failure=2 if count > 1 else 1, **arguments)
+                self.assertEqual(result, 1)
+                self.assertFalse(set(forbidden) & set(events), events)
+                self.assertEqual(self.lib.login_main_registrations(), 0)
+
+    def test_names_of_system_users_are_refused_for_new_accounts(self):
+        result, events = self.run_login(state=0, lines=[b'greeter', b'display', b'chosen_admin', b'secret', b'secret'])
+        self.assertEqual((result, events.count(b'I')), (0, 5))
+        self.assertEqual(self.lib.login_main_output().count(b'Invalid account name.'), 2)
+        result, events = self.run_login(user_mode=1, lines=[b':useradd', b'chosen_admin', b'secret', b'display',
+                                                            b'carol', b'new-secret', b'new-secret'])
+        self.assertEqual(result, 0)
+        self.assertIn(b'Invalid or existing account name.', self.lib.login_main_output())
 
     def test_terminal_handover_follows_authentication_and_precedes_credential_drop(self):
         for ordinary in (False, True):

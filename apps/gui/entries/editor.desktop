@@ -1,0 +1,5 @@
+# Launcher entry (docs/plans/DESKTOP_CONTRACT.md).
+ID=editor
+EXEC=/bin/wledit notes.txt
+NAME_KEY=editor
+ORDER=30

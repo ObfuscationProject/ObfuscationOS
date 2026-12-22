@@ -97,11 +97,15 @@ class ServiceManifestConfigTests(unittest.TestCase):
         self.assertEqual(records[1]['dependencies'], 8)
         self.assertTrue(all((record['uid'], record['gid']) == (0, 0) for record in records))
         maximum = b'OK_SERVICE_MANIFEST 1\n' + b''.join(
-            f'service n{number} simple /app -\n'.encode() for number in range(8))
-        self.assertEqual(len(parse(maximum)), 8)
+            f'service n{number} simple /app -\n'.encode() for number in range(16))
+        self.assertEqual(len(parse(maximum)), 16)
+        # The last of sixteen still gets its own dependency bit.
+        chain = b'OK_SERVICE_MANIFEST 1\nservice n0 simple /app -\n' + b''.join(
+            f'service n{number} simple /app n{number - 1}\n'.encode() for number in range(1, 16))
+        self.assertEqual([record['dependencies'] for record in parse(chain)], [0] + [1 << n for n in range(15)])
         maximum += b'#' + b'x' * (BYTE_LIMIT - len(maximum) - 2) + b'\n'
         self.assertEqual(len(maximum), BYTE_LIMIT)
-        self.assertEqual(len(parse(maximum)), 8)
+        self.assertEqual(len(parse(maximum)), 16)
         with self.assertRaises(ValueError): parse(maximum[:-1] + b'x\n')
 
     def test_versioned_permanent_identities(self):
@@ -133,7 +137,7 @@ class ServiceManifestConfigTests(unittest.TestCase):
                b'OK_SERVICE_MANIFEST 1\nservice a simple /a b,b\nservice b simple /b -\n',
                b'OK_SERVICE_MANIFEST 1\nservice a simple /a b,\nservice b simple /b -\n',
                b'OK_SERVICE_MANIFEST 1\nservice a simple /a b\nservice b simple /b a\n',
-               b'OK_SERVICE_MANIFEST 1\n' + b''.join(f'service n{i} simple /a -\n'.encode() for i in range(9))]
+               b'OK_SERVICE_MANIFEST 1\n' + b''.join(f'service n{i} simple /a -\n'.encode() for i in range(17))]
         for index in range(len(DEFAULT)):
             bad.extend((DEFAULT[:index] + b'\0' + DEFAULT[index + 1:], DEFAULT[:index] + b'\xff' + DEFAULT[index + 1:]))
         for payload in bad:
