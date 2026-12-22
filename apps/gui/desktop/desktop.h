@@ -56,6 +56,9 @@ typedef struct dk_fonts {
 } dk_fonts;
 int dk_fonts_open(dk_fonts *fonts, const gui_font_data *data);
 void dk_fonts_close(dk_fonts *fonts);
+/* Text cut with an ellipsis to `width` pixels. */
+void dk_draw_cut(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int width, const char *text,
+                 uint32_t rgb);
 
 /* ---- the panel (panel.c) ---------------------------------------------------------- */
 

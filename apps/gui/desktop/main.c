@@ -302,19 +302,26 @@ static void start_program(struct desktop *d, int entry)
     }
 }
 
+/* The exec pipe of a program: 1 when it runs. */
+static int started(struct desktop *d, int fd, int entry, pid_t pid)
+{
+    gui_shell_unwatch(d->shell, fd);
+    int error = pg_exec_result(fd);
+    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", d->entries[entry].id, (int)pid, error);
+    if (error)
+        program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+    return !error;
+}
+
 static int exec_result(struct desktop *d, int fd)
 {
     for (int index = 0; index < d->programs.count; ++index) {
         pg_child *child = &d->programs.children[index];
         if (child->status_fd != fd)
             continue;
-        gui_shell_unwatch(d->shell, fd);
-        int error = pg_exec_result(child);
-        gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", d->entries[child->entry].id, (int)child->pid, error);
-        if (error) {
-            program_failed(d, child->entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
-            child->entry = -1; /* said once */
-        }
+        child->status_fd = -1;
+        if (!started(d, fd, child->entry, child->pid))
+            child->entry = -1; /* its exit is not news */
         return 1;
     }
     return 0;
@@ -325,10 +332,8 @@ static void reap(struct desktop *d)
     pid_t pid;
     int entry, status, fd;
     while (pg_reap(&d->programs, &pid, &entry, &status, &fd)) {
-        if (fd >= 0) {
-            gui_shell_unwatch(d->shell, fd);
-            close(fd);
-        }
+        if (fd >= 0 && !started(d, fd, entry, pid)) /* it ended before the pipe was read */
+            entry = -1;
         gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, entry >= 0 ? d->entries[entry].id : "-",
                    status);
         if (WIFSIGNALED(status))
@@ -846,8 +851,12 @@ int main(int argc, char **argv)
     const gui_shell_handlers handlers = {.ready = ready, .timer = tick, .toplevel = toplevel,
                                          .toplevel_removed = toplevel_removed};
     d.shell = gui_shell_open(&handlers, &d);
-    if (!d.shell)
-        return fail("connect");
+    if (!d.shell) {
+        int status = fail("connect");
+        dk_fonts_close(&d.fonts);
+        gui_font_data_free(fonts);
+        return status;
+    }
     int width, height, skipped;
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;

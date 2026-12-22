@@ -86,10 +86,8 @@ void dk_menu_draw(const dk_menu *menu, const dk_fonts *fonts, gui_canvas *canvas
                     OK_THEME_CINNABAR, OK_THEME_BORDER_FOCUS);
         gui_icon_tile(canvas, gui_icon_find(entry->icon), x + (CELL_WIDTH - TILE) / 2, y + 10, TILE);
         int width = gui_text_width(fonts->small, name, strlen(name));
-        gui_canvas_clip(canvas, x + 6, y, CELL_WIDTH - 12, CELL_HEIGHT);
-        gui_draw_text(canvas, fonts->small, width < CELL_WIDTH - 12 ? x + (CELL_WIDTH - width) / 2 : x + 6,
-                      middle(fonts->small, y + 74, 24), name, strlen(name), OK_THEME_TEXT);
-        gui_canvas_unclip(canvas);
+        dk_draw_cut(canvas, fonts->small, width < CELL_WIDTH - 12 ? x + (CELL_WIDTH - width) / 2 : x + 6,
+                    middle(fonts->small, y + 74, 24), CELL_WIDTH - 12, name, OK_THEME_TEXT);
     }
 }
 

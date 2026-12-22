@@ -206,7 +206,8 @@ it. Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. The graphical image has one seat client,
 the compositor PID1 starts; `sessionctl launch` and `sessionctl activate` are
-for clients that run in sessions of their own.
+for clients that run in sessions of their own. `apps/compositor/seat_client.c`
+implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## Evidence
 

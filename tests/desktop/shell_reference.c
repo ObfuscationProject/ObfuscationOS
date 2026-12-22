@@ -16,6 +16,7 @@
  *   SURFACE WxH DIGEST|- locale=L style=S STATE
  *                                 a frame of wldesktop: background, panel,
  *                                 menu, power, confirm or notice
+ *   places                        the last panel's hit ranges, "place KIND TASK X0 X1"
  *   ppm PATH                      write the last frame
  * Output: "frame I digest=0x... match|MISMATCH|unchecked", then
  * "frames=N mismatched=M".
@@ -54,6 +55,8 @@ static int unhex(const char *hex, char *out, size_t capacity)
     return 0;
 }
 
+static dk_panel panel;
+
 static int draw_greeter(gui_canvas *canvas, const char *state)
 {
     static gr_app app;
@@ -87,7 +90,6 @@ static int draw_surface(const char *surface, gui_canvas *canvas, const char *sta
             return -1;
         gui_wallpaper_draw(canvas, wallpaper, data);
     } else if (!strcmp(surface, "panel")) {
-        static dk_panel panel;
         panel.width = width;
         if (dk_panel_restore(&panel, state))
             return -1;
@@ -163,8 +165,9 @@ int main(int argc, char **argv)
         char word[32], expected[16];
         int at = 0, bad = 0;
         line[strcspn(line, "\n")] = 0;
-        if (sscanf(line, "%31s %n", word, &at) != 1 || !at)
+        if (sscanf(line, "%31s%n", word, &at) != 1)
             continue;
+        at += line[at] == ' ';
         const char *rest = line + at;
         if (!strcmp(word, "users")) {
             user_count = 0;
@@ -181,6 +184,20 @@ int main(int argc, char **argv)
         } else if (!strcmp(word, "dots")) {
             bad = sscanf(rest, "%d %d", &dots[0], &dots[1]) != 2 || dots[0] < 0 || dots[1] < 0 ||
                   dots[0] > (int)GUI_SECRET_MAX || dots[1] > (int)GUI_SECRET_MAX;
+        } else if (!strcmp(word, "places")) {
+            static const char *const kinds[] = {"none", "menu", "task", "close", "more", "im", "net", "clock", "power"};
+            int start = 0, task, next_task;
+            enum dk_hit hit = dk_panel_hit(&panel, &fonts, 0, 10, &task);
+            for (int x = 1; x <= panel.width; ++x) {
+                enum dk_hit next = dk_panel_hit(&panel, &fonts, x, 10, &next_task);
+                if (next == hit && next_task == task)
+                    continue;
+                if (hit != DK_HIT_NONE)
+                    printf("place %s %d %d %d\n", kinds[hit], task, start, x);
+                start = x;
+                hit = next;
+                task = next_task;
+            }
         } else if (!strcmp(word, "ppm")) {
             bad = !pixels || write_ppm(rest);
         } else {

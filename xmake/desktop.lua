@@ -10,8 +10,9 @@ for _, name in ipairs({"desktop_build", "desktop_manifest_sha256"}) do
     option_end()
 end
 
-local function run_desktop_tool(tool, command, names, absolute)
-    import("core.base.option")
+-- The python3 arguments for a tool. The caller's on_run scope imports `option`
+-- and runs them: neither import nor os.execv exists in this file's scope.
+local function desktop_tool_arguments(option, tool, command, names, absolute)
     local args = {"-B", path.join(os.projectdir(), tool)}
     if command then table.insert(args, command) end
     for _, name in ipairs(names) do
@@ -23,7 +24,7 @@ local function run_desktop_tool(tool, command, names, absolute)
             table.insert(args, absolute[name] and path.absolute(value) or value)
         end
     end
-    os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
+    return args
 end
 
 task("desktop-fonts")
@@ -36,7 +37,9 @@ task("desktop-fonts")
     on_run(function ()
         import("core.base.option")
         assert(option.get("archives") and option.get("out"), "desktop-fonts requires --archives and --out")
-        run_desktop_tool("tools/build_desktop.py", "fonts", {"archives", "out"}, {archives = true, out = true})
+        os.execv("python3", desktop_tool_arguments(option, "tools/build_desktop.py", "fonts",
+            {"archives", "out"}, {archives = true, out = true}),
+            {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()
 
@@ -65,9 +68,10 @@ task("desktop-build")
         end
         local absolute = {["musl-build"] = true, toolchain = true, ["ppc-clang"] = true, ["softfp-build"] = true,
                           scanner = true, archives = true, fonts = true, out = true}
-        run_desktop_tool("tools/build_desktop.py", "build", {"arch", "mode", "musl-build", "toolchain", "ppc-clang",
-            "softfp-build", "softfp-manifest-sha256", "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"},
-            absolute)
+        os.execv("python3", desktop_tool_arguments(option, "tools/build_desktop.py", "build",
+            {"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build", "softfp-manifest-sha256",
+             "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"}, absolute),
+            {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()
 
@@ -86,7 +90,9 @@ task("desktop-host-test")
         for _, name in ipairs({"archives", "fonts", "scanner", "output"}) do
             assert(option.get(name), "desktop-host-test requires --%s", name)
         end
-        run_desktop_tool("tests/desktop/run_host_tests.py", nil, {"archives", "fonts", "scanner", "output", "sanitize"},
-            {archives = true, fonts = true, scanner = true, output = true})
+        os.execv("python3", desktop_tool_arguments(option, "tests/desktop/run_host_tests.py", nil,
+            {"archives", "fonts", "scanner", "output", "sanitize"},
+            {archives = true, fonts = true, scanner = true, output = true}),
+            {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()

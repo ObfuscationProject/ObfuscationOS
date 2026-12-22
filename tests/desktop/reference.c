@@ -22,6 +22,8 @@
  * or
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source),
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
+ * or
+ *   tasks WIDTH HEIGHT FONT_SIZE, sample HEX, op RESULT (kill), events and frames
  *
  * Output: one line per frame, `frame N reference=0x... guest=0x... match`
  * (or `MISMATCH`), and for the terminal the rows of the last frame as
@@ -40,6 +42,7 @@
 #include "gui.h"
 #include "logs.h"
 #include "prefs.h"
+#include "tasks.h"
 #include "view.h"
 #include "vt.h"
 
@@ -353,6 +356,7 @@ struct target {
     void (*motion)(void *state, int x, int y);
     void (*paste)(void *state, const char *text, size_t length);
     void (*paste_failed)(void *state, int error);
+    void (*sample)(void *state, const char *text, size_t length);
     void (*tick)(void *state);
     void (*select)(void *state, int source);
     void (*open)(void *state, const char *path);
@@ -438,6 +442,14 @@ static int replay_events(const struct line_list *script, const struct target *ta
                 ++events;
             } else if (target->paste_failed && sscanf(line, "pastefail %d", &x) == 1) {
                 target->paste_failed(target->state, x);
+                ++events;
+            } else if (target->sample && !strncmp(line, "sample ", 7)) {
+                unsigned char *text;
+                size_t length;
+                if (unhex(line + 7, &text, &length))
+                    return 2;
+                target->sample(target->state, (const char *)text, length);
+                free(text);
                 ++events;
             } else if (!strcmp(line, "tick")) {
                 target->tick(target->state);
@@ -643,6 +655,50 @@ static int run_settings(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
+static int replay_kill(void *context, long pid, unsigned long long start, int signal)
+{
+    (void)pid, (void)start, (void)signal;
+    return replay_op(context);
+}
+static void tm_key(void *s, const gui_key *k) { tasks_key(s, k); }
+static void tm_button(void *s, int x, int y, unsigned b, int p) { tasks_pointer_button(s, x, y, b, p); }
+static void tm_wheel(void *s, int x, int y, int n) { tasks_wheel(s, x, y, n); }
+static void tm_motion(void *s, int x, int y) { tasks_pointer_motion(s, x, y); }
+static void tm_paste(void *s, const char *text, size_t length) { tasks_paste(s, text, length); }
+static void tm_sample(void *s, const char *text, size_t length) { tasks_sample(s, text, length); }
+static void tm_draw(void *s, gui_canvas *c) { tasks_draw(s, c); }
+static const char *tm_describe(void *s)
+{
+    tasks_app *app = s;
+    snprintf(description, sizeof(description), "tasks=%d shown=%d selected=%ld", app->count, app->shown_count,
+             app->selected);
+    return description;
+}
+
+static int run_tasks(const struct line_list *script, const char *font_dir)
+{
+    int width, height;
+    gui_fontset *fonts;
+    static gui_chrome chrome;
+    if (open_app(script->lines[0], "tasks", font_dir, &width, &height, &fonts, &chrome))
+        return 2;
+    struct replay replay = {.script = script};
+    tasks_io io = {.kill = replay_kill, .context = &replay};
+    static tasks_app app;
+    if (tasks_init(&app, fonts, &chrome, &io, width, height))
+        return 2;
+    struct target target = {.state = &app, .key = tm_key, .button = tm_button, .wheel = tm_wheel, .draw = tm_draw,
+                            .describe = tm_describe, .chrome = &chrome, .motion = tm_motion, .paste = tm_paste,
+                            .sample = tm_sample};
+    app.ui.clipboard.paste = replay_ask;
+    int failures = replay_events(script, &target, width, height, "tasks");
+    printf("tasks io_failed=%d\n", replay.failed);
+    tasks_free(&app);
+    gui_chrome_close(&chrome);
+    gui_fontset_close(fonts);
+    return failures || replay.failed ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     if (argc != 3 && argc != 4) {
@@ -659,6 +715,7 @@ int main(int argc, char **argv)
                  : !strncmp(script.lines[0], "editor ", 7) ? run_editor(&script, argv[2])
                  : !strncmp(script.lines[0], "files ", 6) ? run_files(&script, argv[2])
                  : !strncmp(script.lines[0], "logs ", 5) ? run_logs(&script, argv[2])
+                 : !strncmp(script.lines[0], "tasks ", 6) ? run_tasks(&script, argv[2])
                  : !strncmp(script.lines[0], "settings ", 9) ? run_settings(&script, argv[2]) : 2;
     for (size_t index = 0; index < script.count; ++index)
         free(script.lines[index]);

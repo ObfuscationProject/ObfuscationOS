@@ -1,0 +1,649 @@
+/* The task manager's core (tasks.h). */
+#include "tasks.h"
+
+#include <errno.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* Status texts and names are cut to their buffers on purpose. */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic ignored "-Wformat-truncation"
+#endif
+
+#define PAD 8
+#define HEADER 24 /* the column titles above the list */
+#define STRIP 26  /* the meters, or the question */
+
+/* ---- /proc text ----------------------------------------------------------- */
+
+int tasks_parse_stat(const char *text, size_t length, unsigned long page_kb, tasks_row *row)
+{
+    /* PID (NAME) STATE PPID ...: the name may hold anything, so the fields
+     * count from the last parenthesis. */
+    const char *open = memchr(text, '(', length), *close = NULL;
+    for (size_t index = length; open && index-- > 0;)
+        if (text[index] == ')') {
+            close = text + index;
+            break;
+        }
+    if (!open || !close || close < open)
+        return -1;
+    memset(row, 0, sizeof(*row));
+    unsigned long long user = 0, system = 0;
+    long resident = 0;
+    char rest[512];
+    size_t left = length - (size_t)(close + 1 - text);
+    if (left >= sizeof(rest))
+        left = sizeof(rest) - 1;
+    memcpy(rest, close + 1, left);
+    rest[left] = 0;
+    row->pid = strtol(text, NULL, 10);
+    if (row->pid <= 0 ||
+        sscanf(rest, " %c %ld %*s %*s %*s %*s %*s %*s %*s %*s %*s %llu %llu %*s %*s %*s %*s %*s %*s %llu %*s %ld",
+               &row->state, &row->parent, &user, &system, &row->start, &resident) != 6)
+        return -1;
+    row->ticks = user + system;
+    row->resident_kb = resident > 0 ? (unsigned long)resident * page_kb : 0;
+    size_t used = 0;
+    for (const char *at = open + 1; at < close && used + 1 < sizeof(row->name); ++at)
+        row->name[used++] = (unsigned char)*at < 0x20 || *at == 0x7f ? '?' : *at;
+    row->name[gui_cluster_floor(row->name, used, used)] = 0;
+    return 0;
+}
+
+int tasks_parse_cpu(const char *text, unsigned long long *busy, unsigned long long *all)
+{
+    unsigned long long value[8] = {0};
+    /* user nice system idle iowait irq softirq steal */
+    if (sscanf(text, "cpu %llu %llu %llu %llu %llu %llu %llu %llu", &value[0], &value[1], &value[2], &value[3],
+               &value[4], &value[5], &value[6], &value[7]) < 4)
+        return -1;
+    *all = 0;
+    for (int index = 0; index < 8; ++index)
+        *all += value[index];
+    *busy = *all - value[3] - value[4];
+    return 0;
+}
+
+int tasks_parse_memory(const char *text, unsigned long *total_kb, unsigned long *free_kb)
+{
+    const char *total = strstr(text, "MemTotal:"), *available = strstr(text, "MemAvailable:");
+    if (!available)
+        available = strstr(text, "MemFree:");
+    return total && available && sscanf(total, "%*s %lu", total_kb) == 1 && sscanf(available, "%*s %lu", free_kb) == 1
+               ? 0 : -1;
+}
+
+/* ---- order and search ------------------------------------------------------- */
+
+static char lower(char c) { return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c; }
+
+static int contains(const char *text, const char *part)
+{
+    for (;; ++text) {
+        size_t index = 0;
+        while (part[index] && lower(text[index]) == lower(part[index]))
+            ++index;
+        if (!part[index])
+            return 1;
+        if (!*text)
+            return 0;
+    }
+}
+
+static int matches(const tasks_app *app, const tasks_row *row)
+{
+    const char *wanted = app->search->text ? app->search->text : "";
+    char pid[24];
+    snprintf(pid, sizeof(pid), "%ld", row->pid);
+    return contains(row->name, wanted) || contains(row->user, wanted) || !strncmp(pid, wanted, strlen(wanted));
+}
+
+static int text_order(const char *a, const char *b)
+{
+    for (; *a && lower(*a) == lower(*b); ++a, ++b)
+        ;
+    return (unsigned char)lower(*a) - (unsigned char)lower(*b);
+}
+
+static int order(const tasks_app *app, const tasks_row *a, const tasks_row *b)
+{
+    int by = 0;
+    switch (app->sort) {
+    case TASKS_NAME_COLUMN: by = text_order(a->name, b->name); break;
+    case TASKS_USER_COLUMN: by = text_order(a->user, b->user); break;
+    case TASKS_STATE: by = a->state - b->state; break;
+    case TASKS_CPU: by = a->permille - b->permille; break;
+    case TASKS_MEMORY: by = (a->resident_kb > b->resident_kb) - (a->resident_kb < b->resident_kb); break;
+    default: break;
+    }
+    if (by)
+        return app->descending ? -by : by;
+    by = (a->pid > b->pid) - (a->pid < b->pid);
+    return app->sort == TASKS_PID && app->descending ? -by : by;
+}
+
+static int row_of(const tasks_app *app, long pid)
+{
+    for (int index = 0; index < app->count; ++index)
+        if (app->rows[index].pid == pid)
+            return index;
+    return -1;
+}
+
+static int shown_of(const tasks_app *app, long pid)
+{
+    for (int index = 0; index < app->shown_count; ++index)
+        if (app->rows[app->shown[index]].pid == pid)
+            return index;
+    return -1;
+}
+
+static int row_height(const tasks_app *app) { return gui_fontset_line_height(app->fonts) + 4; }
+
+static void show_selection(tasks_app *app)
+{
+    const int at = shown_of(app, app->selected), height = row_height(app), view = app->list->height - 4;
+    if (at < 0)
+        return;
+    if (at * height < app->list->offset)
+        gui_scroll_to(app->list, at * height);
+    else if ((at + 1) * height > app->list->offset + view)
+        gui_scroll_to(app->list, (at + 1) * height - view);
+}
+
+/* Why this user cannot end the task, or NULL. */
+static const char *refusal(const tasks_row *row)
+{
+    if (row->pid == 1)
+        return "runs the system; use Shut down instead";
+    if (row->state == 'Z')
+        return "has already ended";
+    return row->may ? NULL : "belongs to another user or the system";
+}
+
+static void update(tasks_app *app)
+{
+    app->shown_count = 0;
+    for (int index = 0; index < app->count; ++index)
+        if (matches(app, &app->rows[index])) {
+            int at = app->shown_count++;
+            for (; at > 0 && order(app, &app->rows[index], &app->rows[app->shown[at - 1]]) < 0; --at)
+                app->shown[at] = app->shown[at - 1];
+            app->shown[at] = index;
+        }
+    if (app->selected && shown_of(app, app->selected) < 0)
+        app->selected = 0;
+    app->list->content_height = app->shown_count * row_height(app);
+    gui_scroll_to(app->list, app->list->offset);
+
+    const int row = row_of(app, app->selected);
+    app->end_button->disabled = row < 0 || refusal(&app->rows[row]) != NULL;
+    const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
+    app->question->visible = asking || app->message[0];
+    gui_set_text(app->question, app->message);
+    app->confirm_button->visible = app->cancel_button->visible = asking;
+    gui_set_text(app->confirm_button, app->step == TASKS_ASK_FORCE ? "Force end" : "End task");
+    app->ui.dirty = 1;
+}
+
+/* ---- ending a task ------------------------------------------------------------ */
+
+static void say(tasks_app *app, const char *text)
+{
+    snprintf(app->message, sizeof(app->message), "%s", text);
+    app->message_until = app->uptime + 500;
+}
+
+static void leave(tasks_app *app, const char *text)
+{
+    const int asked = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
+    app->step = TASKS_IDLE;
+    say(app, text);
+    if (asked)
+        gui_focus(&app->ui, app->list);
+}
+
+static void ask(tasks_app *app, enum tasks_step step, const char *question)
+{
+    char text[160];
+    app->step = step;
+    snprintf(text, sizeof(text), question, app->target.name, app->target.pid);
+    say(app, text);
+    app->confirm_button->visible = app->cancel_button->visible = 1;
+    /* Enter alone never ends a task: the safe answer has the focus. */
+    gui_focus(&app->ui, app->cancel_button);
+}
+
+static void request(tasks_app *app, int force)
+{
+    const int row = row_of(app, app->selected);
+    if (row < 0)
+        return;
+    const char *why = refusal(&app->rows[row]);
+    if (why) {
+        char text[160];
+        snprintf(text, sizeof(text), "%s (%ld) %s.", app->rows[row].name, app->rows[row].pid, why);
+        leave(app, text);
+        return;
+    }
+    app->target = app->rows[row];
+    if (force)
+        ask(app, TASKS_ASK_FORCE, "Force %s (%ld) to end? It cannot save anything.");
+    else
+        ask(app, TASKS_ASK, "End %s (%ld)? Unsaved work in it is lost.");
+}
+
+static void confirm_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    tasks_app *app = user;
+    if (app->step != TASKS_ASK && app->step != TASKS_ASK_FORCE)
+        return;
+    const int force = app->step == TASKS_ASK_FORCE;
+    const int error = app->io.kill(app->io.context, app->target.pid, app->target.start, force ? SIGKILL : SIGTERM);
+    char text[160];
+    if (error == ESRCH)
+        snprintf(text, sizeof(text), "%s (%ld) has ended.", app->target.name, app->target.pid);
+    else if (error == EPERM)
+        snprintf(text, sizeof(text), "%s (%ld) belongs to another user or the system.", app->target.name, app->target.pid);
+    else if (error)
+        snprintf(text, sizeof(text), "%s (%ld) could not be ended (errno %d).", app->target.name, app->target.pid, error);
+    else
+        snprintf(text, sizeof(text), "Asked %s (%ld) to end...", app->target.name, app->target.pid);
+    leave(app, text);
+    if (!error) {
+        app->step = force ? TASKS_KILLED : TASKS_WAITING;
+        app->deadline = app->uptime + TASKS_PATIENCE_CS;
+    }
+    app->resample = 1;
+}
+
+static void cancel_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    leave(user, "");
+}
+
+static void end_action(gui_widget *widget, int index, void *user)
+{
+    (void)widget, (void)index;
+    request(user, 0);
+}
+
+static void follow_target(tasks_app *app)
+{
+    if (app->step == TASKS_IDLE) {
+        if (app->message[0] && app->uptime >= app->message_until)
+            app->message[0] = 0;
+        return;
+    }
+    const int row = row_of(app, app->target.pid);
+    char text[160];
+    if (row < 0 || app->rows[row].start != app->target.start || app->rows[row].state == 'Z') {
+        snprintf(text, sizeof(text), "%s (%ld) has ended.", app->target.name, app->target.pid);
+        leave(app, text);
+    } else if (app->step == TASKS_WAITING && app->uptime >= app->deadline) {
+        ask(app, TASKS_ASK_FORCE, "%s (%ld) has not ended. Force it to end?");
+    } else if (app->step == TASKS_KILLED && app->uptime >= app->deadline) {
+        snprintf(text, sizeof(text), "%s (%ld) is still ending.", app->target.name, app->target.pid);
+        leave(app, text);
+    }
+}
+
+/* ---- samples -------------------------------------------------------------------- */
+
+static int parse_row(const char *line, tasks_row *row)
+{
+    int at = 0;
+    memset(row, 0, sizeof(*row));
+    if (sscanf(line, "P %ld %ld %u %c %d %llu %llu %lu %31s %n", &row->pid, &row->parent, &row->uid, &row->state,
+               &row->may, &row->start, &row->ticks, &row->resident_kb, row->user, &at) != 9 || !at)
+        return -1;
+    snprintf(row->name, sizeof(row->name), "%s", line + at);
+    return 0;
+}
+
+void tasks_sample(tasks_app *app, const char *text, size_t length)
+{
+    static tasks_row previous[TASKS_MAX];
+    const int previous_count = app->count;
+    const unsigned long long busy = app->busy, all = app->all;
+    memcpy(previous, app->rows, sizeof(previous[0]) * (size_t)previous_count);
+    app->count = 0;
+    app->resample = 0;
+    char line[256];
+    for (size_t at = 0; at < length;) {
+        const char *end = memchr(text + at, '\n', length - at);
+        const size_t size = end ? (size_t)(end - (text + at)) : length - at;
+        const size_t used = size < sizeof(line) ? size : sizeof(line) - 1;
+        memcpy(line, text + at, used);
+        line[used] = 0;
+        at += size + 1;
+        if (line[0] == 'T')
+            sscanf(line, "T %llu %llu %llu %lu %lu", &app->uptime, &app->busy, &app->all, &app->total_kb, &app->free_kb);
+        else if (app->count < TASKS_MAX && !parse_row(line, &app->rows[app->count]))
+            ++app->count;
+    }
+    /* Shares of all CPUs since the last sample; the first has none yet. */
+    const unsigned long long span = app->sampled && app->all > all ? app->all - all : 0;
+    app->permille = span && app->busy > busy ? (int)((app->busy - busy) * 1000 / span) : 0;
+    if (app->permille > 1000)
+        app->permille = 1000;
+    for (int index = 0; index < app->count; ++index) {
+        tasks_row *row = &app->rows[index];
+        unsigned long long before = 0;
+        for (int old = 0; old < previous_count; ++old)
+            if (previous[old].pid == row->pid && previous[old].start == row->start)
+                before = previous[old].ticks;
+        const unsigned long long share = span && row->ticks > before ? (row->ticks - before) * 1000 / span : 0;
+        row->permille = share > 1000 ? 1000 : (int)share;
+    }
+    app->sampled = 1;
+    follow_target(app);
+
+    char status[160];
+    const unsigned long used_kb = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;
+    const unsigned long long seconds = app->uptime / 100;
+    snprintf(status, sizeof(status), "%d tasks   CPU %d.%d%%   Memory %lu.%lu of %lu.%lu MiB   Up %llu:%02llu:%02llu",
+             app->count, app->permille / 10, app->permille % 10, used_kb / 1024, used_kb % 1024 * 10 / 1024,
+             app->total_kb / 1024, app->total_kb % 1024 * 10 / 1024, seconds / 3600, seconds / 60 % 60, seconds % 60);
+    gui_set_text(app->status, status);
+    update(app);
+}
+
+/* ---- drawing ---------------------------------------------------------------------- */
+
+static const char *const TITLES[TASKS_COLUMNS] = {"Name", "PID", "User", "State", "CPU", "Memory"};
+
+static const char *state_name(char state)
+{
+    switch (state) {
+    case 'R': return "Running";
+    case 'S': return "Sleeping";
+    case 'D': return "Waiting";
+    case 'I': return "Idle";
+    case 'T': case 't': return "Stopped";
+    case 'Z': return "Ended";
+    default: return "?";
+    }
+}
+
+/* Column edges inside the list; numbers are set right, texts left. */
+static void column_box(const tasks_app *app, int column, int *x, int *width)
+{
+    static const int widths[TASKS_COLUMNS] = {0, 72, 88, 80, 64, 92};
+    const int total = app->list->width - 12;
+    int rest = total;
+    for (int index = 0; index < TASKS_COLUMNS; ++index)
+        rest -= widths[index];
+    *x = 0;
+    for (int index = 0; index < column; ++index)
+        *x += widths[index] ? widths[index] : rest;
+    *width = widths[column] ? widths[column] : rest;
+}
+
+static void draw_cell(tasks_app *app, gui_canvas *canvas, int column, int origin, int baseline, const char *text,
+                      uint32_t colour)
+{
+    int x, width;
+    column_box(app, column, &x, &width);
+    size_t length = strlen(text);
+    const int room = width - PAD, right = column == TASKS_PID || column == TASKS_CPU || column == TASKS_MEMORY;
+    if (gui_text_width(app->fonts, text, length) > room) {
+        const int dots = gui_text_width(app->fonts, "...", 3);
+        char cut[TASKS_NAME + 4];
+        while (length && gui_text_width(app->fonts, text, length) > room - dots)
+            length = gui_cluster_previous(text, length, length);
+        snprintf(cut, sizeof(cut), "%.*s...", (int)length, text);
+        gui_draw_text(canvas, app->fonts, origin + x + PAD / 2, baseline, cut, strlen(cut), colour);
+        return;
+    }
+    const int shift = right ? room - gui_text_width(app->fonts, text, length) : 0;
+    gui_draw_text(canvas, app->fonts, origin + x + PAD / 2 + shift, baseline, text, length, colour);
+}
+
+static void draw_rows(gui_widget *list, gui_canvas *canvas, int origin_x, int origin_y, void *user)
+{
+    tasks_app *app = user;
+    const int height = row_height(app), ascent = gui_fontset_ascent(app->fonts);
+    const int focused = gui_focused(&app->ui) == list;
+    for (int at = list->offset / height; at < app->shown_count; ++at) {
+        const int y = origin_y + at * height;
+        if (y >= canvas->clip_y1)
+            break;
+        const tasks_row *row = &app->rows[app->shown[at]];
+        const int selected = row->pid == app->selected;
+        const uint32_t text = selected && focused ? OK_THEME_PAPER : GUI_TEXT;
+        const uint32_t quiet = selected && focused ? OK_THEME_PAPER : selected ? OK_THEME_MUTED_ON_AGED : GUI_TEXT_SECONDARY;
+        if (selected)
+            gui_fill(canvas, origin_x, y, list->width, height, focused ? OK_THEME_INK : GUI_SELECTED_BG);
+        char value[48];
+        draw_cell(app, canvas, TASKS_NAME_COLUMN, origin_x, y + ascent + 2, row->name, text);
+        snprintf(value, sizeof(value), "%ld", row->pid);
+        draw_cell(app, canvas, TASKS_PID, origin_x, y + ascent + 2, value, quiet);
+        draw_cell(app, canvas, TASKS_USER_COLUMN, origin_x, y + ascent + 2, row->user, quiet);
+        draw_cell(app, canvas, TASKS_STATE, origin_x, y + ascent + 2, state_name(row->state), quiet);
+        snprintf(value, sizeof(value), "%d.%d%%", row->permille / 10, row->permille % 10);
+        draw_cell(app, canvas, TASKS_CPU, origin_x, y + ascent + 2, value, text);
+        if (row->resident_kb < 1024)
+            snprintf(value, sizeof(value), "%lu KiB", row->resident_kb);
+        else
+            snprintf(value, sizeof(value), "%lu.%lu MiB", row->resident_kb / 1024, row->resident_kb % 1024 * 10 / 1024);
+        draw_cell(app, canvas, TASKS_MEMORY, origin_x, y + ascent + 2, value, text);
+    }
+    if (!app->shown_count && app->sampled)
+        gui_draw_text(canvas, app->fonts, origin_x + PAD, origin_y + ascent + PAD, "No task matches.", 16,
+                      GUI_TEXT_SECONDARY);
+}
+
+static void draw_header(tasks_app *app, gui_canvas *canvas)
+{
+    const int left = app->list->x, top = app->list->y - HEADER, ascent = gui_fontset_ascent(app->fonts);
+    const int baseline = top + (HEADER - gui_fontset_line_height(app->fonts)) / 2 + ascent;
+    gui_fill(canvas, left, top, app->list->width, HEADER, OK_THEME_AGED);
+    for (int column = 0; column < TASKS_COLUMNS; ++column) {
+        int x, width;
+        column_box(app, column, &x, &width);
+        draw_cell(app, canvas, column, left + 2, baseline, TITLES[column],
+                  column == (int)app->sort ? GUI_TEXT : OK_THEME_MUTED_ON_AGED);
+        if (column != (int)app->sort)
+            continue;
+        /* The order, as a small triangle after a left title, before a right one. */
+        const int title = gui_text_width(app->fonts, TITLES[column], strlen(TITLES[column]));
+        const int right = column == TASKS_PID || column == TASKS_CPU || column == TASKS_MEMORY;
+        const int at = left + 2 + x + PAD / 2 + (right ? width - PAD - title - 13 : title + 5);
+        for (int line = 0; line < 4; ++line)
+            gui_fill(canvas, at + 3 - (app->descending ? 3 - line : line), top + HEADER / 2 - 2 + line,
+                     2 * (app->descending ? 3 - line : line) + 1, 1, OK_THEME_CINNABAR);
+    }
+}
+
+static void draw_meter(tasks_app *app, gui_canvas *canvas, int x, int width, const char *label, int permille)
+{
+    const int ascent = gui_fontset_ascent(app->fonts), top = app->question->y;
+    const int text = gui_draw_text(canvas, app->fonts, x, top + (STRIP - gui_fontset_line_height(app->fonts)) / 2 + ascent,
+                                   label, strlen(label), GUI_TEXT_SECONDARY);
+    const int bar = x + text + PAD, length = width - text - PAD;
+    gui_box(canvas, bar, top + 7, length, 12, 3, GUI_SURFACE, GUI_BORDER, 1);
+    gui_fill(canvas, bar + 2, top + 9, (length - 4) * permille / 1000, 8, OK_THEME_DAI);
+}
+
+void tasks_draw(tasks_app *app, gui_canvas *canvas)
+{
+    gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
+    draw_header(app, canvas);
+    if (!app->question->visible) {
+        const int half = (app->list->width - 24) / 2;
+        const unsigned long used = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;
+        draw_meter(app, canvas, app->list->x, half, "CPU", app->permille);
+        draw_meter(app, canvas, app->list->x + half + 24, half, "Memory",
+                   app->total_kb ? (int)((unsigned long long)used * 1000 / app->total_kb) : 0);
+    }
+    gui_ui_draw(&app->ui, canvas);
+    if (app->chrome) {
+        gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
+        gui_chrome_draw(app->chrome, canvas, app->width, app->height, NULL);
+    }
+}
+
+/* ---- input -------------------------------------------------------------------------- */
+
+static void sort_by(tasks_app *app, int column)
+{
+    if ((int)app->sort == column)
+        app->descending = !app->descending;
+    else {
+        app->sort = (enum tasks_column)column;
+        app->descending = column == TASKS_CPU || column == TASKS_MEMORY; /* the largest first */
+    }
+    update(app);
+    show_selection(app);
+}
+
+static void select_row(tasks_app *app, int at)
+{
+    if (!app->shown_count)
+        return;
+    at = at < 0 ? 0 : at >= app->shown_count ? app->shown_count - 1 : at;
+    app->selected = app->rows[app->shown[at]].pid;
+    if (app->step == TASKS_IDLE)
+        app->message[0] = 0;
+    show_selection(app);
+}
+
+static int list_key(gui_widget *list, const gui_key *key, void *user)
+{
+    tasks_app *app = user;
+    const int at = shown_of(app, app->selected), page = (list->height - 4) / row_height(app) - 1;
+    switch (key->sym) {
+    case GUI_KEY_UP: select_row(app, at < 0 ? 0 : at - 1); return 1;
+    case GUI_KEY_DOWN: select_row(app, at + 1); return 1;
+    case GUI_KEY_PAGE_UP: select_row(app, at - page); return 1;
+    case GUI_KEY_PAGE_DOWN: select_row(app, at + page); return 1;
+    case GUI_KEY_HOME: select_row(app, 0); return 1;
+    case GUI_KEY_END: select_row(app, app->shown_count - 1); return 1;
+    default: return 0;
+    }
+}
+
+static void list_click(gui_widget *list, int x, int y, void *user)
+{
+    (void)list, (void)x;
+    tasks_app *app = user;
+    if (y >= 0 && y / row_height(app) < app->shown_count)
+        select_row(app, y / row_height(app));
+}
+
+int tasks_init(tasks_app *app, gui_fontset *fonts, gui_chrome *chrome, const tasks_io *io, int width, int height)
+{
+    memset(app, 0, sizeof(*app));
+    app->fonts = fonts;
+    app->chrome = chrome;
+    app->io = *io;
+    app->width = width;
+    app->height = height;
+    app->sort = TASKS_CPU;
+    app->descending = 1;
+    gui_ui_init(&app->ui, fonts);
+    app->ui.bold = chrome ? chrome->title : NULL;
+    gui_ui *ui = &app->ui;
+    const int left = GUI_CONTENT_X + 8, right = width - GUI_CONTENT_X - 8, top = GUI_CONTENT_Y + 8;
+    const int strip = height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 8 - STRIP, list = top + 34 + HEADER;
+    app->search_label = gui_label(ui, left, top, 56, 26, "Search");
+    app->search = gui_entry(ui, left + 60, top, 220, 26, "", NULL, app);
+    app->end_button = gui_button(ui, right - 96, top, 96, 26, "End task", end_action, app);
+    app->list = gui_scroll(ui, left, list, right - left, strip - 8 - list, draw_rows, app);
+    app->question = gui_label(ui, left, strip, right - left - 188, STRIP, "");
+    app->confirm_button = gui_button(ui, right - 180, strip, 96, STRIP, "End task", confirm_action, app);
+    app->cancel_button = gui_button(ui, right - 76, strip, 76, STRIP, "Cancel", cancel_action, app);
+    app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
+                            OK_THEME_STATUS_HEIGHT, "");
+    if (!app->status)
+        return -1;
+    app->status->visible = 0; /* drawn in the status bar */
+    app->confirm_button->primary = 1;
+    app->list->focusable = 1;
+    app->list->content_key = list_key;
+    app->list->content_click = list_click;
+    gui_focus(ui, app->list);
+    update(app);
+    return 0;
+}
+
+void tasks_free(tasks_app *app) { gui_ui_free(&app->ui); }
+
+void tasks_key(tasks_app *app, const gui_key *key)
+{
+    if (!key->pressed)
+        return;
+    const int asking = app->step == TASKS_ASK || app->step == TASKS_ASK_FORCE;
+    gui_widget *focused = gui_focused(&app->ui);
+    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR) {
+        const char c = lower(key->utf8[0]);
+        if (c == 'q') {
+            app->quit = 1;
+            return;
+        }
+        if (c == 'f' && !asking) {
+            gui_focus(&app->ui, app->search);
+            return;
+        }
+        if (c >= '1' && c < '1' + TASKS_COLUMNS) {
+            sort_by(app, c - '1');
+            return;
+        }
+    }
+    if (key->sym == GUI_KEY_ESCAPE) {
+        if (asking)
+            cancel_action(NULL, 0, app);
+        else {
+            gui_set_text(app->search, "");
+            gui_focus(&app->ui, app->list);
+        }
+        update(app);
+        return;
+    }
+    /* A held key must neither ask nor answer. */
+    if (key->pressed == 2 && (key->sym == GUI_KEY_ENTER || key->sym == GUI_KEY_DELETE ||
+                              (key->sym == GUI_KEY_CHAR && focused != app->search)))
+        return;
+    if (key->sym == GUI_KEY_DELETE && focused == app->list && !asking) {
+        request(app, (key->mods & GUI_MOD_SHIFT) != 0);
+        update(app);
+        return;
+    }
+    gui_ui_key(&app->ui, key);
+    update(app);
+}
+
+void tasks_pointer_button(tasks_app *app, int x, int y, unsigned button, int pressed)
+{
+    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE) {
+        app->quit = 1;
+        return;
+    }
+    if (button == 0x110u && pressed && y >= app->list->y - HEADER && y < app->list->y) {
+        for (int column = 0; column < TASKS_COLUMNS; ++column) {
+            int left, width;
+            column_box(app, column, &left, &width);
+            if (x >= app->list->x + 2 + left && x < app->list->x + 2 + left + width)
+                sort_by(app, column);
+        }
+        return;
+    }
+    gui_ui_pointer_button(&app->ui, x, y, button, pressed);
+    update(app);
+}
+
+void tasks_pointer_motion(tasks_app *app, int x, int y) { gui_ui_pointer_motion(&app->ui, x, y); }
+
+void tasks_wheel(tasks_app *app, int x, int y, int steps) { gui_ui_wheel(&app->ui, x, y, steps); }
+
+void tasks_paste(tasks_app *app, const char *text, size_t length)
+{
+    gui_ui_paste(&app->ui, text, length);
+    update(app);
+}

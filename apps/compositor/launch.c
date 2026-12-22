@@ -86,7 +86,7 @@ static pid_t spawn_client(char **argv)
     return pid;
 }
 
-/* SIGTERM (PID1 stopping the service) and SIGINT: an orderly end. */
+/* SIGTERM, how PID1 stops the service: an orderly end. */
 static int stop_signal(int signal_number, void *data)
 {
     struct comp_server *server = data;
@@ -95,16 +95,14 @@ static int stop_signal(int signal_number, void *data)
     return 0;
 }
 
-int comp_launch_init(struct comp_server *server)
+int comp_launch_init(struct comp_server *server, int with_client)
 {
-    server->sigterm_source = wl_event_loop_add_signal(server->loop, SIGTERM, stop_signal, server);
-    server->sigint_source = wl_event_loop_add_signal(server->loop, SIGINT, stop_signal, server);
-    if (!server->sigterm_source || !server->sigint_source)
-        return -1;
-    /* libwayland's signal source is a signalfd, its timer a timerfd. */
-    server->sigchld_source = wl_event_loop_add_signal(server->loop, SIGCHLD, child_signal, server);
+    /* libwayland's signal source is a signalfd, its timer a timerfd. The
+     * kernel allows 64 descriptors a process: only the signal each mode needs. */
+    server->signal_source = with_client ? wl_event_loop_add_signal(server->loop, SIGCHLD, child_signal, server)
+                                        : wl_event_loop_add_signal(server->loop, SIGTERM, stop_signal, server);
     server->reap_timeout = wl_event_loop_add_timer(server->loop, reap_timeout, server);
-    return server->sigchld_source && server->reap_timeout ? 0 : -1;
+    return server->signal_source && server->reap_timeout ? 0 : -1;
 }
 
 int comp_launch_client(struct comp_server *server, char **argv)

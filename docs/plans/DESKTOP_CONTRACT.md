@@ -49,10 +49,30 @@ line of at most 160 bytes, canonical decimals, answered in order.
 | `OKCOMP1 END id=N` | `OKCOMP1 OK` | close toplevels, 5 s grace, then destroy the clients and the socket |
 | `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N` | state after a reconnect |
 
-Errors: `OKCOMP1 ERROR code=NAME`. Unsolicited: `OKCOMP1 EVENT idle seconds=N`,
-`OKCOMP1 EVENT ready id=N` (the session mapped its first surface). Loss of the
-control connection changes nothing on screen: a locked session stays locked.
-While locked, no input reaches the session and no session pixel is composed.
+Errors: `OKCOMP1 ERROR code=NAME` with `invalid` (not a request), `unknown`
+(no such session, or it is ending), `exists` (a session id in use, a greeter
+of another uid), `busy` (eight sessions) or `failed` (a system call; the
+compositor logs its errno). A line over 160 bytes also ends the connection.
+Unsolicited: `OKCOMP1 EVENT ready id=N` (the session mapped its first surface)
+and `OKCOMP1 EVENT idle seconds=N`, at every whole minute without input while
+a session is shown: the compositor only reports, `sessiond` decides when to
+lock. Loss of the control connection changes nothing on screen: a locked
+session stays locked. While locked, no input reaches the session and no
+session pixel is composed.
+
+Details both sides rely on:
+
+- `GREETER` with the same uid again, `LOCK` of a locked and `UNLOCK` of an
+  unlocked session answer `OK`. `UNLOCK` makes its session the active one.
+- `LOCK` hides the session at once and answers after a frame composed later
+  was presented; a lost vblank does not count, the frame is presented again.
+  While the compositor does not hold the seat (`seatd` gave it to another
+  client, or the rescue chord took it) nothing of the session is on the
+  screen, and the first frame after the seat returns is composed without it,
+  so `LOCK` answers at once then.
+- `STATUS locked=` is the active session's; `greeter=1` means its socket is
+  open. `active=0` after the active session ended: the greeter is shown.
+- A session whose last toplevel closed before the 5 s are over ends then.
 
 ## Sessions: `OKSESS1` additions
 
@@ -101,7 +121,20 @@ restarts it and `sessiond` starts the greeter: fail closed, never unlocked.
 [`protocols/ok-shell-v1.xml`](../../protocols/ok-shell-v1.xml). The global is
 advertised on the greeter's socket and on session sockets. One uid is one trust
 domain: any client of a session may bind it, so it is not a boundary between a
-user's own programs. The lock layer is the greeter's alone.
+user's own programs. The lock layer is the greeter's alone, and the greeter
+gets neither another layer nor the task list (error `permission`).
+
+What the XML leaves open, as the compositor does it: a layer surface's state
+applies with `wl_surface.commit`; a zone counts only for a surface anchored to
+one edge (with or without the two beside it); layer surfaces are placed on the
+whole output, not inside other zones, and toplevels inside the zones. A
+surface unmapped with a null buffer keeps its acknowledged size and may map
+again without a new configure. An `exclusive` surface has the keyboard while
+it is mapped, the topmost one first; afterwards it returns to the window that
+had it. A click outside an overlay sends `dismissed` and still reaches what it
+hit, so the panel's launcher button gets the click that dismisses the
+launcher. Ids of windows that just closed are ignored, ids never given out are
+an error.
 
 ## Other protocols
 

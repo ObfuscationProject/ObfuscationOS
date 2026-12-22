@@ -487,10 +487,13 @@ toolkit; FreeType + HarfBuzz with UTF-8/CJK text. Exit: the novice workflow
   Obfuscation Kernel); no HarmonyOS counterpart, no name, so the desktop is
   just 桌面 / Desktop. With it, an okgui leak LeakSanitizer found (a frame
   callback pending when a window closes); guest gate on ten profiles.
-- Remaining: Tasks; a serif CJK title face; a kernel log read interface
+- Sixth increment (`feat/ds-clipboard`): text selection, the clipboard and
+  undo in okgui, wledit and wlterm over `wl_data_device` in the compositor,
+  and `wltasks` over the kernel's `/proc`; guest gate
+  `scripts/test_desktop_clipboard.py`.
+- Remaining: a serif CJK title face; a kernel log read interface
   (kernel); compositor decorations, background and wallpaper on the same
-  tokens; clipboard, selection, IME and
-  an XKB keymap (compositor increment 3); shared libraries once WT3.1 merges;
+  tokens; IME; shared libraries once WT3.1 merges;
   the scripted novice workflow, which needs WT3.5 sessions.
 
 ### WT3.4 `feat/packages-installer` (L)

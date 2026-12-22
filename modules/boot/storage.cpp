@@ -4,6 +4,7 @@
 #include <ok/arch/terminal_power.hpp>
 #include <ok/core/shutdown_storage.hpp>
 #include <ok/fs/devfs.hpp>
+#include <ok/fs/procfs.hpp>
 #include <ok/fs/sysfs.hpp>
 #include <ok/fs/ext4/layout.hpp>
 #include <ok/fs/fat_fs.hpp>
@@ -163,7 +164,7 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowe
     return driver->preflight_shutdown();
 }
 
-// A root-owned 0755 directory at `path` (/run, /sys), created when the image
+// A root-owned 0755 directory at `path` (/run, /sys, /proc), created when the image
 // lacks it; never a symlink.
 ok::Status ensure_runtime_mountpoint(ok::fs::VirtualFileSystem &vfs,
                                      const ok::fs::ResolveContext &context, std::string_view path)
@@ -230,6 +231,18 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem &vfs)
         return status;
     }
     report("OK_SYS source=kernel tree=devices/system/cpu\n");
+    // Processes, CPU time and memory, read-only and for every user
+    // (docs/modules/procfs.md in the kernel).
+    status = ensure_runtime_mountpoint(vfs, context, "/proc");
+    if (status) status = vfs.mount("/proc", ok::kernel_procfs.root());
+    if (!status)
+    {
+        char text[96]{}; const auto message = status.message();
+        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i) text[i] = message[i];
+        report("OK_PROC_FAIL "); report(text); report("\n");
+        return status;
+    }
+    report("OK_PROC source=kernel\n");
     return {};
 }
 
