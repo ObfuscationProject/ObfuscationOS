@@ -43,7 +43,7 @@ class UsersStoreTests(unittest.TestCase):
         # Reuse the existing syscall seam. Its legacy account_test_* names do
         # not replace parsing, transitions, paths or registry publication.
         subprocess.run(flags() + ['-shared', str(build / 'store.o'),
-            str(ROOT / 'tests/tools/account_store_host.c'), str(ROOT / 'apps/login/users.c'),
+            str(ROOT / 'tests/tools/account_store_host.c'), str(ROOT / 'apps/login/users.c'), str(ROOT / 'apps/login/system_users.c'),
             str(ROOT / 'apps/login/accounts.c'), str(ROOT / 'apps/login/password.c'),
             '-o', str(build / 'users-store.so')], check=True)
         cls.lib = ctypes.CDLL(str(build / 'users-store.so'), use_errno=True)
