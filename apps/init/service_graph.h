@@ -4,7 +4,12 @@
 #include "pid1_policy.h"
 #include <stddef.h>
 
-enum { SG_CAPACITY = 8, SG_READY_MS = 3000 };
+/* Sixteen services: the desktop graph has nine, and the masks below hold no
+ * more. SG_READY_MS bounds a notify service's start, from its launch to its
+ * ready byte; the compositor probes its seat and maps its buffers first, which
+ * takes many seconds under full emulation. */
+enum { SG_CAPACITY = 16, SG_READY_MS = 30000 };
+typedef uint16_t sg_mask;
 enum sg_mode { SG_SIMPLE, SG_NOTIFY, SG_ONESHOT };
 enum sg_phase { SG_WAIT, SG_RESERVED, SG_STARTING, SG_READY, SG_RETIRING, SG_STOPPED, SG_FAILED };
 enum sg_stop_reason { SG_CRASH, SG_DEPENDENCY, SG_SHUTDOWN };
@@ -13,7 +18,7 @@ enum sg_action_kind { SG_NONE, SG_LAUNCH, SG_TERM, SG_KILL, SG_TIMEOUT };
 struct sg_spec {
     const char *name;
     const char *executable;
-    uint8_t dependencies;
+    sg_mask dependencies;
     enum sg_mode mode;
 };
 
@@ -36,12 +41,14 @@ struct sg_action { enum sg_action_kind kind; struct sg_token token; };
 struct service_graph {
     struct sg_spec specs[SG_CAPACITY];
     struct sg_service services[SG_CAPACITY];
-    uint8_t ancestors[SG_CAPACITY];
+    sg_mask ancestors[SG_CAPACITY];
     uint8_t order[SG_CAPACITY];
     unsigned count, other_exits;
     unsigned stopping : 1;
     unsigned failed : 1;
 };
+
+_Static_assert(SG_CAPACITY <= 8 * sizeof(sg_mask), "one dependency bit per service");
 
 static inline int sg_equal(const char *a, const char *b)
 {

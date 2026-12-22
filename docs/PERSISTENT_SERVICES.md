@@ -17,7 +17,7 @@ executable path, and a comma-separated list of dependency names or `-`.
 Dependencies can refer forward to later records. Blank lines and full-line
 comments starting with `#` are allowed. Every line ends in LF. Names use ASCII
 letters, digits, dash and underscore, have at most31 bytes and cannot equal `-`;
-executable paths have at most95 bytes. At most eight services and4096 total
+executable paths have at most95 bytes. At most sixteen services and4096 total
 bytes are accepted. There is no shell evaluation, quoting, argument syntax,
 live reload or credential policy in this version.
 
@@ -60,11 +60,18 @@ socket or a first published state:
 | `seatd` | `/bin/seatd` | `/run/seatd.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `sessiond` | `/bin/sessiond` | `/run/sessiond.sock` listening | [SEAT_SESSION](SEAT_SESSION.md) |
 | `logd` | `/bin/logd` | store open, `/run/logd.sock` listening; optional `/etc/logd.conf` rotation policy | [NATIVE_LOGGING](qualification/NATIVE_LOGGING.md) |
-| `netd` | `/bin/netd` (static musl) | simple: PID1's fixed 3 s readiness bound is shorter than a DHCP exchange with retransmissions; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
+| `netd` | `/bin/netd` (static musl) | simple: a DHCP exchange with retransmissions has no bound worth restarting the client for; `/run/netd/state` reports the lease | `config/services-net.conf`, [NET_SERVICES](qualification/NET_SERVICES.md) |
 
 A desktop manifest orders them `devd`, `seatd` (after devd), `sessiond`
 (after seatd), then the console or greeter; scripts/test_session_devices.py
 uses exactly that graph. The console must not depend on a service an
 operator restarts: `service-ctl restart` restarts dependents, so
-`config/services-net.conf` keeps the console independent of netd. With eight
-services the graph capacity (`SG_CAPACITY`) is full.
+`config/services-net.conf` keeps the console independent of netd.
+
+The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
+dependency masks). A notify service has 30 s from its launch to its readiness
+byte (`SG_READY_MS`); then PID1 stops and restarts it. The bound is generous
+because the compositor maps its buffers and probes its seat first, on an
+emulated CPU. An orderly shutdown has 34 s for the whole graph and every
+adopted process: a TERM and a KILL period for each possible service and one
+more (`NC_QUIESCE_MS`).
