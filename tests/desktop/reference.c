@@ -23,7 +23,7 @@
  *   logs WIDTH HEIGHT FONT_SIZE, open FILE_HEX (each file source),
  *   size RESULT N, read RESULT DATA_HEX|-, select S, tick, events and frames
  * or
- *   tasks WIDTH HEIGHT FONT_SIZE, sample HEX, op RESULT (kill), events and frames
+ *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
  *
  * Output: one line per frame, `frame N reference=0x... guest=0x... match`
  * (or `MISMATCH`), and for the terminal the rows of the last frame as
@@ -685,6 +685,10 @@ static int run_tasks(const struct line_list *script, const char *font_dir)
     if (open_app(script->lines[0], "tasks", font_dir, &width, &height, &fonts, &chrome))
         return 2;
     struct replay replay = {.script = script};
+    int language = 0;
+    for (size_t index = 1; index < script->count && sscanf(script->lines[index], "language %d", &language) != 1; ++index)
+        ;
+    gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     tasks_io io = {.kill = replay_kill, .context = &replay};
     static tasks_app app;
     if (tasks_init(&app, fonts, &chrome, &io, width, height))

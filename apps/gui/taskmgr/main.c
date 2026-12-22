@@ -14,7 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; tests/desktop/reference.c replays
  * them):
- *   OK_TASKS ready window=WxH font=PX interval=MS title=HEX
+ *   OK_TASKS ready window=WxH font=PX interval=MS language=0|1 title=HEX (1: Chinese)
  *   OK_TASKS io=kill pid=P signal=S result=E
  *   OK_TASKS ev=N key=... | button=... | wheel=... | motion ... | paste=... | sample=HEX
  *   OK_TASKS frame=F events=N tasks=T shown=S selected=PID step=S focus=F digest=0x...
@@ -334,7 +334,8 @@ int main(int argc, char **argv)
     char title[260];
     const size_t title_length = strlen(name) < 128 ? strlen(name) : 128;
     gui_hex(title, name, title_length);
-    gui_report("OK_TASKS ready window=%dx%d font=%d interval=%d title=%s\n", width, height, size, interval, title);
+    gui_report("OK_TASKS ready window=%dx%d font=%d interval=%d language=%d title=%s\n", width, height, size, interval,
+               gui_names_locale() == GUI_LOCALE_ZH, title);
     sample(&app);
     gui_window_set_timer(app.window, interval);
     int status = gui_window_run(app.window);
