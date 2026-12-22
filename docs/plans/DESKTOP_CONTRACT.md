@@ -74,7 +74,8 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `WATCH` | any (own sessions; root and greeter see all) | `EVENT created\|locked\|unlocked\|ended id=N` and `EVENT shutdown` lines until close |
 
 The greeter learns its mode from its environment and events:
-`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and the user.
+`OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
+`OK_GREETER_USER=NAME`, the account that locked it.
 Every graphical session process gets `OK_SESSION_ID`, `HOME`, `USER`,
 `LOGNAME`, `PATH`, `SHELL`, `LANG`, `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR` and
 `XDG_SESSION_TYPE=wayland`, its own kernel session (`setsid`) and process
@@ -100,6 +101,36 @@ user's own programs. The lock layer is the greeter's alone.
 
 ## Desktop entries
 
-`/usr/share/applications/ID.desktop`, one per application: `ID=`, `EXEC=`
-(absolute path, no shell), `NAME_KEY=` (display-name registry key), `ORDER=`.
-The launcher shows registry names, so plain and fun names follow the setting.
+`/usr/share/applications/ID.desktop`, one per application, `KEY=VALUE` lines
+and `#` comments: `ID=` (the file's stem, `[a-z0-9-]`), `EXEC=` (an absolute
+path, optionally followed by arguments separated by single spaces; no shell,
+no quoting), `NAME_KEY=` (display-name registry key), `ORDER=` (0 to 999), and
+the optional `ICON=` (an icon of `lib/gui/icons.c`; the key by default) and
+`APP_ID=` (the toplevel's xdg app_id; `org.obfuscationos.NAME_KEY` by
+default). The launcher shows registry names, so plain and fun names follow the
+setting. A file with a missing or malformed key is skipped and reported.
+`wldesktop` starts a program in the home directory with the session's
+environment, inside the session's process group.
+
+## Input-method indicator: `OKPANEL1`
+
+The panel keeps a slot for the input method. `wldesktop` listens on
+`$XDG_RUNTIME_DIR/panel.sock` (stream, mode 0600, the user's own). The engine
+connects once and sends LF-terminated ASCII lines of at most 96 bytes:
+
+| Direction | Line | Meaning |
+| --- | --- | --- |
+| engine to panel | `OKPANEL1 IM label=HEX` | show the label (UTF-8 as lowercase hex, at most two characters, for example `中` or `英`); `label=-` hides the slot |
+| panel to engine | `OKPANEL1 TOGGLE` | the slot was clicked: switch the mode and send the new label |
+
+A new engine replaces the old connection; EOF hides the slot. The engine tries
+again when the socket does not exist yet.
+
+## Desktop settings
+
+`key = value` lines, read in this order, later files winning key by key:
+`/etc/okgui/settings.conf` (the system's), then, for a user other than root,
+`$HOME/.config/okgui/settings.conf` (the one written). Keys: `names`,
+`locale`, `wallpaper` (`mountains`, `paper` or `plain`). A program that saves
+one key keeps the lines it does not know. `wldesktop` watches the files and
+follows a change at once.
