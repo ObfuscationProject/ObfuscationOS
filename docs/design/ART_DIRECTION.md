@@ -5,9 +5,8 @@ Approved by the project owner for the desktop. Decision 0008.
 **Tokens:** `lib/gui/theme.h`, the one header every desktop surface
 includes:
 
-- the okgui applications today;
-- the compositor's server-side decorations, panel, greeter and wallpaper
-  later.
+- the okgui applications, the panel, the greeter and the wallpaper;
+- the compositor's server-side decorations and window shadows.
 
 It depends on nothing, so a C or C++ program can include it alone.
 
@@ -76,7 +75,9 @@ muted-on-aged step (5.0:1). It is the one place the build departs from
 
 Clients draw into XRGB surfaces without alpha. A window's rounded corners
 and its hard shadow therefore belong to the compositor's server-side
-decorations, and the client draws a square window with its ink border.
+decorations, and the client draws a square window with its ink border. The
+compositor draws the hard shadow under both kinds of window, unless they are
+maximized, and rounds the top corners of its own frames only.
 
 ## Windows
 
@@ -86,8 +87,8 @@ decorations, and the client draws a square window with its ink border.
   is the file name in the editor, the folder in Files, the source in Logs
   and the program's own title in the terminal. The xdg toplevel title stays
   the display name alone.
-- **Minimise:** a paper square with an ink border. It asks the compositor,
-  which may ignore it.
+- **Minimise:** a paper square with an ink border. The compositor hides the
+  window until the task list activates it.
 - **Close:** a 24 px cinnabar square with a paper "×". It acts like Ctrl+Q,
   so the editor still asks about unsaved changes.
 - **Status bar:** aged with a 12 px text line.
@@ -117,7 +118,27 @@ wlterm gives the shell a gamboge prompt (`PS1` with ANSI yellow) when the
 environment sets none. The BusyBox shell has no line editing, so the
 escapes take no width.
 
-## For later surfaces (tokens in theme.h, not drawn yet)
+## The shell
+
+Drawn by `wldesktop` and `wlgreeter` (docs/DESKTOP_SHELL.md):
+
+- **Panel:** 34 px of dai along the top edge with an ink lower line. The menu
+  button is the seal and 桌面 / Desktop. The active window's button is paper
+  with a cinnabar top line; the others are outlined. Date and time at the
+  right in one line. The canvas's dock is left out: the launcher and the task
+  list already do its work.
+- **Launcher, power menu, dialogs:** paper cards with the window's ink border
+  and hard shadow. The selection is aged paper in a cinnabar outline.
+- **Greeter:** the wallpaper, a large clock, and one paper card with the logo.
+  Its corner buttons are dai.
+- **Wallpapers:** `mountains` is the night version below; `paper` is the same
+  ridges by day in aged paper with a cinnabar sun; `plain` is ink with the
+  watermark. The
+  ridges scale with the output's width and height, and the moon and the seal
+  keep their distance from the corners. The greeter leaves the watermark out,
+  since its power buttons are there.
+
+## Tokens for these and later surfaces
 
 - **Notification:** dai background, a 28 px cinnabar seal tile showing 哄, a
   bold title and body text in #C9C3B6.

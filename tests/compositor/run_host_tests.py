@@ -42,6 +42,7 @@ the xkeyboard-config subset, then runs:
               peers of a wrong uid, layers, task list, overlay, LOCK, a lost
               control connection, a second session, END, idle time), and LOCK
               waits for a frame without the session to be presented;
+  descriptors a flood of connections beyond the compositor's descriptor limit;
   seatd       the session mode against a scripted seatd: a late start, ENABLE,
               DISABLE with a key held, a busy seat, the rescue chord, a new
               seatd, malformed input;
@@ -773,6 +774,23 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
     return counts
 
 
+# Upstream pixman's colour conversion shifts an 8-bit value into the sign bit
+# of an int (every fill does); gcc defines that. Anything else fails the run.
+KNOWN_REPORT = re.compile(r"pixman/pixman\.c:\d+:\d+: runtime error: left shift of \d+ by 24 places")
+
+
+def check_sanitizers(out: Path) -> int:
+    """Refuse sanitizer reports in any scenario's output; the number of the known ones."""
+    known = 0
+    for path in sorted(out.rglob("output.txt")):
+        for line in path.read_text(errors="replace").splitlines():
+            if "runtime error:" in line and KNOWN_REPORT.search(line):
+                known += 1
+            elif "runtime error:" in line or "Sanitizer" in line:
+                raise AssertionError(f"sanitizer report in {path}: {line}")
+    return known
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
@@ -806,6 +824,8 @@ def main() -> int:
         result["results"]["text-input"] = scenario_text_input(out / "text-input", compositor, bin_dir / "wlprobe",
                                                               bin_dir / "text_client")
         result["results"]["sessions"] = hosted_session.scenario_sessions(out / "sessions", bin_dir, XKB_ROOT)
+        result["results"]["descriptors"] = {"refused": hosted_session.out_of_descriptors(out / "descriptors", bin_dir,
+                                                                                         XKB_ROOT)}
         result["results"]["seatd"] = hosted_session.scenario_seatd(out / "seatd", bin_dir, XKB_ROOT)
         if args.musl_x86_64:
             from build_compositor import admit
@@ -813,6 +833,8 @@ def main() -> int:
             musl_bin = args.musl_x86_64.resolve() / "stage/bin"
             result["results"]["musl"] = scenario_session(out / "musl", compositor, musl_bin / "wlprobe")
             result["results"]["musl-grow"] = scenario_grow(out / "musl-grow", compositor, musl_bin / "wlgrow")
+        if args.sanitize:
+            result["results"]["sanitizers"] = {"known_pixman_reports": check_sanitizers(out)}
         result["status"] = "passed"
         print(f"PASS scope=model compositor host tests: {', '.join(result['results'])}")
     except (AssertionError, subprocess.CalledProcessError, ValueError, OSError) as error:

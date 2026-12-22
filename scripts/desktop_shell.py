@@ -93,6 +93,43 @@ def replay(tools: dict, found: list[Frame], entries: Path, log: Path, context: l
     return {"frames": len(found), "checked": checked}
 
 
+class PanelDriver:
+    """Work the panel by its last reported frame. The harness supplies `mode`,
+    `entries`, `text(name)`, `tools()`, `wait(predicate, what)` and
+    `click(x, y, button)`."""
+
+    def state(self) -> str:
+        return frames(self.text("desktop"), "panel")[-1].line
+
+    def place(self, kind: str, task: int = -1) -> int:
+        """The middle of a part of the panel as it is now."""
+        for found in places(self.tools(), self.state(), self.entries):
+            if found[0] == kind and found[1] == task:
+                return (found[2] + found[3]) // 2
+        raise AssertionError(f"no {kind} {task} on the panel: {self.state()}")
+
+    def press_panel(self, kind: str, task: int = -1, button: int = 0x110) -> None:
+        self.click(self.place(kind, task), 14, button)
+
+    def tasks(self) -> list[tuple[str, int]]:
+        return tasks(self.state())
+
+    def until_tasks(self, predicate, what: str) -> None:
+        self.wait(lambda: predicate(self.tasks()), f"{what} in the task list")
+
+    def popup_at(self, surface: str) -> tuple[int, int]:
+        """Where the desktop puts a popup (apps/gui/desktop/main.c)."""
+        size = frames(self.text("desktop"), surface)[-1].size
+        width, height = self.mode
+        if surface == "menu":
+            return 8, 40
+        if surface == "power":
+            return width - 8 - size[0], 40
+        if surface == "notice":
+            return width - 16 - size[0], 50
+        return (width - size[0]) // 2, (height - size[1]) // 3
+
+
 def read_ppm(path: Path) -> tuple[int, int, bytes]:
     data = path.read_bytes()
     fields = re.match(rb"P6\s+(\d+)\s+(\d+)\s+255\s", data)

@@ -1,6 +1,7 @@
 /*
  * wlshell: the test peer of the compositor's session mode (libwayland-client,
- * static musl). Two programs in one binary, both driven by lines on stdin:
+ * static musl). Three programs in one binary; the first two are driven by
+ * lines on stdin:
  *
  *   wlshell NAME     a scripted client of WAYLAND_DISPLAY: flat-coloured
  *                    layer surfaces (ok_shell_v1) and toplevels, and the task
@@ -8,6 +9,8 @@
  *   wlshell --driver the guest gate's stand-in for sessiond, run by root: it
  *                    creates /run/wayland, starts the compositor as `display`,
  *                    speaks OKCOMP1 and starts clients as any uid
+ *   wlshell          (no arguments, as PID1 starts services) a root notify
+ *                    service that creates /run/wayland for `display`
  *
  * scripts/compositor_session.py has the scenario; the hosted test plays the
  * driver's part itself. Not a program of the distribution's desktop.
@@ -52,6 +55,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <sys/wait.h>
+#include <termios.h>
 #include <unistd.h>
 #include <wayland-client.h>
 
@@ -689,15 +693,42 @@ static int spawn(const char *name, uid_t uid, char **arguments, char **environme
     return 0;
 }
 
+/* /run/wayland, as the desktop contract wants it. Where the kernel keeps the
+ * seat's nodes root's, the distribution's policy gives them to `display`; the
+ * gate does it here (refused, and not needed, where they are open to all). */
+static int make_directory(void)
+{
+    char node[40];
+    int given = chown("/dev/seat0", DISPLAY_UID, DISPLAY_UID) == 0;
+    for (int index = 0; index < 16; ++index) {
+        snprintf(node, sizeof(node), "/dev/display%d", index);
+        given += chown(node, DISPLAY_UID, DISPLAY_UID) == 0;
+        snprintf(node, sizeof(node), "/dev/input/event%d", index);
+        given += chown(node, DISPLAY_UID, DISPLAY_UID) == 0;
+    }
+    note("seat_nodes_given=%d", given);
+    if (mkdir("/run/wayland", 0711) != 0 && errno != EEXIST)
+        return -1;
+    return chown("/run/wayland", DISPLAY_UID, DISPLAY_UID) != 0 || chmod("/run/wayland", 0711) != 0 ? -1 : 0;
+}
+
+static int run_directory_service(void)
+{
+    const char *ready = getenv("OK_SERVICE_READY_FD");
+    if (!ready || make_directory() != 0 || write(atoi(ready), "R", 1) != 1)
+        return 1;
+    close(atoi(ready));
+    for (;;)
+        pause(); /* until PID1's SIGTERM */
+}
+
 static int start_compositor(char *options)
 {
     char *arguments[16] = {"/bin/compositor"}, ready_text[40];
     int count = 1, ready[2];
     for (char *word = strtok(options, " "); word && count < 15; word = strtok(NULL, " "))
         arguments[count++] = word;
-    if (mkdir("/run/wayland", 0711) != 0 && errno != EEXIST)
-        return step("mkdir");
-    if (chown("/run/wayland", DISPLAY_UID, DISPLAY_UID) != 0 || chmod("/run/wayland", 0711) != 0)
+    if (make_directory() != 0)
         return step("directory");
     if (pipe2(ready, O_CLOEXEC) != 0)
         return step("pipe");
@@ -804,6 +835,14 @@ static void driver_control(void)
 static int run_driver(void)
 {
     signal(SIGPIPE, SIG_IGN);
+    /* Commands come over a console: their echo would cut records in two. */
+    struct termios saved, quiet;
+    const int console = tcgetattr(0, &saved) == 0;
+    if (console) {
+        quiet = saved;
+        quiet.c_lflag &= ~(tcflag_t)ECHO;
+        tcsetattr(0, TCSANOW, &quiet);
+    }
     note("up");
     while (!driver.done) {
         struct pollfd files[3] = {{0, POLLIN, 0}, {driver.control, POLLIN, 0}, {driver.ready, POLLIN, 0}};
@@ -833,12 +872,16 @@ static int run_driver(void)
             }
         }
     }
+    if (console)
+        tcsetattr(0, TCSANOW, &saved);
     note("down");
     return 0;
 }
 
 int main(int argc, char **argv)
 {
+    if (argc == 1 && getenv("OK_SERVICE_READY_FD"))
+        return run_directory_service();
     if (argc != 2) {
         fprintf(stderr, "usage: wlshell NAME | wlshell --driver\n");
         return 2;

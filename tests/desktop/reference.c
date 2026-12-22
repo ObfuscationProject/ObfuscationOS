@@ -677,9 +677,11 @@ static int run_settings(const struct line_list *script, const char *font_dir)
     struct replay replay = {.script = script};
     prefs_io io = {.save = replay_prefs_save, .context = &replay};
     static prefs_app app;
+    /* The window's own language is the marker's highest part. */
+    gui_names_configure(GUI_NAMES_PLAIN, style / 18 ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     if (prefs_init(&app, fonts, &chrome, &io, width, height))
         return 2;
-    prefs_set(&app, style % 2, style / 2 % 3, style / 6);
+    prefs_set(&app, style % 2, style / 2 % 3, style / 6 % 3);
     if (titles[0] && titles[1])
         prefs_titles(&app, (const char *)titles[0], (const char *)titles[1]);
     free(titles[0]);

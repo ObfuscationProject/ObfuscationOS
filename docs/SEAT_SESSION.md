@@ -1,20 +1,37 @@
 # Seat and session services (WT3.5)
 
-`seatd` brokers the kernel's seat0 lease between sessions and `sessiond`
-keeps the login sessions those leases belong to. Both are native (okcrt)
-root services supervised by PID1: the seat0 nodes are reachable only from
-the native personality (kernel `docs/modules/display-input.md`, "Not yet").
-Their protocols are plain UNIX-socket line protocols, so a client of either
-personality can speak them once it can reach the seat nodes.
+`seatd` brokers the kernel's seat0 lease and `sessiond` keeps the login
+sessions: the console's, and the graphical one it starts itself. Both are
+native (okcrt) root services supervised by PID1. Their protocols are plain
+UNIX-socket line protocols, spoken by programs of both personalities. The
+agreed interfaces of the graphical session are in
+[DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md); this page says how the two
+services implement them.
 
 ## What the kernel gives and what it does not
 
 The kernel lease (`/dev/seat0`, `OK_SEAT_IOC_ACQUIRE`/`RELEASE`) belongs to
 the process that acquired it. Nobody can hand it to another process, query
 who holds it or revoke it from outside: only the holder's RELEASE, its exit
-or the kernel rescue chord (Ctrl+Alt+Backspace) end it. The seat nodes are
-mode 0666 and the device filesystem refuses chmod/chown, so any process may
-ACQUIRE while the lease is free.
+or the kernel rescue chord (Ctrl+Alt+Backspace) end it. The kernel creates
+the seat nodes (`/dev/seat0`, `/dev/display*`, `/dev/input/event*`)
+`root:root` 0600 and lets root change their owner and mode; whoever can open
+`/dev/seat0` may ACQUIRE a free lease, and whoever can open an event node may
+read it. Access is therefore decided when the node is opened.
+
+## Who may use the seat
+
+- `config/devd-desktop.conf`, staged as `/etc/devd.conf` in the graphical
+  image, gives the thirteen seat nodes to `display` (71), mode 0600. devd
+  applies it in its first scan, before it reports ready, and again to a node
+  that appears later. Without that file the nodes stay root's.
+- seatd registers only seat clients that run as root or as `display`
+  (`ERROR code=permission` for any other `OPEN`), so nobody else can queue
+  for the seat or make the holder give it up.
+
+A user's program can so neither take the screen nor read the keyboard, even
+while the lease is free. Everything it shows or reads goes through the
+compositor.
 
 The broker therefore arbitrates by protocol and enforces by process
 lifetime: it ENABLEs one client at a time, which then acquires the lease
@@ -22,10 +39,9 @@ itself, and before it ENABLEs the next client it DISABLEs the current one and
 waits until that client released the lease (it acknowledges) or is gone. A
 client that does not acknowledge within 2 s is killed (SIGKILL); its exit
 makes the kernel release the lease. seatd never assumes a lease ended before
-the acknowledgement or the holder's death. A process that bypasses seatd can
-still take a free lease: the next enabled client's ACQUIRE then fails with
-EBUSY, which it reports to seatd (`ACQUIRE-FAILED errno=16`). See "Kernel
-interfaces still missing" below.
+the acknowledgement or the holder's death. A process of root or `display` that
+bypasses seatd can still take a free lease: the next enabled client's ACQUIRE
+then fails with EBUSY, which it reports to seatd (`ACQUIRE-FAILED errno=16`).
 
 ## seatd
 
@@ -39,7 +55,7 @@ canonical decimals:
 
 | Direction | Message | Meaning |
 | --- | --- | --- |
-| client to seatd | `OKSEAT1 OPEN` | register as a seat client (keeps the connection) |
+| client to seatd | `OKSEAT1 OPEN` | register as a seat client (root or `display`; keeps the connection) |
 | | `OKSEAT1 ACQUIRED grant=G generation=N` | the kernel lease it took for grant G |
 | | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | its ACQUIRE failed |
 | | `OKSEAT1 DISABLED grant=G` | it released the lease after DISABLE |
@@ -73,33 +89,113 @@ ACQUIRE succeeds (and would report EBUSY if it had not).
 
 ## sessiond
 
-`apps/sessiond`, `apps/session/session.c` (pure table and protocol). Socket
-`/run/sessiond.sock`. A session is bound to a kernel session ID: its leader
-registers itself (`OKSESS1 CREATE tty=NAME`), and sessiond takes pid and uid
-from `SO_PEERCRED` and requires `getsid(pid) == pid`. It creates the user's
-runtime directory `/run/user/UID` (0700, owned by the user), drops the
-session when the leader is gone and removes the directory with the user's
-last session.
-
-| Request | Reply |
+| Source | Holds |
 | --- | --- |
-| `OKSESS1 CREATE tty=NAME` | `OKSESS1 CREATED id=N` or `OKSESS1 ERROR code=not-session-leader\|exists\|busy\|runtime-directory` |
-| `OKSESS1 LIST` | `OKSESS1 LIST sessions=N active=ID`, `SESSION id= uid= leader= sid= tty= seat=0\|1` lines, `END` |
-| `OKSESS1 ACTIVATE id=N` (root) | sessiond asks seatd for its clients, finds the one whose process is in kernel session N (`getsid`), sends seatd `SWITCH`; `OK` or `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
-| `OKSESS1 TERMINATE id=N` (root) | SIGTERM to the session's process group; `OK` |
+| `apps/session/session.c` | the session table and the `OKSESS1` wire format (pure) |
+| `apps/session/compositor_protocol.c` | sessiond's side of `OKCOMP1` (pure) |
+| `apps/sessiond/accounts.c` | the account stores and password checks, in a child |
+| `apps/sessiond/process.c` | credentials, environment, runtime directories, ending a kernel session, the guard |
+| `apps/sessiond/main.c` | the event loop and the policy |
 
-`sessionctl launch TTY PROGRAM [ARGS...]` forks a child that creates a kernel
-session (`setsid`), registers it and executes PROGRAM as the session leader;
-the parent returns at once, so PID1 adopts and reaps the leader.
-`sessionctl list | activate ID | terminate ID` are the other requests.
+The socket is `/run/sessiond.sock`. Authority comes from `SO_PEERCRED`, never
+from a request. A connection carries one request; an incomplete one is dropped
+after 5 s, and one user may hold five of the twelve connections.
 
-WT2.2's `login` does not call sessiond yet: its executable is part of the
-console-login product's exact admission inventory, and wiring it is the next
-step of this worktree (login would CREATE after authentication, before it
-drops privileges and execs the shell). Until then sessions come from
-`sessionctl launch`.
+A session is bound to a kernel session ID. It creates the user's runtime
+directory `/run/user/UID` (0700, owned by the user) and removes it, with its
+contents, when the user's last session ends.
 
-## Compositor contract (for `feat/compositor`)
+**Console sessions** register themselves: `CREATE tty=NAME`, and sessiond
+takes pid and uid from the peer and requires `getsid(pid) == pid`. The console
+login does that after it dropped its credentials (`apps/login/register.c`);
+it waits at most 2 s and goes on without sessiond. `sessionctl launch TTY
+PROGRAM` does it for a program. The record goes when the leader does.
+
+**The graphical session** is started here. There is at most one.
+
+| Request | Peer | Reply |
+| --- | --- | --- |
+| `CREATE tty=NAME` | a session leader | `CREATED id=N` or `ERROR code=not-session-leader\|exists\|busy\|runtime-directory` |
+| `LIST` | any | `LIST sessions=N active=ID`, `SESSION id= uid= leader= sid= tty= seat=0\|1` lines, `END` |
+| `ACTIVATE id=N` | root | switches seatd to the client in kernel session N; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
+| `TERMINATE id=N` | root | a console session: SIGTERM to its process group; the graphical one: as `LOGOUT` |
+| `STATE` | any | `STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
+| `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
+| `ENROLL user= secret=` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
+| `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
+| `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
+| `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
+| `LOGOUT id=N` | the session's user, root | `OK`; the end is an event |
+| `SHUTDOWN`, `REBOOT` | root, greeter, the session's user | `OK`, then the orderly path |
+| `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
+
+Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
+`sessionctl` has a subcommand for each request without a secret.
+
+### Password checks
+
+PBKDF2 with 600000 rounds takes seconds on real hardware and many under
+emulation, so a child does it (one at a time; a second request is `busy`).
+It closes every inherited descriptor, opens the console login's stores under
+their writer lock (`apps/login/lock.h`), releases the lock, derives, and
+writes one result into a pipe. A check that ends without a result is
+`failed`, never granted. A denial is reported a second after the check, and an
+unknown name costs the same derivation as a known one. A console login that
+was interrupted between staging and publishing is completed here in the same
+order, after its owner authenticated. `ENROLL` derives first and then, under
+the lock, requires that no administrator exists: a console enrollment that
+was waiting for its password at the same time is refused by the store it
+finds changed. Secrets are cleared in the parent once the child has them and
+in the child after use; no record or error contains one.
+
+### Lifecycle
+
+1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
+   compositor, which depends on it, binds `control` there. sessiond connects
+   only if directory, socket and peer belong to `display`.
+2. While nobody uses the screen it asks for the greeter's socket and starts
+   `/bin/wlgreeter` as 72.
+3. After `AUTHENTICATE` it asks for the session's socket (`START`) and starts
+   `/bin/wldesktop` as the user: own kernel session and process group,
+   standard input from `/dev/null`, no other descriptor, umask 0077, in the
+   user's home, with exactly the environment of the contract. The greeter goes
+   when the session's first surface is shown (`EVENT ready`), or after 30 s.
+4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
+   answered after the compositor's confirmation, then the greeter runs in
+   lock mode. `UNLOCK` checks the password of the session's account.
+5. The end: `END` at the compositor, which closes the windows and allows 5 s,
+   then SIGTERM and after 2 s SIGKILL to every process of the kernel session.
+   The kernel lists no processes; sessiond asks `getsid()` for each process ID
+   issued since the leader's (IDs only grow within a boot), again after each
+   step, so programs in other process groups are found too.
+6. `SHUTDOWN` and `REBOOT` end the graphical session first and then ask PID1
+   (`/run/init.sock`), which stops the services and seals the root. If PID1
+   refuses five times the login screen comes back.
+
+### Failures
+
+| What dies | What happens |
+| --- | --- |
+| the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
+| the session leader | the session ends |
+| the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
+| the control connection only | sessiond reconnects and repeats what was not answered; nothing changes on screen |
+| the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
+| the password check | `ERROR code=failed` |
+| sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
+
+No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
+
+### Limits
+
+- The first administrator is uid 0 (`docs/native-users.md`), so the
+  administrator's desktop and every program in it run as root.
+- A program that calls `setsid` itself leaves the kernel session and outlives
+  its end. A terminal's shell does so on purpose: it is hung up when the
+  terminal closes its pty.
+- One graphical session at a time; there is no switching between users.
+
+## Seat client contract
 
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
@@ -108,9 +204,11 @@ only while enabled. On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
 it. Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
-seatd went away: release the lease. Launch the compositor through
-`sessionctl launch` (or, later, login) so `sessionctl activate` can switch to
-its session. The compositor branches are not edited from this worktree.
+seatd went away: release the lease. The graphical image has one seat client,
+the compositor PID1 starts; `sessionctl launch` and `sessionctl activate` are
+for clients that run in sessions of their own.
+`apps/compositor/seat_client.c` implements this (docs/COMPOSITOR.md,
+"Sessions").
 
 ## Evidence
 
@@ -123,17 +221,37 @@ its session. The compositor branches are not edited from this worktree.
   revocation of a client that ignores DISABLE, increasing lease generations,
   REVOKE, `service-ctl restart seatd`, clean halt. Results:
   [SERVICES_COMPLETE](qualification/SERVICES_COMPLETE.md).
+- Hosted (`tests/tools/test_sessiond.py`): sessiond's own code as a host
+  process with a scripted compositor, greeter and session leader; every
+  request and its permissions, the locking order, each failure above, lost
+  connections, shutdown and the refused shutdown. The kernel's credentials,
+  the stores and PBKDF2 are stand-ins. Not guest evidence.
 - QEMU (`scripts/test_session_devices.py`): devd, seatd and sessiond under
-  PID1; two sessions, `sessionctl activate` switching seat0 by kernel
-  session, termination handing the seat back, runtime directory removal.
+  PID1; the seat0 policy applied; two sessions, `sessionctl activate`
+  switching seat0 by kernel session, termination handing the seat back,
+  runtime directory removal.
+- QEMU (`scripts/test_desktop_services.py`): the graphical graph as the image
+  has it, with the real stores, credentials and seat, and stand-ins for the
+  three programs that draw: enrollment against a waiting console enrollment,
+  wrong and right passwords, lock and unlock, logout, a second user, a user
+  refused on the seat, killed greeter, leader, compositor and sessiond, and a
+  shutdown from the session.
+
+## The graphical image
+
+`config/services-desktop.conf` is the service graph: console (getty and
+login), logd, timed, resolved, netd, devd, seatd after devd, sessiond after
+seatd, and the compositor (71) after sessiond. No default image uses it.
+`xmake f --desktop_session=y` with the compositor, desktop and userland
+builds, then `xmake -b rootfs-desktop`, packs `rootfs.desktop.img`; netd is
+left out when no network programs are configured.
+`--desktop_session=stand-ins` packs the image of the gate above.
 
 ## Kernel interfaces still missing
 
 - A broker-side revoke (`OK_SEAT_IOC_REVOKE` on `/dev/seat0` from a
   privileged process, delivering `OK_DISPLAY_EVENT_LEASE_REVOKED` to the
-  holder) so a switch need not kill an unresponsive holder.
+  holder) so a switch need not kill an unresponsive holder. It needs a new
+  public UAPI; the graphical image has one seat client and never switches.
 - A lease query (holder pid and generation) so seatd can verify a client's
   ACQUIRED report and detect a lease taken around it.
-- Access control on the seat nodes (devfs chmod/chown, or ACQUIRE limited to
-  a broker grant) so only seatd's grantee can acquire.
-- Linux-personality access to the seat nodes for a musl compositor.

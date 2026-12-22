@@ -28,6 +28,7 @@ import argparse
 import os
 from pathlib import Path
 import re
+import resource
 import select
 import shlex
 import shutil
@@ -260,6 +261,39 @@ def scenario_sessions(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         if peer.process.poll() is None:
             peer.close()
         raise
+
+
+def out_of_descriptors(work: Path, bin_dir: Path, xkb_root: Path) -> int:
+    """With no descriptor left a new client is refused, the others go on."""
+    peer = Hosted(work, bin_dir, xkb_root)
+    connections = []
+    try:
+        display = peer.ctl(f"START id=1 uid={peer.user_uid}", r"OKCOMP1 OK display=(\S+)").group(1)
+        peer.client("app", peer.user_uid, display)
+        peer.tell("app", "window w 200 100 0x20a040")
+        peer.wait(r"name=app presented key=w\n")
+        resource.prlimit(peer.process.pid, resource.RLIMIT_NOFILE, (48, 48))
+        peer.act()
+        for _ in range(40):
+            connections.append(socket.socket(socket.AF_UNIX, socket.SOCK_STREAM))
+            connections[-1].connect(display)
+        peer.wait(r"client=refused reason=descriptors errno=24\n")
+        peer.act()
+        peer.tap(30)
+        peer.wait(r"name=app key key=w code=30 state=0\n", "a key with no descriptor left")
+        for connection in connections:
+            connection.close()
+        time.sleep(0.3)
+        peer.client("next", peer.user_uid, display)
+        expect(peer.finish(), 0, "exit after SIGTERM")
+        return len(re.findall(r"client=refused reason=descriptors", peer.output))
+    except BaseException:
+        if peer.process.poll() is None:
+            peer.close()
+        raise
+    finally:
+        for connection in connections:
+            connection.close()
 
 
 def lock_waits_for_the_vblank(peer: Hosted) -> str:

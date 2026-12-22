@@ -9,7 +9,8 @@ registry (docs/NAMING.md, decisions 0007 and 0009: plain names by default,
 fun names opt-in, proper names for platform technology) with its
 `desktop-settings` command; and the 朱印夜墨 look (docs/design/ART_DIRECTION.md, decision 0008)
 from one theme header, `lib/gui/theme.h`. Results:
-docs/qualification/DESKTOP_APPS.md. The plan's exit (the scripted novice
+docs/qualification/DESKTOP_APPS.md. The login screen and the desktop around
+these windows are in docs/DESKTOP_SHELL.md. The plan's exit (the scripted novice
 workflow: login, network, copy, save, reopen, lock, shut down) needs the
 WT3.5 session services and is not this increment; Tasks follows on the same
 toolkit.
@@ -159,22 +160,23 @@ with no settings file, shows "Terminal", "Settings", "Logs". The Settings
 window (`wlsettings`) chooses 整活名 / 正常名 (正常名 selected by default)
 and the language on segmented toggles, saving each change at once;
 `desktop-settings names plain|fun` and `locale zh|en|auto` do the same from
-the command line. Both replace `/etc/okgui/settings.conf` durably
-(`gui_settings_save`); applications read it at start (docs/NAMING.md).
+the command line. Both replace the user's settings file durably
+(`gui_settings_save`; for root the system's `/etc/okgui/settings.conf`, for
+others `$HOME/.config/okgui/settings.conf`, docs/DESKTOP_SHELL.md); applications read it at start (docs/NAMING.md).
 Platform names (纯血, 混血层, 葫芦UI …) are the same in both modes, and
 the desktop is plain only: 桌面 / Desktop (decision 0010).
 
 ## wlsettings (apps/gui/settings)
 
-`wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x320: the
-display names and the language as segmented toggles (Left/Right or a click
-chooses and saves), a primary Done button, the save result in the status
+`wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
+display names, the language and the wallpaper as segmented toggles (Left/Right
+or a click chooses and saves; the desktop follows at once), a primary Done button, the save result in the status
 bar. The window's title follows the names toggle at once: "Settings" with
 plain names, "Upsettings" with fun names (en); the chrome redraws it and the
 xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
-`frame=... names= locale= focus= digest=`.
+`frame=... names= locale= wallpaper= focus= digest=`.
 
 ## Notes for the compositor
 

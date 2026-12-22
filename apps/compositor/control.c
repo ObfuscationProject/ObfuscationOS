@@ -300,7 +300,7 @@ static int control_accept(int fd, uint32_t mask, void *data)
 {
     (void)mask;
     struct comp_server *server = data;
-    int peer = accept4(fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+    int peer = comp_accept(fd, SOCK_NONBLOCK);
     if (peer < 0)
         return 0;
     struct ucred credentials;

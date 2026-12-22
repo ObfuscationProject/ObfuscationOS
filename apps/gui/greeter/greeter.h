@@ -39,6 +39,8 @@ enum gr_message {
     GR_EMPTY,
     GR_MISMATCH,   /* the two passwords differ */
     GR_POWER_FAILED,
+    GR_NAME_TAKEN,
+    GR_BUSY,       /* another check or a session is running */
     GR_MESSAGES
 };
 

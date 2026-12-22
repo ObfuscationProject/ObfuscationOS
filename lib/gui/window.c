@@ -566,9 +566,10 @@ int gui_window_run(gui_window *window)
         }
         if (wl_display_dispatch_pending(window->display) < 0)
             return 1;
-        /* After the events just read: a release that arrived ends the repeat. */
+        /* Only when nothing was left to read: after a slow handler the key's
+         * release may be waiting, and one tap must not act twice. */
         gui_key repeated;
-        if (!window->quit && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
+        if (!window->quit && !fds[0].revents && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) &&
             window->handlers.key)
             window->handlers.key(window->user, &repeated);
         if (!window->quit)
