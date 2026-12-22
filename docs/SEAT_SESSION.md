@@ -236,10 +236,10 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
   runtime directory removal.
 - QEMU (`scripts/test_desktop_services.py`): the graphical graph as the image
   has it, with the real stores, credentials and seat, and stand-ins for the
-  three programs that draw (x86_64, aarch64, ppc): enrollment against a waiting console enrollment,
+  three programs that draw: enrollment against a waiting console enrollment,
   wrong and right passwords, lock and unlock, logout, a second user, a user
   refused on the seat, killed greeter, leader, compositor and sessiond, and a
-  shutdown from the session.
+  shutdown from the session. Passed on all ten profiles.
 - QEMU (`scripts/test_desktop_shell.py`, [DESKTOP_SHELL](DESKTOP_SHELL.md)):
   the real compositor, greeter and desktop on the same image.
 
