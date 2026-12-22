@@ -25,6 +25,22 @@ the xkeyboard-config subset, then runs:
               relative motion continuing from the tablet's position;
   revocation  a revoked lease: the compositor stops with status 3 and
               reports release=revoked;
+  clipboard   several raw clients (tests/compositor/clip_client.c) on one
+              compositor: offers follow the keyboard focus, text passes
+              between two clients, forged, stale and other clients' serials
+              are refused, a replaced source is cancelled and its offers die,
+              a source that stalls, hangs, exits on request or is destroyed
+              leaves the others and the compositor working, protocol errors
+              for reused sources and drag-and-drop requests on selections, a
+              refused drag, and a withheld (locked) selection;
+  sessions    the session mode (tests/compositor/hosted_session.py): a fake
+              sessiond runs scripts/compositor_session.py's scenario (greeter,
+              peers of a wrong uid, layers, task list, overlay, LOCK, a lost
+              control connection, a second session, END, idle time), and LOCK
+              waits for a frame without the session to be presented;
+  seatd       the session mode against a scripted seatd: a late start, ENABLE,
+              DISABLE with a key held, a busy seat, the rescue chord, a new
+              seatd, malformed input;
   musl        (with --musl-x86_64) the session and grow scenarios again with
               the cross-built static musl x86_64 wlprobe and wlgrow from
               tools/build_compositor.py, which the host kernel can execute
@@ -48,8 +64,10 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from compositor_features import (Driver, Image, check_window_image, frame_checks,  # noqa: E402
                                  MAPPED, run_features)
+import hosted_session  # noqa: E402
 
 MODE = (640, 480)
 BACKGROUND = (0x20, 0x30, 0x40)
@@ -339,6 +357,217 @@ def scenario_revocation(work: Path, compositor: Path, client: Path) -> dict:
     return {"exit": code}
 
 
+class Clip:
+    """One clip_client with its command pipe and its own output."""
+
+    def __init__(self, session: Session, program: Path, name: str, size: tuple[int, int]):
+        self.session, self.name = session, name
+        env = dict(os.environ, XDG_RUNTIME_DIR=str(session.work / "xdg"), WAYLAND_DISPLAY="wayland-0",
+                   ASAN_OPTIONS="detect_leaks=0")  # the test client frees nothing at exit; the compositor is checked
+        self.process = subprocess.Popen([str(program), name, str(size[0]), str(size[1])], stdin=subprocess.PIPE,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+        self.output, self.mark = "", 0
+        self.expect("ready")
+
+    def send(self, line: str) -> None:
+        self.process.stdin.write(line.encode() + b"\n")
+        self.process.stdin.flush()
+
+    def expect(self, wanted: str, timeout: float = 15) -> None:
+        """The next report equal to `wanted` after the last one found."""
+        line = f"OK_CLIP {self.name} {wanted}\n"
+        deadline = time.monotonic() + timeout
+        while True:
+            at = self.output.find(line, self.mark)
+            if at >= 0:
+                self.mark = at + len(line)
+                return
+            if time.monotonic() > deadline:
+                raise AssertionError(f"{self.name}: no {wanted!r} after:\n{self.output[self.mark:]}")
+            readable, _, _ = select.select([self.process.stdout], [], [], 0.1)
+            if readable:
+                chunk = os.read(self.process.stdout.fileno(), 65536)
+                if not chunk and f"{self.name} {wanted}" not in self.output:
+                    raise AssertionError(f"{self.name} ended without {wanted!r}:\n{self.output}")
+                self.output += chunk.decode()
+
+    def end(self) -> int:
+        try:
+            return self.process.wait(timeout=10)
+        finally:
+            if self.process.poll() is None:
+                self.process.kill()
+                self.process.wait()
+            self.output += self.process.stdout.read().decode()
+            self.process.stdin.close()
+            self.process.stdout.close()
+
+
+OFFERED = "selection=text/plain;charset=utf-8,text/plain"
+
+
+def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path) -> dict:
+    session = Session(work, compositor, probe)
+    clients: list[Clip] = []
+
+    def start(name: str, size: tuple[int, int]) -> Clip:
+        clients.append(Clip(session, program, name, size))
+        clients[-1].expect("focus=1")
+        return clients[-1]
+
+    # The windows are centred and stacked: a point left of the small one is
+    # on the large one, the centre on the small one.
+    pointer = [MODE[0] // 2, MODE[1] // 2]
+
+    def click(x: int, client: Clip | None) -> None:
+        session.send(f"rel {x - pointer[0]} 0", "button 272 1", "button 272 0")
+        pointer[0] = x
+        if client:
+            client.expect("focus=1")
+
+    def tap(client: Clip) -> None:
+        session.send("key 46 1", "key 46 0")
+        client.expect("key=46 state=0")
+
+    try:
+        session.until(r"OK_WL_CLIENT frame=\d+ pattern=A")
+        a = start("a", (300, 200))
+        if "manager=3" not in a.output:
+            raise AssertionError("wl_data_device_manager is not version 3")
+        a.send("paste")
+        a.expect("paste=no-offer")
+        # A forged serial is refused, the event's own is not.
+        a.send("copy-serial 0x7fffff0 forged")
+        a.expect("cancelled=forged")
+        tap(a)
+        a.send("copy alpha")
+        a.expect(OFFERED)
+        a.send("paste")
+        a.expect("send=text/plain;charset=utf-8")  # the source is the paster: served after its deadline
+        # The other client gets it with the focus, before wl_keyboard.enter.
+        b = start("b", (100, 80))
+        if b.output.index(OFFERED) > b.output.index("focus=1"):
+            raise AssertionError("the selection was announced after the focus")
+        b.send("paste")
+        b.expect("paste=alpha")
+        b.send("paste text/plain")
+        b.expect("paste=alpha")
+        b.send("paste image/png")
+        b.expect("paste=empty")
+        # b replaces it: a's source is cancelled; a, without the focus, hears nothing.
+        tap(b)
+        b.send("copy beta")
+        b.expect(OFFERED)
+        a.expect("cancelled=alpha")
+        b.send("paste-kept")
+        b.expect("paste=empty")
+        # a's last event is older than the one that set beta.
+        a.send("copy stale")
+        a.expect("cancelled=stale")
+        a.send("copy-serial enter first")
+        a.expect("cancelled=first")
+        a.send("paste")          # its offer died with its focus
+        a.expect("paste=empty")
+        click(200, a)
+        a.send("paste")
+        a.expect("paste=beta")
+        # A source that stalls holds only its paster, until the paster's deadline.
+        b.send("stall")
+        a.send("paste")
+        b.expect("send=text/plain;charset=utf-8")
+        a.expect("paste=timeout")
+        tap(a)                   # the compositor still routes input
+        # A client that stops serving its connection altogether.
+        b.send("hang")
+        a.send("paste")
+        a.expect("paste=timeout")
+        tap(a)
+        b.process.kill()
+        a.expect("selection=none")   # the dead source's selection is gone
+        b.end()
+        a.send("paste")
+        a.expect("paste=no-offer")
+        # A source that exits when asked for the data.
+        c = start("c", (100, 80))
+        c.send("die-on-send")
+        tap(c)
+        c.send("copy gamma")
+        c.expect(OFFERED)
+        click(200, a)
+        a.send("paste")
+        a.expect("paste=empty")
+        a.expect("selection=none")
+        c.end()
+        # Destroying the source and set_selection(NULL) clear it.
+        for command in ("forget", "clear"):
+            tap(a)
+            a.send("copy delta")
+            a.expect(OFFERED)
+            a.send(command)
+            a.expect("selection=none")
+        # Locked: withheld from everyone, no new selection; then offered again.
+        tap(a)
+        a.send("copy secret")
+        a.expect(OFFERED)
+        session.send("withhold 1")
+        a.expect("selection=none")
+        a.send("paste-kept")
+        a.expect("paste=empty")
+        tap(a)
+        a.send("copy while-locked")
+        a.expect("cancelled=while-locked")
+        d = start("d", (100, 80))
+        if OFFERED in d.output:
+            raise AssertionError("a withheld selection was offered")
+        session.send("withhold 0")
+        d.expect(OFFERED)
+        d.send("paste")
+        d.expect("paste=secret")
+        # A drag is refused, not an error.
+        d.send("drag")
+        d.expect("cancelled=drag")
+        # Protocol errors end the offending client only.
+        d.send("finish")
+        d.expect("error=wl_data_offer:0")
+        d.end()
+        e = start("e", (100, 80))
+        e.send("actions")
+        e.expect("error=wl_data_offer:3")
+        e.end()
+        f = start("f", (100, 80))
+        tap(f)
+        f.send("copy twice")
+        f.expect(OFFERED)
+        f.send("reuse")
+        f.expect("error=wl_data_device:1")
+        f.end()
+        click(200, None)
+        a.expect("focus=1")
+        a.send("quit")
+        a.expect("exit")
+        if a.end() != 0:
+            raise AssertionError("client a failed")
+        session.send("revoke")
+        session.until(r"OK_COMPOSITOR exit=\S+ client_exit=\S+ frames=\d+\n")
+    finally:
+        for client in clients:
+            if client.process.poll() is None:
+                client.process.kill()
+                client.end()
+            (work / f"client-{client.name}.txt").write_text(client.output)
+        code = session.finish()
+    text = session.text()
+    if code != 3 or "OK_COMPOSITOR exit=3" not in text:
+        raise AssertionError(f"the compositor exited {code}, expected 3 (revoked)")
+    counts = {kind: len(re.findall(rf"OK_COMPOSITOR selection={kind}", text))
+              for kind in ("set", "offered", "receive", "refused", "cleared")}
+    for reason in ("reason=serial", "reason=withheld", "result=dead-offer", "result=type-not-offered", "result=sent",
+                   "drag=refused"):
+        if reason not in text:
+            raise AssertionError(f"the compositor reported no {reason}")
+    return counts
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
@@ -367,6 +596,10 @@ def main() -> int:
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
         result["results"]["tablet"] = scenario_tablet(out / "tablet", compositor, bin_dir / "wlprobe")
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
+        result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, bin_dir / "wlprobe",
+                                                            bin_dir / "clip_client")
+        result["results"]["sessions"] = hosted_session.scenario_sessions(out / "sessions", bin_dir, XKB_ROOT)
+        result["results"]["seatd"] = hosted_session.scenario_seatd(out / "seatd", bin_dir, XKB_ROOT)
         if args.musl_x86_64:
             from build_compositor import admit
             admit(args.musl_x86_64, None, "x86_64")

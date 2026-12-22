@@ -2,10 +2,11 @@
  * xdg-shell, version 1 (xdg_wm_base, xdg_surface, xdg_toplevel, xdg_popup,
  * xdg_positioner) and xdg-decoration (zxdg_decoration_manager_v1).
  *
- * Toplevels map with their content centred and stacked; a click focuses and
- * raises. xdg_toplevel.move and .resize start the compositor's interactive
- * grabs (seat.c), as do the title bar and the bottom-right corner of a
- * server-side frame. Popups are placed by their positioner relative to the
+ * Placement, stacking, focus and the interactive grabs are window.c's.
+ * set_maximized gives the usable area (the output without the exclusive
+ * zones), set_minimized hides the toplevel until the task list activates it.
+ * Fullscreen is refused as the protocol allows: the request is answered with
+ * a configure without the state. Popups are placed by their positioner relative to the
  * parent's origin (anchor, gravity and offset; constraint adjustment slides
  * them back onto the output) and dismissed by a click outside the client's
  * windows. A toplevel with a zxdg_toplevel_decoration_v1 gets server-side
@@ -26,14 +27,45 @@ static void destroy_resource(struct wl_client *client, struct wl_resource *resou
     wl_resource_destroy(resource);
 }
 
+/* A client's string, bounded, as UTF-8 without control characters: the shell
+ * draws it. Bytes that are not UTF-8 become '?'. */
 static void copy_text(char *destination, size_t capacity, const char *source)
 {
-    size_t index = 0;
-    for (; source && source[index] && index + 1 < capacity; ++index) {
-        char c = source[index];
-        destination[index] = c > ' ' && c < 0x7f ? c : '_'; /* markers stay one token */
+    size_t used = 0;
+    const unsigned char *at = (const unsigned char *)source;
+    while (*at) {
+        size_t length = *at < 0x80 ? 1 : *at >= 0xc2 && *at < 0xe0 ? 2 : *at >= 0xe0 && *at < 0xf0 ? 3
+                        : *at >= 0xf0 && *at < 0xf5                 ? 4
+                                                                    : 0;
+        for (size_t index = 1; index < length; ++index)
+            if ((at[index] & 0xc0) != 0x80)
+                length = 0;
+        if ((*at == 0xe0 && at[1] < 0xa0) || (*at == 0xed && at[1] >= 0xa0) || (*at == 0xf0 && at[1] < 0x90) ||
+            (*at == 0xf4 && at[1] >= 0x90))
+            length = 0; /* overlong, a surrogate, beyond U+10FFFF */
+        if (used + (length ? length : 1) >= capacity)
+            break;
+        if (length == 0) {
+            destination[used++] = '?';
+            ++at;
+        } else if (*at < 0x20 || *at == 0x7f || (*at == 0xc2 && at[1] < 0xa0)) {
+            destination[used++] = ' ';
+            at += length;
+        } else {
+            for (; length; --length)
+                destination[used++] = (char)*at++;
+        }
     }
-    destination[index] = '\0';
+    destination[used] = '\0';
+}
+
+const char *comp_token(const char *text, char *out, size_t capacity)
+{
+    size_t index = 0;
+    for (; text[index] && index + 1 < capacity; ++index)
+        out[index] = text[index] > ' ' && text[index] < 0x7f ? text[index] : '_';
+    out[index] = '\0';
+    return index ? out : "-";
 }
 
 static void add_state(struct wl_array *states, uint32_t value)
@@ -52,6 +84,8 @@ static void send_configure(struct comp_xdg_surface *xdg)
             add_state(&states, XDG_TOPLEVEL_STATE_ACTIVATED);
         if (xdg->resizing)
             add_state(&states, XDG_TOPLEVEL_STATE_RESIZING);
+        if (xdg->maximized)
+            add_state(&states, XDG_TOPLEVEL_STATE_MAXIMIZED);
         xdg_toplevel_send_configure(xdg->toplevel, xdg->configure_width, xdg->configure_height, &states);
         wl_array_release(&states);
         if (xdg->decoration)
@@ -78,16 +112,20 @@ static void toplevel_set_title(struct wl_client *client, struct wl_resource *res
 {
     (void)client;
     struct comp_xdg_surface *xdg = toplevel_xdg(resource);
-    if (xdg)
-        copy_text(xdg->title, sizeof(xdg->title), title);
+    if (!xdg)
+        return;
+    copy_text(xdg->title, sizeof(xdg->title), title);
+    comp_shell_toplevel_changed(xdg->surface);
 }
 
 static void toplevel_set_app_id(struct wl_client *client, struct wl_resource *resource, const char *app_id)
 {
     (void)client;
     struct comp_xdg_surface *xdg = toplevel_xdg(resource);
-    if (xdg)
-        copy_text(xdg->app_id, sizeof(xdg->app_id), app_id);
+    if (!xdg)
+        return;
+    copy_text(xdg->app_id, sizeof(xdg->app_id), app_id);
+    comp_shell_toplevel_changed(xdg->surface);
 }
 
 static void toplevel_set_parent(struct wl_client *client, struct wl_resource *resource, struct wl_resource *parent)
@@ -117,7 +155,7 @@ static void toplevel_move(struct wl_client *client, struct wl_resource *resource
     (void)client, (void)seat;
     struct comp_xdg_surface *xdg = toplevel_xdg(resource);
     if (grab_allowed(xdg, serial))
-        comp_window_grab_begin(xdg->surface->server, xdg->surface, COMP_GRAB_MOVE);
+        comp_window_grab_begin(xdg->surface->server, xdg->surface, COMP_GRAB_MOVE, 0);
 }
 
 static void toplevel_resize(struct wl_client *client, struct wl_resource *resource, struct wl_resource *seat,
@@ -125,29 +163,94 @@ static void toplevel_resize(struct wl_client *client, struct wl_resource *resour
 {
     (void)client, (void)seat;
     struct comp_xdg_surface *xdg = toplevel_xdg(resource);
-    if (edges > XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT) {
+    if (edges > XDG_TOPLEVEL_RESIZE_EDGE_BOTTOM_RIGHT || (edges & 3u) == 3u) {
         wl_resource_post_error(resource, XDG_TOPLEVEL_ERROR_INVALID_RESIZE_EDGE, "invalid resize edge");
         return;
     }
-    /* Every edge resizes from the bottom-right corner (the window keeps its origin). */
     if (grab_allowed(xdg, serial))
-        comp_window_grab_begin(xdg->surface->server, xdg->surface, COMP_GRAB_RESIZE);
+        comp_window_grab_begin(xdg->surface->server, xdg->surface, COMP_GRAB_RESIZE, edges);
 }
 
-static void toplevel_set_size(struct wl_client *client, struct wl_resource *resource, int32_t width, int32_t height)
+static int limit_valid(struct wl_resource *resource, int32_t width, int32_t height)
 {
-    (void)client, (void)resource, (void)width, (void)height;
+    if (width >= 0 && height >= 0)
+        return 1;
+    wl_resource_post_error(resource, XDG_TOPLEVEL_ERROR_INVALID_SIZE, "a size limit must not be negative");
+    return 0;
 }
 
-static void toplevel_no_argument(struct wl_client *client, struct wl_resource *resource)
+static void toplevel_set_max_size(struct wl_client *client, struct wl_resource *resource, int32_t width,
+                                  int32_t height)
 {
-    (void)client, (void)resource;
+    (void)client;
+    struct comp_xdg_surface *xdg = toplevel_xdg(resource);
+    if (!limit_valid(resource, width, height) || !xdg)
+        return;
+    xdg->max_width = width;
+    xdg->max_height = height;
+}
+
+static void toplevel_set_min_size(struct wl_client *client, struct wl_resource *resource, int32_t width,
+                                  int32_t height)
+{
+    (void)client;
+    struct comp_xdg_surface *xdg = toplevel_xdg(resource);
+    if (!limit_valid(resource, width, height) || !xdg)
+        return;
+    xdg->min_width = width;
+    xdg->min_height = height;
+}
+
+void comp_xdg_clamp(const struct comp_xdg_surface *xdg, int32_t *width, int32_t *height)
+{
+    const int32_t min_width = xdg->min_width > 64 ? xdg->min_width : 64;
+    const int32_t min_height = xdg->min_height > 48 ? xdg->min_height : 48;
+    if (xdg->max_width && *width > xdg->max_width)
+        *width = xdg->max_width;
+    if (xdg->max_height && *height > xdg->max_height)
+        *height = xdg->max_height;
+    if (*width < min_width)
+        *width = min_width;
+    if (*height < min_height)
+        *height = min_height;
+}
+
+static void toplevel_set_maximized(struct wl_client *client, struct wl_resource *resource)
+{
+    (void)client;
+    struct comp_xdg_surface *xdg = toplevel_xdg(resource);
+    if (xdg && xdg->surface)
+        comp_window_set_maximized(xdg->surface, 1);
+}
+
+static void toplevel_unset_maximized(struct wl_client *client, struct wl_resource *resource)
+{
+    (void)client;
+    struct comp_xdg_surface *xdg = toplevel_xdg(resource);
+    if (xdg && xdg->surface)
+        comp_window_set_maximized(xdg->surface, 0);
 }
 
 static void toplevel_set_fullscreen(struct wl_client *client, struct wl_resource *resource,
                                     struct wl_resource *output)
 {
-    (void)client, (void)resource, (void)output;
+    (void)client, (void)output;
+    struct comp_xdg_surface *xdg = toplevel_xdg(resource);
+    if (xdg && xdg->configured_once)
+        send_configure(xdg);
+}
+
+static void toplevel_unset_fullscreen(struct wl_client *client, struct wl_resource *resource)
+{
+    toplevel_set_fullscreen(client, resource, NULL);
+}
+
+static void toplevel_set_minimized(struct wl_client *client, struct wl_resource *resource)
+{
+    (void)client;
+    struct comp_xdg_surface *xdg = toplevel_xdg(resource);
+    if (xdg && xdg->surface)
+        comp_window_minimize(xdg->surface);
 }
 
 static const struct xdg_toplevel_interface toplevel_implementation = {
@@ -158,13 +261,13 @@ static const struct xdg_toplevel_interface toplevel_implementation = {
     .show_window_menu = toplevel_show_window_menu,
     .move = toplevel_move,
     .resize = toplevel_resize,
-    .set_max_size = toplevel_set_size,
-    .set_min_size = toplevel_set_size,
-    .set_maximized = toplevel_no_argument,
-    .unset_maximized = toplevel_no_argument,
+    .set_max_size = toplevel_set_max_size,
+    .set_min_size = toplevel_set_min_size,
+    .set_maximized = toplevel_set_maximized,
+    .unset_maximized = toplevel_unset_maximized,
     .set_fullscreen = toplevel_set_fullscreen,
-    .unset_fullscreen = toplevel_no_argument,
-    .set_minimized = toplevel_no_argument,
+    .unset_fullscreen = toplevel_unset_fullscreen,
+    .set_minimized = toplevel_set_minimized,
 };
 
 static void toplevel_destroyed(struct wl_resource *resource)
@@ -180,6 +283,16 @@ static void toplevel_destroyed(struct wl_resource *resource)
     xdg->decoration = NULL;
     if (xdg->surface)
         comp_surface_unmap(xdg->surface);
+    xdg->minimized = xdg->maximized = xdg->ssd = 0;
+    xdg->restore[2] = 0;
+    xdg->place_pending = 0;
+    xdg->resize_edges = 0;
+}
+
+void comp_xdg_close(struct comp_surface *surface)
+{
+    if (surface->xdg && surface->xdg->toplevel)
+        xdg_toplevel_send_close(surface->xdg->toplevel);
 }
 
 void comp_xdg_request_size(struct comp_surface *surface, int32_t width, int32_t height, int resizing)
@@ -191,6 +304,21 @@ void comp_xdg_request_size(struct comp_surface *surface, int32_t width, int32_t 
     xdg->configure_height = height;
     xdg->resizing = resizing;
     send_configure(xdg);
+}
+
+void comp_xdg_place(struct comp_surface *surface, int32_t width, int32_t height, int32_t x, int32_t y)
+{
+    struct comp_xdg_surface *xdg = surface->xdg;
+    xdg->configure_width = width;
+    xdg->configure_height = height;
+    if (!xdg->toplevel || !xdg->configured_once)
+        return; /* the first configure carries the size, mapping the position */
+    xdg->resize_edges = 0;
+    send_configure(xdg);
+    xdg->place_pending = 1;
+    xdg->place_serial = xdg->last_configure;
+    xdg->place[0] = x;
+    xdg->place[1] = y;
 }
 
 /* xdg_positioner */
@@ -335,14 +463,13 @@ static void popup_destroyed(struct wl_resource *resource)
         comp_surface_unmap(xdg->surface);
 }
 
-void comp_xdg_dismiss_popups(struct comp_server *server, struct wl_client *except)
+void comp_xdg_dismiss_popups(struct comp_session *session, struct comp_surface *parent)
 {
     struct comp_surface *surface, *next;
-    wl_list_for_each_safe(surface, next, &server->stack, stack_link)
+    wl_list_for_each_safe(surface, next, &session->stack, stack_link)
     {
-        if (surface->role != COMP_ROLE_POPUP || !surface->xdg || !surface->xdg->popup)
-            continue;
-        if (except && wl_resource_get_client(surface->resource) == except)
+        if (surface->role != COMP_ROLE_POPUP || !surface->xdg || !surface->xdg->popup ||
+            (parent && surface->xdg->parent != parent))
             continue;
         xdg_popup_send_popup_done(surface->xdg->popup);
         comp_surface_unmap(surface);
@@ -438,6 +565,7 @@ static void xdg_surface_ack_configure(struct wl_client *client, struct wl_resour
         return;
     }
     xdg->acked = 1;
+    xdg->last_ack = serial;
 }
 
 static const struct xdg_surface_interface xdg_surface_implementation = {
@@ -482,6 +610,34 @@ void comp_xdg_surface_destroyed(struct comp_surface *surface)
     xdg->popup = NULL;
 }
 
+static int acknowledged(const struct comp_xdg_surface *xdg, uint32_t serial)
+{
+    return (int32_t)(xdg->last_ack - serial) >= 0;
+}
+
+/* A mapped toplevel committed: a resize from the left or the top keeps the
+ * opposite edge where it was, and a placement whose configure this commit
+ * answers takes effect. */
+static void settle_toplevel(struct comp_surface *surface)
+{
+    struct comp_xdg_surface *xdg = surface->xdg;
+    if (xdg->resize_edges) {
+        int x = surface->x, y = surface->y;
+        if (xdg->resize_edges & XDG_TOPLEVEL_RESIZE_EDGE_LEFT)
+            x += xdg->last_width - surface->width;
+        if (xdg->resize_edges & XDG_TOPLEVEL_RESIZE_EDGE_TOP)
+            y += xdg->last_height - surface->height;
+        comp_window_move(surface, x, y);
+        if (xdg->resize_serial && acknowledged(xdg, xdg->resize_serial))
+            xdg->resize_edges = 0;
+    }
+    if (xdg->place_pending && acknowledged(xdg, xdg->place_serial)) {
+        xdg->place_pending = 0;
+        comp_window_move(surface, xdg->place[0], xdg->place[1]);
+        comp_damage_window(surface); /* the shadow goes with the state */
+    }
+}
+
 int comp_xdg_commit(struct comp_surface *surface, int buffer_attached)
 {
     struct comp_xdg_surface *xdg = surface->xdg;
@@ -490,8 +646,11 @@ int comp_xdg_commit(struct comp_surface *surface, int buffer_attached)
         return 0;
     if (!xdg->configured_once) {
         /* The initial commit: answer with the first configure. */
-        if (xdg->toplevel)
+        if (xdg->toplevel) {
             xdg->activated = 1;
+            if (xdg->maximized)
+                comp_window_set_maximized(surface, 1); /* the size depends on the decoration mode */
+        }
         send_configure(xdg);
         return 0;
     }
@@ -503,15 +662,14 @@ int comp_xdg_commit(struct comp_surface *surface, int buffer_attached)
         comp_surface_map(surface);
     } else if (!surface->image && surface->mapped) {
         comp_surface_unmap(surface);
-    } else if (surface->mapped && xdg->toplevel && buffer_attached && surface->image) {
-        static int32_t reported[2];
-        if (surface->width != reported[0] || surface->height != reported[1]) {
-            comp_log("OK_COMPOSITOR toplevel=sized surface=%u width=%d height=%d\n", surface->id, surface->width,
-                     surface->height);
-            reported[0] = surface->width;
-            reported[1] = surface->height;
-        }
+    } else if (surface->mapped && xdg->toplevel) {
+        settle_toplevel(surface);
+        if (buffer_attached && (surface->width != xdg->last_width || surface->height != xdg->last_height))
+            comp_trace("OK_COMPOSITOR toplevel=sized surface=%u width=%d height=%d\n", surface->id, surface->width,
+                       surface->height);
     }
+    xdg->last_width = surface->width;
+    xdg->last_height = surface->height;
     return 0;
 }
 
@@ -525,6 +683,7 @@ void comp_xdg_set_activated(struct comp_surface *surface, int activated)
         send_configure(xdg);
     if (xdg->ssd && surface->mapped)
         comp_damage_window(surface); /* the title bar's focus colour */
+    comp_shell_toplevel_changed(surface);
 }
 
 /* xdg_wm_base */
@@ -605,15 +764,21 @@ static void decoration_set_mode(struct wl_client *client, struct wl_resource *re
     struct comp_xdg_surface *xdg = wl_resource_get_user_data(resource);
     if (!xdg)
         return;
+    if (mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE && mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE) {
+        wl_resource_post_error(resource, ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "unknown decoration mode");
+        return;
+    }
     int ssd = mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
     if (xdg->surface && xdg->surface->mapped && ssd != xdg->ssd)
         comp_damage_window(xdg->surface);
     xdg->ssd = ssd;
     if (xdg->surface && xdg->surface->mapped)
         comp_damage_window(xdg->surface);
-    comp_log("OK_COMPOSITOR decoration=%s surface=%u\n", ssd ? "server_side" : "client_side",
+    comp_trace("OK_COMPOSITOR decoration=%s surface=%u\n", ssd ? "server_side" : "client_side",
              xdg->surface ? xdg->surface->id : 0);
-    if (xdg->configured_once)
+    if (xdg->maximized && xdg->surface && xdg->configured_once)
+        comp_window_set_maximized(xdg->surface, 1);
+    else if (xdg->configured_once)
         send_configure(xdg);
 }
 

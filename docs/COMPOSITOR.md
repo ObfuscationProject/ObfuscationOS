@@ -83,6 +83,7 @@ pixman.
 | `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
 | `wl_output` | 3 | the leased display's mode |
 | `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
+| `wl_data_device_manager` | 3 | the clipboard selection (below); a drag is refused by cancelling its source |
 | `xdg_wm_base` | 1 | toplevels (centred, stacked, click to focus and raise, `activated` and `resizing` states, configure sizes from interactive resizes, `move`/`resize` requests on a button press) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
 | `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it: a 24-pixel title bar in the focus colour, a 4-pixel border, a close box; the title bar moves the window, the bottom-right corner resizes it |
 
@@ -228,6 +229,33 @@ python3 scripts/test_compositor.py --arch A --qemu QEMU \
 xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
 ```
 
+## Clipboard
+
+`apps/compositor/data_device.c`. All state of one clipboard is a
+`struct comp_selection`, chosen for a client by `selection_of()` alone, so a
+session can own one.
+
+- Setting it needs the serial of a key, button or enter event the compositor
+  sent to that client (its last 64 input serials) that is not older than the
+  one that set the current selection. Otherwise the source is cancelled and
+  the selection stays. A source is used once.
+- It is offered to the client with the keyboard focus only: before
+  `wl_keyboard.enter`, and when it changes. An offer dies when its source is
+  replaced or gone, or its client loses the focus; receiving from a dead
+  offer, or a type the source did not offer, gives end of file.
+- `receive` passes the client's descriptor to the source and closes the
+  compositor's copy. The compositor never reads or writes the data, so a
+  source that stalls or dies delays only the client waiting for it; clients
+  need their own deadline (okgui: 5 s without data).
+- `comp_selection_withhold()` hides it while the session is locked: existing
+  offers die, none is made, and a client cannot set a new one.
+- `start_drag` cancels its source at once: an aborted drag for the client.
+- Not kept after its owner exits: there is no clipboard manager yet.
+
+The pointer has an implicit grab: from a press to the last release the
+surface that got the press keeps the pointer, so a text selection may leave
+its window.
+
 ## Next increments
 
 1. Shared libraries once WT3.1 merges: libwayland-client, libwayland-server,
@@ -236,8 +264,7 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
    control socket and per-session sockets, a private shell protocol, the
    greeter and the panel, against WT3.5's `seatd` and `sessiond`; then
    `modules/system-gui` stops at boot.
-3. Compositor breadth: input regions, `wl_data_device_manager` (clipboard),
-   text input, touch, `wl_output` hot plug and several
+3. Compositor breadth: input regions, drag and drop, text input, touch, `wl_output` hot plug and several
    displays, mode selection, cursor themes, and `zwp_linux_dmabuf` only if a
    GPU path appears.
 4. Kernel follow-ups: Linux stat of boot-archive nodes, a signal-enqueue wake

@@ -52,16 +52,127 @@ static void draw_tree(pixman_image_t *target, struct comp_surface *surface)
     }
 }
 
-/* A server-side frame: border, title bar (focus colour) and a close box. */
+/* Coverage of a rounded corner's pixels, 0-255: the top-left quarter of a
+ * disc of that radius, 8x8 samples per pixel. */
+#define RADIUS_MAX OK_THEME_RADIUS_WINDOW
+
+static void corner_pixel(pixman_image_t *target, uint32_t rgb, int x, int y, int coverage)
+{
+    if (coverage <= 0)
+        return;
+    uint32_t alpha = (uint32_t)coverage * 0x101u;
+    pixman_color_t colour = {
+        .red = (uint16_t)(((rgb >> 16) & 0xff) * 0x101 * alpha / 0xffff),
+        .green = (uint16_t)(((rgb >> 8) & 0xff) * 0x101 * alpha / 0xffff),
+        .blue = (uint16_t)((rgb & 0xff) * 0x101 * alpha / 0xffff),
+        .alpha = (uint16_t)alpha,
+    };
+    pixman_box32_t box = {x, y, x + 1, y + 1};
+    pixman_image_fill_boxes(PIXMAN_OP_OVER, target, &colour, 1, &box);
+}
+
+/* A rectangle with rounded top corners and, with `bottom`, bottom corners.
+ * Corner pixels blend by coverage: the shapes stay flat, only their edge is
+ * smooth. */
+static void fill_round(pixman_image_t *target, uint32_t rgb, int x, int y, int width, int height, int radius,
+                       int bottom)
+{
+    static uint8_t coverage[RADIUS_MAX + 1][RADIUS_MAX][RADIUS_MAX];
+    static uint8_t known[RADIUS_MAX + 1];
+    if (radius > RADIUS_MAX)
+        radius = RADIUS_MAX;
+    if (width < 2 * radius || height < 2 * radius) {
+        fill(target, rgb, x, y, width, height);
+        return;
+    }
+    if (!known[radius]) {
+        known[radius] = 1;
+        for (int row = 0; row < radius; ++row)
+            for (int column = 0; column < radius; ++column) {
+                int inside = 0;
+                for (int sample = 0; sample < 64; ++sample) {
+                    int dx = 16 * (radius - column) - 1 - 2 * (sample % 8), dy = 16 * (radius - row) - 1 - 2 * (sample / 8);
+                    inside += dx * dx + dy * dy <= 256 * radius * radius;
+                }
+                coverage[radius][row][column] = (uint8_t)(inside * 255 / 64);
+            }
+    }
+    fill(target, rgb, x + radius, y, width - 2 * radius, radius);
+    fill(target, rgb, x, y + radius, width, height - radius - (bottom ? radius : 0));
+    if (bottom)
+        fill(target, rgb, x + radius, y + height - radius, width - 2 * radius, radius);
+    for (int row = 0; row < radius; ++row)
+        for (int column = 0; column < radius; ++column) {
+            int value = coverage[radius][row][column];
+            corner_pixel(target, rgb, x + column, y + row, value);
+            corner_pixel(target, rgb, x + width - 1 - column, y + row, value);
+            if (bottom) {
+                corner_pixel(target, rgb, x + column, y + height - 1 - row, value);
+                corner_pixel(target, rgb, x + width - 1 - column, y + height - 1 - row, value);
+            }
+        }
+}
+
+/* The hard shadow: the window's outline, offset, under it. */
+static void draw_shadow(pixman_image_t *target, struct comp_surface *surface)
+{
+    int box[4];
+    comp_window_box(surface, box);
+    fill_round(target, OK_THEME_SHADOW, box[0] + COMP_SHADOW, box[1] + COMP_SHADOW, box[2], box[3],
+               surface->xdg->ssd ? OK_THEME_RADIUS_WINDOW : 0, 0);
+}
+
+/* A server-side frame (theme.h, as okgui's client-side chrome): the ink
+ * border, the aged title bar with the cinnabar focus line, a paper minimize
+ * box and a cinnabar close box. The compositor has no text stack, so the
+ * title is not drawn. */
 static void draw_frame(struct comp_server *server, pixman_image_t *target, struct comp_surface *surface)
 {
     int box[4];
     comp_window_box(surface, box);
-    fill(target, COMP_BORDER_COLOUR, box[0], box[1], box[2], box[3]);
-    uint32_t title = server->seat.keyboard_focus == surface ? COMP_TITLE_FOCUSED : COMP_TITLE_UNFOCUSED;
-    fill(target, title, surface->x, surface->y - COMP_TITLE_HEIGHT, surface->width, COMP_TITLE_HEIGHT);
-    if (surface->width > 24)
-        fill(target, 0x00c04040u, surface->x + surface->width - 18, surface->y - COMP_TITLE_HEIGHT + 6, 12, 12);
+    const int focused = server->seat.keyboard_focus == surface, square = surface->xdg->maximized;
+    const int radius = square ? 0 : OK_THEME_RADIUS_WINDOW, inner = square ? 0 : radius - COMP_BORDER;
+    const int x = box[0], y = box[1], width = box[2], height = box[3], size = OK_THEME_CLOSE_SIZE;
+    fill_round(target, OK_THEME_INK, x, y, width, height, radius, 0);
+    if (focused) {
+        /* The focus line follows the outline's top edge; the sides stay ink. */
+        const int below = square ? OK_THEME_FOCUS_LINE : radius;
+        fill_round(target, OK_THEME_CINNABAR, x, y, width, COMP_TITLE_HEIGHT, radius, 0);
+        fill(target, OK_THEME_INK, x, y + below, COMP_BORDER, COMP_TITLE_HEIGHT - below);
+        fill(target, OK_THEME_INK, x + width - COMP_BORDER, y + below, COMP_BORDER, COMP_TITLE_HEIGHT - below);
+    }
+    const int line = focused ? OK_THEME_FOCUS_LINE : COMP_BORDER;
+    const uint32_t bar = focused ? OK_THEME_AGED : OK_THEME_TITLE_INACTIVE;
+    fill_round(target, bar, x + COMP_BORDER, y + line, width - 2 * COMP_BORDER, COMP_TITLE_HEIGHT - line, inner, 0);
+    fill(target, OK_THEME_AGED_LINE, x + COMP_BORDER, y + COMP_TITLE_HEIGHT - 1, width - 2 * COMP_BORDER, 1);
+    const int top = y + comp_frame_button_y(), close = x + comp_frame_close_x(width),
+              minimize = x + comp_frame_minimize_x(width);
+    if (minimize < x + COMP_BORDER + 8)
+        return; /* no room for the boxes */
+    fill_round(target, OK_THEME_INK, minimize, top, size, size, 4, 1);
+    fill_round(target, OK_THEME_PAPER_HI, minimize + 1, top + 1, size - 2, size - 2, 3, 1);
+    fill(target, OK_THEME_INK, minimize + 7, top + size - 9, size - 14, 2);
+    fill_round(target, OK_THEME_CINNABAR, close, top, size, size, 4, 1);
+    for (int step = 8; step < size - 9; ++step) {
+        fill(target, OK_THEME_PAPER_HI, close + step, top + step, 2, 2);
+        fill(target, OK_THEME_PAPER_HI, close + size - 2 - step, top + step, 2, 2);
+    }
+}
+
+/* One list of windows or layer surfaces, bottom to top. */
+static void draw_list(struct comp_server *server, struct wl_list *list)
+{
+    struct comp_surface *surface;
+    wl_list_for_each(surface, list, stack_link)
+    {
+        if (!comp_surface_visible(surface))
+            continue;
+        if (comp_window_shadow(surface))
+            draw_shadow(server->scene, surface);
+        if (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg->ssd)
+            draw_frame(server, server->scene, surface);
+        draw_tree(server->scene, surface);
+    }
 }
 
 static void clip_box(struct comp_server *server, int box[4])
@@ -98,7 +209,7 @@ static void report_contents(struct comp_server *server)
     struct comp_surface *surface;
     wl_list_for_each(surface, &server->surfaces, link)
     {
-        if (!surface->content_changed)
+        if (!surface->content_changed || !comp_surface_visible(surface))
             continue;
         surface->content_changed = 0;
         if (!surface->mapped || surface->role == COMP_ROLE_CURSOR || !surface->image)
@@ -107,10 +218,10 @@ static void report_contents(struct comp_server *server)
         clip_box(server, box);
         if (!box[2] || !box[3])
             continue;
-        comp_log("OK_COMPOSITOR content surface=%u frame=%u rect=%d,%d,%dx%d digest=0x%08x\n", surface->id,
-                 server->frame_serial, box[0], box[1], box[2], box[3],
-                 frame_digest_rect(server->scene_pixels, server->width, (uint32_t)box[0], (uint32_t)box[1],
-                                   (uint32_t)box[2], (uint32_t)box[3]));
+        comp_trace("OK_COMPOSITOR content surface=%u frame=%u rect=%d,%d,%dx%d digest=0x%08x\n", surface->id,
+                   server->frame_serial, box[0], box[1], box[2], box[3],
+                   frame_digest_rect(server->scene_pixels, server->width, (uint32_t)box[0], (uint32_t)box[1],
+                                     (uint32_t)box[2], (uint32_t)box[3]));
     }
 }
 
@@ -123,7 +234,7 @@ void comp_repaint(struct comp_server *server)
     int callbacks = 0;
     wl_list_for_each(surface, &server->surfaces, link)
     {
-        if (!wl_list_empty(&surface->frames))
+        if (!wl_list_empty(&surface->frames) && comp_surface_visible(surface))
             callbacks = 1;
     }
     server->repaint_needed = 0;
@@ -135,11 +246,12 @@ void comp_repaint(struct comp_server *server)
     if (scene_damaged) {
         pixman_image_set_clip_region32(server->scene, &server->damage);
         fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
-        wl_list_for_each(surface, &server->stack, stack_link)
-        {
-            if (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg && surface->xdg->ssd)
-                draw_frame(server, server->scene, surface);
-            draw_tree(server->scene, surface);
+        if (server->shown) {
+            draw_list(server, &server->shown->layers[COMP_LAYER_BACKGROUND]);
+            draw_list(server, &server->shown->stack);
+            draw_list(server, &server->shown->layers[COMP_LAYER_PANEL]);
+            draw_list(server, &server->shown->layers[COMP_LAYER_OVERLAY]);
+            draw_list(server, &server->shown->layers[COMP_LAYER_LOCK]);
         }
         pixman_image_set_clip_region32(server->scene, NULL);
     }
@@ -151,13 +263,16 @@ void comp_repaint(struct comp_server *server)
     pending_damage_box[1] = scene_damaged ? (uint32_t)extents->y1 : 0;
     pending_damage_box[2] = scene_damaged ? (uint32_t)(extents->x2 - extents->x1) : 0;
     pending_damage_box[3] = scene_damaged ? (uint32_t)(extents->y2 - extents->y1) : 0;
+    /* Digests cost a pass over the frame: only for the records. */
     pending_damage_digest =
-        scene_damaged ? frame_digest_rect(server->scene_pixels, server->width, pending_damage_box[0],
+        scene_damaged && comp_tracing ? frame_digest_rect(server->scene_pixels, server->width, pending_damage_box[0],
                                           pending_damage_box[1], pending_damage_box[2], pending_damage_box[3])
                       : 0;
-    pending_frame_digest = frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height);
+    pending_frame_digest =
+        comp_tracing ? frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height) : 0;
     ++server->frame_serial;
-    report_contents(server);
+    if (comp_tracing)
+        report_contents(server);
     /* 2. The scanout: damaged scene, the cursor's old and new rectangles, the cursor. */
     pixman_region32_t copy;
     pixman_region32_init(&copy);
@@ -192,6 +307,8 @@ void comp_repaint(struct comp_server *server)
     /* 3. Present; frame callbacks complete at its vblank. */
     wl_list_for_each(surface, &server->surfaces, link)
     {
+        if (!comp_surface_visible(surface))
+            continue; /* a hidden client has nothing to draw for */
         wl_list_insert_list(server->presenting.prev, &surface->frames);
         wl_list_init(&surface->frames);
     }
@@ -206,7 +323,7 @@ void comp_frame_presented(struct comp_server *server, uint64_t sequence, uint32_
 {
     ++server->presents;
     if (server->frame_serial <= 400 || server->frame_serial % 600 == 0)
-        comp_log("OK_COMPOSITOR frame=%u sequence=%llu damage=%u,%u,%ux%u rects=%u damage_digest=0x%08x "
+        comp_trace("OK_COMPOSITOR frame=%u sequence=%llu damage=%u,%u,%ux%u rects=%u damage_digest=0x%08x "
                  "frame_digest=0x%08x pointer=%d,%d\n",
                  server->frame_serial, (unsigned long long)sequence, pending_damage_box[0], pending_damage_box[1],
                  pending_damage_box[2], pending_damage_box[3], pending_damage_rects, pending_damage_digest,
@@ -218,6 +335,8 @@ void comp_frame_presented(struct comp_server *server, uint64_t sequence, uint32_
         wl_resource_destroy(callback);
     }
     server->present_pending = 0;
+    wl_event_source_timer_update(server->present_watchdog, 0);
+    comp_control_presented(server, server->frame_serial);
 }
 
 /* The cursor plane */
@@ -247,6 +366,10 @@ void comp_cursor_changed(struct comp_server *server)
 {
     pixman_image_t *image = NULL;
     int hx = 0, hy = 0;
+    server->cursor_changed = 1;
+    comp_schedule_repaint(server);
+    if (!comp_tracing)
+        return;
     cursor_image(server, &image, &hx, &hy);
     int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
     uint32_t digest = image ? frame_digest_rect(pixman_image_get_data(image), (uint32_t)pixman_image_get_stride(image) / 4,
@@ -257,6 +380,4 @@ void comp_cursor_changed(struct comp_server *server)
     comp_log("OK_COMPOSITOR cursor=%s surface=%u size=%dx%d hotspot=%d,%d digest=0x%08x\n",
              seat->cursor_hidden ? "hidden" : client ? "surface" : "default",
              client ? seat->cursor_surface->id : 0, width, height, hx, hy, digest);
-    server->cursor_changed = 1;
-    comp_schedule_repaint(server);
 }
