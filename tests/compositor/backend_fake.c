@@ -9,7 +9,8 @@
  *   COMPOSITOR_FAKE_INPUT=PATH a FIFO of commands, one per line:
  *                              key CODE VALUE | button CODE VALUE | rel DX DY | wheel N | revoke |
  *                              vblank hold | vblank go (presents complete late: on "go") |
- *                              withhold 0|1 (the clipboard, as a session lock does)
+ *                              withhold 0|1 (the clipboard, as a session lock does) |
+ *                              lose (the next present's vblank never comes)
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's;
@@ -64,6 +65,8 @@ static int display_event(int fd, uint32_t mask, void *data)
     return 0;
 }
 
+static int lose_vblank;
+
 static void emit(struct comp_server *server, uint32_t type, uint32_t code, int32_t value)
 {
     if (fake.leased) /* as the kernel: queues fill only for a lease holder */
@@ -94,6 +97,8 @@ static void command(struct comp_server *server, const char *text)
     } else if (sscanf(text, "withhold %d", &a) == 1) {
         if (server->shown)
             comp_selection_withhold(&server->shown->selection, a);
+    } else if (!strcmp(text, "lose")) {
+        lose_vblank = 1;
     } else if (!strncmp(text, "revoke", 6)) {
         struct fake_event event = {2, fake.sequence};
         if (write(fake.events[1], &event, sizeof(event)) != (ssize_t)sizeof(event))
@@ -211,6 +216,10 @@ int backend_present(struct comp_server *server)
     if (fake.hold) {
         fake.held = 1;
         comp_log("OK_FAKE held sequence=%u\n", (unsigned)fake.sequence);
+        return 0;
+    }
+    if (lose_vblank) {
+        lose_vblank = 0;
         return 0;
     }
     struct fake_event event = {1, fake.sequence};

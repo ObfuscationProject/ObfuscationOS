@@ -231,7 +231,8 @@ static int32_t pending_pointer[2];
 void comp_repaint(struct comp_server *server)
 {
     struct comp_surface *surface;
-    int callbacks = 0;
+    /* Those of a frame whose vblank never came go with this one. */
+    int callbacks = !wl_list_empty(&server->presenting);
     wl_list_for_each(surface, &server->surfaces, link)
     {
         if (!wl_list_empty(&surface->frames) && comp_surface_visible(surface))

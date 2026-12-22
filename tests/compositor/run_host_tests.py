@@ -18,6 +18,8 @@ the xkeyboard-config subset, then runs:
   grow        compositor -> wlgrow: an unsealed pool grown twice (the third
               size no multiple of the page) with wl_shm_pool.resize, which
               libwayland's server follows with mremap; patterns D, E and F;
+  lost        the vblank of wlgrow's second frame never comes: the present
+              watchdog's repaint delivers the frame's callback;
   revocation  a revoked lease: the compositor stops with status 3 and
               reports release=revoked;
   clipboard   several raw clients (tests/compositor/clip_client.c) on one
@@ -266,6 +268,28 @@ def scenario_grow(work: Path, compositor: Path, client: Path) -> dict:
         record["image"] = check_dump(work / "dump" / f"frame-{record['vblank_sequence']}.ppm", pattern, window, False,
                                      record["pointer"])
     return {"window": window, "frames": frames, "pool_sizes": sizes}
+
+
+def scenario_lost_vblank(work: Path, compositor: Path, client: Path) -> dict:
+    """wlgrow's second frame loses its vblank while nothing else changes. Its
+    frame callback must come with the watchdog's repaint: a client waits for
+    it before it draws again."""
+    session = Session(work, compositor, client)
+    line = r"OK_WL_GROW frame=\d+ pattern={} size=\d+x\d+ offset=\d+ digest=0x[0-9a-f]{{8}}\n"
+    try:
+        session.until(line.format("D"))
+        session.send("lose", "key 57 1", "key 57 0")
+        session.until(r"OK_COMPOSITOR present=watchdog frame=\d+\n")
+        session.until(line.format("E"))
+        session.send("key 57 1", "key 57 0")
+        session.until(line.format("F"))
+        session.send("key 1 1", "key 1 0")
+        session.until(r"OK_COMPOSITOR exit=0 client_exit=0 frames=\d+\n")
+    finally:
+        code = session.finish()
+    if code != 0:
+        raise AssertionError(f"the compositor exited {code}")
+    return {"exit": code}
 
 
 def scenario_revocation(work: Path, compositor: Path, client: Path) -> dict:
@@ -539,6 +563,7 @@ def main() -> int:
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
+        result["results"]["lost"] = scenario_lost_vblank(out / "lost", compositor, bin_dir / "wlgrow")
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, bin_dir / "wlprobe",
                                                             bin_dir / "clip_client")
