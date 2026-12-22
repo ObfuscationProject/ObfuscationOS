@@ -11,6 +11,9 @@
 #define LG_RECORD 640u
 #define LG_LIMIT 8192u
 #define LG_DEADLINE 1000u
+/* Opening the store writes to the disk several times while the other services
+ * start and do the same. Below PID1's readiness bound (SG_READY_MS, 30 s). */
+#define LG_START_BUDGET 25000u
 #define LG_PERSISTENCE_DEADLINE 60000u
 #define LG_CURRENT "system.log"
 #define LG_PREVIOUS "system.prev"

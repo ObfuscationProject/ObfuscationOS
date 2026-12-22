@@ -175,7 +175,7 @@ int lg_service_open(struct lg_server *server,struct lg_store *store,int ready)
 {
     uint64_t start,end;int error;
     if(lg_clock(&start)<0||lg_store_open(store)<0||lg_server_open(server)<0||lg_clock(&end)<0) goto fail;
-    if(end<start||end-start>=2500) {errno=EAGAIN;goto fail;}
+    if(end<start||end-start>=LG_START_BUDGET) {errno=EAGAIN;goto fail;}
     return lg_notify(ready);
 fail:
     error=errno;if(close(ready)<0) return -1;errno=error;return -1;
