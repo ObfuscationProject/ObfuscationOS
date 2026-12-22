@@ -27,4 +27,23 @@ struct gui_shm_buffer *gui_shm_idle(struct gui_shm *pool);
 
 uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */
 
+/*
+ * A repeat waits for two round trips after it came due (pace.c). A compositor
+ * that is late, composing a frame for longer than the repeat delay, still has
+ * the key's release to read; after two round trips it has sent it, and a tap
+ * acts once however slow the machine is.
+ */
+struct gui_pace {
+    struct wl_callback *callback;
+    int answers;
+};
+struct gui_repeat;
+/* Before the flush: asks when a repeat is due. */
+void gui_pace_ask(struct gui_pace *pace, struct wl_display *display, const struct gui_repeat *repeat);
+/* The poll timeout for the repeat: -1 while an answer is awaited. */
+int gui_pace_timeout(const struct gui_pace *pace, const struct gui_repeat *repeat);
+/* After the dispatch: 1 when the repeat may fire. */
+int gui_pace_answered(struct gui_pace *pace);
+void gui_pace_drop(struct gui_pace *pace);
+
 #endif

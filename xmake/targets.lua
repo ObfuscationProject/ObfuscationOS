@@ -949,8 +949,9 @@ target("distro_image")
               path.join(project, "modules/boot/driver_modules.cpp"))
     add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
-    -- with maintained timestamps (modules/boot/storage.cpp).
-    if get_config("userland_build") or get_config("shared_musl_build") then add_defines("OK_MAINTAINED_ROOT=1") end
+    -- with maintained timestamps (modules/boot/storage.cpp); the console login
+    -- needs it for the chmod of /home when it creates an ordinary account.
+    if get_config("userland_build") or get_config("shared_musl_build") or desktop_session then add_defines("OK_MAINTAINED_ROOT=1") end
     if get_config("journal_root") == "mounted-metadata" then add_defines("OK_JOURNAL_ROOT_MOUNTED_METADATA=1") end
     if get_config("virtio_polling") then add_defines("OS_VIRTIO_POLLING=1") end
     if get_config("net_probe") then add_defines("OS_NET_PROBE=1") end

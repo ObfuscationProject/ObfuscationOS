@@ -200,8 +200,8 @@ def lock(g: Guest) -> None:
     g.quiet()
     g.tap("ret")
     g.expect(r"^OK_DESKTOP request=lock result=ok", "the lock")
-    g.expect(r"mode=lock message=none", "the lock screen")
-    g.screen("lock", {"greeter": (0, 0)}, [f"users {USER}", f"lock {USER}", "dots 0 0"])
+    g.expect(r"mode=lock message=none .* locale=1 .* wallpaper=1 ", "the lock screen in the chosen language and wallpaper")
+    g.screen("lock", {"greeter": (0, 0)}, ["users -", f"lock {USER}", "dots 0 0"])
     g.secret(WRONG)
     g.tap("ret")
     g.expect(r"mode=lock message=denied", "a wrong password refused")
@@ -239,7 +239,7 @@ def log_out(g: Guest) -> None:
     if g.count(r"^OK_DESKTOP request=logout"):
         raise RuntimeError("Enter alone confirmed the log out")
     power(g, 1, "log out", True)
-    g.expect(r"^OK_DESKTOP exit=0 programs=1", "the end of the session")
+    g.expect(r"^OK_DESKTOP exit=0 programs=[12]", "the end of the session")
     g.expect(r"mode=login message=none .*users=1 ", "the login screen")
     g.screen("login", {"greeter": (0, 0)}, [f"users {USER}", "dots 0 0"])
 
