@@ -813,8 +813,9 @@ target("rootfs-ext4")
             "--format", "journalled",
         }
         -- The shared musl loader, its debug libc.so (11 MiB on MIPS64) and the
-        -- C++ program do not fit the default 32 MiB root.
-        if get_config("shared_musl_build") then
+        -- C++ program do not fit the default 32 MiB root, nor do the desktop's
+        -- programs, fonts and dictionary.
+        if get_config("shared_musl_build") or get_config("desktop_build") then
             table.insert(args, "--size")
             table.insert(args, "64M")
         end
