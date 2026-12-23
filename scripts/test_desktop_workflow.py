@@ -374,17 +374,20 @@ def samples(g: Guest) -> list[dict]:
 
 
 def choose(g: Guest, pid: int) -> None:
-    """The process by its number in the search field."""
+    """The process by its number in the search field. The rows are sorted by
+    load: a sample on the way down can move it above the selection, and then
+    the way down starts again."""
     tasks_tap(g, "f", "ctrl")
     tasks_tap(g, "a", "ctrl")
     for qcode, _ in ds.key_strokes(str(pid)):
         tasks_tap(g, qcode)
     tasks_tap(g, "tab")
-    tasks_tap(g, "home")
-    for _ in range(8):
-        if tasks_state(g)["selected"] == pid:
-            return
-        tasks_tap(g, "down")
+    for _ in range(4):
+        tasks_tap(g, "home")
+        for _ in range(tasks_state(g)["shown"]):
+            if tasks_state(g)["selected"] == pid:
+                return
+            tasks_tap(g, "down")
     raise RuntimeError(f"process {pid} cannot be selected: {tasks_state(g)}")
 
 

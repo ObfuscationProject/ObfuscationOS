@@ -77,6 +77,29 @@ class DesktopWorkflowTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "never stopped drawing"):
             day.window_picture(screen, "editor", "OK_EDIT")
 
+    def test_a_process_that_moves_up_is_found_again(self):
+        rows, at, keys = [130, 111, 112, 100], [0], []
+
+        def tap(guest, name, modifier=None):
+            keys.append(name)
+            if name == "home":
+                at[0] = 0
+            elif name == "down":
+                at[0] = min(at[0] + 1, len(rows) - 1)
+                if keys.count("down") == 1:  # a new sample: 100 is the first row now
+                    rows.insert(0, rows.pop())
+                    at[0] += 1
+        saved = day.tasks_tap, day.tasks_state
+        day.tasks_tap = tap
+        day.tasks_state = lambda guest: {"selected": rows[at[0]], "shown": len(rows)}
+        try:
+            day.choose(None, 100)
+            self.assertEqual((rows[at[0]], keys.count("home")), (100, 2))
+            with self.assertRaisesRegex(RuntimeError, "process 7 cannot be selected"):
+                day.choose(None, 7)
+        finally:
+            day.tasks_tap, day.tasks_state = saved
+
 
 if __name__ == "__main__":
     unittest.main()
