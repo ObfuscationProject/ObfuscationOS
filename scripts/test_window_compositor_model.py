@@ -1,0 +1,49 @@
+#!/usr/bin/env python3
+"""Build and run the window compositor's drawing model (tests/window_compositor/scene_tests.cpp)
+with the host compiler. scope=model: no kernel, no guest.
+
+  test_window_compositor_model.py --include DIR [--cxx CXX] [--sanitize]
+
+--include is the include directory of a Kernel SDK or of a kernel checkout; the
+model takes ok/uapi/window.h from it.
+"""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCES = ("tests/window_compositor/scene_tests.cpp", "apps/window-compositor/scene.cpp")
+MARKER = re.compile(r"^WINDOW_COMPOSITOR_MODEL_PASS checks=\d+ guest=0$", re.M)
+
+
+def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
+    if not (include / "ok/uapi/window.h").is_file():
+        raise ValueError(f"no ok/uapi/window.h under {include}")
+    with tempfile.TemporaryDirectory(prefix="ok-winc-model-") as directory:
+        binary = Path(directory) / "scene-tests"
+        flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if sanitize else []
+        subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
+                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), "-o", str(binary)], check=True)
+        output = subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
+    found = MARKER.search(output)
+    if not found:
+        raise ValueError("the model did not report success")
+    return found.group(0)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--include", type=Path, required=True)
+    parser.add_argument("--cxx", default="g++")
+    parser.add_argument("--sanitize", action="store_true")
+    args = parser.parse_args()
+    print(run(args.include.resolve(), args.cxx, args.sanitize), flush=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

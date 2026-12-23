@@ -80,10 +80,11 @@ the network programs, the compositor and the desktop with the profile's
 SysToolchain package against the downloaded SDK, stages the compositor fixture,
 the full ext4 root and the distribution's desktop image, and runs
 `scripts/test_compositor.py`, `scripts/test_desktop_apps.py` and
-`scripts/test_desktop_workflow.py` in QEMU: the last boots the image that ships
-to its login screen and works through the first session. On x86_64 the `distro`
-job also boots the frozen renderer fixture (`system-gui-fixture-image`,
-[GUI](GUI.md)), whose model tests run at startup.
+`scripts/test_desktop_workflow.py` in QEMU, and the window compositor's model
+and gate ([WINDOW_COMPOSITOR](WINDOW_COMPOSITOR.md)). The workflow gate boots
+the image that ships to its login screen and works through the first session.
+On x86_64 the `distro` job also boots the frozen renderer fixture
+(`system-gui-fixture-image`, [GUI](GUI.md)), whose model tests run at startup.
 `xmake toolchain-dir` gives the steps that need an explicit toolchain the
 configured one. Manifests, serial logs, screendumps and results are uploaded as
 `desktop-<arch>-debug`. The other eight profiles run locally; ppc cannot join

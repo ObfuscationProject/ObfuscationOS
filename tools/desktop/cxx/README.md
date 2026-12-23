@@ -10,3 +10,7 @@ first on the C++ include path of target builds; each header includes musl's C
 header and declares the few `std::` names HarfBuzz uses. Host builds use the
 host's libstdc++ and never see this directory. HarfBuzz is compiled without
 exceptions, RTTI or thread-safe statics and links without libstdc++.
+
+`<cstdint>` exists in the freestanding library, but takes the compiler's
+`<stdint.h>`, whose fast types are not musl's; the one here takes musl's. The
+window compositor (`tools/build_window_compositor.py`) uses the same directory.

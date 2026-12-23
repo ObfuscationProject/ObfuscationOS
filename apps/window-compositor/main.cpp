@@ -1,0 +1,406 @@
+// The window compositor (docs/WINDOW_COMPOSITOR.md): reads the scene of the
+// kernel's window service, composes it and presents it. It holds the seat lease
+// and nothing that a window needs, so another one can take over at any time.
+#include <ok/uapi/display.h>
+#include <ok/uapi/input.h>
+#include "pictures.hpp"
+#include "scene.hpp"
+#include "titles.hpp"
+
+#include <new>
+
+#include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+namespace ok::screen
+{
+namespace
+{
+struct Options
+{
+    const char* display{};
+    const char* fonts{"/usr/share/fonts/okgui"};
+    bool trace{};
+};
+
+[[noreturn]] void fail(const char* step)
+{
+    printf("OK_WINDOW_COMPOSITOR fail=%s errno=%d\n", step, errno);
+    exit(1);
+}
+
+template <typename Record>
+int request(int fd, unsigned long number, Record& record)
+{
+    record.size = sizeof(record);
+    return ioctl(fd, number, &record);
+}
+
+class Compositor
+{
+public:
+    explicit Compositor(const Options& options)
+        : options_(options)
+    {
+    }
+
+    void open_all()
+    {
+        ok_seat_lease lease{};
+        seat_ = open("/dev/seat0", O_RDWR | O_CLOEXEC);
+        lease.version = OK_SEAT_UAPI_VERSION;
+        if (seat_ < 0 || request(seat_, OK_SEAT_IOC_ACQUIRE, lease) != 0)
+        {
+            fail("seat");
+        }
+        open_display();
+        windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+        ok_window_connect connect{};
+        connect.version = OK_WINDOW_UAPI_VERSION;
+        connect.role = OK_WINDOW_ROLE_COMPOSITOR;
+        if (windows_ < 0 || request(windows_, OK_WINDOW_IOC_CONNECT, connect) != 0)
+        {
+            fail("connect");
+        }
+        ok_window_screen screen{};
+        screen.width = static_cast<std::uint32_t>(canvas_.clip.width);
+        screen.height = static_cast<std::uint32_t>(canvas_.clip.height);
+        screen.title = title_height;
+        screen.button = button_width;
+        screen.border = border;
+        screen.grip = grip;
+        if (request(windows_, OK_WINDOW_IOC_SET_SCREEN, screen) != 0)
+        {
+            fail("set-screen");
+        }
+        const int fonts = titles_.open_fonts(options_.fonts);
+        printf(
+            "OK_WINDOW_COMPOSITOR ready display=%s mode=%dx%d fonts=%d\n",
+            display_name_,
+            canvas_.clip.width,
+            canvas_.clip.height,
+            fonts
+        );
+    }
+
+    // Until the lease is taken away.
+    void run()
+    {
+        bool changed = true;
+        for (;;)
+        {
+            if (changed && !presenting_)
+            {
+                changed = false;
+                if (!show_scene())
+                {
+                    return;
+                }
+            }
+            pollfd sources[] = {{windows_, POLLIN, 0}, {display_, POLLIN, 0}};
+            if (poll(sources, 2, -1) < 0 && errno != EINTR)
+            {
+                fail("poll");
+            }
+            ok_window_event event{};
+            while (read(windows_, &event, sizeof(event)) == static_cast<ssize_t>(sizeof(event)))
+            {
+                changed |= event.type == OK_WINDOW_EVENT_SCENE;
+            }
+            if (errno != EAGAIN && errno != EINTR)
+            {
+                return;
+            }
+            if (!read_display())
+            {
+                return;
+            }
+        }
+    }
+
+private:
+    void open_display()
+    {
+        for (unsigned index = 0; index < OK_DISPLAY_MAX_DEVICES; ++index)
+        {
+            char node[24];
+            snprintf(node, sizeof(node), "/dev/display%u", index);
+            display_ = open(node, O_RDWR | O_NONBLOCK | O_CLOEXEC);
+            ok_display_info info{};
+            if (display_ < 0)
+            {
+                continue;
+            }
+            if (request(display_, OK_DISPLAY_IOC_GET_INFO, info) != 0 || info.version != OK_DISPLAY_UAPI_VERSION
+                || info.active_mode >= info.mode_count || info.mode_count > OK_DISPLAY_MAX_MODES)
+            {
+                close(display_);
+                continue;
+            }
+            info.name[OK_DISPLAY_NAME_CAPACITY - 1] = '\0';
+            if (options_.display && strcmp(options_.display, info.name) != 0)
+            {
+                close(display_);
+                continue;
+            }
+            const auto& mode = info.modes[info.active_mode];
+            ok_display_buffer_request buffer{};
+            buffer.width = mode.width;
+            buffer.height = mode.height;
+            buffer.format = OK_DISPLAY_FORMAT_XRGB8888;
+            if (request(display_, OK_DISPLAY_IOC_CREATE_BUFFER, buffer) != 0)
+            {
+                fail("create-buffer");
+            }
+            void* const pixels = mmap(
+                nullptr,
+                static_cast<std::size_t>(buffer.length),
+                PROT_READ | PROT_WRITE,
+                MAP_SHARED,
+                display_,
+                static_cast<off_t>(buffer.offset)
+            );
+            if (pixels == MAP_FAILED)
+            {
+                fail("map-buffer");
+            }
+            snprintf(display_name_, sizeof(display_name_), "%s", info.name);
+            handle_ = buffer.handle;
+            canvas_ = {
+                static_cast<std::uint32_t*>(pixels),
+                static_cast<int>(buffer.pitch / 4),
+                {0, 0, static_cast<int>(mode.width), static_cast<int>(mode.height)}
+            };
+            return;
+        }
+        errno = ENODEV;
+        fail("display");
+    }
+
+    // False when the service has ended this connection with the lease.
+    bool show_scene()
+    {
+        static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
+        ok_window_scene record{};
+        record.capacity = OK_WINDOW_MAX_DESKTOP_WINDOWS;
+        record.windows = reinterpret_cast<std::uintptr_t>(entries);
+        if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) != 0)
+        {
+            if (errno != ENXIO)
+            {
+                fail("get-scene");
+            }
+            return false;
+        }
+        auto& now = scenes_[newest_ ^= 1];
+        const auto& before = scenes_[newest_ ^ 1];
+        now.desktop = record.desktop;
+        now.cursor = record.cursor;
+        now.pointer_x = record.pointer_x;
+        now.pointer_y = record.pointer_y;
+        now.count = record.count;
+        for (std::size_t i = 0; i < now.count; ++i)
+        {
+            now.items[i] = item_of(entries[i], record.serial);
+        }
+        Damage damage(canvas_.clip);
+        if (presents_)
+        {
+            difference(before, now, damage);
+        }
+        else
+        {
+            damage.add_everything();
+        }
+        compose(now, canvas_, damage);
+        pictures_.drop_unused(now, record.serial);
+        titles_.drop_others(now);
+        // Also when nothing changed: the programs draw as fast as frames are told.
+        ok_display_present present{};
+        present.handle = handle_;
+        present.flags = OK_DISPLAY_PRESENT_EVENT;
+        if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
+        {
+            if (errno != EACCES)
+            {
+                fail("present");
+            }
+            return true; // The lease is gone; the event that says so is queued.
+        }
+        presenting_ = true;
+        sequence_ = present.sequence;
+        serial_ = record.serial;
+        ++presents_;
+        if (options_.trace)
+        {
+            trace(now, damage);
+        }
+        return true;
+    }
+
+    Item item_of(const ok_window_scene_window& window, std::uint32_t scene)
+    {
+        Item item{};
+        item.window = window.window;
+        item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
+        item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
+        item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
+        item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
+        item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;
+        item.pixels = pictures_.get(windows_, window, scene);
+        item.pitch = static_cast<int>(window.pitch / 4);
+        if (item.framed)
+        {
+            item.title_serial = window.title;
+            item.title = titles_.get(windows_, window.window, window.title, canvas_.clip.width);
+        }
+        for (; item.damage_count < window.damage_count && item.damage_count < OK_WINDOW_MAX_DAMAGE; ++item.damage_count)
+        {
+            const auto& part = window.damage[item.damage_count];
+            item.damage[item.damage_count] = {
+                static_cast<int>(part.x),
+                static_cast<int>(part.y),
+                static_cast<int>(part.width),
+                static_cast<int>(part.height)
+            };
+        }
+        return item;
+    }
+
+    // False when the lease is gone.
+    bool read_display()
+    {
+        for (;;)
+        {
+            ok_display_event event{};
+            const auto count = read(display_, &event, sizeof(event));
+            if (count < 0 && errno == EINTR)
+            {
+                continue;
+            }
+            if (count < 0 && errno == EAGAIN)
+            {
+                return true;
+            }
+            if (count != static_cast<ssize_t>(sizeof(event)) || event.type == OK_DISPLAY_EVENT_LEASE_REVOKED)
+            {
+                return false;
+            }
+            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence < sequence_)
+            {
+                continue;
+            }
+            presenting_ = false;
+            ok_window_frame frame{};
+            frame.serial = serial_;
+            frame.milliseconds = static_cast<std::uint32_t>(event.timestamp_ns / 1000000u);
+            if (request(windows_, OK_WINDOW_IOC_FRAME_DONE, frame) != 0)
+            {
+                if (errno != ENXIO)
+                {
+                    fail("frame-done");
+                }
+                return false;
+            }
+        }
+    }
+
+    // One line for each frame, for the guest gate.
+    void trace(const Scene& scene, const Damage& damage) const
+    {
+        long long area = 0;
+        for (const auto& part : damage)
+        {
+            area += part.area();
+        }
+        printf(
+            "OK_WINDOW_COMPOSITOR frame=%u desktop=%u cursor=%u pointer=%d,%d damage=%lld windows=",
+            serial_,
+            scene.desktop,
+            scene.cursor,
+            scene.pointer_x,
+            scene.pointer_y,
+            area
+        );
+        for (const auto& item : scene.windows())
+        {
+            printf(
+                "%u:%d,%d,%dx%d%s%s%s%s;",
+                item.window,
+                item.content.x,
+                item.content.y,
+                item.content.width,
+                item.content.height,
+                item.framed ? "f" : "",
+                item.focused ? "k" : "",
+                item.maximized ? "m" : "",
+                item.pixels ? "" : "e"
+            );
+        }
+        printf(" end\n");
+    }
+
+    Options options_;
+    int seat_{-1};
+    int display_{-1};
+    int windows_{-1};
+    char display_name_[OK_DISPLAY_NAME_CAPACITY]{};
+    std::uint32_t handle_{};
+    Canvas canvas_{};
+    Pictures pictures_{};
+    Titles titles_{};
+    std::array<Scene, 2> scenes_{};
+    std::size_t newest_{};
+    bool presenting_{};
+    std::uint64_t sequence_{};
+    std::uint32_t serial_{};
+    std::uint32_t presents_{};
+};
+
+int run(int argc, char** argv)
+{
+    setvbuf(stdout, nullptr, _IOLBF, 0);
+    Options options;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (strcmp(argv[i], "--trace") == 0)
+        {
+            options.trace = true;
+        }
+        else if (strcmp(argv[i], "--display") == 0 && i + 1 < argc)
+        {
+            options.display = argv[++i];
+        }
+        else if (strcmp(argv[i], "--fonts") == 0 && i + 1 < argc)
+        {
+            options.fonts = argv[++i];
+        }
+        else
+        {
+            fprintf(stderr, "usage: window-compositor [--display NAME] [--fonts DIRECTORY] [--trace]\n");
+            return 2;
+        }
+    }
+    // Too large for the stack, and made once.
+    alignas(Compositor) static std::byte storage[sizeof(Compositor)];
+    auto& compositor = *new (storage) Compositor(options);
+    compositor.open_all();
+    compositor.run();
+    printf("OK_WINDOW_COMPOSITOR end=lease\n");
+    return 0;
+}
+} // namespace
+} // namespace ok::screen
+
+int main(int argc, char** argv)
+{
+    return ok::screen::run(argc, argv);
+}

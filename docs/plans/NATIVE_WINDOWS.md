@@ -78,7 +78,7 @@ desktop is the only one with a lock layer.
 | shell | `SET_LAYER`, `ACTIVATE`, `MINIMIZE`, `CLOSE`; list changes arrive as events |
 | clipboard | `SET_CLIPBOARD`, `GET_CLIPBOARD` |
 | input method | `SET_TEXT_FIELD` (program), `RETURN_KEY` (input method) |
-| compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `MAP_WINDOW_BUFFER`, `FRAME_DONE` |
+| compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
 Window kinds: `toplevel`, `popup` (bound to a parent, closed by a click
 outside) and `layer` (background, panel, overlay, lock). There are no child
@@ -88,7 +88,8 @@ windows: a program draws its own controls.
 
 `read()` returns whole records: `CONFIGURE`, `CLOSE`, `FOCUS`, `KEY`,
 `POINTER`, `BUTTON`, `WHEEL`, `FRAME`, `BUFFER_RELEASED`, `CLIPBOARD`,
-`LIST_CHANGED`, `POPUP_DISMISSED`, `SYNC_LOST`.
+`LIST_CHANGED`, `POPUP_DISMISSED`, `SYNC_LOST`; `SCENE` for the compositor and
+`LOCKED` for the manager.
 
 - `CONFIGURE`, `CLOSE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept
   as state in the window they concern, not in a queue. A slow program sees the
@@ -141,11 +142,13 @@ rescue console and Ctrl+Alt+Backspace stay in the kernel.
 
 `LOCK` hides the desktop in the kernel at once: its windows leave the scene, its
 buffers can no longer be mapped by the compositor, and input goes to the
-greeter. The call returns after a frame composed later is on the screen, or at
-once when nobody holds the screen. A compositor that keeps an older mapping
-could still show old pixels until then; the kernel therefore blanks the scanout
-when no such frame arrives within 1 s. (Step 2 hides the desktop and moves the
-input; waiting for the frame and blanking come with the compositor in step 3.)
+greeter. The manager reads a `LOCKED` event once the desktop's last picture has
+left the screen: when a frame composed later is on it, or at once when nobody
+holds the screen. The call itself does not wait, because a request that waits in
+place holds its CPU, and a machine with one CPU needs that for the compositor. A
+compositor that keeps an older mapping could still show old pixels until then;
+the kernel therefore blanks the scanout when no such frame arrives within 1 s,
+and the event says so.
 
 ### Clipboard
 
@@ -205,7 +208,7 @@ backend for any of them can follow if the extra step costs too much.
 | Today | Lines | Becomes |
 | --- | --- | --- |
 | `apps/compositor` window, session, shell, seat | 2,149 | policy moves to the kernel, rewritten in C++; protocol parts to the bridge |
-| `apps/compositor` render, title, output, backend | 914 | stays the compositor |
+| `apps/compositor` render, title, output, backend | 914 | `apps/window-compositor`, rewritten in C++ without pixman |
 | `apps/compositor` surface, xdg, data_device, text_input, input_method | 3,115 | the bridge; the input method's rules are rewritten |
 | `lib/gui` window, shell, clipboard, textinput, shm, pace | 2,202 | new backend, same functions |
 | `lib/gui` drawing, text, widgets | | unchanged |
@@ -223,7 +226,8 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    Randomized request sequences run in the hosted tests with sanitizers. (Built:
    module ABI 101, UAPI 0.21.0.)
 3. **Compositor.** The native scene, frames and damage; restart without losing
-   windows.
+   windows. (Built: module ABI 102, UAPI 0.22.0,
+   [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).)
 4. **lib/gui.** The native backend, chosen at build time; then the desktop, the
    greeter and the input method.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
@@ -232,7 +236,7 @@ until step 5 passes; an image has one or the other, never both stacking orders.
 6. **Wayland bridge** as a package, tested with an unmodified foreign program.
 7. **X11** through XWayland.
 
-Steps 1 and 2 raise the module ABI and the public UAPI version.
+Steps 1 to 3 raise the module ABI and the public UAPI version.
 
 ## Open points
 
