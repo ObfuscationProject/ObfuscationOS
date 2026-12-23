@@ -1,4 +1,5 @@
 #include "system_gui_runtime.hpp"
+
 #include "ok/core/entry.hpp"
 #include "ok/sched/process.hpp"
 
@@ -9,17 +10,23 @@ namespace obfuscationos::modules
 namespace
 {
 #if defined(OK_ENABLE_TEST_POINTS)
-void gui_test_trace(Kernel &kernel, std::string_view value)
+void gui_test_trace(Kernel& kernel, std::string_view value)
 {
     static_cast<void>(kernel.console().write(value));
     if (ok_platform_console_write_char != nullptr)
-        for (char ch : value) ok_platform_console_write_char(ch);
+    {
+        for (char ch : value)
+        {
+            ok_platform_console_write_char(ch);
+        }
+    }
 }
 #endif
 bool starts_with(std::string_view value, std::string_view prefix)
 {
     return value.size() >= prefix.size() && value.substr(0, prefix.size()) == prefix;
 }
+
 struct BootGuiModulePackage
 {
     std::string_view path;
@@ -135,7 +142,7 @@ constexpr SystemGuiAppDefinition system_gui_apps[] = {
 
 Result<SystemGuiAppDefinition> system_gui_app_definition(ExternalGuiDockApp app)
 {
-    for (const auto &definition : system_gui_apps)
+    for (const auto& definition : system_gui_apps)
     {
         if (definition.app == app)
         {
@@ -147,7 +154,7 @@ Result<SystemGuiAppDefinition> system_gui_app_definition(ExternalGuiDockApp app)
 
 Result<fs::FileBuffer> boot_gui_module_fallback(std::string_view path)
 {
-    for (const auto &package : boot_gui_module_fallbacks)
+    for (const auto& package : boot_gui_module_fallbacks)
     {
         if (package.path != path)
         {
@@ -229,7 +236,7 @@ Result<FixedString<fs::simplefs_name_capacity>> simplefs_flat_rootfs_path(std::s
     return out;
 }
 
-bool point_hits_window_close(const gui::SurfaceInfo &surface, i32 x, i32 y)
+bool point_hits_window_close(const gui::SurfaceInfo& surface, i32 x, i32 y)
 {
     if (surface.chrome != gui::SurfaceChrome::decorated || surface.bounds.width < 34)
     {
@@ -251,51 +258,84 @@ Status SystemGuiRuntime::bind_session_context()
 {
     auto credentials = kernel_->user_space().credentials_for(external_gui_desktop_module_.selected_login_user_name());
     if (!credentials)
+    {
         return credentials.status();
+    }
     // The prelinked GUI executes as a kernel service. Do not rewrite whichever
     // modeled process happened to be selected by the scheduler's last tick.
     if (auto status = kernel_->posix().activate(0); !status.ok())
+    {
         return status;
+    }
     return kernel_->posix().set_credentials(credentials.value());
 }
 
-Status SystemGuiRuntime::window_preflight(Kernel &kernel)
+Status SystemGuiRuntime::window_preflight(Kernel& kernel)
 {
     std::array<gui::SurfaceId, max_external_gui_apps + 1> surfaces{};
     usize surface_count{};
-    auto observe_surface = [&](gui::SurfaceId surface) -> Status {
-        if (!surface) return {};
+    auto observe_surface = [&](gui::SurfaceId surface) -> Status
+    {
+        if (!surface)
+        {
+            return {};
+        }
         for (usize index = 0; index < surface_count; ++index)
-            if (surfaces[index] == surface) return Status::unsupported("distribution shutdown has aliased window owners");
+        {
+            if (surfaces[index] == surface)
+            {
+                return Status::unsupported("distribution shutdown has aliased window owners");
+            }
+        }
         if (!kernel.gui().compositor().surface_info(surface))
+        {
             return Status::unsupported("distribution shutdown has an unavailable window owner");
-        surfaces[surface_count++] = surface; return {};
+        }
+        surfaces[surface_count++] = surface;
+        return {};
     };
     if (external_gui_desktop_module_.configured())
     {
         if (kernel.kernel_modules().find(external_gui_desktop_module_.module_name()) != &external_gui_desktop_module_)
+        {
             return Status::unsupported("distribution shutdown desktop is not the registered original module");
-        if (auto status = external_gui_desktop_module_.shutdown_preflight(); !status) return status;
-        if (auto status = observe_surface(external_gui_desktop_module_.dashboard_surface()); !status) return status;
+        }
+        if (auto status = external_gui_desktop_module_.shutdown_preflight(); !status)
+        {
+            return status;
+        }
+        if (auto status = observe_surface(external_gui_desktop_module_.dashboard_surface()); !status)
+        {
+            return status;
+        }
     }
-    for (const auto &app : external_gui_app_modules_)
+    for (const auto& app : external_gui_app_modules_)
     {
         // This slice admits the original desktop with every application
         // already closed. Model process records do not prove native retirement.
         if (app.configured())
+        {
             return Status::unsupported("shutdown requires all application windows closed before prepare");
-        if (auto status = app.shutdown_preflight(); !status) return status;
+        }
+        if (auto status = app.shutdown_preflight(); !status)
+        {
+            return status;
+        }
     }
     if (surface_count != kernel.gui().compositor().surface_count())
+    {
         return Status::unsupported("distribution shutdown has an undeclared window owner");
+    }
     return {};
 }
 
-Status SystemGuiRuntime::start_selected_system_gui_session(ExternalGuiDesktopModule &desktop)
+Status SystemGuiRuntime::start_selected_system_gui_session(ExternalGuiDesktopModule& desktop)
 {
     static_cast<void>(desktop);
     if (auto status = bind_session_context(); !status.ok())
+    {
         return status;
+    }
     return launch_system_gui_app_session();
 }
 
@@ -311,7 +351,7 @@ Status SystemGuiRuntime::focus_system_gui_app(ExternalGuiDockApp app)
     {
         return definition.status();
     }
-    for (auto &instance : external_gui_app_modules_)
+    for (auto& instance : external_gui_app_modules_)
     {
         if (!instance.configured() || instance.app_id() != definition.value().id)
         {
@@ -323,7 +363,9 @@ Status SystemGuiRuntime::focus_system_gui_app(ExternalGuiDockApp app)
             break;
         }
         if (auto status = bind_session_context(); !status.ok())
+        {
             return status;
+        }
         if (auto status = instance.refresh(); !status.ok())
         {
             return status;
@@ -334,10 +376,16 @@ Status SystemGuiRuntime::focus_system_gui_app(ExternalGuiDockApp app)
             return info.status();
         }
         if (info.value().window_state == gui::WindowState::minimized)
+        {
             if (auto status = kernel_->gui().compositor().restore_surface(instance.surface()); !status.ok())
+            {
                 return status;
+            }
+        }
         if (auto status = kernel_->gui().compositor().set_visible(instance.surface(), true); !status.ok())
+        {
             return status;
+        }
         if (auto status = kernel_->gui().compositor().raise_surface(instance.surface()); !status.ok())
         {
             return status;
@@ -347,26 +395,47 @@ Status SystemGuiRuntime::focus_system_gui_app(ExternalGuiDockApp app)
     return launch_system_gui_app(app);
 }
 
-Status SystemGuiRuntime::route_notes_request(ExternalGuiAppModule &files)
+Status SystemGuiRuntime::route_notes_request(ExternalGuiAppModule& files)
 {
-    if (!files.has_notes_request()) return Status::success();
+    if (!files.has_notes_request())
+    {
+        return Status::success();
+    }
     const auto request = files.notes_request();
-    auto find_notes = [&]() -> ExternalGuiAppModule * {
-        for (auto &instance : external_gui_app_modules_)
-            if (instance.configured() && instance.app_id() == "notes" && instance.process_id() != 0 &&
-                kernel_->scheduler().find(instance.process_id())) return &instance;
+    auto find_notes = [&]() -> ExternalGuiAppModule*
+    {
+        for (auto& instance : external_gui_app_modules_)
+        {
+            if (instance.configured() && instance.app_id() == "notes" && instance.process_id() != 0
+                && kernel_->scheduler().find(instance.process_id()))
+            {
+                return &instance;
+            }
+        }
         return nullptr;
     };
-    auto *notes = find_notes();
+    auto* notes = find_notes();
     Status accepted{};
     if (!notes)
     {
         accepted = focus_system_gui_app(ExternalGuiDockApp::notes);
-        if (accepted) notes = find_notes();
+        if (accepted)
+        {
+            notes = find_notes();
+        }
     }
-    if (accepted && !notes) accepted = Status::not_found("Default Notes is unavailable");
-    if (accepted) accepted = surface_action(*kernel_, notes->surface(), ExtensionSurfaceAction::focus);
-    if (accepted) accepted = notes->open_notes_target(request);
+    if (accepted && !notes)
+    {
+        accepted = Status::not_found("Default Notes is unavailable");
+    }
+    if (accepted)
+    {
+        accepted = surface_action(*kernel_, notes->surface(), ExtensionSurfaceAction::focus);
+    }
+    if (accepted)
+    {
+        accepted = notes->open_notes_target(request);
+    }
     // Policy refusals are visible in Files and retain the previous Notes text.
     if (!accepted)
     {
@@ -375,7 +444,10 @@ Status SystemGuiRuntime::route_notes_request(ExternalGuiAppModule &files)
         gui_test_trace(*kernel_, accepted.message());
         gui_test_trace(*kernel_, "\n");
 #endif
-        if (auto status = kernel_->gui().compositor().raise_surface(files.surface()); !status) return status;
+        if (auto status = kernel_->gui().compositor().raise_surface(files.surface()); !status)
+        {
+            return status;
+        }
     }
     // A successful Notes transaction is the final render/present gate. Files
     // renders its acknowledgement on its next refresh, without another failure
@@ -412,10 +484,12 @@ Result<usize> SystemGuiRuntime::read_user_program_file(std::string_view path)
         return flat_path.status();
     }
     return kernel_->simplefs().read_file_into(
-        flat_path.value().view(), std::span<std::byte>{user_program_image_.data(), user_program_image_.size()});
+        flat_path.value().view(),
+        std::span<std::byte>{user_program_image_.data(), user_program_image_.size()}
+    );
 }
 
-Status SystemGuiRuntime::load_external_gui_desktop_module(std::string_view path, const ModuleImageInfo &image)
+Status SystemGuiRuntime::load_external_gui_desktop_module(std::string_view path, const ModuleImageInfo& image)
 {
     // Validate even repeated requests without modifying the running session.
     ExternalGuiDesktopModule candidate;
@@ -423,8 +497,8 @@ Status SystemGuiRuntime::load_external_gui_desktop_module(std::string_view path,
     {
         return status;
     }
-    if (external_gui_desktop_module_.configured() &&
-        external_gui_desktop_module_.desktop_state() != ExternalGuiDesktopState::stopped)
+    if (external_gui_desktop_module_.configured()
+        && external_gui_desktop_module_.desktop_state() != ExternalGuiDesktopState::stopped)
     {
         return Status::success();
     }
@@ -433,7 +507,7 @@ Status SystemGuiRuntime::load_external_gui_desktop_module(std::string_view path,
     {
         return status;
     }
-    auto *module = kernel_->kernel_modules().find(external_gui_desktop_module_.module_name());
+    auto* module = kernel_->kernel_modules().find(external_gui_desktop_module_.module_name());
     if (module == nullptr)
     {
         if (auto status = kernel_->kernel_modules().register_module(external_gui_desktop_module_); !status.ok())
@@ -450,8 +524,8 @@ Status SystemGuiRuntime::load_external_gui_desktop_module(std::string_view path,
 
 Status SystemGuiRuntime::launch_system_gui_app(ExternalGuiDockApp app)
 {
-    if (external_gui_desktop_module_.configured() &&
-        external_gui_desktop_module_.desktop_state() == ExternalGuiDesktopState::greeter)
+    if (external_gui_desktop_module_.configured()
+        && external_gui_desktop_module_.desktop_state() == ExternalGuiDesktopState::greeter)
     {
         return Status::would_block("system GUI apps are blocked until login");
     }
@@ -466,15 +540,17 @@ Status SystemGuiRuntime::launch_system_gui_app(ExternalGuiDockApp app)
         return program_size.status();
     }
     sched::ElfLoader loader;
-    auto loaded = loader.load(std::span<const std::byte>{user_program_image_.data(), program_size.value()},
-                              arch_ptr_->architecture());
+    auto loaded = loader.load(
+        std::span<const std::byte>{user_program_image_.data(), program_size.value()},
+        arch_ptr_->architecture()
+    );
     if (!loaded)
     {
         return loaded.status();
     }
 
-    ExternalGuiAppModule *slot = nullptr;
-    for (auto &instance : external_gui_app_modules_)
+    ExternalGuiAppModule* slot = nullptr;
+    for (auto& instance : external_gui_app_modules_)
     {
         if (!instance.configured())
         {
@@ -488,10 +564,16 @@ Status SystemGuiRuntime::launch_system_gui_app(ExternalGuiDockApp app)
     }
 
     if (auto status = bind_session_context(); !status.ok())
+    {
         return status;
+    }
     const auto credentials = kernel_->posix().user_credentials();
-    auto process = kernel_->create_ui_process(definition.value().process_name, loaded.value().entry,
-                                              loaded.value().stack_pointer, credentials);
+    auto process = kernel_->create_ui_process(
+        definition.value().process_name,
+        loaded.value().entry,
+        loaded.value().stack_pointer,
+        credentials
+    );
     if (!process)
     {
         return process.status();
@@ -500,9 +582,19 @@ Status SystemGuiRuntime::launch_system_gui_app(ExternalGuiDockApp app)
     slot->bind_metrics(kernel_->scheduler(), kernel_->topology());
     slot->bind_environment(kernel_->vfs(), kernel_->posix());
     if (auto status = slot->configure_from_elf(
-            definition.value().id, definition.value().path, definition.value().title, definition.value().subtitle,
-            definition.value().body, definition.value().command, definition.value().line1, definition.value().line2,
-            definition.value().line3, definition.value().bounds, definition.value().accent, process.value());
+            definition.value().id,
+            definition.value().path,
+            definition.value().title,
+            definition.value().subtitle,
+            definition.value().body,
+            definition.value().command,
+            definition.value().line1,
+            definition.value().line2,
+            definition.value().line3,
+            definition.value().bounds,
+            definition.value().accent,
+            process.value()
+        );
         !status.ok())
     {
         static_cast<void>(kernel_->scheduler().kill_process(process.value()));
@@ -521,7 +613,7 @@ Status SystemGuiRuntime::launch_system_gui_app(ExternalGuiDockApp app)
 
 Status SystemGuiRuntime::launch_system_gui_app_session()
 {
-    for (const auto &definition : system_gui_apps)
+    for (const auto& definition : system_gui_apps)
     {
         if (auto status = focus_system_gui_app(definition.app); !status.ok() && status.code() != StatusCode::not_found)
         {
@@ -529,10 +621,16 @@ Status SystemGuiRuntime::launch_system_gui_app_session()
         }
     }
     // Keep the existing app records, with a quiet workspace until a launcher is selected.
-    for (auto &app : external_gui_app_modules_)
+    for (auto& app : external_gui_app_modules_)
+    {
         if (app.configured() && app.surface() != 0)
+        {
             if (auto status = kernel_->gui().compositor().set_visible(app.surface(), false); !status.ok())
+            {
                 return status;
+            }
+        }
+    }
     // The greeter-to-desktop resize has already been redrawn synchronously.
     static_cast<void>(kernel_->gui().compositor().consume_window_event());
     return refresh_external_gui_modules(false);
@@ -568,7 +666,7 @@ Status SystemGuiRuntime::close_system_gui_app_at(usize index, bool kill_process)
     {
         return Status::invalid_argument("system GUI app index out of range");
     }
-    auto &app = external_gui_app_modules_[index];
+    auto& app = external_gui_app_modules_[index];
     const auto process = app.process_id();
     const auto surface = app.surface();
     if (surface != 0)
@@ -594,21 +692,22 @@ Status SystemGuiRuntime::close_system_gui_app_at(usize index, bool kill_process)
 
 Status SystemGuiRuntime::refresh_external_gui_modules(bool focus_desktop)
 {
-    auto &compositor = kernel_->gui().compositor();
+    auto& compositor = kernel_->gui().compositor();
     if (compositor.state() != gui::GuiState::running)
     {
         return Status::success();
     }
-    auto *desktop = loaded_gui_desktop_module();
-    if (desktop != nullptr && (desktop->desktop_state() == ExternalGuiDesktopState::greeter ||
-                               desktop->desktop_state() == ExternalGuiDesktopState::desktop))
+    auto* desktop = loaded_gui_desktop_module();
+    if (desktop != nullptr
+        && (desktop->desktop_state() == ExternalGuiDesktopState::greeter
+            || desktop->desktop_state() == ExternalGuiDesktopState::desktop))
     {
         if (auto status = desktop->refresh(); !status.ok())
         {
             return status;
         }
-        if (focus_desktop && desktop->desktop_state() == ExternalGuiDesktopState::greeter &&
-            desktop->dashboard_surface() != 0)
+        if (focus_desktop && desktop->desktop_state() == ExternalGuiDesktopState::greeter
+            && desktop->dashboard_surface() != 0)
         {
             if (auto info = compositor.surface_info(desktop->dashboard_surface()))
             {
@@ -626,7 +725,7 @@ Status SystemGuiRuntime::refresh_external_gui_modules(bool focus_desktop)
             }
         }
     }
-    for (auto &app : external_gui_app_modules_)
+    for (auto& app : external_gui_app_modules_)
     {
         if (app.configured() && app.app_state() == ExternalGuiAppState::running)
         {
@@ -639,24 +738,38 @@ Status SystemGuiRuntime::refresh_external_gui_modules(bool focus_desktop)
     return compositor.present();
 }
 
-Status SystemGuiRuntime::self_test(Kernel &kernel)
+Status SystemGuiRuntime::self_test(Kernel& kernel)
 {
 #if defined(OK_ENABLE_TEST_POINTS)
     self_test_passed_ = false;
     kernel_ = &kernel;
     arch_ptr_ = &kernel.arch();
     if (auto status = kernel.close_debug_gui(); !status.ok())
+    {
         return status;
+    }
     if (auto status = run_system_gui_integration_tests(kernel); !status.ok())
+    {
         return status;
+    }
     for (usize i = 0; i < external_gui_app_modules_.size(); ++i)
+    {
         if (external_gui_app_modules_[i].configured())
+        {
             if (auto status = close_system_gui_app_at(i, true); !status.ok())
+            {
                 return status;
+            }
+        }
+    }
     if (auto status = external_gui_desktop_module_.stop(); !status.ok())
+    {
         return status;
+    }
     if (auto status = kernel.posix().set_credentials(user::root_credentials()); !status.ok())
+    {
         return status;
+    }
     self_test_passed_ = true;
     return Status::success();
 #else
@@ -665,15 +778,20 @@ Status SystemGuiRuntime::self_test(Kernel &kernel)
 #endif
 }
 
-Status SystemGuiRuntime::start(Kernel &kernel)
+Status SystemGuiRuntime::start(Kernel& kernel)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
     arch_ptr_ = &kernel.arch();
     if (!external_gui_desktop_module_.configured())
     {
         if (auto status = kernel.load_external_kernel_module("/boot/modules/system-gui.okmod"); !status.ok())
+        {
             return status;
+        }
     }
     else if (external_gui_desktop_module_.desktop_state() == ExternalGuiDesktopState::stopped)
     {
@@ -681,10 +799,14 @@ Status SystemGuiRuntime::start(Kernel &kernel)
         // greeter/session must retain its selected user, surfaces and app PIDs.
         if (auto status = kernel.kernel_modules().restart_module(external_gui_desktop_module_.module_name());
             !status.ok())
+        {
             return status;
+        }
     }
     if (auto status = kernel.close_debug_gui(); !status.ok())
+    {
         return status;
+    }
     // Synchronous startup cleanup must not consume the user's first pointer event.
     static_cast<void>(kernel.gui().compositor().consume_window_event());
 
@@ -692,7 +814,7 @@ Status SystemGuiRuntime::start(Kernel &kernel)
     return Status::success();
 }
 
-Result<fs::FileBuffer> SystemGuiRuntime::read_package(Kernel &kernel, std::string_view path)
+Result<fs::FileBuffer> SystemGuiRuntime::read_package(Kernel& kernel, std::string_view path)
 {
     if (kernel.simplefs().mounted())
     {
@@ -701,116 +823,176 @@ Result<fs::FileBuffer> SystemGuiRuntime::read_package(Kernel &kernel, std::strin
         {
             auto file = kernel.simplefs().read_file(flat.value().view());
             if (file || file.status().code() != StatusCode::not_found)
+            {
                 return file;
+            }
         }
     }
     return boot_gui_module_fallback(path);
 }
 
-Status SystemGuiRuntime::load_package(Kernel &kernel, std::string_view path, const ModuleImageInfo &image)
+Status SystemGuiRuntime::load_package(Kernel& kernel, std::string_view path, const ModuleImageInfo& image)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
     arch_ptr_ = &kernel.arch();
     if (image.name.view() != "system-gui")
+    {
         return Status::unsupported("unknown prelinked OS package");
+    }
     return load_external_gui_desktop_module(path, image);
 }
 
-Result<bool> SystemGuiRuntime::pointer_click(Kernel &kernel, i32 x, i32 y)
+Result<bool> SystemGuiRuntime::pointer_click(Kernel& kernel, i32 x, i32 y)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
-    auto *desktop = loaded_gui_desktop_module();
+    auto* desktop = loaded_gui_desktop_module();
     if (desktop == nullptr)
+    {
         return false;
+    }
     if (desktop->desktop_state() == ExternalGuiDesktopState::greeter)
     {
         if (auto status = desktop->handle_pointer_click(x, y); !status.ok())
+        {
             return status;
+        }
         if (desktop->desktop_state() == ExternalGuiDesktopState::desktop)
+        {
             if (auto status = start_selected_system_gui_session(*desktop); !status.ok())
+            {
                 return status;
+            }
+        }
         return true;
     }
-    auto &compositor = kernel.gui().compositor();
+    auto& compositor = kernel.gui().compositor();
     auto hit = compositor.surface_at(x, y);
     auto surface = hit ? hit.value() : compositor.active_surface();
     auto info = compositor.surface_info(surface);
     if (info && point_hits_window_close(info.value(), x, y))
+    {
         if (auto app = find_system_gui_app_by_surface(surface))
         {
             if (auto status = close_system_gui_app_at(app.value(), true); !status.ok())
+            {
                 return status;
+            }
             return true;
         }
+    }
     if (desktop->desktop_state() == ExternalGuiDesktopState::desktop)
     {
         auto app = desktop->dock_launcher_at(x, y);
         if (!app && app.status().code() != StatusCode::not_found)
+        {
             return app.status();
+        }
         if (app && app.value() != ExternalGuiDockApp::none)
         {
             if (auto status = handle_system_gui_dock_launcher(app.value()); !status.ok())
+            {
                 return status;
+            }
             return true;
         }
     }
     if (info && y - info.value().bounds.y >= 18)
+    {
         if (auto app = find_system_gui_app_by_surface(surface))
         {
             if (auto status = surface_action(kernel, surface, ExtensionSurfaceAction::focus); !status.ok())
+            {
                 return status;
+            }
             if (auto status = compositor.raise_surface(surface); !status.ok())
+            {
                 return status;
-            auto &instance = external_gui_app_modules_[app.value()];
+            }
+            auto& instance = external_gui_app_modules_[app.value()];
             const auto before = instance.accent();
             if (auto status = instance.handle_pointer(x - info.value().bounds.x, y - info.value().bounds.y);
                 !status.ok())
+            {
                 return status;
+            }
             if (instance.accent() != before)
             {
                 session_accent_ = instance.accent();
-                for (auto &other : external_gui_app_modules_)
+                for (auto& other : external_gui_app_modules_)
+                {
                     if (other.configured())
                     {
                         other.set_accent(session_accent_);
                         if (auto status = other.refresh(); !status.ok())
+                        {
                             return status;
+                        }
                     }
+                }
             }
-            if (auto status = route_notes_request(instance); !status) return status;
+            if (auto status = route_notes_request(instance); !status)
+            {
+                return status;
+            }
             return true;
         }
+    }
     return false;
 }
 
-Result<bool> SystemGuiRuntime::key(Kernel &kernel, int value)
+Result<bool> SystemGuiRuntime::key(Kernel& kernel, int value)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
-    auto *desktop = loaded_gui_desktop_module();
+    auto* desktop = loaded_gui_desktop_module();
     if (desktop == nullptr)
+    {
         return false;
+    }
     if (desktop->desktop_state() == ExternalGuiDesktopState::greeter)
     {
         if (auto status = desktop->handle_key(value); !status.ok())
+        {
             return status;
+        }
         if (desktop->desktop_state() == ExternalGuiDesktopState::desktop)
+        {
             if (auto status = start_selected_system_gui_session(*desktop); !status.ok())
+            {
                 return status;
+            }
+        }
         return true;
     }
     if (value == ok_input_open_shell || value == ok_input_open_file_manager)
+    {
         return false;
+    }
     const auto surface = kernel.gui().compositor().active_surface();
     auto app = find_system_gui_app_by_surface(surface);
     if (!app)
+    {
         return false;
+    }
     if (auto status = surface_action(kernel, surface, ExtensionSurfaceAction::focus); !status.ok())
+    {
         return status;
+    }
     if (auto status = external_gui_app_modules_[app.value()].handle_key(value); !status.ok())
+    {
         return status;
+    }
 #if defined(OK_ENABLE_TEST_POINTS)
     if (external_gui_app_modules_[app.value()].app_id() == "files" && (value == '\n' || value == '\r'))
     {
@@ -819,46 +1001,68 @@ Result<bool> SystemGuiRuntime::key(Kernel &kernel, int value)
         gui_test_trace(kernel, "\n");
     }
 #endif
-    if (auto status = route_notes_request(external_gui_app_modules_[app.value()]); !status) return status;
+    if (auto status = route_notes_request(external_gui_app_modules_[app.value()]); !status)
+    {
+        return status;
+    }
     return true;
 }
 
-Status SystemGuiRuntime::surface_action(Kernel &kernel, gui::SurfaceId surface, ExtensionSurfaceAction action)
+Status SystemGuiRuntime::surface_action(Kernel& kernel, gui::SurfaceId surface, ExtensionSurfaceAction action)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
     auto app = find_system_gui_app_by_surface(surface);
     if (!app)
+    {
         return app.status();
+    }
     if (action == ExtensionSurfaceAction::close)
+    {
         return close_system_gui_app_at(app.value(), true);
+    }
     if (action == ExtensionSurfaceAction::refresh)
+    {
         return external_gui_app_modules_[app.value()].refresh();
-    auto *pcb = kernel.scheduler().find(external_gui_app_modules_[app.value()].process_id());
+    }
+    auto* pcb = kernel.scheduler().find(external_gui_app_modules_[app.value()].process_id());
     if (pcb == nullptr)
+    {
         return Status::success();
+    }
     const auto credentials = pcb->credentials();
     if (auto status = kernel.posix().activate(0); !status.ok())
+    {
         return status;
+    }
     return kernel.posix().set_credentials(credentials);
 }
 
-Status SystemGuiRuntime::process_exited(Kernel &kernel, sched::ProcessId pid)
+Status SystemGuiRuntime::process_exited(Kernel& kernel, sched::ProcessId pid)
 {
-    if (shutdown_started_) return {};
+    if (shutdown_started_)
+    {
+        return {};
+    }
     kernel_ = &kernel;
     auto app = find_system_gui_app_by_process(pid);
     return app ? close_system_gui_app_at(app.value(), false) : Status::success();
 }
 
-Status SystemGuiRuntime::refresh(Kernel &kernel, bool focus)
+Status SystemGuiRuntime::refresh(Kernel& kernel, bool focus)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
     return refresh_external_gui_modules(focus);
 }
 
-KernelExtension *system_gui_extension()
+KernelExtension* system_gui_extension()
 {
     static SystemGuiRuntime runtime;
     return &runtime;
@@ -866,7 +1070,7 @@ KernelExtension *system_gui_extension()
 } // namespace obfuscationos::modules
 
 // Optional distribution hook; kernel boot works without this symbol.
-extern "C" ok::KernelExtension *ok_boot_extension()
+extern "C" ok::KernelExtension* ok_boot_extension()
 {
     return obfuscationos::modules::system_gui_extension();
 }

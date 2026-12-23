@@ -1,26 +1,32 @@
-#include "driver_modules.hpp"
 #include <ok/arch/clock.hpp>
 #include <ok/arch/realtime.hpp>
 #include <ok/arch/terminal_power.hpp>
 #include <ok/core/shutdown_storage.hpp>
 #include <ok/fs/devfs.hpp>
+#include <ok/fs/ext4/layout.hpp>
+#include <ok/fs/ext4_mounted_common_profile.hpp>
+#include <ok/fs/fat_fs.hpp>
 #include <ok/fs/procfs.hpp>
 #include <ok/fs/sysfs.hpp>
-#include <ok/fs/ext4/layout.hpp>
-#include <ok/fs/fat_fs.hpp>
-#include <ok/fs/ext4_mounted_common_profile.hpp>
+#include "driver_modules.hpp"
+
 #include <new>
 #ifdef OS_RECOVERY_TARGET
 #include "recovery_disk.hpp"
 #endif
 
 extern "C" void ok_platform_console_write_char(char);
+
 namespace
 {
-void report(const char *text)
+void report(const char* text)
 {
-    while (*text) ok_platform_console_write_char(*text++);
+    while (*text)
+    {
+        ok_platform_console_write_char(*text++);
+    }
 }
+
 void report_unsigned(ok::u32 value)
 {
     char digits[11]{};
@@ -30,22 +36,25 @@ void report_unsigned(ok::u32 value)
         digits[length++] = static_cast<char>('0' + value % 10);
         value /= 10;
     } while (value && length < 10);
-    while (length) ok_platform_console_write_char(digits[--length]);
+    while (length)
+    {
+        ok_platform_console_write_char(digits[--length]);
+    }
 }
+
 ok::fs::Ext4FileSystem root_filesystem;
 ok::fs::DeviceFileSystem device_filesystem;
 ok::fs::CpuSysFileSystem cpu_filesystem;
 ok::fs::FatFileSystem media_filesystem;
 using JournalRoot = ok::fs::Ext4MountedMetadata<1>;
 JournalRoot::Registry journal_registry;
-alignas(JournalRoot::CommonStorage)
-    std::array<std::byte, sizeof(JournalRoot::CommonStorage)> journal_common_storage{};
+alignas(JournalRoot::CommonStorage) std::array<std::byte, sizeof(JournalRoot::CommonStorage)> journal_common_storage{};
 alignas(JournalRoot) std::array<std::byte, sizeof(JournalRoot)> journal_storage{};
 bool journal_constructed{};
 ok::fs::VfsMountHandle journal_attachment{};
 ok::fs::VfsMountHandle run_attachment{};
-ok::fs::VirtualFileSystem *journal_vfs{};
-ok::driver::BlockDevice *journal_device{};
+ok::fs::VirtualFileSystem* journal_vfs{};
+ok::driver::BlockDevice* journal_device{};
 ok::driver::BlockGeometry journal_geometry{};
 JournalRoot::Registry::Registration journal_registration{};
 bool journal_boot_complete{};
@@ -53,8 +62,8 @@ bool journal_boot_complete{};
 // borrowed mount: the kernel's /dev beneath it is borrowed too, so the root
 // cannot be detached; the seal freezes it in place (later writes fail).
 bool durable_root{};
-ok::fs::VirtualFileSystem *durable_vfs{};
-ok::driver::BlockDevice *durable_device{};
+ok::fs::VirtualFileSystem* durable_vfs{};
+ok::driver::BlockDevice* durable_device{};
 ok::driver::BlockGeometry durable_geometry{};
 bool durable_boot_complete{};
 #ifdef OS_RECOVERY_TARGET
@@ -63,183 +72,310 @@ bool durable_boot_complete{};
 constinit os::boot::RawDiskFileSystem raw_disk;
 bool raw_disk_published{};
 #endif
-enum class StorageShutdownPhase : ok::u8 { idle, detaching_run, detaching_root, freezing, resetting, sealed, failed };
+enum class StorageShutdownPhase : ok::u8
+{
+    idle,
+    detaching_run,
+    detaching_root,
+    freezing,
+    resetting,
+    sealed,
+    failed
+};
 StorageShutdownPhase storage_shutdown_phase{StorageShutdownPhase::idle};
 ok::ShutdownTicket storage_shutdown_ticket{};
 ok::Status storage_shutdown_failure{};
 
-JournalRoot &original_journal_root()
+JournalRoot& original_journal_root()
 {
-    return *std::launder(reinterpret_cast<JournalRoot *>(journal_storage.data()));
+    return *std::launder(reinterpret_cast<JournalRoot*>(journal_storage.data()));
 }
 
 // The published Virtio disk driver, when it owns exactly this device.
-os::drivers::BlockDriver *driver_for(const ok::driver::BlockDevice *device)
+os::drivers::BlockDriver* driver_for(const ok::driver::BlockDevice* device)
 {
-    auto *driver = os::boot::block_driver();
+    auto* driver = os::boot::block_driver();
     return driver != nullptr && device == &driver->device() ? driver : nullptr;
 }
 
 ok::Status storage_shutdown_fail(ok::Status status)
 {
-    if (storage_shutdown_failure) storage_shutdown_failure = status;
+    if (storage_shutdown_failure)
+    {
+        storage_shutdown_failure = status;
+    }
     storage_shutdown_phase = StorageShutdownPhase::failed;
     return storage_shutdown_failure;
 }
 
 ok::Status admit_shutdown_action(ok::SystemPowerAction action)
 {
-    if (action != ok::SystemPowerAction::halt && action != ok::SystemPowerAction::reboot &&
-        action != ok::SystemPowerAction::poweroff)
+    if (action != ok::SystemPowerAction::halt && action != ok::SystemPowerAction::reboot
+        && action != ok::SystemPowerAction::poweroff)
+    {
         return ok::Status::invalid_argument("storage shutdown action is invalid");
+    }
     if (!ok::arch::terminal_power_action_supported(action))
+    {
         return ok::Status::unsupported("storage shutdown action has no selected terminal backend");
+    }
     // Selected preflight is non-consuming and repeatable before owner detachment.
     return ok::arch::preflight_terminal_power_action(action);
 }
 
-ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem &vfs)
+ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs)
 {
-    if (!durable_boot_complete || durable_vfs != &vfs || !durable_device || !run_attachment.valid() ||
-        vfs.mode() != ok::fs::FileSystemMode::ext4_read_write)
+    if (!durable_boot_complete || durable_vfs != &vfs || !durable_device || !run_attachment.valid()
+        || vfs.mode() != ok::fs::FileSystemMode::ext4_read_write)
+    {
         return ok::Status::unsupported("clean shutdown requires the durable root and runtime mount");
+    }
     const auto state = root_filesystem.durable_report();
     if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
+    {
         return ok::Status::unsupported("durable root is not open for a clean seal");
+    }
     const auto geometry = durable_device->geometry();
     if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != durable_geometry.block_count)
+    {
         return ok::Status::unsupported("durable root block geometry changed");
-    auto *driver = driver_for(durable_device);
-    if (driver == nullptr) return ok::Status::unsupported("durable root block device is not the published module device");
+    }
+    auto* driver = driver_for(durable_device);
+    if (driver == nullptr)
+    {
+        return ok::Status::unsupported("durable root block device is not the published module device");
+    }
     return driver->preflight_shutdown();
 }
 
-ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem &vfs, ok::SystemPowerAction action)
+ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
 {
-    if (auto status = admit_shutdown_action(action); !status) return status;
-    if (durable_root) return admit_durable_shutdown(vfs);
+    if (auto status = admit_shutdown_action(action); !status)
+    {
+        return status;
+    }
+    if (durable_root)
+    {
+        return admit_durable_shutdown(vfs);
+    }
 #ifdef OS_RECOVERY_TARGET
     if (raw_disk_published)
     {
-        auto *driver = driver_for(raw_disk.device());
+        auto* driver = driver_for(raw_disk.device());
         if (driver == nullptr || !run_attachment.valid())
+        {
             return ok::Status::unsupported("raw recovery disk is not the published module device");
+        }
         // Flush here, in the caller's context: the seal callback runs where a
         // device flush cannot wait for its completion.
         if (raw_disk.dirty())
-            if (auto status = raw_disk.flush(); !status) return status;
+        {
+            if (auto status = raw_disk.flush(); !status)
+            {
+                return status;
+            }
+        }
         return driver->preflight_shutdown();
     }
 #endif
-    if (!journal_constructed || !journal_boot_complete || journal_vfs != &vfs || !journal_device ||
-        !journal_attachment.valid() || !run_attachment.valid() || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
+    if (!journal_constructed || !journal_boot_complete || journal_vfs != &vfs || !journal_device
+        || !journal_attachment.valid() || !run_attachment.valid()
+        || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
+    {
         return ok::Status::unsupported("clean shutdown requires the original owned journalled root and runtime mount");
-    const std::array<ok::fs::OwnedMountExpectation, 2> expected{{
-        {journal_attachment, "/", ok::fs::OwnedMountKind::provider, {}},
-        {run_attachment, "/run", ok::fs::OwnedMountKind::ram, journal_attachment}}};
-    if (auto status = vfs.preflight_owned_mounts(expected); !status) return status;
-    const auto &filesystem = original_journal_root();
+    }
+    const std::array<ok::fs::OwnedMountExpectation, 2> expected{
+        {{journal_attachment, "/", ok::fs::OwnedMountKind::provider, {}},
+         {run_attachment, "/run", ok::fs::OwnedMountKind::ram, journal_attachment}}
+    };
+    if (auto status = vfs.preflight_owned_mounts(expected); !status)
+    {
+        return status;
+    }
+    const auto& filesystem = original_journal_root();
     const auto state = filesystem.report();
-    if (filesystem.policy() != ok::fs::Ext4MountedPolicy::ordered_data_dirty_noatime ||
-        state.phase != ok::fs::Ext4MountPhase::readable || !state.status || !state.published || !state.epoch)
+    if (filesystem.policy() != ok::fs::Ext4MountedPolicy::ordered_data_dirty_noatime
+        || state.phase != ok::fs::Ext4MountPhase::readable || !state.status || !state.published || !state.epoch)
+    {
         return ok::Status::unsupported("original journalled provider is not qualified for clean freeze");
-    if (state.reading) return ok::Status::busy("original journalled provider has an active reader");
+    }
+    if (state.reading)
+    {
+        return ok::Status::busy("original journalled provider has an active reader");
+    }
     auto session = journal_registry.inspect(journal_registration);
-    if (!session) return session.status();
-    const auto &owner = session.value();
+    if (!session)
+    {
+        return session.status();
+    }
+    const auto& owner = session.value();
     const auto buffers = filesystem.buffers();
-    if (owner.state != ok::block::DeviceState::owned || owner.first_error != ok::StatusCode::ok ||
-        buffers.state != ok::fs::MetadataOwnerState::ready || buffers.first_error != ok::StatusCode::ok ||
-        owner.identity != buffers.device_identity || owner.registration_generation != buffers.registration_generation ||
-        owner.session_serial != buffers.session_serial || buffers.first_sector || buffers.sectors != journal_geometry.block_count)
+    if (owner.state != ok::block::DeviceState::owned || owner.first_error != ok::StatusCode::ok
+        || buffers.state != ok::fs::MetadataOwnerState::ready || buffers.first_error != ok::StatusCode::ok
+        || owner.identity != buffers.device_identity || owner.registration_generation != buffers.registration_generation
+        || owner.session_serial != buffers.session_serial || buffers.first_sector
+        || buffers.sectors != journal_geometry.block_count)
+    {
         return ok::Status::unsupported("original journalled block owner identity differs");
+    }
     if (owner.in_flight || owner.pending_writes || buffers.read_pins || buffers.in_flight || buffers.transaction_active)
+    {
         return ok::Status::busy("original journalled block owner has active or unflushed work");
+    }
     const auto geometry = journal_device->geometry();
-    if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != journal_geometry.block_count ||
-        geometry.block_size != journal_geometry.block_size || geometry.writable != journal_geometry.writable)
+    if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != journal_geometry.block_count
+        || geometry.block_size != journal_geometry.block_size || geometry.writable != journal_geometry.writable)
+    {
         return ok::Status::unsupported("original journalled block geometry changed");
-    auto *driver = driver_for(journal_device);
-    if (driver == nullptr) return ok::Status::unsupported("journalled block device is not the published module device");
+    }
+    auto* driver = driver_for(journal_device);
+    if (driver == nullptr)
+    {
+        return ok::Status::unsupported("journalled block device is not the published module device");
+    }
     return driver->preflight_shutdown();
 }
 
 // A root-owned 0755 directory at `path` (/run, /sys, /proc), created when the image
 // lacks it; never a symlink.
-ok::Status ensure_runtime_mountpoint(ok::fs::VirtualFileSystem &vfs,
-                                     const ok::fs::ResolveContext &context, std::string_view path)
+ok::Status ensure_runtime_mountpoint(
+    ok::fs::VirtualFileSystem& vfs,
+    const ok::fs::ResolveContext& context,
+    std::string_view path
+)
 {
-    auto validate = [](const ok::fs::Metadata &metadata, bool created) -> ok::Status {
+    auto validate = [](const ok::fs::Metadata& metadata, bool created) -> ok::Status
+    {
         if (metadata.type == ok::fs::NodeType::symlink)
+        {
             return ok::Status::too_many_symlinks("runtime mount point must not be a symlink");
+        }
         if (metadata.type != ok::fs::NodeType::directory)
+        {
             return ok::Status::not_directory("runtime mount point is not a directory");
+        }
         if (!metadata.link_count)
+        {
             return ok::Status::not_found("runtime mount point was removed");
-        if (created && (metadata.uid != 0 || metadata.gid != 0 ||
-                        (metadata.mode & ok::fs::mode_permission_mask) != 0755))
+        }
+        if (created
+            && (metadata.uid != 0 || metadata.gid != 0 || (metadata.mode & ok::fs::mode_permission_mask) != 0755))
+        {
             return ok::Status::denied("new runtime mount point has unexpected initial attributes");
+        }
         return {};
     };
     // Inspect the direct final component without following a disk symlink.
     // The checked stat consumes its path reference before returning metadata.
     auto existing = vfs.try_stat_absolute(path, context.credentials, ok::fs::FinalComponent::no_follow);
-    if (existing.result) return validate(existing.result.value(), false);
+    if (existing.result)
+    {
+        return validate(existing.result.value(), false);
+    }
     if (existing.result.status().code() != ok::StatusCode::not_found)
+    {
         return existing.result.status();
+    }
     if (auto status = vfs.create(context, path, ok::fs::NodeType::directory, 0755, 0, 0); !status)
+    {
         return status;
+    }
     auto created = vfs.try_stat_absolute(path, context.credentials, ok::fs::FinalComponent::no_follow);
-    if (!created.result) return created.result.status();
+    if (!created.result)
+    {
+        return created.result.status();
+    }
     return validate(created.result.value(), true);
 }
 
-ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem &vfs)
+ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
 {
-    if (run_attachment.valid()) return ok::Status::busy("volatile runtime directory is already attached");
+    if (run_attachment.valid())
+    {
+        return ok::Status::busy("volatile runtime directory is already attached");
+    }
     ok::fs::ResolveContext context{.credentials = {.uid = 0, .gid = 0}, .check_search = true};
-    if (auto status = ensure_runtime_mountpoint(vfs, context, "/run"); !status) return status;
+    if (auto status = ensure_runtime_mountpoint(vfs, context, "/run"); !status)
+    {
+        return status;
+    }
     auto attached = vfs.mount_ram_owned("/run", 0755, 0, 0);
-    if (!attached) return attached.status();
+    if (!attached)
+    {
+        return attached.status();
+    }
     run_attachment = attached.value();
-    if (auto status = vfs.create(context, "/run/user", ok::fs::NodeType::directory, 0755, 0, 0); !status) return status;
-    if (auto status = vfs.create(context, "/run/user/1000", ok::fs::NodeType::directory, 0700, 1000, 1000); !status) return status;
+    if (auto status = vfs.create(context, "/run/user", ok::fs::NodeType::directory, 0755, 0, 0); !status)
+    {
+        return status;
+    }
+    if (auto status = vfs.create(context, "/run/user/1000", ok::fs::NodeType::directory, 0700, 1000, 1000); !status)
+    {
+        return status;
+    }
     report("OK_RUN source=ram mode=volatile pathname_sockets=bounded\n");
     // The kernel's character devices over the image's /dev: null, zero, full,
     // tty, console, ptmx and the pts directory. The kernel terminal namespace
     // is attached before mounting so /dev/pts lists the PTY slaves; nothing is
     // mounted at /dev/pts.
     auto status = device_filesystem.attach_terminals(vfs);
-    if (status) status = vfs.mount("/dev", device_filesystem.root());
+    if (status)
+    {
+        status = vfs.mount("/dev", device_filesystem.root());
+    }
     if (!status)
     {
-        char text[96]{}; const auto message = status.message();
-        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i) text[i] = message[i];
-        report("OK_DEV_FAIL "); report(text); report("\n");
+        char text[96]{};
+        const auto message = status.message();
+        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i)
+        {
+            text[i] = message[i];
+        }
+        report("OK_DEV_FAIL ");
+        report(text);
+        report("\n");
         return status;
     }
     report("OK_DEV source=kernel devices=null,zero,full,tty,console,ptmx,pts\n");
     // The kernel's CPU attributes (/sys/devices/system/cpu): cpuN/online
     // writes reach the CPU hotplug service; root only.
     status = ensure_runtime_mountpoint(vfs, context, "/sys");
-    if (status) status = vfs.mount("/sys", cpu_filesystem.root());
+    if (status)
+    {
+        status = vfs.mount("/sys", cpu_filesystem.root());
+    }
     if (!status)
     {
-        char text[96]{}; const auto message = status.message();
-        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i) text[i] = message[i];
-        report("OK_SYS_FAIL "); report(text); report("\n");
+        char text[96]{};
+        const auto message = status.message();
+        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i)
+        {
+            text[i] = message[i];
+        }
+        report("OK_SYS_FAIL ");
+        report(text);
+        report("\n");
         return status;
     }
     report("OK_SYS source=kernel tree=devices/system/cpu\n");
     // Processes, CPU time and memory, read-only and for every user
     // (docs/modules/procfs.md in the kernel).
     status = ensure_runtime_mountpoint(vfs, context, "/proc");
-    if (status) status = vfs.mount("/proc", ok::kernel_procfs.root());
+    if (status)
+    {
+        status = vfs.mount("/proc", ok::kernel_procfs.root());
+    }
     if (!status)
     {
-        char text[96]{}; const auto message = status.message();
-        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i) text[i] = message[i];
-        report("OK_PROC_FAIL "); report(text); report("\n");
+        char text[96]{};
+        const auto message = status.message();
+        for (ok::usize i = 0; i < message.size() && i + 1 < sizeof(text); ++i)
+        {
+            text[i] = message[i];
+        }
+        report("OK_PROC_FAIL ");
+        report(text);
+        report("\n");
         return status;
     }
     report("OK_PROC source=kernel\n");
@@ -251,35 +387,65 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem &vfs)
 // trusted time source; this anchor carries no accuracy guarantee.
 bool realtime_for_root(ok::u32 last_write_seconds)
 {
-    if (auto status = ok::arch::initialize_clock(); !status) return false;
+    if (auto status = ok::arch::initialize_clock(); !status)
+    {
+        return false;
+    }
     static_cast<void>(ok::arch::initialize_realtime());
-    if (ok::arch::realtime_sample()) return true;
-    if (last_write_seconds < 1577836800u || last_write_seconds > 0x7fffffffu) return false;
+    if (ok::arch::realtime_sample())
+    {
+        return true;
+    }
+    if (last_write_seconds < 1577836800u || last_write_seconds > 0x7fffffffu)
+    {
+        return false;
+    }
     auto point = ok::arch::monotonic_sample();
-    if (!point || !ok::arch::set_realtime({last_write_seconds, 0}, point.value())) return false;
+    if (!point || !ok::arch::set_realtime({last_write_seconds, 0}, point.value()))
+    {
+        return false;
+    }
     report("OK_STORAGE_CLOCK source=ext4-last-write provisional=1\n");
     return true;
 }
 
-[[maybe_unused]] ok::Status mount_journalled_root(ok::driver::BlockDevice &disk, ok::fs::VirtualFileSystem &vfs,
-                                  ok::u32 last_write_seconds)
+[[maybe_unused]] ok::Status mount_journalled_root(
+    ok::driver::BlockDevice& disk,
+    ok::fs::VirtualFileSystem& vfs,
+    ok::u32 last_write_seconds
+)
 {
     if (journal_constructed)
+    {
         return ok::Status::busy("journalled root storage already constructed");
+    }
     const auto geometry = disk.geometry();
     if (geometry.block_size != 512 || !geometry.writable)
+    {
         return ok::Status::unsupported("journalled root requires writable 512-byte sectors");
+    }
     auto key = journal_registry.register_device(disk, 1, 1024);
-    if (!key) return key.status();
-    auto *common = ::new (journal_common_storage.data()) JournalRoot::CommonStorage{};
-    auto *filesystem = ::new (journal_storage.data()) JournalRoot{*common};
+    if (!key)
+    {
+        return key.status();
+    }
+    auto* common = ::new (journal_common_storage.data()) JournalRoot::CommonStorage{};
+    auto* filesystem = ::new (journal_storage.data()) JournalRoot{*common};
     journal_constructed = true;
     if (auto status = filesystem->mount(journal_registry, key.value(), {0, geometry.block_count}); !status)
+    {
         return status;
+    }
     auto root = filesystem->retain_root();
-    if (!root) return root.status();
+    if (!root)
+    {
+        return root.status();
+    }
     auto attachment = vfs.mount_owned("/", std::move(root.value()));
-    if (!attachment) return attachment.status();
+    if (!attachment)
+    {
+        return attachment.status();
+    }
     journal_attachment = attachment.value();
     journal_vfs = &vfs;
     journal_device = &disk;
@@ -289,21 +455,33 @@ bool realtime_for_root(ok::u32 last_write_seconds)
     static_cast<void>(realtime_for_root(last_write_seconds));
     report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered-data\n");
     auto runtime = mount_runtime_directory(vfs);
-    if (runtime) journal_boot_complete = true;
+    if (runtime)
+    {
+        journal_boot_complete = true;
+    }
     return runtime;
 }
-}
+} // namespace
 
 #ifdef OS_RECOVERY_TARGET
 // A disk without a filesystem on the recovery image becomes /disk/vda, the
 // guest mke2fs target; the next boot mounts the new volume at /target.
-static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem &vfs, ok::driver::BlockDevice &device)
+static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem& vfs, ok::driver::BlockDevice& device)
 {
-    if (auto status = raw_disk.attach(device); !status) return status;
-    if (auto status = ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true},
-                                                "/disk"); !status)
+    if (auto status = raw_disk.attach(device); !status)
+    {
         return status;
-    if (auto status = vfs.mount("/disk", raw_disk.root()); !status) return status;
+    }
+    if (auto status =
+            ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true}, "/disk");
+        !status)
+    {
+        return status;
+    }
+    if (auto status = vfs.mount("/disk", raw_disk.root()); !status)
+    {
+        return status;
+    }
     raw_disk_published = true;
     report("OK_RECOVERY target=raw device=/disk/vda sectors=");
     report_unsigned(static_cast<ok::u32>(raw_disk.sectors()));
@@ -314,75 +492,112 @@ static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem &vfs, ok::driver::B
 
 // Ext4 supplies the system root; FAT media is mounted beneath the archive root
 // at /media with fixed mount permissions. Validation failures never format media.
-extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
+extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
 {
     // Driver modules load from the boot archive before a disk root covers it.
-    if (auto status = os::boot::preload_driver_modules(); !status) return status;
+    if (auto status = os::boot::preload_driver_modules(); !status)
+    {
+        return status;
+    }
     // The Virtio disk driver is the native module /lib/modules/virtio-blk.okmod.
     auto driver = os::boot::acquire_block_driver();
-    auto disk = driver ? ok::Result<ok::driver::BlockDevice *>(&driver.value()->device())
-                       : ok::Result<ok::driver::BlockDevice *>(driver.status());
+    auto disk = driver ? ok::Result<ok::driver::BlockDevice*>(&driver.value()->device())
+                       : ok::Result<ok::driver::BlockDevice*>(driver.status());
     if (!disk)
     {
         if (disk.status().code() != ok::StatusCode::not_found && disk.status().code() != ok::StatusCode::unsupported)
+        {
             return disk.status();
+        }
         report("OK_STORAGE source=archive reason=no-supported-device\n");
         return mount_runtime_directory(vfs);
     }
     std::array<std::byte, 1024> super{};
-    if (auto status = disk.value()->read_blocks(2, super); !status.ok()) return status;
+    if (auto status = disk.value()->read_blocks(2, super); !status.ok())
+    {
+        return status;
+    }
     if (super[56] != std::byte{0x53} || super[57] != std::byte{0xef})
     {
         std::array<std::byte, 512> boot{};
-        if (auto status = disk.value()->read_blocks(0, boot); !status) return status;
-        const auto signature = [&](ok::usize offset, std::string_view value) {
+        if (auto status = disk.value()->read_blocks(0, boot); !status)
+        {
+            return status;
+        }
+        const auto signature = [&](ok::usize offset, std::string_view value)
+        {
             for (ok::usize i = 0; i < value.size(); ++i)
-                if (boot[offset + i] != static_cast<std::byte>(value[i])) return false;
+            {
+                if (boot[offset + i] != static_cast<std::byte>(value[i]))
+                {
+                    return false;
+                }
+            }
             return true;
         };
         // The FAT32 type string is informational; admit valid unlabelled BPBs
         // through the checked kernel parser, then validate the entire provider.
         ok::fs::FatVolume candidate;
         const auto fat_probe = candidate.mount(*disk.value());
-        if (!fat_probe && fat_probe.code() == ok::StatusCode::io_error) return fat_probe;
+        if (!fat_probe && fat_probe.code() == ok::StatusCode::io_error)
+        {
+            return fat_probe;
+        }
         if (fat_probe || signature(3, "EXFAT   ") || signature(82, "FAT32   "))
         {
-            if (auto status = media_filesystem.mount(*disk.value(), true); !status) return status;
-            auto existing = vfs.try_stat_absolute("/media", {.uid = 0, .gid = 0},
-                                                  ok::fs::FinalComponent::no_follow);
+            if (auto status = media_filesystem.mount(*disk.value(), true); !status)
+            {
+                return status;
+            }
+            auto existing = vfs.try_stat_absolute("/media", {.uid = 0, .gid = 0}, ok::fs::FinalComponent::no_follow);
             if (!existing.result)
             {
                 if (existing.result.status().code() != ok::StatusCode::not_found)
+                {
                     return existing.result.status();
+                }
                 if (auto status = vfs.create({}, "/media", ok::fs::NodeType::directory, 0755, 0, 0); !status)
+                {
                     return status;
+                }
             }
             else if (existing.result.value().type != ok::fs::NodeType::directory)
+            {
                 return ok::Status::not_directory("FAT mount point must be a directory");
-            if (auto status = vfs.mount("/media", *media_filesystem.root()); !status) return status;
-            report(media_filesystem.info().variant == ok::fs::FatVariant::fat32 ?
-                "OK_STORAGE scope=hardware source=virtio filesystem=fat32 mode=rw mount=/media\n" :
-                "OK_STORAGE scope=hardware source=virtio filesystem=exfat mode=rw mount=/media\n");
+            }
+            if (auto status = vfs.mount("/media", *media_filesystem.root()); !status)
+            {
+                return status;
+            }
+            report(
+                media_filesystem.info().variant == ok::fs::FatVariant::fat32
+                    ? "OK_STORAGE scope=hardware source=virtio filesystem=fat32 mode=rw mount=/media\n"
+                    : "OK_STORAGE scope=hardware source=virtio filesystem=exfat mode=rw mount=/media\n"
+            );
         }
         else
         {
             report("OK_STORAGE source=archive reason=unrecognized-media\n");
 #ifdef OS_RECOVERY_TARGET
-            if (auto status = publish_raw_disk(vfs, *disk.value()); !status) return status;
+            if (auto status = publish_raw_disk(vfs, *disk.value()); !status)
+            {
+                return status;
+            }
 #endif
         }
         return mount_runtime_directory(vfs);
     }
-    [[maybe_unused]] const ok::u32 last_write_seconds = std::to_integer<ok::u32>(super[48]) |
-        (std::to_integer<ok::u32>(super[49]) << 8) |
-        (std::to_integer<ok::u32>(super[50]) << 16) |
-        (std::to_integer<ok::u32>(super[51]) << 24);
+    [[maybe_unused]] const ok::u32 last_write_seconds =
+        std::to_integer<ok::u32>(super[48]) | (std::to_integer<ok::u32>(super[49]) << 8)
+        | (std::to_integer<ok::u32>(super[50]) << 16) | (std::to_integer<ok::u32>(super[51]) << 24);
     const bool journalled = (std::to_integer<ok::u8>(super[92]) & 0x04u) != 0;
 #ifdef OK_JOURNAL_ROOT_MOUNTED_METADATA
     // Retained qualification lane: the Linux-activated 1 KiB image on the
     // bounded mounted-metadata provider, with its clean-seal shutdown.
     if (journalled)
+    {
         return mount_journalled_root(*disk.value(), vfs, last_write_seconds);
+    }
 #endif
     // The kernel selects its writer from the volume: a journal selects the
     // durable profile (JBD2 ordered mode, replay at mount), no journal the
@@ -397,24 +612,41 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
 #else
     constexpr bool maintained = false;
 #endif
-    ok::fs::Ext4MountOptions options{true, maintained ? ok::fs::Ext4TimestampPolicy::maintained
-                                                      : ok::fs::Ext4TimestampPolicy::unqualified};
+    ok::fs::Ext4MountOptions options{
+        true,
+        maintained ? ok::fs::Ext4TimestampPolicy::maintained : ok::fs::Ext4TimestampPolicy::unqualified
+    };
     // A journalled root caches file pages in kernel frames (write-back) and
     // batches operations; sync, fsync, size and age commit them.
     options.page_memory = ok::fs::storage_page_memory();
-    if (auto status = root_filesystem.mount(*disk.value(), options); !status.ok()) return status;
+    if (auto status = root_filesystem.mount(*disk.value(), options); !status.ok())
+    {
+        return status;
+    }
 #ifdef OS_RECOVERY_TARGET
     // The recovery image (docs/PACKAGES.md) keeps its boot archive as the
     // root and mounts the disk beneath it at /target, where the installer
     // lays down a system. Only a journalled volume (the durable writer) is
     // accepted; halt seals it like a durable root.
-    if (!journalled) return ok::Status::unsupported("the recovery target must be a journalled ext4 volume");
-    if (auto status = ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true},
-                                                "/target"); !status)
+    if (!journalled)
+    {
+        return ok::Status::unsupported("the recovery target must be a journalled ext4 volume");
+    }
+    if (auto status =
+            ensure_runtime_mountpoint(vfs, {.credentials = {.uid = 0, .gid = 0}, .check_search = true}, "/target");
+        !status)
+    {
         return status;
-    if (auto status = vfs.mount("/target", *root_filesystem.root()); !status.ok()) return status;
+    }
+    if (auto status = vfs.mount("/target", *root_filesystem.root()); !status.ok())
+    {
+        return status;
+    }
 #else
-    if (auto status = vfs.mount("/", *root_filesystem.root()); !status.ok()) return status;
+    if (auto status = vfs.mount("/", *root_filesystem.root()); !status.ok())
+    {
+        return status;
+    }
 #endif
     if (root_filesystem.durable_report().profile == ok::fs::Ext4WriterProfile::durable)
     {
@@ -422,8 +654,7 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
         // the clean seal below freezes it in place all the same.
         durable_root = true;
         // An idle batch commits by age from the kernel's housekeeping pass.
-        ok::fs::set_storage_housekeeping(
-            [](void *, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
+        ok::fs::set_storage_housekeeping([](void*, ok::u64 now) { return root_filesystem.commit_due(now); }, nullptr);
         durable_vfs = &vfs;
         durable_device = disk.value();
         durable_geometry = disk.value()->geometry();
@@ -444,68 +675,119 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem &vfs)
     }
     else
     {
-        if (journalled) return ok::Status::fault("journalled ext4 root did not select the durable writer");
+        if (journalled)
+        {
+            return ok::Status::fault("journalled ext4 root did not select the durable writer");
+        }
         report("OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=none\n");
     }
 #ifdef OK_MAINTAINED_ROOT
-    report(maintained ? "OK_ROOT_TIMESTAMPS policy=maintained\n" : "OK_ROOT_TIMESTAMPS policy=unqualified reason=no-clock\n");
+    report(
+        maintained ? "OK_ROOT_TIMESTAMPS policy=maintained\n"
+                   : "OK_ROOT_TIMESTAMPS policy=unqualified reason=no-clock\n"
+    );
 #endif
 #ifdef OS_RECOVERY_TARGET
     if (durable.profile == ok::fs::Ext4WriterProfile::durable)
+    {
         report("OK_RECOVERY target=/target filesystem=ext4 writer=durable\n");
+    }
 #endif
     auto runtime = mount_runtime_directory(vfs);
-    if (runtime && durable_root) durable_boot_complete = true;
+    if (runtime && durable_root)
+    {
+        durable_boot_complete = true;
+    }
     return runtime;
 }
 
 // These callbacks are serialized by the trusted boot-CPU coordinator. Storage
 // inventory is only one part of its preflight; unknown GUI/module/network/RNG
 // producers must be refused by their owners before service quiescence.
-extern "C" ok::Status ok_shutdown_storage_preflight(ok::fs::VirtualFileSystem &vfs, ok::SystemPowerAction action)
+extern "C" ok::Status ok_shutdown_storage_preflight(ok::fs::VirtualFileSystem& vfs, ok::SystemPowerAction action)
 {
-    if (storage_shutdown_phase == StorageShutdownPhase::failed) return storage_shutdown_failure;
+    if (storage_shutdown_phase == StorageShutdownPhase::failed)
+    {
+        return storage_shutdown_failure;
+    }
     if (storage_shutdown_phase != StorageShutdownPhase::idle)
+    {
         return ok::Status::busy("storage shutdown has already consumed its owners");
+    }
     return admit_shutdown_storage(vfs, action);
 }
 
-extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
-                                               const ok::ShutdownStorageBarrier &barrier)
+extern "C" ok::Status ok_shutdown_storage_seal(
+    ok::fs::VirtualFileSystem& vfs,
+    const ok::ShutdownStorageBarrier& barrier
+)
 {
-    const auto &ticket = barrier.ticket();
-    if (!ticket.coordinator || !ticket.owner.runtime || !ticket.owner.incarnation ||
-        ticket.owner.process != 1 || !ticket.owner.leader || !ticket.generation)
+    const auto& ticket = barrier.ticket();
+    if (!ticket.coordinator || !ticket.owner.runtime || !ticket.owner.incarnation || ticket.owner.process != 1
+        || !ticket.owner.leader || !ticket.generation)
+    {
         return ok::Status::denied("storage shutdown requires an original coordinator barrier");
-    if (storage_shutdown_phase == StorageShutdownPhase::failed) return storage_shutdown_failure;
+    }
+    if (storage_shutdown_phase == StorageShutdownPhase::failed)
+    {
+        return storage_shutdown_failure;
+    }
     if (storage_shutdown_phase == StorageShutdownPhase::sealed)
-        return storage_shutdown_ticket == ticket ? ok::Status{} :
-            ok::Status::denied("storage shutdown barrier differs from its sealed generation");
+    {
+        return storage_shutdown_ticket == ticket
+                   ? ok::Status{}
+                   : ok::Status::denied("storage shutdown barrier differs from its sealed generation");
+    }
     if (storage_shutdown_phase != StorageShutdownPhase::idle)
+    {
         return ok::Status::busy("storage shutdown callback is active");
-    if (auto status = admit_shutdown_action(ticket.action); !status) return status;
+    }
+    if (auto status = admit_shutdown_action(ticket.action); !status)
+    {
+        return status;
+    }
     storage_shutdown_ticket = ticket;
     // Latch before the final admission callbacks. A reentrant or later call
     // cannot repeat any attempted detach, including failure after consumption.
     storage_shutdown_phase = StorageShutdownPhase::detaching_run;
-    if (auto status = admit_shutdown_storage(vfs, ticket.action); !status) return storage_shutdown_fail(status);
-    if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
-    if (auto status = vfs.detach(run_attachment); !status) return storage_shutdown_fail(status);
+    if (auto status = admit_shutdown_storage(vfs, ticket.action); !status)
+    {
+        return storage_shutdown_fail(status);
+    }
+    if (auto status = vfs.shutdown_reference_status(); !status)
+    {
+        return storage_shutdown_fail(status);
+    }
+    if (auto status = vfs.detach(run_attachment); !status)
+    {
+        return storage_shutdown_fail(status);
+    }
     storage_shutdown_phase = StorageShutdownPhase::detaching_root;
     if (durable_root)
     {
         // Durable root: commit, write every page home, empty the journal and
         // clear needs_recovery; the volume stays mounted and refuses writes.
         storage_shutdown_phase = StorageShutdownPhase::freezing;
-        if (auto status = root_filesystem.freeze_clean(); !status) return storage_shutdown_fail(status);
-        if (!root_filesystem.durable_report().frozen)
-            return storage_shutdown_fail(ok::Status::fault("durable root did not publish its clean seal"));
-        storage_shutdown_phase = StorageShutdownPhase::resetting;
-        auto *driver = driver_for(durable_device);
-        if (driver == nullptr)
-            return storage_shutdown_fail(ok::Status::unsupported("durable root block device is not the published module device"));
-        if (auto status = driver->stop_shutdown(); !status)
+        if (auto status = root_filesystem.freeze_clean(); !status)
+        {
             return storage_shutdown_fail(status);
+        }
+        if (!root_filesystem.durable_report().frozen)
+        {
+            return storage_shutdown_fail(ok::Status::fault("durable root did not publish its clean seal"));
+        }
+        storage_shutdown_phase = StorageShutdownPhase::resetting;
+        auto* driver = driver_for(durable_device);
+        if (driver == nullptr)
+        {
+            return storage_shutdown_fail(
+                ok::Status::unsupported("durable root block device is not the published module device")
+            );
+        }
+        if (auto status = driver->stop_shutdown(); !status)
+        {
+            return storage_shutdown_fail(status);
+        }
         storage_shutdown_phase = StorageShutdownPhase::sealed;
         report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable\n");
 #ifdef OS_RECOVERY_TARGET
@@ -521,30 +803,58 @@ extern "C" ok::Status ok_shutdown_storage_seal(ok::fs::VirtualFileSystem &vfs,
         // stays mounted; its writes now fail.
         storage_shutdown_phase = StorageShutdownPhase::freezing;
         if (raw_disk.dirty())
-            return storage_shutdown_fail(ok::Status::busy("raw recovery disk was written after the shutdown preflight"));
+        {
+            return storage_shutdown_fail(
+                ok::Status::busy("raw recovery disk was written after the shutdown preflight")
+            );
+        }
         storage_shutdown_phase = StorageShutdownPhase::resetting;
-        auto *driver = driver_for(raw_disk.device());
+        auto* driver = driver_for(raw_disk.device());
         if (driver == nullptr)
-            return storage_shutdown_fail(ok::Status::unsupported("raw recovery disk is not the published module device"));
-        if (auto status = driver->stop_shutdown(); !status) return storage_shutdown_fail(status);
+        {
+            return storage_shutdown_fail(
+                ok::Status::unsupported("raw recovery disk is not the published module device")
+            );
+        }
+        if (auto status = driver->stop_shutdown(); !status)
+        {
+            return storage_shutdown_fail(status);
+        }
         storage_shutdown_phase = StorageShutdownPhase::sealed;
         report("OK_RECOVERY_SHUTDOWN target=raw state=flushed\n");
         return {};
     }
 #endif
-    if (auto status = vfs.detach(journal_attachment); !status) return storage_shutdown_fail(status);
-    if (auto status = vfs.shutdown_reference_status(); !status) return storage_shutdown_fail(status);
-    storage_shutdown_phase = StorageShutdownPhase::freezing;
-    auto &filesystem = original_journal_root();
-    if (auto status = filesystem.freeze_clean(); !status) return storage_shutdown_fail(status);
-    if (filesystem.report().phase != ok::fs::Ext4MountPhase::clean_sealed)
-        return storage_shutdown_fail(ok::Status::fault("original journalled provider did not publish clean seal"));
-    storage_shutdown_phase = StorageShutdownPhase::resetting;
-    auto *driver = driver_for(journal_device);
-    if (driver == nullptr)
-        return storage_shutdown_fail(ok::Status::unsupported("journalled block device is not the published module device"));
-    if (auto status = driver->stop_shutdown(); !status)
+    if (auto status = vfs.detach(journal_attachment); !status)
+    {
         return storage_shutdown_fail(status);
+    }
+    if (auto status = vfs.shutdown_reference_status(); !status)
+    {
+        return storage_shutdown_fail(status);
+    }
+    storage_shutdown_phase = StorageShutdownPhase::freezing;
+    auto& filesystem = original_journal_root();
+    if (auto status = filesystem.freeze_clean(); !status)
+    {
+        return storage_shutdown_fail(status);
+    }
+    if (filesystem.report().phase != ok::fs::Ext4MountPhase::clean_sealed)
+    {
+        return storage_shutdown_fail(ok::Status::fault("original journalled provider did not publish clean seal"));
+    }
+    storage_shutdown_phase = StorageShutdownPhase::resetting;
+    auto* driver = driver_for(journal_device);
+    if (driver == nullptr)
+    {
+        return storage_shutdown_fail(
+            ok::Status::unsupported("journalled block device is not the published module device")
+        );
+    }
+    if (auto status = driver->stop_shutdown(); !status)
+    {
+        return storage_shutdown_fail(status);
+    }
     storage_shutdown_phase = StorageShutdownPhase::sealed;
     report("OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0\n");
     return {};

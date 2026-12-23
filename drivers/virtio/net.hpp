@@ -1,20 +1,22 @@
 #pragma once
 
 #include <ok/core/types.hpp>
+
 #include <array>
 #include <span>
 
 namespace os::drivers
 {
 class VirtioNetDevice;
-VirtioNetDevice &virtio_net_device();
+VirtioNetDevice& virtio_net_device();
+
 // Serialized boot-CPU polling over modern Virtio MMIO or PCI, coherent QEMU
 // RAM, Ethernet MTU 1500, no offloads or interrupt claim.
 class VirtioNetDevice final
 {
-  public:
-    VirtioNetDevice(const VirtioNetDevice &) = delete;
-    VirtioNetDevice &operator=(const VirtioNetDevice &) = delete;
+public:
+    VirtioNetDevice(const VirtioNetDevice&) = delete;
+    VirtioNetDevice& operator=(const VirtioNetDevice&) = delete;
     ok::Status start();
     ok::Status stop();
     ok::Status transmit(std::span<const std::byte> frame);
@@ -38,14 +40,24 @@ class VirtioNetDevice final
     // owned by the driver so a caller can retry with a larger buffer. Success
     // releases and reposts that descriptor after copying, with no escaped lease.
     ok::Result<ok::usize> receive(std::span<std::byte> frame);
-    [[nodiscard]] std::array<ok::u8, 6> mac() const { return mac_; }
-    [[nodiscard]] bool active() const { return active_; }
+
+    [[nodiscard]] std::array<ok::u8, 6> mac() const
+    {
+        return mac_;
+    }
+
+    [[nodiscard]] bool active() const
+    {
+        return active_;
+    }
+
     // Read-only shutdown admission (net_shutdown.hpp): an unused or started,
     // healthy link with no transmit descriptor owned by the device. stop()
     // then retires a started link with a device reset.
     [[nodiscard]] ok::Status shutdown_preflight() const;
-  private:
-    friend VirtioNetDevice &virtio_net_device();
+
+private:
+    friend VirtioNetDevice& virtio_net_device();
     // Only the boot-lifetime instance can exist. Device DMA and a quarantined
     // reset must never retain a pointer to a destroyed caller-owned object.
     VirtioNetDevice() = default;
@@ -59,4 +71,4 @@ class VirtioNetDevice final
     std::array<ok::u8, 6> mac_{};
     bool active_{}, retired_{};
 };
-}
+} // namespace os::drivers

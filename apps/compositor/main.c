@@ -56,10 +56,10 @@
  * * OK_COMPOSITOR grab=move|resize surface=S x=X y=Y; toplevel=moved surface=S x=X y=Y
  * * OK_COMPOSITOR toplevel=resize-requested surface=S width=W height=H; toplevel=sized surface=S width=W height=H
  * * OK_COMPOSITOR focus=keyboard surface=S | focus=pointer surface=S x=X y=Y
- * * OK_COMPOSITOR input=key code=C state=0|1 focus=S sym=0x... mods=0x... | input=button code=C state=0|1 focus=S x=X y=Y
- *   OK_COMPOSITOR selection=set|offered pid=P types=N | selection=receive pid=P result=sent|dead-offer|type-not-offered
- *   OK_COMPOSITOR selection=refused pid=P reason=serial|withheld | selection=cleared reason=R | selection=withheld|available
- *   OK_COMPOSITOR drag=refused pid=P
+ * * OK_COMPOSITOR input=key code=C state=0|1 focus=S sym=0x... mods=0x... | input=button code=C state=0|1 focus=S x=X
+ * y=Y OK_COMPOSITOR selection=set|offered pid=P types=N | selection=receive pid=P
+ * result=sent|dead-offer|type-not-offered OK_COMPOSITOR selection=refused pid=P reason=serial|withheld |
+ * selection=cleared reason=R | selection=withheld|available OK_COMPOSITOR drag=refused pid=P
  * * OK_COMPOSITOR content surface=S frame=N rect=X,Y,WxH digest=0x...
  * * OK_COMPOSITOR frame=N sequence=Q damage=X,Y,WxH rects=K damage_digest=0x... frame_digest=0x... pointer=X,Y
  *   OK_COMPOSITOR sigchld=signalfd pid=P status=S
@@ -69,24 +69,25 @@
  *   OK_COMPOSITOR fail=STEP errno=E
  */
 #define _GNU_SOURCE
-#include <errno.h>
-#include <fcntl.h>
-#include <signal.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-#include <sys/stat.h>
-#include <time.h>
-#include <unistd.h>
-
 #include "../seat/seat_protocol.h"
 #include "compositor.h"
 #include "text_input.h"
 
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 int comp_tracing;
 
-void comp_log(const char *format, ...)
+void comp_log(const char* format, ...)
 {
     char line[512];
     va_list arguments;
@@ -94,15 +95,22 @@ void comp_log(const char *format, ...)
     int length = vsnprintf(line, sizeof(line), format, arguments);
     va_end(arguments);
     if (length < 0)
+    {
         return;
+    }
     if ((size_t)length >= sizeof(line))
+    {
         length = (int)sizeof(line) - 1;
+    }
     /* One write per line: the console interleaves whole writes only. */
     ssize_t written = 0;
-    while (written < length) {
+    while (written < length)
+    {
         ssize_t count = write(1, line + written, (size_t)(length - written));
         if (count <= 0)
+        {
             return;
+        }
         written += count;
     }
 }
@@ -114,21 +122,22 @@ uint32_t comp_now_ms(void)
     return (uint32_t)((uint64_t)now.tv_sec * 1000u + (uint64_t)now.tv_nsec / 1000000u);
 }
 
-void comp_schedule_repaint(struct comp_server *server)
+void comp_schedule_repaint(struct comp_server* server)
 {
     server->repaint_needed = 1;
 }
 
-static int fail(const char *step, int error)
+static int fail(const char* step, int error)
 {
     comp_log("OK_COMPOSITOR fail=%s errno=%d\n", step, error);
     return 1;
 }
 
-void comp_revoked(struct comp_server *server)
+void comp_revoked(struct comp_server* server)
 {
     comp_log("OK_COMPOSITOR revoked=pass\n");
-    if (server->seatd_path) {
+    if (server->seatd_path)
+    {
         comp_seat_client_revoked(server); /* the sessions stay, the rescue console has the screen */
         return;
     }
@@ -136,108 +145,153 @@ void comp_revoked(struct comp_server *server)
     server->quit = 1;
 }
 
-struct options {
+struct options
+{
     /* The `-- CLIENT` form */
     int local;
-    const char *runtime_dir;
-    const char *socket_name;
+    const char* runtime_dir;
+    const char* socket_name;
     int exit_with_client;
-    char **client_argv;
+    char** client_argv;
     /* The session form */
     int session;
-    const char *session_dir;
-    const char *seatd_path;
+    const char* session_dir;
+    const char* seatd_path;
     uint32_t control_uid;
     uint32_t idle_period;
     int trace;
     /* Common */
     int background_set;
     uint32_t background;
-    const char *display;
-    const char *xkb_root;
-    const char *font_dir;
+    const char* display;
+    const char* xkb_root;
+    const char* font_dir;
     int repeat_rate, repeat_delay;
 };
 
 /* A canonical decimal up to `limit`. */
-static int number(const char *text, uint32_t limit, uint32_t *value)
+static int number(const char* text, uint32_t limit, uint32_t* value)
 {
     uint64_t parsed;
     if (sp_unsigned(text, strlen(text), limit, &parsed) != 0)
+    {
         return -1;
+    }
     *value = (uint32_t)parsed;
     return 0;
 }
 
-static int parse(int argc, char **argv, struct options *options)
+static int parse(int argc, char** argv, struct options* options)
 {
     *options = (struct options){
-        .runtime_dir = "/run/wayland", .socket_name = "wayland-0", .session_dir = "/run/wayland",
-        .seatd_path = SP_PATH, .idle_period = 60, .xkb_root = "/usr/share/X11/xkb",
-        .font_dir = "/usr/share/fonts/okgui", .repeat_rate = 25,
-        .repeat_delay = 400};
-    for (int index = 1; index < argc; ++index) {
+        .runtime_dir = "/run/wayland",
+        .socket_name = "wayland-0",
+        .session_dir = "/run/wayland",
+        .seatd_path = SP_PATH,
+        .idle_period = 60,
+        .xkb_root = "/usr/share/X11/xkb",
+        .font_dir = "/usr/share/fonts/okgui",
+        .repeat_rate = 25,
+        .repeat_delay = 400
+    };
+    for (int index = 1; index < argc; ++index)
+    {
         const char *argument = argv[index], *value = index + 1 < argc ? argv[index + 1] : NULL;
-        if (!strcmp(argument, "--") && value) {
+        if (!strcmp(argument, "--") && value)
+        {
             options->local = 1;
             options->client_argv = argv + index + 1;
             break;
         }
         int taken = 1; /* the option used the next argument */
-        if (!strcmp(argument, "--exit-with-client")) {
+        if (!strcmp(argument, "--exit-with-client"))
+        {
             options->local = options->exit_with_client = 1;
             taken = 0;
-        } else if (!strcmp(argument, "--trace")) {
+        }
+        else if (!strcmp(argument, "--trace"))
+        {
             options->trace = 1;
             taken = 0;
-        } else if (!value) {
+        }
+        else if (!value)
+        {
             return -1;
-        } else if (!strcmp(argument, "--runtime-dir")) {
+        }
+        else if (!strcmp(argument, "--runtime-dir"))
+        {
             options->local = 1;
             options->runtime_dir = value;
-        } else if (!strcmp(argument, "--socket")) {
+        }
+        else if (!strcmp(argument, "--socket"))
+        {
             options->local = 1;
             options->socket_name = value;
-        } else if (!strcmp(argument, "--session-dir")) {
+        }
+        else if (!strcmp(argument, "--session-dir"))
+        {
             options->session = 1;
             options->session_dir = value;
-        } else if (!strcmp(argument, "--seatd")) {
+        }
+        else if (!strcmp(argument, "--seatd"))
+        {
             options->session = 1;
             options->seatd_path = strcmp(value, "none") ? value : NULL;
-        } else if (!strcmp(argument, "--control-uid") && !number(value, UINT32_MAX - 1u, &options->control_uid)) {
+        }
+        else if (!strcmp(argument, "--control-uid") && !number(value, UINT32_MAX - 1u, &options->control_uid))
+        {
             options->session = 1;
-        } else if (!strcmp(argument, "--idle-period") && !number(value, 86400, &options->idle_period)) {
+        }
+        else if (!strcmp(argument, "--idle-period") && !number(value, 86400, &options->idle_period))
+        {
             options->session = 1;
-        } else if (!strcmp(argument, "--background")) {
+        }
+        else if (!strcmp(argument, "--background"))
+        {
             options->background_set = 1;
             options->background = (uint32_t)strtoul(value, NULL, 0) & 0x00ffffffu;
-        } else if (!strcmp(argument, "--display")) {
+        }
+        else if (!strcmp(argument, "--display"))
+        {
             options->display = value;
-        } else if (!strcmp(argument, "--xkb-root")) {
+        }
+        else if (!strcmp(argument, "--xkb-root"))
+        {
             options->xkb_root = value;
-        } else if (!strcmp(argument, "--font-dir")) {
+        }
+        else if (!strcmp(argument, "--font-dir"))
+        {
             options->font_dir = value;
-        } else if (strcmp(argument, "--repeat") ||
-                   sscanf(value, "%d,%d", &options->repeat_rate, &options->repeat_delay) != 2 ||
-                   options->repeat_rate < 0 || options->repeat_delay < 0) {
+        }
+        else if (
+            strcmp(argument, "--repeat") || sscanf(value, "%d,%d", &options->repeat_rate, &options->repeat_delay) != 2
+            || options->repeat_rate < 0 || options->repeat_delay < 0
+        )
+        {
             return -1;
         }
         index += taken;
     }
     if (!options->background_set)
+    {
         options->background = options->local ? 0x00203040u : OK_THEME_INK;
+    }
     return options->local && options->session ? -1 : 0;
 }
 
 /* PID1's readiness descriptor: -1 without one, -2 when it is not valid. */
 static int ready_descriptor(void)
 {
-    const char *value = getenv("OK_SERVICE_READY_FD");
+    const char* value = getenv("OK_SERVICE_READY_FD");
     uint32_t descriptor;
     if (!value)
+    {
         return -1;
+    }
     if (number(value, 31, &descriptor) != 0 || descriptor < 3)
+    {
         return -2;
+    }
     unsetenv("OK_SERVICE_READY_FD");
     return (int)descriptor;
 }
@@ -245,45 +299,69 @@ static int ready_descriptor(void)
 static int notify_ready(int descriptor)
 {
     if (descriptor < 0)
+    {
         return 0;
+    }
     ssize_t count;
     do
+    {
         count = write(descriptor, "R", 1);
-    while (count < 0 && errno == EINTR);
+    } while (count < 0 && errno == EINTR);
     close(descriptor);
     return count == 1 ? 0 : -1;
 }
 
-static int start_local(struct comp_server *server, const struct options *options)
+static int start_local(struct comp_server* server, const struct options* options)
 {
     if (wl_display_add_socket(server->display, options->socket_name) != 0)
+    {
         return fail("add-socket", errno);
-    comp_log("OK_COMPOSITOR ready socket=%s/%s output=%s mode=%ux%u devices=%u\n", options->runtime_dir,
-             options->socket_name, server->output_name, server->width, server->height, server->device_count);
+    }
+    comp_log(
+        "OK_COMPOSITOR ready socket=%s/%s output=%s mode=%ux%u devices=%u\n",
+        options->runtime_dir,
+        options->socket_name,
+        server->output_name,
+        server->width,
+        server->height,
+        server->device_count
+    );
     if (options->client_argv && comp_launch_client(server, options->client_argv) != 0)
+    {
         return fail("client-fork", errno);
+    }
     return 0;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     struct options options;
-    if (parse(argc, argv, &options) != 0) {
-        fprintf(stderr, "usage: compositor [--session-dir DIR] [--seatd PATH|none] [--control-uid U] "
-                        "[--idle-period SECONDS] [--trace] [COMMON]\n"
-                        "       compositor [--runtime-dir DIR] [--socket NAME] [--exit-with-client] [COMMON] "
-                        "[-- CLIENT [ARGS...]]\n"
-                        "COMMON: [--background 0xRRGGBB] [--display NAME] [--xkb-root DIR] [--font-dir DIR] "
-                        "[--repeat RATE,DELAY]\n");
+    if (parse(argc, argv, &options) != 0)
+    {
+        fprintf(
+            stderr,
+            "usage: compositor [--session-dir DIR] [--seatd PATH|none] [--control-uid U] "
+            "[--idle-period SECONDS] [--trace] [COMMON]\n"
+            "       compositor [--runtime-dir DIR] [--socket NAME] [--exit-with-client] [COMMON] "
+            "[-- CLIENT [ARGS...]]\n"
+            "COMMON: [--background 0xRRGGBB] [--display NAME] [--xkb-root DIR] [--font-dir DIR] "
+            "[--repeat RATE,DELAY]\n"
+        );
         return 2;
     }
     if (options.exit_with_client && !options.client_argv)
+    {
         return fail("exit-with-client-needs-client", EINVAL);
+    }
     const int ready = options.local ? -1 : ready_descriptor();
     if (ready == -2)
+    {
         return fail("ready-descriptor", EINVAL);
+    }
     if (ready >= 0)
+    {
         fcntl(ready, F_SETFD, FD_CLOEXEC);
+    }
     signal(SIGPIPE, SIG_IGN);
     static struct comp_server server;
     comp_tracing = options.local || options.trace;
@@ -301,72 +379,128 @@ int main(int argc, char **argv)
     pixman_region32_init(&server.damage);
     wl_list_init(&server.surfaces);
     wl_list_init(&server.presenting);
-    if (options.local) {
+    if (options.local)
+    {
         if (mkdir(options.runtime_dir, 0700) != 0 && errno != EEXIST)
+        {
             return fail("runtime-dir", errno);
-        if (setenv("XDG_RUNTIME_DIR", options.runtime_dir, 1) != 0 ||
-            setenv("WAYLAND_DISPLAY", options.socket_name, 1) != 0)
+        }
+        if (setenv("XDG_RUNTIME_DIR", options.runtime_dir, 1) != 0
+            || setenv("WAYLAND_DISPLAY", options.socket_name, 1) != 0)
+        {
             return fail("environment", errno);
+        }
     }
     server.display = wl_display_create();
     if (!server.display)
+    {
         return fail("display-create", errno);
+    }
     server.loop = wl_display_get_event_loop(server.display);
     /* The keymap first (nothing is opened when it cannot be built), then the
      * devices before any global: wl_output and wl_seat describe them. */
     if (comp_seat_keymap_init(&server) != 0)
+    {
         return 1;
+    }
     if (backend_open(&server) != 0)
+    {
         return 1;
-    server.frame = pixman_image_create_bits(PIXMAN_x8r8g8b8, (int)server.width, (int)server.height,
-                                            server.frame_pixels, (int)server.pitch);
+    }
+    server.frame = pixman_image_create_bits(
+        PIXMAN_x8r8g8b8,
+        (int)server.width,
+        (int)server.height,
+        server.frame_pixels,
+        (int)server.pitch
+    );
     server.scene_pixels = calloc((size_t)server.width * server.height, 4);
-    server.scene = server.scene_pixels ? pixman_image_create_bits(PIXMAN_x8r8g8b8, (int)server.width,
-                                                                  (int)server.height, server.scene_pixels,
-                                                                  (int)server.width * 4)
+    server.scene = server.scene_pixels ? pixman_image_create_bits(
+                                             PIXMAN_x8r8g8b8,
+                                             (int)server.width,
+                                             (int)server.height,
+                                             server.scene_pixels,
+                                             (int)server.width * 4
+                                         )
                                        : NULL;
     if (!server.frame || !server.scene)
+    {
         return fail("frame-image", ENOMEM);
+    }
     if (comp_cursor_init(&server) != 0)
+    {
         return fail("cursor-image", ENOMEM);
+    }
     if (wl_display_init_shm(server.display) != 0)
+    {
         return fail("shm-init", errno);
-    if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server) ||
-        comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server) ||
-        comp_text_input_init(&server) || comp_input_method_init(&server) ||
-        comp_output_init(&server))
+    }
+    if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server)
+        || comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server)
+        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server))
+    {
         return fail("globals", ENOMEM);
+    }
     if (comp_launch_init(&server, options.local) != 0 || comp_session_init(&server) != 0)
+    {
         return fail("event-sources", errno);
-    if (options.local) {
+    }
+    if (options.local)
+    {
         server.local = comp_session_create(&server, COMP_SESSION_LOCAL, 0, geteuid(), NULL);
         if (!server.local)
+        {
             return fail("session", errno);
-    } else if (comp_control_init(&server) != 0) {
+        }
+    }
+    else if (comp_control_init(&server) != 0)
+    {
         return fail("control-socket", errno);
     }
     /* The seat; the first frame is the background, before any client maps. */
     if (comp_seat_client_init(&server) != 0)
+    {
         return 1;
-    if (options.local) {
-        if (start_local(&server, &options) != 0)
-            return 1;
-    } else {
-        comp_log("OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n", server.session_dir,
-                 server.output_name, server.width, server.height, server.device_count);
-        if (notify_ready(ready) != 0)
-            return fail("ready-notify", errno);
     }
-    while (!server.quit) {
-        if (server.lease_held && server.repaint_needed && !server.present_pending) {
+    if (options.local)
+    {
+        if (start_local(&server, &options) != 0)
+        {
+            return 1;
+        }
+    }
+    else
+    {
+        comp_log(
+            "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
+            server.session_dir,
+            server.output_name,
+            server.width,
+            server.height,
+            server.device_count
+        );
+        if (notify_ready(ready) != 0)
+        {
+            return fail("ready-notify", errno);
+        }
+    }
+    while (!server.quit)
+    {
+        if (server.lease_held && server.repaint_needed && !server.present_pending)
+        {
             comp_repaint(&server);
             if (server.present_pending)
+            {
                 wl_event_source_timer_update(server.present_watchdog, 1000);
+            }
         }
         wl_display_flush_clients(server.display);
         if (server.quit)
+        {
             break;
-        if (wl_event_loop_dispatch(server.loop, -1) < 0 && errno != EINTR) {
+        }
+        if (wl_event_loop_dispatch(server.loop, -1) < 0 && errno != EINTR)
+        {
             fail("dispatch", errno);
             break;
         }
@@ -383,7 +517,9 @@ int main(int argc, char **argv)
     pixman_image_unref(server.scene);
     free(server.scene_pixels);
     if (server.default_cursor)
+    {
         pixman_image_unref(server.default_cursor);
+    }
     pixman_region32_fini(&server.damage);
     comp_title_fini();
     comp_seat_keymap_fini(&server);

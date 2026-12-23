@@ -27,13 +27,13 @@ ok::Status attach_seat_devices();
 
 // Acquire each published device once (loading its module if needed); later
 // calls return the first result.
-ok::Result<drivers::BlockDriver *> acquire_block_driver();
-ok::Result<drivers::EntropyDriver *> acquire_entropy_driver();
-ok::Result<drivers::EthernetDriver *> acquire_ethernet_driver();
+ok::Result<drivers::BlockDriver*> acquire_block_driver();
+ok::Result<drivers::EntropyDriver*> acquire_entropy_driver();
+ok::Result<drivers::EthernetDriver*> acquire_ethernet_driver();
 
 // The drivers acquired so far (nullptr until then, or when absent).
-drivers::BlockDriver *block_driver();
-drivers::EntropyDriver *entropy_driver();
-drivers::EthernetDriver *ethernet_driver();
+drivers::BlockDriver* block_driver();
+drivers::EntropyDriver* entropy_driver();
+drivers::EthernetDriver* ethernet_driver();
 
 } // namespace os::boot

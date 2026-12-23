@@ -3,10 +3,9 @@
 // released (the loader refuses unload while a consumer holds the device or
 // its interrupt handler is bound).
 
+#include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
 #include "rng.hpp"
-
-#include <ok/core/module_abi.hpp>
 
 namespace
 {
@@ -14,38 +13,50 @@ using namespace ok;
 
 class Entropy final : public os::drivers::EntropyDriver
 {
-  public:
-    driver::EntropySource &source() override
+public:
+    driver::EntropySource& source() override
     {
         return *source_;
     }
+
     Status preflight_shutdown() const override
     {
         return os::drivers::preflight_virtio_rng_shutdown(source_);
     }
+
     Status stop_shutdown() override
     {
         return os::drivers::stop_virtio_rng_shutdown(source_);
     }
-    driver::EntropySource *source_{};
+
+    driver::EntropySource* source_{};
 };
+
 Entropy entropy;
 
-Status init(NativeModuleContext &context)
+Status init(NativeModuleContext& context)
 {
     auto source = os::drivers::probe_virtio_rng();
     if (!source)
+    {
         return source.status();
+    }
     entropy.source_ = source.value();
-    return native_module_publish_device(context, ModuleDeviceClass::entropy, os::drivers::entropy_device,
-                                        os::drivers::entropy_interface,
-                                        static_cast<os::drivers::EntropyDriver *>(&entropy));
+    return native_module_publish_device(
+        context,
+        ModuleDeviceClass::entropy,
+        os::drivers::entropy_device,
+        os::drivers::entropy_interface,
+        static_cast<os::drivers::EntropyDriver*>(&entropy)
+    );
 }
 
-Status exit(NativeModuleContext &context)
+Status exit(NativeModuleContext& context)
 {
     if (auto status = os::drivers::stop_virtio_rng_shutdown(entropy.source_); !status)
+    {
         return status;
+    }
     return native_module_withdraw_device(context, os::drivers::entropy_device);
 }
 } // namespace

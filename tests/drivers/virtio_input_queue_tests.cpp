@@ -14,6 +14,7 @@ using namespace os::drivers::input_detail;
 namespace
 {
 usize checks{};
+
 void check(bool passed, int line)
 {
     ++checks;
@@ -23,16 +24,44 @@ void check(bool passed, int line)
         std::abort();
     }
 }
+
 #define CHECK(x) check((x), __LINE__)
 
 constexpr u16 size = 64;
-struct Descriptor { u64 address; u32 length; u16 flags; u16 next; };
-struct UsedElement { u32 id; u32 length; };
+
+struct Descriptor
+{
+    u64 address;
+    u32 length;
+    u16 flags;
+    u16 next;
+};
+
+struct UsedElement
+{
+    u32 id;
+    u32 length;
+};
+
 struct Ring
 {
     Descriptor descriptors[size]{};
-    struct { u16 flags; u16 index; u16 ring[size]; u16 used_event; } available{};
-    struct { u16 flags; u16 index; UsedElement ring[size]; u16 available_event; } used{};
+
+    struct
+    {
+        u16 flags;
+        u16 index;
+        u16 ring[size];
+        u16 used_event;
+    } available{};
+
+    struct
+    {
+        u16 flags;
+        u16 index;
+        UsedElement ring[size];
+        u16 available_event;
+    } used{};
 };
 
 // The device side: consumes posted buffers in order, writes one event each.
@@ -47,10 +76,14 @@ struct Device
 
     Device()
     {
-        for (u16 index = 0; index < size; ++index) ring.available.ring[index] = little(index);
+        for (u16 index = 0; index < size; ++index)
+        {
+            ring.available.ring[index] = little(index);
+        }
         driver_available = size;
         ring.available.index = little(driver_available);
     }
+
     void send(u16 type, u16 code, i32 value)
     {
         if (taken == little(ring.available.index))
@@ -65,39 +98,59 @@ struct Device
         ++completed;
         ring.used.index = little(completed);
     }
+
     // The device and the harvester share this thread; the staging ring is
     // the cross-thread part (the last scenario), so a compiler barrier serves.
-    template <usize Capacity> usize harvest(Staging<Capacity> &staging)
+    template <usize Capacity>
+    usize harvest(Staging<Capacity>& staging)
     {
-        return os::drivers::input_detail::harvest<size>(ring, buffers, driver_used, driver_available, staging,
-                                                        [] { asm volatile("" ::: "memory"); });
+        return os::drivers::input_detail::harvest<size>(
+            ring,
+            buffers,
+            driver_used,
+            driver_available,
+            staging,
+            []
+            {
+                asm volatile("" ::: "memory");
+            }
+        );
     }
 };
 
 // Key event `n` of a sequence: alternating press and release of key codes
 // 2..61, then a SYN report, as a keyboard sends them.
-void send_key(Device &device, u32 n)
+void send_key(Device& device, u32 n)
 {
     device.send(1, static_cast<u16>(2 + (n / 2) % 60), static_cast<i32>((n + 1) % 2));
     device.send(0, 0, 0);
 }
 
-template <usize Capacity> std::vector<Staged> drain(Staging<Capacity> &staging)
+template <usize Capacity>
+std::vector<Staged> drain(Staging<Capacity>& staging)
 {
     std::vector<Staged> out;
     Staged event{};
-    while (staging.pop(event)) out.push_back(event);
+    while (staging.pop(event))
+    {
+        out.push_back(event);
+    }
     return out;
 }
 
-bool in_order(const std::vector<Staged> &events, u32 keys)
+bool in_order(const std::vector<Staged>& events, u32 keys)
 {
     u32 key = 0;
-    for (const auto &event : events)
+    for (const auto& event : events)
     {
-        if (event.type == 0) continue;
+        if (event.type == 0)
+        {
+            continue;
+        }
         if (event.type != 1 || event.code != 2 + (key / 2) % 60 || event.value != static_cast<i32>((key + 1) % 2))
+        {
             return false;
+        }
         ++key;
     }
     return key == keys;
@@ -125,7 +178,10 @@ int main()
     {
         Device device;
         Staging<256> staging;
-        for (u32 n = 0; n < 100; ++n) send_key(device, n);
+        for (u32 n = 0; n < 100; ++n)
+        {
+            send_key(device, n);
+        }
         CHECK(device.dropped == 200 - size);
         device.harvest(staging);
         CHECK(staging.size() == size && !in_order(drain(staging), 100));
@@ -139,12 +195,23 @@ int main()
         for (u32 n = 0; n < 1000; ++n)
         {
             send_key(device, n);
-            if (n % 10 == 9) device.harvest(staging);
+            if (n % 10 == 9)
+            {
+                device.harvest(staging);
+            }
             if (n % 37 == 0)
-                for (auto &event : drain(staging)) read.push_back(event);
+            {
+                for (auto& event : drain(staging))
+                {
+                    read.push_back(event);
+                }
+            }
         }
         device.harvest(staging);
-        for (auto &event : drain(staging)) read.push_back(event);
+        for (auto& event : drain(staging))
+        {
+            read.push_back(event);
+        }
         CHECK(device.dropped == 0 && staging.dropped() == 0 && in_order(read, 1000));
     }
     // A full staging ring drops (and counts) new events but still reposts
@@ -174,9 +241,17 @@ int main()
             send_key(device, n);
             device.harvest(staging);
             if (n % 50 == 49)
-                for (auto &event : drain(staging)) read.push_back(event);
+            {
+                for (auto& event : drain(staging))
+                {
+                    read.push_back(event);
+                }
+            }
         }
-        for (auto &event : drain(staging)) read.push_back(event);
+        for (auto& event : drain(staging))
+        {
+            read.push_back(event);
+        }
         CHECK(device.dropped == 0 && staging.dropped() == 0 && in_order(read, 70000));
     }
     // One producer (the interrupt handler) and one consumer (seat0's poll)
@@ -187,16 +262,27 @@ int main()
         std::atomic<bool> done{false};
         std::vector<Staged> read;
         read.reserve(400000);
-        std::thread consumer([&] {
-            Staged event{};
-            while (!done.load(std::memory_order_acquire) || staging.size())
-                if (staging.pop(event)) read.push_back(event);
-        });
+        std::thread consumer(
+            [&]
+            {
+                Staged event{};
+                while (!done.load(std::memory_order_acquire) || staging.size())
+                {
+                    if (staging.pop(event))
+                    {
+                        read.push_back(event);
+                    }
+                }
+            }
+        );
         u32 sent = 0;
         for (u32 n = 0; n < 200000; ++n)
         {
             // Keep the device fed: wait while staging is nearly full.
-            while (staging.size() > 200) std::this_thread::yield();
+            while (staging.size() > 200)
+            {
+                std::this_thread::yield();
+            }
             send_key(device, n);
             device.harvest(staging);
             ++sent;

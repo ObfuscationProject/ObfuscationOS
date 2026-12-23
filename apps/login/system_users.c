@@ -2,7 +2,7 @@
 
 #include <string.h>
 
-int ok_account_name_available(const char *name)
+int ok_account_name_available(const char* name)
 {
     return strcmp(name, "display") && strcmp(name, "greeter");
 }

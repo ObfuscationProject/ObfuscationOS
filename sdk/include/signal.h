@@ -3,8 +3,10 @@
 
 #include <ok/uapi/job_control.h>
 #include <ok/uapi/signal.h>
-#include <stdint.h>
+
 #include <sys/types.h>
+
+#include <stdint.h>
 
 #define SIGHUP OK_SIGHUP
 #define SIGINT OK_SIGINT
@@ -25,7 +27,7 @@ typedef void (*sighandler_t)(int);
 typedef uint64_t sigset_t;
 #define SIG_DFL ((sighandler_t)OK_SIG_DFL)
 #define SIG_IGN ((sighandler_t)OK_SIG_IGN)
-#define SIG_ERR ((sighandler_t)-1)
+#define SIG_ERR ((sighandler_t) - 1)
 
 struct sigaction
 {
@@ -36,7 +38,7 @@ struct sigaction
 
 int kill(pid_t pid, int signal);
 sighandler_t signal(int signal, sighandler_t handler);
-int sigaction(int signal, const struct sigaction *action, struct sigaction *old);
-int sigemptyset(sigset_t *set);
+int sigaction(int signal, const struct sigaction* action, struct sigaction* old);
+int sigemptyset(sigset_t* set);
 
 #endif

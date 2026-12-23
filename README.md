@@ -197,3 +197,22 @@ Here `scope=hardware` identifies executed QEMU guest instructions and device
 transactions; physical machines and hardware SMP are separate validation work.
 See the Kernel SDK provider's `docs/NATIVE_EXECUTION.md` for syscall limits and
 per-architecture evidence, and [GUI design and screenshots](docs/gui/README.md).
+
+## Source format
+
+C and C++ sources follow the PACE clang-format style in `.clang-format`, with
+clang-format pinned to one version because releases format differently:
+
+```bash
+pip install clang-format==22.1.8
+python3 scripts/format.py          # rewrite in place
+python3 scripts/format.py --check  # what CI runs
+```
+
+`scripts/format.py` lists the files it leaves alone (generated sources and
+three signal tests written around assembly). The commit that reformatted the tree
+is in `.git-blame-ignore-revs`:
+
+```bash
+git config blame.ignoreRevsFile .git-blame-ignore-revs
+```

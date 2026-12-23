@@ -23,42 +23,51 @@
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "gui.h"
+#include "prefs.h"
+
 #include <errno.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "gui.h"
-#include "prefs.h"
-
-struct app {
+struct app
+{
     prefs_app prefs;
     gui_chrome chrome;
-    gui_window *window;
+    gui_window* window;
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
 };
 
-static int fail(const char *step)
+static int fail(const char* step)
 {
     gui_report("OK_PREFS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
-static void report_hex(char *out, size_t capacity, const char *text)
+static void report_hex(char* out, size_t capacity, const char* text)
 {
     size_t length = strlen(text);
     if (2 * length + 1 > capacity)
+    {
         length = (capacity - 1) / 2;
+    }
     gui_hex(out, text, length);
 }
 
-static int real_save(void *context, int plain, int locale_mode, int wallpaper)
+static int real_save(void* context, int plain, int locale_mode, int wallpaper)
 {
     (void)context;
-    const char *const keys[] = {"names", "locale", "wallpaper"};
-    const char *const values[] = {plain ? "plain" : "fun", locale_mode == PREFS_LOCALE_AUTO ? NULL
-                                  : locale_mode == PREFS_LOCALE_ZH ? "zh" : "en", gui_wallpaper_name(wallpaper)};
+    const char* const keys[] = {"names", "locale", "wallpaper"};
+    const char* const values[] = {
+        plain ? "plain" : "fun",
+        locale_mode == PREFS_LOCALE_AUTO ? NULL
+        : locale_mode == PREFS_LOCALE_ZH ? "zh"
+                                         : "en",
+        gui_wallpaper_name(wallpaper)
+    };
     int error = gui_settings_set(keys, values, 3);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
@@ -66,9 +75,10 @@ static int real_save(void *context, int plain, int locale_mode, int wallpaper)
     return error;
 }
 
-static void after_event(struct app *app)
+static void after_event(struct app* app)
 {
-    if (app->prefs.retitled) {
+    if (app->prefs.retitled)
+    {
         app->prefs.retitled = 0;
         gui_window_set_title(app->window, app->chrome.name);
         char hex[2 * 127 + 1];
@@ -76,46 +86,55 @@ static void after_event(struct app *app)
         gui_report("OK_PREFS retitle=%s\n", hex);
     }
     if (app->prefs.quit)
+    {
         gui_window_quit(app->window, 0);
+    }
     gui_window_redraw(app->window);
 }
 
-static void key(void *user, const gui_key *key_event)
+static void key(void* user, const gui_key* key_event)
 {
-    struct app *app = user;
-    gui_report("OK_PREFS ev=%u key=%u mods=%u pressed=%d\n", ++app->events, key_event->code, key_event->mods,
-               key_event->pressed);
+    struct app* app = user;
+    gui_report(
+        "OK_PREFS ev=%u key=%u mods=%u pressed=%d\n",
+        ++app->events,
+        key_event->code,
+        key_event->mods,
+        key_event->pressed
+    );
     prefs_key(&app->prefs, key_event);
     after_event(app);
 }
 
-static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
-    struct app *app = user;
+    struct app* app = user;
     gui_report("OK_PREFS ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
     if (button == 0x110u && pressed && gui_chrome_hit(app->prefs.width, x, y) == GUI_CHROME_MINIMIZE)
+    {
         gui_window_minimize(app->window);
+    }
     prefs_pointer_button(&app->prefs, x, y, button, pressed);
     after_event(app);
 }
 
-static void wheel(void *user, int x, int y, int steps)
+static void wheel(void* user, int x, int y, int steps)
 {
-    struct app *app = user;
+    struct app* app = user;
     gui_report("OK_PREFS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
     after_event(app);
 }
 
-static void focus(void *user, int focused)
+static void focus(void* user, int focused)
 {
-    struct app *app = user;
+    struct app* app = user;
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }
 
-static void draw(void *user, gui_canvas *canvas)
+static void draw(void* user, gui_canvas* canvas)
 {
-    struct app *app = user;
+    struct app* app = user;
     prefs_draw(&app->prefs, canvas);
     app->drawn_events = app->events;
     app->drawn_plain = app->prefs.plain;
@@ -124,44 +143,64 @@ static void draw(void *user, gui_canvas *canvas)
     app->drawn_focus = app->chrome.focused;
 }
 
-static void presented(void *user, unsigned frame, uint32_t digest)
+static void presented(void* user, unsigned frame, uint32_t digest)
 {
-    struct app *app = user;
-    gui_report("OK_PREFS frame=%u events=%u names=%s locale=%d wallpaper=%d focus=%d digest=0x%08x\n", frame,
-               app->drawn_events, app->drawn_plain ? "plain" : "fun", app->drawn_locale, app->drawn_wallpaper,
-               app->drawn_focus, digest);
+    struct app* app = user;
+    gui_report(
+        "OK_PREFS frame=%u events=%u names=%s locale=%d wallpaper=%d focus=%d digest=0x%08x\n",
+        frame,
+        app->drawn_events,
+        app->drawn_plain ? "plain" : "fun",
+        app->drawn_locale,
+        app->drawn_wallpaper,
+        app->drawn_focus,
+        digest
+    );
 }
 
-static void close_request(void *user)
+static void close_request(void* user)
 {
-    struct app *app = user;
+    struct app* app = user;
     gui_window_quit(app->window, 0);
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     static struct app app;
     int width = 440, height = 420, size = 15;
-    const char *font_dir = NULL;
-    for (int index = 1; index < argc; ++index) {
-        if (!strcmp(argv[index], "--size") && index + 1 < argc) {
+    const char* font_dir = NULL;
+    for (int index = 1; index < argc; ++index)
+    {
+        if (!strcmp(argv[index], "--size") && index + 1 < argc)
+        {
             if (sscanf(argv[++index], "%dx%d", &width, &height) != 2)
+            {
                 return 2;
-        } else if (!strcmp(argv[index], "--font-size") && index + 1 < argc) {
+            }
+        }
+        else if (!strcmp(argv[index], "--font-size") && index + 1 < argc)
+        {
             size = atoi(argv[++index]);
-        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+        }
+        else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc)
+        {
             font_dir = argv[++index];
-        } else {
+        }
+        else
+        {
             fprintf(stderr, "usage: wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]\n");
             return 2;
         }
     }
-    gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
-    const char *name = gui_display_name("settings", "Settings");
+    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
+    const char* name = gui_display_name("settings", "Settings");
     if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    {
         return fail("fonts");
+    }
     prefs_io io = {.save = real_save, .context = &app};
-    if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height)) {
+    if (prefs_init(&app.prefs, fonts, &app.chrome, &io, width, height))
+    {
         errno = ENOMEM;
         return fail("init");
     }
@@ -173,26 +212,44 @@ int main(int argc, char **argv)
     char wallpaper_name[32] = "";
     gui_settings_get("wallpaper", wallpaper_name, sizeof(wallpaper_name));
     prefs_set(&app.prefs, style == GUI_NAMES_PLAIN, locale_mode, gui_wallpaper_find(wallpaper_name));
-    const char *fun_title = gui_display_name_as("settings", GUI_NAMES_FUN, "Settings");
-    const char *plain_title = gui_display_name_as("settings", GUI_NAMES_PLAIN, "Settings");
+    const char* fun_title = gui_display_name_as("settings", GUI_NAMES_FUN, "Settings");
+    const char* plain_title = gui_display_name_as("settings", GUI_NAMES_PLAIN, "Settings");
     prefs_titles(&app.prefs, fun_title, plain_title);
     app.prefs.retitled = 0; /* the window opens with the title of the stored style */
-    gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .presented = presented, .close = close_request, .focus = focus};
+    gui_window_handlers handlers = {
+        .draw = draw,
+        .key = key,
+        .pointer_button = pointer_button,
+        .wheel = wheel,
+        .presented = presented,
+        .close = close_request,
+        .focus = focus
+    };
     app.window = gui_window_open(app.chrome.name, "org.obfuscationos.settings", width, height, &handlers, &app);
     if (!app.window)
+    {
         return fail("window");
+    }
     char title_hex[2 * 127 + 1], fun_hex[2 * 127 + 1], plain_hex[2 * 127 + 1];
     report_hex(title_hex, sizeof(title_hex), app.chrome.name);
     report_hex(fun_hex, sizeof(fun_hex), app.prefs.titles[0]);
     report_hex(plain_hex, sizeof(plain_hex), app.prefs.titles[1]);
-    gui_report("OK_PREFS ready window=%dx%d font=%d style=%d title=%s titles=%s,%s\n", width, height, size,
-               (style == GUI_NAMES_PLAIN) + 2 * locale_mode + 6 * app.prefs.wallpaper_choice + 18 * app.prefs.chinese,
-               title_hex, fun_hex, plain_hex);
+    gui_report(
+        "OK_PREFS ready window=%dx%d font=%d style=%d title=%s titles=%s,%s\n",
+        width,
+        height,
+        size,
+        (style == GUI_NAMES_PLAIN) + 2 * locale_mode + 6 * app.prefs.wallpaper_choice + 18 * app.prefs.chinese,
+        title_hex,
+        fun_hex,
+        plain_hex
+    );
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     if (status)
+    {
         fail("dispatch");
+    }
     gui_window_close(app.window);
     prefs_free(&app.prefs);
     gui_chrome_close(&app.chrome);

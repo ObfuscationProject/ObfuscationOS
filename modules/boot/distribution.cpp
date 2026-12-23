@@ -1,4 +1,5 @@
 #include "modules/boot/distribution.hpp"
+
 #include "modules/boot/driver_modules.hpp"
 #include "ok/net/native_tcp_sdk_profile.hpp"
 #include "ok/net/native_udp_sdk_profile.hpp"
@@ -12,45 +13,60 @@ namespace os::boot
 {
 using namespace ok;
 static_assert(net::NativeUdpSdkExtension<DistributionRuntime>);
+
 namespace
 {
 // The started link's driver; network_link acquired it before network_started_.
-os::drivers::EthernetDriver *ethernet()
+os::drivers::EthernetDriver* ethernet()
 {
     return os::boot::ethernet_driver();
 }
+
 // The published entropy driver must own exactly the source POSIX holds: a
 // missing driver admits only a missing source.
-Status preflight_entropy_shutdown(const driver::EntropySource *source)
+Status preflight_entropy_shutdown(const driver::EntropySource* source)
 {
-    auto *driver = os::boot::entropy_driver();
+    auto* driver = os::boot::entropy_driver();
     if (driver == nullptr)
-        return source == nullptr ? Status{} : Status::unsupported("shutdown entropy source is not a published module device");
+    {
+        return source == nullptr ? Status{}
+                                 : Status::unsupported("shutdown entropy source is not a published module device");
+    }
     if (source != &driver->source())
+    {
         return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    }
     return driver->preflight_shutdown();
 }
-Status stop_entropy_shutdown(const driver::EntropySource *source)
+
+Status stop_entropy_shutdown(const driver::EntropySource* source)
 {
-    auto *driver = os::boot::entropy_driver();
+    auto* driver = os::boot::entropy_driver();
     if (driver == nullptr)
+    {
         return preflight_entropy_shutdown(source);
+    }
     if (source != &driver->source())
+    {
         return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    }
     return driver->stop_shutdown();
 }
 } // namespace
 
-Status DistributionRuntime::self_test(Kernel &kernel)
+Status DistributionRuntime::self_test(Kernel& kernel)
 {
     kernel_ = &kernel;
     self_test_passed_ = true;
     return {};
 }
 
-Status DistributionRuntime::start(Kernel &kernel)
+Status DistributionRuntime::start(Kernel& kernel)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     kernel_ = &kernel;
     // What the screen says until a compositor takes seat0. The root is not
     // mounted or not read here, so this cannot name the image's kind.
@@ -60,52 +76,74 @@ Status DistributionRuntime::start(Kernel &kernel)
         for (const char value : std::string_view{"ObfuscationOS is starting.\n\n"
                                                  "If no login screen appears here, this image has no desktop.\n"
                                                  "Its login is on the serial console.\n\n"})
+        {
             ok_platform_display_write_char(value);
+        }
     }
     announce(kernel);
     return {};
 }
 
-void DistributionRuntime::announce(Kernel &kernel)
+void DistributionRuntime::announce(Kernel& kernel)
 {
 #if defined(OK_ENABLE_TEST_POINTS)
     // Tests may call start() themselves. Only the boot start after them may
     // announce success, when every test and its cleanup has succeeded.
-    if (!self_test_passed_) return;
+    if (!self_test_passed_)
+    {
+        return;
+    }
 #endif
-    if (boot_announced_) return;
+    if (boot_announced_)
+    {
+        return;
+    }
     constexpr std::string_view marker{"OK_DISTRIBUTION boot=complete\n"};
     static_cast<void>(kernel.console().write(marker));
     if (ok_platform_console_write_char != nullptr)
-        for (const char value : marker) ok_platform_console_write_char(value);
+    {
+        for (const char value : marker)
+        {
+            ok_platform_console_write_char(value);
+        }
+    }
     boot_announced_ = true;
 }
 
-Status DistributionRuntime::window_preflight(Kernel &kernel)
+Status DistributionRuntime::window_preflight(Kernel& kernel)
 {
     if (kernel.gui().compositor().surface_count())
+    {
         return Status::unsupported("distribution shutdown has an undeclared window owner");
+    }
     return {};
 }
 
-Result<net::NativeUdpLink> DistributionRuntime::network_link(Kernel &)
+Result<net::NativeUdpLink> DistributionRuntime::network_link(Kernel&)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
     // The NIC driver is the native module /lib/modules/virtio-net.okmod.
     auto driver = os::boot::acquire_ethernet_driver();
-    if (!driver) return driver.status();
-    auto &device = *driver.value();
+    if (!driver)
+    {
+        return driver.status();
+    }
+    auto& device = *driver.value();
     if (!network_started_)
     {
-        if (auto status = device.start(); !status) return status;
+        if (auto status = device.start(); !status)
+        {
+            return status;
+        }
         network_started_ = true;
     }
 #if defined(OK_PRIVATE_NATIVE_TCP_SLIRP_FIXTURE)
-    return net::NativeUdpLink{device.mac(), {0x52, 0x55, 0x0a, 0, 2, 2},
-                              {10, 0, 2, 15}, {10, 0, 2, 2}};
+    return net::NativeUdpLink{device.mac(), {0x52, 0x55, 0x0a, 0, 2, 2}, {10, 0, 2, 15}, {10, 0, 2, 2}};
 #else
-    return net::NativeUdpLink{device.mac(), {2, 0xaa, 0xbb, 0xcc, 0xdd, 0xee},
-                              {192, 0, 2, 2}, {192, 0, 2, 1}};
+    return net::NativeUdpLink{device.mac(), {2, 0xaa, 0xbb, 0xcc, 0xdd, 0xee}, {192, 0, 2, 2}, {192, 0, 2, 1}};
 #endif
 }
 
@@ -115,16 +153,23 @@ Result<net::NativeUdpLink> DistributionRuntime::network_link(Kernel &)
 // network programs, the net-services DHCP fixture) bring the link up without
 // IPv4: netd acquires the address and applies it through the interface
 // ioctls. Other builds keep the static peer link.
-Result<net::InterfaceConfig> DistributionRuntime::network_interface(Kernel &kernel)
+Result<net::InterfaceConfig> DistributionRuntime::network_interface(Kernel& kernel)
 {
 #if defined(OS_NET_PROBE) || defined(OS_NET_DHCP)
     auto link = network_link(kernel);
-    if (!link) return link.status();
+    if (!link)
+    {
+        return link.status();
+    }
 #if defined(OS_NET_DHCP)
     return net::InterfaceConfig{link.value().local_mac, 1500, std::nullopt, true};
 #else
-    return net::InterfaceConfig{link.value().local_mac, 1500,
-                                net::Ipv4Configuration{link.value().local_ip, 24, link.value().peer_ip, {}}, true};
+    return net::InterfaceConfig{
+        link.value().local_mac,
+        1500,
+        net::Ipv4Configuration{link.value().local_ip, 24, link.value().peer_ip, {}},
+        true
+    };
 #endif
 #else
     static_cast<void>(kernel);
@@ -132,7 +177,7 @@ Result<net::InterfaceConfig> DistributionRuntime::network_interface(Kernel &kern
 #endif
 }
 
-Result<net::ProbePlan> DistributionRuntime::network_probe(Kernel &)
+Result<net::ProbePlan> DistributionRuntime::network_probe(Kernel&)
 {
 #if defined(OS_NET_PROBE) && defined(OS_NET_DHCP)
     // Without an IPv4 address the probe reports the link and IPv6
@@ -146,73 +191,135 @@ Result<net::ProbePlan> DistributionRuntime::network_probe(Kernel &)
 #endif
 }
 
-Result<usize> DistributionRuntime::network_receive(Kernel &, std::span<std::byte> frame)
+Result<usize> DistributionRuntime::network_receive(Kernel&, std::span<std::byte> frame)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
-    if (!network_started_) return Status::not_initialized("native UDP link is inactive");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
+    if (!network_started_)
+    {
+        return Status::not_initialized("native UDP link is inactive");
+    }
     return ethernet()->receive(frame);
 }
 
-Status DistributionRuntime::network_transmit(Kernel &, std::span<const std::byte> frame)
+Status DistributionRuntime::network_transmit(Kernel&, std::span<const std::byte> frame)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
-    if (!network_started_) return Status::not_initialized("native UDP link is inactive");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
+    if (!network_started_)
+    {
+        return Status::not_initialized("native UDP link is inactive");
+    }
     return ethernet()->transmit(frame);
 }
 
-Status DistributionRuntime::network_try_transmit(Kernel &, std::span<const std::byte> frame)
+Status DistributionRuntime::network_try_transmit(Kernel&, std::span<const std::byte> frame)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
-    if (!network_started_) return Status::not_initialized("native UDP link is inactive");
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
+    if (!network_started_)
+    {
+        return Status::not_initialized("native UDP link is inactive");
+    }
     return ethernet()->try_transmit(frame);
 }
 
-Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(Kernel &, usize budget)
+Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(Kernel&, usize budget)
 {
-    if (shutdown_started_) return Status::busy("distribution shutdown closed ordinary admission");
-    if (!network_started_) return Status::not_initialized("native UDP link is inactive");
-    auto *device = ethernet();
+    if (shutdown_started_)
+    {
+        return Status::busy("distribution shutdown closed ordinary admission");
+    }
+    if (!network_started_)
+    {
+        return Status::not_initialized("native UDP link is inactive");
+    }
+    auto* device = ethernet();
     auto completed = device->poll_transmit(budget);
-    if (!completed) return completed.status();
+    if (!completed)
+    {
+        return completed.status();
+    }
     return net::NativeUdpTransmitState{completed.value(), device->transmit_credit()};
 }
 
-Status DistributionRuntime::shutdown_preflight(Kernel &kernel)
+Status DistributionRuntime::shutdown_preflight(Kernel& kernel)
 {
     if (shutdown_started_)
-        return shutdown_failure_ ? Status::busy("distribution shutdown already consumed its producers") : shutdown_failure_;
+    {
+        return shutdown_failure_ ? Status::busy("distribution shutdown already consumed its producers")
+                                 : shutdown_failure_;
+    }
     if (kernel_ != &kernel)
+    {
         return Status::unsupported("distribution shutdown has an unknown kernel");
+    }
     // A started link is admitted while its published driver reports it
     // healthy and idle; shutdown_stop_producers stops it once.
-    auto *ethernet = os::boot::ethernet_driver();
+    auto* ethernet = os::boot::ethernet_driver();
     if (network_started_ && ethernet == nullptr)
+    {
         return Status::unsupported("distribution shutdown lost its started network driver");
+    }
     if (ethernet != nullptr)
-        if (auto status = ethernet->shutdown_preflight(); !status) return status;
+    {
+        if (auto status = ethernet->shutdown_preflight(); !status)
+        {
+            return status;
+        }
+    }
     if (kernel.gui().desktop().shared_buffer_count())
+    {
         return Status::unsupported("distribution shutdown has an undeclared GUI shared-buffer owner");
-    if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source()); !status) return status;
+    }
+    if (auto status = preflight_entropy_shutdown(kernel.posix().entropy_source()); !status)
+    {
+        return status;
+    }
     return window_preflight(kernel);
 }
 
-Status DistributionRuntime::shutdown_stop_producers(Kernel &kernel)
+Status DistributionRuntime::shutdown_stop_producers(Kernel& kernel)
 {
     if (shutdown_started_)
-        return !shutdown_failure_ ? shutdown_failure_ : shutdown_stopped_ ? Status{} :
-            Status::busy("distribution shutdown callback is active");
-    if (auto status = shutdown_preflight(kernel); !status) return status;
+    {
+        return !shutdown_failure_  ? shutdown_failure_
+               : shutdown_stopped_ ? Status{}
+                                   : Status::busy("distribution shutdown callback is active");
+    }
+    if (auto status = shutdown_preflight(kernel); !status)
+    {
+        return status;
+    }
     shutdown_started_ = true;
-    auto fail = [&](Status status) { shutdown_failure_ = status; return status; };
+    auto fail = [&](Status status)
+    {
+        shutdown_failure_ = status;
+        return status;
+    };
     // Window owners were refused before PREPARE, and the coordinator has
     // closed ordinary admission.
-    const auto *source = kernel.posix().entropy_source();
+    const auto* source = kernel.posix().entropy_source();
     kernel.posix().set_entropy_source(nullptr);
-    if (auto status = stop_entropy_shutdown(source); !status) return fail(status);
+    if (auto status = stop_entropy_shutdown(source); !status)
+    {
+        return fail(status);
+    }
     // The kernel closed its link poller with admission; the device reset
     // retires the NIC's DMA before storage is sealed.
     if (network_started_)
-        if (auto status = ethernet()->stop(); !status) return fail(status);
+    {
+        if (auto status = ethernet()->stop(); !status)
+        {
+            return fail(status);
+        }
+    }
     shutdown_stopped_ = true;
     return {};
 }

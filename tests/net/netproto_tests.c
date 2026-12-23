@@ -6,10 +6,18 @@
 #include <string.h>
 
 static int failures, checks;
-#define CHECK(condition) do { ++checks; if (!(condition)) { ++failures; \
-    fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition); } } while (0)
+#define CHECK(condition)                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        ++checks;                                                                                                      \
+        if (!(condition))                                                                                              \
+        {                                                                                                              \
+            ++failures;                                                                                                \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #condition);                              \
+        }                                                                                                              \
+    } while (0)
 
-static void hex_of(const uint8_t *bytes, size_t size, char *out)
+static void hex_of(const uint8_t* bytes, size_t size, char* out)
 {
     struct np_text t;
     np_text_init(&t, out, 2 * size + 1);
@@ -18,12 +26,15 @@ static void hex_of(const uint8_t *bytes, size_t size, char *out)
 
 /* ---- text ------------------------------------------------------------------ */
 
-static const char *ipv6_text(const char *input)
+static const char* ipv6_text(const char* input)
 {
     static char out[64];
     uint8_t address[16];
     struct np_text t;
-    if (np_ipv6_parse(input, strlen(input), address) < 0) return "invalid";
+    if (np_ipv6_parse(input, strlen(input), address) < 0)
+    {
+        return "invalid";
+    }
     np_text_init(&t, out, sizeof(out));
     np_text_ipv6(&t, address);
     return out;
@@ -103,14 +114,13 @@ static void test_names(void)
     CHECK(np_name_normalize(label, 63, name) == 63);
     CHECK(np_name_normalize(label, 64, name) < 0);
 
-    static const char hosts[] =
-        "# comment\n"
-        "127.0.0.1 localhost\n"
-        "::1 localhost ip6-localhost\n"
-        "192.0.2.10   Files.Example.Test  files # trailing comment\n"
-        "bogus line here\n"
-        "2001:db8::10\tfiles.example.test\n"
-        "192.0.2.11 other.example.test";
+    static const char hosts[] = "# comment\n"
+                                "127.0.0.1 localhost\n"
+                                "::1 localhost ip6-localhost\n"
+                                "192.0.2.10   Files.Example.Test  files # trailing comment\n"
+                                "bogus line here\n"
+                                "2001:db8::10\tfiles.example.test\n"
+                                "192.0.2.11 other.example.test";
     struct np_address found[NP_ADDRESSES_MAX];
     CHECK(np_hosts_lookup(hosts, strlen(hosts), "localhost", 0, found, NP_ADDRESSES_MAX) == 2);
     CHECK(found[0].family == 4 && found[1].family == 6 && found[1].bytes[15] == 1);
@@ -123,15 +133,14 @@ static void test_names(void)
     CHECK(np_hosts_lookup(hosts, strlen(hosts), "comment", 0, found, NP_ADDRESSES_MAX) == 0);
     CHECK(np_hosts_lookup(hosts, strlen(hosts), "localhost", 0, found, 1) == 1);
 
-    static const char resolv[] =
-        "# generated\n; also a comment\n"
-        "nameserver 192.0.2.1\n"
-        "nameserver 2001:db8::53\n"
-        "nameserver not-an-address\n"
-        "search example.test\n"
-        "options ndots:1 timeout:3 attempts:4\n"
-        "nameserver 192.0.2.2\n"
-        "nameserver 192.0.2.3\n";
+    static const char resolv[] = "# generated\n; also a comment\n"
+                                 "nameserver 192.0.2.1\n"
+                                 "nameserver 2001:db8::53\n"
+                                 "nameserver not-an-address\n"
+                                 "search example.test\n"
+                                 "options ndots:1 timeout:3 attempts:4\n"
+                                 "nameserver 192.0.2.2\n"
+                                 "nameserver 192.0.2.3\n";
     struct np_resolv_conf conf;
     np_resolv_parse(resolv, strlen(resolv), &conf);
     CHECK(conf.count == 3 && conf.nameservers[0].family == 4 && conf.nameservers[1].family == 6);
@@ -143,20 +152,47 @@ static void test_names(void)
 
 /* ---- DNS ------------------------------------------------------------------- */
 
-struct dns_writer { uint8_t bytes[NP_DNS_MESSAGE_MAX]; size_t size; };
-static void w8(struct dns_writer *w, unsigned v) { w->bytes[w->size++] = (uint8_t)v; }
-static void w16(struct dns_writer *w, unsigned v) { w8(w, v >> 8); w8(w, v & 0xff); }
-static void w32(struct dns_writer *w, uint32_t v) { w16(w, v >> 16); w16(w, v & 0xffff); }
-static void wname(struct dns_writer *w, const char *name)
+struct dns_writer
 {
-    int n = np_dns_name_encode(name, w->bytes + w->size, sizeof(w->bytes) - w->size);
-    if (n > 0) w->size += (size_t)n;
+    uint8_t bytes[NP_DNS_MESSAGE_MAX];
+    size_t size;
+};
+
+static void w8(struct dns_writer* w, unsigned v)
+{
+    w->bytes[w->size++] = (uint8_t)v;
 }
 
-static void dns_header(struct dns_writer *w, unsigned id, unsigned flags, unsigned answers)
+static void w16(struct dns_writer* w, unsigned v)
+{
+    w8(w, v >> 8);
+    w8(w, v & 0xff);
+}
+
+static void w32(struct dns_writer* w, uint32_t v)
+{
+    w16(w, v >> 16);
+    w16(w, v & 0xffff);
+}
+
+static void wname(struct dns_writer* w, const char* name)
+{
+    int n = np_dns_name_encode(name, w->bytes + w->size, sizeof(w->bytes) - w->size);
+    if (n > 0)
+    {
+        w->size += (size_t)n;
+    }
+}
+
+static void dns_header(struct dns_writer* w, unsigned id, unsigned flags, unsigned answers)
 {
     w->size = 0;
-    w16(w, id); w16(w, flags); w16(w, 1); w16(w, answers); w16(w, 0); w16(w, 0);
+    w16(w, id);
+    w16(w, flags);
+    w16(w, 1);
+    w16(w, answers);
+    w16(w, 0);
+    w16(w, 0);
 }
 
 static void test_dns(void)
@@ -166,9 +202,14 @@ static void test_dns(void)
     int size = np_dns_query_build(0x1234, "Files.Example.Test", NP_DNS_A, query, sizeof(query));
     CHECK(size == 12 + 20 + 4);
     hex_of(query, (size_t)size, hex);
-    CHECK(!strcmp(hex, "123401000001000000000000"
-                       "0566696c6573076578616d706c650474657374"
-                       "00" "0001" "0001"));
+    CHECK(!strcmp(
+        hex,
+        "123401000001000000000000"
+        "0566696c6573076578616d706c650474657374"
+        "00"
+        "0001"
+        "0001"
+    ));
     CHECK(np_dns_query_build(1, "bad..name", NP_DNS_A, query, sizeof(query)) < 0);
     CHECK(np_dns_query_build(1, "files.example.test", NP_DNS_A, query, 30) < 0);
 
@@ -176,12 +217,26 @@ static void test_dns(void)
     struct dns_writer w;
     /* A reply with a compressed owner name and two addresses. */
     dns_header(&w, 0x1234, 0x8180, 2);
-    wname(&w, "files.example.test"); w16(&w, NP_DNS_A); w16(&w, 1);
-    w16(&w, 0xc00c); w16(&w, NP_DNS_A); w16(&w, 1); w32(&w, 300); w16(&w, 4); w32(&w, 0xc0000264);
-    w16(&w, 0xc00c); w16(&w, NP_DNS_A); w16(&w, 1); w32(&w, 60); w16(&w, 4); w32(&w, 0xc0000265);
+    wname(&w, "files.example.test");
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w16(&w, 0xc00c);
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w32(&w, 300);
+    w16(&w, 4);
+    w32(&w, 0xc0000264);
+    w16(&w, 0xc00c);
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w32(&w, 60);
+    w16(&w, 4);
+    w32(&w, 0xc0000265);
     np_dns_response_parse(w.bytes, w.size, 0x1234, "FILES.example.test.", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_OK && answer.count == 2 && answer.ttl == 60);
-    CHECK(answer.addresses[0].family == 4 && answer.addresses[0].bytes[3] == 100 && answer.addresses[1].bytes[3] == 101);
+    CHECK(
+        answer.addresses[0].family == 4 && answer.addresses[0].bytes[3] == 100 && answer.addresses[1].bytes[3] == 101
+    );
     /* Mismatches are ignored: wrong ID, a query (QR clear), another name or type. */
     np_dns_response_parse(w.bytes, w.size, 0x1235, "files.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_MISMATCH);
@@ -198,45 +253,90 @@ static void test_dns(void)
     CHECK(answer.status == NP_DNS_MALFORMED && answer.count == 0);
     /* Every single-byte truncation is refused or parsed, never overrun (ASan). */
     for (size_t cut = 0; cut < w.size; ++cut)
+    {
         np_dns_response_parse(w.bytes, cut, 0x1234, "files.example.test", NP_DNS_A, &answer);
+    }
 
     /* CNAME chain www -> alias -> files with AAAA at the end. */
     dns_header(&w, 7, 0x8180, 3);
-    wname(&w, "www.example.test"); w16(&w, NP_DNS_AAAA); w16(&w, 1);
+    wname(&w, "www.example.test");
+    w16(&w, NP_DNS_AAAA);
+    w16(&w, 1);
     size_t alias_at;
-    w16(&w, 0xc00c); w16(&w, NP_DNS_CNAME); w16(&w, 1); w32(&w, 120); w16(&w, 8);
-    alias_at = w.size; w8(&w, 5); w.bytes[w.size++] = 'a'; w.bytes[w.size++] = 'l'; w.bytes[w.size++] = 'i';
-    w.bytes[w.size++] = 'a'; w.bytes[w.size++] = 's'; w16(&w, 0xc010); /* alias + ".example.test" */
-    w16(&w, (unsigned)(0xc000 | alias_at)); w16(&w, NP_DNS_CNAME); w16(&w, 1); w32(&w, 90); w16(&w, 8);
-    size_t files_at = w.size; w8(&w, 5); memcpy(w.bytes + w.size, "files", 5); w.size += 5; w16(&w, 0xc010);
-    w16(&w, (unsigned)(0xc000 | files_at)); w16(&w, NP_DNS_AAAA); w16(&w, 1); w32(&w, 200); w16(&w, 16);
+    w16(&w, 0xc00c);
+    w16(&w, NP_DNS_CNAME);
+    w16(&w, 1);
+    w32(&w, 120);
+    w16(&w, 8);
+    alias_at = w.size;
+    w8(&w, 5);
+    w.bytes[w.size++] = 'a';
+    w.bytes[w.size++] = 'l';
+    w.bytes[w.size++] = 'i';
+    w.bytes[w.size++] = 'a';
+    w.bytes[w.size++] = 's';
+    w16(&w, 0xc010); /* alias + ".example.test" */
+    w16(&w, (unsigned)(0xc000 | alias_at));
+    w16(&w, NP_DNS_CNAME);
+    w16(&w, 1);
+    w32(&w, 90);
+    w16(&w, 8);
+    size_t files_at = w.size;
+    w8(&w, 5);
+    memcpy(w.bytes + w.size, "files", 5);
+    w.size += 5;
+    w16(&w, 0xc010);
+    w16(&w, (unsigned)(0xc000 | files_at));
+    w16(&w, NP_DNS_AAAA);
+    w16(&w, 1);
+    w32(&w, 200);
+    w16(&w, 16);
     static const uint8_t six[16] = {0x20, 0x01, 0x0d, 0xb8, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0};
-    memcpy(w.bytes + w.size, six, 16); w.size += 16;
+    memcpy(w.bytes + w.size, six, 16);
+    w.size += 16;
     np_dns_response_parse(w.bytes, w.size, 7, "www.example.test", NP_DNS_AAAA, &answer);
     CHECK(answer.status == NP_DNS_OK && answer.count == 1 && answer.addresses[0].family == 6);
     CHECK(!memcmp(answer.addresses[0].bytes, six, 16) && answer.ttl == 90);
     CHECK(!strcmp(answer.canonical, "files.example.test"));
     for (size_t cut = 0; cut < w.size; ++cut)
+    {
         np_dns_response_parse(w.bytes, cut, 7, "www.example.test", NP_DNS_AAAA, &answer);
+    }
 
     /* A CNAME loop is refused after eight links. */
     dns_header(&w, 8, 0x8180, 1);
-    wname(&w, "loop.example.test"); w16(&w, NP_DNS_A); w16(&w, 1);
-    w16(&w, 0xc00c); w16(&w, NP_DNS_CNAME); w16(&w, 1); w32(&w, 1); w16(&w, 2); w16(&w, 0xc00c);
+    wname(&w, "loop.example.test");
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w16(&w, 0xc00c);
+    w16(&w, NP_DNS_CNAME);
+    w16(&w, 1);
+    w32(&w, 1);
+    w16(&w, 2);
+    w16(&w, 0xc00c);
     np_dns_response_parse(w.bytes, w.size, 8, "loop.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_MALFORMED);
 
     /* Forward and self pointers are refused (no unbounded walks). */
     dns_header(&w, 9, 0x8180, 1);
-    wname(&w, "files.example.test"); w16(&w, NP_DNS_A); w16(&w, 1);
+    wname(&w, "files.example.test");
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
     size_t self = w.size;
-    w16(&w, (unsigned)(0xc000 | self)); w16(&w, NP_DNS_A); w16(&w, 1); w32(&w, 1); w16(&w, 4); w32(&w, 1);
+    w16(&w, (unsigned)(0xc000 | self));
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w32(&w, 1);
+    w16(&w, 4);
+    w32(&w, 1);
     np_dns_response_parse(w.bytes, w.size, 9, "files.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_MALFORMED);
 
     /* RCODEs, TC and NODATA. */
     dns_header(&w, 10, 0x8183, 0);
-    wname(&w, "missing.example.test"); w16(&w, NP_DNS_A); w16(&w, 1);
+    wname(&w, "missing.example.test");
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
     np_dns_response_parse(w.bytes, w.size, 10, "missing.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_NXDOMAIN && answer.rcode == 3);
     w.bytes[3] = 0x82;
@@ -250,8 +350,17 @@ static void test_dns(void)
     CHECK(answer.status == NP_DNS_TRUNCATED);
     /* An A record of the wrong size is malformed. */
     dns_header(&w, 11, 0x8180, 1);
-    wname(&w, "files.example.test"); w16(&w, NP_DNS_A); w16(&w, 1);
-    w16(&w, 0xc00c); w16(&w, NP_DNS_A); w16(&w, 1); w32(&w, 1); w16(&w, 3); w8(&w, 1); w8(&w, 2); w8(&w, 3);
+    wname(&w, "files.example.test");
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w16(&w, 0xc00c);
+    w16(&w, NP_DNS_A);
+    w16(&w, 1);
+    w32(&w, 1);
+    w16(&w, 3);
+    w8(&w, 1);
+    w8(&w, 2);
+    w8(&w, 3);
     np_dns_response_parse(w.bytes, w.size, 11, "files.example.test", NP_DNS_A, &answer);
     CHECK(answer.status == NP_DNS_MALFORMED);
 }
@@ -262,7 +371,7 @@ static const uint8_t client_mac[6] = {0x02, 0x11, 0x22, 0x33, 0x44, 0x55};
 static const uint8_t server_ip[4] = {192, 0, 2, 1};
 static const uint8_t offered_ip[4] = {192, 0, 2, 50};
 
-static size_t server_reply(uint8_t type, uint32_t xid, const uint8_t yiaddr[4], uint32_t lease, uint8_t *out)
+static size_t server_reply(uint8_t type, uint32_t xid, const uint8_t yiaddr[4], uint32_t lease, uint8_t* out)
 {
     struct np_dhcp_message m;
     memset(&m, 0, sizeof(m));
@@ -273,11 +382,18 @@ static size_t server_reply(uint8_t type, uint32_t xid, const uint8_t yiaddr[4], 
     memcpy(m.chaddr, client_mac, 6);
     m.has_server_id = 1;
     memcpy(m.server_id, server_ip, 4);
-    m.has_lease = 1; m.lease_s = lease;
-    m.has_mask = 1; m.mask[0] = m.mask[1] = m.mask[2] = 255;
-    m.router_count = 1; memcpy(m.routers[0], server_ip, 4);
-    m.dns_count = 2; memcpy(m.dns[0], server_ip, 4); m.dns[1][0] = 192; m.dns[1][3] = 53;
-    m.ntp_count = 1; memcpy(m.ntp[0], server_ip, 4);
+    m.has_lease = 1;
+    m.lease_s = lease;
+    m.has_mask = 1;
+    m.mask[0] = m.mask[1] = m.mask[2] = 255;
+    m.router_count = 1;
+    memcpy(m.routers[0], server_ip, 4);
+    m.dns_count = 2;
+    memcpy(m.dns[0], server_ip, 4);
+    m.dns[1][0] = 192;
+    m.dns[1][3] = 53;
+    m.ntp_count = 1;
+    memcpy(m.ntp[0], server_ip, 4);
     memcpy(m.domain, "example.test", 13);
     int size = np_dhcp_build_reply(&m, out, NP_DHCP_MESSAGE_MAX);
     return size < 0 ? 0 : (size_t)size;
@@ -317,7 +433,10 @@ static void test_dhcp_codec(void)
     broken[236] = 0;
     CHECK(np_dhcp_parse(broken, reply, &parsed) < 0);
     CHECK(np_dhcp_parse(bytes, 239, &parsed) < 0);
-    for (size_t cut = 240; cut < reply; ++cut) np_dhcp_parse(bytes, cut, &parsed);
+    for (size_t cut = 240; cut < reply; ++cut)
+    {
+        np_dhcp_parse(bytes, cut, &parsed);
+    }
     memcpy(broken, bytes, reply);
     broken[243] = 200; /* the server-identifier length runs past the end */
     CHECK(np_dhcp_parse(broken, 250, &parsed) < 0);
@@ -326,9 +445,13 @@ static void test_dhcp_codec(void)
      * a repeated router option concatenates (RFC 3396). */
     uint8_t over[NP_DHCP_MESSAGE_MAX];
     memset(over, 0, sizeof(over));
-    over[0] = 2; over[1] = 1; over[2] = 6; over[7] = 9;
+    over[0] = 2;
+    over[1] = 1;
+    over[2] = 6;
+    over[7] = 9;
     memcpy(over + 236, (const uint8_t[]){99, 130, 83, 99}, 4);
-    static const uint8_t main_options[] = {53, 1, 5, 52, 1, 3, 6, 4, 192, 0, 2, 1, 3, 4, 192, 0, 2, 1, 3, 4, 192, 0, 2, 254, 255};
+    static const uint8_t main_options[] = {53, 1,   5, 52, 1, 3, 6, 4,   192, 0, 2,   1,  3,
+                                           4,  192, 0, 2,  1, 3, 4, 192, 0,   2, 254, 255};
     memcpy(over + 240, main_options, sizeof(main_options));
     static const uint8_t file_options[] = {6, 4, 192, 0, 2, 2, 51, 4, 0, 0, 0, 60, 255};
     memcpy(over + 108, file_options, sizeof(file_options));
@@ -378,7 +501,9 @@ static void test_dhcp_client(void)
     now += 100;
     CHECK(np_dhcp_client_receive(&c, now, reply, size, &out) == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_REQUESTING);
     CHECK(np_dhcp_parse(out.bytes, out.size, &m) == 0 && m.type == NP_DHCP_REQUEST && m.xid == xid);
-    CHECK(m.has_requested && !memcmp(m.requested, offered_ip, 4) && m.has_server_id && !memcmp(m.server_id, server_ip, 4));
+    CHECK(
+        m.has_requested && !memcmp(m.requested, offered_ip, 4) && m.has_server_id && !memcmp(m.server_id, server_ip, 4)
+    );
     CHECK(out.destination[0] == 255);
     uint64_t requested_at = now;
     /* A NAK from another server than the selected one is ignored. */
@@ -400,7 +525,9 @@ static void test_dhcp_client(void)
     CHECK(np_dhcp_client_poll(&c, requested_at + 49999, &out) == NP_DHCP_EVENT_NONE);
     now = requested_at + 50000;
     CHECK(np_dhcp_client_poll(&c, now, &out) == NP_DHCP_EVENT_SEND && c.state == NP_DHCP_RENEWING);
-    CHECK(np_dhcp_parse(out.bytes, out.size, &m) == 0 && m.type == NP_DHCP_REQUEST && !m.has_requested && !m.has_server_id);
+    CHECK(
+        np_dhcp_parse(out.bytes, out.size, &m) == 0 && m.type == NP_DHCP_REQUEST && !m.has_requested && !m.has_server_id
+    );
     CHECK(!memcmp(m.ciaddr, offered_ip, 4) && !memcmp(out.destination, server_ip, 4) && m.flags == 0);
     /* Next renewal transmission: half of the 37 s until T2, floored at the remainder (37 s < 60 s). */
     CHECK(np_dhcp_client_wait_ms(&c, now) == 37000);
@@ -431,10 +558,17 @@ static void test_dhcp_client(void)
     now = 0;
     unsigned sent = 0;
     enum np_dhcp_event event;
-    for (int i = 0; i < 20; ++i) {
+    for (int i = 0; i < 20; ++i)
+    {
         event = np_dhcp_client_poll(&c, now, &out);
-        if (event == NP_DHCP_EVENT_SEND) ++sent;
-        if (event == NP_DHCP_EVENT_FAILED) break;
+        if (event == NP_DHCP_EVENT_SEND)
+        {
+            ++sent;
+        }
+        if (event == NP_DHCP_EVENT_FAILED)
+        {
+            break;
+        }
         now += np_dhcp_client_wait_ms(&c, now);
     }
     CHECK(event == NP_DHCP_EVENT_FAILED && sent == 3 && c.state == NP_DHCP_FAILED);
@@ -489,7 +623,8 @@ static void test_ntp(void)
     response[1] = 1;
     memcpy(response + 12, "GPS", 3);
     uint64_t sent = np_ntp_from_unix(1000, 0);
-    for (unsigned i = 0; i < 8; ++i) {
+    for (unsigned i = 0; i < 8; ++i)
+    {
         response[24 + i] = (uint8_t)(sent >> (56 - 8 * i));
         response[32 + i] = response[40 + i] = (uint8_t)(t2 >> (56 - 8 * i));
     }
@@ -522,28 +657,40 @@ static void test_ntp(void)
 
 /* ---- HTTP ------------------------------------------------------------------ */
 
-struct body { uint8_t bytes[256]; size_t size; };
-static void collect(void *context, const uint8_t *bytes, size_t size)
+struct body
 {
-    struct body *b = context;
-    if (size > sizeof(b->bytes) - b->size) size = sizeof(b->bytes) - b->size;
+    uint8_t bytes[256];
+    size_t size;
+};
+
+static void collect(void* context, const uint8_t* bytes, size_t size)
+{
+    struct body* b = context;
+    if (size > sizeof(b->bytes) - b->size)
+    {
+        size = sizeof(b->bytes) - b->size;
+    }
     memcpy(b->bytes + b->size, bytes, size);
     b->size += size;
 }
 
 /* Feeds `text` in pieces of `step` bytes (0: all at once). */
-static enum np_http_status feed(const char *text, size_t step, struct np_http_parser *p, struct body *b, int close)
+static enum np_http_status feed(const char* text, size_t step, struct np_http_parser* p, struct body* b, int close)
 {
     size_t size = strlen(text), at = 0;
     enum np_http_status status = NP_HTTP_MORE;
     memset(b, 0, sizeof(*b));
     np_http_parser_init(p, collect, b);
-    while (at < size && status == NP_HTTP_MORE) {
+    while (at < size && status == NP_HTTP_MORE)
+    {
         size_t take = step && step < size - at ? step : size - at;
-        status = np_http_feed(p, (const uint8_t *)text + at, take);
+        status = np_http_feed(p, (const uint8_t*)text + at, take);
         at += take;
     }
-    if (status == NP_HTTP_MORE && close) status = np_http_finish(p);
+    if (status == NP_HTTP_MORE && close)
+    {
+        status = np_http_finish(p);
+    }
     return status;
 }
 
@@ -554,11 +701,16 @@ static void test_http(void)
     CHECK(np_url_parse("http://files.example.test/payload.bin", &url) == 0);
     CHECK(!strcmp(url.host, "files.example.test") && url.port == 80 && !strcmp(url.path, "/payload.bin"));
     CHECK(np_http_request_build(&url, request, sizeof(request)) > 0);
-    CHECK(!strcmp(request, "GET /payload.bin HTTP/1.1\r\nHost: files.example.test\r\n"
-                           "User-Agent: ObfuscationOS-fetch/1\r\nAccept: */*\r\nConnection: close\r\n\r\n"));
+    CHECK(!strcmp(
+        request,
+        "GET /payload.bin HTTP/1.1\r\nHost: files.example.test\r\n"
+        "User-Agent: ObfuscationOS-fetch/1\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    ));
     CHECK(np_url_parse("http://[2001:db8:1::100]:8080", &url) == 0 && url.host_is_ipv6 && url.port == 8080);
     CHECK(!strcmp(url.host, "2001:db8:1::100") && !strcmp(url.path, "/"));
-    CHECK(np_http_request_build(&url, request, sizeof(request)) > 0 && strstr(request, "Host: [2001:db8:1::100]:8080\r\n"));
+    CHECK(
+        np_http_request_build(&url, request, sizeof(request)) > 0 && strstr(request, "Host: [2001:db8:1::100]:8080\r\n")
+    );
     CHECK(np_url_parse("http://192.0.2.100?x=1#frag", &url) == 0 && !strcmp(url.path, "/?x=1"));
     CHECK(np_url_parse("https://example.test/", &url) < 0);
     CHECK(np_url_parse("http://exa mple.test/", &url) < 0);
@@ -571,19 +723,24 @@ static void test_http(void)
     struct np_http_parser p;
     struct body b;
     static const char simple[] = "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-Other:  value \r\n\r\nhelloTRAILING";
-    for (size_t step = 0; step < 8; ++step) {
+    for (size_t step = 0; step < 8; ++step)
+    {
         CHECK(feed(simple, step, &p, &b, 0) == NP_HTTP_DONE);
         CHECK(p.status == 200 && !strcmp(p.reason, "OK") && b.size == 5 && !memcmp(b.bytes, "hello", 5));
     }
     static const char chunked[] = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nContent-Length: 99\r\n\r\n"
                                   "4;ext=1\r\nWiki\r\n5\r\npedia\r\nE\r\n in\r\n\r\nchunks.\r\n0\r\nTrailer: x\r\n\r\n";
-    for (size_t step = 0; step < 8; ++step) {
+    for (size_t step = 0; step < 8; ++step)
+    {
         CHECK(feed(chunked, step, &p, &b, 0) == NP_HTTP_DONE);
         CHECK(b.size == 23 && !memcmp(b.bytes, "Wikipedia in\r\n\r\nchunks.", 23));
     }
     CHECK(feed("HTTP/1.0 200 OK\r\n\r\nuntil close", 3, &p, &b, 1) == NP_HTTP_DONE && b.size == 11);
-    CHECK(feed("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 1, &p, &b, 0) ==
-          NP_HTTP_DONE && p.status == 404);
+    CHECK(
+        feed("HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 404 Not Found\r\nContent-Length: 0\r\n\r\n", 1, &p, &b, 0)
+            == NP_HTTP_DONE
+        && p.status == 404
+    );
     CHECK(feed("HTTP/1.1 204 No Content\r\n\r\n", 0, &p, &b, 0) == NP_HTTP_DONE && p.status == 204);
     CHECK(feed("HTTP/1.1 200 OK\nContent-Length: 2\n\nok", 0, &p, &b, 0) == NP_HTTP_DONE && b.size == 2);
     CHECK(feed("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort", 0, &p, &b, 1) == NP_HTTP_ERROR);
@@ -593,24 +750,33 @@ static void test_http(void)
     CHECK(feed("HTTP/1.1 200 OK\r\nBad Header: x\r\n\r\n", 0, &p, &b, 0) == NP_HTTP_ERROR);
     CHECK(feed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nZ\r\n", 0, &p, &b, 0) == NP_HTTP_ERROR);
     CHECK(feed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nabX\r\n", 0, &p, &b, 0) == NP_HTTP_ERROR);
-    CHECK(feed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffff\r\n", 0, &p, &b, 0) == NP_HTTP_ERROR);
+    CHECK(
+        feed("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nfffffffffffffffff\r\n", 0, &p, &b, 0)
+        == NP_HTTP_ERROR
+    );
     CHECK(feed("HTTP/2 200 OK\r\n\r\n", 0, &p, &b, 0) == NP_HTTP_ERROR);
     CHECK(feed("HTTP/1.1 20 OK\r\n\r\n", 0, &p, &b, 0) == NP_HTTP_ERROR);
     static char huge[NP_HTTP_HEADER_BYTES_MAX + 64];
     strcpy(huge, "HTTP/1.1 200 OK\r\n");
-    while (strlen(huge) < NP_HTTP_HEADER_BYTES_MAX) strcat(huge, "X-Fill: 0123456789abcdef0123456789\r\n");
+    while (strlen(huge) < NP_HTTP_HEADER_BYTES_MAX)
+    {
+        strcat(huge, "X-Fill: 0123456789abcdef0123456789\r\n");
+    }
     CHECK(feed(huge, 0, &p, &b, 0) == NP_HTTP_ERROR);
 }
 
 /* ---- SHA-256 --------------------------------------------------------------- */
 
-static const char *sha_hex(const void *bytes, size_t size, size_t repeat)
+static const char* sha_hex(const void* bytes, size_t size, size_t repeat)
 {
     static char out[65];
     struct np_sha256 h;
     uint8_t digest[32];
     np_sha256_init(&h);
-    for (size_t i = 0; i < repeat; ++i) np_sha256_update(&h, bytes, size);
+    for (size_t i = 0; i < repeat; ++i)
+    {
+        np_sha256_update(&h, bytes, size);
+    }
     np_sha256_final(&h, digest);
     hex_of(digest, 32, out);
     return out;
@@ -620,8 +786,10 @@ static void test_sha256(void)
 {
     CHECK(!strcmp(sha_hex("", 0, 1), "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
     CHECK(!strcmp(sha_hex("abc", 3, 1), "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    CHECK(!strcmp(sha_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56, 1),
-                  "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    CHECK(!strcmp(
+        sha_hex("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56, 1),
+        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"
+    ));
     CHECK(!strcmp(sha_hex("a", 1, 1000000), "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
 }
 

@@ -1,6 +1,7 @@
 #ifndef _SYS_WAIT_H
 #define _SYS_WAIT_H
 #include <ok/uapi/job_control.h>
+
 #include <sys/types.h>
 #define WNOHANG OK_WNOHANG
 #define WUNTRACED OK_WUNTRACED
@@ -14,5 +15,5 @@
 #define WIFSTOPPED(status) (((status) & 0xff) == 0x7f)
 #define WSTOPSIG(status) (((status) >> 8) & 0xff)
 #define WIFCONTINUED(status) ((status) == 0xffff)
-pid_t waitpid(pid_t pid, int *status, int options);
+pid_t waitpid(pid_t pid, int* status, int options);
 #endif

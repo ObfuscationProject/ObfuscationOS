@@ -1,4 +1,5 @@
 #include "external_module.hpp"
+
 #include "notes_save.hpp"
 #include "ok/gui/paint.hpp"
 
@@ -31,9 +32,10 @@ constexpr u32 system_dock_tile_height = 30;
 constexpr u32 system_dock_tile_gap = 4;
 constexpr u32 system_dock_tile_left = 14;
 
-template <usize Capacity> bool has_symbol(const StaticVector<ModuleSymbol, Capacity> &symbols, std::string_view name)
+template <usize Capacity>
+bool has_symbol(const StaticVector<ModuleSymbol, Capacity>& symbols, std::string_view name)
 {
-    for (const auto &symbol : symbols)
+    for (const auto& symbol : symbols)
     {
         if (symbol.name.view() == name)
         {
@@ -43,9 +45,9 @@ template <usize Capacity> bool has_symbol(const StaticVector<ModuleSymbol, Capac
     return false;
 }
 
-bool has_parameter(const ModuleImageInfo &image, std::string_view name, std::string_view value)
+bool has_parameter(const ModuleImageInfo& image, std::string_view name, std::string_view value)
 {
-    for (const auto &parameter : image.parameters)
+    for (const auto& parameter : image.parameters)
     {
         if (parameter.name.view() == name && parameter.value.view() == value)
         {
@@ -55,7 +57,8 @@ bool has_parameter(const ModuleImageInfo &image, std::string_view name, std::str
     return false;
 }
 
-template <usize Capacity> Status append_decimal(FixedString<Capacity> &out, u64 value)
+template <usize Capacity>
+Status append_decimal(FixedString<Capacity>& out, u64 value)
 {
     constexpr u64 powers[] = {
         10'000'000'000'000'000'000ull,
@@ -100,7 +103,8 @@ template <usize Capacity> Status append_decimal(FixedString<Capacity> &out, u64 
     return Status::success();
 }
 
-template <usize Capacity> Status assign_metric(FixedString<Capacity> &out, std::string_view label, u64 value)
+template <usize Capacity>
+Status assign_metric(FixedString<Capacity>& out, std::string_view label, u64 value)
 {
     out.clear();
     if (auto status = out.append(label); !status.ok())
@@ -137,18 +141,18 @@ std::string_view process_state_label(sched::ProcessState state)
 {
     switch (state)
     {
-    case sched::ProcessState::created:
-        return "New";
-    case sched::ProcessState::runnable:
-        return "Ready";
-    case sched::ProcessState::running:
-        return "Running";
-    case sched::ProcessState::blocked:
-        return "Waiting";
-    case sched::ProcessState::zombie:
-        return "Zombie";
-    case sched::ProcessState::exited:
-        return "Exited";
+        case sched::ProcessState::created:
+            return "New";
+        case sched::ProcessState::runnable:
+            return "Ready";
+        case sched::ProcessState::running:
+            return "Running";
+        case sched::ProcessState::blocked:
+            return "Waiting";
+        case sched::ProcessState::zombie:
+            return "Zombie";
+        case sched::ProcessState::exited:
+            return "Exited";
     }
     return "Unknown";
 }
@@ -159,11 +163,15 @@ Result<FixedString<96>> app_path(std::string_view directory, std::string_view na
     if (!name.empty() && name.front() == '/')
     {
         if (auto status = path.assign(name); !status.ok())
+        {
             return status;
+        }
         return path;
     }
     if (auto status = path.assign(directory); !status.ok())
+    {
         return status;
+    }
     if (name == "..")
     {
         auto parent = directory;
@@ -172,12 +180,20 @@ Result<FixedString<96>> app_path(std::string_view directory, std::string_view na
         return path;
     }
     if (name.empty() || name == ".")
+    {
         return path;
+    }
     if (directory != "/")
+    {
         if (auto status = path.append('/'); !status.ok())
+        {
             return status;
+        }
+    }
     if (auto status = path.append(name); !status.ok())
+    {
         return status;
+    }
     return path;
 }
 
@@ -204,8 +220,8 @@ u32 accent_for(std::string_view value)
 
 [[nodiscard]] bool rect_contains(gui::Rect rect, i32 x, i32 y)
 {
-    return x >= rect.x && y >= rect.y && x < rect.x + static_cast<i32>(rect.width) &&
-           y < rect.y + static_cast<i32>(rect.height);
+    return x >= rect.x && y >= rect.y && x < rect.x + static_cast<i32>(rect.width)
+           && y < rect.y + static_cast<i32>(rect.height);
 }
 
 [[nodiscard]] gui::Rect greeter_card_bounds(u32 width, u32 height)
@@ -215,53 +231,65 @@ u32 accent_for(std::string_view value)
                                 : (width > greeter_card_margin ? width - greeter_card_margin : width);
     const auto card_height =
         height > greeter_card_height + 8 ? greeter_card_height : (height > 8 ? height - 8 : height);
-    return gui::Rect{.x = static_cast<i32>(width > card_width ? (width - card_width) / 2 : 0),
-                     .y = static_cast<i32>(height > card_height ? (height - card_height) / 2 : 0),
-                     .width = card_width,
-                     .height = card_height};
+    return gui::Rect{
+        .x = static_cast<i32>(width > card_width ? (width - card_width) / 2 : 0),
+        .y = static_cast<i32>(height > card_height ? (height - card_height) / 2 : 0),
+        .width = card_width,
+        .height = card_height
+    };
 }
 
 [[nodiscard]] gui::Rect greeter_dropdown_bounds(gui::Rect card)
 {
-    return gui::Rect{.x = card.x + 96,
-                     .y = card.y + 72,
-                     .width = card.width > 120 ? card.width - 120 : card.width,
-                     .height = greeter_dropdown_height};
+    return gui::Rect{
+        .x = card.x + 96,
+        .y = card.y + 72,
+        .width = card.width > 120 ? card.width - 120 : card.width,
+        .height = greeter_dropdown_height
+    };
 }
 
 [[nodiscard]] gui::Rect greeter_dropdown_option_bounds(gui::Rect card, usize index)
 {
     const auto field = greeter_dropdown_bounds(card);
-    return gui::Rect{.x = field.x,
-                     .y = field.y + static_cast<i32>(field.height + index * greeter_dropdown_option_height),
-                     .width = field.width,
-                     .height = greeter_dropdown_option_height};
+    return gui::Rect{
+        .x = field.x,
+        .y = field.y + static_cast<i32>(field.height + index * greeter_dropdown_option_height),
+        .width = field.width,
+        .height = greeter_dropdown_option_height
+    };
 }
 
 [[nodiscard]] gui::Rect greeter_dropdown_menu_bounds(gui::Rect card)
 {
     const auto field = greeter_dropdown_bounds(card);
-    return gui::Rect{.x = field.x,
-                     .y = field.y + static_cast<i32>(field.height),
-                     .width = field.width,
-                     .height = greeter_dropdown_option_height * 2};
+    return gui::Rect{
+        .x = field.x,
+        .y = field.y + static_cast<i32>(field.height),
+        .width = field.width,
+        .height = greeter_dropdown_option_height * 2
+    };
 }
 
 [[nodiscard]] gui::Rect greeter_login_bounds(gui::Rect card)
 {
-    return gui::Rect{.x = card.x + 24,
-                     .y = card.y + 138,
-                     .width = card.width > 48 ? card.width - 48 : card.width,
-                     .height = greeter_login_height};
+    return gui::Rect{
+        .x = card.x + 24,
+        .y = card.y + 138,
+        .width = card.width > 48 ? card.width - 48 : card.width,
+        .height = greeter_login_height
+    };
 }
 
 [[nodiscard]] gui::Rect system_dock_bounds(u32 width, u32 height)
 {
     const auto dock_height = height > system_dock_height ? system_dock_height : height / 4;
-    return gui::Rect{.x = 0,
-                     .y = static_cast<i32>(height > dock_height ? height - dock_height : 0),
-                     .width = width,
-                     .height = dock_height};
+    return gui::Rect{
+        .x = 0,
+        .y = static_cast<i32>(height > dock_height ? height - dock_height : 0),
+        .width = width,
+        .height = dock_height
+    };
 }
 
 [[nodiscard]] gui::Rect system_dock_tile_bounds(gui::Rect dock, usize index)
@@ -269,8 +297,8 @@ u32 accent_for(std::string_view value)
     const auto x =
         dock.x + static_cast<i32>(system_dock_tile_left + index * (system_dock_tile_width + system_dock_tile_gap));
     const auto y =
-        dock.y +
-        static_cast<i32>(dock.height > system_dock_tile_height ? (dock.height - system_dock_tile_height) / 2 : 0);
+        dock.y
+        + static_cast<i32>(dock.height > system_dock_tile_height ? (dock.height - system_dock_tile_height) / 2 : 0);
     return gui::Rect{.x = x, .y = y, .width = system_dock_tile_width, .height = system_dock_tile_height};
 }
 
@@ -309,7 +337,7 @@ gui::Rect fit_bounds(gui::Rect bounds, gui::Rect desktop)
 
 } // namespace
 
-Status ExternalGuiDesktopModule::configure_from_image(std::string_view path, const ModuleImageInfo &image)
+Status ExternalGuiDesktopModule::configure_from_image(std::string_view path, const ModuleImageInfo& image)
 {
     if (image.format != ModuleImageFormat::okmod)
     {
@@ -319,8 +347,8 @@ Status ExternalGuiDesktopModule::configure_from_image(std::string_view path, con
     {
         return Status::unsupported("external GUI module requires entry:oop and class:desktop");
     }
-    if (!has_symbol(image.imports, gui::gui_service_id) || !has_symbol(image.imports, gui::gui_desktop_service_id) ||
-        image.exports.empty())
+    if (!has_symbol(image.imports, gui::gui_service_id) || !has_symbol(image.imports, gui::gui_desktop_service_id)
+        || image.exports.empty())
     {
         return Status::invalid_argument("external GUI module metadata is incomplete");
     }
@@ -347,7 +375,7 @@ Status ExternalGuiDesktopModule::configure_from_image(std::string_view path, con
         return status;
     }
     exported_services_[0] = service_id_.view();
-    for (const auto &parameter : image.parameters)
+    for (const auto& parameter : image.parameters)
     {
         if (auto status = assign_parameter(parameter.name.view(), parameter.value.view()); !status.ok())
         {
@@ -391,22 +419,25 @@ ModuleManifest ExternalGuiDesktopModule::manifest() const
         .execution = ModuleExecution::inline_core,
         .init_priority = 85,
         .threading = ModuleThreading::single_threaded,
-        .capability_mask = module_capability_bit(ModuleCapability::exports_services) |
-                           module_capability_bit(ModuleCapability::requires_services) |
-                           module_capability_bit(ModuleCapability::handles_gui),
+        .capability_mask = module_capability_bit(ModuleCapability::exports_services)
+                           | module_capability_bit(ModuleCapability::requires_services)
+                           | module_capability_bit(ModuleCapability::handles_gui),
         .restart_policy = ModuleRestartPolicy::manual,
-        .resources =
-            ModuleResourceBudget{
-                .max_threads = 1, .max_services = exported_services_.size(), .max_memory_pages = 1, .max_handles = 2},
+        .resources = ModuleResourceBudget{
+            .max_threads = 1,
+            .max_services = exported_services_.size(),
+            .max_memory_pages = 1,
+            .max_handles = 2
+        },
     };
 }
 
-void *ExternalGuiDesktopModule::service(std::string_view service_id)
+void* ExternalGuiDesktopModule::service(std::string_view service_id)
 {
     return service_id == service_id_.view() ? this : nullptr;
 }
 
-Status ExternalGuiDesktopModule::start(ServiceRegistry &services)
+Status ExternalGuiDesktopModule::start(ServiceRegistry& services)
 {
     if (!configured_)
     {
@@ -434,16 +465,23 @@ Status ExternalGuiDesktopModule::start(ServiceRegistry &services)
 
 Status ExternalGuiDesktopModule::shutdown_preflight() const
 {
-    if (!configured_ || name_.view() != "system-gui" || service_id_.view() != "gui.system-desktop" ||
-        load_path_.view() != "/boot/modules/system-gui.okmod")
+    if (!configured_ || name_.view() != "system-gui" || service_id_.view() != "gui.system-desktop"
+        || load_path_.view() != "/boot/modules/system-gui.okmod")
+    {
         return Status::unsupported("shutdown desktop module identity is not qualified");
+    }
     if (desktop_state_ == ExternalGuiDesktopState::stopped)
-        return !dashboard_surface_ && !compositor_ && !desktop_ ? Status{} :
-            Status::unsupported("stopped shutdown desktop retains an unexpected window owner");
-    if ((desktop_state_ != ExternalGuiDesktopState::greeter && desktop_state_ != ExternalGuiDesktopState::desktop) ||
-        !dashboard_surface_ || !compositor_ || !desktop_ || compositor_->state() != gui::GuiState::running ||
-        !compositor_->surface_info(dashboard_surface_))
+    {
+        return !dashboard_surface_ && !compositor_ && !desktop_
+                   ? Status{}
+                   : Status::unsupported("stopped shutdown desktop retains an unexpected window owner");
+    }
+    if ((desktop_state_ != ExternalGuiDesktopState::greeter && desktop_state_ != ExternalGuiDesktopState::desktop)
+        || !dashboard_surface_ || !compositor_ || !desktop_ || compositor_->state() != gui::GuiState::running
+        || !compositor_->surface_info(dashboard_surface_))
+    {
         return Status::unsupported("shutdown desktop window owner is not qualified");
+    }
     return {};
 }
 
@@ -451,7 +489,10 @@ Status ExternalGuiDesktopModule::stop()
 {
     if (compositor_ != nullptr && compositor_->state() == gui::GuiState::running)
     {
-        if (auto status = compositor_->set_shell_mode(gui::GuiShellMode::kernel_shell); !status) return status;
+        if (auto status = compositor_->set_shell_mode(gui::GuiShellMode::kernel_shell); !status)
+        {
+            return status;
+        }
     }
     if (desktop_ != nullptr && dashboard_surface_ != 0)
     {
@@ -481,11 +522,12 @@ Status ExternalGuiDesktopModule::refresh()
     }
     if (dashboard_surface_ == 0)
     {
-        return open_shell_surface(desktop_state_ == ExternalGuiDesktopState::greeter
-                                      ? title_.view()
-                                      : std::string_view{"ObfuscationOS Desktop"},
-                                  desktop_state_ == ExternalGuiDesktopState::greeter ? gui::GuiShellMode::system_greeter
-                                                                                     : gui::GuiShellMode::system_shell);
+        return open_shell_surface(
+            desktop_state_ == ExternalGuiDesktopState::greeter ? title_.view()
+                                                               : std::string_view{"ObfuscationOS Desktop"},
+            desktop_state_ == ExternalGuiDesktopState::greeter ? gui::GuiShellMode::system_greeter
+                                                               : gui::GuiShellMode::system_shell
+        );
     }
     auto status = desktop_state_ == ExternalGuiDesktopState::greeter ? render_greeter() : render_desktop_shell();
     if (status.code() == StatusCode::not_found)
@@ -581,8 +623,8 @@ Result<ExternalGuiDockApp> ExternalGuiDesktopModule::dock_launcher_at(i32 x, i32
         return info.status();
     }
     const auto bounds = info.value().bounds;
-    if (x < bounds.x || y < bounds.y || x >= bounds.x + static_cast<i32>(bounds.width) ||
-        y >= bounds.y + static_cast<i32>(bounds.height))
+    if (x < bounds.x || y < bounds.y || x >= bounds.x + static_cast<i32>(bounds.width)
+        || y >= bounds.y + static_cast<i32>(bounds.height))
     {
         return Status::not_found("system shell dock miss");
     }
@@ -618,7 +660,9 @@ Result<ExternalGuiDockApp> ExternalGuiDesktopModule::dock_launcher_at(i32 x, i32
         return ExternalGuiDockApp::about;
     }
     if (rect_contains(system_dock_tile_bounds(dock, 5), point_x, point_y))
+    {
         return ExternalGuiDockApp::files;
+    }
     return Status::not_found("system shell dock launcher miss");
 }
 
@@ -686,11 +730,13 @@ Status ExternalGuiDesktopModule::open_shell_surface(std::string_view title, gui:
         dashboard_surface_ = 0;
     }
 
-    auto surface = desktop_->open_window(gui::DesktopWindowRequest{
-        .bounds = desktop.value(),
-        .title = title,
-        .app = gui::TaskbarApp::none,
-    });
+    auto surface = desktop_->open_window(
+        gui::DesktopWindowRequest{
+            .bounds = desktop.value(),
+            .title = title,
+            .app = gui::TaskbarApp::none,
+        }
+    );
     if (!surface)
     {
         return surface.status();
@@ -706,7 +752,9 @@ Status ExternalGuiDesktopModule::open_shell_surface(std::string_view title, gui:
 Status ExternalGuiDesktopModule::render_greeter()
 {
     if (dashboard_surface_ == 0)
+    {
         return Status::not_initialized("greeter is not open");
+    }
     auto info = compositor_->surface_info(dashboard_surface_);
     if (!info)
     {
@@ -756,14 +804,19 @@ Status ExternalGuiDesktopModule::render_greeter()
     }
     p.text(140, static_cast<i32>(height) - 20, "A quiet place to build.", muted, canvas);
     if (!p.status().ok())
+    {
         return p.status();
+    }
     ++render_count_;
     return compositor_->present();
 }
+
 Status ExternalGuiDesktopModule::render_desktop_shell()
 {
     if (dashboard_surface_ == 0)
+    {
         return Status::not_initialized("desktop is not open");
+    }
     auto info = compositor_->surface_info(dashboard_surface_);
     if (!info)
     {
@@ -807,11 +860,14 @@ Status ExternalGuiDesktopModule::render_desktop_shell()
         p.text(tile.x + 20, tile.y + 11, labels[i], text, subtle, tile.width - 20);
     }
     if (!p.status().ok())
+    {
         return p.status();
+    }
     ++render_count_;
     return compositor_->present();
 }
-Status ExternalGuiAppModule::configure_from_image(std::string_view path, const ModuleImageInfo &image)
+
+Status ExternalGuiAppModule::configure_from_image(std::string_view path, const ModuleImageInfo& image)
 {
     if (image.format != ModuleImageFormat::okmod)
     {
@@ -821,8 +877,8 @@ Status ExternalGuiAppModule::configure_from_image(std::string_view path, const M
     {
         return Status::unsupported("external GUI app requires entry:oop and class:app");
     }
-    if (!has_symbol(image.imports, gui::gui_service_id) || !has_symbol(image.imports, gui::gui_desktop_service_id) ||
-        image.exports.empty())
+    if (!has_symbol(image.imports, gui::gui_service_id) || !has_symbol(image.imports, gui::gui_desktop_service_id)
+        || image.exports.empty())
     {
         return Status::invalid_argument("external GUI app metadata is incomplete");
     }
@@ -878,7 +934,7 @@ Status ExternalGuiAppModule::configure_from_image(std::string_view path, const M
     line3_.clear();
     bounds_ = gui::Rect{.x = 72, .y = 64, .width = 330, .height = 154};
     accent_ = dashboard_warm;
-    for (const auto &parameter : image.parameters)
+    for (const auto& parameter : image.parameters)
     {
         if (auto status = assign_parameter(parameter.name.view(), parameter.value.view()); !status.ok())
         {
@@ -892,11 +948,20 @@ Status ExternalGuiAppModule::configure_from_image(std::string_view path, const M
     return Status::success();
 }
 
-Status ExternalGuiAppModule::configure_from_elf(std::string_view app_id, std::string_view path, std::string_view title,
-                                                std::string_view subtitle, std::string_view body,
-                                                std::string_view command, std::string_view line1,
-                                                std::string_view line2, std::string_view line3, gui::Rect bounds,
-                                                std::string_view accent, sched::ProcessId process_id)
+Status ExternalGuiAppModule::configure_from_elf(
+    std::string_view app_id,
+    std::string_view path,
+    std::string_view title,
+    std::string_view subtitle,
+    std::string_view body,
+    std::string_view command,
+    std::string_view line1,
+    std::string_view line2,
+    std::string_view line3,
+    gui::Rect bounds,
+    std::string_view accent,
+    sched::ProcessId process_id
+)
 {
     if (app_id.empty() || path.empty() || process_id == 0)
     {
@@ -958,9 +1023,13 @@ Status ExternalGuiAppModule::configure_from_elf(std::string_view app_id, std::st
     bounds_ = bounds;
     accent_ = accent_for(accent);
     if (app_id == "tasks")
+    {
         static_cast<void>(status_line_.assign("J/K scroll process list"));
+    }
     if (app_id == "files")
+    {
         static_cast<void>(status_line_.assign("N file  F folder  R rename  D remove  Enter opens"));
+    }
     process_id_ = process_id;
     configured_ = true;
     app_state_ = ExternalGuiAppState::stopped;
@@ -1049,22 +1118,25 @@ ModuleManifest ExternalGuiAppModule::manifest() const
         .execution = ModuleExecution::inline_core,
         .init_priority = 90,
         .threading = ModuleThreading::single_threaded,
-        .capability_mask = module_capability_bit(ModuleCapability::exports_services) |
-                           module_capability_bit(ModuleCapability::requires_services) |
-                           module_capability_bit(ModuleCapability::handles_gui),
+        .capability_mask = module_capability_bit(ModuleCapability::exports_services)
+                           | module_capability_bit(ModuleCapability::requires_services)
+                           | module_capability_bit(ModuleCapability::handles_gui),
         .restart_policy = ModuleRestartPolicy::manual,
-        .resources =
-            ModuleResourceBudget{
-                .max_threads = 1, .max_services = exported_services_.size(), .max_memory_pages = 1, .max_handles = 2},
+        .resources = ModuleResourceBudget{
+            .max_threads = 1,
+            .max_services = exported_services_.size(),
+            .max_memory_pages = 1,
+            .max_handles = 2
+        },
     };
 }
 
-void *ExternalGuiAppModule::service(std::string_view service_id)
+void* ExternalGuiAppModule::service(std::string_view service_id)
 {
     return service_id == service_id_.view() ? this : nullptr;
 }
 
-Status ExternalGuiAppModule::start(ServiceRegistry &services)
+Status ExternalGuiAppModule::start(ServiceRegistry& services)
 {
     if (!configured_)
     {
@@ -1084,7 +1156,7 @@ Status ExternalGuiAppModule::start(ServiceRegistry &services)
     return Status::success();
 }
 
-Status ExternalGuiAppModule::start(gui::GuiCompositor &compositor, gui::GuiDesktopService &desktop)
+Status ExternalGuiAppModule::start(gui::GuiCompositor& compositor, gui::GuiDesktopService& desktop)
 {
     if (!configured_)
     {
@@ -1103,17 +1175,27 @@ Status ExternalGuiAppModule::start(gui::GuiCompositor &compositor, gui::GuiDeskt
 Status ExternalGuiAppModule::shutdown_preflight() const
 {
     if (!configured_)
-        return !surface_ && !compositor_ && !desktop_ && !process_id_ ? Status{} :
-            Status::unsupported("unconfigured shutdown app retains an owner");
-    if (document_dirty_ || notes_publication_uncertain_ || notes_retained_after_render_failure_ ||
-        notes_load_failed_ || notes_request_pending_ || file_action_ != obfuscationos::desktop::FilesAction::none)
+    {
+        return !surface_ && !compositor_ && !desktop_ && !process_id_
+                   ? Status{}
+                   : Status::unsupported("unconfigured shutdown app retains an owner");
+    }
+    if (document_dirty_ || notes_publication_uncertain_ || notes_retained_after_render_failure_ || notes_load_failed_
+        || notes_request_pending_ || file_action_ != obfuscationos::desktop::FilesAction::none)
+    {
         return Status::busy("shutdown app has unsaved, pending or uncertain work");
+    }
     if (app_state_ == ExternalGuiAppState::stopped)
-        return !surface_ && !compositor_ && !desktop_ ? Status{} :
-            Status::unsupported("stopped shutdown app retains an unexpected window owner");
-    if (app_state_ != ExternalGuiAppState::running || !surface_ || !compositor_ || !desktop_ ||
-        compositor_->state() != gui::GuiState::running || !compositor_->surface_info(surface_))
+    {
+        return !surface_ && !compositor_ && !desktop_
+                   ? Status{}
+                   : Status::unsupported("stopped shutdown app retains an unexpected window owner");
+    }
+    if (app_state_ != ExternalGuiAppState::running || !surface_ || !compositor_ || !desktop_
+        || compositor_->state() != gui::GuiState::running || !compositor_->surface_info(surface_))
+    {
         return Status::unsupported("shutdown app window owner is not qualified");
+    }
     return {};
 }
 
@@ -1221,22 +1303,27 @@ Status ExternalGuiAppModule::open_window()
     {
         return desktop_bounds.status();
     }
-    auto surface = desktop_->open_window(gui::DesktopWindowRequest{
-        .bounds = fit_bounds(bounds_, desktop_bounds.value()),
-        .title = title_.view(),
-        .app = gui::TaskbarApp::none,
-    });
+    auto surface = desktop_->open_window(
+        gui::DesktopWindowRequest{
+            .bounds = fit_bounds(bounds_, desktop_bounds.value()),
+            .title = title_.view(),
+            .app = gui::TaskbarApp::none,
+        }
+    );
     if (!surface)
     {
         return surface.status();
     }
     surface_ = surface.value();
-    if (service_id_.view() == "notes" && posix_ && !document_dirty_ && !notes_has_target_ && !notes_retained_after_render_failure_)
+    if (service_id_.view() == "notes" && posix_ && !document_dirty_ && !notes_has_target_
+        && !notes_retained_after_render_failure_)
     {
         auto loaded = load_notes();
         notes_load_failed_ = !loaded.ok() && loaded.code() != StatusCode::not_found;
         if (notes_load_failed_)
+        {
             static_cast<void>(status_line_.assign(loaded.message().substr(0, 80)));
+        }
     }
     return render_window();
 }
@@ -1253,126 +1340,236 @@ Status ExternalGuiAppModule::load_notes()
     {
         auto metadata = posix_->fstat(parent.value());
         Status checked{};
-        if (!metadata) checked = metadata.status();
-        else if (metadata.value().type != fs::NodeType::directory || metadata.value().uid != posix_->euid() ||
-                 metadata.value().gid != posix_->egid() || (metadata.value().mode & 07777u) != 0700u)
+        if (!metadata)
+        {
+            checked = metadata.status();
+        }
+        else if (
+            metadata.value().type != fs::NodeType::directory || metadata.value().uid != posix_->euid()
+            || metadata.value().gid != posix_->egid() || (metadata.value().mode & 07777u) != 0700u
+        )
+        {
             checked = Status::denied("Notes folder is not private and owned by this user");
-        if (!checked) { static_cast<void>(posix_->close(parent.value())); return checked; }
+        }
+        if (!checked)
+        {
+            static_cast<void>(posix_->close(parent.value()));
+            return checked;
+        }
         auto file = posix_->openat(parent.value(), "note.txt", posix::o_RDONLY | posix::o_CLOEXEC | posix::o_NOFOLLOW);
         auto closed = posix_->close(parent.value());
-        if (!closed) { if (file) static_cast<void>(posix_->close(file.value())); return closed; }
-        if (file) fd = file.value();
-        else if (file.status().code() != StatusCode::not_found) return file.status();
+        if (!closed)
+        {
+            if (file)
+            {
+                static_cast<void>(posix_->close(file.value()));
+            }
+            return closed;
+        }
+        if (file)
+        {
+            fd = file.value();
+        }
+        else if (file.status().code() != StatusCode::not_found)
+        {
+            return file.status();
+        }
     }
-    else if (parent.status().code() != StatusCode::not_found) return parent.status();
+    else if (parent.status().code() != StatusCode::not_found)
+    {
+        return parent.status();
+    }
     if (fd < 0)
     {
         auto file = posix_->open(legacy, posix::o_RDONLY | posix::o_CLOEXEC | posix::o_NOFOLLOW);
-        if (!file) return file.status();
-        fd = file.value(); legacy_file = true;
+        if (!file)
+        {
+            return file.status();
+        }
+        fd = file.value();
+        legacy_file = true;
     }
     auto metadata = posix_->fstat(fd);
     Status checked{};
-    if (!metadata) checked = metadata.status();
+    if (!metadata)
+    {
+        checked = metadata.status();
+    }
     else if (!obfuscationos::desktop::notes_owned_file(metadata.value(), posix_->euid(), posix_->egid()))
+    {
         checked = Status::denied("Note is not an ordinary owner file");
+    }
     else if (metadata.value().size >= 1024)
+    {
         checked = Status::message_size("Note exceeds this editor's text capacity");
+    }
     std::array<std::byte, 1023> bytes{};
     usize count{};
     if (checked)
+    {
         while (count < metadata.value().size)
         {
             auto read = posix_->read(fd, std::span<std::byte>{bytes}.subspan(count, metadata.value().size - count));
             if (!read)
             {
-                if (read.status().code() == StatusCode::interrupted) continue;
-                checked = read.status(); break;
+                if (read.status().code() == StatusCode::interrupted)
+                {
+                    continue;
+                }
+                checked = read.status();
+                break;
             }
             if (!read.value() || read.value() > metadata.value().size - count)
-            { checked = Status::io_error("Note changed or returned incomplete text"); break; }
+            {
+                checked = Status::io_error("Note changed or returned incomplete text");
+                break;
+            }
             count += read.value();
         }
+    }
     auto closed = posix_->close(fd);
-    if (!checked) return checked;
-    if (!closed) return closed;
-    auto assigned = document_.assign({reinterpret_cast<const char *>(bytes.data()), count});
-    if (!assigned) return assigned;
+    if (!checked)
+    {
+        return checked;
+    }
+    if (!closed)
+    {
+        return closed;
+    }
+    auto assigned = document_.assign({reinterpret_cast<const char*>(bytes.data()), count});
+    if (!assigned)
+    {
+        return assigned;
+    }
     document_dirty_ = legacy_file;
-    return status_line_.assign(legacy_file ? "Legacy note loaded; Ctrl+S saves in private folder" : "Loaded private note");
+    return status_line_.assign(
+        legacy_file ? "Legacy note loaded; Ctrl+S saves in private folder" : "Loaded private note"
+    );
 }
 
 Status ExternalGuiAppModule::save_notes()
 {
     if (posix_ == nullptr)
+    {
         return Status::not_initialized("Filesystem unavailable");
+    }
     if (notes_load_failed_)
+    {
         return Status::denied("Reopen Notes after resolving the load error before saving");
+    }
     if (notes_publication_uncertain_)
+    {
         return Status::denied("Save state uncertain; close Notes and reopen the file in Files");
+    }
     if (notes_has_target_)
     {
-        auto saved = obfuscationos::desktop::save_selected_notes(*posix_, notes_target_,
-            {reinterpret_cast<const std::byte *>(document_.view().data()), document_.size()});
+        auto saved = obfuscationos::desktop::save_selected_notes(
+            *posix_,
+            notes_target_,
+            {reinterpret_cast<const std::byte*>(document_.view().data()), document_.size()}
+        );
         if (!saved.complete())
         {
             document_dirty_ = true;
             notes_publication_uncertain_ = saved.publication_attempted;
-            if (saved.publication_attempted) return Status::io_error("Save state uncertain; reopen after inspecting the file");
+            if (saved.publication_attempted)
+            {
+                return Status::io_error("Save state uncertain; reopen after inspecting the file");
+            }
             return saved.status.ok() ? saved.cleanup : saved.status;
         }
         notes_target_.file = saved.published;
         document_dirty_ = false;
         return status_line_.assign("Saved selected file  Ctrl+S saves this path");
     }
-    const auto saved = obfuscationos::desktop::save_default_notes(*posix_,
-        {reinterpret_cast<const std::byte *>(document_.view().data()), document_.size()});
+    const auto saved = obfuscationos::desktop::save_default_notes(
+        *posix_,
+        {reinterpret_cast<const std::byte*>(document_.view().data()), document_.size()}
+    );
     if (!saved.complete())
     {
         document_dirty_ = true;
         if (saved.publication_attempted && !saved.replaced)
+        {
             return Status::io_error("Save replacement state uncertain; changes remain unsaved");
+        }
         if (saved.replaced)
+        {
             return Status::io_error("Note replaced; sync failed. Changes remain unsaved");
+        }
         if (!saved.cleanup.ok())
+        {
             return Status::io_error("Save failed; temporary cleanup failed. Original kept");
+        }
         return saved.status;
     }
     document_dirty_ = false;
     return status_line_.assign("Saved private note");
 }
 
-Status ExternalGuiAppModule::open_notes_target(const obfuscationos::desktop::NotesTarget &target)
+Status ExternalGuiAppModule::open_notes_target(const obfuscationos::desktop::NotesTarget& target)
 {
-    if (service_id_.view() != "notes" || !posix_) return Status::not_initialized("Notes filesystem unavailable");
+    if (service_id_.view() != "notes" || !posix_)
+    {
+        return Status::not_initialized("Notes filesystem unavailable");
+    }
     if (document_dirty_ || notes_publication_uncertain_)
+    {
         return Status::busy("Notes has unsaved changes; save or close it before opening a file");
+    }
     if (app_state_ != ExternalGuiAppState::running || !compositor_ || surface_ == 0)
+    {
         return Status::not_initialized("Notes must have a running window before opening a file");
+    }
     auto opened = obfuscationos::desktop::open_selected_notes(*posix_, target);
-    if (!opened) return opened.status();
+    if (!opened)
+    {
+        return opened.status();
+    }
     const auto previous_document = document_;
     const auto previous_target = notes_target_;
     const auto previous_status = status_line_;
-    const bool previous_dirty = document_dirty_, previous_load = notes_load_failed_, previous_targeted = notes_has_target_;
+    const bool previous_dirty = document_dirty_, previous_load = notes_load_failed_,
+               previous_targeted = notes_has_target_;
     document_ = opened.value().text;
     notes_target_ = opened.value().target;
-    notes_has_target_ = true; notes_load_failed_ = false; document_dirty_ = false;
+    notes_has_target_ = true;
+    notes_load_failed_ = false;
+    document_dirty_ = false;
     static_cast<void>(status_line_.assign("Opened selected file  Ctrl+S saves this path"));
     auto info = compositor_->surface_info(surface_);
     Status rendered = info ? Status::success() : info.status();
-    if (rendered && info.value().window_state == gui::WindowState::minimized) rendered = compositor_->restore_surface(surface_);
-    if (rendered) rendered = compositor_->set_visible(surface_, true);
-    if (rendered) rendered = compositor_->raise_surface(surface_);
-    if (rendered) rendered = render_window();
+    if (rendered && info.value().window_state == gui::WindowState::minimized)
+    {
+        rendered = compositor_->restore_surface(surface_);
+    }
+    if (rendered)
+    {
+        rendered = compositor_->set_visible(surface_, true);
+    }
+    if (rendered)
+    {
+        rendered = compositor_->raise_surface(surface_);
+    }
+    if (rendered)
+    {
+        rendered = render_window();
+    }
     if (!rendered)
     {
-        document_ = previous_document; notes_target_ = previous_target; status_line_ = previous_status;
-        document_dirty_ = previous_dirty; notes_load_failed_ = previous_load; notes_has_target_ = previous_targeted;
+        document_ = previous_document;
+        notes_target_ = previous_target;
+        status_line_ = previous_status;
+        document_dirty_ = previous_dirty;
+        notes_load_failed_ = previous_load;
+        notes_has_target_ = previous_targeted;
         notes_retained_after_render_failure_ = true;
         // Do not call open_window on rollback: its default load could replace
         // the restored document. A later refresh may recover the surface.
-        if (surface_ != 0) static_cast<void>(render_window());
+        if (surface_ != 0)
+        {
+            static_cast<void>(render_window());
+        }
         return rendered;
     }
     return Status::success();
@@ -1381,63 +1578,101 @@ Status ExternalGuiAppModule::open_notes_target(const obfuscationos::desktop::Not
 Status ExternalGuiAppModule::finish_notes_request(Status result, bool render)
 {
     notes_request_pending_ = false;
-    static_cast<void>(status_line_.assign(result.ok() ? "Opened in Notes  Enter opens selected text" : result.message().substr(0, 95)));
+    static_cast<void>(
+        status_line_.assign(result.ok() ? "Opened in Notes  Enter opens selected text" : result.message().substr(0, 95))
+    );
     return render ? refresh() : Status::success();
 }
 
 Status ExternalGuiAppModule::execute_command()
 {
     if (!posix_ || !vfs_)
+    {
         return Status::not_initialized("Filesystem unavailable");
+    }
     auto command = input_.view();
     while (!command.empty() && command.front() == ' ')
+    {
         command.remove_prefix(1);
+    }
     while (!command.empty() && command.back() == ' ')
+    {
         command.remove_suffix(1);
+    }
     const auto split = command.find(' ');
     const auto verb = command.substr(0, split);
     auto arg = split == std::string_view::npos ? std::string_view{} : command.substr(split + 1);
     while (!arg.empty() && arg.front() == ' ')
+    {
         arg.remove_prefix(1);
+    }
     if (command.empty())
+    {
         return Status::success();
+    }
     output_.clear();
     if (verb == "clear")
+    {
         return Status::success();
+    }
     if (verb == "help")
-        return output_.assign("help  clear  pwd  ls [path]  cd [path]\ncat <file>  whoami\n\nFiles and notes use your "
-                              "session permissions.");
+    {
+        return output_.assign(
+            "help  clear  pwd  ls [path]  cd [path]\ncat <file>  whoami\n\nFiles and notes use your "
+            "session permissions."
+        );
+    }
     if (verb == "pwd")
+    {
         return output_.assign(directory_.view());
+    }
     if (verb == "whoami")
+    {
         return output_.assign(posix_->euid() == 0 ? "root" : "user");
+    }
     auto path = app_path(directory_.view(), arg);
     if (!path)
+    {
         return path.status();
+    }
     if (verb == "cd")
     {
         if (auto status = posix_->access(path.value().view(), posix::r_OK | posix::x_OK); !status.ok())
+        {
             return status;
+        }
         auto listing = vfs_->list(path.value().view());
         if (!listing)
+        {
             return listing.status();
+        }
         if (auto status = directory_.assign(path.value().view()); !status.ok())
+        {
             return status;
+        }
         return output_.assign(directory_.view());
     }
     if (verb == "ls")
     {
         if (auto status = posix_->access(path.value().view(), posix::r_OK | posix::x_OK); !status.ok())
+        {
             return status;
+        }
         auto listing = vfs_->list(path.value().view());
         if (!listing)
+        {
             return listing.status();
-        for (const auto &entry : std::span{listing.value().entries.data(), listing.value().count})
+        }
+        for (const auto& entry : std::span{listing.value().entries.data(), listing.value().count})
         {
             if (auto status = output_.append(entry.name.view()); !status.ok())
+            {
                 break;
+            }
             if (entry.metadata.type == fs::NodeType::directory)
+            {
                 static_cast<void>(output_.append('/'));
+            }
             static_cast<void>(output_.append("  "));
         }
         return Status::success();
@@ -1446,14 +1681,20 @@ Status ExternalGuiAppModule::execute_command()
     {
         auto fd = posix_->open(path.value().view(), posix::o_RDONLY);
         if (!fd)
+        {
             return fd.status();
+        }
         std::array<std::byte, 900> buffer{};
         auto count = posix_->read(fd.value(), buffer);
         auto closed = posix_->close(fd.value());
         if (!count)
+        {
             return count.status();
+        }
         if (!closed.ok())
+        {
             return closed;
+        }
         for (usize i = 0; i < count.value(); ++i)
         {
             const auto ch = std::to_integer<unsigned char>(buffer[i]);
@@ -1467,80 +1708,149 @@ Status ExternalGuiAppModule::execute_command()
 Status ExternalGuiAppModule::open_file_entry(usize index)
 {
     if (!vfs_ || !posix_)
+    {
         return Status::not_initialized("Filesystem unavailable");
+    }
     if (auto status = posix_->access(directory_.view(), posix::r_OK | posix::x_OK); !status.ok())
+    {
         return status;
-    if (!file_listing_captured_ || file_display_directory_.view() != directory_.view() || index >= file_display_listing_.count)
+    }
+    if (!file_listing_captured_ || file_display_directory_.view() != directory_.view()
+        || index >= file_display_listing_.count)
+    {
         return Status::busy("Folder view changed; select the file again");
+    }
     const auto entry = file_display_listing_.entries[index];
     auto path = app_path(directory_.view(), entry.name.view());
     if (!path)
+    {
         return path.status();
+    }
     if (entry.metadata.type == fs::NodeType::directory)
     {
         if (auto status = posix_->access(path.value().view(), posix::r_OK | posix::x_OK); !status.ok())
+        {
             return status;
+        }
         if (auto status = directory_.assign(path.value().view()); !status.ok())
+        {
             return status;
+        }
         selected_entry_ = 0;
         file_preview_ = false;
         return status_line_.assign("N file  F folder  R rename  D remove  J/K selects");
     }
     auto selected = obfuscationos::desktop::capture_file_action(*posix_, directory_.view(), entry.name.view());
-    if (!selected) return selected.status();
-    if (!obfuscationos::desktop::files_same_directory(file_display_parent_, selected.value().directory) ||
-        !obfuscationos::desktop::notes_handoff_same_file(obfuscationos::desktop::notes_listing_status(entry.metadata), selected.value().item))
+    if (!selected)
+    {
+        return selected.status();
+    }
+    if (!obfuscationos::desktop::files_same_directory(file_display_parent_, selected.value().directory)
+        || !obfuscationos::desktop::notes_handoff_same_file(
+            obfuscationos::desktop::notes_listing_status(entry.metadata),
+            selected.value().item
+        ))
+    {
         return Status::busy("Selected row changed; select it again");
+    }
     auto target = obfuscationos::desktop::make_notes_target(directory_.view(), entry.name.view(), selected.value());
-    if (!target) return target.status();
-    notes_request_ = target.value(); notes_request_pending_ = true;
+    if (!target)
+    {
+        return target.status();
+    }
+    notes_request_ = target.value();
+    notes_request_pending_ = true;
     return status_line_.assign("Opening selected file in Notes");
 }
 
 Status ExternalGuiAppModule::begin_file_action(obfuscationos::desktop::FilesAction action)
 {
     using namespace obfuscationos::desktop;
-    if (!posix_ || !vfs_) return Status::not_initialized("Filesystem unavailable");
-    if (file_preview_) return Status::busy("Go back to the folder first");
+    if (!posix_ || !vfs_)
+    {
+        return Status::not_initialized("Filesystem unavailable");
+    }
+    if (file_preview_)
+    {
+        return Status::busy("Go back to the folder first");
+    }
     file_action_source_.clear();
     input_.clear();
-    if (auto status = file_action_directory_.assign(directory_.view()); !status) return status;
+    if (auto status = file_action_directory_.assign(directory_.view()); !status)
+    {
+        return status;
+    }
     if (action == FilesAction::rename || action == FilesAction::remove)
     {
-        if (auto status = posix_->access(directory_.view(), posix::r_OK | posix::x_OK); !status) return status;
+        if (auto status = posix_->access(directory_.view(), posix::r_OK | posix::x_OK); !status)
+        {
+            return status;
+        }
         auto listing = vfs_->list(directory_.view());
-        if (!listing) return listing.status();
-        if (selected_entry_ >= listing.value().count) return Status::not_found("Select a file or folder first");
-        if (auto status = file_action_source_.assign(listing.value().entries[selected_entry_].name.view()); !status) return status;
+        if (!listing)
+        {
+            return listing.status();
+        }
+        if (selected_entry_ >= listing.value().count)
+        {
+            return Status::not_found("Select a file or folder first");
+        }
+        if (auto status = file_action_source_.assign(listing.value().entries[selected_entry_].name.view()); !status)
+        {
+            return status;
+        }
     }
     auto selected = capture_file_action(*posix_, directory_.view(), file_action_source_.view());
-    if (!selected) return selected.status();
+    if (!selected)
+    {
+        return selected.status();
+    }
     file_action_selection_ = selected.value().item;
     file_action_parent_ = selected.value().directory;
     file_action_ = action;
-    return status_line_.assign(action == FilesAction::remove ? "Enter removes selected item  Esc cancels" :
-        action == FilesAction::rename ? "New name: type, then Enter  Esc cancels" :
-        action == FilesAction::new_folder ? "Folder name: type, then Enter  Esc cancels" :
-        "File name: type, then Enter  Esc cancels");
+    return status_line_.assign(
+        action == FilesAction::remove       ? "Enter removes selected item  Esc cancels"
+        : action == FilesAction::rename     ? "New name: type, then Enter  Esc cancels"
+        : action == FilesAction::new_folder ? "Folder name: type, then Enter  Esc cancels"
+                                            : "File name: type, then Enter  Esc cancels"
+    );
 }
 
 Status ExternalGuiAppModule::commit_file_action()
 {
     using namespace obfuscationos::desktop;
-    if (!posix_ || file_action_ == FilesAction::none) return Status::not_initialized("No file action pending");
+    if (!posix_ || file_action_ == FilesAction::none)
+    {
+        return Status::not_initialized("No file action pending");
+    }
     const bool selected = file_action_ == FilesAction::rename || file_action_ == FilesAction::remove;
-    auto outcome = perform_file_action(*posix_, file_action_directory_.view(), file_action_,
-        selected ? file_action_source_.view() : input_.view(), file_action_ == FilesAction::rename ? input_.view() : std::string_view{},
-        selected ? &file_action_selection_ : nullptr, &file_action_parent_);
+    auto outcome = perform_file_action(
+        *posix_,
+        file_action_directory_.view(),
+        file_action_,
+        selected ? file_action_source_.view() : input_.view(),
+        file_action_ == FilesAction::rename ? input_.view() : std::string_view{},
+        selected ? &file_action_selection_ : nullptr,
+        &file_action_parent_
+    );
     // Retire a submitted prompt even on error. A retry must capture a new
     // selection because namespace publication can precede a backend failure.
     file_action_ = FilesAction::none;
-    file_action_source_.clear(); input_.clear();
-    file_preview_ = false; selected_entry_ = 0;
-    if (outcome.complete()) return status_line_.assign("Done  N file  F folder  R rename  D remove");
+    file_action_source_.clear();
+    input_.clear();
+    file_preview_ = false;
+    selected_entry_ = 0;
+    if (outcome.complete())
+    {
+        return status_line_.assign("Done  N file  F folder  R rename  D remove");
+    }
     if (outcome.publication_attempted)
-        return status_line_.assign(outcome.changed ? "Change applied; sync or close failed. Inspect folder." :
-            "File action failed; result uncertain. Inspect folder.");
+    {
+        return status_line_.assign(
+            outcome.changed ? "Change applied; sync or close failed. Inspect folder."
+                            : "File action failed; result uncertain. Inspect folder."
+        );
+    }
     return outcome.status.ok() ? outcome.cleanup : outcome.status;
 }
 
@@ -1550,7 +1860,9 @@ Status ExternalGuiAppModule::handle_key(int key)
     if (service_id_.view() == "notes")
     {
         if (key == 19)
+        {
             action = save_notes();
+        }
         else if (key == 8 || key == 127)
         {
             document_.pop_back();
@@ -1574,24 +1886,34 @@ Status ExternalGuiAppModule::handle_key(int key)
             action = execute_command();
             input_.clear();
             if (!action.ok())
+            {
                 static_cast<void>(output_.assign(action.message()));
+            }
         }
         else if (key == 8 || key == 127)
+        {
             input_.pop_back();
+        }
         else if (key == 3)
         {
             input_.clear();
             static_cast<void>(output_.assign("Input cancelled."));
         }
         else if (key >= 32 && key < 127)
+        {
             action = input_.append(static_cast<char>(key));
+        }
     }
     else if (service_id_.view() == "tasks")
     {
         if (key == 'j' && scheduler_ && selected_entry_ + 1 < scheduler_->process_count())
+        {
             ++selected_entry_;
+        }
         else if (key == 'k' && selected_entry_ > 0)
+        {
             --selected_entry_;
+        }
         static_cast<void>(status_line_.assign("J/K scroll process list"));
     }
     else if (service_id_.view() == "files")
@@ -1601,36 +1923,70 @@ Status ExternalGuiAppModule::handle_key(int key)
         {
             if (key == 27)
             {
-                file_action_ = FilesAction::none; input_.clear(); file_action_source_.clear();
+                file_action_ = FilesAction::none;
+                input_.clear();
+                file_action_source_.clear();
                 static_cast<void>(status_line_.assign("Cancelled  N file  F folder  R rename  D remove"));
             }
-            else if (key == '\r' || key == '\n') action = commit_file_action();
+            else if (key == '\r' || key == '\n')
+            {
+                action = commit_file_action();
+            }
             else if (file_action_ != FilesAction::remove)
             {
-                if (key == 8 || key == 127) input_.pop_back();
+                if (key == 8 || key == 127)
+                {
+                    input_.pop_back();
+                }
                 else if (key >= 32 && key < 127)
-                    action = input_.size() < obfuscationos::desktop::files_name_limit ? input_.append(static_cast<char>(key)) : Status::overflow("Name is limited to 31 characters");
+                {
+                    action = input_.size() < obfuscationos::desktop::files_name_limit
+                                 ? input_.append(static_cast<char>(key))
+                                 : Status::overflow("Name is limited to 31 characters");
+                }
             }
         }
-        else if (key == 'n' || key == 'N') action = begin_file_action(FilesAction::new_file);
-        else if (key == 'f' || key == 'F') action = begin_file_action(FilesAction::new_folder);
-        else if (key == 'r' || key == 'R') action = begin_file_action(FilesAction::rename);
-        else if (key == 'd' || key == 'D') action = begin_file_action(FilesAction::remove);
+        else if (key == 'n' || key == 'N')
+        {
+            action = begin_file_action(FilesAction::new_file);
+        }
+        else if (key == 'f' || key == 'F')
+        {
+            action = begin_file_action(FilesAction::new_folder);
+        }
+        else if (key == 'r' || key == 'R')
+        {
+            action = begin_file_action(FilesAction::rename);
+        }
+        else if (key == 'd' || key == 'D')
+        {
+            action = begin_file_action(FilesAction::remove);
+        }
         else if (key == 8 || key == 127 || key == 27)
+        {
             return handle_pointer(20, 29);
+        }
         else if (key == '\r' || key == '\n')
+        {
             action = open_file_entry(selected_entry_);
+        }
         else if (key == 'j' && vfs_)
         {
             auto entries = vfs_->list(directory_.view());
             if (entries && selected_entry_ + 1 < entries.value().count)
+            {
                 ++selected_entry_;
+            }
         }
         else if (key == 'k' && selected_entry_ > 0)
+        {
             --selected_entry_;
+        }
     }
     if (!action.ok())
+    {
         static_cast<void>(status_line_.assign(action.message().substr(0, 80)));
+    }
     return refresh();
 }
 
@@ -1641,24 +1997,33 @@ Status ExternalGuiAppModule::handle_pointer(i32 x, i32 y)
     {
         constexpr u32 colors[]{gui::theme::accent, gui::theme::positive, 0xff7665b2u};
         for (usize i = 0; i < 3; ++i)
+        {
             if (x >= 96 + static_cast<i32>(i * 38) && x < 122 + static_cast<i32>(i * 38))
             {
                 accent_ = colors[i];
                 static_cast<void>(status_line_.assign("Accent updated"));
             }
+        }
     }
     else if (service_id_.view() == "files")
     {
-        if (file_action_ != obfuscationos::desktop::FilesAction::none) return refresh();
+        if (file_action_ != obfuscationos::desktop::FilesAction::none)
+        {
+            return refresh();
+        }
         if (x < 76 && y >= 18 && y < 47)
         {
             if (file_preview_)
+            {
                 file_preview_ = false;
+            }
             else
             {
                 auto parent = app_path(directory_.view(), "..");
                 if (parent)
+                {
                     action = directory_.assign(parent.value().view());
+                }
             }
             selected_entry_ = 0;
         }
@@ -1685,14 +2050,18 @@ Status ExternalGuiAppModule::handle_pointer(i32 x, i32 y)
         }
     }
     if (!action.ok())
+    {
         static_cast<void>(status_line_.assign(action.message().substr(0, 80)));
+    }
     return refresh();
 }
 
 Status ExternalGuiAppModule::render_window()
 {
     if (surface_ == 0)
+    {
         return Status::not_initialized("app window is not open");
+    }
     auto info = compositor_->surface_info(surface_);
     if (!info)
     {
@@ -1707,13 +2076,16 @@ Status ExternalGuiAppModule::render_window()
     {
         p.text(8, 24, "Enlarge to view", muted, gui::theme::surface, width > 16 ? width - 16 : 1);
         if (!p.status().ok())
+        {
             return p.status();
+        }
         return compositor_->present();
     }
     const auto footer = height > 18 ? static_cast<i32>(height) - 16 : 0;
     const auto id = service_id_.view();
     const auto content_width = width > 104 ? width - 104 : 1;
-    auto paragraph = [&](i32 x, i32 y, std::string_view value, u32 columns, u32 color, u32 bg, bool tail = false) {
+    auto paragraph = [&](i32 x, i32 y, std::string_view value, u32 columns, u32 color, u32 bg, bool tail = false)
+    {
         usize offset = 0, line_count = 0;
         const auto row_count = footer > y + 9 ? static_cast<usize>((footer - y - 10) / 12 + 1) : 1;
         if (tail)
@@ -1733,7 +2105,9 @@ Status ExternalGuiAppModule::render_window()
         {
             usize length = 0;
             while (offset + length < value.size() && value[offset + length] != '\n' && length < columns)
+            {
                 ++length;
+            }
             if (skip == 0)
             {
                 p.text(x, y, value.substr(offset, length), color, bg, columns * gui::gui_glyph_width);
@@ -1746,9 +2120,13 @@ Status ExternalGuiAppModule::render_window()
                 cursor = {x, y + 12, 1, 8};
             }
             if (skip > 0)
+            {
                 --skip;
+            }
             else
+            {
                 y += 12;
+            }
         }
         return cursor;
     };
@@ -1762,7 +2140,9 @@ Status ExternalGuiAppModule::render_window()
         p.text(25, footer - 13, input_.view(), terminal_text, terminal, width - 44);
         const auto cursor = 25 + static_cast<i32>(input_.size() * gui::gui_glyph_width);
         if (cursor + 5 < static_cast<i32>(width))
+        {
             p.rect(cursor, footer - 13, 5, 8, 0xff88b8ffu);
+        }
     }
     else if (id == "settings")
     {
@@ -1785,7 +2165,9 @@ Status ExternalGuiAppModule::render_window()
             const auto x = 96 + static_cast<i32>(i * 38);
             p.rounded({x, 122, 26, 20}, choices[i], 3);
             if (accent_ == choices[i])
+            {
                 p.text(x + 10, 129, "+", gui::theme::surface, choices[i]);
+            }
         }
     }
     else if (id == "tasks")
@@ -1804,12 +2186,17 @@ Status ExternalGuiAppModule::render_window()
         i32 y = 88;
         usize index = 0;
         if (scheduler_)
-            for (const auto &process : scheduler_->processes())
+        {
+            for (const auto& process : scheduler_->processes())
             {
                 if (index++ < selected_entry_)
+                {
                     continue;
+                }
                 if (y + 9 >= footer)
+                {
                     break;
+                }
                 metric.clear();
                 static_cast<void>(append_decimal(metric, process.pid()));
                 p.text(14, y, metric.view());
@@ -1817,6 +2204,7 @@ Status ExternalGuiAppModule::render_window()
                 p.text(width - 78, y, process_state_label(process.state()), muted);
                 y += 15;
             }
+        }
     }
     else if (id == "notes")
     {
@@ -1825,16 +2213,40 @@ Status ExternalGuiAppModule::render_window()
         p.rounded({7, 49, 67, 29}, accent_soft, 3);
         p.text(13, 56, notes_has_target_ ? "File" : "Scratchpad", accent_, accent_soft);
         p.text(13, 68, notes_has_target_ ? "From Files" : "Personal", muted, accent_soft);
-        p.text(96, 31, notes_has_target_ ? notes_target_.name.view() : std::string_view{"Scratchpad"}, text,
-            gui::theme::surface, width - 180);
+        p.text(
+            96,
+            31,
+            notes_has_target_ ? notes_target_.name.view() : std::string_view{"Scratchpad"},
+            text,
+            gui::theme::surface,
+            width - 180
+        );
         p.text(width - 79, 31, "Ctrl+S", muted);
         p.rect(94, 46, content_width, 1, border);
-        const auto editor_y = notes_has_target_ ? paragraph(96, 51, notes_target_.path.view(), content_width / gui::gui_glyph_width,
-            muted, gui::theme::surface).y + 15 : 58;
-        const auto cursor =
-            paragraph(96, editor_y, document_.view(), content_width / gui::gui_glyph_width, text, gui::theme::surface, true);
+        const auto editor_y = notes_has_target_ ? paragraph(
+                                                      96,
+                                                      51,
+                                                      notes_target_.path.view(),
+                                                      content_width / gui::gui_glyph_width,
+                                                      muted,
+                                                      gui::theme::surface
+                                                  )
+                                                          .y
+                                                      + 15
+                                                : 58;
+        const auto cursor = paragraph(
+            96,
+            editor_y,
+            document_.view(),
+            content_width / gui::gui_glyph_width,
+            text,
+            gui::theme::surface,
+            true
+        );
         if (info.value().focused && cursor.y + 9 < footer)
+        {
             p.rect(cursor.x, cursor.y, 1, 8, accent_);
+        }
     }
     else if (id == "files")
     {
@@ -1851,7 +2263,9 @@ Status ExternalGuiAppModule::render_window()
         auto listing = vfs_ ? vfs_->list(directory_.view())
                             : Result<fs::DirectoryListing>{Status::not_initialized("no filesystem")};
         if (listing && posix_ && !posix_->access(directory_.view(), posix::r_OK | posix::x_OK).ok())
+        {
             listing = Status::denied("Folder access denied");
+        }
         file_listing_captured_ = false;
         if (listing && posix_)
         {
@@ -1860,20 +2274,26 @@ Status ExternalGuiAppModule::render_window()
             {
                 file_display_listing_ = listing.value();
                 file_display_parent_ = parent.value();
-                if (file_display_directory_.assign(directory_.view())) file_listing_captured_ = true;
+                if (file_display_directory_.assign(directory_.view()))
+                {
+                    file_listing_captured_ = true;
+                }
             }
         }
         if (file_action_ != obfuscationos::desktop::FilesAction::none)
         {
             using obfuscationos::desktop::FilesAction;
             p.rect(80, 48, width - 81, height - 65, gui::theme::surface);
-            const auto label = file_action_ == FilesAction::remove ? "REMOVE SELECTED ITEM" :
-                file_action_ == FilesAction::rename ? "RENAME SELECTED ITEM" :
-                file_action_ == FilesAction::new_folder ? "NEW FOLDER" : "NEW FILE";
+            const auto label = file_action_ == FilesAction::remove       ? "REMOVE SELECTED ITEM"
+                               : file_action_ == FilesAction::rename     ? "RENAME SELECTED ITEM"
+                               : file_action_ == FilesAction::new_folder ? "NEW FOLDER"
+                                                                         : "NEW FILE";
             p.text(92, 58, label, text);
             p.text(92, 79, file_action_source_.view(), muted, gui::theme::surface, width - 106);
             if (file_action_ == FilesAction::remove)
+            {
                 p.text(92, 99, "Enter confirms. Esc cancels.", muted, gui::theme::surface, width - 106);
+            }
             else
             {
                 p.rounded({90, 94, width - 102, 22}, subtle, 3);
@@ -1894,7 +2314,7 @@ Status ExternalGuiAppModule::render_window()
             const auto first = selected_entry_ >= rows ? selected_entry_ - rows + 1 : 0;
             for (usize i = first; i < listing.value().count && y + 13 < footer; ++i, y += 18)
             {
-                const auto &entry = listing.value().entries[i];
+                const auto& entry = listing.value().entries[i];
                 const auto bg = i == selected_entry_ ? accent_soft : gui::theme::surface;
                 p.rounded({86, y - 4, width - 96, 17}, bg, 2);
                 p.rect(93, y, 7, 7, entry.metadata.type == fs::NodeType::directory ? accent_ : muted);
@@ -1902,10 +2322,14 @@ Status ExternalGuiAppModule::render_window()
                 p.text(width - 80, y, entry.metadata.type == fs::NodeType::directory ? "Folder" : "File", muted, bg);
             }
             if (listing.value().count == 0)
+            {
                 p.text(96, 91, "This folder is empty.", muted);
+            }
         }
         else
+        {
             p.text(96, 91, "Folder unavailable", muted);
+        }
     }
     else
     {
@@ -1927,7 +2351,9 @@ Status ExternalGuiAppModule::render_window()
     p.rect(width - 54, footer + 6, 3, 3, positive);
     p.text(width - 46, footer + 5, "Ready", muted, subtle);
     if (!p.status().ok())
+    {
         return p.status();
+    }
     ++render_count_;
     return compositor_->present();
 }

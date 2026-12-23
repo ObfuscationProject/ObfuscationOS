@@ -59,12 +59,12 @@
 #define CTX_BUFFER(c) ((c)->uc_regs->gregs[4])
 #define CTX_COUNT(c) ((c)->uc_regs->gregs[5])
 #endif
-static long context_result(ucontext_t *c)
+static long context_result(ucontext_t* c)
 {
 #if defined(__mips__)
-    return c->uc_mcontext.gregs[7]?-(long)CTX_RESULT(c):(long)CTX_RESULT(c);
+    return c->uc_mcontext.gregs[7] ? -(long)CTX_RESULT(c) : (long)CTX_RESULT(c);
 #elif defined(__powerpc__)
-    return c->uc_regs->gregs[38]&0x10000000u?-(long)CTX_RESULT(c):(long)CTX_RESULT(c);
+    return c->uc_regs->gregs[38] & 0x10000000u ? -(long)CTX_RESULT(c) : (long)CTX_RESULT(c);
 #else
     return (long)CTX_RESULT(c);
 #endif

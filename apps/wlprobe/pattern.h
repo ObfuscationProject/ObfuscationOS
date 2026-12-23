@@ -6,11 +6,20 @@
 #ifndef OK_WLPROBE_PATTERN_H
 #define OK_WLPROBE_PATTERN_H
 
-#include <stdint.h>
-
 #include "frame_digest.h"
 
-enum { PATTERN_A, PATTERN_B, PATTERN_C, PATTERN_D, PATTERN_E, PATTERN_F, PATTERN_COUNT };
+#include <stdint.h>
+
+enum
+{
+    PATTERN_A,
+    PATTERN_B,
+    PATTERN_C,
+    PATTERN_D,
+    PATTERN_E,
+    PATTERN_F,
+    PATTERN_COUNT
+};
 
 static const uint32_t pattern_quadrants[PATTERN_COUNT][4] = {
     {0x00ff0000u, 0x0000ff00u, 0x000000ffu, 0x00ffff00u}, /* A */
@@ -24,24 +33,34 @@ static const uint32_t pattern_quadrants[PATTERN_COUNT][4] = {
 static inline uint32_t pattern_pixel(int pattern, int x, int y, int width, int height)
 {
     if (x < 4 || y < 4 || x + 4 >= width || y + 4 >= height)
+    {
         return 0x00ffffffu;
+    }
     int quadrant = (y < height / 2 ? 0 : 2) + (x < width / 2 ? 0 : 1);
     return pattern_quadrants[pattern][quadrant];
 }
 
-static inline void pattern_draw(uint32_t *pixels, int pattern, int width, int height)
+static inline void pattern_draw(uint32_t* pixels, int pattern, int width, int height)
 {
     for (int y = 0; y < height; ++y)
+    {
         for (int x = 0; x < width; ++x)
+        {
             pixels[(long)y * width + x] = pattern_pixel(pattern, x, y, width, height);
+        }
+    }
 }
 
 static inline uint32_t pattern_digest(int pattern, int width, int height)
 {
     uint32_t hash = FRAME_DIGEST_INIT;
     for (int y = 0; y < height; ++y)
+    {
         for (int x = 0; x < width; ++x)
+        {
             hash = frame_digest_pixel(hash, pattern_pixel(pattern, x, y, width, height));
+        }
+    }
     return hash;
 }
 

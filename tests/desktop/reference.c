@@ -34,11 +34,6 @@
  * window. Exit status 1 when a frame differs.
  */
 #define _POSIX_C_SOURCE 200809L
-#include <errno.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include "editor.h"
 #include "files.h"
 #include "gui.h"
@@ -48,22 +43,35 @@
 #include "view.h"
 #include "vt.h"
 
-static int unhex(const char *text, unsigned char **out, size_t *length)
+#include <errno.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int unhex(const char* text, unsigned char** out, size_t* length)
 {
     size_t digits = strlen(text);
-    if (!strcmp(text, "-")) {
+    if (!strcmp(text, "-"))
+    {
         *out = calloc(1, 1);
         *length = 0;
         return *out ? 0 : -1;
     }
     if (digits % 2)
+    {
         return -1;
-    unsigned char *data = malloc(digits / 2 + 1);
+    }
+    unsigned char* data = malloc(digits / 2 + 1);
     if (!data)
+    {
         return -1;
-    for (size_t index = 0; index < digits / 2; ++index) {
+    }
+    for (size_t index = 0; index < digits / 2; ++index)
+    {
         unsigned value;
-        if (sscanf(text + 2 * index, "%2x", &value) != 1) {
+        if (sscanf(text + 2 * index, "%2x", &value) != 1)
+        {
             free(data);
             return -1;
         }
@@ -75,25 +83,33 @@ static int unhex(const char *text, unsigned char **out, size_t *length)
     return 0;
 }
 
-struct line_list {
-    char **lines;
+struct line_list
+{
+    char** lines;
     size_t count;
 };
 
-static int read_lines(const char *path, struct line_list *list)
+static int read_lines(const char* path, struct line_list* list)
 {
-    FILE *stream = fopen(path, "r");
+    FILE* stream = fopen(path, "r");
     if (!stream)
+    {
         return -1;
-    char *line = NULL;
+    }
+    char* line = NULL;
     size_t capacity = 0;
     ssize_t got;
-    while ((got = getline(&line, &capacity, stream)) >= 0) {
+    while ((got = getline(&line, &capacity, stream)) >= 0)
+    {
         while (got > 0 && (line[got - 1] == '\n' || line[got - 1] == '\r'))
+        {
             line[--got] = 0;
-        char **next = realloc(list->lines, (list->count + 1) * sizeof(*next));
+        }
+        char** next = realloc(list->lines, (list->count + 1) * sizeof(*next));
         if (!next)
+        {
             return -1;
+        }
         list->lines = next;
         list->lines[list->count++] = strdup(line);
     }
@@ -103,17 +119,18 @@ static int read_lines(const char *path, struct line_list *list)
 }
 
 /* "PREEDIT_HEX|- BEGIN END [COMMIT_HEX|- BEFORE AFTER]" */
-static int read_edit(const char *text, gui_text_edit *edit, unsigned char *owned[2])
+static int read_edit(const char* text, gui_text_edit* edit, unsigned char* owned[2])
 {
     memset(edit, 0, sizeof(*edit));
     char *copy = strdup(text), *preedit = strtok(copy, " "), *begin = strtok(NULL, " "), *end = strtok(NULL, " ");
     char *commit = strtok(NULL, " "), *before = strtok(NULL, " "), *after = strtok(NULL, " ");
     owned[0] = owned[1] = NULL;
-    int failed = !end || unhex(preedit, &owned[0], &edit->preedit_length) ||
-                 (commit && (!after || unhex(commit, &owned[1], &edit->commit_length)));
-    if (!failed) {
-        edit->preedit = (const char *)owned[0];
-        edit->commit = commit ? (const char *)owned[1] : "";
+    int failed = !end || unhex(preedit, &owned[0], &edit->preedit_length)
+                 || (commit && (!after || unhex(commit, &owned[1], &edit->commit_length)));
+    if (!failed)
+    {
+        edit->preedit = (const char*)owned[0];
+        edit->commit = commit ? (const char*)owned[1] : "";
         edit->begin = atoi(begin);
         edit->end = atoi(end);
         edit->before = before ? (unsigned)atoi(before) : 0;
@@ -123,100 +140,141 @@ static int read_edit(const char *text, gui_text_edit *edit, unsigned char *owned
     return failed;
 }
 
-static void free_edit(unsigned char *owned[2])
+static void free_edit(unsigned char* owned[2])
 {
     free(owned[0]);
     free(owned[1]);
 }
 
-static const char *ppm_path;
+static const char* ppm_path;
 
-static void write_ppm(const gui_canvas *canvas)
+static void write_ppm(const gui_canvas* canvas)
 {
     if (!ppm_path)
+    {
         return;
-    FILE *stream = fopen(ppm_path, "wb");
+    }
+    FILE* stream = fopen(ppm_path, "wb");
     if (!stream)
+    {
         return;
+    }
     fprintf(stream, "P6\n%d %d\n255\n", canvas->width, canvas->height);
     for (int y = 0; y < canvas->height; ++y)
-        for (int x = 0; x < canvas->width; ++x) {
+    {
+        for (int x = 0; x < canvas->width; ++x)
+        {
             uint32_t pixel = canvas->pixels[(size_t)y * (size_t)canvas->stride + (size_t)x];
             unsigned char rgb[3] = {(unsigned char)(pixel >> 16), (unsigned char)(pixel >> 8), (unsigned char)pixel};
             fwrite(rgb, 1, 3, stream);
         }
+    }
     fclose(stream);
 }
 
-static int run_terminal(const struct line_list *script, const char *font_dir)
+static int run_terminal(const struct line_list* script, const char* font_dir)
 {
     int cols, rows, size, title_at = 0;
     if (sscanf(script->lines[0], "terminal %d %d %d %n", &cols, &rows, &size, &title_at) != 3 || !title_at)
+    {
         return 2;
-    unsigned char *default_title;
+    }
+    unsigned char* default_title;
     size_t title_length;
     if (unhex(script->lines[0] + title_at, &default_title, &title_length))
+    {
         return 2;
-    unsigned char *stream = NULL;
+    }
+    unsigned char* stream = NULL;
     size_t stream_length = 0;
-    for (size_t index = 1; index < script->count; ++index) {
+    for (size_t index = 1; index < script->count; ++index)
+    {
         if (strncmp(script->lines[index], "pty ", 4))
+        {
             continue;
-        unsigned char *chunk;
+        }
+        unsigned char* chunk;
         size_t length;
         if (unhex(script->lines[index] + 4, &chunk, &length))
+        {
             return 2;
-        unsigned char *next = realloc(stream, stream_length + length + 1);
+        }
+        unsigned char* next = realloc(stream, stream_length + length + 1);
         if (!next)
+        {
             return 2;
+        }
         stream = next;
         memcpy(stream + stream_length, chunk, length);
         stream_length += length;
         free(chunk);
     }
     gui_chrome chrome;
-    gui_fontset *mono = gui_open_mono_fonts(font_dir, size);
-    if (gui_chrome_open(&chrome, font_dir, (const char *)default_title) || !mono) {
+    gui_fontset* mono = gui_open_mono_fonts(font_dir, size);
+    if (gui_chrome_open(&chrome, font_dir, (const char*)default_title) || !mono)
+    {
         fprintf(stderr, "reference: fonts: %s\n", strerror(errno));
         return 2;
     }
     vt term;
     term_view view;
     if (vt_init(&term, cols, rows))
+    {
         return 2;
+    }
     term_view_init(&view, &chrome, mono, cols, rows);
-    uint32_t *pixels = calloc((size_t)view.width * (size_t)view.height, sizeof(uint32_t));
+    uint32_t* pixels = calloc((size_t)view.width * (size_t)view.height, sizeof(uint32_t));
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
     unsigned long long fed = 0;
     int failures = 0, frames = 0;
     gui_preedit preedit = {0};
     view.preedit = &preedit;
-    for (size_t index = 1; index < script->count; ++index) {
+    for (size_t index = 1; index < script->count; ++index)
+    {
         unsigned frame;
         unsigned long long consumed;
         int scroll, focused = 1;
-        if (!strncmp(script->lines[index], "preedit ", 8)) {
+        if (!strncmp(script->lines[index], "preedit ", 8))
+        {
             gui_text_edit edit;
-            unsigned char *owned[2];
+            unsigned char* owned[2];
             if (read_edit(script->lines[index] + 8, &edit, owned))
+            {
                 return 2;
+            }
             gui_preedit_set(&preedit, &edit);
             free_edit(owned);
             continue;
         }
         unsigned guest;
         if (sscanf(script->lines[index], "frame %u %llu %d %x %d", &frame, &consumed, &scroll, &guest, &focused) < 4)
+        {
             continue;
+        }
         chrome.focused = focused;
         term_select select = {0};
-        const char *selected = strrchr(script->lines[index], ' ');
+        const char* selected = strrchr(script->lines[index], ' ');
         if (selected)
-            sscanf(selected + 1, "%lld,%d-%lld,%d", &select.from.line, &select.from.col, &select.to.line,
-                   &select.to.col);
-        if (consumed > stream_length || consumed < fed) {
-            printf("frame %u consumed=%llu outside the reported stream (%zu bytes, %llu fed)\n", frame, consumed,
-                   stream_length, fed);
+        {
+            sscanf(
+                selected + 1,
+                "%lld,%d-%lld,%d",
+                &select.from.line,
+                &select.from.col,
+                &select.to.line,
+                &select.to.col
+            );
+        }
+        if (consumed > stream_length || consumed < fed)
+        {
+            printf(
+                "frame %u consumed=%llu outside the reported stream (%zu bytes, %llu fed)\n",
+                frame,
+                consumed,
+                stream_length,
+                fed
+            );
             ++failures;
             continue;
         }
@@ -231,19 +289,29 @@ static int run_terminal(const struct line_list *script, const char *font_dir)
         ++frames;
         printf("frame %u reference=0x%08x guest=0x%08x %s\n", frame, digest, guest, match ? "match" : "MISMATCH");
     }
-    for (int row = 0; row < rows; ++row) {
+    for (int row = 0; row < rows; ++row)
+    {
         char text[VT_MAX_COLS * 4 + 1], hex[VT_MAX_COLS * 8 + 1];
         int wide[VT_MAX_COLS], wide_count;
         size_t length = vt_row_text(&term, 0, row, text, sizeof(text), wide, VT_MAX_COLS, &wide_count);
         gui_hex(hex, text, length);
         printf("row %d %s wide=", row, hex);
         for (int item = 0; item < wide_count; ++item)
+        {
             printf("%s%d", item ? "," : "", wide[item]);
+        }
         printf("%s\n", wide_count ? "" : "-");
     }
     write_ppm(&canvas);
-    printf("terminal frames=%d failures=%d cell=%dx%d window=%dx%d\n", frames, failures, view.cell_width,
-           view.cell_height, view.width, view.height);
+    printf(
+        "terminal frames=%d failures=%d cell=%dx%d window=%dx%d\n",
+        frames,
+        failures,
+        view.cell_width,
+        view.cell_height,
+        view.width,
+        view.height
+    );
     free(pixels);
     free(stream);
     free(default_title);
@@ -253,31 +321,40 @@ static int run_terminal(const struct line_list *script, const char *font_dir)
     return failures ? 1 : 0;
 }
 
-struct replay {
-    const struct line_list *script;
+struct replay
+{
+    const struct line_list* script;
     size_t next_io;
     int failed;
 };
 
-static int io_line(const char *line)
+static int io_line(const char* line)
 {
-    static const char *const kinds[] = {"load ", "save ", "list ", "op ", "size ", "read "};
+    static const char* const kinds[] = {"load ", "save ", "list ", "op ", "size ", "read "};
     for (size_t index = 0; index < sizeof(kinds) / sizeof(kinds[0]); ++index)
+    {
         if (!strncmp(line, kinds[index], strlen(kinds[index])))
+        {
             return 1;
+        }
+    }
     return 0;
 }
 
 /* The next file result in report order; `kind` must match. */
-static const char *next_io(struct replay *replay, const char *kind)
+static const char* next_io(struct replay* replay, const char* kind)
 {
     size_t length = strlen(kind);
-    for (; replay->next_io < replay->script->count; ++replay->next_io) {
-        const char *line = replay->script->lines[replay->next_io];
+    for (; replay->next_io < replay->script->count; ++replay->next_io)
+    {
+        const char* line = replay->script->lines[replay->next_io];
         if (!io_line(line))
+        {
             continue;
+        }
         ++replay->next_io;
-        if (strncmp(line, kind, length) || line[length] != ' ') {
+        if (strncmp(line, kind, length) || line[length] != ' ')
+        {
             printf("io order differs: wanted %s, the guest reported %s\n", kind, line);
             replay->failed = 1;
             return NULL;
@@ -289,70 +366,111 @@ static const char *next_io(struct replay *replay, const char *kind)
     return NULL;
 }
 
-static int result_and_payload(struct replay *replay, const char *kind, unsigned char **bytes, size_t *length)
+static int result_and_payload(struct replay* replay, const char* kind, unsigned char** bytes, size_t* length)
 {
-    const char *line = next_io(replay, kind);
+    const char* line = next_io(replay, kind);
     int result;
     if (!line || sscanf(line, "%d", &result) != 1)
+    {
         return EIO;
+    }
     if (result)
+    {
         return result;
-    const char *payload = strchr(line, ' ');
+    }
+    const char* payload = strchr(line, ' ');
     if (!payload || unhex(payload + 1, bytes, length))
+    {
         return EIO;
+    }
     return 0;
 }
 
-static int replay_load(void *context, const char *path, char **data, size_t *length)
+static int replay_load(void* context, const char* path, char** data, size_t* length)
 {
     (void)path;
-    unsigned char *bytes;
+    unsigned char* bytes;
     int result = result_and_payload(context, "load", &bytes, length);
     if (!result)
-        *data = (char *)bytes;
+    {
+        *data = (char*)bytes;
+    }
     return result;
 }
 
-static int replay_save(void *context, const char *path, const char *data, size_t length)
+static int replay_save(void* context, const char* path, const char* data, size_t length)
 {
     (void)path, (void)data, (void)length;
-    const char *line = next_io(context, "save");
+    const char* line = next_io(context, "save");
     int result;
     return line && sscanf(line, "%d", &result) == 1 ? result : EIO;
 }
 
-static int replay_op(void *context)
+static int replay_op(void* context)
 {
-    const char *line = next_io(context, "op");
+    const char* line = next_io(context, "op");
     int result;
     return line && sscanf(line, "%d", &result) == 1 ? result : EIO;
 }
-static int replay_copy(void *c, const char *a, const char *b) { (void)a, (void)b; return replay_op(c); }
-static int replay_rename(void *c, const char *a, const char *b) { (void)a, (void)b; return replay_op(c); }
-static int replay_remove(void *c, const char *a, int d) { (void)a, (void)d; return replay_op(c); }
-static int replay_mkdir(void *c, const char *a) { (void)a; return replay_op(c); }
-static int replay_open(void *c, const char *a) { (void)a; return replay_op(c); }
 
-static int replay_list(void *context, const char *path, files_entry **entries, size_t *count)
+static int replay_copy(void* c, const char* a, const char* b)
+{
+    (void)a, (void)b;
+    return replay_op(c);
+}
+
+static int replay_rename(void* c, const char* a, const char* b)
+{
+    (void)a, (void)b;
+    return replay_op(c);
+}
+
+static int replay_remove(void* c, const char* a, int d)
+{
+    (void)a, (void)d;
+    return replay_op(c);
+}
+
+static int replay_mkdir(void* c, const char* a)
+{
+    (void)a;
+    return replay_op(c);
+}
+
+static int replay_open(void* c, const char* a)
+{
+    (void)a;
+    return replay_op(c);
+}
+
+static int replay_list(void* context, const char* path, files_entry** entries, size_t* count)
 {
     (void)path;
-    unsigned char *bytes;
+    unsigned char* bytes;
     size_t length;
     int result = result_and_payload(context, "list", &bytes, &length);
     if (result)
+    {
         return result;
+    }
     size_t capacity = 16, used = 0;
-    files_entry *out = calloc(capacity, sizeof(*out));
-    for (char *line = (char *)bytes; line && *line;) {
-        char *end = strchr(line, '\n');
+    files_entry* out = calloc(capacity, sizeof(*out));
+    for (char* line = (char*)bytes; line && *line;)
+    {
+        char* end = strchr(line, '\n');
         if (end)
+        {
             *end = 0;
+        }
         char kind;
         unsigned long long size;
         int name_at = 0;
-        if (sscanf(line, "%c %llu %n", &kind, &size, &name_at) >= 2 && name_at) {
+        if (sscanf(line, "%c %llu %n", &kind, &size, &name_at) >= 2 && name_at)
+        {
             if (used == capacity)
+            {
                 out = realloc(out, (capacity *= 2) * sizeof(*out));
+            }
             memset(&out[used], 0, sizeof(out[used]));
             out[used].directory = kind == 'd';
             out[used].size = size;
@@ -367,69 +485,90 @@ static int replay_list(void *context, const char *path, files_entry **entries, s
     return 0;
 }
 
-static int replay_size(void *context, const char *path, unsigned long long *size)
+static int replay_size(void* context, const char* path, unsigned long long* size)
 {
     (void)path;
-    const char *line = next_io(context, "size");
+    const char* line = next_io(context, "size");
     int result;
     if (!line || sscanf(line, "%d %llu", &result, size) != 2)
+    {
         return EIO;
+    }
     return result;
 }
 
-static int replay_read(void *context, const char *path, char **data, size_t *length)
+static int replay_read(void* context, const char* path, char** data, size_t* length)
 {
     (void)path;
-    unsigned char *bytes;
+    unsigned char* bytes;
     int result = result_and_payload(context, "read", &bytes, length);
     if (!result)
-        *data = (char *)bytes;
+    {
+        *data = (char*)bytes;
+    }
     return result;
 }
 
 /* One replayed application: its state and the calls the events map to. */
-struct target {
-    void *state;
-    void (*key)(void *state, const gui_key *key);
-    void (*button)(void *state, int x, int y, unsigned button, int pressed);
-    void (*wheel)(void *state, int x, int y, int steps);
-    void (*motion)(void *state, int x, int y);
-    void (*paste)(void *state, const char *text, size_t length);
-    void (*paste_failed)(void *state, int error);
-    void (*text)(void *state, const gui_text_edit *edit);
-    void (*sample)(void *state, const char *text, size_t length);
-    void (*tick)(void *state);
-    void (*select)(void *state, int source);
-    void (*open)(void *state, const char *path);
-    void (*draw)(void *state, gui_canvas *canvas);
-    const char *(*describe)(void *state);
-    gui_chrome *chrome; /* its focused flag follows each frame's report */
+struct target
+{
+    void* state;
+    void (*key)(void* state, const gui_key* key);
+    void (*button)(void* state, int x, int y, unsigned button, int pressed);
+    void (*wheel)(void* state, int x, int y, int steps);
+    void (*motion)(void* state, int x, int y);
+    void (*paste)(void* state, const char* text, size_t length);
+    void (*paste_failed)(void* state, int error);
+    void (*text)(void* state, const gui_text_edit* edit);
+    void (*sample)(void* state, const char* text, size_t length);
+    void (*tick)(void* state);
+    void (*select)(void* state, int source);
+    void (*open)(void* state, const char* path);
+    void (*draw)(void* state, gui_canvas* canvas);
+    const char* (*describe)(void* state);
+    gui_chrome* chrome; /* its focused flag follows each frame's report */
 };
 
 /* The header of an application script: "KIND W H F TITLEHEX"; opens the
  * UI faces and the chrome with the display name the guest reported. */
-static int open_app(const char *header, const char *kind, const char *font_dir, int *width, int *height,
-                    gui_fontset **fonts, gui_chrome *chrome)
+static int open_app(
+    const char* header,
+    const char* kind,
+    const char* font_dir,
+    int* width,
+    int* height,
+    gui_fontset** fonts,
+    gui_chrome* chrome
+)
 {
     char format[32];
     int size, title_at = 0;
     snprintf(format, sizeof(format), "%s %%d %%d %%d %%n", kind);
     if (sscanf(header, format, width, height, &size, &title_at) != 3 || !title_at)
+    {
         return 2;
-    unsigned char *title;
+    }
+    unsigned char* title;
     size_t length;
     if (unhex(header + title_at, &title, &length))
+    {
         return 2;
+    }
     *fonts = gui_open_ui_fonts(font_dir, size);
-    int failed = !*fonts || gui_chrome_open(chrome, font_dir, (const char *)title);
+    int failed = !*fonts || gui_chrome_open(chrome, font_dir, (const char*)title);
     free(title);
     return failed ? 2 : 0;
 }
 
-static int replay_events(const struct line_list *script, const struct target *target, int width, int height,
-                         const char *label)
+static int replay_events(
+    const struct line_list* script,
+    const struct target* target,
+    int width,
+    int height,
+    const char* label
+)
 {
-    uint32_t *pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
+    uint32_t* pixels = calloc((size_t)width * (size_t)height, sizeof(uint32_t));
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, width, height, width);
     /* A frame is reported after its presentation, which may follow later
@@ -438,77 +577,114 @@ static int replay_events(const struct line_list *script, const struct target *ta
     size_t next = 1;
     unsigned events = 0;
     int failures = 0, frames = 0;
-    for (size_t index = 1; index < script->count; ++index) {
+    for (size_t index = 1; index < script->count; ++index)
+    {
         unsigned frame, wanted, guest;
         int focused = 1;
         if (sscanf(script->lines[index], "frame %u %u %x %d", &frame, &wanted, &guest, &focused) < 3)
+        {
             continue;
+        }
         if (target->chrome)
+        {
             target->chrome->focused = focused;
-        for (;;) {
-            while (next < script->count && !strncmp(script->lines[next], "open ", 5)) {
-                unsigned char *path;
+        }
+        for (;;)
+        {
+            while (next < script->count && !strncmp(script->lines[next], "open ", 5))
+            {
+                unsigned char* path;
                 size_t length;
                 if (unhex(script->lines[next++] + 5, &path, &length))
+                {
                     return 2;
-                target->open(target->state, (const char *)path);
+                }
+                target->open(target->state, (const char*)path);
                 free(path);
             }
             if (events >= wanted || next >= script->count)
+            {
                 break;
-            const char *line = script->lines[next++];
+            }
+            const char* line = script->lines[next++];
             unsigned code, mods, button;
             int pressed, x, y, steps, source;
-            if (sscanf(line, "key %u %u %d", &code, &mods, &pressed) == 3) {
+            if (sscanf(line, "key %u %u %d", &code, &mods, &pressed) == 3)
+            {
                 gui_key key;
                 gui_key_translate(code, mods, pressed, &key);
                 target->key(target->state, &key);
                 ++events;
-            } else if (sscanf(line, "button %u %d %d %d", &button, &pressed, &x, &y) == 4) {
+            }
+            else if (sscanf(line, "button %u %d %d %d", &button, &pressed, &x, &y) == 4)
+            {
                 target->button(target->state, x, y, button, pressed);
                 ++events;
-            } else if (sscanf(line, "wheel %d %d %d", &steps, &x, &y) == 3) {
+            }
+            else if (sscanf(line, "wheel %d %d %d", &steps, &x, &y) == 3)
+            {
                 target->wheel(target->state, x, y, steps);
                 ++events;
-            } else if (target->motion && sscanf(line, "motion %d %d", &x, &y) == 2) {
+            }
+            else if (target->motion && sscanf(line, "motion %d %d", &x, &y) == 2)
+            {
                 target->motion(target->state, x, y);
                 ++events;
-            } else if (target->paste && !strncmp(line, "paste ", 6)) {
-                unsigned char *text;
+            }
+            else if (target->paste && !strncmp(line, "paste ", 6))
+            {
+                unsigned char* text;
                 size_t length;
                 if (unhex(line + 6, &text, &length))
+                {
                     return 2;
-                target->paste(target->state, (const char *)text, length);
+                }
+                target->paste(target->state, (const char*)text, length);
                 free(text);
                 ++events;
-            } else if (target->paste_failed && sscanf(line, "pastefail %d", &x) == 1) {
+            }
+            else if (target->paste_failed && sscanf(line, "pastefail %d", &x) == 1)
+            {
                 target->paste_failed(target->state, x);
                 ++events;
-            } else if (target->text && !strncmp(line, "text ", 5)) {
+            }
+            else if (target->text && !strncmp(line, "text ", 5))
+            {
                 gui_text_edit edit;
-                unsigned char *owned[2];
+                unsigned char* owned[2];
                 if (read_edit(line + 5, &edit, owned))
+                {
                     return 2;
+                }
                 target->text(target->state, &edit);
                 free_edit(owned);
                 ++events;
-            } else if (target->sample && !strncmp(line, "sample ", 7)) {
-                unsigned char *text;
+            }
+            else if (target->sample && !strncmp(line, "sample ", 7))
+            {
+                unsigned char* text;
                 size_t length;
                 if (unhex(line + 7, &text, &length))
+                {
                     return 2;
-                target->sample(target->state, (const char *)text, length);
+                }
+                target->sample(target->state, (const char*)text, length);
                 free(text);
                 ++events;
-            } else if (!strcmp(line, "tick")) {
+            }
+            else if (!strcmp(line, "tick"))
+            {
                 target->tick(target->state);
                 ++events;
-            } else if (sscanf(line, "select %d", &source) == 1) {
+            }
+            else if (sscanf(line, "select %d", &source) == 1)
+            {
                 target->select(target->state, source);
                 ++events;
             }
         }
-        if (wanted != events) {
+        if (wanted != events)
+        {
             printf("frame %u drew after %u events, the replay has %u\n", frame, wanted, events);
             ++failures;
             continue;
@@ -518,8 +694,14 @@ static int replay_events(const struct line_list *script, const struct target *ta
         int match = digest == guest;
         failures += !match;
         ++frames;
-        printf("frame %u reference=0x%08x guest=0x%08x %s %s\n", frame, digest, guest, target->describe(target->state),
-               match ? "match" : "MISMATCH");
+        printf(
+            "frame %u reference=0x%08x guest=0x%08x %s %s\n",
+            frame,
+            digest,
+            guest,
+            target->describe(target->state),
+            match ? "match" : "MISMATCH"
+        );
     }
     write_ppm(&canvas);
     printf("%s frames=%d failures=%d\n", label, frames, failures);
@@ -529,40 +711,95 @@ static int replay_events(const struct line_list *script, const struct target *ta
 
 static char description[128];
 
-static void ed_key(void *s, const gui_key *k) { editor_key(s, k); }
-static void ed_button(void *s, int x, int y, unsigned b, int p) { editor_pointer_button(s, x, y, b, p); }
-static void ed_wheel(void *s, int x, int y, int n) { editor_wheel(s, x, y, n); }
-static void ed_motion(void *s, int x, int y) { editor_pointer_motion(s, x, y); }
+static void ed_key(void* s, const gui_key* k)
+{
+    editor_key(s, k);
+}
+
+static void ed_button(void* s, int x, int y, unsigned b, int p)
+{
+    editor_pointer_button(s, x, y, b, p);
+}
+
+static void ed_wheel(void* s, int x, int y, int n)
+{
+    editor_wheel(s, x, y, n);
+}
+
+static void ed_motion(void* s, int x, int y)
+{
+    editor_pointer_motion(s, x, y);
+}
+
 /* The application asks for the clipboard at the shortcut; the answer comes
  * as an event. */
-static void replay_ask(void *context) { (void)context; }
-static void ed_paste(void *s, const char *text, size_t length) { editor_paste(s, text, length); }
-static void ed_paste_failed(void *s, int error) { editor_paste_failed(s, error); }
-static void ed_text(void *s, const gui_text_edit *edit) { editor_text_edit(s, edit); }
-static void ed_open(void *s, const char *path) { editor_open(s, path); }
-static void ed_draw(void *s, gui_canvas *c) { editor_draw(s, c); }
-static const char *ed_describe(void *s)
+static void replay_ask(void* context)
 {
-    editor *ed = s;
+    (void)context;
+}
+
+static void ed_paste(void* s, const char* text, size_t length)
+{
+    editor_paste(s, text, length);
+}
+
+static void ed_paste_failed(void* s, int error)
+{
+    editor_paste_failed(s, error);
+}
+
+static void ed_text(void* s, const gui_text_edit* edit)
+{
+    editor_text_edit(s, edit);
+}
+
+static void ed_open(void* s, const char* path)
+{
+    editor_open(s, path);
+}
+
+static void ed_draw(void* s, gui_canvas* c)
+{
+    editor_draw(s, c);
+}
+
+static const char* ed_describe(void* s)
+{
+    editor* ed = s;
     snprintf(description, sizeof(description), "bytes=%zu fnv=0x%08x", ed->length, gui_fnv1a(ed->data, ed->length));
     return description;
 }
 
-static int run_editor(const struct line_list *script, const char *font_dir)
+static int run_editor(const struct line_list* script, const char* font_dir)
 {
     int width, height;
-    gui_fontset *fonts;
+    gui_fontset* fonts;
     static gui_chrome chrome;
     if (open_app(script->lines[0], "editor", font_dir, &width, &height, &fonts, &chrome))
+    {
         return 2;
+    }
     struct replay replay = {.script = script};
     editor_io io = {.load = replay_load, .save = replay_save, .context = &replay};
     static editor ed;
     if (editor_init(&ed, fonts, &chrome, &io, width, height))
+    {
         return 2;
-    struct target target = {.state = &ed, .key = ed_key, .button = ed_button, .wheel = ed_wheel, .open = ed_open,
-                            .draw = ed_draw, .describe = ed_describe, .chrome = &chrome, .motion = ed_motion,
-                            .paste = ed_paste, .paste_failed = ed_paste_failed, .text = ed_text};
+    }
+    struct target target = {
+        .state = &ed,
+        .key = ed_key,
+        .button = ed_button,
+        .wheel = ed_wheel,
+        .open = ed_open,
+        .draw = ed_draw,
+        .describe = ed_describe,
+        .chrome = &chrome,
+        .motion = ed_motion,
+        .paste = ed_paste,
+        .paste_failed = ed_paste_failed,
+        .text = ed_text
+    };
     ed.ui.clipboard.paste = replay_ask;
     int failures = replay_events(script, &target, width, height, "editor");
     printf("editor io_failed=%d\n", replay.failed);
@@ -572,37 +809,90 @@ static int run_editor(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-static void fm_key(void *s, const gui_key *k) { files_key(s, k); }
-static void fm_button(void *s, int x, int y, unsigned b, int p) { files_pointer_button(s, x, y, b, p); }
-static void fm_wheel(void *s, int x, int y, int n) { files_wheel(s, x, y, n); }
-static void fm_motion(void *s, int x, int y) { files_pointer_motion(s, x, y); }
-static void fm_paste(void *s, const char *text, size_t length) { files_paste(s, text, length); }
-static void fm_text(void *s, const gui_text_edit *edit) { files_text_edit(s, edit); }
-static void fm_open(void *s, const char *path) { files_chdir(s, path); }
-static void fm_draw(void *s, gui_canvas *c) { files_draw(s, c); }
-static const char *fm_describe(void *s)
+static void fm_key(void* s, const gui_key* k)
 {
-    files_app *app = s;
+    files_key(s, k);
+}
+
+static void fm_button(void* s, int x, int y, unsigned b, int p)
+{
+    files_pointer_button(s, x, y, b, p);
+}
+
+static void fm_wheel(void* s, int x, int y, int n)
+{
+    files_wheel(s, x, y, n);
+}
+
+static void fm_motion(void* s, int x, int y)
+{
+    files_pointer_motion(s, x, y);
+}
+
+static void fm_paste(void* s, const char* text, size_t length)
+{
+    files_paste(s, text, length);
+}
+
+static void fm_text(void* s, const gui_text_edit* edit)
+{
+    files_text_edit(s, edit);
+}
+
+static void fm_open(void* s, const char* path)
+{
+    files_chdir(s, path);
+}
+
+static void fm_draw(void* s, gui_canvas* c)
+{
+    files_draw(s, c);
+}
+
+static const char* fm_describe(void* s)
+{
+    files_app* app = s;
     snprintf(description, sizeof(description), "entries=%zu selected=%d", app->count, app->list->selected);
     return description;
 }
 
-static int run_files(const struct line_list *script, const char *font_dir)
+static int run_files(const struct line_list* script, const char* font_dir)
 {
     int width, height;
-    gui_fontset *fonts;
+    gui_fontset* fonts;
     static gui_chrome chrome;
     if (open_app(script->lines[0], "files", font_dir, &width, &height, &fonts, &chrome))
+    {
         return 2;
+    }
     struct replay replay = {.script = script};
-    files_io io = {.list = replay_list, .copy = replay_copy, .rename = replay_rename, .remove = replay_remove,
-                   .mkdir = replay_mkdir, .open = replay_open, .context = &replay};
+    files_io io = {
+        .list = replay_list,
+        .copy = replay_copy,
+        .rename = replay_rename,
+        .remove = replay_remove,
+        .mkdir = replay_mkdir,
+        .open = replay_open,
+        .context = &replay
+    };
     static files_app app;
     if (files_init(&app, fonts, &chrome, &io, width, height))
+    {
         return 2;
-    struct target target = {.state = &app, .key = fm_key, .button = fm_button, .wheel = fm_wheel, .open = fm_open,
-                            .draw = fm_draw, .describe = fm_describe, .chrome = &chrome, .motion = fm_motion,
-                            .paste = fm_paste, .text = fm_text};
+    }
+    struct target target = {
+        .state = &app,
+        .key = fm_key,
+        .button = fm_button,
+        .wheel = fm_wheel,
+        .open = fm_open,
+        .draw = fm_draw,
+        .describe = fm_describe,
+        .chrome = &chrome,
+        .motion = fm_motion,
+        .paste = fm_paste,
+        .text = fm_text
+    };
     app.ui.clipboard.paste = replay_ask;
     int failures = replay_events(script, &target, width, height, "files");
     printf("files io_failed=%d\n", replay.failed);
@@ -612,35 +902,76 @@ static int run_files(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-static void lg_key(void *s, const gui_key *k) { logs_key(s, k); }
-static void lg_button(void *s, int x, int y, unsigned b, int p) { logs_pointer_button(s, x, y, b, p); }
-static void lg_wheel(void *s, int x, int y, int n) { logs_wheel(s, x, y, n); }
-static void lg_tick(void *s) { logs_tick(s); }
-static void lg_select(void *s, int source) { logs_select(s, source); }
-static void lg_open(void *s, const char *path) { logs_add_file(s, path); }
-static void lg_draw(void *s, gui_canvas *c) { logs_draw(s, c); }
-static const char *lg_describe(void *s)
+static void lg_key(void* s, const gui_key* k)
 {
-    logs_app *app = s;
+    logs_key(s, k);
+}
+
+static void lg_button(void* s, int x, int y, unsigned b, int p)
+{
+    logs_pointer_button(s, x, y, b, p);
+}
+
+static void lg_wheel(void* s, int x, int y, int n)
+{
+    logs_wheel(s, x, y, n);
+}
+
+static void lg_tick(void* s)
+{
+    logs_tick(s);
+}
+
+static void lg_select(void* s, int source)
+{
+    logs_select(s, source);
+}
+
+static void lg_open(void* s, const char* path)
+{
+    logs_add_file(s, path);
+}
+
+static void lg_draw(void* s, gui_canvas* c)
+{
+    logs_draw(s, c);
+}
+
+static const char* lg_describe(void* s)
+{
+    logs_app* app = s;
     snprintf(description, sizeof(description), "source=%d lines=%d", app->current, app->line_count);
     return description;
 }
 
-static int run_logs(const struct line_list *script, const char *font_dir)
+static int run_logs(const struct line_list* script, const char* font_dir)
 {
     int width, height;
-    gui_fontset *fonts;
+    gui_fontset* fonts;
     static gui_chrome chrome;
     if (open_app(script->lines[0], "logs", font_dir, &width, &height, &fonts, &chrome))
+    {
         return 2;
+    }
     struct replay replay = {.script = script};
     logs_io io = {.size = replay_size, .read = replay_read, .context = &replay};
     static logs_app app;
     if (logs_init(&app, fonts, &chrome, &io, width, height))
+    {
         return 2;
-    struct target target = {.state = &app, .key = lg_key, .button = lg_button, .wheel = lg_wheel, .tick = lg_tick,
-                            .select = lg_select, .open = lg_open, .draw = lg_draw, .describe = lg_describe,
-                            .chrome = &chrome};
+    }
+    struct target target = {
+        .state = &app,
+        .key = lg_key,
+        .button = lg_button,
+        .wheel = lg_wheel,
+        .tick = lg_tick,
+        .select = lg_select,
+        .open = lg_open,
+        .draw = lg_draw,
+        .describe = lg_describe,
+        .chrome = &chrome
+    };
     int failures = replay_events(script, &target, width, height, "logs");
     printf("logs io_failed=%d\n", replay.failed);
     logs_free(&app);
@@ -649,41 +980,65 @@ static int run_logs(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-static int replay_prefs_save(void *context, int plain, int locale_mode, int wallpaper)
+static int replay_prefs_save(void* context, int plain, int locale_mode, int wallpaper)
 {
     (void)plain, (void)locale_mode;
     return replay_op(context);
 }
-static void pf_key(void *s, const gui_key *k) { prefs_key(s, k); }
-static void pf_button(void *s, int x, int y, unsigned b, int p) { prefs_pointer_button(s, x, y, b, p); }
-static void pf_wheel(void *s, int x, int y, int n) { (void)s, (void)x, (void)y, (void)n; }
-static void pf_draw(void *s, gui_canvas *c) { prefs_draw(s, c); }
-static const char *pf_describe(void *s)
+
+static void pf_key(void* s, const gui_key* k)
 {
-    prefs_app *app = s;
+    prefs_key(s, k);
+}
+
+static void pf_button(void* s, int x, int y, unsigned b, int p)
+{
+    prefs_pointer_button(s, x, y, b, p);
+}
+
+static void pf_wheel(void* s, int x, int y, int n)
+{
+    (void)s, (void)x, (void)y, (void)n;
+}
+
+static void pf_draw(void* s, gui_canvas* c)
+{
+    prefs_draw(s, c);
+}
+
+static const char* pf_describe(void* s)
+{
+    prefs_app* app = s;
     snprintf(description, sizeof(description), "names=%s locale=%d", app->plain ? "plain" : "fun", app->locale_mode);
     return description;
 }
 
-static int run_settings(const struct line_list *script, const char *font_dir)
+static int run_settings(const struct line_list* script, const char* font_dir)
 {
     int width, height, style = 0;
-    gui_fontset *fonts;
+    gui_fontset* fonts;
     static gui_chrome chrome;
     if (open_app(script->lines[0], "settings", font_dir, &width, &height, &fonts, &chrome))
+    {
         return 2;
+    }
     /* "style N [FUNHEX PLAINHEX]": the stored choice and the window's title
      * in each style, which the chrome shows as the toggle changes. */
-    unsigned char *titles[2] = {NULL, NULL};
-    for (size_t index = 1; index < script->count; ++index) {
+    unsigned char* titles[2] = {NULL, NULL};
+    for (size_t index = 1; index < script->count; ++index)
+    {
         int at = 0;
         if (sscanf(script->lines[index], "style %d %n", &style, &at) < 1)
+        {
             continue;
+        }
         char fun[260], plain[260];
         size_t length;
-        if (at && sscanf(script->lines[index] + at, "%259s %259s", fun, plain) == 2 &&
-            (unhex(fun, &titles[0], &length) || unhex(plain, &titles[1], &length)))
+        if (at && sscanf(script->lines[index] + at, "%259s %259s", fun, plain) == 2
+            && (unhex(fun, &titles[0], &length) || unhex(plain, &titles[1], &length)))
+        {
             return 2;
+        }
         break;
     }
     struct replay replay = {.script = script};
@@ -692,14 +1047,25 @@ static int run_settings(const struct line_list *script, const char *font_dir)
     /* The window's own language is the marker's highest part. */
     gui_names_configure(GUI_NAMES_PLAIN, style / 18 ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
     if (prefs_init(&app, fonts, &chrome, &io, width, height))
+    {
         return 2;
+    }
     prefs_set(&app, style % 2, style / 2 % 3, style / 6 % 3);
     if (titles[0] && titles[1])
-        prefs_titles(&app, (const char *)titles[0], (const char *)titles[1]);
+    {
+        prefs_titles(&app, (const char*)titles[0], (const char*)titles[1]);
+    }
     free(titles[0]);
     free(titles[1]);
-    struct target target = {.state = &app, .key = pf_key, .button = pf_button, .wheel = pf_wheel, .draw = pf_draw,
-                            .describe = pf_describe, .chrome = &chrome};
+    struct target target = {
+        .state = &app,
+        .key = pf_key,
+        .button = pf_button,
+        .wheel = pf_wheel,
+        .draw = pf_draw,
+        .describe = pf_describe,
+        .chrome = &chrome
+    };
     int failures = replay_events(script, &target, width, height, "settings");
     printf("settings io_failed=%d\n", replay.failed);
     prefs_free(&app);
@@ -708,41 +1074,89 @@ static int run_settings(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-static int replay_kill(void *context, long pid, unsigned long long start, int signal)
+static int replay_kill(void* context, long pid, unsigned long long start, int signal)
 {
     (void)pid, (void)start, (void)signal;
     return replay_op(context);
 }
-static void tm_key(void *s, const gui_key *k) { tasks_key(s, k); }
-static void tm_button(void *s, int x, int y, unsigned b, int p) { tasks_pointer_button(s, x, y, b, p); }
-static void tm_wheel(void *s, int x, int y, int n) { tasks_wheel(s, x, y, n); }
-static void tm_motion(void *s, int x, int y) { tasks_pointer_motion(s, x, y); }
-static void tm_paste(void *s, const char *text, size_t length) { tasks_paste(s, text, length); }
-static void tm_sample(void *s, const char *text, size_t length) { tasks_sample(s, text, length); }
-static void tm_draw(void *s, gui_canvas *c) { tasks_draw(s, c); }
-static const char *tm_describe(void *s)
+
+static void tm_key(void* s, const gui_key* k)
 {
-    tasks_app *app = s;
-    snprintf(description, sizeof(description), "tasks=%d shown=%d selected=%ld", app->count, app->shown_count,
-             app->selected);
+    tasks_key(s, k);
+}
+
+static void tm_button(void* s, int x, int y, unsigned b, int p)
+{
+    tasks_pointer_button(s, x, y, b, p);
+}
+
+static void tm_wheel(void* s, int x, int y, int n)
+{
+    tasks_wheel(s, x, y, n);
+}
+
+static void tm_motion(void* s, int x, int y)
+{
+    tasks_pointer_motion(s, x, y);
+}
+
+static void tm_paste(void* s, const char* text, size_t length)
+{
+    tasks_paste(s, text, length);
+}
+
+static void tm_sample(void* s, const char* text, size_t length)
+{
+    tasks_sample(s, text, length);
+}
+
+static void tm_draw(void* s, gui_canvas* c)
+{
+    tasks_draw(s, c);
+}
+
+static const char* tm_describe(void* s)
+{
+    tasks_app* app = s;
+    snprintf(
+        description,
+        sizeof(description),
+        "tasks=%d shown=%d selected=%ld",
+        app->count,
+        app->shown_count,
+        app->selected
+    );
     return description;
 }
 
-static int run_tasks(const struct line_list *script, const char *font_dir)
+static int run_tasks(const struct line_list* script, const char* font_dir)
 {
     int width, height;
-    gui_fontset *fonts;
+    gui_fontset* fonts;
     static gui_chrome chrome;
     if (open_app(script->lines[0], "tasks", font_dir, &width, &height, &fonts, &chrome))
+    {
         return 2;
+    }
     struct replay replay = {.script = script};
     tasks_io io = {.kill = replay_kill, .context = &replay};
     static tasks_app app;
     if (tasks_init(&app, fonts, &chrome, &io, width, height))
+    {
         return 2;
-    struct target target = {.state = &app, .key = tm_key, .button = tm_button, .wheel = tm_wheel, .draw = tm_draw,
-                            .describe = tm_describe, .chrome = &chrome, .motion = tm_motion, .paste = tm_paste,
-                            .sample = tm_sample};
+    }
+    struct target target = {
+        .state = &app,
+        .key = tm_key,
+        .button = tm_button,
+        .wheel = tm_wheel,
+        .draw = tm_draw,
+        .describe = tm_describe,
+        .chrome = &chrome,
+        .motion = tm_motion,
+        .paste = tm_paste,
+        .sample = tm_sample
+    };
     app.ui.clipboard.paste = replay_ask;
     int failures = replay_events(script, &target, width, height, "tasks");
     printf("tasks io_failed=%d\n", replay.failed);
@@ -752,15 +1166,17 @@ static int run_tasks(const struct line_list *script, const char *font_dir)
     return failures || replay.failed ? 1 : 0;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
-    if (argc != 3 && argc != 4) {
+    if (argc != 3 && argc != 4)
+    {
         fprintf(stderr, "usage: reference SCRIPT FONT_DIR [PPM]\n");
         return 2;
     }
     ppm_path = argc == 4 ? argv[3] : NULL;
     struct line_list script = {0};
-    if (read_lines(argv[1], &script) || script.count == 0) {
+    if (read_lines(argv[1], &script) || script.count == 0)
+    {
         fprintf(stderr, "reference: cannot read %s\n", argv[1]);
         return 2;
     }
@@ -769,14 +1185,17 @@ int main(int argc, char **argv)
     for (size_t index = 1; index < script.count && sscanf(script.lines[index], "language %d", &language) != 1; ++index)
         ;
     gui_names_configure(GUI_NAMES_PLAIN, language ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
-    int status = !strncmp(script.lines[0], "terminal ", 9) ? run_terminal(&script, argv[2])
-                 : !strncmp(script.lines[0], "editor ", 7) ? run_editor(&script, argv[2])
-                 : !strncmp(script.lines[0], "files ", 6) ? run_files(&script, argv[2])
-                 : !strncmp(script.lines[0], "logs ", 5) ? run_logs(&script, argv[2])
-                 : !strncmp(script.lines[0], "tasks ", 6) ? run_tasks(&script, argv[2])
-                 : !strncmp(script.lines[0], "settings ", 9) ? run_settings(&script, argv[2]) : 2;
+    int status = !strncmp(script.lines[0], "terminal ", 9)   ? run_terminal(&script, argv[2])
+                 : !strncmp(script.lines[0], "editor ", 7)   ? run_editor(&script, argv[2])
+                 : !strncmp(script.lines[0], "files ", 6)    ? run_files(&script, argv[2])
+                 : !strncmp(script.lines[0], "logs ", 5)     ? run_logs(&script, argv[2])
+                 : !strncmp(script.lines[0], "tasks ", 6)    ? run_tasks(&script, argv[2])
+                 : !strncmp(script.lines[0], "settings ", 9) ? run_settings(&script, argv[2])
+                                                             : 2;
     for (size_t index = 0; index < script.count; ++index)
+    {
         free(script.lines[index]);
+    }
     free(script.lines);
     return status;
 }

@@ -25,26 +25,30 @@ Status test_linux_driver_shim()
     }
 
     static const std::array ids{obos::linux_compat::pci_device_id{.vendor = 0x1af4, .device = 0x1000}};
+
     struct LinuxShimState
     {
         bool probed{false};
         bool removed{false};
     };
+
     static LinuxShimState shim_state{};
     shim_state = {};
     obos::linux_compat::pci_driver linux_driver{
         .name = "linux-fake-pci",
         .ids = ids,
         .probe =
-            [](driver::OkDevice &, const obos::linux_compat::pci_device_id &) {
-                shim_state.probed = true;
-                return Status::success();
-            },
+            [](driver::OkDevice&, const obos::linux_compat::pci_device_id&)
+        {
+            shim_state.probed = true;
+            return Status::success();
+        },
         .remove =
-            [](driver::OkDevice &) {
-                shim_state.removed = true;
-                return Status::success();
-            },
+            [](driver::OkDevice&)
+        {
+            shim_state.removed = true;
+            return Status::success();
+        },
     };
     if (auto status = shim.register_driver(linux_driver); !status.ok())
     {
@@ -67,9 +71,9 @@ Status test_linux_driver_shim()
         return Status::fault("Linux driver shim probe accounting failed");
     }
 
-    auto *mmio = shim.ioremap(0x1000, 64);
-    if (mmio == nullptr || !mmio->writel(0, 0xfeed).ok() || mmio->readl(0) != 0xfeed || !shim.iounmap(mmio).ok() ||
-        mmio->writel(0, 0).code() != StatusCode::not_initialized)
+    auto* mmio = shim.ioremap(0x1000, 64);
+    if (mmio == nullptr || !mmio->writel(0, 0xfeed).ok() || mmio->readl(0) != 0xfeed || !shim.iounmap(mmio).ok()
+        || mmio->writel(0, 0).code() != StatusCode::not_initialized)
     {
         return Status::fault("Linux driver shim MMIO validation failed");
     }
@@ -78,9 +82,9 @@ Status test_linux_driver_shim()
         return Status::fault("Linux driver shim accepted invalid MMIO unmap");
     }
 
-    auto *allocation = shim.kmalloc(16);
-    if (allocation == nullptr || shim.kmalloc(16) != nullptr || !shim.kfree(allocation).ok() ||
-        shim.kfree(allocation).code() != StatusCode::invalid_argument)
+    auto* allocation = shim.kmalloc(16);
+    if (allocation == nullptr || shim.kmalloc(16) != nullptr || !shim.kfree(allocation).ok()
+        || shim.kfree(allocation).code() != StatusCode::invalid_argument)
     {
         return Status::fault("Linux driver shim allocation validation failed");
     }
@@ -93,8 +97,8 @@ Status test_linux_driver_shim()
         return Status::fault("Linux driver shim DMA map validation failed");
     }
     auto active_mapping = dma_mapping.value();
-    if (!shim.dma_unmap_single(active_mapping).ok() || active_mapping.mapped ||
-        shim.dma_unmap_single(active_mapping).code() != StatusCode::invalid_argument)
+    if (!shim.dma_unmap_single(active_mapping).ok() || active_mapping.mapped
+        || shim.dma_unmap_single(active_mapping).code() != StatusCode::invalid_argument)
     {
         return Status::fault("Linux driver shim DMA unmap validation failed");
     }
@@ -117,9 +121,9 @@ Status test_linux_driver_shim()
     spinlock.unlock();
 
     driver::OkIrqHandle irq{};
-    if (!shim.request_irq(irq, 44).ok() || irq.vector != 44 ||
-        shim.request_irq(irq, 45).code() != StatusCode::already_exists || !shim.free_irq(irq).ok() ||
-        shim.free_irq(irq).code() != StatusCode::invalid_argument)
+    if (!shim.request_irq(irq, 44).ok() || irq.vector != 44
+        || shim.request_irq(irq, 45).code() != StatusCode::already_exists || !shim.free_irq(irq).ok()
+        || shim.free_irq(irq).code() != StatusCode::invalid_argument)
     {
         return Status::fault("Linux driver shim IRQ validation failed");
     }

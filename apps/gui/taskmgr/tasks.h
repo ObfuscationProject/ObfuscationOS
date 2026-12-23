@@ -13,9 +13,9 @@
 #ifndef OK_TASKS_H
 #define OK_TASKS_H
 
-#include <stddef.h>
-
 #include "gui.h"
+
+#include <stddef.h>
 
 #define TASKS_MAX 256
 #define TASKS_NAME 48
@@ -23,9 +23,19 @@
 /* How long a task may take to end before the forced end is offered. */
 #define TASKS_PATIENCE_CS 300
 
-enum tasks_column { TASKS_NAME_COLUMN, TASKS_PID, TASKS_USER_COLUMN, TASKS_STATE, TASKS_CPU, TASKS_MEMORY, TASKS_COLUMNS };
+enum tasks_column
+{
+    TASKS_NAME_COLUMN,
+    TASKS_PID,
+    TASKS_USER_COLUMN,
+    TASKS_STATE,
+    TASKS_CPU,
+    TASKS_MEMORY,
+    TASKS_COLUMNS
+};
 
-typedef struct tasks_row {
+typedef struct tasks_row
+{
     long pid, parent;
     unsigned uid;
     char state;
@@ -37,14 +47,16 @@ typedef struct tasks_row {
     char name[TASKS_NAME];
 } tasks_row;
 
-typedef struct tasks_io {
+typedef struct tasks_io
+{
     /* Signal the process that has this PID and start time; 0 or an errno
      * value (ESRCH when it is gone). */
-    int (*kill)(void *context, long pid, unsigned long long start, int signal);
-    void *context;
+    int (*kill)(void* context, long pid, unsigned long long start, int signal);
+    void* context;
 } tasks_io;
 
-enum tasks_step {
+enum tasks_step
+{
     TASKS_IDLE,
     TASKS_ASK,       /* "End ...?" */
     TASKS_WAITING,   /* SIGTERM sent */
@@ -52,10 +64,11 @@ enum tasks_step {
     TASKS_KILLED,    /* SIGKILL sent */
 };
 
-typedef struct tasks_app {
+typedef struct tasks_app
+{
     gui_ui ui;
-    gui_fontset *fonts;
-    gui_chrome *chrome; /* title bar and status bar (NULL: not drawn) */
+    gui_fontset* fonts;
+    gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     tasks_io io;
     int width, height;
     gui_widget *search_label, *search, *end_button, *list, *question, *confirm_button, *cancel_button, *status;
@@ -77,21 +90,21 @@ typedef struct tasks_app {
     int resample; /* the caller samples now, not at the next tick */
 } tasks_app;
 
-int tasks_init(tasks_app *app, gui_fontset *fonts, gui_chrome *chrome, const tasks_io *io, int width, int height);
-void tasks_free(tasks_app *app);
-void tasks_sample(tasks_app *app, const char *text, size_t length);
-void tasks_key(tasks_app *app, const gui_key *key);
-void tasks_pointer_button(tasks_app *app, int x, int y, unsigned button, int pressed);
-void tasks_pointer_motion(tasks_app *app, int x, int y);
-void tasks_wheel(tasks_app *app, int x, int y, int steps);
-void tasks_paste(tasks_app *app, const char *text, size_t length);
-void tasks_draw(tasks_app *app, gui_canvas *canvas);
+int tasks_init(tasks_app* app, gui_fontset* fonts, gui_chrome* chrome, const tasks_io* io, int width, int height);
+void tasks_free(tasks_app* app);
+void tasks_sample(tasks_app* app, const char* text, size_t length);
+void tasks_key(tasks_app* app, const gui_key* key);
+void tasks_pointer_button(tasks_app* app, int x, int y, unsigned button, int pressed);
+void tasks_pointer_motion(tasks_app* app, int x, int y);
+void tasks_wheel(tasks_app* app, int x, int y, int steps);
+void tasks_paste(tasks_app* app, const char* text, size_t length);
+void tasks_draw(tasks_app* app, gui_canvas* canvas);
 
 /* The text of /proc files (proc(5)). tasks_parse_stat reads PID/stat into
  * everything of the row but its user, uid and `may`; the others return -1
  * when the text lacks a field. */
-int tasks_parse_stat(const char *text, size_t length, unsigned long page_kb, tasks_row *row);
-int tasks_parse_cpu(const char *text, unsigned long long *busy, unsigned long long *all);
-int tasks_parse_memory(const char *text, unsigned long *total_kb, unsigned long *free_kb);
+int tasks_parse_stat(const char* text, size_t length, unsigned long page_kb, tasks_row* row);
+int tasks_parse_cpu(const char* text, unsigned long long* busy, unsigned long long* all);
+int tasks_parse_memory(const char* text, unsigned long* total_kb, unsigned long* free_kb);
 
 #endif

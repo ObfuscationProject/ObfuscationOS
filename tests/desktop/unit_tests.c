@@ -8,12 +8,6 @@
  *   unit_tests FONT_DIR NAMES_TSV
  */
 #define _POSIX_C_SOURCE 200809L
-#include <errno.h>
-#include <math.h>
-#include <stdio.h>
-#include <stdlib.h>
-#include <string.h>
-
 #include "editor.h"
 #include "files.h"
 #include "gui.h"
@@ -24,20 +18,32 @@
 #include "view.h"
 #include "vt.h"
 
+#include <errno.h>
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
 static int checks, failures;
 
-#define CHECK(condition)                                                                   \
-    do {                                                                                   \
-        ++checks;                                                                          \
-        if (!(condition)) {                                                                \
-            ++failures;                                                                    \
-            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);                    \
-        }                                                                                  \
+#define CHECK(condition)                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        ++checks;                                                                                                      \
+        if (!(condition))                                                                                              \
+        {                                                                                                              \
+            ++failures;                                                                                                \
+            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #condition);                                                \
+        }                                                                                                              \
     } while (0)
 
-static void feed(vt *term, const char *text) { vt_write(term, (const uint8_t *)text, strlen(text)); }
+static void feed(vt* term, const char* text)
+{
+    vt_write(term, (const uint8_t*)text, strlen(text));
+}
 
-static const char *row(const vt *term, int index)
+static const char* row(const vt* term, int index)
 {
     static char text[VT_MAX_COLS * 4 + 1];
     int wide[VT_MAX_COLS], count;
@@ -54,7 +60,15 @@ static void test_utf8(void)
     /* Maximal subparts: E0 80 is two replacements, ED A0 (a surrogate) too. */
     CHECK(gui_utf8_next("\xe0\x80", 2, &codepoint) == 1 && codepoint == GUI_REPLACEMENT);
     CHECK(gui_utf8_next("\xed\xa0\x80", 3, &codepoint) == 1 && codepoint == GUI_REPLACEMENT);
-    CHECK(gui_utf8_next("\xe4\xb8" "A", 3, &codepoint) == 2 && codepoint == GUI_REPLACEMENT);
+    CHECK(
+        gui_utf8_next(
+            "\xe4\xb8"
+            "A",
+            3,
+            &codepoint
+        ) == 2
+        && codepoint == GUI_REPLACEMENT
+    );
     CHECK(gui_utf8_next("\xff", 1, &codepoint) == 1 && codepoint == GUI_REPLACEMENT);
     CHECK(gui_utf8_next("\xc0\xaf", 2, &codepoint) == 1 && codepoint == GUI_REPLACEMENT);
     gui_utf8 state;
@@ -95,7 +109,7 @@ static void test_vt_basic(void)
     feed(&term, "\x1b[2@");
     CHECK(!strcmp(row(&term, 0), "012  56789"));
     feed(&term, "\x1b[H\x1b[1;31;4mR\x1b[0m");
-    const vt_cell *cell = vt_view_cell(&term, 0, 0, 0);
+    const vt_cell* cell = vt_view_cell(&term, 0, 0, 0);
     CHECK(cell->codepoint == 'R' && cell->fg == 1 && (cell->attrs & VT_UNDERLINE));
     CHECK(vt_view_cell(&term, 0, 0, 1)->fg == VT_DEFAULT);
     feed(&term, "\x1b[38;5;12mX\x1b[38;2;1;2;3mY\x1b[m");
@@ -119,7 +133,11 @@ static void test_vt_basic(void)
     CHECK(term.x == 9 && term.y == 3);
     feed(&term, "\x1b[?25l");
     CHECK(!term.cursor_visible);
-    feed(&term, "\x1b" "c");
+    feed(
+        &term,
+        "\x1b"
+        "c"
+    );
     CHECK(term.cursor_visible && term.x == 0 && term.y == 0 && !strcmp(row(&term, 0), ""));
     vt_free(&term);
 }
@@ -155,13 +173,24 @@ static void test_vt_wide(void)
 {
     vt term;
     CHECK(vt_init(&term, 6, 3) == 0);
-    feed(&term, "\xe4\xb8\xad\xe6\x96\x87" "AB");
+    feed(
+        &term,
+        "\xe4\xb8\xad\xe6\x96\x87"
+        "AB"
+    );
     CHECK(vt_view_cell(&term, 0, 0, 0)->width == 2 && vt_view_cell(&term, 0, 0, 1)->width == 0);
     CHECK(vt_view_cell(&term, 0, 0, 2)->codepoint == 0x6587 && vt_view_cell(&term, 0, 0, 4)->codepoint == 'A');
     int wide[8], count;
     char text[64];
     vt_row_text(&term, 0, 0, text, sizeof(text), wide, 8, &count);
-    CHECK(count == 2 && wide[0] == 0 && wide[1] == 2 && !strcmp(text, "\xe4\xb8\xad\xe6\x96\x87" "AB"));
+    CHECK(
+        count == 2 && wide[0] == 0 && wide[1] == 2
+        && !strcmp(
+            text,
+            "\xe4\xb8\xad\xe6\x96\x87"
+            "AB"
+        )
+    );
     /* A wide character that does not fit wraps whole. */
     feed(&term, "\x1b[1;6H\xe4\xb8\xad");
     CHECK(vt_view_cell(&term, 0, 0, 5)->codepoint == ' ' && vt_view_cell(&term, 0, 1, 0)->codepoint == 0x4e2d);
@@ -169,10 +198,17 @@ static void test_vt_wide(void)
     feed(&term, "\x1b[1;2Hx");
     CHECK(vt_view_cell(&term, 0, 0, 0)->codepoint == ' ' && vt_view_cell(&term, 0, 0, 1)->codepoint == 'x');
     feed(&term, "\x1b[2;1Hy");
-    CHECK(vt_view_cell(&term, 0, 1, 0)->codepoint == 'y' && vt_view_cell(&term, 0, 1, 1)->codepoint == ' ' &&
-          vt_view_cell(&term, 0, 1, 1)->width == 1);
+    CHECK(
+        vt_view_cell(&term, 0, 1, 0)->codepoint == 'y' && vt_view_cell(&term, 0, 1, 1)->codepoint == ' '
+        && vt_view_cell(&term, 0, 1, 1)->width == 1
+    );
     /* Combining marks are not stored; split UTF-8 across writes works. */
-    feed(&term, "\x1b[3;1H" "e\xcc\x81" "\xe6");
+    feed(
+        &term,
+        "\x1b[3;1H"
+        "e\xcc\x81"
+        "\xe6"
+    );
     feed(&term, "\x96\x87");
     CHECK(vt_view_cell(&term, 0, 2, 0)->codepoint == 'e' && vt_view_cell(&term, 0, 2, 1)->codepoint == 0x6587);
     vt_free(&term);
@@ -208,28 +244,34 @@ static void test_keys(void)
 }
 
 static int actions;
-static void count_action(gui_widget *widget, int index, void *user) { (void)widget, (void)user; actions += 1 + index; }
 
-static void press(gui_ui *ui, uint32_t code, uint32_t mods)
+static void count_action(gui_widget* widget, int index, void* user)
+{
+    (void)widget, (void)user;
+    actions += 1 + index;
+}
+
+static void press(gui_ui* ui, uint32_t code, uint32_t mods)
 {
     gui_key key;
     gui_key_translate(code, mods, 1, &key);
     gui_ui_key(ui, &key);
 }
 
-static void test_widgets(gui_fontset *fonts)
+static void test_widgets(gui_fontset* fonts)
 {
     gui_ui ui;
     gui_ui_init(&ui, fonts);
-    gui_widget *button = gui_button(&ui, 0, 0, 60, 24, "OK", count_action, NULL);
-    gui_widget *entry = gui_entry(&ui, 0, 30, 200, 24, "", count_action, NULL);
-    gui_widget *list = gui_list(&ui, 0, 60, 200, 80, count_action, NULL);
-    gui_widget *menu_button = gui_button(&ui, 100, 0, 60, 24, "Menu", NULL, NULL);
-    gui_widget *menu = gui_menu(&ui, menu_button, count_action, NULL);
+    gui_widget* button = gui_button(&ui, 0, 0, 60, 24, "OK", count_action, NULL);
+    gui_widget* entry = gui_entry(&ui, 0, 30, 200, 24, "", count_action, NULL);
+    gui_widget* list = gui_list(&ui, 0, 60, 200, 80, count_action, NULL);
+    gui_widget* menu_button = gui_button(&ui, 100, 0, 60, 24, "Menu", NULL, NULL);
+    gui_widget* menu = gui_menu(&ui, menu_button, count_action, NULL);
     CHECK(button && entry && list && menu_button && menu);
     gui_list_add(menu, "First");
     gui_list_add(menu, "Second");
-    for (int index = 0; index < 20; ++index) {
+    for (int index = 0; index < 20; ++index)
+    {
         char text[16];
         snprintf(text, sizeof(text), "item %d", index);
         gui_list_add(list, text);
@@ -240,10 +282,10 @@ static void test_widgets(gui_fontset *fonts)
     CHECK(actions == 1);
     press(&ui, 15, 0);
     CHECK(gui_focused(&ui) == entry);
-    press(&ui, 35, GUI_MOD_SHIFT);  /* H */
-    press(&ui, 23, 0);              /* i */
-    press(&ui, 105, 0);             /* Left */
-    press(&ui, 2, GUI_MOD_SHIFT);   /* ! before the i */
+    press(&ui, 35, GUI_MOD_SHIFT); /* H */
+    press(&ui, 23, 0);             /* i */
+    press(&ui, 105, 0);            /* Left */
+    press(&ui, 2, GUI_MOD_SHIFT);  /* ! before the i */
     CHECK(!strcmp(entry->text, "H!i") && entry->caret == 2);
     press(&ui, 14, 0);
     CHECK(!strcmp(entry->text, "Hi") && entry->caret == 1);
@@ -297,23 +339,23 @@ static void test_widgets(gui_fontset *fonts)
 
 #define ZHONG "\xe4\xb8\xad"
 #define WEN "\xe6\x96\x87"
-#define ACUTE "\xcc\x81"              /* U+0301 */
+#define ACUTE "\xcc\x81"                                      /* U+0301 */
 #define FAMILY "\xf0\x9f\x91\xa9\xe2\x80\x8d\xf0\x9f\x91\xa7" /* woman, ZWJ, girl */
-#define THUMB "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd" /* thumbs up, skin tone */
+#define THUMB "\xf0\x9f\x91\x8d\xf0\x9f\x8f\xbd"              /* thumbs up, skin tone */
 #define FLAG_CN "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3"
 #define FLAG_JP "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5"
 
-static int word_is(const char *text, size_t offset, const char *expected)
+static int word_is(const char* text, size_t offset, const char* expected)
 {
     size_t from, to;
     gui_word_at(text, strlen(text), offset, &from, &to);
     return to - from == strlen(expected) && !memcmp(text + from, expected, to - from);
 }
 
-static int cleans_to(const char *text, size_t length, int single, const char *expected)
+static int cleans_to(const char* text, size_t length, int single, const char* expected)
 {
     size_t used;
-    char *clean = gui_clean_text(text, length, single, &used);
+    char* clean = gui_clean_text(text, length, single, &used);
     int same = clean && used == strlen(expected) && !strcmp(clean, expected);
     free(clean);
     return same;
@@ -328,25 +370,33 @@ static int command_of(uint32_t code, uint32_t mods)
 
 static void test_edit_helpers(void)
 {
-    const char *text = "e" ACUTE ZHONG FAMILY THUMB FLAG_CN FLAG_JP "\n" ACUTE "x";
+    const char* text = "e" ACUTE ZHONG FAMILY THUMB FLAG_CN FLAG_JP "\n" ACUTE "x";
     size_t length = strlen(text), bounds[16], count = 0;
     for (size_t offset = 0; offset < length && count < 16; offset = gui_cluster_next(text, length, offset))
+    {
         bounds[count++] = offset;
+    }
     CHECK(count == 9); /* e', zhong, family, thumb, two flags, newline, a lone mark, x */
-    CHECK(bounds[1] == 3 && bounds[2] == 6 && bounds[3] == 17 && bounds[4] == 25 && bounds[5] == 33 &&
-          bounds[6] == 41 && bounds[7] == 42 && bounds[8] == 44);
-    for (size_t index = 1; index < count; ++index) {
+    CHECK(
+        bounds[1] == 3 && bounds[2] == 6 && bounds[3] == 17 && bounds[4] == 25 && bounds[5] == 33 && bounds[6] == 41
+        && bounds[7] == 42 && bounds[8] == 44
+    );
+    for (size_t index = 1; index < count; ++index)
+    {
         CHECK(gui_cluster_previous(text, length, bounds[index]) == bounds[index - 1]);
         for (size_t offset = bounds[index - 1]; offset < bounds[index]; ++offset)
+        {
             CHECK(gui_cluster_floor(text, length, offset) == bounds[index - 1]);
+        }
     }
     CHECK(gui_cluster_previous(text, length, 0) == 0 && gui_cluster_next(text, length, length) == length);
     CHECK(gui_cluster_floor("\xff\xfe", 2, 1) == 1); /* bad bytes stand alone */
 
-    const char *words = "foo_1 bar," ZHONG WEN "\xe3\x80\x82" "next\n\nend";
+    const char* words = "foo_1 bar," ZHONG WEN "\xe3\x80\x82"
+                        "next\n\nend";
     CHECK(word_is(words, 1, "foo_1") && word_is(words, 5, " ") && word_is(words, 8, "bar") && word_is(words, 9, ","));
     CHECK(word_is(words, 13, ZHONG WEN) && word_is(words, 16, "\xe3\x80\x82") && word_is(words, 20, "next"));
-    CHECK(word_is(words, 23, "next"));  /* behind the line's last word */
+    CHECK(word_is(words, 23, "next")); /* behind the line's last word */
     CHECK(word_is(words, 24, "") && word_is(words, strlen(words), "end") && word_is("", 0, ""));
 
     CHECK(cleans_to("a\r\nb\rc\n", 7, 0, "a\nb\nc\n"));
@@ -363,48 +413,55 @@ static void test_edit_helpers(void)
 }
 
 /* A clipboard of one buffer. */
-struct fake_clip {
+struct fake_clip
+{
     char text[8192];
     size_t length;
     int copies, asks;
 };
-static void fake_clip_copy(void *context, const char *text, size_t length)
+
+static void fake_clip_copy(void* context, const char* text, size_t length)
 {
-    struct fake_clip *clip = context;
+    struct fake_clip* clip = context;
     ++clip->copies;
     clip->length = length < sizeof(clip->text) ? length : sizeof(clip->text);
     memcpy(clip->text, text, clip->length);
 }
-static void fake_clip_paste(void *context) { ++((struct fake_clip *)context)->asks; }
-static int clip_is(const struct fake_clip *clip, const char *text)
+
+static void fake_clip_paste(void* context)
+{
+    ++((struct fake_clip*)context)->asks;
+}
+
+static int clip_is(const struct fake_clip* clip, const char* text)
 {
     return clip->length == strlen(text) && !memcmp(clip->text, text, clip->length);
 }
 
-static void test_entry_selection(gui_fontset *fonts)
+static void test_entry_selection(gui_fontset* fonts)
 {
     gui_ui ui;
     struct fake_clip clip = {0};
     gui_ui_init(&ui, fonts);
     ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
-    gui_widget *entry = gui_entry(&ui, 0, 0, 300, 24, "one " ZHONG WEN " two", count_action, NULL);
+    gui_widget* entry = gui_entry(&ui, 0, 0, 300, 24, "one " ZHONG WEN " two", count_action, NULL);
     gui_secret secret = {.bytes = "word", .length = 4};
-    gui_widget *field = gui_secret_field(&ui, 0, 30, 300, 24, &secret, NULL, NULL);
+    gui_widget* field = gui_secret_field(&ui, 0, 30, 300, 24, &secret, NULL, NULL);
     gui_focus(&ui, entry);
     size_t from, to;
-    press(&ui, 107, 0);              /* End */
-    press(&ui, 105, GUI_MOD_SHIFT);  /* Shift+Left, twice */
+    press(&ui, 107, 0);             /* End */
+    press(&ui, 105, GUI_MOD_SHIFT); /* Shift+Left, twice */
     press(&ui, 105, GUI_MOD_SHIFT);
     gui_entry_selection(entry, &from, &to);
     CHECK(from == 12 && to == 14);
     press(&ui, 46, GUI_MOD_CTRL);
     CHECK(clip.copies == 1 && clip_is(&clip, "wo"));
-    press(&ui, 105, 0);              /* Left goes to the selection's start */
+    press(&ui, 105, 0); /* Left goes to the selection's start */
     CHECK(entry->caret == 12 && !entry->marked);
-    press(&ui, 102, GUI_MOD_SHIFT);  /* Shift+Home, cut */
+    press(&ui, 102, GUI_MOD_SHIFT); /* Shift+Home, cut */
     press(&ui, 45, GUI_MOD_CTRL);
     CHECK(clip.copies == 2 && clip_is(&clip, "one " ZHONG WEN " t") && !strcmp(entry->text, "wo") && !entry->caret);
-    press(&ui, 46, GUI_MOD_CTRL);    /* nothing selected: the clipboard stays */
+    press(&ui, 46, GUI_MOD_CTRL); /* nothing selected: the clipboard stays */
     CHECK(clip.copies == 2);
     press(&ui, 30, GUI_MOD_CTRL);
     press(&ui, 47, GUI_MOD_CTRL);
@@ -412,7 +469,7 @@ static void test_entry_selection(gui_fontset *fonts)
     CHECK(gui_ui_paste(&ui, "new\n" ZHONG "\x1b\n", 9) == 1 && !strcmp(entry->text, "new " ZHONG));
     CHECK(gui_ui_paste(&ui, "again", 5) == 0); /* once per question */
     press(&ui, 30, GUI_MOD_CTRL);
-    press(&ui, 45, 0);               /* typing replaces the selection */
+    press(&ui, 45, 0); /* typing replaces the selection */
     CHECK(!strcmp(entry->text, "x") && entry->caret == 1);
     /* The limit cuts between clusters. */
     char large[GUI_ENTRY_LIMIT + 32];
@@ -460,7 +517,7 @@ static void test_entry_selection(gui_fontset *fonts)
     gui_ui_free(&ui);
 }
 
-static void test_text(gui_fontset *ui, gui_fontset *mono)
+static void test_text(gui_fontset* ui, gui_fontset* mono)
 {
     CHECK(gui_fontset_cover(ui, 'A') == 0 && gui_fontset_cover(ui, 0x4e2d) == 1);
     CHECK(gui_fontset_cover(mono, 0x4e2d) == 0 && gui_fontset_cover(mono, 0x3042) == 0);
@@ -470,10 +527,9 @@ static void test_text(gui_fontset *ui, gui_fontset *mono)
     CHECK(gui_fontset_advance(mono, 0x4e2d) == 2 * cell && gui_fontset_advance(mono, 0xff21) == 2 * cell);
     CHECK(gui_fontset_line_height(mono) > 14 && gui_fontset_ascent(mono) > 0);
     gui_shaped shaped = {0};
-    const char *mixed = "Hi \xe4\xb8\xad\xe6\x96\x87!";
+    const char* mixed = "Hi \xe4\xb8\xad\xe6\x96\x87!";
     CHECK(gui_shape(ui, mixed, strlen(mixed), &shaped) == 0);
-    CHECK(shaped.count == 6 && shaped.glyphs[0].font == 0 && shaped.glyphs[3].font == 1 &&
-          shaped.glyphs[5].font == 0);
+    CHECK(shaped.count == 6 && shaped.glyphs[0].font == 0 && shaped.glyphs[3].font == 1 && shaped.glyphs[5].font == 0);
     CHECK(shaped.glyphs[3].cluster == 3 && shaped.glyphs[4].cluster == 6);
     gui_shaped_free(&shaped);
     int width = gui_text_width(ui, mixed, strlen(mixed));
@@ -492,10 +548,14 @@ static void test_text(gui_fontset *ui, gui_fontset *mono)
     uint32_t digest = gui_canvas_digest(&canvas);
     int ink = 0;
     for (int index = 0; index < 64 * 32; ++index)
+    {
         ink += pixels[index] != 0xffffff;
+    }
     CHECK(ink > 20);
     for (uint32_t codepoint = 0x4e00; codepoint < 0x9fa5; ++codepoint)
+    {
         gui_draw_codepoint(&canvas, mono, 30, 20, 14, codepoint, 0x000000);
+    }
     unsigned glyphs, misses;
     gui_fontset_stats(mono, &glyphs, &misses);
     CHECK(glyphs <= 4096 && misses > 0);
@@ -506,21 +566,23 @@ static void test_text(gui_fontset *ui, gui_fontset *mono)
 
 /* ---- the terminal's selection ---- */
 
-static int selection_is(const term_select *select, const vt *term, const char *expected)
+static int selection_is(const term_select* select, const vt* term, const char* expected)
 {
     size_t length;
-    char *text = term_select_text(select, term, &length);
+    char* text = term_select_text(select, term, &length);
     int same = text ? length == strlen(expected) && !strcmp(text, expected) : !*expected;
     if (!same)
+    {
         printf("selected: '%s'\n", text ? text : "(none)");
+    }
     free(text);
     return same;
 }
 
-static int pastes_as(const char *text, int bracketed, const char *expected)
+static int pastes_as(const char* text, int bracketed, const char* expected)
 {
     size_t length;
-    char *bytes = term_paste_bytes(text, strlen(text), bracketed, &length);
+    char* bytes = term_paste_bytes(text, strlen(text), bracketed, &length);
     int same = bytes && length == strlen(expected) && !memcmp(bytes, expected, length);
     free(bytes);
     return same;
@@ -576,7 +638,9 @@ static void test_terminal_select(void)
     term_select_drag(&select, &term, 0, 0, 3, 4);
     term_select_release(&select, &term);
     for (int index = 0; index < VT_SCROLLBACK + 8; ++index)
+    {
         feed(&term, "\r\nz");
+    }
     CHECK(term_select_check(&select, &term) && term_select_empty(&select));
     /* A wide character that did not fit leaves no blank in the text. */
     vt narrow;
@@ -597,7 +661,7 @@ static void test_terminal_select(void)
     vt_free(&term);
 }
 
-static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
+static void test_terminal_view(gui_fontset* ui, gui_fontset* mono)
 {
     vt term;
     term_view view;
@@ -605,19 +669,28 @@ static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
     (void)ui;
     term_view_init(&view, NULL, mono, 20, 4);
     CHECK(view.cell_width == 7 && view.width == 20 * 7 + 2 * TERM_PAD + 2 * GUI_CONTENT_X);
-    uint32_t *pixels = calloc((size_t)view.width * (size_t)view.height, 4);
+    uint32_t* pixels = calloc((size_t)view.width * (size_t)view.height, 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, view.width, view.height, view.width);
-    feed(&term, "\xe4\xb8\xad" "A");
+    feed(
+        &term,
+        "\xe4\xb8\xad"
+        "A"
+    );
     term_view_draw(&view, &term, 0, NULL, &canvas, "Terminal");
     /* The ideograph's ink spans more than one cell; 'A' starts at cell 2. */
     int y0 = TERM_HEADER + TERM_PAD, x0 = GUI_CONTENT_X + TERM_PAD, min_x = 1 << 30, max_x = -1;
     for (int y = y0; y < y0 + view.cell_height; ++y)
+    {
         for (int x = x0; x < x0 + 2 * view.cell_width; ++x)
-            if (pixels[y * view.width + x] != OK_THEME_TERM_BG) {
+        {
+            if (pixels[y * view.width + x] != OK_THEME_TERM_BG)
+            {
                 min_x = x < min_x ? x : min_x;
                 max_x = x > max_x ? x : max_x;
             }
+        }
+    }
     CHECK(max_x - min_x + 1 > view.cell_width);
     uint32_t digest = gui_canvas_digest(&canvas);
     term_view_draw(&view, &term, 0, NULL, &canvas, "Terminal");
@@ -626,31 +699,36 @@ static void test_terminal_view(gui_fontset *ui, gui_fontset *mono)
     vt_free(&term);
 }
 
-struct fake_fs {
+struct fake_fs
+{
     char path[64];
     char data[256];
     size_t length;
     int exists, fail_save, loads, saves;
 };
 
-static int fake_load(void *context, const char *path, char **data, size_t *length)
+static int fake_load(void* context, const char* path, char** data, size_t* length)
 {
-    struct fake_fs *fs = context;
+    struct fake_fs* fs = context;
     ++fs->loads;
     if (!fs->exists || strcmp(path, fs->path))
+    {
         return ENOENT;
+    }
     *data = malloc(fs->length + 1);
     memcpy(*data, fs->data, fs->length);
     *length = fs->length;
     return 0;
 }
 
-static int fake_save(void *context, const char *path, const char *data, size_t length)
+static int fake_save(void* context, const char* path, const char* data, size_t length)
 {
-    struct fake_fs *fs = context;
+    struct fake_fs* fs = context;
     ++fs->saves;
     if (fs->fail_save)
+    {
         return fs->fail_save;
+    }
     snprintf(fs->path, sizeof(fs->path), "%s", path);
     memcpy(fs->data, data, length);
     fs->length = length;
@@ -658,31 +736,37 @@ static int fake_save(void *context, const char *path, const char *data, size_t l
     return 0;
 }
 
-static void type(editor *ed, const char *text)
+static void type(editor* ed, const char* text)
 {
-    for (const char *p = text; *p; ++p) {
+    for (const char* p = text; *p; ++p)
+    {
         static const char keys[] = "..1234567890....qwertyuiop....asdfghjkl.....zxcvbnm";
         gui_key key;
-        if (*p == '\n') {
+        if (*p == '\n')
+        {
             gui_key_translate(28, 0, 1, &key);
-        } else if (*p == ' ') {
+        }
+        else if (*p == ' ')
+        {
             gui_key_translate(57, 0, 1, &key);
-        } else {
-            const char *at = strchr(keys + 2, *p);
+        }
+        else
+        {
+            const char* at = strchr(keys + 2, *p);
             gui_key_translate(at ? (uint32_t)(at - keys) : 0, 0, 1, &key);
         }
         editor_key(ed, &key);
     }
 }
 
-static void ctrl(editor *ed, uint32_t code)
+static void ctrl(editor* ed, uint32_t code)
 {
     gui_key key;
     gui_key_translate(code, GUI_MOD_CTRL, 1, &key);
     editor_key(ed, &key);
 }
 
-static void test_editor(gui_fontset *fonts)
+static void test_editor(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
     editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
@@ -716,8 +800,9 @@ static void test_editor(gui_fontset *fonts)
     editor_key(&ed, &key);
     gui_key_translate(28, 0, 1, &key);
     editor_key(&ed, &key);
-    CHECK(ed.ui.menu_open < 0 && fs.loads == 2 && ed.length == 10 && !ed.dirty &&
-          !strcmp(ed.message, "Opened 10 bytes"));
+    CHECK(
+        ed.ui.menu_open < 0 && fs.loads == 2 && ed.length == 10 && !ed.dirty && !strcmp(ed.message, "Opened 10 bytes")
+    );
 
     /* CJK content: Backspace removes one code point. */
     memcpy(fs.data, "\xe4\xb8\xad\xe6\x96\x87", 6);
@@ -728,7 +813,7 @@ static void test_editor(gui_fontset *fonts)
     gui_key_translate(14, 0, 1, &key);
     editor_key(&ed, &key);
     CHECK(ed.length == 3 && ed.caret == 3);
-    uint32_t *pixels = calloc(400 * 300, 4);
+    uint32_t* pixels = calloc(400 * 300, 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 400, 300, 400);
     editor_draw(&ed, &canvas);
@@ -742,30 +827,32 @@ static void test_editor(gui_fontset *fonts)
     editor_free(&ed);
 }
 
-static void editor_press(editor *ed, uint32_t code, uint32_t mods)
+static void editor_press(editor* ed, uint32_t code, uint32_t mods)
 {
     gui_key key;
     gui_key_translate(code, mods, 1, &key);
     editor_key(ed, &key);
 }
 
-static int document_is(const editor *ed, const char *text)
+static int document_is(const editor* ed, const char* text)
 {
     return ed->length == strlen(text) && !memcmp(ed->data, text, ed->length);
 }
 
 /* The window point of a byte offset on line `line`. */
-static void point_of(const editor *ed, int line, size_t start, size_t offset, int *x, int *y)
+static void point_of(const editor* ed, int line, size_t start, size_t offset, int* x, int* y)
 {
-    const gui_widget *text = ed->text;
+    const gui_widget* text = ed->text;
     size_t end = start;
     while (end < ed->length && ed->data[end] != '\n')
+    {
         ++end;
+    }
     *x = text->x + 2 + 6 + gui_text_caret_x(ed->fonts, ed->data + start, end - start, offset - start);
     *y = text->y + 2 + 6 + line * (gui_fontset_line_height(ed->fonts) + 2) + 4;
 }
 
-static void test_editor_selection(gui_fontset *fonts)
+static void test_editor_selection(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
     struct fake_clip clip = {0};
@@ -776,7 +863,7 @@ static void test_editor_selection(gui_fontset *fonts)
     ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
     editor_open(&ed, "/root/note.txt");
     type(&ed, "one two\nthree");
-    editor_press(&ed, 103, GUI_MOD_SHIFT);  /* Shift+Up: "two" from column 5 on, and the line end */
+    editor_press(&ed, 103, GUI_MOD_SHIFT); /* Shift+Up: "two" from column 5 on, and the line end */
     editor_selection(&ed, &from, &to);
     CHECK(from == 5 && to == 13);
     editor_press(&ed, 46, GUI_MOD_CTRL);
@@ -801,7 +888,9 @@ static void test_editor_selection(gui_fontset *fonts)
     ctrl(&ed, 21);
     CHECK(!strcmp(ed.message, "Nothing to redo"));
     for (int index = 0; index < 6; ++index)
+    {
         ctrl(&ed, 44);
+    }
     CHECK(document_is(&ed, "") && !strcmp(ed.message, "Nothing to undo"));
     type(&ed, "x"); /* a change ends the redo, and the saved text is out of reach */
     ctrl(&ed, 21);
@@ -848,20 +937,22 @@ static void test_editor_selection(gui_fontset *fonts)
     editor_selection(&ed, &from, &to);
     CHECK(from == 8 && to == 19);
     /* Drawing a selection inverts, and is the same twice. */
-    uint32_t *pixels = calloc((size_t)400 * (300 + GUI_CONTENT_Y), 4);
+    uint32_t* pixels = calloc((size_t)400 * (300 + GUI_CONTENT_Y), 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 400, 300 + GUI_CONTENT_Y, 400);
     editor_draw(&ed, &canvas);
     uint32_t digest = gui_canvas_digest(&canvas);
-    CHECK(pixels[(size_t)y1 * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK ||
-          pixels[(size_t)(y1 - 3) * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK);
+    CHECK(
+        pixels[(size_t)y1 * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK
+        || pixels[(size_t)(y1 - 3) * 400 + (size_t)(ed.text->x + 8)] == OK_THEME_INK
+    );
     editor_draw(&ed, &canvas);
     CHECK(gui_canvas_digest(&canvas) == digest);
     free(pixels);
 
     /* Limits: a paste beyond the document's size changes nothing, and a
      * failed one says why. */
-    char *huge = malloc(EDITOR_MAX_DOCUMENT);
+    char* huge = malloc(EDITOR_MAX_DOCUMENT);
     memset(huge, 'h', EDITOR_MAX_DOCUMENT);
     size_t length = ed.length;
     editor_press(&ed, 107, 0);
@@ -874,17 +965,22 @@ static void test_editor_selection(gui_fontset *fonts)
     CHECK(strstr(ed.message, "did not answer") && ed.ui.paste_target == -1);
     /* The history is bounded. */
     for (int index = 0; index < EDITOR_MAX_CHANGES + 20; ++index)
+    {
         type(&ed, "\n");
+    }
     CHECK(ed.change_count == EDITOR_MAX_CHANGES);
     for (int index = 0; index < EDITOR_MAX_CHANGES; ++index)
+    {
         ctrl(&ed, 44);
+    }
     CHECK(ed.change_at == 0 && ed.dirty && ed.length == length + 20);
     editor_free(&ed);
 }
 
 /* ---- Files with a fake file system ---- */
 
-struct fake_tree {
+struct fake_tree
+{
     char names[16][96];
     char dirs[16][96]; /* parent path of each name */
     int directory[16];
@@ -893,77 +989,98 @@ struct fake_tree {
     char log[512];
 };
 
-static int fake_index(struct fake_tree *tree, const char *path)
+static int fake_index(struct fake_tree* tree, const char* path)
 {
-    for (int index = 0; index < tree->count; ++index) {
+    for (int index = 0; index < tree->count; ++index)
+    {
         char full[256];
         files_join(full, sizeof(full), tree->dirs[index], tree->names[index]);
         if (!strcmp(full, path))
+        {
             return index;
+        }
     }
     return -1;
 }
 
-static void split(const char *path, char *dir, char *name)
+static void split(const char* path, char* dir, char* name)
 {
-    const char *slash = strrchr(path, '/');
+    const char* slash = strrchr(path, '/');
     snprintf(name, 96, "%s", slash + 1);
     snprintf(dir, 96, "%.*s", (int)(slash == path ? 1 : slash - path), path);
 }
 
-static int fake_add(struct fake_tree *tree, const char *path, int directory)
+static int fake_add(struct fake_tree* tree, const char* path, int directory)
 {
     if (fake_index(tree, path) >= 0)
+    {
         return EEXIST;
+    }
     if (strlen(strrchr(path, '/') + 1) > 31)
+    {
         return ENAMETOOLONG; /* the fake has the old kernel's limit */
+    }
     split(path, tree->dirs[tree->count], tree->names[tree->count]);
     tree->directory[tree->count++] = directory;
     return 0;
 }
 
-static int fake_list(void *context, const char *path, files_entry **entries, size_t *count)
+static int fake_list(void* context, const char* path, files_entry** entries, size_t* count)
 {
-    struct fake_tree *tree = context;
+    struct fake_tree* tree = context;
     *entries = calloc(16, sizeof(files_entry));
     *count = 0;
     for (int index = 0; index < tree->count; ++index)
-        if (!strcmp(tree->dirs[index], path)) {
-            files_entry *entry = &(*entries)[(*count)++];
+    {
+        if (!strcmp(tree->dirs[index], path))
+        {
+            files_entry* entry = &(*entries)[(*count)++];
             snprintf(entry->name, sizeof(entry->name), "%s", tree->names[index]);
             entry->directory = tree->directory[index];
             entry->size = tree->directory[index] ? 4096 : strlen(tree->names[index]);
         }
+    }
     return 0;
 }
-static int fake_copy(void *c, const char *from, const char *to)
+
+static int fake_copy(void* c, const char* from, const char* to)
 {
-    struct fake_tree *tree = c;
+    struct fake_tree* tree = c;
     strcat(tree->log, "copy;");
     return fake_index(tree, from) < 0 ? ENOENT : fake_add(tree, to, 0);
 }
-static int fake_rename(void *c, const char *from, const char *to)
+
+static int fake_rename(void* c, const char* from, const char* to)
 {
-    struct fake_tree *tree = c;
+    struct fake_tree* tree = c;
     int index = fake_index(tree, from);
     if (index < 0)
+    {
         return ENOENT;
+    }
     if (fake_index(tree, to) >= 0)
+    {
         return EEXIST;
+    }
     char dir[96], name[96];
     split(to, dir, name);
     if (strlen(name) > 31)
+    {
         return ENAMETOOLONG;
+    }
     snprintf(tree->names[index], 96, "%s", name);
     strcat(tree->log, "rename;");
     return 0;
 }
-static int fake_remove(void *c, const char *path, int directory)
+
+static int fake_remove(void* c, const char* path, int directory)
 {
-    struct fake_tree *tree = c;
+    struct fake_tree* tree = c;
     int index = fake_index(tree, path);
     if (index < 0 || tree->directory[index] != directory)
+    {
         return ENOENT;
+    }
     tree->directory[index] = tree->directory[tree->count - 1];
     memcpy(tree->names[index], tree->names[tree->count - 1], 96);
     memcpy(tree->dirs[index], tree->dirs[tree->count - 1], 96);
@@ -971,35 +1088,49 @@ static int fake_remove(void *c, const char *path, int directory)
     strcat(tree->log, "remove;");
     return 0;
 }
-static int fake_mkdir(void *c, const char *path) { return fake_add(c, path, 1); }
-static int fake_open(void *c, const char *path)
+
+static int fake_mkdir(void* c, const char* path)
 {
-    snprintf(((struct fake_tree *)c)->opened, 256, "%s", path);
+    return fake_add(c, path, 1);
+}
+
+static int fake_open(void* c, const char* path)
+{
+    snprintf(((struct fake_tree*)c)->opened, 256, "%s", path);
     return 0;
 }
 
-static void press_mod(files_app *app, uint32_t code, uint32_t mods)
+static void press_mod(files_app* app, uint32_t code, uint32_t mods)
 {
     gui_key key;
     gui_key_translate(code, mods, 1, &key);
     files_key(app, &key);
 }
 
-static void test_files(gui_fontset *fonts)
+static void test_files(gui_fontset* fonts)
 {
     static struct fake_tree tree;
     fake_add(&tree, "/root/notes.txt", 0);
     fake_add(&tree, "/root/b.txt", 0);
     fake_add(&tree, "/root/docs", 1);
     fake_add(&tree, "/root/docs/inner.txt", 0);
-    files_io io = {.list = fake_list, .copy = fake_copy, .rename = fake_rename, .remove = fake_remove,
-                   .mkdir = fake_mkdir, .open = fake_open, .context = &tree};
+    files_io io = {
+        .list = fake_list,
+        .copy = fake_copy,
+        .rename = fake_rename,
+        .remove = fake_remove,
+        .mkdir = fake_mkdir,
+        .open = fake_open,
+        .context = &tree
+    };
     static files_app app;
     CHECK(files_init(&app, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y) == 0);
     files_chdir(&app, "/root");
     /* Folders first, then names in byte order; the name field follows the selection. */
-    CHECK(app.count == 3 && !strcmp(app.entries[0].name, "docs") && !strcmp(app.entries[1].name, "b.txt") &&
-          !strcmp(app.entries[2].name, "notes.txt"));
+    CHECK(
+        app.count == 3 && !strcmp(app.entries[0].name, "docs") && !strcmp(app.entries[1].name, "b.txt")
+        && !strcmp(app.entries[2].name, "notes.txt")
+    );
     CHECK(!strcmp(app.name_entry->text, "docs") && !strcmp(app.message, "3 entries"));
     press_mod(&app, 28, 0); /* Enter opens the folder */
     CHECK(!strcmp(app.cwd, "/root/docs") && app.count == 1);
@@ -1012,7 +1143,10 @@ static void test_files(gui_fontset *fonts)
     /* Copy to the name field's text. */
     gui_set_text(app.name_entry, "copy.txt");
     press_mod(&app, 63, 0); /* F5 */
-    CHECK(app.count == 4 && !strcmp(app.message, "Copied to copy.txt") && !strcmp(app.entries[app.list->selected].name, "copy.txt"));
+    CHECK(
+        app.count == 4 && !strcmp(app.message, "Copied to copy.txt")
+        && !strcmp(app.entries[app.list->selected].name, "copy.txt")
+    );
     gui_set_text(app.name_entry, "copy.txt");
     press_mod(&app, 63, 0);
     CHECK(!strcmp(app.message, "The new name is the same"));
@@ -1046,7 +1180,7 @@ static void test_files(gui_fontset *fonts)
     char joined[16];
     CHECK(files_join(joined, sizeof(joined), "/", "x") == 0 && !strcmp(joined, "/x"));
     CHECK(files_join(joined, sizeof(joined), "/a-long-directory", "x") == -1);
-    uint32_t *pixels = calloc(560 * 420, 4);
+    uint32_t* pixels = calloc(560 * 420, 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 560, 420, 560);
     files_draw(&app, &canvas);
@@ -1061,42 +1195,46 @@ static void test_files(gui_fontset *fonts)
 
 /* ---- Logs with fake files ---- */
 
-struct fake_logs {
-    const char *path;
+struct fake_logs
+{
+    const char* path;
     char data[512];
     int reads, sizes;
 };
 
-static int fake_size(void *context, const char *path, unsigned long long *size)
+static int fake_size(void* context, const char* path, unsigned long long* size)
 {
-    struct fake_logs *logs = context;
+    struct fake_logs* logs = context;
     ++logs->sizes;
     if (strcmp(path, logs->path))
+    {
         return ENOENT;
+    }
     *size = strlen(logs->data);
     return 0;
 }
 
-static int fake_read(void *context, const char *path, char **data, size_t *length)
+static int fake_read(void* context, const char* path, char** data, size_t* length)
 {
-    struct fake_logs *logs = context;
+    struct fake_logs* logs = context;
     ++logs->reads;
     if (strcmp(path, logs->path))
+    {
         return ENOENT;
+    }
     *length = strlen(logs->data);
     *data = malloc(*length + 1);
     memcpy(*data, logs->data, *length + 1);
     return 0;
 }
 
-static void test_logs(gui_fontset *fonts)
+static void test_logs(gui_fontset* fonts)
 {
     char out[256];
     /* A record as apps/logging/protocol.c writes it: "hi" from pid 0x2a. */
-    const char *record = "OKLR1 0000000000000007 00000000000004d2 0000002a 00000000 00000000 002 6869 #0badc0de";
-    CHECK(logs_decode_line(record, strlen(record), out, sizeof(out)) &&
-          !strcmp(out, "#7  1.234s  pid 42: hi"));
-    const char *base = "OKLB1 0000000000000003 #01234567";
+    const char* record = "OKLR1 0000000000000007 00000000000004d2 0000002a 00000000 00000000 002 6869 #0badc0de";
+    CHECK(logs_decode_line(record, strlen(record), out, sizeof(out)) && !strcmp(out, "#7  1.234s  pid 42: hi"));
+    const char* base = "OKLB1 0000000000000003 #01234567";
     logs_decode_line(base, strlen(base), out, sizeof(out));
     CHECK(!strcmp(out, "-- log continues after record #3 --"));
     logs_decode_line("plain\ttext\x01", 11, out, sizeof(out));
@@ -1131,7 +1269,7 @@ static void test_logs(gui_fontset *fonts)
     gui_key_translate(108, 0, 1, &key);
     logs_key(&app, &key);
     CHECK(app.current == 2 && strstr(app.status->text, "not present"));
-    uint32_t *pixels = calloc(600 * 420, 4);
+    uint32_t* pixels = calloc(600 * 420, 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 600, 420, 600);
     logs_draw(&app, &canvas);
@@ -1142,9 +1280,9 @@ static void test_logs(gui_fontset *fonts)
     logs_free(&app);
 }
 
-static void test_names(const char *registry_path)
+static void test_names(const char* registry_path)
 {
-    char *text = NULL;
+    char* text = NULL;
     size_t length = 0;
     CHECK(gui_read_file(registry_path, 65536, &text, &length) == 0);
     /* A fresh install has no settings file: plain names (decision 0009). */
@@ -1161,17 +1299,30 @@ static void test_names(const char *registry_path)
     }
     CHECK(gui_names_parse(text) == 0);
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_EN);
-    CHECK(!strcmp(gui_display_name("terminal", "x"), "Terminal") && !strcmp(gui_display_name("settings", "x"), "Settings"));
-    CHECK(!strcmp(gui_display_name("tasks", "x"), "Task Manager") && !strcmp(gui_display_name("nope", "fallback"), "fallback"));
+    CHECK(
+        !strcmp(gui_display_name("terminal", "x"), "Terminal") && !strcmp(gui_display_name("settings", "x"), "Settings")
+    );
+    CHECK(
+        !strcmp(gui_display_name("tasks", "x"), "Task Manager")
+        && !strcmp(gui_display_name("nope", "fallback"), "fallback")
+    );
     gui_names_configure(GUI_NAMES_PLAIN, GUI_LOCALE_ZH);
     CHECK(!strcmp(gui_display_name("files", "x"), "文件管理器") && !strcmp(gui_display_name("terminal", "x"), "终端"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_ZH);
     CHECK(!strcmp(gui_display_name("terminal", "x"), "超级装端") && !strcmp(gui_display_name("greeter", "x"), "哄迎"));
     gui_names_configure(GUI_NAMES_FUN, GUI_LOCALE_EN);
-    CHECK(!strcmp(gui_display_name("terminal", "x"), "Fauxminal") && !strcmp(gui_display_name("settings", "x"), "Upsettings"));
+    CHECK(
+        !strcmp(gui_display_name("terminal", "x"), "Fauxminal")
+        && !strcmp(gui_display_name("settings", "x"), "Upsettings")
+    );
     CHECK(!strcmp(gui_display_name_as("settings", GUI_NAMES_PLAIN, "x"), "Settings"));
+
     /* Platform names are proper names: the same in both styles. */
-    static const struct { const char *id, *zh, *en, *description_zh; int kind; } platform[] = {
+    static const struct
+    {
+        const char *id, *zh, *en, *description_zh;
+        int kind;
+    } platform[] = {
         {"kernel", "哄蒙内核", "Obfuscation Kernel", "内核", GUI_NAME_PLATFORM},
         {"okgui", "葫芦UI", "LArkUI", "界面工具包", GUI_NAME_PLATFORM},
         {"toolchain", "葫芦编译器", "LArk Compiler", "工具链", GUI_NAME_PLATFORM},
@@ -1179,9 +1330,12 @@ static void test_names(const char *registry_path)
         {"linux", "混血层", "Halfblood", "混血层 Linux 模式", GUI_NAME_PLATFORM},
         {"maliang", "马良", "Maliang", "马良图形接口", GUI_NAME_RESERVED},
     };
-    for (size_t index = 0; index < sizeof(platform) / sizeof(platform[0]); ++index) {
+
+    for (size_t index = 0; index < sizeof(platform) / sizeof(platform[0]); ++index)
+    {
         CHECK(gui_name_kind_of(platform[index].id) == platform[index].kind);
-        for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style) {
+        for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style)
+        {
             gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);
             CHECK(!strcmp(gui_display_name(platform[index].id, "x"), platform[index].zh));
             CHECK(!strcmp(gui_display_description(platform[index].id, "x"), platform[index].description_zh));
@@ -1192,7 +1346,8 @@ static void test_names(const char *registry_path)
     CHECK(gui_name_kind_of("terminal") == GUI_NAME_APP && gui_name_kind_of("nope") == -1);
     /* The desktop is plain only (decision 0010): 桌面 / Desktop in both styles. */
     CHECK(gui_name_kind_of("desktop") == GUI_NAME_APP && gui_name_kind_of("shell") == -1);
-    for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style) {
+    for (int style = GUI_NAMES_PLAIN; style <= GUI_NAMES_FUN; ++style)
+    {
         gui_names_configure((gui_name_style)style, GUI_LOCALE_ZH);
         CHECK(!strcmp(gui_display_name("desktop", "x"), "桌面"));
         gui_names_configure((gui_name_style)style, GUI_LOCALE_EN);
@@ -1200,23 +1355,30 @@ static void test_names(const char *registry_path)
     }
     /* Every user-visible id the rounds name exists; every entry resolves in
      * zh and en, in both styles; apps differ between the styles. */
-    static const char *const ids[] = {"desktop", "installer", "recovery", "pkg", "repo", "lockscreen", "shutdown",
-                                      "terminal", "editor", "files", "settings", "tasks", "logs", "statusbar",
-                                      "greeter", "native", "linux", "session-switch", "maliang", "kernel",
-                                      "okgui", "toolchain"};
+    static const char* const ids[] = {"desktop",  "installer", "recovery", "pkg",      "repo",     "lockscreen",
+                                      "shutdown", "terminal",  "editor",   "files",    "settings", "tasks",
+                                      "logs",     "statusbar", "greeter",  "native",   "linux",    "session-switch",
+                                      "maliang",  "kernel",    "okgui",    "toolchain"};
     for (size_t index = 0; index < sizeof(ids) / sizeof(ids[0]); ++index)
+    {
         CHECK(strcmp(gui_display_name(ids[index], "missing"), "missing"));
+    }
     int entries = 0, apps = 0, plain_only = 0;
-    for (const char *id; (id = gui_names_id(entries)) != NULL; ++entries) {
-        const char *seen[2][2];
+    for (const char* id; (id = gui_names_id(entries)) != NULL; ++entries)
+    {
+        const char* seen[2][2];
         for (int locale = 0; locale < 2; ++locale)
-            for (int style = 0; style < 2; ++style) {
+        {
+            for (int style = 0; style < 2; ++style)
+            {
                 gui_names_configure((gui_name_style)style, locale ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
                 seen[locale][style] = gui_display_name(id, NULL);
                 CHECK(seen[locale][style] && seen[locale][style][0]);
             }
+        }
         CHECK(strcmp(seen[0][0], seen[1][0]) && strcmp(seen[0][1], seen[1][1])); /* en differs from zh */
-        if (gui_name_kind_of(id) == GUI_NAME_APP) {
+        if (gui_name_kind_of(id) == GUI_NAME_APP)
+        {
             ++apps;
             /* An app has a fun name in both languages, or (plain only) in neither. */
             const int en_same = !strcmp(seen[0][GUI_NAMES_PLAIN], seen[0][GUI_NAMES_FUN]);
@@ -1228,7 +1390,7 @@ static void test_names(const char *registry_path)
     CHECK(entries == 22 && apps == 16 && plain_only == 1);
     CHECK(gui_names_parse("bad\tline\n") != 0);
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\t\n") != 0);
-    CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);           /* unknown kind */
+    CHECK(gui_names_parse("id\tjoke\ta\tb\tc\td\n") != 0);                     /* unknown kind */
     CHECK(gui_names_parse("id\tapp\ta\tb\tc\td\nid\tapp\ta\tb\tc\td\n") != 0); /* one entry per id */
     CHECK(gui_names_parse("id\tplatform\ta\tb\tc\td\n") == 0 && gui_name_kind_of("id") == GUI_NAME_PLATFORM);
     CHECK(gui_names_parse(text) == 0);
@@ -1236,8 +1398,10 @@ static void test_names(const char *registry_path)
     gui_name_style style = GUI_NAMES_PLAIN;
     gui_locale locale = GUI_LOCALE_EN;
     int locale_set = 0;
-    CHECK(gui_settings_parse("# c\nnames = fun\n locale=zh \n", &style, &locale, &locale_set) == 0 &&
-          style == GUI_NAMES_FUN && locale == GUI_LOCALE_ZH && locale_set);
+    CHECK(
+        gui_settings_parse("# c\nnames = fun\n locale=zh \n", &style, &locale, &locale_set) == 0
+        && style == GUI_NAMES_FUN && locale == GUI_LOCALE_ZH && locale_set
+    );
     CHECK(gui_settings_parse("names = plain\n", &style, &locale, &locale_set) == 0 && style == GUI_NAMES_PLAIN);
     CHECK(gui_settings_parse("names = loud\n", &style, &locale, &locale_set) != 0);
     CHECK(gui_settings_parse("other = 1\n", &style, &locale, &locale_set) == 0 && !locale_set);
@@ -1249,38 +1413,58 @@ static double channel(unsigned value)
     double c = value / 255.0;
     return c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4);
 }
+
 static double luminance(uint32_t rgb)
 {
     return 0.2126 * channel((rgb >> 16) & 0xffu) + 0.7152 * channel((rgb >> 8) & 0xffu) + 0.0722 * channel(rgb & 0xffu);
 }
+
 static double contrast(uint32_t a, uint32_t b)
 {
     double x = luminance(a) + 0.05, y = luminance(b) + 0.05;
     return x > y ? x / y : y / x;
 }
 
-static void test_theme(gui_fontset *ui, const char *font_dir)
+static void test_theme(gui_fontset* ui, const char* font_dir)
 {
     /* Every text pair the apps draw stays at 4.5:1 or more
      * (docs/design/ART_DIRECTION.md). */
     static const uint32_t pairs[][2] = {
-        {OK_THEME_TEXT, OK_THEME_PAPER}, {OK_THEME_TEXT, OK_THEME_PAPER_HI}, {OK_THEME_TEXT, OK_THEME_AGED},
-        {OK_THEME_MUTED, OK_THEME_PAPER}, {OK_THEME_MUTED_ON_AGED, OK_THEME_AGED}, {OK_THEME_MUTED, OK_THEME_PAPER_HI},
-        {OK_THEME_PAPER_HI, OK_THEME_INK}, {OK_THEME_PAPER_HI, OK_THEME_CINNABAR}, {OK_THEME_SMOKE, OK_THEME_INK},
-        {OK_THEME_TITLE_INACTIVE_TEXT, OK_THEME_TITLE_INACTIVE}, {OK_THEME_TERM_FG, OK_THEME_TERM_BG},
-        {OK_THEME_GAMBOGE, OK_THEME_TERM_BG}, {OK_THEME_TERM_BG, OK_THEME_GAMBOGE}, {OK_THEME_NOTE_TEXT, OK_THEME_DAI},
+        {OK_THEME_TEXT, OK_THEME_PAPER},
+        {OK_THEME_TEXT, OK_THEME_PAPER_HI},
+        {OK_THEME_TEXT, OK_THEME_AGED},
+        {OK_THEME_MUTED, OK_THEME_PAPER},
+        {OK_THEME_MUTED_ON_AGED, OK_THEME_AGED},
+        {OK_THEME_MUTED, OK_THEME_PAPER_HI},
+        {OK_THEME_PAPER_HI, OK_THEME_INK},
+        {OK_THEME_PAPER_HI, OK_THEME_CINNABAR},
+        {OK_THEME_SMOKE, OK_THEME_INK},
+        {OK_THEME_TITLE_INACTIVE_TEXT, OK_THEME_TITLE_INACTIVE},
+        {OK_THEME_TERM_FG, OK_THEME_TERM_BG},
+        {OK_THEME_GAMBOGE, OK_THEME_TERM_BG},
+        {OK_THEME_TERM_BG, OK_THEME_GAMBOGE},
+        {OK_THEME_NOTE_TEXT, OK_THEME_DAI},
     };
-    for (size_t index = 0; index < sizeof(pairs) / sizeof(pairs[0]); ++index) {
+    for (size_t index = 0; index < sizeof(pairs) / sizeof(pairs[0]); ++index)
+    {
         double ratio = contrast(pairs[index][0], pairs[index][1]);
         if (ratio < 4.5)
+        {
             printf("contrast %06x on %06x: %.2f\n", pairs[index][0], pairs[index][1], ratio);
+        }
         CHECK(ratio >= 4.5);
     }
     /* The chrome: aged bar, a cinnabar focus line and close square, the ink
      * border; unfocused, the inactive bar and no focus line. */
     gui_chrome chrome;
     CHECK(gui_chrome_open(&chrome, font_dir, "Fauxminal") == 0);
-    enum { W = 300, H = 120 };
+
+    enum
+    {
+        W = 300,
+        H = 120
+    };
+
     static uint32_t pixels[W * H];
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, W, H, W);
@@ -1300,8 +1484,12 @@ static void test_theme(gui_fontset *ui, const char *font_dir)
     CHECK(pixels[(H - OK_THEME_BORDER_WINDOW - 3) * W + W - 10] == OK_THEME_AGED);
     int title_ink = 0;
     for (int y = OK_THEME_FOCUS_LINE; y < OK_THEME_TITLE_HEIGHT - 1; ++y)
+    {
         for (int x = 10; x < 120; ++x)
+        {
             title_ink += pixels[y * W + x] != OK_THEME_AGED;
+        }
+    }
     CHECK(title_ink > 100);
     chrome.focused = 0;
     gui_chrome_draw(&chrome, &canvas, W, H, NULL);
@@ -1317,7 +1505,7 @@ static void test_theme(gui_fontset *ui, const char *font_dir)
     gui_ui toggles;
     gui_ui_init(&toggles, ui);
     actions = 0;
-    gui_widget *seg = gui_segmented(&toggles, 0, 0, 200, 32, count_action, NULL);
+    gui_widget* seg = gui_segmented(&toggles, 0, 0, 200, 32, count_action, NULL);
     CHECK(seg && gui_list_add(seg, "整活名") == 0 && gui_list_add(seg, "正常名") == 0);
     gui_focus(&toggles, seg);
     gui_key right;
@@ -1332,7 +1520,8 @@ static void test_theme(gui_fontset *ui, const char *font_dir)
 }
 
 static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper;
-static int fake_prefs_save(void *context, int plain, int locale_mode, int wallpaper)
+
+static int fake_prefs_save(void* context, int plain, int locale_mode, int wallpaper)
 {
     (void)context;
     ++prefs_saves;
@@ -1342,7 +1531,7 @@ static int fake_prefs_save(void *context, int plain, int locale_mode, int wallpa
     return 0;
 }
 
-static void test_prefs(gui_fontset *fonts)
+static void test_prefs(gui_fontset* fonts)
 {
     static prefs_app app;
     prefs_io io = {.save = fake_prefs_save};
@@ -1371,8 +1560,10 @@ static void test_prefs(gui_fontset *fonts)
     CHECK(strstr(app.status->text, "Saved") != NULL);
     prefs_key(&app, &tab);
     prefs_key(&app, &right); /* the paper wallpaper; the others keep their values */
-    CHECK(prefs_saves == 4 && prefs_wallpaper == GUI_WALLPAPER_PAPER && prefs_plain == 1 &&
-          prefs_locale == PREFS_LOCALE_ZH);
+    CHECK(
+        prefs_saves == 4 && prefs_wallpaper == GUI_WALLPAPER_PAPER && prefs_plain == 1
+        && prefs_locale == PREFS_LOCALE_ZH
+    );
     static uint32_t pixels[440 * 420];
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 440, 420, 440);
@@ -1387,7 +1578,7 @@ static void test_prefs(gui_fontset *fonts)
     prefs_free(&app);
 }
 
-static void test_prefs_title(gui_fontset *fonts, const char *font_dir)
+static void test_prefs_title(gui_fontset* fonts, const char* font_dir)
 {
     /* With a chrome, the style's title is drawn and the caller told to
      * retitle the window. */
@@ -1409,33 +1600,41 @@ static void test_prefs_title(gui_fontset *fonts, const char *font_dir)
 static void test_tasks_text(void)
 {
     /* A name with every awkward character, and a cut of the fields. */
-    const char *stat = "42 (a) b (c) R 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25 0 0";
+    const char* stat = "42 (a) b (c) R 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25 0 0";
     tasks_row row;
     CHECK(tasks_parse_stat(stat, strlen(stat), 4, &row) == 0);
     CHECK(row.pid == 42 && !strcmp(row.name, "a) b (c") && row.state == 'R' && row.parent == 7);
     CHECK(row.ticks == 123 && row.start == 500 && row.resident_kb == 100);
-    CHECK(tasks_parse_stat(stat, 30, 4, &row) && tasks_parse_stat("42 a R", 6, 4, &row) && tasks_parse_stat("", 0, 4, &row));
-    CHECK(tasks_parse_stat("7 (x\ny\x1b) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 -3 0", 58, 4, &row) == 0 &&
-          !strcmp(row.name, "x?y?") && row.resident_kb == 0);
+    CHECK(
+        tasks_parse_stat(stat, 30, 4, &row) && tasks_parse_stat("42 a R", 6, 4, &row)
+        && tasks_parse_stat("", 0, 4, &row)
+    );
+    CHECK(
+        tasks_parse_stat("7 (x\ny\x1b) S 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 -3 0", 58, 4, &row) == 0
+        && !strcmp(row.name, "x?y?") && row.resident_kb == 0
+    );
     unsigned long long busy, all;
     CHECK(tasks_parse_cpu("cpu  10 1 5 80 4 0 0 0 0 0\ncpu0 1", &busy, &all) == 0 && busy == 16 && all == 100);
     CHECK(tasks_parse_cpu("intr 5", &busy, &all) == -1);
     unsigned long total, available;
-    CHECK(tasks_parse_memory("MemTotal:  65536 kB\nMemFree: 9 kB\nMemAvailable: 40000 kB\n", &total, &available) == 0 &&
-          total == 65536 && available == 40000);
+    CHECK(
+        tasks_parse_memory("MemTotal:  65536 kB\nMemFree: 9 kB\nMemAvailable: 40000 kB\n", &total, &available) == 0
+        && total == 65536 && available == 40000
+    );
     CHECK(tasks_parse_memory("MemTotal: 5 kB\nMemFree: 3 kB\n", &total, &available) == 0 && available == 3);
     CHECK(tasks_parse_memory("MemFree: 3 kB\n", &total, &available) == -1);
 }
 
-struct fake_kill {
+struct fake_kill
+{
     int count, signal, result;
     long pid;
     unsigned long long start;
 };
 
-static int fake_kill(void *context, long pid, unsigned long long start, int signal)
+static int fake_kill(void* context, long pid, unsigned long long start, int signal)
 {
-    struct fake_kill *fake = context;
+    struct fake_kill* fake = context;
     ++fake->count;
     fake->pid = pid;
     fake->start = start;
@@ -1443,40 +1642,63 @@ static int fake_kill(void *context, long pid, unsigned long long start, int sign
     return fake->result;
 }
 
-static void tasks_text(tasks_app *app, const char *text) { tasks_sample(app, text, strlen(text)); }
+static void tasks_text(tasks_app* app, const char* text)
+{
+    tasks_sample(app, text, strlen(text));
+}
 
-static void tasks_press(tasks_app *app, uint32_t code, uint32_t mods)
+static void tasks_press(tasks_app* app, uint32_t code, uint32_t mods)
 {
     gui_key key;
     gui_key_translate(code, mods, 1, &key);
     tasks_key(app, &key);
 }
 
-static const char *task_at(const tasks_app *app, int index)
+static const char* task_at(const tasks_app* app, int index)
 {
     return index < app->shown_count ? app->rows[app->shown[index]].name : "";
 }
 
-static void test_tasks(gui_fontset *fonts)
+static void test_tasks(gui_fontset* fonts)
 {
-    enum { DELETE = 111, ENTER = 28, TAB = 15, ESC = 1, DOWN = 108, KEY_1 = 2, KEY_2 = 3, KEY_6 = 7 };
+    enum
+    {
+        DELETE = 111,
+        ENTER = 28,
+        TAB = 15,
+        ESC = 1,
+        DOWN = 108,
+        KEY_1 = 2,
+        KEY_2 = 3,
+        KEY_6 = 7
+    };
     static struct fake_kill fake;
     tasks_io io = {.kill = fake_kill, .context = &fake};
     static tasks_app app;
     CHECK(tasks_init(&app, fonts, NULL, &io, 600, 420 + GUI_CONTENT_Y) == 0);
-    tasks_text(&app, "T 1000 100 2000 65536 40000\nP 1 0 0 S 1 0 50 400 root init\nP 9 1 1000 S 1 10 20 2048 tab my editor\n"
-                     "P 12 1 1000 R 1 20 30 100 tab Runaway\nP 5 1 0 S 0 5 0 900 root netd\nP 20 9 1000 Z 1 30 0 0 tab gone\n");
+    tasks_text(
+        &app,
+        "T 1000 100 2000 65536 40000\nP 1 0 0 S 1 0 50 400 root init\nP 9 1 1000 S 1 10 20 2048 tab my editor\n"
+        "P 12 1 1000 R 1 20 30 100 tab Runaway\nP 5 1 0 S 0 5 0 900 root netd\nP 20 9 1000 Z 1 30 0 0 tab gone\n"
+    );
     CHECK(app.count == 5 && app.shown_count == 5 && app.permille == 0 && app.end_button->disabled);
     /* Shares since the last sample; a new process counts from its start. */
-    tasks_text(&app, "T 1200 300 2400 65536 40000\nP 1 0 0 S 1 0 50 400 root init\nP 9 1 1000 S 1 10 60 2048 tab my editor\n"
-                     "P 12 1 1000 R 1 20 180 100 tab Runaway\nP 5 1 0 S 0 5 0 900 root netd\nP 20 9 1000 Z 1 30 0 0 tab gone\n"
-                     "P 30 9 1000 S 1 1100 10 8 tab new\nbroken line\nP 31 x\n");
-    CHECK(app.count == 6 && app.permille == 500 && !strcmp(task_at(&app, 0), "Runaway") &&
-          app.rows[app.shown[0]].permille == 375 && !strcmp(task_at(&app, 1), "my editor") &&
-          app.rows[app.shown[1]].permille == 100 && !strcmp(task_at(&app, 2), "new") &&
-          !strcmp(task_at(&app, 3), "init"));
-    CHECK(strstr(app.status->text, "6 tasks") && strstr(app.status->text, "CPU 50.0%") &&
-          strstr(app.status->text, "24.9 of 64.0 MiB") && strstr(app.status->text, "Up 0:00:12"));
+    tasks_text(
+        &app,
+        "T 1200 300 2400 65536 40000\nP 1 0 0 S 1 0 50 400 root init\nP 9 1 1000 S 1 10 60 2048 tab my editor\n"
+        "P 12 1 1000 R 1 20 180 100 tab Runaway\nP 5 1 0 S 0 5 0 900 root netd\nP 20 9 1000 Z 1 30 0 0 tab gone\n"
+        "P 30 9 1000 S 1 1100 10 8 tab new\nbroken line\nP 31 x\n"
+    );
+    CHECK(
+        app.count == 6 && app.permille == 500 && !strcmp(task_at(&app, 0), "Runaway")
+        && app.rows[app.shown[0]].permille == 375 && !strcmp(task_at(&app, 1), "my editor")
+        && app.rows[app.shown[1]].permille == 100 && !strcmp(task_at(&app, 2), "new")
+        && !strcmp(task_at(&app, 3), "init")
+    );
+    CHECK(
+        strstr(app.status->text, "6 tasks") && strstr(app.status->text, "CPU 50.0%")
+        && strstr(app.status->text, "24.9 of 64.0 MiB") && strstr(app.status->text, "Up 0:00:12")
+    );
     /* Sorting: a column again turns the order round. */
     tasks_press(&app, KEY_2, GUI_MOD_CTRL);
     CHECK(!strcmp(task_at(&app, 0), "init") && !strcmp(task_at(&app, 1), "netd"));
@@ -1514,8 +1736,9 @@ static void test_tasks(gui_fontset *fonts)
 
     /* Refusals: PID 1, another user's, an ended one; no signal is sent. */
     const long refused[] = {1, 5, 20};
-    const char *const why[] = {"runs the system", "another user", "already ended"};
-    for (int index = 0; index < 3; ++index) {
+    const char* const why[] = {"runs the system", "another user", "already ended"};
+    for (int index = 0; index < 3; ++index)
+    {
         app.selected = refused[index];
         tasks_press(&app, DELETE, 0);
         CHECK(app.step == TASKS_IDLE && strstr(app.message, why[index]) && app.end_button->disabled);
@@ -1527,31 +1750,39 @@ static void test_tasks(gui_fontset *fonts)
     /* Asking: Enter alone answers "Cancel", and a held key nothing. */
     app.selected = 12;
     tasks_press(&app, DELETE, 0);
-    CHECK(app.step == TASKS_ASK && app.confirm_button->visible && gui_focused(&app.ui) == app.cancel_button &&
-          !strcmp(app.message, "End Runaway (12)? Unsaved work in it is lost."));
+    CHECK(
+        app.step == TASKS_ASK && app.confirm_button->visible && gui_focused(&app.ui) == app.cancel_button
+        && !strcmp(app.message, "End Runaway (12)? Unsaved work in it is lost.")
+    );
     gui_key held;
     gui_key_translate(ENTER, 0, 2, &held);
     tasks_key(&app, &held);
     CHECK(app.step == TASKS_ASK);
     tasks_press(&app, ENTER, 0);
-    CHECK(app.step == TASKS_IDLE && fake.count == 0 && !app.confirm_button->visible && gui_focused(&app.ui) == app.list);
+    CHECK(
+        app.step == TASKS_IDLE && fake.count == 0 && !app.confirm_button->visible && gui_focused(&app.ui) == app.list
+    );
 
     /* Confirmed: SIGTERM to that very process; ignored, the forced end. */
     tasks_press(&app, DELETE, 0);
     tasks_press(&app, TAB, GUI_MOD_SHIFT);
     CHECK(gui_focused(&app.ui) == app.confirm_button);
     tasks_press(&app, ENTER, 0);
-    CHECK(app.step == TASKS_WAITING && fake.count == 1 && fake.signal == 15 && fake.pid == 12 && fake.start == 20 &&
-          app.resample);
-    const char *alive = "T %d 300 2400 65536 40000\nP 12 1 1000 R 1 20 180 100 tab Runaway\n";
+    CHECK(
+        app.step == TASKS_WAITING && fake.count == 1 && fake.signal == 15 && fake.pid == 12 && fake.start == 20
+        && app.resample
+    );
+    const char* alive = "T %d 300 2400 65536 40000\nP 12 1 1000 R 1 20 180 100 tab Runaway\n";
     char text[256];
     snprintf(text, sizeof(text), alive, 1400);
     tasks_text(&app, text);
     CHECK(app.step == TASKS_WAITING && !app.resample);
     snprintf(text, sizeof(text), alive, 1500);
     tasks_text(&app, text);
-    CHECK(app.step == TASKS_ASK_FORCE && strstr(app.message, "has not ended") &&
-          !strcmp(app.confirm_button->text, "Force end"));
+    CHECK(
+        app.step == TASKS_ASK_FORCE && strstr(app.message, "has not ended")
+        && !strcmp(app.confirm_button->text, "Force end")
+    );
     tasks_pointer_button(&app, app.confirm_button->x + 5, app.confirm_button->y + 5, 0x110, 1);
     tasks_pointer_button(&app, app.confirm_button->x + 5, app.confirm_button->y + 5, 0x110, 0);
     CHECK(app.step == TASKS_KILLED && fake.count == 2 && fake.signal == 9);
@@ -1564,8 +1795,9 @@ static void test_tasks(gui_fontset *fonts)
     tasks_text(&app, "T 2300 300 2400 65536 40000\nP 12 1 1000 R 1 20 180 100 tab Runaway\n");
     app.selected = 12;
     const int results[] = {ESRCH, EPERM, EINVAL};
-    const char *const said[] = {"has ended", "another user", "errno"};
-    for (int index = 0; index < 3; ++index) {
+    const char* const said[] = {"has ended", "another user", "errno"};
+    for (int index = 0; index < 3; ++index)
+    {
         fake.result = results[index];
         tasks_press(&app, DELETE, GUI_MOD_SHIFT);
         CHECK(app.step == TASKS_ASK_FORCE);
@@ -1591,12 +1823,14 @@ static void test_tasks(gui_fontset *fonts)
     static char many[TASKS_MAX * 64];
     size_t used = 0;
     for (int index = 0; index < TASKS_MAX + 9; ++index)
+    {
         used += (size_t)snprintf(many + used, sizeof(many) - used, "P %d 1 0 S 0 1 0 1 root p\n", index + 100);
+    }
     tasks_sample(&app, many, used);
     CHECK(app.count == TASKS_MAX && app.shown_count == TASKS_MAX);
     tasks_press(&app, 107, 0);
     CHECK(app.selected == app.rows[app.shown[TASKS_MAX - 1]].pid && app.list->offset > 0);
-    uint32_t *pixels = calloc(600 * (420 + GUI_CONTENT_Y), 4);
+    uint32_t* pixels = calloc(600 * (420 + GUI_CONTENT_Y), 4);
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 600, 420 + GUI_CONTENT_Y, 600);
     tasks_draw(&app, &canvas);
@@ -1609,25 +1843,30 @@ static void test_tasks(gui_fontset *fonts)
 
 /* ---- input methods -------------------------------------------------------- */
 
-static gui_text_edit composing(const char *preedit)
+static gui_text_edit composing(const char* preedit)
 {
-    return (gui_text_edit){.commit = "", .preedit = preedit, .preedit_length = strlen(preedit),
-                           .begin = (int)strlen(preedit), .end = (int)strlen(preedit)};
+    return (gui_text_edit){
+        .commit = "",
+        .preedit = preedit,
+        .preedit_length = strlen(preedit),
+        .begin = (int)strlen(preedit),
+        .end = (int)strlen(preedit)
+    };
 }
 
-static gui_text_edit committing(const char *text, uint32_t before)
+static gui_text_edit committing(const char* text, uint32_t before)
 {
     return (gui_text_edit){.commit = text, .commit_length = strlen(text), .preedit = "", .before = before};
 }
 
-static void test_text_input(gui_fontset *fonts)
+static void test_text_input(gui_fontset* fonts)
 {
     gui_ui ui;
     gui_text_state state;
     gui_ui_init(&ui, fonts);
-    gui_widget *entry = gui_entry(&ui, 0, 0, 300, 24, "ab", count_action, NULL);
+    gui_widget* entry = gui_entry(&ui, 0, 0, 300, 24, "ab", count_action, NULL);
     gui_secret secret = {.bytes = "word", .length = 4};
-    gui_widget *field = gui_secret_field(&ui, 0, 30, 300, 24, &secret, NULL, NULL);
+    gui_widget* field = gui_secret_field(&ui, 0, 30, 300, 24, &secret, NULL, NULL);
     gui_text_edit edit = composing("ni'hao");
     gui_focus(&ui, field);
     CHECK(!gui_ui_text_state(&ui, &state) && !gui_ui_text_edit(&ui, &edit)); /* never for a password */
@@ -1648,11 +1887,13 @@ static void test_text_input(gui_fontset *fonts)
     /* A preedit longer than the field keeps is cut at a character. */
     static char longest[4096];
     for (size_t at = 0; at + 3 < sizeof(longest); at += 3)
+    {
         memcpy(longest + at, ZHONG, 3);
+    }
     edit = composing(longest);
     gui_ui_text_edit(&ui, &edit);
     CHECK(ui.preedit.length < sizeof(ui.preedit.text) && ui.preedit.length % 3 == 0 && ui.preedit.length > 0);
-    char *joined = gui_preedit_splice(&(gui_preedit){.text = "--", .length = 2}, "abcd", 4, 1);
+    char* joined = gui_preedit_splice(&(gui_preedit){.text = "--", .length = 2}, "abcd", 4, 1);
     CHECK(joined && !strcmp(joined, "a--bcd"));
     free(joined);
     gui_ui_free(&ui);
@@ -1665,11 +1906,11 @@ static void test_text_input(gui_fontset *fonts)
     type(&ed, "one");
     edit = composing("zhong");
     editor_text_edit(&ed, &edit);
-    CHECK(document_is(&ed, "one"));                 /* composing is no part of the document */
+    CHECK(document_is(&ed, "one")); /* composing is no part of the document */
     edit = committing(ZHONG, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, "one" ZHONG) && ed.caret == 6);
-    editor_press(&ed, 102, GUI_MOD_SHIFT);          /* Shift+Home: composing replaces the selection */
+    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: composing replaces the selection */
     edit = composing("w");
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, ""));
@@ -1677,35 +1918,46 @@ static void test_text_input(gui_fontset *fonts)
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, WEN));
     for (int count = 0; count < 5; ++count)
+    {
         ctrl(&ed, 44);
-    CHECK(document_is(&ed, ""));                    /* undo takes commits back as typing */
+    }
+    CHECK(document_is(&ed, "")); /* undo takes commits back as typing */
     CHECK(editor_text_state(&ed, &state));
     editor_free(&ed);
 }
 
 /* Every button's label fits its button, with room to its border. */
-static void labels_fit(gui_ui *ui, gui_fontset *fonts, const char *app)
+static void labels_fit(gui_ui* ui, gui_fontset* fonts, const char* app)
 {
-    for (int index = 0; index < ui->count; ++index) {
-        const gui_widget *widget = &ui->widgets[index];
-        if (widget->kind == GUI_BUTTON && gui_text_width(fonts, widget->text, widget->length) + 6 > widget->width) {
-            fprintf(stderr, "%s: \"%s\" is %d wide, its button %d\n", app, widget->text,
-                    gui_text_width(fonts, widget->text, widget->length), widget->width);
+    for (int index = 0; index < ui->count; ++index)
+    {
+        const gui_widget* widget = &ui->widgets[index];
+        if (widget->kind == GUI_BUTTON && gui_text_width(fonts, widget->text, widget->length) + 6 > widget->width)
+        {
+            fprintf(
+                stderr,
+                "%s: \"%s\" is %d wide, its button %d\n",
+                app,
+                widget->text,
+                gui_text_width(fonts, widget->text, widget->length),
+                widget->width
+            );
             CHECK(!"the label fits");
         }
     }
 }
 
 /* The windows in both languages, at the sizes the programs open with. */
-static void test_languages(gui_fontset *fonts, const char *font_dir)
+static void test_languages(gui_fontset* fonts, const char* font_dir)
 {
-    gui_fontset *small = gui_open_ui_fonts(font_dir, 14); /* wllogs */
+    gui_fontset* small = gui_open_ui_fonts(font_dir, 14); /* wllogs */
     static struct fake_fs fs;
     static struct fake_tree tree;
     static struct fake_logs log = {.path = "/var/log/system.log"};
     fake_add(&tree, "/root/one.txt", 0);
     CHECK(small != NULL);
-    for (int chinese = 0; small && chinese < 2; ++chinese) {
+    for (int chinese = 0; small && chinese < 2; ++chinese)
+    {
         gui_names_configure(GUI_NAMES_PLAIN, chinese ? GUI_LOCALE_ZH : GUI_LOCALE_EN);
         editor_io document = {.load = fake_load, .save = fake_save, .context = &fs};
         static editor ed;
@@ -1714,8 +1966,15 @@ static void test_languages(gui_fontset *fonts, const char *font_dir)
         editor_paste_failed(&ed, ENOENT);
         CHECK(!strcmp(ed.status->text, chinese ? "没有可粘贴的内容" : "Nothing to paste"));
         editor_free(&ed);
-        files_io files = {.list = fake_list, .copy = fake_copy, .rename = fake_rename, .remove = fake_remove,
-                          .mkdir = fake_mkdir, .open = fake_open, .context = &tree};
+        files_io files = {
+            .list = fake_list,
+            .copy = fake_copy,
+            .rename = fake_rename,
+            .remove = fake_remove,
+            .mkdir = fake_mkdir,
+            .open = fake_open,
+            .context = &tree
+        };
         static files_app app;
         CHECK(files_init(&app, fonts, NULL, &files, 560, 420 + GUI_CONTENT_Y) == 0);
         labels_fit(&app.ui, fonts, "wlfiles");
@@ -1734,14 +1993,16 @@ static void test_languages(gui_fontset *fonts, const char *font_dir)
     gui_fontset_close(small);
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
-    if (argc != 3) {
+    if (argc != 3)
+    {
         fprintf(stderr, "usage: unit_tests FONT_DIR NAMES_TSV\n");
         return 2;
     }
     gui_fontset *ui = gui_open_ui_fonts(argv[1], 15), *mono = gui_open_mono_fonts(argv[1], 14);
-    if (!ui || !mono) {
+    if (!ui || !mono)
+    {
         fprintf(stderr, "unit_tests: fonts: %s\n", strerror(errno));
         return 2;
     }

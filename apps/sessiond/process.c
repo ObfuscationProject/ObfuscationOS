@@ -1,19 +1,21 @@
-#include "sessiond.h"
+#include <ok/dirent.h>
+#include <ok/syscall.h>
 #include "../login/home.h"
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
+#include "sessiond.h"
+
 #include <errno.h>
 #include <fcntl.h>
-#include <ok/dirent.h>
-#include <ok/syscall.h>
 #include <signal.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <string.h>
 
 #ifndef SIGPIPE
 #define SIGPIPE 13
@@ -23,19 +25,32 @@
 #endif
 
 /* DESCRIPTORS is the kernel's per-process limit: nothing may be left out. */
-enum { DESCRIPTORS = 64, TREE_DEPTH = 8, SESSIONS = 4 };
+enum
+{
+    DESCRIPTORS = 64,
+    TREE_DEPTH = 8,
+    SESSIONS = 4
+};
 
-struct guard_record { int32_t sid, add; };
+struct guard_record
+{
+    int32_t sid, add;
+};
 
 void pr_close_from(int keep)
 {
     for (int fd = 3; fd < DESCRIPTORS; ++fd)
-        if (fd != keep) close(fd);
+    {
+        if (fd != keep)
+        {
+            close(fd);
+        }
+    }
 }
 
 /* Children */
 
-static void child_failed(const char *program, const char *step)
+static void child_failed(const char* program, const char* step)
 {
     struct text_line t;
     int error = errno;
@@ -54,26 +69,35 @@ static int become(uint32_t uid, uint32_t gid)
 {
     uid_t ruid, euid, suid;
     gid_t rgid, egid, sgid;
-    if (setresgid(gid, gid, gid) < 0 || setresuid(uid, uid, uid) < 0 || getresgid(&rgid, &egid, &sgid) < 0 ||
-        getresuid(&ruid, &euid, &suid) < 0) return -1;
-    if (rgid != gid || egid != gid || sgid != gid || ruid != uid || euid != uid || suid != uid) {
+    if (setresgid(gid, gid, gid) < 0 || setresuid(uid, uid, uid) < 0 || getresgid(&rgid, &egid, &sgid) < 0
+        || getresuid(&ruid, &euid, &suid) < 0)
+    {
+        return -1;
+    }
+    if (rgid != gid || egid != gid || sgid != gid || ruid != uid || euid != uid || suid != uid)
+    {
         errno = EPERM;
         return -1;
     }
     return 0;
 }
 
-struct environment {
+struct environment
+{
     char text[12][160];
-    char *list[13];
+    char* list[13];
     unsigned count;
 };
 
-static void set(struct environment *e, const char *key, const char *value)
+static void set(struct environment* e, const char* key, const char* value)
 {
     size_t k = strlen(key), v = strlen(value);
-    if (e->count == 12 || k + v + 2 > sizeof(e->text[0])) { errno = E2BIG; child_failed(key, "environment"); }
-    char *out = e->text[e->count];
+    if (e->count == 12 || k + v + 2 > sizeof(e->text[0]))
+    {
+        errno = E2BIG;
+        child_failed(key, "environment");
+    }
+    char* out = e->text[e->count];
     memcpy(out, key, k);
     out[k] = '=';
     memcpy(out + k + 1, value, v + 1);
@@ -85,8 +109,15 @@ static void number(char out[11], uint32_t value)
 {
     char digits[10];
     unsigned used = 0, at = 0;
-    do { digits[used++] = (char)('0' + value % 10); value /= 10; } while (value);
-    while (used) out[at++] = digits[--used];
+    do
+    {
+        digits[used++] = (char)('0' + value % 10);
+        value /= 10;
+    } while (value);
+    while (used)
+    {
+        out[at++] = digits[--used];
+    }
     out[at] = 0;
 }
 
@@ -96,27 +127,60 @@ static void runtime_path(char out[24], uint32_t uid)
     number(out + 10, uid);
 }
 
-pid_t pr_spawn(const struct pr_launch *l, int guard)
+pid_t pr_spawn(const struct pr_launch* l, int guard)
 {
-    static const int defaults[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE};
+    static const int defaults[] =
+        {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE};
     static struct environment e;
     pid_t pid = fork();
-    if (pid) return pid;
+    if (pid)
+    {
+        return pid;
+    }
     for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); ++i)
-        if (signal(defaults[i], SIG_DFL) == SIG_ERR) child_failed(l->program, "signals");
-    if (setsid() != getpid()) child_failed(l->program, "setsid");
+    {
+        if (signal(defaults[i], SIG_DFL) == SIG_ERR)
+        {
+            child_failed(l->program, "signals");
+        }
+    }
+    if (setsid() != getpid())
+    {
+        child_failed(l->program, "setsid");
+    }
     /* Before anything runs as the user: the guard must know every session. */
-    if (pr_guard_record(guard, getpid(), 1) < 0) child_failed(l->program, "guard");
+    if (pr_guard_record(guard, getpid(), 1) < 0)
+    {
+        child_failed(l->program, "guard");
+    }
     int null = open("/dev/null", O_RDONLY);
-    if (null < 0 || (null && dup2(null, 0) < 0)) child_failed(l->program, "stdin");
+    if (null < 0 || (null && dup2(null, 0) < 0))
+    {
+        child_failed(l->program, "stdin");
+    }
     pr_close_from(-1);
-    if (l->uid >= OK_USER_FIRST_UID) {
+    if (l->uid >= OK_USER_FIRST_UID)
+    {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
-        if (ok_login_home_enter(l->name, l->uid, l->gid) < 0) child_failed(l->program, "home");
-    } else {
-        if (become(l->uid, l->gid) < 0) child_failed(l->program, "credentials");
-        if (chdir(l->home) < 0) child_failed(l->program, "home");
-        if (ok_syscall_ret(ok_syscall1(OK_SYS_UMASK, 0077)) < 0) child_failed(l->program, "umask");
+        if (ok_login_home_enter(l->name, l->uid, l->gid) < 0)
+        {
+            child_failed(l->program, "home");
+        }
+    }
+    else
+    {
+        if (become(l->uid, l->gid) < 0)
+        {
+            child_failed(l->program, "credentials");
+        }
+        if (chdir(l->home) < 0)
+        {
+            child_failed(l->program, "home");
+        }
+        if (ok_syscall_ret(ok_syscall1(OK_SYS_UMASK, 0077)) < 0)
+        {
+            child_failed(l->program, "umask");
+        }
     }
     char digits[11], runtime[24];
     runtime_path(runtime, l->uid);
@@ -130,10 +194,20 @@ pid_t pr_spawn(const struct pr_launch *l, int guard)
     set(&e, "WAYLAND_DISPLAY", l->display);
     set(&e, "XDG_RUNTIME_DIR", runtime);
     set(&e, "XDG_SESSION_TYPE", "wayland");
-    if (l->session) { number(digits, l->session); set(&e, "OK_SESSION_ID", digits); }
-    if (l->mode) set(&e, "OK_GREETER_MODE", l->mode);
-    if (l->user) set(&e, "OK_GREETER_USER", l->user);
-    char *arguments[] = {(char *)l->program, 0};
+    if (l->session)
+    {
+        number(digits, l->session);
+        set(&e, "OK_SESSION_ID", digits);
+    }
+    if (l->mode)
+    {
+        set(&e, "OK_GREETER_MODE", l->mode);
+    }
+    if (l->user)
+    {
+        set(&e, "OK_GREETER_USER", l->user);
+    }
+    char* arguments[] = {(char*)l->program, 0};
     execve(l->program, arguments, e.list);
     child_failed(l->program, "exec");
     return -1;
@@ -141,33 +215,65 @@ pid_t pr_spawn(const struct pr_launch *l, int guard)
 
 /* Directories */
 
-int pr_runtime_make(uint32_t uid, uint32_t gid, const char **step)
+int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
 {
     struct stat st;
     char path[24];
     runtime_path(path, uid);
     *step = "mkdir-run-user";
-    if (mkdir("/run/user", 0755) < 0 && errno != EEXIST) return -1;
+    if (mkdir("/run/user", 0755) < 0 && errno != EEXIST)
+    {
+        return -1;
+    }
     *step = "mkdir";
-    if (mkdir(path, 0700) < 0 && errno != EEXIST) return -1;
+    if (mkdir(path, 0700) < 0 && errno != EEXIST)
+    {
+        return -1;
+    }
     *step = "lstat";
-    if (lstat(path, &st) < 0) return -1;
-    if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
+    if (lstat(path, &st) < 0)
+    {
+        return -1;
+    }
+    if (!S_ISDIR(st.st_mode))
+    {
+        errno = ENOTDIR;
+        return -1;
+    }
     *step = "chown";
-    if ((st.st_uid != uid || st.st_gid != gid) && chown(path, uid, gid) < 0) return -1;
+    if ((st.st_uid != uid || st.st_gid != gid) && chown(path, uid, gid) < 0)
+    {
+        return -1;
+    }
     *step = "chmod";
-    if ((st.st_mode & 07777) != 0700 && chmod(path, 0700) < 0) return -1;
+    if ((st.st_mode & 07777) != 0700 && chmod(path, 0700) < 0)
+    {
+        return -1;
+    }
     return 0;
 }
 
 int pr_display_directory(void)
 {
     struct stat st;
-    if (mkdir(CP_DIRECTORY, 0700) < 0 && errno != EEXIST) return -1;
-    if (lstat(CP_DIRECTORY, &st) < 0) return -1;
-    if (!S_ISDIR(st.st_mode)) { errno = ENOTDIR; return -1; }
-    if ((st.st_uid != OK_SYSTEM_DISPLAY_UID || st.st_gid != OK_SYSTEM_DISPLAY_UID) &&
-        chown(CP_DIRECTORY, OK_SYSTEM_DISPLAY_UID, OK_SYSTEM_DISPLAY_UID) < 0) return -1;
+    if (mkdir(CP_DIRECTORY, 0700) < 0 && errno != EEXIST)
+    {
+        return -1;
+    }
+    if (lstat(CP_DIRECTORY, &st) < 0)
+    {
+        return -1;
+    }
+    if (!S_ISDIR(st.st_mode))
+    {
+        errno = ENOTDIR;
+        return -1;
+    }
+    if ((st.st_uid != OK_SYSTEM_DISPLAY_UID || st.st_gid != OK_SYSTEM_DISPLAY_UID)
+        && chown(CP_DIRECTORY, OK_SYSTEM_DISPLAY_UID, OK_SYSTEM_DISPLAY_UID) < 0)
+    {
+        return -1;
+    }
     return (st.st_mode & 07777) == 0711 ? 0 : chmod(CP_DIRECTORY, 0711);
 }
 
@@ -177,30 +283,56 @@ int pr_display_directory(void)
 static int empty(int directory, unsigned depth)
 {
     char buffer[1024];
-    for (unsigned pass = 0; pass < 64; ++pass) {
+    for (unsigned pass = 0; pass < 64; ++pass)
+    {
         int fd = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd < 0) return -1;
+        if (fd < 0)
+        {
+            return -1;
+        }
         ssize_t count = getdents64(fd, buffer, sizeof(buffer));
         close(fd);
-        if (count < 0) return -1;
+        if (count < 0)
+        {
+            return -1;
+        }
         unsigned removed = 0, seen = 0;
-        for (ssize_t at = 0; at < count;) {
-            const struct dirent *entry = (const struct dirent *)(const void *)(buffer + at);
-            if (!entry->d_reclen) return -1;
+        for (ssize_t at = 0; at < count;)
+        {
+            const struct dirent* entry = (const struct dirent*)(const void*)(buffer + at);
+            if (!entry->d_reclen)
+            {
+                return -1;
+            }
             at += entry->d_reclen;
-            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            {
+                continue;
+            }
             ++seen;
             int child = depth ? openat(directory, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-            if (child >= 0) {
+            if (child >= 0)
+            {
                 int inner = empty(child, depth - 1);
                 close(child);
-                if (!inner && unlinkat(directory, entry->d_name, AT_REMOVEDIR) == 0) ++removed;
-            } else if (unlinkat(directory, entry->d_name, 0) == 0) {
+                if (!inner && unlinkat(directory, entry->d_name, AT_REMOVEDIR) == 0)
+                {
+                    ++removed;
+                }
+            }
+            else if (unlinkat(directory, entry->d_name, 0) == 0)
+            {
                 ++removed;
             }
         }
-        if (!seen) return 0;
-        if (!removed) return -1;
+        if (!seen)
+        {
+            return 0;
+        }
+        if (!removed)
+        {
+            return -1;
+        }
     }
     return -1;
 }
@@ -210,7 +342,10 @@ int pr_runtime_remove(uint32_t uid)
     char path[24];
     runtime_path(path, uid);
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    if (fd < 0)
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
     int result = empty(fd, TREE_DEPTH);
     close(fd);
     return result < 0 ? -1 : rmdir(path);
@@ -222,8 +357,16 @@ int pr_runtime_remove(uint32_t uid)
 static int32_t newest(void)
 {
     pid_t pid = fork();
-    if (!pid) _Exit(0);
-    if (pid > 0) while (waitpid(pid, 0, 0) < 0 && errno == EINTR) {}
+    if (!pid)
+    {
+        _Exit(0);
+    }
+    if (pid > 0)
+    {
+        while (waitpid(pid, 0, 0) < 0 && errno == EINTR)
+        {
+        }
+    }
     return (int32_t)pid;
 }
 
@@ -232,37 +375,62 @@ static int32_t newest(void)
  * so while members remain it happens every PR_PROBE_MS only: once a step, it
  * took the CPU the leader needs to exit in time. With no member left it always
  * happens, so the session never ends with one unseen. */
-static void scan(struct pr_kill *k, uint64_t now, int number_of_signal)
+static void scan(struct pr_kill* k, uint64_t now, int number_of_signal)
 {
     unsigned kept = 0;
     for (unsigned i = 0; i < k->count; ++i)
-        if (kill(k->member[i], number_of_signal) == 0 || errno != ESRCH) k->member[kept++] = k->member[i];
+    {
+        if (kill(k->member[i], number_of_signal) == 0 || errno != ESRCH)
+        {
+            k->member[kept++] = k->member[i];
+        }
+    }
     k->count = kept;
-    if (k->count && now - k->probed < PR_PROBE_MS) return;
+    if (k->count && now - k->probed < PR_PROBE_MS)
+    {
+        return;
+    }
     int32_t end = newest();
-    for (int32_t pid = k->scanned + 1; pid < end; ++pid) {
-        if (getsid(pid) != k->sid) continue;
-        if (k->count == PR_MEMBERS) return; /* the next step continues here */
+    for (int32_t pid = k->scanned + 1; pid < end; ++pid)
+    {
+        if (getsid(pid) != k->sid)
+        {
+            continue;
+        }
+        if (k->count == PR_MEMBERS)
+        {
+            return; /* the next step continues here */
+        }
         kill(pid, number_of_signal ? number_of_signal : SIGTERM);
         k->member[k->count++] = pid;
         k->scanned = pid;
     }
-    if (end > 0) k->scanned = end;
+    if (end > 0)
+    {
+        k->scanned = end;
+    }
     k->probed = now;
 }
 
-void pr_kill_begin(struct pr_kill *k, int32_t sid, uint64_t now)
+void pr_kill_begin(struct pr_kill* k, int32_t sid, uint64_t now)
 {
     *k = (struct pr_kill){.sid = sid, .scanned = sid - 1, .started = now, .termed = 1};
     scan(k, now, SIGTERM);
 }
 
-int pr_kill_step(struct pr_kill *k, uint64_t now, unsigned *left)
+int pr_kill_step(struct pr_kill* k, uint64_t now, unsigned* left)
 {
-    if (!k->sid) { *left = 0; return 1; }
+    if (!k->sid)
+    {
+        *left = 0;
+        return 1;
+    }
     scan(k, now, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
     *left = k->count;
-    if (k->count && now - k->started < PR_TERM_MS + PR_KILL_MS) return 0;
+    if (k->count && now - k->started < PR_TERM_MS + PR_KILL_MS)
+    {
+        return 0;
+    }
     k->sid = 0;
     return 1;
 }
@@ -273,7 +441,10 @@ int pr_guard_record(int guard, int32_t sid, int add)
 {
     const struct guard_record record = {sid, add};
     ssize_t count;
-    do count = write(guard, &record, sizeof(record)); while (count < 0 && errno == EINTR);
+    do
+    {
+        count = write(guard, &record, sizeof(record));
+    } while (count < 0 && errno == EINTR);
     return count == (ssize_t)sizeof(record) ? 0 : -1;
 }
 
@@ -282,49 +453,84 @@ static void guard_main(int input)
     static const int ignored[] = {SIGHUP, SIGINT, SIGQUIT, SIGTERM};
     static struct pr_kill ending[SESSIONS];
     int32_t sids[SESSIONS] = {0};
-    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); ++i) signal(ignored[i], SIG_IGN);
-    for (;;) {
+    for (size_t i = 0; i < sizeof(ignored) / sizeof(ignored[0]); ++i)
+    {
+        signal(ignored[i], SIG_IGN);
+    }
+    for (;;)
+    {
         struct guard_record record;
         ssize_t count = read(input, &record, sizeof(record));
-        if (count < 0 && errno == EINTR) continue;
-        if (count != (ssize_t)sizeof(record)) break;
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (count != (ssize_t)sizeof(record))
+        {
+            break;
+        }
         for (unsigned i = 0; i < SESSIONS; ++i)
-            if (record.add ? !sids[i] : sids[i] == record.sid) {
+        {
+            if (record.add ? !sids[i] : sids[i] == record.sid)
+            {
                 sids[i] = record.add ? record.sid : 0;
                 break;
             }
+        }
     }
     uint64_t now;
     unsigned busy = 0, left;
-    if (st_clock(&now) < 0) _Exit(1);
+    if (st_clock(&now) < 0)
+    {
+        _Exit(1);
+    }
     for (unsigned i = 0; i < SESSIONS; ++i)
-        if (sids[i]) { pr_kill_begin(&ending[i], sids[i], now); ++busy; }
-    if (busy) {
+    {
+        if (sids[i])
+        {
+            pr_kill_begin(&ending[i], sids[i], now);
+            ++busy;
+        }
+    }
+    if (busy)
+    {
         static const char text[] = "OK_SESSIOND event=guard result=ending-sessions\n";
         (void)!write(STDOUT_FILENO, text, sizeof(text) - 1);
     }
-    while (busy) {
+    while (busy)
+    {
         const struct timespec pause = {.tv_nsec = 50000000L};
         nanosleep(&pause, 0);
-        if (st_clock(&now) < 0) _Exit(1);
+        if (st_clock(&now) < 0)
+        {
+            _Exit(1);
+        }
         busy = 0;
-        for (unsigned i = 0; i < SESSIONS; ++i) busy += !pr_kill_step(&ending[i], now, &left);
+        for (unsigned i = 0; i < SESSIONS; ++i)
+        {
+            busy += !pr_kill_step(&ending[i], now, &left);
+        }
     }
     _Exit(0);
 }
 
-int pr_guard_start(pid_t *pid)
+int pr_guard_start(pid_t* pid)
 {
     int channel[2];
-    if (pipe2(channel, O_CLOEXEC) < 0) return -1;
+    if (pipe2(channel, O_CLOEXEC) < 0)
+    {
+        return -1;
+    }
     *pid = fork();
-    if (!*pid) {
+    if (!*pid)
+    {
         pr_close_from(channel[0]);
         guard_main(channel[0]);
     }
     int error = errno;
     close(channel[0]);
-    if (*pid < 0) {
+    if (*pid < 0)
+    {
         close(channel[1]);
         errno = error;
         return -1;

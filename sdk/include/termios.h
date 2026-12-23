@@ -2,8 +2,10 @@
 #define _TERMIOS_H
 
 #include <ok/uapi/termios.h>
-#include <stdint.h>
+
 #include <sys/types.h>
+
+#include <stdint.h>
 
 /* Native terminal attributes: the layout of struct ok_termios (36 bytes, the
  * asm-generic values on all ten profiles). Speeds live only in the CBAUD bits
@@ -14,7 +16,8 @@ typedef uint32_t speed_t;
 
 #define NCCS OK_NCCS
 
-struct termios {
+struct termios
+{
     tcflag_t c_iflag;
     tcflag_t c_oflag;
     tcflag_t c_cflag;
@@ -163,15 +166,15 @@ struct termios {
 #define TCSADRAIN 1
 #define TCSAFLUSH 2
 
-int tcgetattr(int fd, struct termios *attributes);
-int tcsetattr(int fd, int action, const struct termios *attributes);
+int tcgetattr(int fd, struct termios* attributes);
+int tcsetattr(int fd, int action, const struct termios* attributes);
 int tcflush(int fd, int queue);
 int tcdrain(int fd);
 pid_t tcgetsid(int fd);
-void cfmakeraw(struct termios *attributes);
-speed_t cfgetispeed(const struct termios *attributes);
-speed_t cfgetospeed(const struct termios *attributes);
-int cfsetispeed(struct termios *attributes, speed_t speed);
-int cfsetospeed(struct termios *attributes, speed_t speed);
+void cfmakeraw(struct termios* attributes);
+speed_t cfgetispeed(const struct termios* attributes);
+speed_t cfgetospeed(const struct termios* attributes);
+int cfsetispeed(struct termios* attributes, speed_t speed);
+int cfsetospeed(struct termios* attributes, speed_t speed);
 
 #endif

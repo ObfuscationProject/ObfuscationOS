@@ -19,19 +19,19 @@
 
 /* ---- colours ------------------------------------------------------------ */
 
-#define OK_THEME_INK 0x161a24u          /* desktop background; borders on paper */
-#define OK_THEME_DAI 0x222a3cu          /* bars, panels, notifications */
-#define OK_THEME_PAPER 0xf4eee1u        /* window body */
-#define OK_THEME_PAPER_HI 0xfffcf5u     /* text areas, inputs */
-#define OK_THEME_AGED 0xe6dcc6u         /* title bars, status bars, separators */
-#define OK_THEME_AGED_LINE 0xcfc3a8u    /* lines on aged */
-#define OK_THEME_CINNABAR 0xc8402au     /* accent: seal, close, primary, focus */
-#define OK_THEME_GAMBOGE 0xe3a93bu      /* highlight on dark: prompt, cursor */
-#define OK_THEME_TEXT 0x2a2620u         /* text on paper */
-#define OK_THEME_MUTED 0x6b6358u        /* secondary text on paper */
-#define OK_THEME_SMOKE 0x8a8f9cu        /* secondary text on ink */
-#define OK_THEME_LINE_DARK 0x3a4358u    /* lines on ink */
-#define OK_THEME_SHADOW 0x0b0d13u       /* hard shadows */
+#define OK_THEME_INK 0x161a24u       /* desktop background; borders on paper */
+#define OK_THEME_DAI 0x222a3cu       /* bars, panels, notifications */
+#define OK_THEME_PAPER 0xf4eee1u     /* window body */
+#define OK_THEME_PAPER_HI 0xfffcf5u  /* text areas, inputs */
+#define OK_THEME_AGED 0xe6dcc6u      /* title bars, status bars, separators */
+#define OK_THEME_AGED_LINE 0xcfc3a8u /* lines on aged */
+#define OK_THEME_CINNABAR 0xc8402au  /* accent: seal, close, primary, focus */
+#define OK_THEME_GAMBOGE 0xe3a93bu   /* highlight on dark: prompt, cursor */
+#define OK_THEME_TEXT 0x2a2620u      /* text on paper */
+#define OK_THEME_MUTED 0x6b6358u     /* secondary text on paper */
+#define OK_THEME_SMOKE 0x8a8f9cu     /* secondary text on ink */
+#define OK_THEME_LINE_DARK 0x3a4358u /* lines on ink */
+#define OK_THEME_SHADOW 0x0b0d13u    /* hard shadows */
 
 /* Derived roles. */
 /* Secondary text on aged (status bars): muted is 4.34:1 there, below the
@@ -44,41 +44,41 @@
 #define OK_THEME_NOTE_TEXT 0xc9c3b6u           /* notification body on dai */
 #define OK_THEME_MOUNTAIN_FAR 0x1c2130u        /* wallpaper layers */
 #define OK_THEME_MOUNTAIN_NEAR 0x222a3cu
-#define OK_THEME_WATERMARK 0x2e374cu           /* wallpaper seal watermark */
+#define OK_THEME_WATERMARK 0x2e374cu /* wallpaper seal watermark */
 
 /* ---- metrics ------------------------------------------------------------- */
 
-#define OK_THEME_UNIT 4                 /* spacing grid; usually 8, 16 or 24 */
+#define OK_THEME_UNIT 4 /* spacing grid; usually 8, 16 or 24 */
 #define OK_THEME_RADIUS_CONTROL 6
 #define OK_THEME_RADIUS_WINDOW 8
-#define OK_THEME_RADIUS_ICON 12         /* at 60 px */
+#define OK_THEME_RADIUS_ICON 12 /* at 60 px */
 /* The specified 1.5 px border is drawn 2 px wide at scale 1 for windows and
  * 1 px for controls (no fractional pixels without coverage blending). */
 #define OK_THEME_BORDER_WINDOW 2
 #define OK_THEME_BORDER_CONTROL 1
-#define OK_THEME_BORDER_FOCUS 2         /* a focused control: cinnabar */
-#define OK_THEME_SHADOW_WINDOW 5        /* hard shadow offset, right and down */
+#define OK_THEME_BORDER_FOCUS 2  /* a focused control: cinnabar */
+#define OK_THEME_SHADOW_WINDOW 5 /* hard shadow offset, right and down */
 #define OK_THEME_SHADOW_BUTTON 3
-#define OK_THEME_TITLE_HEIGHT 32        /* title bar, including the focus line */
-#define OK_THEME_FOCUS_LINE 3           /* cinnabar line atop a focused window */
-#define OK_THEME_CLOSE_SIZE 24          /* cinnabar square with a paper cross */
-#define OK_THEME_STATUS_HEIGHT 24       /* status bar */
-#define OK_THEME_PANEL_HEIGHT 34        /* the panel along the top edge */
-#define OK_THEME_SEAL_SIZE 28           /* notification seal tile */
-#define OK_THEME_SEAL_PANEL 20          /* the seal on the panel's menu button */
-#define OK_THEME_CARD_WIDTH 400         /* the greeter's card */
+#define OK_THEME_TITLE_HEIGHT 32  /* title bar, including the focus line */
+#define OK_THEME_FOCUS_LINE 3     /* cinnabar line atop a focused window */
+#define OK_THEME_CLOSE_SIZE 24    /* cinnabar square with a paper cross */
+#define OK_THEME_STATUS_HEIGHT 24 /* status bar */
+#define OK_THEME_PANEL_HEIGHT 34  /* the panel along the top edge */
+#define OK_THEME_SEAL_SIZE 28     /* notification seal tile */
+#define OK_THEME_SEAL_PANEL 20    /* the seal on the panel's menu button */
+#define OK_THEME_CARD_WIDTH 400   /* the greeter's card */
 #define OK_THEME_RADIUS_CARD 10
 #define OK_THEME_SHADOW_CARD 7
 #define OK_THEME_SEAL_CARD 72
 
 /* ---- type ----------------------------------------------------------------- */
 
-#define OK_THEME_FONT_TITLE 15          /* heavy serif; bold sans until a serif CJK face ships */
-#define OK_THEME_FONT_UI 14             /* 14-17 */
+#define OK_THEME_FONT_TITLE 15 /* heavy serif; bold sans until a serif CJK face ships */
+#define OK_THEME_FONT_UI 14    /* 14-17 */
 #define OK_THEME_FONT_STATUS 12
 #define OK_THEME_FONT_TERMINAL 15
-#define OK_THEME_FONT_HEADING 24        /* the greeter's card, dialogs */
-#define OK_THEME_FONT_CLOCK 88          /* the greeter's clock; half on small outputs */
+#define OK_THEME_FONT_HEADING 24 /* the greeter's card, dialogs */
+#define OK_THEME_FONT_CLOCK 88   /* the greeter's clock; half on small outputs */
 #define OK_THEME_FONT_DATE 17
 
 #endif

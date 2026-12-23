@@ -61,27 +61,28 @@
  * it without the quad-float formatter. Which CPU ran what is the kernel's
  * OK_SMP_CPUS report, not this probe's. */
 #define _GNU_SOURCE
+#include <arpa/inet.h>
 #include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
-#include <stdlib.h>
-#include <fcntl.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
-#include <arpa/inet.h>
-#include <netinet/in.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
-#include <termios.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <termios.h>
 
 #if defined(__i386__)
 #define PROBE_ARCH "i386"
@@ -136,42 +137,51 @@ struct line
     size_t size;
 };
 
-static void put(struct line *out, const char *text)
+static void put(struct line* out, const char* text)
 {
     while (*text && out->size + 1 < sizeof out->text)
+    {
         out->text[out->size++] = *text++;
+    }
 }
 
-static void put_number(struct line *out, uint64_t value)
+static void put_number(struct line* out, uint64_t value)
 {
     char digits[21];
     size_t count = 0;
     do
+    {
         digits[count++] = (char)('0' + value % 10);
-    while (value /= 10);
+    } while (value /= 10);
     while (count && out->size + 1 < sizeof out->text)
+    {
         out->text[out->size++] = digits[--count];
+    }
 }
 
 /* One write, so the result line is never split around kernel output. */
-static void emit(struct line *out)
+static void emit(struct line* out)
 {
     out->text[out->size++] = '\n';
-    const char *text = out->text;
+    const char* text = out->text;
     size_t size = out->size;
     while (size)
     {
         const ssize_t written = write(1, text, size);
         if (written < 0 && errno == EINTR)
+        {
             continue;
+        }
         if (written <= 0)
+        {
             _exit(2);
+        }
         text += written;
         size -= (size_t)written;
     }
 }
 
-static __attribute__((noreturn)) void fail(const char *reason, uint64_t detail)
+static __attribute__((noreturn)) void fail(const char* reason, uint64_t detail)
 {
     struct line out = {{0}, 0};
     put(&out, "SMP_STRESS_FAIL arch=" PROBE_ARCH " reason=");
@@ -188,36 +198,48 @@ static int64_t monotonic(void)
 {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t))
+    {
         return -1;
+    }
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
-static int parse(const char *text, long low, long high, long *value)
+static int parse(const char* text, long low, long high, long* value)
 {
     long result = 0;
     if (!*text)
+    {
         return -1;
+    }
     for (; *text; ++text)
     {
         if (*text < '0' || *text > '9' || result > high)
+        {
             return -1;
+        }
         result = result * 10 + (*text - '0');
     }
     if (result < low || result > high)
+    {
         return -1;
+    }
     *value = result;
     return 0;
 }
 
-static int write_all(int fd, const unsigned char *bytes, size_t size)
+static int write_all(int fd, const unsigned char* bytes, size_t size)
 {
     while (size)
     {
         const ssize_t step = write(fd, bytes, size);
         if (step < 0 && errno == EINTR)
+        {
             continue;
+        }
         if (step <= 0)
+        {
             return -1;
+        }
         bytes += step;
         size -= (size_t)step;
     }
@@ -225,27 +247,35 @@ static int write_all(int fd, const unsigned char *bytes, size_t size)
 }
 
 /* 0 once `size` bytes arrived, 1 on end of file before any byte, -1 otherwise. */
-static int read_all(int fd, unsigned char *bytes, size_t size)
+static int read_all(int fd, unsigned char* bytes, size_t size)
 {
     size_t got = 0;
     while (got < size)
     {
         const ssize_t step = read(fd, bytes + got, size - got);
         if (step < 0 && errno == EINTR)
+        {
             continue;
+        }
         if (step == 0 && got == 0)
+        {
             return 1;
+        }
         if (step <= 0)
+        {
             return -1;
+        }
         got += (size_t)step;
     }
     return 0;
 }
 
-static pid_t reap(pid_t child, int *status)
+static pid_t reap(pid_t child, int* status)
 {
     pid_t got;
-    while ((got = waitpid(child, status, 0)) < 0 && errno == EINTR) {}
+    while ((got = waitpid(child, status, 0)) < 0 && errno == EINTR)
+    {
+    }
     return got;
 }
 
@@ -254,7 +284,7 @@ static unsigned char pattern(unsigned seed, size_t at)
     return (unsigned char)((seed * 131u + at * 7u + (at >> 8) * 13u) & 0xffu);
 }
 
-static void name_into(char *out, const char *prefix, unsigned a, char separator, unsigned b)
+static void name_into(char* out, const char* prefix, unsigned a, char separator, unsigned b)
 {
     struct line text = {{0}, 0};
     put(&text, prefix);
@@ -268,7 +298,7 @@ static void name_into(char *out, const char *prefix, unsigned a, char separator,
     memcpy(out, text.text, text.size + 1);
 }
 
-static void join(char *out, const char *directory, const char *name)
+static void join(char* out, const char* directory, const char* name)
 {
     struct line text = {{0}, 0};
     put(&text, directory);
@@ -284,19 +314,32 @@ static unsigned char buffer[MAX_FILE], readback[MAX_FILE];
 
 static __attribute__((noreturn)) void finish(void)
 {
-    if (write_all(record_fd, (const unsigned char *)&result, sizeof result))
+    if (write_all(record_fd, (const unsigned char*)&result, sizeof result))
+    {
         _exit(3);
+    }
     _exit(result.failed ? 1 : 0);
 }
 
-#define CHECK(condition) do { if (!(condition)) { result.failed = 1; result.line = __LINE__; \
-    result.error = (uint32_t)errno; finish(); } } while (0)
+#define CHECK(condition)                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(condition))                                                                                              \
+        {                                                                                                              \
+            result.failed = 1;                                                                                         \
+            result.line = __LINE__;                                                                                    \
+            result.error = (uint32_t)errno;                                                                            \
+            finish();                                                                                                  \
+        }                                                                                                              \
+    } while (0)
 
 /* Write, fsync, rename `from` to `to`, reopen, check and unlink. */
-static void file_cycle(const char *from, const char *to, unsigned seed, size_t size)
+static void file_cycle(const char* from, const char* to, unsigned seed, size_t size)
 {
     for (size_t i = 0; i < size; ++i)
+    {
         buffer[i] = pattern(seed, i);
+    }
     int fd = open(from, O_WRONLY | O_CREAT | O_EXCL, 0644);
     CHECK(fd >= 0);
     /* Two writes, so the file is extended within one open. */
@@ -342,19 +385,27 @@ static __attribute__((noreturn)) void peer(int fd, unsigned seed)
     {
         const size_t size = message_size(seed, index);
         if (read_all(fd, message, size))
+        {
             _exit(40);
+        }
         for (size_t i = 0; i < size; ++i)
         {
             if (message[i] != pattern(seed + index, i))
+            {
                 _exit(41);
+            }
             message[i] = answer(message[i], index);
         }
         if (write_all(fd, message, size))
+        {
             _exit(42);
+        }
     }
     unsigned char extra;
     if (read_all(fd, &extra, 1) != 1)
+    {
         _exit(43);
+    }
     _exit(close(fd) == 0 ? 0 : 44);
 }
 
@@ -376,11 +427,15 @@ static void socket_cycle(unsigned seed)
     {
         const size_t size = message_size(seed, index);
         for (size_t i = 0; i < size; ++i)
+        {
             message[i] = pattern(seed + index, i);
+        }
         CHECK(write_all(pair[0], message, size) == 0);
         CHECK(read_all(pair[0], reply, size) == 0);
         for (size_t i = 0; i < size; ++i)
+        {
             CHECK(reply[i] == answer(message[i], index));
+        }
         ++result.messages;
     }
     /* The peer exits 0 only once it reads end of file after the last message. */
@@ -394,14 +449,16 @@ static void socket_cycle(unsigned seed)
 /* The fork cycle's child: a second thread that spins in user mode, placed
    away from the child's own CPU when the affinity allows. `ready` (shared
    with the worker) is set once it ran. */
-static volatile uint32_t *ready;
+static volatile uint32_t* ready;
 static unsigned long spun;
 
-static void *spin(void *opaque)
+static void* spin(void* opaque)
 {
     (void)opaque;
     for (;;)
+    {
         __atomic_add_fetch(&spun, 1, __ATOMIC_RELAXED);
+    }
     return 0;
 }
 
@@ -412,19 +469,25 @@ static void start_spinner(void)
     CPU_ZERO(&away);
     const int self = sched_getcpu();
     if (!sched_getaffinity(0, sizeof away, &away) && self >= 0 && CPU_COUNT(&away) > 1)
+    {
         CPU_CLR(self, &away);
+    }
     if (pthread_create(&thread, 0, spin, 0))
+    {
         _exit(249);
+    }
     /* Best effort: the thread stays wherever the kernel put it otherwise. */
     (void)pthread_setaffinity_np(thread, sizeof away, &away);
     /* A bounded wait for the first spin: the group then has a thread that
        may be in user mode on another CPU when it execs, exits or dies. */
     for (unsigned wait = 0; wait < 100000 && !__atomic_load_n(&spun, __ATOMIC_RELAXED); ++wait)
+    {
         sched_yield();
+    }
     __atomic_store_n(ready, 1, __ATOMIC_RELEASE);
 }
 
-static void fork_cycle(const char *self, unsigned worker, unsigned round)
+static void fork_cycle(const char* self, unsigned worker, unsigned round)
 {
     const unsigned expected = 1 + (worker * 7u + round * 3u) % 200u;
     char code[12];
@@ -437,63 +500,89 @@ static void fork_cycle(const char *self, unsigned worker, unsigned round)
         close(record_fd);
         start_spinner();
         if (round % 4 == 3)
+        {
             for (;;)
+            {
                 __atomic_add_fetch(&spun, 1, __ATOMIC_RELAXED);
+            }
+        }
         if (round % 4 == 1)
+        {
             _exit((int)expected);
-        execl(self, self, "--exit", code, (char *)0);
+        }
+        execl(self, self, "--exit", code, (char*)0);
         _exit(250);
     }
     int status = 0;
     if (round % 4 == 3)
     {
         while (!__atomic_load_n(ready, __ATOMIC_ACQUIRE))
+        {
             sched_yield();
+        }
         CHECK(kill(child, SIGKILL) == 0);
     }
     CHECK(reap(child, &status) == child);
     if (round % 4 == 3)
+    {
         CHECK(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+    }
     else
+    {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == expected);
+    }
     ++result.forks;
 }
 
 struct toucher
 {
-    unsigned char *pages;
+    unsigned char* pages;
     size_t size;
     unsigned seed;
     int stop, bad;
     unsigned long passes;
 };
 
-static void *touch(void *opaque)
+static void* touch(void* opaque)
 {
-    struct toucher *t = opaque;
+    struct toucher* t = opaque;
     while (!__atomic_load_n(&t->stop, __ATOMIC_ACQUIRE))
     {
         const unsigned long pass = __atomic_load_n(&t->passes, __ATOMIC_RELAXED);
         for (size_t i = 0; i < t->size; i += 64)
+        {
             t->pages[i] = pattern(t->seed + (unsigned)pass, i);
+        }
         for (size_t i = 0; i < t->size; i += 64)
+        {
             if (t->pages[i] != pattern(t->seed + (unsigned)pass, i))
+            {
                 __atomic_store_n(&t->bad, 1, __ATOMIC_RELEASE);
+            }
+        }
         __atomic_store_n(&t->passes, pass + 1, __ATOMIC_RELEASE);
     }
     return 0;
 }
 
-static void wait_passes(struct toucher *t, unsigned long passes)
+static void wait_passes(struct toucher* t, unsigned long passes)
 {
     while (__atomic_load_n(&t->passes, __ATOMIC_ACQUIRE) < passes)
+    {
         sched_yield();
+    }
 }
 
 static void vm_cycle(unsigned seed)
 {
-    enum { PAGE = 4096, SIZE = 4 * PAGE, CHANGES = 6 };
-    unsigned char *own = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    enum
+    {
+        PAGE = 4096,
+        SIZE = 4 * PAGE,
+        CHANGES = 6
+    };
+
+    unsigned char* own = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(own != MAP_FAILED);
     struct toucher t = {own, SIZE, seed, 0, 0, 0};
     pthread_t thread;
@@ -501,13 +590,17 @@ static void vm_cycle(unsigned seed)
     wait_passes(&t, 1);
     for (unsigned change = 0; change < CHANGES; ++change)
     {
-        unsigned char *other = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        unsigned char* other = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(other != MAP_FAILED);
         for (size_t i = 0; i < SIZE; i += PAGE)
+        {
             other[i] = pattern(seed + change, i);
+        }
         CHECK(mprotect(other, SIZE, PROT_READ) == 0);
         for (size_t i = 0; i < SIZE; i += PAGE)
+        {
             CHECK(other[i] == pattern(seed + change, i));
+        }
         CHECK(munmap(other, SIZE) == 0);
     }
     /* The thread went on writing its pages across every change. */
@@ -523,7 +616,7 @@ static void vm_cycle(unsigned seed)
 struct reader
 {
     int fd;
-    unsigned char *pages;
+    unsigned char* pages;
     size_t size;
     unsigned long reads;
     int faulted, bad;
@@ -531,9 +624,9 @@ struct reader
 
 /* Reads into `pages` (a read may return fewer bytes than asked) until one
    fails EFAULT: the worker unmapped them. */
-static void *read_until_unmapped(void *opaque)
+static void* read_until_unmapped(void* opaque)
 {
-    struct reader *r = opaque;
+    struct reader* r = opaque;
     for (;;)
     {
         const ssize_t got = pread(r->fd, r->pages, r->size, 0);
@@ -543,9 +636,13 @@ static void *read_until_unmapped(void *opaque)
             continue;
         }
         if (got < 0 && errno == EFAULT)
+        {
             __atomic_store_n(&r->faulted, 1, __ATOMIC_RELEASE);
+        }
         else
+        {
             __atomic_store_n(&r->bad, 1, __ATOMIC_RELEASE);
+        }
         return 0;
     }
 }
@@ -560,13 +657,13 @@ struct closer
     int closed, bad;
 };
 
-static void *read_until_closed(void *opaque)
+static void* read_until_closed(void* opaque)
 {
-    struct closer *c = opaque;
+    struct closer* c = opaque;
     cpu_set_t set;
     CPU_ZERO(&set);
-    if (pthread_getaffinity_np(pthread_self(), sizeof set, &set) ||
-        pthread_setaffinity_np(pthread_self(), sizeof set, &set))
+    if (pthread_getaffinity_np(pthread_self(), sizeof set, &set)
+        || pthread_setaffinity_np(pthread_self(), sizeof set, &set))
     {
         __atomic_store_n(&c->bad, 2, __ATOMIC_RELEASE);
         return 0;
@@ -581,9 +678,13 @@ static void *read_until_closed(void *opaque)
             continue;
         }
         if (got < 0 && errno == EBADF)
+        {
             __atomic_store_n(&c->closed, 1, __ATOMIC_RELEASE);
+        }
         else
+        {
             __atomic_store_n(&c->bad, 1, __ATOMIC_RELEASE);
+        }
         return 0;
     }
 }
@@ -591,18 +692,33 @@ static void *read_until_closed(void *opaque)
 /* One side of the positioned-append race: RECORDS records of 16 bytes,
    each written with pwrite at offset 0 through its own O_APPEND description
    (Linux appends them all). */
-enum { APPEND_RECORDS = 16, APPEND_RECORD = 16 };
-static int append_records(const char *path, unsigned char side)
+enum
+{
+    APPEND_RECORDS = 16,
+    APPEND_RECORD = 16
+};
+
+static int append_records(const char* path, unsigned char side)
 {
     const int fd = open(path, O_WRONLY | O_APPEND);
-    if (fd < 0) return -1;
+    if (fd < 0)
+    {
+        return -1;
+    }
     for (unsigned i = 0; i < APPEND_RECORDS; ++i)
     {
         unsigned char record[APPEND_RECORD];
         record[0] = side;
         record[1] = (unsigned char)i;
-        for (size_t at = 2; at < sizeof record; ++at) record[at] = pattern(side * 131u + i, at);
-        if (pwrite(fd, record, sizeof record, 0) != (ssize_t)sizeof record) { close(fd); return -1; }
+        for (size_t at = 2; at < sizeof record; ++at)
+        {
+            record[at] = pattern(side * 131u + i, at);
+        }
+        if (pwrite(fd, record, sizeof record, 0) != (ssize_t)sizeof record)
+        {
+            close(fd);
+            return -1;
+        }
     }
     return close(fd);
 }
@@ -611,16 +727,39 @@ static int append_records(const char *path, unsigned char side)
    checks and unmaps its own pages, single-threaded (the unlocked mm path). */
 static __attribute__((noreturn)) void churn(unsigned seed)
 {
-    enum { PAGE = 4096, SIZE = 4 * PAGE, TURNS = 16 };
+    enum
+    {
+        PAGE = 4096,
+        SIZE = 4 * PAGE,
+        TURNS = 16
+    };
+
     for (unsigned turn = 0; turn < TURNS; ++turn)
     {
-        unsigned char *pages = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (pages == MAP_FAILED) _exit(2);
-        for (size_t i = 0; i < SIZE; i += 64) pages[i] = pattern(seed + turn, i);
-        if (mprotect(pages, SIZE, PROT_READ)) _exit(3);
+        unsigned char* pages = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (pages == MAP_FAILED)
+        {
+            _exit(2);
+        }
         for (size_t i = 0; i < SIZE; i += 64)
-            if (pages[i] != pattern(seed + turn, i)) _exit(4);
-        if (munmap(pages, SIZE)) _exit(5);
+        {
+            pages[i] = pattern(seed + turn, i);
+        }
+        if (mprotect(pages, SIZE, PROT_READ))
+        {
+            _exit(3);
+        }
+        for (size_t i = 0; i < SIZE; i += 64)
+        {
+            if (pages[i] != pattern(seed + turn, i))
+            {
+                _exit(4);
+            }
+        }
+        if (munmap(pages, SIZE))
+        {
+            _exit(5);
+        }
     }
     _exit(0);
 }
@@ -638,29 +777,36 @@ struct sleeper
 #define WAIT_CALL SYS_futex
 #endif
 #define WAIT_PRIVATE 128 /* FUTEX_WAIT | FUTEX_PRIVATE_FLAG */
-static void *sleep_shortly(void *opaque)
+
+static void* sleep_shortly(void* opaque)
 {
-    struct sleeper *s = opaque;
+    struct sleeper* s = opaque;
     while (!__atomic_load_n(&s->stop, __ATOMIC_ACQUIRE))
     {
         struct timespec limit = {0, 200000};
         errno = 0;
-        if (syscall(WAIT_CALL, &s->word, WAIT_PRIVATE, 0, &limit, 0, 0) == 0 ||
-            (errno != ETIMEDOUT && errno != EINTR))
+        if (syscall(WAIT_CALL, &s->word, WAIT_PRIVATE, 0, &limit, 0, 0) == 0 || (errno != ETIMEDOUT && errno != EINTR))
+        {
             __atomic_store_n(&s->bad, 1, __ATOMIC_RELEASE);
+        }
         __atomic_store_n(&s->waits, s->waits + 1, __ATOMIC_RELEASE);
     }
     return 0;
 }
+
 static void map_beside_waits(void)
 {
-    enum { PAGE = 4096, CHANGES = 100 };
+    enum
+    {
+        PAGE = 4096,
+        CHANGES = 100
+    };
     struct sleeper s = {0, 0, 0, 0};
     pthread_t thread;
     CHECK(pthread_create(&thread, 0, sleep_shortly, &s) == 0);
     for (unsigned i = 0; i < CHANGES || __atomic_load_n(&s.waits, __ATOMIC_ACQUIRE) < 8; ++i)
     {
-        unsigned char *page = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        unsigned char* page = mmap(0, PAGE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
         CHECK(page != MAP_FAILED);
         page[0] = 1;
         CHECK(munmap(page, PAGE) == 0);
@@ -672,14 +818,19 @@ static void map_beside_waits(void)
 
 /* Code alone in its page: the space after the endless loop fills the rest. */
 static volatile uint32_t spinning;
-static __attribute__((noinline, aligned(4096))) void *spin_alone(void *opaque)
+
+static __attribute__((noinline, aligned(4096))) void* spin_alone(void* opaque)
 {
-    volatile uint32_t *flag = opaque;
+    volatile uint32_t* flag = opaque;
     *flag = 1;
-    while (*flag) __asm__ volatile("" ::: "memory");
+    while (*flag)
+    {
+        __asm__ volatile("" ::: "memory");
+    }
     __asm__ volatile(".space 4096");
     return 0;
 }
+
 /* A child's thread spins there while the child takes the page away. The
    thread is stopped in it, on this CPU or another, and must die of SIGSEGV
    with its process; nothing else may. */
@@ -691,11 +842,20 @@ static void lose_code(unsigned seed)
     {
         pthread_t thread;
         spinning = 0;
-        if (pthread_create(&thread, 0, spin_alone, (void *)&spinning)) _exit(2);
-        while (!spinning) sched_yield();
+        if (pthread_create(&thread, 0, spin_alone, (void*)&spinning))
+        {
+            _exit(2);
+        }
+        while (!spinning)
+        {
+            sched_yield();
+        }
         /* A thread pointer may carry a mode bit (Thumb). */
-        void *page = (void *)((uintptr_t)spin_alone & ~(uintptr_t)4095);
-        if (seed % 2 ? munmap(page, 4096) : mprotect(page, 4096, PROT_READ)) _exit(3);
+        void* page = (void*)((uintptr_t)spin_alone & ~(uintptr_t)4095);
+        if (seed % 2 ? munmap(page, 4096) : mprotect(page, 4096, PROT_READ))
+        {
+            _exit(3);
+        }
         const struct timespec limit = {5, 0};
         nanosleep(&limit, 0);
         _exit(4);
@@ -708,22 +868,34 @@ static void lose_code(unsigned seed)
 /* Every eighth round: a read racing the munmap of its buffer, a fork storm
    writing copy-on-write pages, and (worker 0) eight processes churning their
    address spaces at once. */
-static void mm_cycle(const char *own, unsigned index, unsigned seed)
+static void mm_cycle(const char* own, unsigned index, unsigned seed)
 {
-    enum { PAGE = 4096, SIZE = 2 * PAGE, STORM = 3, CHURN = 8 };
+    enum
+    {
+        PAGE = 4096,
+        SIZE = 2 * PAGE,
+        STORM = 3,
+        CHURN = 8
+    };
+
     char path[96];
     join(path, own, "mm-read");
     int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0640);
     CHECK(fd >= 0);
-    for (size_t i = 0; i < SIZE / 2; ++i) buffer[i] = pattern(seed, i);
+    for (size_t i = 0; i < SIZE / 2; ++i)
+    {
+        buffer[i] = pattern(seed, i);
+    }
     CHECK(write_all(fd, buffer, SIZE / 2) == 0 && write_all(fd, buffer, SIZE / 2) == 0);
-    unsigned char *pages = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    unsigned char* pages = mmap(0, SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(pages != MAP_FAILED);
     struct reader r = {fd, pages, SIZE, 0, 0, 0};
     pthread_t thread;
     CHECK(pthread_create(&thread, 0, read_until_unmapped, &r) == 0);
     while (__atomic_load_n(&r.reads, __ATOMIC_ACQUIRE) < 2 && !__atomic_load_n(&r.bad, __ATOMIC_ACQUIRE))
+    {
         sched_yield();
+    }
     CHECK(munmap(pages, SIZE) == 0);
     CHECK(pthread_join(thread, 0) == 0);
     CHECK(__atomic_load_n(&r.faulted, __ATOMIC_ACQUIRE) && !__atomic_load_n(&r.bad, __ATOMIC_ACQUIRE));
@@ -738,9 +910,15 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
         CHECK(children[i] >= 0);
         if (children[i] == 0)
         {
-            for (size_t at = 0; at < MAX_FILE; at += 512) buffer[at] = (unsigned char)(i + 1);
+            for (size_t at = 0; at < MAX_FILE; at += 512)
+            {
+                buffer[at] = (unsigned char)(i + 1);
+            }
             int same = 1;
-            for (size_t at = 0; at < MAX_FILE; at += 512) same &= buffer[at] == (unsigned char)(i + 1);
+            for (size_t at = 0; at < MAX_FILE; at += 512)
+            {
+                same &= buffer[at] == (unsigned char)(i + 1);
+            }
             _exit(same ? 40 + (int)i : 1);
         }
     }
@@ -751,14 +929,20 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 40 + (int)i);
     }
     /* The parent's copy stayed its own. */
-    for (size_t i = 0; i < SIZE / 2; i += 512) CHECK(buffer[i] == pattern(seed, i));
+    for (size_t i = 0; i < SIZE / 2; i += 512)
+    {
+        CHECK(buffer[i] == pattern(seed, i));
+    }
     if (index == 0)
     {
         for (unsigned i = 0; i < CHURN; ++i)
         {
             children[i] = fork();
             CHECK(children[i] >= 0);
-            if (children[i] == 0) churn(seed + i * 31u);
+            if (children[i] == 0)
+            {
+                churn(seed + i * 31u);
+            }
         }
         for (unsigned i = 0; i < CHURN; ++i)
         {
@@ -777,7 +961,9 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
     CHECK(pthread_create(&thread, 0, read_until_closed, &c) == 0);
     /* The close lands before the first read, after one or after two. */
     while (__atomic_load_n(&c.reads, __ATOMIC_ACQUIRE) < seed % 3 && !__atomic_load_n(&c.bad, __ATOMIC_ACQUIRE))
+    {
         sched_yield();
+    }
     CHECK(close(fd) == 0);
     CHECK(pthread_join(thread, 0) == 0);
     CHECK(!__atomic_load_n(&c.bad, __ATOMIC_ACQUIRE) && __atomic_load_n(&c.closed, __ATOMIC_ACQUIRE));
@@ -788,7 +974,10 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
     CHECK(fd >= 0);
     const pid_t appender = fork();
     CHECK(appender >= 0);
-    if (appender == 0) _exit(append_records(path, 'C') ? 1 : 0);
+    if (appender == 0)
+    {
+        _exit(append_records(path, 'C') ? 1 : 0);
+    }
     CHECK(append_records(path, 'P') == 0);
     int status = 0;
     CHECK(reap(appender, &status) == appender && WIFEXITED(status) && WEXITSTATUS(status) == 0);
@@ -803,7 +992,10 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
         const unsigned which = side == 'C';
         CHECK(!(seen[which] & (1u << i)));
         seen[which] |= 1u << i;
-        for (size_t b = 2; b < APPEND_RECORD; ++b) CHECK(records[at + b] == pattern(side * 131u + i, b));
+        for (size_t b = 2; b < APPEND_RECORD; ++b)
+        {
+            CHECK(records[at + b] == pattern(side * 131u + i, b));
+        }
     }
     CHECK(seen[0] == (1u << APPEND_RECORDS) - 1 && seen[1] == (1u << APPEND_RECORDS) - 1);
     CHECK(close(fd) == 0);
@@ -814,11 +1006,13 @@ static void mm_cycle(const char *own, unsigned index, unsigned seed)
 }
 
 /* The size of `path` from its end-of-file offset; -1 when it cannot be opened. */
-static off_t file_size(const char *path)
+static off_t file_size(const char* path)
 {
     const int fd = open(path, O_RDONLY);
     if (fd < 0)
+    {
         return -1;
+    }
     const off_t size = lseek(fd, 0, SEEK_END);
     close(fd);
     return size;
@@ -827,7 +1021,7 @@ static off_t file_size(const char *path)
 /* RAM filesystem metadata: create, look up, rename into the shared
    directory, look up both names, O_APPEND, unlink (kernel WP5:
    ram_topology, the namespace gate shared, Node::append). */
-static void metadata_cycle(const char *own, const char *shared, unsigned index, unsigned round, unsigned seed)
+static void metadata_cycle(const char* own, const char* shared, unsigned index, unsigned round, unsigned seed)
 {
     char name[32], from[96], to[96];
     name_into(name, "m", round, 0, 0);
@@ -836,7 +1030,9 @@ static void metadata_cycle(const char *own, const char *shared, unsigned index, 
     join(to, shared, name);
     const size_t size = 1 + seed % 3000;
     for (size_t i = 0; i < size; ++i)
+    {
         buffer[i] = pattern(seed + 7, i);
+    }
     int fd = open(from, O_WRONLY | O_CREAT | O_EXCL, 0640);
     CHECK(fd >= 0);
     CHECK(write_all(fd, buffer, size) == 0);
@@ -876,13 +1072,19 @@ static void pipe_cycle(unsigned seed)
         for (unsigned i = 0; i < PINGS; ++i)
         {
             if (read_all(down[0], &byte, 1))
+            {
                 _exit(50);
+            }
             byte = (unsigned char)(byte + 1);
             if (write_all(up[1], &byte, 1))
+            {
                 _exit(51);
+            }
         }
         if (read_all(down[0], &byte, 1) != 1)
+        {
             _exit(52);
+        }
         _exit(0);
     }
     CHECK(close(down[0]) == 0 && close(up[1]) == 0);
@@ -921,7 +1123,7 @@ static void pty_cycle(unsigned seed)
     }
     CHECK(master >= 0);
     CHECK(grantpt(master) == 0 && unlockpt(master) == 0);
-    const char *path = ptsname(master);
+    const char* path = ptsname(master);
     CHECK(path != 0);
     const int slave = open(path, O_RDWR | O_NOCTTY);
     CHECK(slave >= 0);
@@ -932,11 +1134,15 @@ static void pty_cycle(unsigned seed)
     unsigned char out[32], in[32];
     const size_t size = 1 + seed % sizeof out;
     for (size_t i = 0; i < size; ++i)
+    {
         out[i] = pattern(seed + 3, i);
+    }
     CHECK(write_all(master, out, size) == 0);
     CHECK(read_all(slave, in, size) == 0 && memcmp(in, out, size) == 0);
     for (size_t i = 0; i < size; ++i)
+    {
         out[i] = answer(in[i], 1);
+    }
     CHECK(write_all(slave, out, size) == 0);
     CHECK(read_all(master, in, size) == 0 && memcmp(in, out, size) == 0);
     CHECK(close(slave) == 0 && close(master) == 0);
@@ -958,9 +1164,9 @@ static void udp_cycle(unsigned seed)
     struct sockaddr_in local = {0};
     local.sin_family = AF_INET;
     local.sin_addr.s_addr = htonl(INADDR_ANY);
-    CHECK(bind(fd, (const struct sockaddr *)&local, sizeof local) == 0);
+    CHECK(bind(fd, (const struct sockaddr*)&local, sizeof local) == 0);
     socklen_t length = sizeof local;
-    CHECK(getsockname(fd, (struct sockaddr *)&local, &length) == 0 && local.sin_port != 0);
+    CHECK(getsockname(fd, (struct sockaddr*)&local, &length) == 0 && local.sin_port != 0);
     struct sockaddr_in peer = {0};
     peer.sin_family = AF_INET;
     peer.sin_port = htons(9);
@@ -968,18 +1174,25 @@ static void udp_cycle(unsigned seed)
     unsigned char payload[64];
     const size_t size = 1 + seed % sizeof payload;
     for (size_t i = 0; i < size; ++i)
+    {
         payload[i] = pattern(seed, i);
+    }
     for (unsigned i = 0; i < 4; ++i)
     {
-        const ssize_t sent = sendto(fd, payload, size, 0, (const struct sockaddr *)&peer, sizeof peer);
+        const ssize_t sent = sendto(fd, payload, size, 0, (const struct sockaddr*)&peer, sizeof peer);
         CHECK(sent == (ssize_t)size || (sent < 0 && errno == ENOBUFS));
     }
     CHECK(close(fd) == 0);
     ++result.udp;
 }
 
-static __attribute__((noreturn)) void worker(const char *self, const char *base, unsigned index,
-                                             unsigned rounds, int gate)
+static __attribute__((noreturn)) void worker(
+    const char* self,
+    const char* base,
+    unsigned index,
+    unsigned rounds,
+    int gate
+)
 {
     result.worker = index;
     char own[64], shared[64], name[32], from[96], to[96], ram_base[64], ram_own[64], ram_shared[64];
@@ -1022,7 +1235,9 @@ static __attribute__((noreturn)) void worker(const char *self, const char *base,
         pty_cycle(seed);
         udp_cycle(seed);
         if (round % 8 == 7)
+        {
             mm_cycle(own, index, seed);
+        }
         result.rounds = round + 1;
     }
     CHECK(rmdir(own) == 0);
@@ -1077,41 +1292,57 @@ static __attribute__((noreturn)) void worker(const char *self, const char *base,
 #define CPU_ROOT "/sys/devices/system/cpu"
 #define MAX_CPUS 16
 
-static long cpu_list(const char *name)
+static long cpu_list(const char* name)
 {
     char path[64], text[64];
     join(path, CPU_ROOT, name);
     int fd = open(path, O_RDONLY);
     if (fd < 0)
+    {
         return -1;
+    }
     ssize_t got = read(fd, text, sizeof text - 1);
     close(fd);
     if (got <= 0)
+    {
         return -1;
+    }
     text[got] = 0;
     long mask = 0;
-    const char *p = text;
+    const char* p = text;
     if (*p == '\n')
+    {
         return 0;
+    }
     for (;;)
     {
         long first = 0, last;
         if (*p < '0' || *p > '9')
+        {
             return -1;
+        }
         while (*p >= '0' && *p <= '9')
+        {
             first = first * 10 + (*p++ - '0');
+        }
         last = first;
         if (*p == '-')
         {
             last = 0;
             ++p;
             while (*p >= '0' && *p <= '9')
+            {
                 last = last * 10 + (*p++ - '0');
+            }
         }
         if (first > last || last >= MAX_CPUS)
+        {
             return -1;
+        }
         for (long cpu = first; cpu <= last; ++cpu)
+        {
             mask |= 1L << cpu;
+        }
         if (*p == ',')
         {
             ++p;
@@ -1121,7 +1352,7 @@ static long cpu_list(const char *name)
     }
 }
 
-static void online_path(char *path, unsigned cpu)
+static void online_path(char* path, unsigned cpu)
 {
     char name[16];
     name_into(name, "cpu", cpu, 0, 0);
@@ -1138,11 +1369,14 @@ static int set_cpu_via(unsigned cpu, char value, unsigned method)
     online_path(path, cpu);
     int fd = open(path, O_WRONLY);
     if (fd < 0)
+    {
         return errno ? errno : EIO;
+    }
     char text[2] = {value, '\n'};
     struct iovec parts[2] = {{&text[0], 1}, {&text[1], 1}};
-    const ssize_t wrote = method == 1 ? writev(fd, parts, 2) : method == 2 ? pwrite(fd, text, 2, 0)
-                                                                          : write(fd, text, 2);
+    const ssize_t wrote = method == 1   ? writev(fd, parts, 2)
+                          : method == 2 ? pwrite(fd, text, 2, 0)
+                                        : write(fd, text, 2);
     const int error = wrote == 2 ? 0 : wrote < 0 ? errno : EIO;
     close(fd);
     return error;
@@ -1160,7 +1394,9 @@ static int cpu_state(unsigned cpu)
     online_path(path, cpu);
     int fd = open(path, O_RDONLY);
     if (fd < 0)
+    {
         return -1;
+    }
     const ssize_t got = read(fd, text, sizeof text);
     close(fd);
     return got == 2 && text[1] == '\n' && (text[0] == '0' || text[0] == '1') ? text[0] - '0' : -1;
@@ -1170,7 +1406,7 @@ static int cpu_state(unsigned cpu)
 #define ONLINE_RETRIES 8
 
 /* An online write of `cpu` failed with EIO and left it offline. */
-static void say_online_eio(unsigned cpu, const char *site)
+static void say_online_eio(unsigned cpu, const char* site)
 {
     struct line out = {{0}, 0};
     put(&out, "SMP_STRESS_ONLINE_EIO cpu=");
@@ -1182,13 +1418,15 @@ static void say_online_eio(unsigned cpu, const char *site)
 
 /* Writes "1" through `method` (set_cpu_via); an EIO that left the CPU
    offline is announced and written again. Returns 0 or the last error. */
-static int online_via(unsigned cpu, unsigned method, const char *site)
+static int online_via(unsigned cpu, unsigned method, const char* site)
 {
     for (int failed = 0;; ++failed)
     {
         const int error = set_cpu_via(cpu, '1', method);
         if (error != EIO || failed == ONLINE_RETRIES || cpu_state(cpu) != 0)
+        {
             return error;
+        }
         say_online_eio(cpu, site);
     }
 }
@@ -1198,11 +1436,17 @@ static long affinity(void)
     cpu_set_t set;
     CPU_ZERO(&set);
     if (sched_getaffinity(0, sizeof set, &set))
+    {
         return -1;
+    }
     long mask = 0;
     for (int cpu = 0; cpu < MAX_CPUS; ++cpu)
+    {
         if (CPU_ISSET(cpu, &set))
+        {
             mask |= 1L << cpu;
+        }
+    }
     return CPU_COUNT(&set) == __builtin_popcountl(mask) ? mask : -1;
 }
 
@@ -1211,8 +1455,12 @@ static int pin(long mask)
     cpu_set_t set;
     CPU_ZERO(&set);
     for (int cpu = 0; cpu < MAX_CPUS; ++cpu)
+    {
         if (mask & (1L << cpu))
+        {
             CPU_SET(cpu, &set);
+        }
+    }
     return sched_setaffinity(0, sizeof set, &set);
 }
 
@@ -1223,10 +1471,14 @@ static int restore_cpu(unsigned cpu)
     {
         const int state = cpu_state(cpu);
         if (state == 1)
+        {
             return 0;
+        }
         const int error = state == 0 ? set_cpu(cpu, '1') : EBUSY;
         if (!error)
+        {
             return 0;
+        }
         if (error == EIO && failed < ONLINE_RETRIES && cpu_state(cpu) == 0)
         {
             say_online_eio(cpu, "restore");
@@ -1234,7 +1486,9 @@ static int restore_cpu(unsigned cpu)
             continue;
         }
         if (error != EBUSY)
+        {
             return error;
+        }
         const struct timespec pause = {0, 10000000};
         nanosleep(&pause, 0);
     }
@@ -1266,16 +1520,22 @@ static __attribute__((noreturn)) void racer(unsigned cpu, char value)
 }
 
 /* A child pinned to `cpu` until its affinity breaks; exits 0 if it kept running. */
-static __attribute__((noreturn)) void pinned_child(unsigned cpu, const char *flag)
+static __attribute__((noreturn)) void pinned_child(unsigned cpu, const char* flag)
 {
     if (pin(1L << cpu) || affinity() != (1L << cpu))
+    {
         _exit(2);
+    }
     sched_yield();
     if (sched_getcpu() != (int)cpu)
+    {
         _exit(3);
+    }
     const int fd = open(flag, O_WRONLY | O_CREAT | O_EXCL, 0644);
     if (fd < 0)
+    {
         _exit(4);
+    }
     close(fd);
     /* User-mode work on its CPU until the offline resets the mask. */
     volatile unsigned long spin = 0;
@@ -1284,9 +1544,13 @@ static __attribute__((noreturn)) void pinned_child(unsigned cpu, const char *fla
     for (unsigned long rounds = 0; now == (1L << cpu) || now == 0; ++rounds, now = affinity())
     {
         for (int i = 0; i < 20000; ++i)
+        {
             spin = spin + (unsigned long)i;
+        }
         if (rounds > 2000000)
+        {
             _exit(5);
+        }
     }
     /* Reset to every CPU; it now runs on an online one. */
     const long online = cpu_list("online");
@@ -1296,26 +1560,32 @@ static __attribute__((noreturn)) void pinned_child(unsigned cpu, const char *fla
 
 /* Runs /bin/chcpu OPTION CPU; its exit status, or -1. Its standard error
    goes to `errors` (NUL-terminated) when given, else to the console. */
-static int chcpu_into(const char *option, unsigned cpu, char *errors, size_t size)
+static int chcpu_into(const char* option, unsigned cpu, char* errors, size_t size)
 {
     char number[16];
     name_into(number, "", cpu, 0, 0);
     int pipe_fds[2] = {-1, -1};
     if (errors && pipe(pipe_fds))
+    {
         return -1;
+    }
     const pid_t child = fork();
     if (child < 0)
     {
         if (errors)
+        {
             close(pipe_fds[0]), close(pipe_fds[1]);
+        }
         return -1;
     }
     if (child == 0)
     {
         if (errors && (dup2(pipe_fds[1], 2) != 2 || close(pipe_fds[0]) || close(pipe_fds[1])))
+        {
             _exit(126);
-        char *const argv[] = {"/bin/chcpu", (char *)option, number, 0};
-        char *const envp[] = {0};
+        }
+        char* const argv[] = {"/bin/chcpu", (char*)option, number, 0};
+        char* const envp[] = {0};
         execve(argv[0], argv, envp);
         _exit(127);
     }
@@ -1327,23 +1597,31 @@ static int chcpu_into(const char *option, unsigned cpu, char *errors, size_t siz
         {
             const ssize_t part = read(pipe_fds[0], errors + got, size - 1 - got);
             if (part < 0 && errno == EINTR)
+            {
                 continue;
+            }
             if (part <= 0)
+            {
                 break;
+            }
             got += (size_t)part;
             if (got == size - 1)
+            {
                 break;
+            }
         }
         errors[got] = 0;
         close(pipe_fds[0]);
     }
     int status = 0;
     if (reap(child, &status) != child || !WIFEXITED(status))
+    {
         return -1;
+    }
     return WEXITSTATUS(status);
 }
 
-static int chcpu(const char *option, unsigned cpu)
+static int chcpu(const char* option, unsigned cpu)
 {
     return chcpu_into(option, cpu, 0, 0);
 }
@@ -1371,7 +1649,9 @@ static int chcpu_enable(unsigned cpu)
                 put(&out, "SMP_STRESS_CHCPU ");
                 put(&out, errors);
                 if (out.size && out.text[out.size - 1] == '\n')
+                {
                     --out.size;
+                }
                 emit(&out);
             }
             return status;
@@ -1394,17 +1674,26 @@ static void kill_writer(unsigned cpu, unsigned mode)
 {
     const long present = cpu_list("present");
     if (mode == 1)
+    {
         CHECK(pin(1) == 0);
+    }
     const pid_t child = fork();
     CHECK(child >= 0);
     if (child == 0)
+    {
         racer(cpu, '0');
+    }
     int status = 0;
     pid_t gone = 0;
     if (mode == 0)
+    {
         for (unsigned spin = 0; spin < (unsigned)result.forks % 4 * 3; ++spin)
+        {
             sched_yield();
+        }
+    }
     else
+    {
         for (int poll = 0; poll < 20000 && !gone && cpu_state(cpu) == 1; ++poll)
         {
             /* From other CPUs a short sleep per poll keeps the kernel lock
@@ -1416,6 +1705,7 @@ static void kill_writer(unsigned cpu, unsigned mode)
             }
             gone = waitpid(child, &status, WNOHANG);
         }
+    }
     if (!gone)
     {
         kill(child, SIGKILL);
@@ -1427,20 +1717,26 @@ static void kill_writer(unsigned cpu, unsigned mode)
         CHECK(WTERMSIG(status) == SIGKILL);
         ++result.forks;
         for (int wait = 0; wait < 200 && cpu_state(cpu) == 1; ++wait)
+        {
             sched_yield();
+        }
         result.error += cpu_state(cpu) != 1;
     }
     else
+    {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) <= 1);
+    }
     if (mode == 1)
+    {
         CHECK(pin(present) == 0);
+    }
     const int error = restore_cpu(cpu);
     errno = error;
     CHECK(error == 0 && cpu_state(cpu) == 1);
 }
 
 /* Shared with kill_waiting's writer: set just before its write. */
-static volatile uint32_t *announce;
+static volatile uint32_t* announce;
 
 /* With three or more CPUs: SIGKILL to a child writing `value` ('0' stops N,
    '1' restarts it after the controller took it offline) as soon as it
@@ -1452,7 +1748,9 @@ static volatile uint32_t *announce;
 static int kill_waiting(unsigned cpu, char value, unsigned spins)
 {
     if (value == '1')
+    {
         CHECK(set_cpu(cpu, '0') == 0);
+    }
     *announce = 0;
     const pid_t child = fork();
     CHECK(child >= 0);
@@ -1462,7 +1760,9 @@ static int kill_waiting(unsigned cpu, char value, unsigned spins)
         online_path(path, cpu);
         const int fd = open(path, O_WRONLY);
         if (fd < 0)
+        {
             _exit(2);
+        }
         const char text[2] = {value, '\n'};
         *announce = 1;
         const ssize_t wrote = write(fd, text, 2);
@@ -1473,7 +1773,9 @@ static int kill_waiting(unsigned cpu, char value, unsigned spins)
         ;
     volatile unsigned long work = 0;
     for (unsigned i = 0; i < spins; ++i)
+    {
         work = work + i;
+    }
     kill(child, SIGKILL);
     int status = 0;
     CHECK(reap(child, &status) == child);
@@ -1491,7 +1793,9 @@ static int kill_waiting(unsigned cpu, char value, unsigned spins)
         say_online_eio(cpu, "waiting");
     }
     else
+    {
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) <= 1);
+    }
     const int error = restore_cpu(cpu);
     errno = error;
     CHECK(error == 0 && cpu_state(cpu) == 1);
@@ -1528,7 +1832,9 @@ static void refusals(unsigned secondary)
     if (user == 0)
     {
         if (setgid(1000) || setuid(1000))
+        {
             _exit(2);
+        }
         errno = 0;
         _exit(open(path, O_WRONLY) < 0 && errno == EACCES ? 0 : 3);
     }
@@ -1537,7 +1843,7 @@ static void refusals(unsigned secondary)
     result.round = 5;
 }
 
-static __attribute__((noreturn)) void controller(const char *base, const char *stop, unsigned index)
+static __attribute__((noreturn)) void controller(const char* base, const char* stop, unsigned index)
 {
     result.worker = index;
     const long present = cpu_list("present");
@@ -1545,7 +1851,9 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
     const long secondaries = present & ~1L;
     unsigned first = 1;
     while (!(secondaries & (1L << first)))
+    {
         ++first;
+    }
     refusals(first);
     unsigned cycle = 0, scenario = 0, kills = 0, chcpu_runs = 0, plain = 0, method = 0, methods = 0;
     unsigned waits = 0;
@@ -1555,12 +1863,16 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
     {
         /* Every write method took a CPU offline and back at least once. */
         if (cycle >= 2 && scenario >= 4 && chcpu_runs && methods == 7 && access(stop, F_OK) == 0)
+        {
             break;
+        }
         CHECK(cycle < 10000);
         for (unsigned cpu = 1; cpu < MAX_CPUS; ++cpu)
         {
             if (!(secondaries & (1L << cpu)))
+            {
                 continue;
+            }
             const unsigned kind = scenario++ % 4;
             if (kind == 1)
             {
@@ -1571,7 +1883,9 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
                 const pid_t child = fork();
                 CHECK(child >= 0);
                 if (child == 0)
+                {
                     pinned_child(cpu, flag);
+                }
                 for (int wait = 0; access(flag, F_OK) != 0; ++wait)
                 {
                     int status;
@@ -1599,7 +1913,9 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
                         racers[i] = fork();
                         CHECK(racers[i] >= 0);
                         if (racers[i] == 0)
+                        {
                             racer(cpu, value);
+                        }
                     }
                     int written = 0, failed = 0;
                     for (int i = 0; i < 2; ++i)
@@ -1612,7 +1928,9 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
                         failed += WEXITSTATUS(status) == 3;
                     }
                     for (int i = 0; i < failed; ++i)
+                    {
                         say_online_eio(cpu, "racer");
+                    }
                     if (failed && !written)
                     {
                         /* Nothing brought it up: it still reads offline. */
@@ -1622,7 +1940,9 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
                     }
                     CHECK((written >= 1 || failed >= 1) && cpu_state(cpu) == value - '0');
                     if (value == '0')
+                    {
                         check_offline(cpu);
+                    }
                 }
                 ++result.messages;
                 continue;
@@ -1633,15 +1953,20 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
                    wait, until one died after filing its request. */
                 unsigned attempts = 0;
                 do
+                {
                     kill_writer(cpu, kills++ % 3);
-                while (!result.error && ++attempts < 32);
+                } while (!result.error && ++attempts < 32);
                 /* With three or more CPUs, kills aimed at writers in their
                    uninterruptible wait, stopping or restarting N, landing
                    at varied points of it. */
                 static const unsigned spins[] = {0, 1000, 10000, 100000};
                 if (__builtin_popcountl(present) >= 3)
+                {
                     for (unsigned attempt = 0; attempt < 4; ++attempt, ++waits)
+                    {
                         kill_waiting(cpu, waits % 2 ? '1' : '0', spins[waits / 2 % 4]);
+                    }
+                }
                 continue;
             }
             else if (plain++ % 2)
@@ -1669,49 +1994,59 @@ static __attribute__((noreturn)) void controller(const char *base, const char *s
     finish();
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     long value;
     if (argc == 3 && !strcmp(argv[1], "--exit"))
     {
         if (parse(argv[2], 1, 255, &value))
+        {
             _exit(251);
+        }
         _exit((int)value);
     }
     long workers = DEFAULT_WORKERS, rounds = DEFAULT_ROUNDS;
     const int hotplug = argc == 4 && !strcmp(argv[3], "hotplug");
-    if ((argc > 3 && !hotplug) || (argc > 1 && parse(argv[1], 1, MAX_WORKERS, &workers)) ||
-        (argc > 2 && parse(argv[2], 1, MAX_ROUNDS, &rounds)))
+    if ((argc > 3 && !hotplug) || (argc > 1 && parse(argv[1], 1, MAX_WORKERS, &workers))
+        || (argc > 2 && parse(argv[2], 1, MAX_ROUNDS, &rounds)))
     {
         errno = EINVAL;
         fail("usage", 0);
     }
-    const char *self = argc > 0 && argv[0][0] == '/' ? argv[0] : SELF;
+    const char* self = argc > 0 && argv[0][0] == '/' ? argv[0] : SELF;
 
     char base[64], shared[64], name[32], ram_base[64], ram_shared[64];
     name_into(name, "/tmp/smp-stress-", (unsigned)getpid(), 0, 0);
     memcpy(base, name, strlen(name) + 1);
     join(shared, base, "shared");
     if (mkdir(base, 0755) || mkdir(shared, 0755))
+    {
         fail("mkdir", 0);
+    }
     /* The same names on the RAM filesystem for the metadata cycles. */
     join(ram_base, RAM_ROOT, base + 5);
     join(ram_shared, ram_base, "shared");
     if (mkdir(ram_base, 0755) || mkdir(ram_shared, 0755))
+    {
         fail("mkdir-run", 0);
+    }
 
     /* The gate releases the workers together; every worker writes its one
        record to the shared channel, in whatever order they finish. */
     int gate[2], channel[2];
     if (pipe(gate) || pipe(channel))
+    {
         fail("pipe", 0);
+    }
     pid_t children[MAX_WORKERS];
     const int64_t began = monotonic();
     for (long i = 0; i < workers; ++i)
     {
         children[i] = fork();
         if (children[i] < 0)
+        {
             fail("fork", (uint64_t)i);
+        }
         if (children[i] == 0)
         {
             close(gate[1]);
@@ -1728,7 +2063,9 @@ int main(int argc, char **argv)
     {
         control = fork();
         if (control < 0)
+        {
             fail("fork", (uint64_t)workers);
+        }
         if (control == 0)
         {
             close(gate[0]);
@@ -1744,26 +2081,36 @@ int main(int argc, char **argv)
 
     int statuses[MAX_WORKERS] = {0}, reaped[MAX_WORKERS] = {0}, received[MAX_WORKERS + 1] = {0};
     for (long i = 0; i < workers; ++i)
+    {
         reaped[i] = reap(children[i], &statuses[i]) == children[i];
+    }
     int control_status = 0;
     if (hotplug)
     {
         const int marker = open(stop, O_WRONLY | O_CREAT | O_EXCL, 0644);
         if (marker < 0)
+        {
             fail("stop", 0);
+        }
         close(marker);
         if (reap(control, &control_status) != control)
+        {
             fail("reap-controller", 0);
+        }
     }
     struct record reports[MAX_WORKERS + 1];
     for (;;)
     {
         struct record report;
-        const int got = read_all(channel[0], (unsigned char *)&report, sizeof report);
+        const int got = read_all(channel[0], (unsigned char*)&report, sizeof report);
         if (got == 1)
+        {
             break;
+        }
         if (got || report.worker >= (uint32_t)workers + (hotplug ? 1u : 0u) || received[report.worker])
+        {
             fail("record", got ? 0 : report.worker);
+        }
         reports[report.worker] = report;
         received[report.worker] = 1;
     }
@@ -1771,8 +2118,8 @@ int main(int argc, char **argv)
     if (hotplug)
     {
         const struct record control_report = reports[workers];
-        if (!received[workers] || control_report.failed || !WIFEXITED(control_status) ||
-            WEXITSTATUS(control_status) != 0)
+        if (!received[workers] || control_report.failed || !WIFEXITED(control_status)
+            || WEXITSTATUS(control_status) != 0)
         {
             struct line out = {{0}, 0};
             put(&out, "SMP_STRESS_FAIL arch=" PROBE_ARCH " reason=hotplug-line-");
@@ -1785,7 +2132,9 @@ int main(int argc, char **argv)
             return 1;
         }
         if (unlink(stop))
+        {
             fail("unlink-stop", 0);
+        }
     }
 
     uint64_t files = 0, messages = 0, forks = 0, metadata = 0, pipes = 0, ptys = 0, udp = 0, udp_nolink = 0, mm = 0;
@@ -1795,21 +2144,26 @@ int main(int argc, char **argv)
     {
         const int status = statuses[i];
         const struct record report = reports[i];
-        const int good = reaped[i] && WIFEXITED(status) && WEXITSTATUS(status) == 0 && received[i] &&
-                         !report.failed && report.rounds == (uint32_t)rounds &&
-                         report.files == 2 * (uint32_t)rounds && report.messages == MESSAGES * (uint32_t)rounds &&
-                         report.forks == 2 * (uint32_t)rounds && report.metadata == (uint32_t)rounds &&
-                         report.pipes == (uint32_t)rounds && report.ptys == (uint32_t)rounds &&
-                         report.udp + report.udp_nolink == (uint32_t)rounds && report.mm == (uint32_t)rounds / 8;
+        const int good = reaped[i] && WIFEXITED(status) && WEXITSTATUS(status) == 0 && received[i] && !report.failed
+                         && report.rounds == (uint32_t)rounds && report.files == 2 * (uint32_t)rounds
+                         && report.messages == MESSAGES * (uint32_t)rounds && report.forks == 2 * (uint32_t)rounds
+                         && report.metadata == (uint32_t)rounds && report.pipes == (uint32_t)rounds
+                         && report.ptys == (uint32_t)rounds && report.udp + report.udp_nolink == (uint32_t)rounds
+                         && report.mm == (uint32_t)rounds / 8;
         if (!good && failed < 0)
         {
             failed = i;
             first = received[i] ? report : (struct record){(uint32_t)i, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0};
             if (!reaped[i])
+            {
                 first.line = 30000u;
+            }
             else if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
-                first.line = first.line ? first.line : (WIFEXITED(status) ? 10000u + WEXITSTATUS(status)
-                                                                          : 20000u + WTERMSIG(status));
+            {
+                first.line = first.line
+                                 ? first.line
+                                 : (WIFEXITED(status) ? 10000u + WEXITSTATUS(status) : 20000u + WTERMSIG(status));
+            }
         }
         if (received[i])
         {
@@ -1840,9 +2194,13 @@ int main(int argc, char **argv)
         return 1;
     }
     if (rmdir(shared) || rmdir(base) || rmdir(ram_shared) || rmdir(ram_base))
+    {
         fail("rmdir", 0);
+    }
     if (began < 0 || ended < began)
+    {
         fail("clock", 0);
+    }
     const uint64_t milliseconds = (uint64_t)(ended - began) / 1000000u;
     struct line out = {{0}, 0};
     put(&out, "SMP_STRESS_PASS arch=" PROBE_ARCH " workers=");

@@ -42,14 +42,12 @@
  * and, on the first failed check, OK_MODULE_FILES_DETAIL probe=... step=... errno=N.
  */
 #define _GNU_SOURCE 1
+#include "../../drivers/test/files_fixture.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
-#include <stddef.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
@@ -57,7 +55,10 @@
 #include <time.h>
 #include <unistd.h>
 
-#include "../../drivers/test/files_fixture.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
 
 #ifdef OK_MODULE_FILES_NATIVE
 #include <ok/socket.h>
@@ -77,43 +78,83 @@
 
 /* ---- Result fields ---------------------------------------------------- */
 
-enum field {
-    F_OPEN, F_IOCTL, F_EFAULT, F_READ_EAGAIN, F_READ_WAKE, F_POLL, F_EPOLL, F_ANON, F_SCM_RIGHTS,
-    F_THREADS, F_PIO, F_ANON_STAT, F_SIGNAL_READ, F_SIGNAL_WAIT, F_MMAP, F_CLOSE, F_COUNT
+enum field
+{
+    F_OPEN,
+    F_IOCTL,
+    F_EFAULT,
+    F_READ_EAGAIN,
+    F_READ_WAKE,
+    F_POLL,
+    F_EPOLL,
+    F_ANON,
+    F_SCM_RIGHTS,
+    F_THREADS,
+    F_PIO,
+    F_ANON_STAT,
+    F_SIGNAL_READ,
+    F_SIGNAL_WAIT,
+    F_MMAP,
+    F_CLOSE,
+    F_COUNT
 };
-static const char *const field_names[F_COUNT] = {
-    "open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "epoll", "anon", "scm_rights",
-    "threads", "pio", "anon_stat", "signal_read", "signal_wait", "mmap", "close",
+
+static const char* const field_names[F_COUNT] = {
+    "open",
+    "ioctl",
+    "efault",
+    "read_eagain",
+    "read_wake",
+    "poll",
+    "epoll",
+    "anon",
+    "scm_rights",
+    "threads",
+    "pio",
+    "anon_stat",
+    "signal_read",
+    "signal_wait",
+    "mmap",
+    "close",
 };
-static const char *field_values[F_COUNT];
+static const char* field_values[F_COUNT];
 static int failed;
 
 /* Output lines are built in memory and written with one write(2), so a
  * line never interleaves with another writer (okcrt has no snprintf). */
-struct line {
+struct line
+{
     char text[1024];
     size_t used;
 };
 
-static void put(struct line *line, const char *text)
+static void put(struct line* line, const char* text)
 {
-    while (*text && line->used + 1 < sizeof line->text) line->text[line->used++] = *text++;
+    while (*text && line->used + 1 < sizeof line->text)
+    {
+        line->text[line->used++] = *text++;
+    }
     line->text[line->used] = 0;
 }
 
-static void put_number(struct line *line, long value)
+static void put_number(struct line* line, long value)
 {
     char digits[24];
     unsigned long magnitude = value < 0 ? 0ul - (unsigned long)value : (unsigned long)value;
     int at = (int)sizeof digits - 1;
     digits[at] = 0;
-    do digits[--at] = (char)('0' + magnitude % 10u);
-    while ((magnitude /= 10u) && at > 1);
-    if (value < 0) digits[--at] = '-';
+    do
+    {
+        digits[--at] = (char)('0' + magnitude % 10u);
+    } while ((magnitude /= 10u) && at > 1);
+    if (value < 0)
+    {
+        digits[--at] = '-';
+    }
     put(line, digits + at);
 }
 
-static void put_field(struct line *line, const char *name, long value)
+static void put_field(struct line* line, const char* name, long value)
 {
     put(line, " ");
     put(line, name);
@@ -121,27 +162,34 @@ static void put_field(struct line *line, const char *name, long value)
     put_number(line, value);
 }
 
-static void emit(struct line *line)
+static void emit(struct line* line)
 {
     put(line, "\n");
     size_t done = 0;
-    while (done < line->used) {
+    while (done < line->used)
+    {
         ssize_t n = write(1, line->text + done, line->used - done);
-        if (n <= 0) break;
+        if (n <= 0)
+        {
+            break;
+        }
         done += (size_t)n;
     }
 }
 
 /* The mmap sub-checks, reported after mmap= when mappings exist. */
 #define MAP_CHECKS 20
-static const char *map_names[MAP_CHECKS];
+static const char* map_names[MAP_CHECKS];
 static int map_results[MAP_CHECKS];
 static int map_count;
-static const char *mmap_module;
+static const char* mmap_module;
 
-static void detail(const char *step, long value)
+static void detail(const char* step, long value)
 {
-    if (failed++ >= 8) return; /* Report the first eight failures. */
+    if (failed++ >= 8)
+    {
+        return; /* Report the first eight failures. */
+    }
     int error = errno;
     struct line line = {.used = 0};
     put(&line, "OK_MODULE_FILES_DETAIL probe=" PROBE_NAME " step=");
@@ -152,10 +200,14 @@ static void detail(const char *step, long value)
 }
 
 /* Records a field; a failed check marks the field and the result failed. */
-static int expect(enum field which, int ok, const char *step, long value)
+static int expect(enum field which, int ok, const char* step, long value)
 {
-    if (ok) {
-        if (!field_values[which]) field_values[which] = "pass";
+    if (ok)
+    {
+        if (!field_values[which])
+        {
+            field_values[which] = "pass";
+        }
         return 1;
     }
     field_values[which] = "fail";
@@ -171,7 +223,7 @@ static long fixture_ioctl(int fd, uint32_t request, uintptr_t argument)
     /* okcrt's ioctl reads no argument for requests it does not know. */
     return ok_syscall_ret(ok_syscall3(OK_SYS_IOCTL, fd, (long)request, (long)argument));
 #else
-    return ioctl(fd, (int)request, (void *)argument);
+    return ioctl(fd, (int)request, (void*)argument);
 #endif
 }
 
@@ -188,9 +240,14 @@ static int send_fd(int socket, int fd)
 {
     char byte = 'F';
 #ifdef OK_MODULE_FILES_NATIVE
-    union { struct ok_cmsghdr align; unsigned char bytes[OK_CMSG_SPACE(sizeof(int))]; } control;
+    union
+    {
+        struct ok_cmsghdr align;
+        unsigned char bytes[OK_CMSG_SPACE(sizeof(int))];
+    } control;
+
     memset(&control, 0, sizeof control);
-    struct ok_cmsghdr *cmsg = (struct ok_cmsghdr *)control.bytes;
+    struct ok_cmsghdr* cmsg = (struct ok_cmsghdr*)control.bytes;
     cmsg->length = OK_CMSG_LEN(sizeof(int));
     cmsg->level = OK_SOL_SOCKET;
     cmsg->type = OK_SCM_RIGHTS;
@@ -204,7 +261,12 @@ static int send_fd(int socket, int fd)
     header.control_length = sizeof control.bytes;
     return ok_sendmsg(socket, &header, 0) == 1 ? 0 : -1;
 #else
-    union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } control;
+    union
+    {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int))];
+    } control;
+
     memset(&control, 0, sizeof control);
     struct iovec vector = {&byte, 1};
     struct msghdr header;
@@ -213,7 +275,7 @@ static int send_fd(int socket, int fd)
     header.msg_iovlen = 1;
     header.msg_control = control.bytes;
     header.msg_controllen = sizeof control.bytes;
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&header);
+    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&header);
     cmsg->cmsg_len = CMSG_LEN(sizeof(int));
     cmsg->cmsg_level = SOL_SOCKET;
     cmsg->cmsg_type = SCM_RIGHTS;
@@ -234,13 +296,19 @@ static int receive_fd(int socket)
      * empty stream is EAGAIN even for a blocking socket (ObfuscationKernel
      * src/sched/unix_rights.inc). Wait until the message is there. */
     struct pollfd ready = {socket, POLLIN, 0};
-    if (poll(&ready, 1, 5000) != 1 || !(ready.revents & POLLIN)) {
+    if (poll(&ready, 1, 5000) != 1 || !(ready.revents & POLLIN))
+    {
         receive_result = -2;
         receive_errno = errno;
         return -1;
     }
 #ifdef OK_MODULE_FILES_NATIVE
-    union { struct ok_cmsghdr align; unsigned char bytes[OK_CMSG_SPACE(sizeof(int))]; } control;
+    union
+    {
+        struct ok_cmsghdr align;
+        unsigned char bytes[OK_CMSG_SPACE(sizeof(int))];
+    } control;
+
     memset(&control, 0, sizeof control);
     struct ok_iovec vector = {(uintptr_t)&byte, 1};
     struct ok_msghdr header;
@@ -251,15 +319,27 @@ static int receive_fd(int socket)
     header.control_length = sizeof control.bytes;
     receive_result = ok_recvmsg(socket, &header, 0);
     receive_errno = errno;
-    if (receive_result != 1) return -1;
-    if (byte != 'F') return -2;
-    const struct ok_cmsghdr *cmsg = (const struct ok_cmsghdr *)control.bytes;
-    if (header.control_length < OK_CMSG_LEN(sizeof(int)) || cmsg->level != OK_SOL_SOCKET ||
-        cmsg->type != OK_SCM_RIGHTS)
+    if (receive_result != 1)
+    {
+        return -1;
+    }
+    if (byte != 'F')
+    {
+        return -2;
+    }
+    const struct ok_cmsghdr* cmsg = (const struct ok_cmsghdr*)control.bytes;
+    if (header.control_length < OK_CMSG_LEN(sizeof(int)) || cmsg->level != OK_SOL_SOCKET || cmsg->type != OK_SCM_RIGHTS)
+    {
         return -3;
+    }
     memcpy(&fd, control.bytes + sizeof *cmsg, sizeof fd);
 #else
-    union { struct cmsghdr align; unsigned char bytes[CMSG_SPACE(sizeof(int))]; } control;
+    union
+    {
+        struct cmsghdr align;
+        unsigned char bytes[CMSG_SPACE(sizeof(int))];
+    } control;
+
     memset(&control, 0, sizeof control);
     struct iovec vector = {&byte, 1};
     struct msghdr header;
@@ -270,10 +350,19 @@ static int receive_fd(int socket)
     header.msg_controllen = sizeof control.bytes;
     receive_result = recvmsg(socket, &header, 0);
     receive_errno = errno;
-    if (receive_result != 1) return -1;
-    if (byte != 'F') return -2;
-    struct cmsghdr *cmsg = CMSG_FIRSTHDR(&header);
-    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS) return -3;
+    if (receive_result != 1)
+    {
+        return -1;
+    }
+    if (byte != 'F')
+    {
+        return -2;
+    }
+    struct cmsghdr* cmsg = CMSG_FIRSTHDR(&header);
+    if (!cmsg || cmsg->cmsg_level != SOL_SOCKET || cmsg->cmsg_type != SCM_RIGHTS)
+    {
+        return -3;
+    }
     memcpy(&fd, CMSG_DATA(cmsg), sizeof fd);
 #endif
     return fd;
@@ -284,7 +373,10 @@ static int receive_fd(int socket)
 static uint64_t now_ms(void)
 {
     struct timespec value;
-    if (clock_gettime(CLOCK_MONOTONIC, &value)) return 0;
+    if (clock_gettime(CLOCK_MONOTONIC, &value))
+    {
+        return 0;
+    }
     return (uint64_t)value.tv_sec * 1000u + (uint64_t)value.tv_nsec / 1000000u;
 }
 
@@ -294,7 +386,7 @@ static void sleep_ms(unsigned ms)
     nanosleep(&value, NULL);
 }
 
-static int counts(int fd, struct ok_files_fixture_counts *out)
+static int counts(int fd, struct ok_files_fixture_counts* out)
 {
     memset(out, 0, sizeof *out);
     return fixture_ioctl(fd, OK_FILES_FIXTURE_COUNTS, (uintptr_t)out) == 0 ? 0 : -1;
@@ -305,14 +397,23 @@ static int echo_once(int fd, uint32_t value, uint32_t want_pid)
     struct ok_files_fixture_echo echo;
     memset(&echo, 0, sizeof echo);
     echo.value = value;
-    if (fixture_ioctl(fd, OK_FILES_FIXTURE_ECHO, (uintptr_t)&echo) != 0) return -1;
+    if (fixture_ioctl(fd, OK_FILES_FIXTURE_ECHO, (uintptr_t)&echo) != 0)
+    {
+        return -1;
+    }
 #ifdef OK_MODULE_FILES_NATIVE
     const uint32_t personality = 0;
 #else
     const uint32_t personality = 1;
 #endif
-    if (echo.result != value * 3u + 1u || echo.personality != personality || !echo.tid) return -2;
-    if (want_pid && echo.pid != want_pid) return -3;
+    if (echo.result != value * 3u + 1u || echo.personality != personality || !echo.tid)
+    {
+        return -2;
+    }
+    if (want_pid && echo.pid != want_pid)
+    {
+        return -3;
+    }
     return 0;
 }
 
@@ -320,7 +421,10 @@ static int readable_now(int fd)
 {
     struct pollfd entry = {fd, POLLIN, 0};
     int ready = poll(&entry, 1, 0);
-    if (ready < 0) return -1;
+    if (ready < 0)
+    {
+        return -1;
+    }
     return ready == 1 && (entry.revents & POLLIN) ? 1 : 0;
 }
 
@@ -338,8 +442,12 @@ static void step_node(int fd)
     expect(F_OPEN, fstat(fd, &st) == 0 && S_ISCHR(st.st_mode), "node-chr", (long)st.st_mode);
 #ifndef OK_MODULE_FILES_NATIVE
     node_major = (long)major(st.st_rdev);
-    expect(F_OPEN, node_major >= 234 && node_major <= 254 && node_major != 240 && minor(st.st_rdev) == 0,
-           "node-major", node_major);
+    expect(
+        F_OPEN,
+        node_major >= 234 && node_major <= 254 && node_major != 240 && minor(st.st_rdev) == 0,
+        "node-major",
+        node_major
+    );
 #endif
 }
 
@@ -407,7 +515,10 @@ static void step_reads(int fd, int nonblocking)
 static void step_anon(int fd, int nonblocking)
 {
     long anon = fixture_ioctl(fd, OK_FILES_FIXTURE_MAKE_ANON, 1);
-    if (!expect(F_ANON, anon >= 0, "make-anon", anon)) return;
+    if (!expect(F_ANON, anon >= 0, "make-anon", anon))
+    {
+        return;
+    }
     expect(F_ANON, (fcntl((int)anon, F_GETFD) & FD_CLOEXEC) != 0, "anon-cloexec", anon);
     long value = fixture_ioctl((int)anon, OK_FILES_FIXTURE_ANON_VALUE, 0);
     expect(F_ANON, value == OK_FILES_FIXTURE_ANON_TOKEN, "anon-value", value);
@@ -415,42 +526,69 @@ static void step_anon(int fd, int nonblocking)
     /* Another module file is not the anonymous kind; a socket is no module file. */
     expect(F_ANON, fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)nonblocking) == 0, "check-device", 0);
     int duplicate = dup((int)anon);
-    expect(F_ANON, duplicate >= 0 && fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)duplicate) == 1,
-           "check-dup", duplicate);
-    if (duplicate >= 0) close(duplicate);
+    expect(
+        F_ANON,
+        duplicate >= 0 && fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)duplicate) == 1,
+        "check-dup",
+        duplicate
+    );
+    if (duplicate >= 0)
+    {
+        close(duplicate);
+    }
 
     /* SCM_RIGHTS: a forked child receives the anonymous file and checks it
      * with fget through its inherited descriptor of the device. */
     int pair[2];
-    if (!expect(F_SCM_RIGHTS, pair_create(pair) == 0, "socketpair", 0)) {
+    if (!expect(F_SCM_RIGHTS, pair_create(pair) == 0, "socketpair", 0))
+    {
         close((int)anon);
         return;
     }
-    expect(F_ANON, fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)pair[0]) == -1 && errno == EBADF,
-           "check-socket", 0);
+    expect(
+        F_ANON,
+        fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)pair[0]) == -1 && errno == EBADF,
+        "check-socket",
+        0
+    );
     pid_t child = fork();
-    if (child == 0) {
+    if (child == 0)
+    {
         close(pair[0]);
         close((int)anon);
         int received = receive_fd(pair[1]);
         int code = 0;
-        if (received < 0) {
+        if (received < 0)
+        {
             /* Exit 10, 14 or 15: no message, a wrong byte, no rights. */
             code = received == -1 ? 10 : received == -2 ? 14 : 15;
             errno = receive_errno;
             detail("child-recvmsg", receive_result);
         }
-        else if (fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)received) != 1) code = 11;
-        else if (fixture_ioctl(received, OK_FILES_FIXTURE_ANON_VALUE, 0) != OK_FILES_FIXTURE_ANON_TOKEN) code = 12;
-        else if (echo_once(fd, 7, (uint32_t)getpid()) != 0) code = 13; /* The child is the caller now. */
-        if (received >= 0) close(received);
+        else if (fixture_ioctl(fd, OK_FILES_FIXTURE_CHECK_ANON, (uintptr_t)received) != 1)
+        {
+            code = 11;
+        }
+        else if (fixture_ioctl(received, OK_FILES_FIXTURE_ANON_VALUE, 0) != OK_FILES_FIXTURE_ANON_TOKEN)
+        {
+            code = 12;
+        }
+        else if (echo_once(fd, 7, (uint32_t)getpid()) != 0)
+        {
+            code = 13; /* The child is the caller now. */
+        }
+        if (received >= 0)
+        {
+            close(received);
+        }
         close(pair[1]);
         close(fd);
         close(nonblocking);
         _Exit(code);
     }
     close(pair[1]);
-    if (!expect(F_SCM_RIGHTS, child > 0, "fork", child)) {
+    if (!expect(F_SCM_RIGHTS, child > 0, "fork", child))
+    {
         close(pair[0]);
         close((int)anon);
         return;
@@ -460,20 +598,29 @@ static void step_anon(int fd, int nonblocking)
     expect(F_ANON, close((int)anon) == 0, "anon-close", 0);
     int status = 0;
     pid_t reaped = waitpid(child, &status, 0);
-    expect(F_SCM_RIGHTS, reaped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0, "child",
-           reaped == child ? (long)WEXITSTATUS(status) : -1L);
+    expect(
+        F_SCM_RIGHTS,
+        reaped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0,
+        "child",
+        reaped == child ? (long)WEXITSTATUS(status) : -1L
+    );
     close(pair[0]);
 }
 
 /* ---- mmap (GPU plan row 15) -------------------------------------------- */
 
-
-static int pattern_matches(const volatile uint8_t *bytes, uint32_t generation, uint32_t first_page, uint32_t pages)
+static int pattern_matches(const volatile uint8_t* bytes, uint32_t generation, uint32_t first_page, uint32_t pages)
 {
     for (uint32_t page = 0; page < pages; ++page)
+    {
         for (uint32_t offset = 0; offset < PAGE; ++offset)
+        {
             if (bytes[page * PAGE + offset] != ok_files_fixture_pattern(generation, first_page + page, offset))
+            {
                 return 0;
+            }
+        }
+    }
     return 1;
 }
 
@@ -483,19 +630,21 @@ static long peek(int fd, uint32_t page, uint32_t offset)
     return fixture_ioctl(fd, OK_FILES_FIXTURE_MAP_PEEK, (uintptr_t)&request);
 }
 
-#define MAP_CHECK(name, condition, value)                                                                      \
-    do {                                                                                                     \
-        int ok_ = (condition);                                                                               \
-        if (map_count < MAP_CHECKS) {                                                                        \
-            map_names[map_count] = name;                                                                     \
-            map_results[map_count++] = ok_;                                                                  \
-        }                                                                                                    \
-        expect(F_MMAP, ok_, name, (long)(value));                                                            \
+#define MAP_CHECK(name, condition, value)                                                                              \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        int ok_ = (condition);                                                                                         \
+        if (map_count < MAP_CHECKS)                                                                                    \
+        {                                                                                                              \
+            map_names[map_count] = name;                                                                               \
+            map_results[map_count++] = ok_;                                                                            \
+        }                                                                                                              \
+        expect(F_MMAP, ok_, name, (long)(value));                                                                      \
     } while (0)
 
 /* ---- Positioned and vector I/O, lseek, fstat (K2 small items) ---------- */
 
-static int scratch(int fd, struct ok_files_fixture_scratch *out)
+static int scratch(int fd, struct ok_files_fixture_scratch* out)
 {
     memset(out, 0, sizeof *out);
     return fixture_ioctl(fd, OK_FILES_FIXTURE_SCRATCH, (uintptr_t)out) == 0 ? 0 : -1;
@@ -507,22 +656,34 @@ static void step_pio(int fd)
     /* pwrite: the module's write sees the offset; the stream position stays. */
     ssize_t n = pwrite(fd, "abcd", 4, 1000);
     expect(F_PIO, n == 4, "pwrite", (long)n);
-    expect(F_PIO, scratch(fd, &seen) == 0 && seen.last_write_position == 1000 && !memcmp(seen.data + 8, "abcd", 4),
-           "pwrite-position", (long)seen.last_write_position);
+    expect(
+        F_PIO,
+        scratch(fd, &seen) == 0 && seen.last_write_position == 1000 && !memcmp(seen.data + 8, "abcd", 4),
+        "pwrite-position",
+        (long)seen.last_write_position
+    );
     /* writev: one module write per segment, the position advancing. */
     char x[2] = {'x', 'y'}, z[1] = {'z'};
     struct iovec out[2] = {{x, 2}, {z, 1}};
     n = writev(fd, out, 2);
     expect(F_PIO, n == 3, "writev", (long)n);
-    expect(F_PIO, scratch(fd, &seen) == 0 && !memcmp(seen.data, "xyz", 3) && seen.last_write_position == 2,
-           "writev-segments", (long)seen.last_write_position);
+    expect(
+        F_PIO,
+        scratch(fd, &seen) == 0 && !memcmp(seen.data, "xyz", 3) && seen.last_write_position == 2,
+        "writev-segments",
+        (long)seen.last_write_position
+    );
     /* pread: a blocking positioned read parks until the module's wake. */
     char byte = 0;
     expect(F_PIO, fixture_ioctl(fd, OK_FILES_FIXTURE_ARM_WAKE, 20) == 0, "pread-arm", 0);
     n = pread(fd, &byte, 1, 77);
     expect(F_PIO, n == 1 && (uint8_t)byte == OK_FILES_FIXTURE_WAKE_BYTE, "pread", (long)n);
-    expect(F_PIO, scratch(fd, &seen) == 0 && seen.last_read_position == 77, "pread-position",
-           (long)seen.last_read_position);
+    expect(
+        F_PIO,
+        scratch(fd, &seen) == 0 && seen.last_read_position == 77,
+        "pread-position",
+        (long)seen.last_read_position
+    );
     /* readv: the first segment parks; the second meets an empty device and
      * the call returns what the first transferred. */
     char a = 0, b = 0;
@@ -540,15 +701,24 @@ static void step_pio(int fd)
     expect(F_PIO, at == -1 && errno == EINVAL, "lseek-whence", (long)errno);
     /* fstat of an anonymous module file: anon_inode style. */
     long anon = fixture_ioctl(fd, OK_FILES_FIXTURE_MAKE_ANON, 1);
-    if (expect(F_ANON_STAT, anon >= 0, "anon-stat-make", anon)) {
+    if (expect(F_ANON_STAT, anon >= 0, "anon-stat-make", anon))
+    {
         struct stat st;
         memset(&st, 0, sizeof st);
         const int r = fstat((int)anon, &st);
-        expect(F_ANON_STAT, r == 0 && (st.st_mode & 0170000) == 0 && (st.st_mode & 0777) == 0600, "anon-stat-mode",
-               (long)st.st_mode);
+        expect(
+            F_ANON_STAT,
+            r == 0 && (st.st_mode & 0170000) == 0 && (st.st_mode & 0777) == 0600,
+            "anon-stat-mode",
+            (long)st.st_mode
+        );
 #ifndef OK_MODULE_FILES_NATIVE
-        expect(F_ANON_STAT, st.st_ino == 0x0a110000 && st.st_size == 0 && st.st_uid == 0, "anon-stat-ino",
-               (long)st.st_ino);
+        expect(
+            F_ANON_STAT,
+            st.st_ino == 0x0a110000 && st.st_size == 0 && st.st_uid == 0,
+            "anon-stat-ino",
+            (long)st.st_ino
+        );
 #endif
         expect(F_ANON_STAT, close((int)anon) == 0, "anon-stat-close", 0);
     }
@@ -559,12 +729,19 @@ static void step_pio(int fd)
 /* Waits until the counter at `offset` reaches `at_least` (5 s at most). */
 static int wait_count(int fd, size_t offset, uint32_t at_least)
 {
-    for (unsigned waited = 0; waited < 5000; waited += 2) {
+    for (unsigned waited = 0; waited < 5000; waited += 2)
+    {
         struct ok_files_fixture_counts now;
-        if (counts(fd, &now)) return -1;
+        if (counts(fd, &now))
+        {
+            return -1;
+        }
         uint32_t value;
-        memcpy(&value, (const char *)&now + offset, sizeof value);
-        if (value >= at_least) return 0;
+        memcpy(&value, (const char*)&now + offset, sizeof value);
+        if (value >= at_least)
+        {
+            return 0;
+        }
         sleep_ms(2);
     }
     return -1;
@@ -577,19 +754,41 @@ static int wait_count(int fd, size_t offset, uint32_t at_least)
  * `offset` reaches `at_least`, then, when `then_request` is given, issues it
  * (argument 1) once the counter at `then_offset` reaches `then_at_least`.
  * It exits 0, or 30 when a counter never got there. */
-static pid_t signaller(int fd, size_t offset, uint32_t at_least, pid_t target, int signal, size_t then_offset,
-                       uint32_t then_at_least, uint32_t then_request)
+static pid_t signaller(
+    int fd,
+    size_t offset,
+    uint32_t at_least,
+    pid_t target,
+    int signal,
+    size_t then_offset,
+    uint32_t then_at_least,
+    uint32_t then_request
+)
 {
     pid_t child = fork();
-    if (child) return child;
-    int code = wait_count(fd, offset, at_least) ? 30 : 0;
-    if (!code) {
-        sleep_ms(10); /* Into the wait proper. */
-        if (kill(target, signal)) code = 31;
+    if (child)
+    {
+        return child;
     }
-    if (!code && then_request) {
-        if (wait_count(fd, then_offset, then_at_least)) code = 32;
-        else if (fixture_ioctl(fd, then_request, 1)) code = 33;
+    int code = wait_count(fd, offset, at_least) ? 30 : 0;
+    if (!code)
+    {
+        sleep_ms(10); /* Into the wait proper. */
+        if (kill(target, signal))
+        {
+            code = 31;
+        }
+    }
+    if (!code && then_request)
+    {
+        if (wait_count(fd, then_offset, then_at_least))
+        {
+            code = 32;
+        }
+        else if (fixture_ioctl(fd, then_request, 1))
+        {
+            code = 33;
+        }
     }
     _Exit(code);
 }
@@ -598,20 +797,31 @@ static pid_t signaller(int fd, size_t offset, uint32_t at_least, pid_t target, i
 static int reaped_with(pid_t child, int exit_code)
 {
     int status = 0;
-    if (child <= 0 || waitpid(child, &status, 0) != child) return 0;
+    if (child <= 0 || waitpid(child, &status, 0) != child)
+    {
+        return 0;
+    }
     return WIFEXITED(status) && WEXITSTATUS(status) == exit_code;
 }
 
 static int killed_by(pid_t child, int signal)
 {
     int status = 0;
-    if (child <= 0 || waitpid(child, &status, 0) != child) return 0;
+    if (child <= 0 || waitpid(child, &status, 0) != child)
+    {
+        return 0;
+    }
     return WIFSIGNALED(status) && WTERMSIG(status) == signal;
 }
 
 #ifndef OK_MODULE_FILES_NATIVE
 static volatile sig_atomic_t handled;
-static void on_signal(int number) { (void)number; ++handled; }
+
+static void on_signal(int number)
+{
+    (void)number;
+    ++handled;
+}
 
 static int catch_signal(int number, int restart)
 {
@@ -628,7 +838,8 @@ static int catch_signal(int number, int restart)
 static void step_signals(int fd, int smp)
 {
     struct ok_files_fixture_counts before, after;
-    if (counts(fd, &before) || !before.signals_built) {
+    if (counts(fd, &before) || !before.signals_built)
+    {
         field_values[F_SIGNAL_READ] = "absent";
         field_values[F_SIGNAL_WAIT] = "absent";
         return;
@@ -647,16 +858,29 @@ static void step_signals(int fd, int smp)
      * gets the byte the signaller arms then. */
     counts(fd, &before);
     expect(F_SIGNAL_READ, catch_signal(SIGUSR1, 1) == 0, "restart-sigaction", 0);
-    child = signaller(fd, COUNT_AT(eagain), before.eagain + 2, self, SIGUSR1, COUNT_AT(eagain), before.eagain + 4,
-                      OK_FILES_FIXTURE_ARM_WAKE);
+    child = signaller(
+        fd,
+        COUNT_AT(eagain),
+        before.eagain + 2,
+        self,
+        SIGUSR1,
+        COUNT_AT(eagain),
+        before.eagain + 4,
+        OK_FILES_FIXTURE_ARM_WAKE
+    );
     got = read(fd, &byte, 1);
     counts(fd, &after);
-    expect(F_SIGNAL_READ, got == 1 && (uint8_t)byte == OK_FILES_FIXTURE_WAKE_BYTE && handled == 1, "read-restart",
-           (long)got);
+    expect(
+        F_SIGNAL_READ,
+        got == 1 && (uint8_t)byte == OK_FILES_FIXTURE_WAKE_BYTE && handled == 1,
+        "read-restart",
+        (long)got
+    );
     expect(F_SIGNAL_READ, after.eagain - before.eagain >= 4, "read-restart-parked", after.eagain - before.eagain);
     expect(F_SIGNAL_READ, reaped_with(child, 0), "read-restart-signaller", 0);
     signal(SIGUSR1, SIG_DFL);
-    if (!smp) {
+    if (!smp)
+    {
         field_values[F_SIGNAL_WAIT] = "n/a";
         return;
     }
@@ -669,25 +893,45 @@ static void step_signals(int fd, int smp)
     long r = fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0);
     counts(fd, &after);
     expect(F_SIGNAL_WAIT, r == -1 && errno == EINTR && handled == 1, "wait-eintr", r);
-    expect(F_SIGNAL_WAIT, after.interrupted - before.interrupted == 1, "wait-eintr-interrupted",
-           after.interrupted - before.interrupted);
+    expect(
+        F_SIGNAL_WAIT,
+        after.interrupted - before.interrupted == 1,
+        "wait-eintr-interrupted",
+        after.interrupted - before.interrupted
+    );
     expect(F_SIGNAL_WAIT, reaped_with(child, 0), "wait-eintr-signaller", 0);
     /* With SA_RESTART the ioctl restarts and takes the completion the
      * signaller gives once the restarted call waits. */
     counts(fd, &before);
     expect(F_SIGNAL_WAIT, catch_signal(SIGUSR1, 1) == 0, "wait-restart-sigaction", 0);
-    child = signaller(fd, COUNT_AT(waits), before.waits + 1, self, SIGUSR1, COUNT_AT(waits), before.waits + 2,
-                      OK_FILES_FIXTURE_ARM_COMPLETE);
+    child = signaller(
+        fd,
+        COUNT_AT(waits),
+        before.waits + 1,
+        self,
+        SIGUSR1,
+        COUNT_AT(waits),
+        before.waits + 2,
+        OK_FILES_FIXTURE_ARM_COMPLETE
+    );
     r = fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0);
     counts(fd, &after);
     expect(F_SIGNAL_WAIT, r == 0 && handled == 1, "wait-restart", r);
-    expect(F_SIGNAL_WAIT, after.waits - before.waits == 2 && after.interrupted - before.interrupted == 1,
-           "wait-restart-counts", after.waits - before.waits);
+    expect(
+        F_SIGNAL_WAIT,
+        after.waits - before.waits == 2 && after.interrupted - before.interrupted == 1,
+        "wait-restart-counts",
+        after.waits - before.waits
+    );
     expect(F_SIGNAL_WAIT, reaped_with(child, 0), "wait-restart-signaller", 0);
     /* An interruptible mutex another context holds: EINTR even with SA_RESTART. */
     counts(fd, &before);
-    expect(F_SIGNAL_WAIT, fixture_ioctl(fd, OK_FILES_FIXTURE_HOLD_MUTEX, 3000) == 0 &&
-                              wait_count(fd, COUNT_AT(held), 1) == 0, "mutex-hold", 0);
+    expect(
+        F_SIGNAL_WAIT,
+        fixture_ioctl(fd, OK_FILES_FIXTURE_HOLD_MUTEX, 3000) == 0 && wait_count(fd, COUNT_AT(held), 1) == 0,
+        "mutex-hold",
+        0
+    );
     handled = 0;
     child = signaller(fd, COUNT_AT(waits), before.waits + 1, self, SIGUSR1, 0, 0, 0);
     errno = 0;
@@ -695,47 +939,72 @@ static void step_signals(int fd, int smp)
     counts(fd, &after);
     expect(F_SIGNAL_WAIT, r == -1 && errno == EINTR && handled == 1 && after.held == 1, "mutex-eintr", r);
     expect(F_SIGNAL_WAIT, reaped_with(child, 0), "mutex-signaller", 0);
-    for (unsigned waited = 0; waited < 6000 && !counts(fd, &after) && after.held; waited += 10) sleep_ms(10);
+    for (unsigned waited = 0; waited < 6000 && !counts(fd, &after) && after.held; waited += 10)
+    {
+        sleep_ms(10);
+    }
     expect(F_SIGNAL_WAIT, !after.held, "mutex-released", 0);
     signal(SIGUSR1, SIG_DFL);
     counts(fd, &before);
     /* A terminating signal ends a child inside the wait. */
     child = fork();
-    if (child == 0) _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 40 : 41);
+    if (child == 0)
+    {
+        _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 40 : 41);
+    }
     expect(F_SIGNAL_WAIT, wait_count(fd, COUNT_AT(waits), before.waits + 1) == 0, "kill-entered", 0);
     sleep_ms(10);
     expect(F_SIGNAL_WAIT, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-wait", 0);
     counts(fd, &after);
-    expect(F_SIGNAL_WAIT, after.interrupted - before.interrupted == 1, "kill-interrupted",
-           after.interrupted - before.interrupted);
+    expect(
+        F_SIGNAL_WAIT,
+        after.interrupted - before.interrupted == 1,
+        "kill-interrupted",
+        after.interrupted - before.interrupted
+    );
 #else
     /* No caught handlers: SIGTERM ends a child parked in a read... */
     pid_t child = fork();
-    if (child == 0) _Exit(read(fd, &byte, 1) == 1 ? 40 : 41);
+    if (child == 0)
+    {
+        _Exit(read(fd, &byte, 1) == 1 ? 40 : 41);
+    }
     expect(F_SIGNAL_READ, wait_count(fd, COUNT_AT(eagain), before.eagain + 2) == 0, "kill-read-parked", 0);
     sleep_ms(10);
     expect(F_SIGNAL_READ, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-read", 0);
     counts(fd, &after);
     expect(F_SIGNAL_READ, after.reads == before.reads, "kill-read-nothing-read", after.reads - before.reads);
-    if (!smp) {
+    if (!smp)
+    {
         field_values[F_SIGNAL_WAIT] = "n/a";
         return;
     }
     /* ...and one inside the in-place wait, whose wait the exit ends. */
     counts(fd, &before);
     child = fork();
-    if (child == 0) _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 40 : 41);
+    if (child == 0)
+    {
+        _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 40 : 41);
+    }
     expect(F_SIGNAL_WAIT, wait_count(fd, COUNT_AT(waits), before.waits + 1) == 0, "kill-entered", 0);
     sleep_ms(10);
     expect(F_SIGNAL_WAIT, kill(child, SIGTERM) == 0 && killed_by(child, SIGTERM), "kill-wait", 0);
     counts(fd, &after);
-    expect(F_SIGNAL_WAIT, after.interrupted - before.interrupted == 1, "kill-interrupted",
-           after.interrupted - before.interrupted);
+    expect(
+        F_SIGNAL_WAIT,
+        after.interrupted - before.interrupted == 1,
+        "kill-interrupted",
+        after.interrupted - before.interrupted
+    );
     /* An ignored signal does not end the wait: the completion does. */
     counts(fd, &before);
     child = fork();
-    if (child == 0) {
-        if (signal(SIGHUP, SIG_IGN) == SIG_ERR) _Exit(42);
+    if (child == 0)
+    {
+        if (signal(SIGHUP, SIG_IGN) == SIG_ERR)
+        {
+            _Exit(42);
+        }
         _Exit(fixture_ioctl(fd, OK_FILES_FIXTURE_WAIT_COMPLETE, 0) == 0 ? 0 : 43);
     }
     expect(F_SIGNAL_WAIT, wait_count(fd, COUNT_AT(waits), before.waits + 1) == 0, "ignored-entered", 0);
@@ -743,10 +1012,18 @@ static void step_signals(int fd, int smp)
     expect(F_SIGNAL_WAIT, kill(child, SIGHUP) == 0, "ignored-kill", 0);
     sleep_ms(100);
     counts(fd, &after);
-    expect(F_SIGNAL_WAIT, after.interrupted == before.interrupted && after.waiting == 1, "ignored-still-waiting",
-           after.interrupted - before.interrupted);
-    expect(F_SIGNAL_WAIT, fixture_ioctl(fd, OK_FILES_FIXTURE_ARM_COMPLETE, 1) == 0 && reaped_with(child, 0),
-           "ignored-completed", 0);
+    expect(
+        F_SIGNAL_WAIT,
+        after.interrupted == before.interrupted && after.waiting == 1,
+        "ignored-still-waiting",
+        after.interrupted - before.interrupted
+    );
+    expect(
+        F_SIGNAL_WAIT,
+        fixture_ioctl(fd, OK_FILES_FIXTURE_ARM_COMPLETE, 1) == 0 && reaped_with(child, 0),
+        "ignored-completed",
+        0
+    );
 #endif
 }
 
@@ -761,29 +1038,34 @@ static void step_signals(int fd, int smp)
 #define MAP_READERS 3
 #define MAP_EVICTIONS 24
 
-struct map_reader {
+struct map_reader
+{
     pthread_t thread;
-    const volatile uint8_t *map;
+    const volatile uint8_t* map;
     unsigned index;
-    uint32_t seen;    /* the floor of the last completed read */
+    uint32_t seen; /* the floor of the last completed read */
     unsigned reads;
     unsigned stale;
 };
+
 static uint32_t map_published;
 static int map_stop;
 
-static void *map_reader_main(void *argument)
+static void* map_reader_main(void* argument)
 {
-    struct map_reader *self = argument;
+    struct map_reader* self = argument;
     unsigned cursor = self->index * 977u;
-    while (!__atomic_load_n(&map_stop, __ATOMIC_ACQUIRE)) {
+    while (!__atomic_load_n(&map_stop, __ATOMIC_ACQUIRE))
+    {
         const uint32_t floor = __atomic_load_n(&map_published, __ATOMIC_ACQUIRE);
         cursor = (cursor + 4099u) % (2u * PAGE);
         const uint8_t value = self->map[cursor];
         const uint32_t page = cursor / PAGE, offset = cursor % PAGE;
-        if (value != ok_files_fixture_pattern(floor, page, offset) &&
-            value != ok_files_fixture_pattern(floor + 1, page, offset))
+        if (value != ok_files_fixture_pattern(floor, page, offset)
+            && value != ok_files_fixture_pattern(floor + 1, page, offset))
+        {
             ++self->stale;
+        }
         ++self->reads;
         __atomic_store_n(&self->seen, floor, __ATOMIC_RELEASE);
     }
@@ -791,22 +1073,36 @@ static void *map_reader_main(void *argument)
 }
 
 /* Returns the generation after the race (the evictions it made). */
-static uint32_t map_race(int fd, const volatile uint8_t *map, uint32_t generation)
+static uint32_t map_race(int fd, const volatile uint8_t* map, uint32_t generation)
 {
     struct map_reader readers[MAP_READERS];
     unsigned started = 0, stale = 0, reads = 0, bad_evicts = 0;
     __atomic_store_n(&map_published, generation, __ATOMIC_RELEASE);
     __atomic_store_n(&map_stop, 0, __ATOMIC_RELEASE);
-    for (unsigned i = 0; i < MAP_READERS; ++i) {
+    for (unsigned i = 0; i < MAP_READERS; ++i)
+    {
         readers[i] = (struct map_reader){.map = map, .index = i, .seen = generation - 1};
-        if (pthread_create(&readers[i].thread, NULL, map_reader_main, &readers[i]) == 0) ++started;
-        else break;
+        if (pthread_create(&readers[i].thread, NULL, map_reader_main, &readers[i]) == 0)
+        {
+            ++started;
+        }
+        else
+        {
+            break;
+        }
     }
-    for (unsigned round = 0; round < MAP_EVICTIONS && started == MAP_READERS; ++round) {
+    for (unsigned round = 0; round < MAP_EVICTIONS && started == MAP_READERS; ++round)
+    {
         for (unsigned i = 0; i < MAP_READERS; ++i)
-            while (__atomic_load_n(&readers[i].seen, __ATOMIC_ACQUIRE) != generation) sched_yield();
+        {
+            while (__atomic_load_n(&readers[i].seen, __ATOMIC_ACQUIRE) != generation)
+            {
+                sched_yield();
+            }
+        }
         const long next = fixture_ioctl(fd, OK_FILES_FIXTURE_EVICT, 0);
-        if (next != (long)generation + 1) {
+        if (next != (long)generation + 1)
+        {
             ++bad_evicts;
             break;
         }
@@ -814,15 +1110,24 @@ static uint32_t map_race(int fd, const volatile uint8_t *map, uint32_t generatio
         __atomic_store_n(&map_published, generation, __ATOMIC_RELEASE);
     }
     for (unsigned i = 0; i < MAP_READERS && started == MAP_READERS; ++i)
-        while (__atomic_load_n(&readers[i].seen, __ATOMIC_ACQUIRE) != generation) sched_yield();
+    {
+        while (__atomic_load_n(&readers[i].seen, __ATOMIC_ACQUIRE) != generation)
+        {
+            sched_yield();
+        }
+    }
     __atomic_store_n(&map_stop, 1, __ATOMIC_RELEASE);
-    for (unsigned i = 0; i < started; ++i) {
+    for (unsigned i = 0; i < started; ++i)
+    {
         pthread_join(readers[i].thread, NULL);
         stale += readers[i].stale;
         reads += readers[i].reads;
     }
-    MAP_CHECK("map_threads", started == MAP_READERS && !bad_evicts && !stale && reads >= MAP_EVICTIONS,
-              stale ? (long)stale : (long)started);
+    MAP_CHECK(
+        "map_threads",
+        started == MAP_READERS && !bad_evicts && !stale && reads >= MAP_EVICTIONS,
+        stale ? (long)stale : (long)started
+    );
     return generation;
 }
 #endif
@@ -830,7 +1135,8 @@ static uint32_t map_race(int fd, const volatile uint8_t *map, uint32_t generatio
 static void step_mmap(int fd)
 {
     struct ok_files_fixture_counts before, after;
-    if (counts(fd, &before)) {
+    if (counts(fd, &before))
+    {
         expect(F_MMAP, 0, "mmap-counts", 0);
         return;
     }
@@ -841,12 +1147,14 @@ static void step_mmap(int fd)
     memset(&info, 0, sizeof info);
     long have_info = fixture_ioctl(fd, OK_FILES_FIXTURE_MAP_INFO, (uintptr_t)&info);
     const uintptr_t offset = have_info == 0 ? (uintptr_t)info.offset : OK_FILES_FIXTURE_MAP_OFFSET;
-    volatile uint8_t *map = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)offset);
-    if (map == MAP_FAILED) {
+    volatile uint8_t* map = mmap(NULL, 2 * PAGE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)offset);
+    if (map == MAP_FAILED)
+    {
         /* A kernel without driver-backed mappings (or a profile that cannot
          * map a module frame) refuses mmap of a module file with ENODEV. */
         mmap_module = before.mmap_built ? "built" : "absent";
-        if (errno == ENODEV) {
+        if (errno == ENODEV)
+        {
             field_values[F_MMAP] = "absent";
             return;
         }
@@ -858,15 +1166,21 @@ static void step_mmap(int fd)
     uint32_t generation = info.generation;
     MAP_CHECK("map_fault", pattern_matches(map, generation, 0, 2), generation);
     counts(fd, &after);
-    MAP_CHECK("map_faults", after.faults - before.faults >= 2 && after.mmaps - before.mmaps == 1,
-              after.faults - before.faults);
+    MAP_CHECK(
+        "map_faults",
+        after.faults - before.faults >= 2 && after.mmaps - before.mmaps == 1,
+        after.faults - before.faults
+    );
     /* A store through the mapping reaches the module's page. */
     map[PAGE + 100] = 0xa5;
     MAP_CHECK("map_write", peek(fd, 1, 100) == 0xa5, peek(fd, 1, 100));
     /* Private (copy-on-write) mappings of module objects are refused. */
-    void *private_map = mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, fd, (off_t)offset);
+    void* private_map = mmap(NULL, PAGE, PROT_READ, MAP_PRIVATE, fd, (off_t)offset);
     MAP_CHECK("map_private", private_map == MAP_FAILED, 0);
-    if (private_map != MAP_FAILED) munmap(private_map, PAGE);
+    if (private_map != MAP_FAILED)
+    {
+        munmap(private_map, PAGE);
+    }
     /* Evict: the module zaps every translation and rewrites the pattern;
      * the next touch faults again and sees the new pattern. */
     struct ok_files_fixture_counts mid;
@@ -883,7 +1197,8 @@ static void step_mmap(int fd)
     /* Fork: the child sees the same pages and its store reaches the parent. */
     counts(fd, &mid);
     pid_t child = fork();
-    if (child == 0) {
+    if (child == 0)
+    {
         int code = pattern_matches(map, generation, 0, 2) ? 0 : 20;
         map[50] = 0x3c;
         _Exit(code);
@@ -891,35 +1206,47 @@ static void step_mmap(int fd)
     int status = 0;
     pid_t reaped = child > 0 ? waitpid(child, &status, 0) : -1;
     counts(fd, &after);
-    MAP_CHECK("map_fork", reaped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 && map[50] == 0x3c &&
-                              peek(fd, 0, 50) == 0x3c,
-              reaped == child ? WEXITSTATUS(status) : -1);
-    MAP_CHECK("map_fork_count", after.map_opens - mid.map_opens == 1 && after.map_closes - mid.map_closes == 1,
-              after.map_closes - mid.map_closes);
+    MAP_CHECK(
+        "map_fork",
+        reaped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 && map[50] == 0x3c && peek(fd, 0, 50) == 0x3c,
+        reaped == child ? WEXITSTATUS(status) : -1
+    );
+    MAP_CHECK(
+        "map_fork_count",
+        after.map_opens - mid.map_opens == 1 && after.map_closes - mid.map_closes == 1,
+        after.map_closes - mid.map_closes
+    );
     /* A mapping of the second page alone: first_page = 1. */
     counts(fd, &mid);
-    volatile uint8_t *tail = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, (off_t)(offset + PAGE));
+    volatile uint8_t* tail = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, (off_t)(offset + PAGE));
     MAP_CHECK("map_offset", tail != MAP_FAILED && pattern_matches(tail, generation, 1, 1), 0);
-    if (tail != MAP_FAILED) munmap((void *)tail, PAGE);
+    if (tail != MAP_FAILED)
+    {
+        munmap((void*)tail, PAGE);
+    }
     counts(fd, &after);
     MAP_CHECK("map_offset_close", after.map_closes - mid.map_closes == 1, after.map_closes - mid.map_closes);
     /* munmap closes the mapping once. */
     counts(fd, &mid);
-    MAP_CHECK("map_munmap_call", munmap((void *)map, 2 * PAGE) == 0, 0);
+    MAP_CHECK("map_munmap_call", munmap((void*)map, 2 * PAGE) == 0, 0);
     counts(fd, &after);
     MAP_CHECK("map_munmap", after.map_closes - mid.map_closes == 1, after.map_closes - mid.map_closes);
     /* A process that exits with a mapping alive closes it at exit. */
     counts(fd, &mid);
     child = fork();
-    if (child == 0) {
-        volatile uint8_t *alive = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, (off_t)offset);
+    if (child == 0)
+    {
+        volatile uint8_t* alive = mmap(NULL, PAGE, PROT_READ, MAP_SHARED, fd, (off_t)offset);
         _Exit(alive != MAP_FAILED && alive[1] == ok_files_fixture_pattern(generation, 0, 1) ? 0 : 21);
     }
     reaped = child > 0 ? waitpid(child, &status, 0) : -1;
     counts(fd, &after);
-    MAP_CHECK("map_exit", reaped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 &&
-                              after.mmaps - mid.mmaps == 1 && after.map_closes - mid.map_closes == 1,
-              after.map_closes - mid.map_closes);
+    MAP_CHECK(
+        "map_exit",
+        reaped == child && WIFEXITED(status) && WEXITSTATUS(status) == 0 && after.mmaps - mid.mmaps == 1
+            && after.map_closes - mid.map_closes == 1,
+        after.map_closes - mid.map_closes
+    );
 }
 
 /* ---- Threads (musl) ----------------------------------------------------- */
@@ -929,31 +1256,46 @@ static void step_mmap(int fd)
 #define HAMMER_ROUNDS 200
 #define WAKE_ROUNDS 5
 
-struct hammer {
+struct hammer
+{
     pthread_t thread;
     int fd;
     unsigned index;
     unsigned errors;
 };
 
-static void *hammer_main(void *argument)
+static void* hammer_main(void* argument)
 {
-    struct hammer *self = argument;
-    for (unsigned round = 0; round < HAMMER_ROUNDS; ++round) {
-        if (echo_once(self->fd, self->index * 100000u + round, 0) != 0) ++self->errors;
+    struct hammer* self = argument;
+    for (unsigned round = 0; round < HAMMER_ROUNDS; ++round)
+    {
+        if (echo_once(self->fd, self->index * 100000u + round, 0) != 0)
+        {
+            ++self->errors;
+        }
         struct pollfd entry = {self->fd, POLLIN | POLLOUT, 0};
-        if (poll(&entry, 1, 0) < 1 || !(entry.revents & POLLOUT)) ++self->errors;
+        if (poll(&entry, 1, 0) < 1 || !(entry.revents & POLLOUT))
+        {
+            ++self->errors;
+        }
     }
     return NULL;
 }
 
-static void *waker_main(void *argument)
+static void* waker_main(void* argument)
 {
-    struct hammer *self = argument;
-    for (unsigned round = 0; round < WAKE_ROUNDS; ++round) {
+    struct hammer* self = argument;
+    for (unsigned round = 0; round < WAKE_ROUNDS; ++round)
+    {
         char byte = 0;
-        if (fixture_ioctl(self->fd, OK_FILES_FIXTURE_ARM_WAKE, 20) != 0) ++self->errors;
-        if (read(self->fd, &byte, 1) != 1 || (uint8_t)byte != OK_FILES_FIXTURE_WAKE_BYTE) ++self->errors;
+        if (fixture_ioctl(self->fd, OK_FILES_FIXTURE_ARM_WAKE, 20) != 0)
+        {
+            ++self->errors;
+        }
+        if (read(self->fd, &byte, 1) != 1 || (uint8_t)byte != OK_FILES_FIXTURE_WAKE_BYTE)
+        {
+            ++self->errors;
+        }
     }
     return NULL;
 }
@@ -961,35 +1303,47 @@ static void *waker_main(void *argument)
 static void step_threads(void)
 {
     int fd = open(OK_FILES_FIXTURE_NODE, O_RDWR | O_CLOEXEC);
-    if (!expect(F_THREADS, fd >= 0, "threads-open", fd)) return;
+    if (!expect(F_THREADS, fd >= 0, "threads-open", fd))
+    {
+        return;
+    }
     struct ok_files_fixture_counts before, after;
     expect(F_THREADS, counts(fd, &before) == 0, "threads-counts", 0);
     struct hammer workers[HAMMERS + 1];
     memset(workers, 0, sizeof workers);
     unsigned started = 0;
-    for (unsigned i = 0; i <= HAMMERS; ++i) {
+    for (unsigned i = 0; i <= HAMMERS; ++i)
+    {
         workers[i].fd = fd;
         workers[i].index = i + 1;
         if (pthread_create(&workers[i].thread, NULL, i < HAMMERS ? hammer_main : waker_main, &workers[i]) != 0)
+        {
             break;
+        }
         ++started;
     }
     expect(F_THREADS, started == HAMMERS + 1, "threads-create", started);
     unsigned errors = 0;
-    for (unsigned i = 0; i < started; ++i) {
+    for (unsigned i = 0; i < started; ++i)
+    {
         pthread_join(workers[i].thread, NULL);
         errors += workers[i].errors;
     }
     expect(F_THREADS, errors == 0, "threads-errors", errors);
     expect(F_THREADS, counts(fd, &after) == 0, "threads-counts-after", 0);
-    if (started == HAMMERS + 1) {
+    if (started == HAMMERS + 1)
+    {
         /* Every ioctl reached the module once: echoes, arms and this count. */
         const uint32_t ioctls = after.ioctls - before.ioctls;
         expect(F_THREADS, ioctls == HAMMERS * HAMMER_ROUNDS + WAKE_ROUNDS + 1, "threads-ioctls", ioctls);
         expect(F_THREADS, after.wakes - before.wakes == WAKE_ROUNDS, "threads-wakes", after.wakes - before.wakes);
         expect(F_THREADS, after.reads - before.reads == WAKE_ROUNDS, "threads-reads", after.reads - before.reads);
-        expect(F_THREADS, after.polls - before.polls >= HAMMERS * HAMMER_ROUNDS, "threads-polls",
-               after.polls - before.polls);
+        expect(
+            F_THREADS,
+            after.polls - before.polls >= HAMMERS * HAMMER_ROUNDS,
+            "threads-polls",
+            after.polls - before.polls
+        );
     }
     expect(F_THREADS, close(fd) == 0, "threads-close", 0);
 }
@@ -997,19 +1351,21 @@ static void step_threads(void)
 
 /* ---- Main -------------------------------------------------------------- */
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     /* --smp: the guest has more than one CPU (in-place wait signals). */
     const int smp = argc > 1 && !strcmp(argv[1], "--smp");
     int fd = open(OK_FILES_FIXTURE_NODE, O_RDWR);
-    if (expect(F_OPEN, fd >= 0, "open", fd)) {
+    if (expect(F_OPEN, fd >= 0, "open", fd))
+    {
         struct ok_files_fixture_counts first = {0}, last = {0};
         int nonblocking = open(OK_FILES_FIXTURE_NODE, O_RDWR | O_NONBLOCK);
         expect(F_OPEN, nonblocking >= 0, "open-nonblocking", nonblocking);
         expect(F_OPEN, counts(fd, &first) == 0, "counts", 0);
         step_node(fd);
         step_ioctl(fd);
-        if (nonblocking >= 0) {
+        if (nonblocking >= 0)
+        {
             step_reads(fd, nonblocking);
             step_anon(fd, nonblocking);
         }
@@ -1028,43 +1384,55 @@ int main(int argc, char **argv)
          * by a moment: settle for up to a second. */
         int check = -1;
         unsigned settle = 0;
-        for (; settle <= 1000; settle += 10) {
+        for (; settle <= 1000; settle += 10)
+        {
             check = open(OK_FILES_FIXTURE_NODE, O_RDWR);
-            if (check < 0 || counts(check, &last) != 0) break;
-            if (last.opens - last.releases == 1 && last.anon_creates == last.anon_releases &&
-                last.mmaps + last.map_opens == last.map_closes)
+            if (check < 0 || counts(check, &last) != 0)
+            {
                 break;
+            }
+            if (last.opens - last.releases == 1 && last.anon_creates == last.anon_releases
+                && last.mmaps + last.map_opens == last.map_closes)
+            {
+                break;
+            }
             close(check);
             check = -1;
             sleep_ms(10);
         }
-        if (expect(F_CLOSE, check >= 0, "close-check-open", check)) {
+        if (expect(F_CLOSE, check >= 0, "close-check-open", check))
+        {
 #ifdef OK_MODULE_FILES_NATIVE
-            const uint32_t opened = 2;     /* fd, nonblocking */
+            const uint32_t opened = 2; /* fd, nonblocking */
 #else
-            const uint32_t opened = 3;     /* fd, nonblocking, the threads' descriptor */
+            const uint32_t opened = 3; /* fd, nonblocking, the threads' descriptor */
 #endif
             /* `first` counted fd and nonblocking already; `last` counts check. */
             expect(F_CLOSE, last.opens - first.opens == opened - 2 + 1, "close-opens", last.opens - first.opens);
-            expect(F_CLOSE, last.releases - first.releases == opened, "close-releases",
-                   last.releases - first.releases);
+            expect(F_CLOSE, last.releases - first.releases == opened, "close-releases", last.releases - first.releases);
             expect(F_CLOSE, last.opens - last.releases == 1, "close-open-files", last.opens - last.releases);
             /* One anonymous file from step_anon, one from step_pio's fstat. */
-            expect(F_CLOSE, last.anon_creates - first.anon_creates == 2 && last.anon_creates == last.anon_releases,
-                   "close-anon", last.anon_releases - first.anon_releases);
+            expect(
+                F_CLOSE,
+                last.anon_creates - first.anon_creates == 2 && last.anon_creates == last.anon_releases,
+                "close-anon",
+                last.anon_releases - first.anon_releases
+            );
             expect(F_CLOSE, last.mmaps + last.map_opens == last.map_closes, "close-maps", last.map_closes);
             expect(F_CLOSE, close(check) == 0, "close-check", 0);
         }
         struct line line = {.used = 0};
         put(&line, "OK_MODULE_FILES_COUNTS probe=" PROBE_NAME);
-        const uint32_t *values = &last.opens;
-        static const char *const count_names[] = {
-            "opens", "releases", "anon_creates", "anon_releases", "ioctls", "reads", "eagain", "polls",
-            "wakes", "mmaps", "map_opens", "map_closes", "faults", "evictions", "mmap_built", "signals_built",
-            "waits", "waiting", "interrupted", "held",
+        const uint32_t* values = &last.opens;
+        static const char* const count_names[] = {
+            "opens",      "releases",      "anon_creates", "anon_releases", "ioctls",      "reads",  "eagain",
+            "polls",      "wakes",         "mmaps",        "map_opens",     "map_closes",  "faults", "evictions",
+            "mmap_built", "signals_built", "waits",        "waiting",       "interrupted", "held",
         };
         for (unsigned i = 0; i < sizeof count_names / sizeof count_names[0]; ++i)
+        {
             put_field(&line, count_names[i], (long)values[i]);
+        }
         put_field(&line, "settle_ms", (long)settle);
         put_field(&line, "major", node_major);
         emit(&line);
@@ -1072,19 +1440,26 @@ int main(int argc, char **argv)
     int pass = !failed;
     struct line line = {.used = 0};
     put(&line, "OK_MODULE_FILES_GATE probe=" PROBE_NAME);
-    for (int i = 0; i < F_COUNT; ++i) {
-        const char *value = field_values[i] ? field_values[i] : "fail";
-        if (!strcmp(value, "fail")) pass = 0;
+    for (int i = 0; i < F_COUNT; ++i)
+    {
+        const char* value = field_values[i] ? field_values[i] : "fail";
+        if (!strcmp(value, "fail"))
+        {
+            pass = 0;
+        }
         put(&line, " ");
         put(&line, field_names[i]);
         put(&line, "=");
         put(&line, value);
-        if (i == F_MMAP) {
-            if (mmap_module) {
+        if (i == F_MMAP)
+        {
+            if (mmap_module)
+            {
                 put(&line, " mmap_module=");
                 put(&line, mmap_module);
             }
-            for (int m = 0; m < map_count; ++m) {
+            for (int m = 0; m < map_count; ++m)
+            {
                 put(&line, " ");
                 put(&line, map_names[m]);
                 put(&line, map_results[m] ? "=pass" : "=fail");

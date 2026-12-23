@@ -37,13 +37,18 @@ constexpr uptr fw_cfg_base = 0x1e020000;
 #define OS_RAMFB_ABSENT 1
 #endif
 
-constexpr u16 bswap16(u16 value) { return static_cast<u16>((value << 8) | (value >> 8)); }
+constexpr u16 bswap16(u16 value)
+{
+    return static_cast<u16>((value << 8) | (value >> 8));
+}
+
 // Open-coded: without Zbb, RISC-V GCC calls libgcc's __bswapsi2/__bswapdi2,
 // which the kernel does not export to modules.
 constexpr u32 bswap32(u32 value)
 {
     return (value >> 24) | ((value >> 8) & 0xff00u) | ((value << 8) & 0xff0000u) | (value << 24);
 }
+
 constexpr u64 bswap64(u64 value)
 {
     return (u64{bswap32(static_cast<u32>(value))} << 32) | bswap32(static_cast<u32>(value >> 32));
@@ -59,21 +64,28 @@ struct DmaAccess
     volatile u32 length;
     volatile u64 address;
 };
+
 struct Config
 {
     u64 address;
     u32 fourcc, flags, width, height, stride;
 };
+
 constexpr u32 config_bytes = 28;
 constexpr u32 dma_error = 1, dma_select = 8, dma_write = 16;
 
 void select(u16 selector)
 {
     if constexpr (io_port)
+    {
         asm volatile("outw %0, %1" : : "a"(selector), "Nd"(static_cast<u16>(fw_cfg_base)) : "memory");
+    }
     else
-        *reinterpret_cast<volatile u16 *>(fw_cfg_base + 8) = bswap16(selector);
+    {
+        *reinterpret_cast<volatile u16*>(fw_cfg_base + 8) = bswap16(selector);
+    }
 }
+
 u8 read8()
 {
     if constexpr (io_port)
@@ -83,26 +95,39 @@ u8 read8()
         return value;
     }
     else
-        return *reinterpret_cast<volatile u8 *>(fw_cfg_base);
+    {
+        return *reinterpret_cast<volatile u8*>(fw_cfg_base);
+    }
 }
+
 u32 read_be(usize bytes)
 {
     u32 value = 0;
-    for (usize index = 0; index < bytes; ++index) value = (value << 8) | read8();
+    for (usize index = 0; index < bytes; ++index)
+    {
+        value = (value << 8) | read8();
+    }
     return value;
 }
+
 void write_dma_address(uptr address)
 {
     if constexpr (io_port)
     {
         const auto wide = static_cast<u64>(address);
-        asm volatile("outl %0, %1" : : "a"(bswap32(static_cast<u32>(wide >> 32))),
-                     "Nd"(static_cast<u16>(fw_cfg_base + 4)) : "memory");
-        asm volatile("outl %0, %1" : : "a"(bswap32(static_cast<u32>(wide))),
-                     "Nd"(static_cast<u16>(fw_cfg_base + 8)) : "memory");
+        asm volatile("outl %0, %1"
+                     :
+                     : "a"(bswap32(static_cast<u32>(wide >> 32))), "Nd"(static_cast<u16>(fw_cfg_base + 4))
+                     : "memory");
+        asm volatile("outl %0, %1"
+                     :
+                     : "a"(bswap32(static_cast<u32>(wide))), "Nd"(static_cast<u16>(fw_cfg_base + 8))
+                     : "memory");
     }
     else
-        *reinterpret_cast<volatile u64 *>(fw_cfg_base + 16) = bswap64(address);
+    {
+        *reinterpret_cast<volatile u64*>(fw_cfg_base + 16) = bswap64(address);
+    }
 }
 #endif
 
@@ -111,7 +136,7 @@ alignas(4096) u32 framebuffer_[width * height]{};
 
 class RamFb final : public display::ScanoutDevice
 {
-  public:
+public:
     Status initialize()
     {
 #if defined(OS_RAMFB_ABSENT)
@@ -119,7 +144,9 @@ class RamFb final : public display::ScanoutDevice
 #else
         select(0);
         if (read8() != 'Q' || read8() != 'E' || read8() != 'M' || read8() != 'U')
+        {
             return Status::not_found("no fw_cfg interface");
+        }
         select(0x19); // The file directory.
         const u32 count = read_be(4);
         for (u32 entry = 0; entry < count && entry < 256; ++entry)
@@ -132,14 +159,22 @@ class RamFb final : public display::ScanoutDevice
             for (usize index = 0; index < 56; ++index)
             {
                 const char actual = static_cast<char>(read8());
-                if (index < sizeof(wanted) && actual != wanted[index]) match = false;
+                if (index < sizeof(wanted) && actual != wanted[index])
+                {
+                    match = false;
+                }
             }
             if (match)
             {
                 selector_ = file;
-                config_ = {bswap64(reinterpret_cast<uptr>(framebuffer_)),
-                           bswap32(u32{'X'} | u32{'R'} << 8 | u32{'2'} << 16 | u32{'4'} << 24), 0,
-                           bswap32(width), bswap32(height), bswap32(pitch)};
+                config_ = {
+                    bswap64(reinterpret_cast<uptr>(framebuffer_)),
+                    bswap32(u32{'X'} | u32{'R'} << 8 | u32{'2'} << 16 | u32{'4'} << 24),
+                    0,
+                    bswap32(width),
+                    bswap32(height),
+                    bswap32(pitch)
+                };
                 return Status::success();
             }
         }
@@ -147,8 +182,16 @@ class RamFb final : public display::ScanoutDevice
 #endif
     }
 
-    display::ScanoutMode mode() const override { return {width, height, pitch, 60000, false}; }
-    u32 *framebuffer() override { return framebuffer_; }
+    display::ScanoutMode mode() const override
+    {
+        return {width, height, pitch, 60000, false};
+    }
+
+    u32* framebuffer() override
+    {
+        return framebuffer_;
+    }
+
     Status activate() override
     {
 #if defined(OS_RAMFB_ABSENT)
@@ -163,16 +206,30 @@ class RamFb final : public display::ScanoutDevice
         {
             asm volatile("" ::: "memory");
             const u32 control = bswap32(dma_.control);
-            if (!control) return Status::success();
-            if (control & dma_error) return Status::io_error("fw_cfg refused the ramfb configuration");
+            if (!control)
+            {
+                return Status::success();
+            }
+            if (control & dma_error)
+            {
+                return Status::io_error("fw_cfg refused the ramfb configuration");
+            }
         }
         return Status::io_error("fw_cfg DMA did not complete");
 #endif
     }
-    Status flush(u32, u32, u32, u32) override { return Status::success(); }
-    Status deactivate() override { return Status::success(); }
 
-  private:
+    Status flush(u32, u32, u32, u32) override
+    {
+        return Status::success();
+    }
+
+    Status deactivate() override
+    {
+        return Status::success();
+    }
+
+private:
 #if !defined(OS_RAMFB_ABSENT)
     u16 selector_{0};
     alignas(16) DmaAccess dma_{};
@@ -183,14 +240,22 @@ class RamFb final : public display::ScanoutDevice
 RamFb ramfb;
 constexpr std::string_view device_name{"ramfb0"};
 
-Status init(NativeModuleContext &context)
+Status init(NativeModuleContext& context)
 {
-    if (auto status = ramfb.initialize(); !status) return status;
-    return native_module_publish_device(context, ModuleDeviceClass::display, device_name, display::scanout_interface,
-                                        static_cast<display::ScanoutDevice *>(&ramfb));
+    if (auto status = ramfb.initialize(); !status)
+    {
+        return status;
+    }
+    return native_module_publish_device(
+        context,
+        ModuleDeviceClass::display,
+        device_name,
+        display::scanout_interface,
+        static_cast<display::ScanoutDevice*>(&ramfb)
+    );
 }
 
-Status exit(NativeModuleContext &context)
+Status exit(NativeModuleContext& context)
 {
     return native_module_withdraw_device(context, device_name);
 }

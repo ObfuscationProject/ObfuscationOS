@@ -35,8 +35,8 @@
 #define AT_SYMLINK_NOFOLLOW OK_AT_SYMLINK_NOFOLLOW
 #define AT_EMPTY_PATH OK_AT_EMPTY_PATH
 
-int open(const char *path, int flags, ...);
-int openat(int dirfd, const char *path, int flags, ...);
+int open(const char* path, int flags, ...);
+int openat(int dirfd, const char* path, int flags, ...);
 int fcntl(int fd, int command, ...);
 
 #endif

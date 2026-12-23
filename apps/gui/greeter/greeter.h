@@ -13,67 +13,71 @@
 #ifndef OK_GREETER_H
 #define OK_GREETER_H
 
-#include <time.h>
-
 #include "client.h"
 #include "gui.h"
 
+#include <time.h>
+
 #define GR_MAX_USERS 16
 
-enum gr_mode {
+enum gr_mode
+{
     GR_STARTING, /* waiting for sessiond */
     GR_ENROLL,   /* no account yet: create the first one */
     GR_LOGIN,
     GR_LOCK,
-    GR_OPENING,  /* accepted: the session is about to show */
-    GR_POWER,    /* shutting down or restarting */
+    GR_OPENING, /* accepted: the session is about to show */
+    GR_POWER,   /* shutting down or restarting */
     GR_MODES
 };
 
-enum gr_message {
+enum gr_message
+{
     GR_NOTHING,
     GR_DENIED,     /* wrong password */
     GR_NO_SERVICE, /* sessiond is not there or closed the connection */
     GR_REFUSED,    /* another error of sessiond */
     GR_BAD_NAME,
     GR_EMPTY,
-    GR_MISMATCH,   /* the two passwords differ */
+    GR_MISMATCH, /* the two passwords differ */
     GR_POWER_FAILED,
     GR_NAME_TAKEN,
-    GR_BUSY,       /* another check or a session is running */
+    GR_BUSY, /* another check or a session is running */
     GR_MESSAGES
 };
 
 /* What main.c sends next. The secret stays in the app until gr_sent. */
-typedef struct gr_call {
+typedef struct gr_call
+{
     enum sc_request request;
-    const char *user;
+    const char* user;
     unsigned id;
-    const gui_secret *secret; /* NULL: none */
+    const gui_secret* secret; /* NULL: none */
 } gr_call;
 
-typedef struct gr_app {
+typedef struct gr_app
+{
     int width, height;
-    const gui_font_data *data;
+    const gui_font_data* data;
     gui_fontset *ui_fonts, *bold, *small, *heading, *clock, *date, *seal;
-    uint32_t *backdrop; /* the drawn wallpaper */
+    uint32_t* backdrop; /* the drawn wallpaper */
     int backdrop_wallpaper, wallpaper;
 
     enum gr_mode mode;
     enum gr_message message;
-    int confirm;          /* SC_SHUTDOWN or SC_REBOOT while asking, else 0 */
-    int busy;             /* a password check or a power request runs */
-    int elapsed;          /* seconds of the busy state */
+    int confirm; /* SC_SHUTDOWN or SC_REBOOT while asking, else 0 */
+    int busy;    /* a password check or a power request runs */
+    int elapsed; /* seconds of the busy state */
     int caps;
-    unsigned session;     /* lock: the session to open */
+    unsigned session; /* lock: the session to open */
     char users[GR_MAX_USERS][SC_NAME];
     int user_count, user;
     char lock_user[SC_NAME];
-    char name[64];        /* enroll: the typed name */
+    char name[64]; /* enroll: the typed name */
     gui_secret secret, again;
     struct tm now;
 
-    int wanted;           /* enum sc_request, -1: nothing to send */
+    int wanted; /* enum sc_request, -1: nothing to send */
     enum sc_request running;
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
@@ -81,30 +85,30 @@ typedef struct gr_app {
 } gr_app;
 
 /* 0, or -1 when memory or a font fails. */
-int gr_init(gr_app *app, const gui_font_data *fonts, int width, int height, int wallpaper);
-void gr_free(gr_app *app);
-int gr_resize(gr_app *app, int width, int height); /* another output size: 0 or -1 */
+int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int wallpaper);
+void gr_free(gr_app* app);
+int gr_resize(gr_app* app, int width, int height); /* another output size: 0 or -1 */
 /* Lock mode for a named session (OK_GREETER_MODE=lock); else sessiond's
  * STATE decides between the first account and login. */
-void gr_begin(gr_app *app, int lock, unsigned session, const char *user);
+void gr_begin(gr_app* app, int lock, unsigned session, const char* user);
 /* The request to send now: 1 and *call. */
-int gr_take(gr_app *app, gr_call *call);
+int gr_take(gr_app* app, gr_call* call);
 /* It was sent (error 0) or could not be (an errno value). */
-void gr_sent(gr_app *app, int error);
-void gr_reply(gr_app *app, const struct sc_reply *reply);
+void gr_sent(gr_app* app, int error);
+void gr_reply(gr_app* app, const struct sc_reply* reply);
 /* A WATCH line. 1 when it changed the mode: an answer still on its way is moot. */
-int gr_event(gr_app *app, const struct sc_reply *event);
+int gr_event(gr_app* app, const struct sc_reply* event);
 /* The time and the seconds since the busy state began: 1 when a visible
  * value changed. */
-int gr_tick(gr_app *app, const struct tm *now, int busy_seconds);
-void gr_key(gr_app *app, const gui_key *key);
-void gr_pointer_button(gr_app *app, int x, int y, uint32_t button, int pressed);
-void gr_wheel(gr_app *app, int x, int y, int steps);
-void gr_draw(gr_app *app, gui_canvas *canvas);
+int gr_tick(gr_app* app, const struct tm* now, int busy_seconds);
+void gr_key(gr_app* app, const gui_key* key);
+void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed);
+void gr_wheel(gr_app* app, int x, int y, int steps);
+void gr_draw(gr_app* app, gui_canvas* canvas);
 
-int gr_filled(const gr_app *app); /* a shown password field is not empty */
+int gr_filled(const gr_app* app); /* a shown password field is not empty */
 /* The visible state as `key=value` words without names or secrets, and back. */
-void gr_describe(const gr_app *app, char *out, size_t capacity);
-int gr_restore(gr_app *app, const char *line);
+void gr_describe(const gr_app* app, char* out, size_t capacity);
+int gr_restore(gr_app* app, const char* line);
 
 #endif

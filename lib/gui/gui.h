@@ -23,155 +23,189 @@
  *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
  *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c, textinput.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted model
- * tests (tests/desktop) render the same widgets and terminal grids headless
- * and compare digests with the guest. Pixels are native-endian uint32
- * 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
+ * Everything except window.c, textinput.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted
+ * model tests (tests/desktop) render the same widgets and terminal grids headless and compare digests with the guest.
+ * Pixels are native-endian uint32 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
  * (apps/compositor) and its clients.
  */
 #ifndef OK_GUI_H
 #define OK_GUI_H
 
+#include "theme.h"
+
 #include <stddef.h>
 #include <stdint.h>
 
-#include "theme.h"
-
 #ifdef __cplusplus
-extern "C" {
+extern "C"
+{
 #endif
 
-/* ---- canvas ------------------------------------------------------------ */
+    /* ---- canvas ------------------------------------------------------------ */
 
-typedef struct gui_canvas {
-    uint32_t *pixels;
-    int width, height;
-    int stride; /* in pixels */
-    /* Clip rectangle; every drawing call stays inside it. */
-    int clip_x0, clip_y0, clip_x1, clip_y1;
-} gui_canvas;
+    typedef struct gui_canvas
+    {
+        uint32_t* pixels;
+        int width, height;
+        int stride; /* in pixels */
+        /* Clip rectangle; every drawing call stays inside it. */
+        int clip_x0, clip_y0, clip_x1, clip_y1;
+    } gui_canvas;
 
-void gui_canvas_init(gui_canvas *canvas, uint32_t *pixels, int width, int height, int stride);
-void gui_canvas_clip(gui_canvas *canvas, int x, int y, int width, int height);
-void gui_canvas_unclip(gui_canvas *canvas);
-void gui_fill(gui_canvas *canvas, int x, int y, int width, int height, uint32_t rgb);
-void gui_frame(gui_canvas *canvas, int x, int y, int width, int height, int thickness, uint32_t rgb);
-/* Blend `rgb` over the canvas with an 8-bit coverage mask at (x, y). */
-void gui_blend_mask(gui_canvas *canvas, int x, int y, const uint8_t *mask, int width, int height, int pitch,
-                    uint32_t rgb);
-/* 32-bit FNV-1a over every pixel masked to 0x00ffffff as four little-endian
- * bytes: apps/compositor/frame_digest.h, so the compositor's digest of the
- * window and the client's digest of its buffer are the same number. */
-uint32_t gui_canvas_digest(const gui_canvas *canvas);
+    void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height, int stride);
+    void gui_canvas_clip(gui_canvas* canvas, int x, int y, int width, int height);
+    void gui_canvas_unclip(gui_canvas* canvas);
+    void gui_fill(gui_canvas* canvas, int x, int y, int width, int height, uint32_t rgb);
+    void gui_frame(gui_canvas* canvas, int x, int y, int width, int height, int thickness, uint32_t rgb);
+    /* Blend `rgb` over the canvas with an 8-bit coverage mask at (x, y). */
+    void gui_blend_mask(
+        gui_canvas* canvas,
+        int x,
+        int y,
+        const uint8_t* mask,
+        int width,
+        int height,
+        int pitch,
+        uint32_t rgb
+    );
+    /* 32-bit FNV-1a over every pixel masked to 0x00ffffff as four little-endian
+     * bytes: apps/compositor/frame_digest.h, so the compositor's digest of the
+     * window and the client's digest of its buffer are the same number. */
+    uint32_t gui_canvas_digest(const gui_canvas* canvas);
 
-/* Rounded rectangles (flat, no coverage blending), a box (fill inside a
- * border of `thickness`), its hard offset shadow and a square-pen line. */
-void gui_fill_round(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t rgb);
-void gui_box(gui_canvas *canvas, int x, int y, int width, int height, int radius, uint32_t fill, uint32_t border,
-             int thickness);
-void gui_box_shadow(gui_canvas *canvas, int x, int y, int width, int height, int radius, int offset, uint32_t rgb);
-void gui_line(gui_canvas *canvas, int x0, int y0, int x1, int y1, int thickness, uint32_t rgb);
+    /* Rounded rectangles (flat, no coverage blending), a box (fill inside a
+     * border of `thickness`), its hard offset shadow and a square-pen line. */
+    void gui_fill_round(gui_canvas* canvas, int x, int y, int width, int height, int radius, uint32_t rgb);
+    void gui_box(
+        gui_canvas* canvas,
+        int x,
+        int y,
+        int width,
+        int height,
+        int radius,
+        uint32_t fill,
+        uint32_t border,
+        int thickness
+    );
+    void gui_box_shadow(gui_canvas* canvas, int x, int y, int width, int height, int radius, int offset, uint32_t rgb);
+    void gui_line(gui_canvas* canvas, int x0, int y0, int x1, int y1, int thickness, uint32_t rgb);
 
 /* ---- shapes (shape.c) -----------------------------------------------------
  * Coordinates and radii in 1/GUI_UNIT pixel, in canvas space. */
 #define GUI_UNIT 64
 #define GUI_MASK_MAX 512
-typedef struct gui_mask {
-    int x, y, width, height; /* pixels */
-    uint16_t *samples;       /* sixteen samples per pixel */
-} gui_mask;
-int gui_mask_init(gui_mask *mask, int x, int y, int width, int height);
-void gui_mask_free(gui_mask *mask);
-/* A stroke with round ends, or a disc; `set` 0 takes the disc out. */
-void gui_mask_segment(gui_mask *mask, int x0, int y0, int x1, int y1, int radius);
-void gui_mask_disc(gui_mask *mask, int x, int y, int radius, int set);
-void gui_mask_paint(gui_canvas *canvas, const gui_mask *mask, uint32_t rgb);
-void gui_disc(gui_canvas *canvas, int x, int y, int radius, uint32_t rgb);
-/* Everything below the polyline `points` (x increasing), given in a design
- * space of unit_width x unit_height stretched to the canvas. */
-void gui_ridge(gui_canvas *canvas, const int (*points)[2], int count, int unit_width, int unit_height, uint32_t rgb);
 
-/* An icon by name ("terminal", "shutdown", ...), -1: none (drawn as "app"). */
-int gui_icon_find(const char *name);
-/* The bare strokes in a square of `size` pixels, or on a paper tile. */
-void gui_icon_draw(gui_canvas *canvas, int icon, int x, int y, int size, uint32_t ink, uint32_t mark);
-void gui_icon_tile(gui_canvas *canvas, int icon, int x, int y, int size);
+    typedef struct gui_mask
+    {
+        int x, y, width, height; /* pixels */
+        uint16_t* samples;       /* sixteen samples per pixel */
+    } gui_mask;
 
-/* Visual tokens: 朱印夜墨 (theme.h, docs/design/ART_DIRECTION.md). The roles
- * the widgets use, mapped onto the shared tokens. */
-enum {
-    GUI_CANVAS_BG = OK_THEME_PAPER,       /* window body */
-    GUI_SURFACE = OK_THEME_PAPER_HI,      /* text areas, inputs, lists */
-    GUI_TEXT = OK_THEME_TEXT,
-    GUI_TEXT_SECONDARY = OK_THEME_MUTED,
-    GUI_ACCENT = OK_THEME_CINNABAR,       /* focus, caret, primary */
-    GUI_SELECTED_BG = OK_THEME_AGED,      /* selection without focus */
-    GUI_BORDER = OK_THEME_INK,            /* control borders */
-    GUI_SEPARATOR = OK_THEME_AGED_LINE,
-};
+    int gui_mask_init(gui_mask* mask, int x, int y, int width, int height);
+    void gui_mask_free(gui_mask* mask);
+    /* A stroke with round ends, or a disc; `set` 0 takes the disc out. */
+    void gui_mask_segment(gui_mask* mask, int x0, int y0, int x1, int y1, int radius);
+    void gui_mask_disc(gui_mask* mask, int x, int y, int radius, int set);
+    void gui_mask_paint(gui_canvas* canvas, const gui_mask* mask, uint32_t rgb);
+    void gui_disc(gui_canvas* canvas, int x, int y, int radius, uint32_t rgb);
+    /* Everything below the polyline `points` (x increasing), given in a design
+     * space of unit_width x unit_height stretched to the canvas. */
+    void gui_ridge(
+        gui_canvas* canvas,
+        const int (*points)[2],
+        int count,
+        int unit_width,
+        int unit_height,
+        uint32_t rgb
+    );
 
-/* ---- UTF-8 and cell widths ---------------------------------------------- */
+    /* An icon by name ("terminal", "shutdown", ...), -1: none (drawn as "app"). */
+    int gui_icon_find(const char* name);
+    /* The bare strokes in a square of `size` pixels, or on a paper tile. */
+    void gui_icon_draw(gui_canvas* canvas, int icon, int x, int y, int size, uint32_t ink, uint32_t mark);
+    void gui_icon_tile(gui_canvas* canvas, int icon, int x, int y, int size);
+
+    /* Visual tokens: 朱印夜墨 (theme.h, docs/design/ART_DIRECTION.md). The roles
+     * the widgets use, mapped onto the shared tokens. */
+    enum
+    {
+        GUI_CANVAS_BG = OK_THEME_PAPER,  /* window body */
+        GUI_SURFACE = OK_THEME_PAPER_HI, /* text areas, inputs, lists */
+        GUI_TEXT = OK_THEME_TEXT,
+        GUI_TEXT_SECONDARY = OK_THEME_MUTED,
+        GUI_ACCENT = OK_THEME_CINNABAR,  /* focus, caret, primary */
+        GUI_SELECTED_BG = OK_THEME_AGED, /* selection without focus */
+        GUI_BORDER = OK_THEME_INK,       /* control borders */
+        GUI_SEPARATOR = OK_THEME_AGED_LINE,
+    };
+
+    /* ---- UTF-8 and cell widths ---------------------------------------------- */
 
 #define GUI_REPLACEMENT 0xfffdu
 
-/* Incremental decoder: feed bytes; returns 1 with *codepoint set when a
- * scalar value completes, 0 while incomplete. Malformed input yields
- * U+FFFD per maximal subpart (Unicode 15, 3.9) and resynchronises. */
-typedef struct gui_utf8 {
-    uint32_t value;
-    uint8_t need, seen, lower, upper;
-} gui_utf8;
+    /* Incremental decoder: feed bytes; returns 1 with *codepoint set when a
+     * scalar value completes, 0 while incomplete. Malformed input yields
+     * U+FFFD per maximal subpart (Unicode 15, 3.9) and resynchronises. */
+    typedef struct gui_utf8
+    {
+        uint32_t value;
+        uint8_t need, seen, lower, upper;
+    } gui_utf8;
 
-void gui_utf8_reset(gui_utf8 *state);
-/* Returns the number of code points produced into out[0..1] (0, 1 or 2: a
- * malformed sequence interrupted by a new lead byte yields U+FFFD and the
- * byte is reconsidered). */
-int gui_utf8_feed(gui_utf8 *state, uint8_t byte, uint32_t out[2]);
-/* Decode one scalar from s[0..length); returns bytes consumed (>= 1). */
-size_t gui_utf8_next(const char *s, size_t length, uint32_t *codepoint);
-/* Encode; returns 1..4 bytes written (out must hold 4). */
-int gui_utf8_encode(uint32_t codepoint, char out[4]);
-/* Number of terminal cells: 0 for combining and other zero-width code
- * points, 2 for East Asian Wide and Fullwidth (Unicode 15.1
- * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
-int gui_wcwidth(uint32_t codepoint);
+    void gui_utf8_reset(gui_utf8* state);
+    /* Returns the number of code points produced into out[0..1] (0, 1 or 2: a
+     * malformed sequence interrupted by a new lead byte yields U+FFFD and the
+     * byte is reconsidered). */
+    int gui_utf8_feed(gui_utf8* state, uint8_t byte, uint32_t out[2]);
+    /* Decode one scalar from s[0..length); returns bytes consumed (>= 1). */
+    size_t gui_utf8_next(const char* s, size_t length, uint32_t* codepoint);
+    /* Encode; returns 1..4 bytes written (out must hold 4). */
+    int gui_utf8_encode(uint32_t codepoint, char out[4]);
+    /* Number of terminal cells: 0 for combining and other zero-width code
+     * points, 2 for East Asian Wide and Fullwidth (Unicode 15.1
+     * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
+    int gui_wcwidth(uint32_t codepoint);
 
-/* Clusters: what a user sees as one character (a letter with its marks, a
- * joined emoji, a flag). The caret, selections and deletion move by them.
- * The next boundary after `offset`, the boundary at or before it, and the
- * one before it. */
-size_t gui_cluster_next(const char *text, size_t length, size_t offset);
-size_t gui_cluster_floor(const char *text, size_t length, size_t offset);
-size_t gui_cluster_previous(const char *text, size_t length, size_t offset);
-/* The word a double click at `offset` selects: a run of one class (letters
- * and digits, ideographs, kana, punctuation, blanks) within its line. */
-void gui_word_at(const char *text, size_t length, size_t offset, size_t *from, size_t *to);
-int gui_same_word(uint32_t first, uint32_t second);
-/* Text from outside made fit for a document, malloc'd and NUL-terminated:
- * valid UTF-8 (U+FFFD for the rest), LF line ends, no controls but tab;
- * with `single_line` line ends and tabs become blanks. */
-char *gui_clean_text(const char *text, size_t length, int single_line, size_t *out_length);
+    /* Clusters: what a user sees as one character (a letter with its marks, a
+     * joined emoji, a flag). The caret, selections and deletion move by them.
+     * The next boundary after `offset`, the boundary at or before it, and the
+     * one before it. */
+    size_t gui_cluster_next(const char* text, size_t length, size_t offset);
+    size_t gui_cluster_floor(const char* text, size_t length, size_t offset);
+    size_t gui_cluster_previous(const char* text, size_t length, size_t offset);
+    /* The word a double click at `offset` selects: a run of one class (letters
+     * and digits, ideographs, kana, punctuation, blanks) within its line. */
+    void gui_word_at(const char* text, size_t length, size_t offset, size_t* from, size_t* to);
+    int gui_same_word(uint32_t first, uint32_t second);
+    /* Text from outside made fit for a document, malloc'd and NUL-terminated:
+     * valid UTF-8 (U+FFFD for the rest), LF line ends, no controls but tab;
+     * with `single_line` line ends and tabs become blanks. */
+    char* gui_clean_text(const char* text, size_t length, int single_line, size_t* out_length);
 
-/* ---- fonts and text ----------------------------------------------------- */
+    /* ---- fonts and text ----------------------------------------------------- */
 
-typedef struct gui_fontset gui_fontset;
+    typedef struct gui_fontset gui_fontset;
 
-/* Open fonts from files, first match wins per code point (fallback order).
- * `pixel_size` is the em size in pixels. Returns NULL and sets errno. */
-gui_fontset *gui_fontset_open(const char *const *paths, int count, int pixel_size);
-/* The same from memory blobs the caller keeps alive (hosted tests). */
-gui_fontset *gui_fontset_open_memory(const unsigned char *const *data, const size_t *sizes, int count,
-                                     int pixel_size);
-void gui_fontset_close(gui_fontset *fonts);
-int gui_fontset_ascent(const gui_fontset *fonts);  /* pixels above the baseline */
-int gui_fontset_descent(const gui_fontset *fonts); /* pixels below the baseline */
-int gui_fontset_line_height(const gui_fontset *fonts);
-/* Advance of a code point at its nominal glyph, in pixels (rounded). */
-int gui_fontset_advance(gui_fontset *fonts, uint32_t codepoint);
-/* Which font of the set covers the code point (-1: none, drawn as a box). */
-int gui_fontset_cover(const gui_fontset *fonts, uint32_t codepoint);
-/* Glyph cache statistics. */
-void gui_fontset_stats(const gui_fontset *fonts, unsigned *glyphs, unsigned *misses);
+    /* Open fonts from files, first match wins per code point (fallback order).
+     * `pixel_size` is the em size in pixels. Returns NULL and sets errno. */
+    gui_fontset* gui_fontset_open(const char* const* paths, int count, int pixel_size);
+    /* The same from memory blobs the caller keeps alive (hosted tests). */
+    gui_fontset* gui_fontset_open_memory(
+        const unsigned char* const* data,
+        const size_t* sizes,
+        int count,
+        int pixel_size
+    );
+    void gui_fontset_close(gui_fontset* fonts);
+    int gui_fontset_ascent(const gui_fontset* fonts);  /* pixels above the baseline */
+    int gui_fontset_descent(const gui_fontset* fonts); /* pixels below the baseline */
+    int gui_fontset_line_height(const gui_fontset* fonts);
+    /* Advance of a code point at its nominal glyph, in pixels (rounded). */
+    int gui_fontset_advance(gui_fontset* fonts, uint32_t codepoint);
+    /* Which font of the set covers the code point (-1: none, drawn as a box). */
+    int gui_fontset_cover(const gui_fontset* fonts, uint32_t codepoint);
+    /* Glyph cache statistics. */
+    void gui_fontset_stats(const gui_fontset* fonts, unsigned* glyphs, unsigned* misses);
 
 /* The distribution's font set (tools/build_desktop.py stages the subsets):
  * the UI face, then the monospaced CJK face as its fallback; the terminal
@@ -180,320 +214,430 @@ void gui_fontset_stats(const gui_fontset *fonts, unsigned *glyphs, unsigned *mis
 #define GUI_FONT_DIR "/usr/share/fonts/okgui"
 #define GUI_FONT_UI "NotoSans-Regular-subset.ttf"
 #define GUI_FONT_MONO "NotoSansMonoCJKsc-subset.otf"
-gui_fontset *gui_open_ui_fonts(const char *directory, int pixel_size);
-gui_fontset *gui_open_mono_fonts(const char *directory, int pixel_size);
-/* The UI faces emboldened (titles, primary buttons): FreeType outline
- * emboldening, since no bold or serif face ships. */
-gui_fontset *gui_open_bold_fonts(const char *directory, int pixel_size);
-/* The same faces read once for several sizes; the sets borrow the data, so
- * free it after closing them. */
-typedef struct gui_font_data gui_font_data;
-enum gui_face { GUI_FACE_UI, GUI_FACE_BOLD, GUI_FACE_MONO };
-gui_font_data *gui_font_data_load(const char *directory);
-void gui_font_data_free(gui_font_data *data);
-gui_fontset *gui_font_data_open(const gui_font_data *data, enum gui_face face, int pixel_size);
-int gui_fontset_size(const gui_fontset *fonts); /* the em size in pixels */
-/* Emboldening strength in 26.6 pixels (0: none); flushes the glyph cache. */
-void gui_fontset_set_embolden(gui_fontset *fonts, int strength);
+    gui_fontset* gui_open_ui_fonts(const char* directory, int pixel_size);
+    gui_fontset* gui_open_mono_fonts(const char* directory, int pixel_size);
+    /* The UI faces emboldened (titles, primary buttons): FreeType outline
+     * emboldening, since no bold or serif face ships. */
+    gui_fontset* gui_open_bold_fonts(const char* directory, int pixel_size);
+    /* The same faces read once for several sizes; the sets borrow the data, so
+     * free it after closing them. */
+    typedef struct gui_font_data gui_font_data;
 
-/* Shaped text: a UTF-8 string split into runs by font coverage, each run
- * shaped by HarfBuzz. Positions are in 26.6 fixed point from the origin. */
-typedef struct gui_glyph {
-    uint16_t font;
-    uint32_t id;
-    int32_t x, y;      /* pen position + offsets, 26.6 */
-    int32_t pen;       /* pen position before the glyph, 26.6 */
-    uint32_t cluster;  /* byte offset of the cluster in the string */
-} gui_glyph;
+    enum gui_face
+    {
+        GUI_FACE_UI,
+        GUI_FACE_BOLD,
+        GUI_FACE_MONO
+    };
 
-typedef struct gui_shaped {
-    gui_glyph *glyphs;
-    size_t count, capacity;
-    int32_t width; /* total advance, 26.6 */
-} gui_shaped;
+    gui_font_data* gui_font_data_load(const char* directory);
+    void gui_font_data_free(gui_font_data* data);
+    gui_fontset* gui_font_data_open(const gui_font_data* data, enum gui_face face, int pixel_size);
+    int gui_fontset_size(const gui_fontset* fonts); /* the em size in pixels */
+    /* Emboldening strength in 26.6 pixels (0: none); flushes the glyph cache. */
+    void gui_fontset_set_embolden(gui_fontset* fonts, int strength);
 
-int gui_shape(gui_fontset *fonts, const char *utf8, size_t length, gui_shaped *out);
-void gui_shaped_free(gui_shaped *shaped);
-/* Pixel width of a shaped string (rounded up). */
-int gui_text_width(gui_fontset *fonts, const char *utf8, size_t length);
-/* Draw shaped text with its baseline at y; returns the pen advance in
- * pixels. */
-int gui_draw_text(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, const char *utf8, size_t length,
-                  uint32_t rgb);
-/* X position (pixels from the string start) of the caret before byte
- * offset `offset`, using cluster boundaries. */
-int gui_text_caret_x(gui_fontset *fonts, const char *utf8, size_t length, size_t offset);
-/* Byte offset of the cluster boundary nearest to pixel x. */
-size_t gui_text_offset_at(gui_fontset *fonts, const char *utf8, size_t length, int x);
-/* gui_draw_text of a string whose bytes [from, to) are selected: the
- * selection's box is `height` high from `top`, ink with paper text with the
- * focus, aged without (as a list's). `newline` extends it past the end of
- * the text, for a selected line end. */
-void gui_draw_selected_text(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int top, int height,
-                            const char *utf8, size_t length, size_t from, size_t to, int focused, int newline);
-/* Draw one code point's nominal glyph (HarfBuzz cmap lookup, no shaping)
- * centred in a box of `box_width` pixels; for terminal cells. */
-void gui_draw_codepoint(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int box_width,
-                        uint32_t codepoint, uint32_t rgb);
+    /* Shaped text: a UTF-8 string split into runs by font coverage, each run
+     * shaped by HarfBuzz. Positions are in 26.6 fixed point from the origin. */
+    typedef struct gui_glyph
+    {
+        uint16_t font;
+        uint32_t id;
+        int32_t x, y;     /* pen position + offsets, 26.6 */
+        int32_t pen;      /* pen position before the glyph, 26.6 */
+        uint32_t cluster; /* byte offset of the cluster in the string */
+    } gui_glyph;
 
-/* ---- keys ---------------------------------------------------------------- */
+    typedef struct gui_shaped
+    {
+        gui_glyph* glyphs;
+        size_t count, capacity;
+        int32_t width; /* total advance, 26.6 */
+    } gui_shaped;
 
-enum gui_keysym {
-    GUI_KEY_NONE = 0,
-    GUI_KEY_CHAR,      /* utf8 holds the text */
-    GUI_KEY_ENTER,
-    GUI_KEY_BACKSPACE,
-    GUI_KEY_TAB,
-    GUI_KEY_ESCAPE,
-    GUI_KEY_LEFT,
-    GUI_KEY_RIGHT,
-    GUI_KEY_UP,
-    GUI_KEY_DOWN,
-    GUI_KEY_HOME,
-    GUI_KEY_END,
-    GUI_KEY_PAGE_UP,
-    GUI_KEY_PAGE_DOWN,
-    GUI_KEY_INSERT,
-    GUI_KEY_DELETE,
-    GUI_KEY_F1, GUI_KEY_F2, GUI_KEY_F3, GUI_KEY_F4, GUI_KEY_F5, GUI_KEY_F6,
-    GUI_KEY_F7, GUI_KEY_F8, GUI_KEY_F9, GUI_KEY_F10, GUI_KEY_F11, GUI_KEY_F12,
-    GUI_KEY_MODIFIER,  /* shift, control, alt, caps lock themselves */
-};
+    int gui_shape(gui_fontset* fonts, const char* utf8, size_t length, gui_shaped* out);
+    void gui_shaped_free(gui_shaped* shaped);
+    /* Pixel width of a shaped string (rounded up). */
+    int gui_text_width(gui_fontset* fonts, const char* utf8, size_t length);
+    /* Draw shaped text with its baseline at y; returns the pen advance in
+     * pixels. */
+    int gui_draw_text(
+        gui_canvas* canvas,
+        gui_fontset* fonts,
+        int x,
+        int baseline,
+        const char* utf8,
+        size_t length,
+        uint32_t rgb
+    );
+    /* X position (pixels from the string start) of the caret before byte
+     * offset `offset`, using cluster boundaries. */
+    int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t offset);
+    /* Byte offset of the cluster boundary nearest to pixel x. */
+    size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, int x);
+    /* gui_draw_text of a string whose bytes [from, to) are selected: the
+     * selection's box is `height` high from `top`, ink with paper text with the
+     * focus, aged without (as a list's). `newline` extends it past the end of
+     * the text, for a selected line end. */
+    void gui_draw_selected_text(
+        gui_canvas* canvas,
+        gui_fontset* fonts,
+        int x,
+        int baseline,
+        int top,
+        int height,
+        const char* utf8,
+        size_t length,
+        size_t from,
+        size_t to,
+        int focused,
+        int newline
+    );
+    /* Draw one code point's nominal glyph (HarfBuzz cmap lookup, no shaping)
+     * centred in a box of `box_width` pixels; for terminal cells. */
+    void gui_draw_codepoint(
+        gui_canvas* canvas,
+        gui_fontset* fonts,
+        int x,
+        int baseline,
+        int box_width,
+        uint32_t codepoint,
+        uint32_t rgb
+    );
 
-enum {
-    GUI_MOD_SHIFT = 1u,
-    GUI_MOD_CAPS = 2u,
-    GUI_MOD_CTRL = 4u,
-    GUI_MOD_ALT = 8u,
-};
+    /* ---- keys ---------------------------------------------------------------- */
 
-typedef struct gui_key {
-    uint32_t code;    /* evdev key code */
-    uint32_t mods;    /* GUI_MOD_* at the time of the press */
-    int sym;          /* enum gui_keysym */
-    char utf8[8];     /* NUL-terminated text for GUI_KEY_CHAR */
-    int pressed;      /* 0 released, 1 pressed, 2 repeated (as evdev) */
-} gui_key;
+    enum gui_keysym
+    {
+        GUI_KEY_NONE = 0,
+        GUI_KEY_CHAR, /* utf8 holds the text */
+        GUI_KEY_ENTER,
+        GUI_KEY_BACKSPACE,
+        GUI_KEY_TAB,
+        GUI_KEY_ESCAPE,
+        GUI_KEY_LEFT,
+        GUI_KEY_RIGHT,
+        GUI_KEY_UP,
+        GUI_KEY_DOWN,
+        GUI_KEY_HOME,
+        GUI_KEY_END,
+        GUI_KEY_PAGE_UP,
+        GUI_KEY_PAGE_DOWN,
+        GUI_KEY_INSERT,
+        GUI_KEY_DELETE,
+        GUI_KEY_F1,
+        GUI_KEY_F2,
+        GUI_KEY_F3,
+        GUI_KEY_F4,
+        GUI_KEY_F5,
+        GUI_KEY_F6,
+        GUI_KEY_F7,
+        GUI_KEY_F8,
+        GUI_KEY_F9,
+        GUI_KEY_F10,
+        GUI_KEY_F11,
+        GUI_KEY_F12,
+        GUI_KEY_MODIFIER, /* shift, control, alt, caps lock themselves */
+    };
 
-/* Translate an evdev key code with the built-in US layout. `mods` is the
- * XKB default modifier mask the compositor sends (shift 1, lock 2, control
- * 4, mod1 8). */
-void gui_key_translate(uint32_t code, uint32_t mods, int pressed, gui_key *out);
-/* Track modifiers from key events when the compositor sends no modifier
- * event for them; returns the updated mask. */
-uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
+    enum
+    {
+        GUI_MOD_SHIFT = 1u,
+        GUI_MOD_CAPS = 2u,
+        GUI_MOD_CTRL = 4u,
+        GUI_MOD_ALT = 8u,
+    };
 
-/* Key repeat (repeat.c): times are monotonic milliseconds. */
-typedef struct gui_repeat {
-    int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
-    int held;
-    uint32_t code;
-    uint64_t due;
-} gui_repeat;
-void gui_repeat_configure(gui_repeat *repeat, int rate, int delay);
-void gui_repeat_key(gui_repeat *repeat, const gui_key *key, uint64_t now);
-void gui_repeat_stop(gui_repeat *repeat);
-/* The wait for the next repetition, -1: none. */
-int gui_repeat_timeout(const gui_repeat *repeat, uint64_t now);
-/* 1 and the repeated press in *key when it is due. */
-int gui_repeat_fire(gui_repeat *repeat, uint32_t mods, uint64_t now, gui_key *key);
+    typedef struct gui_key
+    {
+        uint32_t code; /* evdev key code */
+        uint32_t mods; /* GUI_MOD_* at the time of the press */
+        int sym;       /* enum gui_keysym */
+        char utf8[8];  /* NUL-terminated text for GUI_KEY_CHAR */
+        int pressed;   /* 0 released, 1 pressed, 2 repeated (as evdev) */
+    } gui_key;
+
+    /* Translate an evdev key code with the built-in US layout. `mods` is the
+     * XKB default modifier mask the compositor sends (shift 1, lock 2, control
+     * 4, mod1 8). */
+    void gui_key_translate(uint32_t code, uint32_t mods, int pressed, gui_key* out);
+    /* Track modifiers from key events when the compositor sends no modifier
+     * event for them; returns the updated mask. */
+    uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
+
+    /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    typedef struct gui_repeat
+    {
+        int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
+        int held;
+        uint32_t code;
+        uint64_t due;
+    } gui_repeat;
+
+    void gui_repeat_configure(gui_repeat* repeat, int rate, int delay);
+    void gui_repeat_key(gui_repeat* repeat, const gui_key* key, uint64_t now);
+    void gui_repeat_stop(gui_repeat* repeat);
+    /* The wait for the next repetition, -1: none. */
+    int gui_repeat_timeout(const gui_repeat* repeat, uint64_t now);
+    /* 1 and the repeated press in *key when it is due. */
+    int gui_repeat_fire(gui_repeat* repeat, uint32_t mods, uint64_t now, gui_key* key);
 
 /* Secrets (secret.c). */
 #define GUI_SECRET_MAX 128u
-typedef struct gui_secret {
-    char bytes[GUI_SECRET_MAX];
-    size_t length;
-} gui_secret;
-void gui_wipe(void *data, size_t length); /* clear; never optimised away */
-void gui_secret_clear(gui_secret *secret);
-int gui_secret_equal(const gui_secret *a, const gui_secret *b);
-int gui_secret_key(gui_secret *secret, const gui_key *key);
 
-/* The editing shortcuts every text field shares: Ctrl+A/C/X/V/Z/Y,
- * Ctrl+Shift+Z, Ctrl+Insert, Shift+Insert, Shift+Delete. */
-enum gui_edit { GUI_EDIT_NONE, GUI_EDIT_ALL, GUI_EDIT_COPY, GUI_EDIT_CUT, GUI_EDIT_PASTE, GUI_EDIT_UNDO, GUI_EDIT_REDO };
-int gui_edit_command(const gui_key *key);
+    typedef struct gui_secret
+    {
+        char bytes[GUI_SECRET_MAX];
+        size_t length;
+    } gui_secret;
 
-/* ---- input methods (preedit.c, textinput.c) ------------------------------ */
+    void gui_wipe(void* data, size_t length); /* clear; never optimised away */
+    void gui_secret_clear(gui_secret* secret);
+    int gui_secret_equal(const gui_secret* a, const gui_secret* b);
+    int gui_secret_key(gui_secret* secret, const gui_key* key);
 
-/* What an input method does to the focused field, in this order: the old
- * preedit goes, `before` and `after` bytes around the caret are deleted,
- * `commit` is inserted, `preedit` is shown at the caret with its own caret
- * at `begin` (-1: hidden). */
-typedef struct gui_text_edit {
-    const char *commit, *preedit; /* "" for none */
-    size_t commit_length, preedit_length;
-    int begin, end;
-    unsigned before, after;
-} gui_text_edit;
+    /* The editing shortcuts every text field shares: Ctrl+A/C/X/V/Z/Y,
+     * Ctrl+Shift+Z, Ctrl+Insert, Shift+Insert, Shift+Delete. */
+    enum gui_edit
+    {
+        GUI_EDIT_NONE,
+        GUI_EDIT_ALL,
+        GUI_EDIT_COPY,
+        GUI_EDIT_CUT,
+        GUI_EDIT_PASTE,
+        GUI_EDIT_UNDO,
+        GUI_EDIT_REDO
+    };
 
-/* What it may know of the field: the text (NULL: not told) with the caret
- * and the selection's other end, and the caret's place in the window. The
- * place is the preedit's start, so that a candidate window stays put. */
-typedef struct gui_text_state {
-    const char *text;
-    size_t length, caret, mark;
-    int x, y, width, height;
-    int terminal;   /* a terminal: no prose */
-    unsigned field; /* a new number: another field, or this one started over */
-} gui_text_state;
+    int gui_edit_command(const gui_key* key);
 
-typedef struct gui_preedit {
-    char text[512];
-    size_t length;
-    int begin, end;
-} gui_preedit;
+    /* ---- input methods (preedit.c, textinput.c) ------------------------------ */
 
-void gui_preedit_set(gui_preedit *preedit, const gui_text_edit *edit);
-/* The line shown: `text` with the preedit at `caret`; malloc'd. */
-char *gui_preedit_splice(const gui_preedit *preedit, const char *text, size_t length, size_t caret);
-/* Underlines the preedit in that line, drawn at `x`; returns the x of the
- * caret in the line, -1: hidden. */
-int gui_preedit_draw(const gui_preedit *preedit, gui_canvas *canvas, gui_fontset *fonts, int x, int top, int height,
-                     const char *joined, size_t length, size_t caret);
+    /* What an input method does to the focused field, in this order: the old
+     * preedit goes, `before` and `after` bytes around the caret are deleted,
+     * `commit` is inserted, `preedit` is shown at the caret with its own caret
+     * at `begin` (-1: hidden). */
+    typedef struct gui_text_edit
+    {
+        const char *commit, *preedit; /* "" for none */
+        size_t commit_length, preedit_length;
+        int begin, end;
+        unsigned before, after;
+    } gui_text_edit;
 
-/* ---- widgets ------------------------------------------------------------ */
+    /* What it may know of the field: the text (NULL: not told) with the caret
+     * and the selection's other end, and the caret's place in the window. The
+     * place is the preedit's start, so that a candidate window stays put. */
+    typedef struct gui_text_state
+    {
+        const char* text;
+        size_t length, caret, mark;
+        int x, y, width, height;
+        int terminal;   /* a terminal: no prose */
+        unsigned field; /* a new number: another field, or this one started over */
+    } gui_text_state;
 
-enum gui_widget_kind {
-    GUI_LABEL,
-    GUI_BUTTON,
-    GUI_ENTRY,
-    GUI_LIST,
-    GUI_SCROLL,
-    GUI_MENU,
-    GUI_SEGMENTED, /* a segmented toggle: items, one selected */
-    GUI_SECRET,    /* a password field: dots, no selection, no input method */
-};
+    typedef struct gui_preedit
+    {
+        char text[512];
+        size_t length;
+        int begin, end;
+    } gui_preedit;
 
-typedef struct gui_widget gui_widget;
-typedef struct gui_ui gui_ui;
+    void gui_preedit_set(gui_preedit* preedit, const gui_text_edit* edit);
+    /* The line shown: `text` with the preedit at `caret`; malloc'd. */
+    char* gui_preedit_splice(const gui_preedit* preedit, const char* text, size_t length, size_t caret);
+    /* Underlines the preedit in that line, drawn at `x`; returns the x of the
+     * caret in the line, -1: hidden. */
+    int gui_preedit_draw(
+        const gui_preedit* preedit,
+        gui_canvas* canvas,
+        gui_fontset* fonts,
+        int x,
+        int top,
+        int height,
+        const char* joined,
+        size_t length,
+        size_t caret
+    );
 
-typedef void (*gui_action)(gui_widget *widget, int index, void *user);
+    /* ---- widgets ------------------------------------------------------------ */
 
-/* The clipboard as the widgets use it (gui_window_clipboard connects a
- * window's; NULL functions: none). paste() only asks: the text arrives later
- * through gui_ui_paste, in the widget that asked. */
-typedef struct gui_clipboard {
-    void (*copy)(void *context, const char *text, size_t length);
-    void (*paste)(void *context);
-    void *context;
-} gui_clipboard;
+    enum gui_widget_kind
+    {
+        GUI_LABEL,
+        GUI_BUTTON,
+        GUI_ENTRY,
+        GUI_LIST,
+        GUI_SCROLL,
+        GUI_MENU,
+        GUI_SEGMENTED, /* a segmented toggle: items, one selected */
+        GUI_SECRET,    /* a password field: dots, no selection, no input method */
+    };
+
+    typedef struct gui_widget gui_widget;
+    typedef struct gui_ui gui_ui;
+
+    typedef void (*gui_action)(gui_widget* widget, int index, void* user);
+
+    /* The clipboard as the widgets use it (gui_window_clipboard connects a
+     * window's; NULL functions: none). paste() only asks: the text arrives later
+     * through gui_ui_paste, in the widget that asked. */
+    typedef struct gui_clipboard
+    {
+        void (*copy)(void* context, const char* text, size_t length);
+        void (*paste)(void* context);
+        void* context;
+    } gui_clipboard;
 
 /* The longest text a GUI_ENTRY takes, in bytes. */
 #define GUI_ENTRY_LIMIT 4096
 
-struct gui_widget {
-    enum gui_widget_kind kind;
-    int x, y, width, height;
-    int focusable, visible;
-    gui_ui *ui;
-    gui_action action; /* button press, entry Enter, list activate, menu item */
-    void *user;
-    char *text;        /* label/button caption; entry contents (UTF-8) */
-    size_t length, capacity;
-    size_t caret;      /* entry: byte offset */
-    size_t mark;       /* entry: the selection's other end, when `marked` */
-    int marked;
-    int scroll_x;      /* entry: horizontal scroll in pixels */
-    /* list and menu */
-    char **items;
-    int item_count, item_capacity, selected, top;
-    int pressed;
-    int primary;       /* button: the primary action (cinnabar) */
-    int dark;          /* button: on ink (dai, paper text) */
-    int icon;          /* button: an icon before the caption (its index + 1), 0: none */
-    int disabled;      /* drawn muted, takes no input */
-    gui_secret *password; /* password field: the caller's storage */
-    /* scroll view: content height and offset; the child draws through
-     * `draw_content` in content coordinates. */
-    int content_height, offset;
-    void (*draw_content)(gui_widget *scroll, gui_canvas *canvas, int origin_x, int origin_y, void *user);
-    /* scroll view: keys for the content (return 1 when consumed) and a
-     * click at content coordinates. */
-    int (*content_key)(gui_widget *scroll, const gui_key *key, void *user);
-    void (*content_click)(gui_widget *scroll, int x, int y, void *user);
-    /* scroll view: the pointer moved with the button held since a click
-     * (`clicks` counts the press: 2 for a double click), also outside it. */
-    void (*content_drag)(gui_widget *scroll, int x, int y, void *user);
-    int clicks;
-    /* scroll view: pasted text, as it came (gui_clean_text it). */
-    void (*content_paste)(gui_widget *scroll, const char *text, size_t length, void *user);
-    /* scroll view: its text for an input method, the caret in content
-     * coordinates, and an edit (the ui keeps the preedit). */
-    void (*content_text_state)(gui_widget *scroll, gui_text_state *out, void *user);
-    void (*content_text_edit)(gui_widget *scroll, const gui_text_edit *edit, void *user);
-    /* menu: the button that opens it */
-    gui_widget *anchor;
-};
+    struct gui_widget
+    {
+        enum gui_widget_kind kind;
+        int x, y, width, height;
+        int focusable, visible;
+        gui_ui* ui;
+        gui_action action; /* button press, entry Enter, list activate, menu item */
+        void* user;
+        char* text; /* label/button caption; entry contents (UTF-8) */
+        size_t length, capacity;
+        size_t caret; /* entry: byte offset */
+        size_t mark;  /* entry: the selection's other end, when `marked` */
+        int marked;
+        int scroll_x; /* entry: horizontal scroll in pixels */
+        /* list and menu */
+        char** items;
+        int item_count, item_capacity, selected, top;
+        int pressed;
+        int primary;          /* button: the primary action (cinnabar) */
+        int dark;             /* button: on ink (dai, paper text) */
+        int icon;             /* button: an icon before the caption (its index + 1), 0: none */
+        int disabled;         /* drawn muted, takes no input */
+        gui_secret* password; /* password field: the caller's storage */
+        /* scroll view: content height and offset; the child draws through
+         * `draw_content` in content coordinates. */
+        int content_height, offset;
+        void (*draw_content)(gui_widget* scroll, gui_canvas* canvas, int origin_x, int origin_y, void* user);
+        /* scroll view: keys for the content (return 1 when consumed) and a
+         * click at content coordinates. */
+        int (*content_key)(gui_widget* scroll, const gui_key* key, void* user);
+        void (*content_click)(gui_widget* scroll, int x, int y, void* user);
+        /* scroll view: the pointer moved with the button held since a click
+         * (`clicks` counts the press: 2 for a double click), also outside it. */
+        void (*content_drag)(gui_widget* scroll, int x, int y, void* user);
+        int clicks;
+        /* scroll view: pasted text, as it came (gui_clean_text it). */
+        void (*content_paste)(gui_widget* scroll, const char* text, size_t length, void* user);
+        /* scroll view: its text for an input method, the caret in content
+         * coordinates, and an edit (the ui keeps the preedit). */
+        void (*content_text_state)(gui_widget* scroll, gui_text_state* out, void* user);
+        void (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user);
+        /* menu: the button that opens it */
+        gui_widget* anchor;
+    };
 
 #define GUI_MAX_WIDGETS 32
 
-struct gui_ui {
-    gui_fontset *fonts;
-    gui_fontset *bold; /* optional: primary buttons, the selected segment */
-    gui_widget widgets[GUI_MAX_WIDGETS];
-    int count;
-    int focus;       /* index or -1 */
-    int menu_open;   /* index of the open menu or -1 */
-    int dirty;
-    int pointer_x, pointer_y;
-    gui_clipboard clipboard;
-    int drag;         /* index of the widget a held button selects in, or -1 */
-    int paste_target; /* index of the widget that asked for the clipboard, or -1 */
-    gui_preedit preedit; /* of the focused field */
-    unsigned text_field; /* gui_text_state.field */
-};
+    struct gui_ui
+    {
+        gui_fontset* fonts;
+        gui_fontset* bold; /* optional: primary buttons, the selected segment */
+        gui_widget widgets[GUI_MAX_WIDGETS];
+        int count;
+        int focus;     /* index or -1 */
+        int menu_open; /* index of the open menu or -1 */
+        int dirty;
+        int pointer_x, pointer_y;
+        gui_clipboard clipboard;
+        int drag;            /* index of the widget a held button selects in, or -1 */
+        int paste_target;    /* index of the widget that asked for the clipboard, or -1 */
+        gui_preedit preedit; /* of the focused field */
+        unsigned text_field; /* gui_text_state.field */
+    };
 
-void gui_ui_init(gui_ui *ui, gui_fontset *fonts);
-void gui_ui_free(gui_ui *ui);
-gui_widget *gui_label(gui_ui *ui, int x, int y, int width, int height, const char *text);
-gui_widget *gui_button(gui_ui *ui, int x, int y, int width, int height, const char *text, gui_action action,
-                       void *user);
-gui_widget *gui_entry(gui_ui *ui, int x, int y, int width, int height, const char *text, gui_action action,
-                      void *user);
-/* A password field over the caller's `secret`; Enter calls the action. */
-gui_widget *gui_secret_field(gui_ui *ui, int x, int y, int width, int height, gui_secret *secret, gui_action action,
-                             void *user);
-gui_widget *gui_list(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
-gui_widget *gui_scroll(gui_ui *ui, int x, int y, int width, int height,
-                       void (*draw_content)(gui_widget *, gui_canvas *, int, int, void *), void *user);
-/* A segmented toggle (add items with gui_list_add; `selected` is the
- * choice): Left/Right or a click choose and call the action at once. */
-gui_widget *gui_segmented(gui_ui *ui, int x, int y, int width, int height, gui_action action, void *user);
-/* A menu drawn inside the window below its anchor button (the compositor
- * refuses xdg_popup); the anchor opens and closes it. */
-gui_widget *gui_menu(gui_ui *ui, gui_widget *anchor, gui_action action, void *user);
+    void gui_ui_init(gui_ui* ui, gui_fontset* fonts);
+    void gui_ui_free(gui_ui* ui);
+    gui_widget* gui_label(gui_ui* ui, int x, int y, int width, int height, const char* text);
+    gui_widget* gui_button(
+        gui_ui* ui,
+        int x,
+        int y,
+        int width,
+        int height,
+        const char* text,
+        gui_action action,
+        void* user
+    );
+    gui_widget* gui_entry(
+        gui_ui* ui,
+        int x,
+        int y,
+        int width,
+        int height,
+        const char* text,
+        gui_action action,
+        void* user
+    );
+    /* A password field over the caller's `secret`; Enter calls the action. */
+    gui_widget* gui_secret_field(
+        gui_ui* ui,
+        int x,
+        int y,
+        int width,
+        int height,
+        gui_secret* secret,
+        gui_action action,
+        void* user
+    );
+    gui_widget* gui_list(gui_ui* ui, int x, int y, int width, int height, gui_action action, void* user);
+    gui_widget* gui_scroll(
+        gui_ui* ui,
+        int x,
+        int y,
+        int width,
+        int height,
+        void (*draw_content)(gui_widget*, gui_canvas*, int, int, void*),
+        void* user
+    );
+    /* A segmented toggle (add items with gui_list_add; `selected` is the
+     * choice): Left/Right or a click choose and call the action at once. */
+    gui_widget* gui_segmented(gui_ui* ui, int x, int y, int width, int height, gui_action action, void* user);
+    /* A menu drawn inside the window below its anchor button (the compositor
+     * refuses xdg_popup); the anchor opens and closes it. */
+    gui_widget* gui_menu(gui_ui* ui, gui_widget* anchor, gui_action action, void* user);
 
-int gui_set_text(gui_widget *widget, const char *text);
-int gui_list_add(gui_widget *widget, const char *text);
-int gui_row_height(gui_ui *ui); /* of a list; its box is 4 px higher than its rows */
-void gui_list_clear(gui_widget *widget);
-void gui_focus(gui_ui *ui, gui_widget *widget);
-gui_widget *gui_focused(gui_ui *ui);
-void gui_scroll_to(gui_widget *scroll, int offset);
-/* Open or close a menu as its anchor button would. */
-void gui_menu_toggle(gui_ui *ui, gui_widget *menu);
+    int gui_set_text(gui_widget* widget, const char* text);
+    int gui_list_add(gui_widget* widget, const char* text);
+    int gui_row_height(gui_ui* ui); /* of a list; its box is 4 px higher than its rows */
+    void gui_list_clear(gui_widget* widget);
+    void gui_focus(gui_ui* ui, gui_widget* widget);
+    gui_widget* gui_focused(gui_ui* ui);
+    void gui_scroll_to(gui_widget* scroll, int offset);
+    /* Open or close a menu as its anchor button would. */
+    void gui_menu_toggle(gui_ui* ui, gui_widget* menu);
 
-void gui_ui_draw(gui_ui *ui, gui_canvas *canvas);
-/* Returns 1 when the UI consumed the key. Tab and Shift+Tab move the focus. */
-int gui_ui_key(gui_ui *ui, const gui_key *key);
-/* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down).
- * `pressed` is 0 for a release, else the click count (1, 2 for a double
- * click, 3 for a triple one). Motion matters only while a button that began
- * in a text selects: gui_ui_pointer_motion then returns 1. */
-int gui_ui_pointer_motion(gui_ui *ui, int x, int y);
-int gui_ui_pointer_button(gui_ui *ui, int x, int y, uint32_t button, int pressed);
-int gui_ui_wheel(gui_ui *ui, int x, int y, int steps);
-/* The clipboard's text for the widget that asked for it. */
-int gui_ui_paste(gui_ui *ui, const char *text, size_t length);
-/* The focused field for an input method: 0 when none takes text (a password
- * field never does), and an edit for it. Reset drops the preedit and starts
- * the field over. */
-int gui_ui_text_state(gui_ui *ui, gui_text_state *out);
-int gui_ui_text_edit(gui_ui *ui, const gui_text_edit *edit);
-void gui_ui_text_reset(gui_ui *ui);
-/* An entry's selected bytes (from == to: none). */
-void gui_entry_selection(const gui_widget *entry, size_t *from, size_t *to);
+    void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
+    /* Returns 1 when the UI consumed the key. Tab and Shift+Tab move the focus. */
+    int gui_ui_key(gui_ui* ui, const gui_key* key);
+    /* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down).
+     * `pressed` is 0 for a release, else the click count (1, 2 for a double
+     * click, 3 for a triple one). Motion matters only while a button that began
+     * in a text selects: gui_ui_pointer_motion then returns 1. */
+    int gui_ui_pointer_motion(gui_ui* ui, int x, int y);
+    int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed);
+    int gui_ui_wheel(gui_ui* ui, int x, int y, int steps);
+    /* The clipboard's text for the widget that asked for it. */
+    int gui_ui_paste(gui_ui* ui, const char* text, size_t length);
+    /* The focused field for an input method: 0 when none takes text (a password
+     * field never does), and an edit for it. Reset drops the preedit and starts
+     * the field over. */
+    int gui_ui_text_state(gui_ui* ui, gui_text_state* out);
+    int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit);
+    void gui_ui_text_reset(gui_ui* ui);
+    /* An entry's selected bytes (from == to: none). */
+    void gui_entry_selection(const gui_widget* entry, size_t* from, size_t* to);
 
 /* ---- window chrome (chrome.c, theme.h) ----------------------------------- */
 
@@ -503,49 +647,56 @@ void gui_entry_selection(const gui_widget *entry, size_t *from, size_t *to);
 #define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
 #define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
 
-typedef struct gui_chrome {
-    gui_fontset *title;  /* bold UI faces, OK_THEME_FONT_TITLE */
-    gui_fontset *status; /* UI faces, OK_THEME_FONT_STATUS */
-    char name[128];      /* the display name */
-    int focused;         /* the keyboard focus: cinnabar line, aged bar */
-} gui_chrome;
+    typedef struct gui_chrome
+    {
+        gui_fontset* title;  /* bold UI faces, OK_THEME_FONT_TITLE */
+        gui_fontset* status; /* UI faces, OK_THEME_FONT_STATUS */
+        char name[128];      /* the display name */
+        int focused;         /* the keyboard focus: cinnabar line, aged bar */
+    } gui_chrome;
 
-enum { GUI_CHROME_NONE, GUI_CHROME_TITLE, GUI_CHROME_MINIMIZE, GUI_CHROME_CLOSE };
+    enum
+    {
+        GUI_CHROME_NONE,
+        GUI_CHROME_TITLE,
+        GUI_CHROME_MINIMIZE,
+        GUI_CHROME_CLOSE
+    };
 
-int gui_chrome_open(gui_chrome *chrome, const char *font_dir, const char *name);
-void gui_chrome_close(gui_chrome *chrome);
-/* Title bar and border, drawn last (over the content's edges). */
-void gui_chrome_draw(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *document);
-/* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
-void gui_chrome_status(const gui_chrome *chrome, gui_canvas *canvas, int width, int height, const char *text);
-/* What a pointer press at (x, y) of a window `width` wide hits. */
-int gui_chrome_hit(int width, int x, int y);
+    int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name);
+    void gui_chrome_close(gui_chrome* chrome);
+    /* Title bar and border, drawn last (over the content's edges). */
+    void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
+    /* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
+    void gui_chrome_status(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* text);
+    /* What a pointer press at (x, y) of a window `width` wide hits. */
+    int gui_chrome_hit(int width, int x, int y);
 
-/* ---- reports (report.c) ------------------------------------------------ */
+    /* ---- reports (report.c) ------------------------------------------------ */
 
-/* One marker line on standard output with a single write(2), so lines of
- * the compositor and its clients on the shared serial console do not
- * interleave. Lines longer than 32768 bytes are cut. */
-void gui_report(const char *format, ...) __attribute__((format(printf, 1, 2)));
-/* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
-void gui_hex(char *out, const void *data, size_t length);
-/* An input method's edit as event `event` of the program whose marker is
- * `marker`: ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A. */
-void gui_report_text(const char *marker, unsigned event, const gui_text_edit *edit);
-/* 32-bit FNV-1a of bytes (the digest of documents in reports). */
-uint32_t gui_fnv1a(const void *data, size_t length);
+    /* One marker line on standard output with a single write(2), so lines of
+     * the compositor and its clients on the shared serial console do not
+     * interleave. Lines longer than 32768 bytes are cut. */
+    void gui_report(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    /* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
+    void gui_hex(char* out, const void* data, size_t length);
+    /* An input method's edit as event `event` of the program whose marker is
+     * `marker`: ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A. */
+    void gui_report_text(const char* marker, unsigned event, const gui_text_edit* edit);
+    /* 32-bit FNV-1a of bytes (the digest of documents in reports). */
+    uint32_t gui_fnv1a(const void* data, size_t length);
 
-/* ---- files (fileio.c) ---------------------------------------------------- */
+    /* ---- files (fileio.c) ---------------------------------------------------- */
 
-/* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
- * errno value; *data is malloc'd and NUL-terminated. */
-int gui_read_file(const char *path, size_t limit, char **data, size_t *length);
-/* The durable replacement of `path`: a new PATH.okgui-tmp in the same
- * directory, written, fsync'ed and closed, renamed over PATH, then the
- * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
-int gui_durable_write(const char *path, const void *data, size_t length);
-/* fsync of the directory holding `path`. */
-int gui_sync_parent(const char *path);
+    /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
+     * errno value; *data is malloc'd and NUL-terminated. */
+    int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
+    /* The durable replacement of `path`: a new PATH.okgui-tmp in the same
+     * directory, written, fsync'ed and closed, renamed over PATH, then the
+     * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
+    int gui_durable_write(const char* path, const void* data, size_t length);
+    /* fsync of the directory holding `path`. */
+    int gui_sync_parent(const char* path);
 
 /* ---- display names (names.c, docs/NAMING.md) ------------------------------ */
 
@@ -558,121 +709,150 @@ int gui_sync_parent(const char *path);
 #define GUI_NAMES_REGISTRY "/usr/share/okgui/names.tsv"
 #define GUI_SETTINGS "/etc/okgui/settings.conf"
 
-typedef enum { GUI_NAMES_PLAIN, GUI_NAMES_FUN } gui_name_style; /* zero: plain */
-/* A registry entry's kind: an application (toggled), a platform proper name
- * (fixed), or a platform name reserved for a technology with no code yet. */
-typedef enum { GUI_NAME_APP, GUI_NAME_PLATFORM, GUI_NAME_RESERVED } gui_name_kind;
-typedef enum { GUI_LOCALE_EN, GUI_LOCALE_ZH } gui_locale;
+    typedef enum
+    {
+        GUI_NAMES_PLAIN,
+        GUI_NAMES_FUN
+    } gui_name_style; /* zero: plain */
 
-/* Loads the settings and registry (NULL: the default paths or environment);
- * 0 or an errno value of the registry (names fall back then). */
-int gui_names_load(const char *registry, const char *settings);
-/* The display name of `id` in the configured style and locale, else
- * `fallback`. Loads on first use. */
-const char *gui_display_name(const char *id, const char *fallback);
-/* The same in `style` instead of the configured one. */
-const char *gui_display_name_as(const char *id, gui_name_style style, const char *fallback);
-/* The plain description (an app's plain name; for a platform name the
- * phrase shown next to it, for example "工具链"), else `fallback`. */
-const char *gui_display_description(const char *id, const char *fallback);
-/* The gui_name_kind of `id`, or -1 when the registry has no such entry. */
-int gui_name_kind_of(const char *id);
-/* The id of entry `index` in registry order, NULL past the end. */
-const char *gui_names_id(int index);
-gui_name_style gui_names_style(void);
-gui_locale gui_names_locale(void);
-/* For tests and tools: parse registry text, set the style and locale. */
-int gui_names_parse(const char *text);
-void gui_names_configure(gui_name_style style, gui_locale locale);
-/* Parse settings text; *locale_set tells whether it named a locale. */
-int gui_settings_parse(const char *text, gui_name_style *style, gui_locale *locale, int *locale_set);
-/* `zh` in the zh locale, else `en`: the shell's own strings. */
-const char *gui_text(const char *en, const char *zh);
-/* The settings file this user writes ($OKGUI_SETTINGS, the user's own or
- * GUI_SETTINGS), read over the system's (defaults when absent; returns its
- * errno) and replaced durably (0 or an errno value). */
-const char *gui_settings_path(void);
-int gui_settings_read(gui_name_style *style, gui_locale *locale, int *locale_set);
-int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
-/* One value: 1 when some file sets `key`. */
-int gui_settings_get(const char *key, char *value, size_t capacity);
-/* Set (or with a NULL value remove) keys, keeping every other line. */
-int gui_settings_set(const char *const *keys, const char *const *values, int count);
+    /* A registry entry's kind: an application (toggled), a platform proper name
+     * (fixed), or a platform name reserved for a technology with no code yet. */
+    typedef enum
+    {
+        GUI_NAME_APP,
+        GUI_NAME_PLATFORM,
+        GUI_NAME_RESERVED
+    } gui_name_kind;
 
-/* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
+    typedef enum
+    {
+        GUI_LOCALE_EN,
+        GUI_LOCALE_ZH
+    } gui_locale;
 
-enum { GUI_WALLPAPER_MOUNTAINS, GUI_WALLPAPER_PAPER, GUI_WALLPAPER_PLAIN, GUI_WALLPAPERS };
-const char *gui_wallpaper_name(int wallpaper);  /* the settings value */
-int gui_wallpaper_find(const char *name);       /* -1: unknown */
-int gui_wallpaper_light(int wallpaper);         /* text on it is dark */
-/* `fonts` NULL: without the seal's watermark (behind the greeter's buttons). */
-void gui_wallpaper_draw(gui_canvas *canvas, int wallpaper, const gui_font_data *fonts);
-/* One character, or 哄蒙 stacked, centred in a square of `size` pixels. */
-void gui_seal(gui_canvas *canvas, gui_fontset *bold, int x, int y, int size, const char *text, uint32_t rgb);
+    /* Loads the settings and registry (NULL: the default paths or environment);
+     * 0 or an errno value of the registry (names fall back then). */
+    int gui_names_load(const char* registry, const char* settings);
+    /* The display name of `id` in the configured style and locale, else
+     * `fallback`. Loads on first use. */
+    const char* gui_display_name(const char* id, const char* fallback);
+    /* The same in `style` instead of the configured one. */
+    const char* gui_display_name_as(const char* id, gui_name_style style, const char* fallback);
+    /* The plain description (an app's plain name; for a platform name the
+     * phrase shown next to it, for example "工具链"), else `fallback`. */
+    const char* gui_display_description(const char* id, const char* fallback);
+    /* The gui_name_kind of `id`, or -1 when the registry has no such entry. */
+    int gui_name_kind_of(const char* id);
+    /* The id of entry `index` in registry order, NULL past the end. */
+    const char* gui_names_id(int index);
+    gui_name_style gui_names_style(void);
+    gui_locale gui_names_locale(void);
+    /* For tests and tools: parse registry text, set the style and locale. */
+    int gui_names_parse(const char* text);
+    void gui_names_configure(gui_name_style style, gui_locale locale);
+    /* Parse settings text; *locale_set tells whether it named a locale. */
+    int gui_settings_parse(const char* text, gui_name_style* style, gui_locale* locale, int* locale_set);
+    /* `zh` in the zh locale, else `en`: the shell's own strings. */
+    const char* gui_text(const char* en, const char* zh);
+    /* The settings file this user writes ($OKGUI_SETTINGS, the user's own or
+     * GUI_SETTINGS), read over the system's (defaults when absent; returns its
+     * errno) and replaced durably (0 or an errno value). */
+    const char* gui_settings_path(void);
+    int gui_settings_read(gui_name_style* style, gui_locale* locale, int* locale_set);
+    int gui_settings_save(gui_name_style style, int locale_set, gui_locale locale);
+    /* One value: 1 when some file sets `key`. */
+    int gui_settings_get(const char* key, char* value, size_t capacity);
+    /* Set (or with a NULL value remove) keys, keeping every other line. */
+    int gui_settings_set(const char* const* keys, const char* const* values, int count);
 
-/* ---- the Wayland window (window.c) ------------------------------------ */
+    /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
 
-typedef struct gui_window gui_window;
+    enum
+    {
+        GUI_WALLPAPER_MOUNTAINS,
+        GUI_WALLPAPER_PAPER,
+        GUI_WALLPAPER_PLAIN,
+        GUI_WALLPAPERS
+    };
 
-typedef struct gui_window_handlers {
-    void (*draw)(void *user, gui_canvas *canvas);
-    void (*key)(void *user, const gui_key *key);
-    /* `pressed`: 0 for a release, else the click count (1 to 3). */
-    void (*pointer_button)(void *user, int x, int y, uint32_t button, int pressed);
-    /* Until the last release after a press the coordinates may lie outside
-     * the window (the compositor's implicit grab). */
-    void (*pointer_motion)(void *user, int x, int y);
-    void (*wheel)(void *user, int x, int y, int steps);
-    /* An application descriptor added with gui_window_watch became ready. */
-    void (*ready)(void *user, int fd, short revents);
-    /* A frame drawn by `draw` was presented; its digest and serial. */
-    void (*presented)(void *user, unsigned frame, uint32_t digest);
-    void (*close)(void *user);
-    /* The interval set with gui_window_set_timer elapsed. */
-    void (*timer)(void *user);
-    /* The keyboard focus arrived (1) or left (0). */
-    void (*focus)(void *user, int focused);
-    /* gui_window_paste's answer: the clipboard's text as its owner sent it
-     * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
-     * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
-    void (*paste)(void *user, const char *text, size_t length, int error);
-    /* The field an input method writes to (0: none) and its edits; both or
-     * neither. */
-    int (*text_state)(void *user, gui_text_state *out);
-    void (*text_edit)(void *user, const gui_text_edit *edit);
-} gui_window_handlers;
+    const char* gui_wallpaper_name(int wallpaper); /* the settings value */
+    int gui_wallpaper_find(const char* name);      /* -1: unknown */
+    int gui_wallpaper_light(int wallpaper);        /* text on it is dark */
+    /* `fonts` NULL: without the seal's watermark (behind the greeter's buttons). */
+    void gui_wallpaper_draw(gui_canvas* canvas, int wallpaper, const gui_font_data* fonts);
+    /* One character, or 哄蒙 stacked, centred in a square of `size` pixels. */
+    void gui_seal(gui_canvas* canvas, gui_fontset* bold, int x, int y, int size, const char* text, uint32_t rgb);
 
-/* Connects, creates the toplevel and waits for its first configure. SIGPIPE
- * at its default action is ignored from here on: a program that starts others
- * resets it for them. */
-gui_window *gui_window_open(const char *title, const char *app_id, int width, int height,
-                            const gui_window_handlers *handlers, void *user);
-int gui_window_watch(gui_window *window, int fd, short events);
-void gui_window_unwatch(gui_window *window, int fd);
-void gui_window_redraw(gui_window *window);
-/* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
- * timeout, so a tick may come late but never early. */
-void gui_window_set_timer(gui_window *window, int interval_ms);
-void gui_window_set_title(gui_window *window, const char *title);
-/* Ask the compositor to minimise the window (it may ignore it). */
-void gui_window_minimize(gui_window *window);
-/* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
-int gui_window_run(gui_window *window);
-void gui_window_quit(gui_window *window, int status);
+    /* ---- the Wayland window (window.c) ------------------------------------ */
+
+    typedef struct gui_window gui_window;
+
+    typedef struct gui_window_handlers
+    {
+        void (*draw)(void* user, gui_canvas* canvas);
+        void (*key)(void* user, const gui_key* key);
+        /* `pressed`: 0 for a release, else the click count (1 to 3). */
+        void (*pointer_button)(void* user, int x, int y, uint32_t button, int pressed);
+        /* Until the last release after a press the coordinates may lie outside
+         * the window (the compositor's implicit grab). */
+        void (*pointer_motion)(void* user, int x, int y);
+        void (*wheel)(void* user, int x, int y, int steps);
+        /* An application descriptor added with gui_window_watch became ready. */
+        void (*ready)(void* user, int fd, short revents);
+        /* A frame drawn by `draw` was presented; its digest and serial. */
+        void (*presented)(void* user, unsigned frame, uint32_t digest);
+        void (*close)(void* user);
+        /* The interval set with gui_window_set_timer elapsed. */
+        void (*timer)(void* user);
+        /* The keyboard focus arrived (1) or left (0). */
+        void (*focus)(void* user, int focused);
+        /* gui_window_paste's answer: the clipboard's text as its owner sent it
+         * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
+         * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
+        void (*paste)(void* user, const char* text, size_t length, int error);
+        /* The field an input method writes to (0: none) and its edits; both or
+         * neither. */
+        int (*text_state)(void* user, gui_text_state* out);
+        void (*text_edit)(void* user, const gui_text_edit* edit);
+    } gui_window_handlers;
+
+    /* Connects, creates the toplevel and waits for its first configure. SIGPIPE
+     * at its default action is ignored from here on: a program that starts others
+     * resets it for them. */
+    gui_window* gui_window_open(
+        const char* title,
+        const char* app_id,
+        int width,
+        int height,
+        const gui_window_handlers* handlers,
+        void* user
+    );
+    int gui_window_watch(gui_window* window, int fd, short events);
+    void gui_window_unwatch(gui_window* window, int fd);
+    void gui_window_redraw(gui_window* window);
+    /* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
+     * timeout, so a tick may come late but never early. */
+    void gui_window_set_timer(gui_window* window, int interval_ms);
+    void gui_window_set_title(gui_window* window, const char* title);
+    /* Ask the compositor to minimise the window (it may ignore it). */
+    void gui_window_minimize(gui_window* window);
+    /* Runs until gui_window_quit; returns its status (or 1 on a protocol error). */
+    int gui_window_run(gui_window* window);
+    void gui_window_quit(gui_window* window, int status);
 
 /* The clipboard (clipboard.c). Nothing here blocks: transfers run in the
  * window's loop on non-blocking descriptors with a deadline of
  * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
 #define GUI_PASTE_LIMIT (1u << 20)
 #define GUI_CLIPBOARD_TIMEOUT_MS 5000
-/* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1
- * with errno (ENOTCONN no clipboard or no input yet, EFBIG, ENOMEM). */
-int gui_window_copy(gui_window *window, const char *text, size_t length);
-/* Ask for the selection; handlers.paste gets it later, exactly once. */
-void gui_window_paste(gui_window *window);
-/* The two as a gui_clipboard for a gui_ui's widgets. */
-gui_clipboard gui_window_clipboard(gui_window *window);
-void gui_window_close(gui_window *window);
+    /* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1
+     * with errno (ENOTCONN no clipboard or no input yet, EFBIG, ENOMEM). */
+    int gui_window_copy(gui_window* window, const char* text, size_t length);
+    /* Ask for the selection; handlers.paste gets it later, exactly once. */
+    void gui_window_paste(gui_window* window);
+    /* The two as a gui_clipboard for a gui_ui's widgets. */
+    gui_clipboard gui_window_clipboard(gui_window* window);
+    void gui_window_close(gui_window* window);
 
 #ifdef __cplusplus
 }

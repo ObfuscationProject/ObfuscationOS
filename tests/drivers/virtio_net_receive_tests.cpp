@@ -1,23 +1,31 @@
 #include "drivers/virtio/net_receive.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
 
 using namespace ok;
 using namespace os::drivers::net_detail;
+
 namespace
 {
 usize checks{};
+
 void check(bool passed)
 {
     ++checks;
-    if (!passed) { std::fprintf(stderr, "NET_RX_QUEUE_FAIL check=%zu\n", checks); std::abort(); }
+    if (!passed)
+    {
+        std::fprintf(stderr, "NET_RX_QUEUE_FAIL check=%zu\n", checks);
+        std::abort();
+    }
 }
+
 std::byte value(usize round, u16 descriptor, usize offset)
 {
     return std::byte{static_cast<u8>((round * 17) ^ (descriptor * 31) ^ offset)};
 }
-}
+} // namespace
 
 int main()
 {
@@ -34,7 +42,9 @@ int main()
     check(packets.push(0, std::span{input}.first(13)).code() == StatusCode::invalid_argument);
     check(packets.count() == 0 && packets.credit() == queue_size);
     for (u16 id = 0; id < queue_size; ++id)
+    {
         check(ownership.publish(id, 1526).ok());
+    }
     const std::array<u16, queue_size> order{6, 0, 7, 3, 2, 1, 4, 5};
     // Every index derives from ordinary publication/completion methods. No
     // device ring or private counters are rewritten, including through u16 wrap.
@@ -45,7 +55,10 @@ int main()
         {
             const u16 id = order[position];
             const usize size = 14 + (round + id) % (receive_frame_capacity - 13);
-            for (usize i = 0; i < size; ++i) input[i] = value(round, id, i);
+            for (usize i = 0; i < size; ++i)
+            {
+                input[i] = value(round, id, i);
+            }
             check(ownership.validate(device_index, id, static_cast<u32>(12 + size)).ok());
             check(packets.push(id, std::span{input}.first(size)).ok());
             check(ownership.complete(device_index, id, static_cast<u32>(12 + size)).ok());
@@ -63,11 +76,20 @@ int main()
             output.fill(std::byte{0x5a});
             check(packets.copy_front(std::span{output}.first(size - 1)).status().code() == StatusCode::overflow);
             check(packets.count() == queue_size - position && packets.holds(id));
-            for (auto byte : output) check(byte == std::byte{0x5a});
+            for (auto byte : output)
+            {
+                check(byte == std::byte{0x5a});
+            }
             auto copied = packets.copy_front(output);
             check(copied.ok() && copied.value() == size);
-            for (usize i = 0; i < size; ++i) check(output[i] == value(round, id, i));
-            for (usize i = size; i < output.size(); ++i) check(output[i] == std::byte{0x5a});
+            for (usize i = 0; i < size; ++i)
+            {
+                check(output[i] == value(round, id, i));
+            }
+            for (usize i = size; i < output.size(); ++i)
+            {
+                check(output[i] == std::byte{0x5a});
+            }
             const auto released = packets.release_front();
             check(released.ok() && released.value() == id && !packets.holds(id));
             check(ownership.publish(id, 1526).ok());
@@ -82,5 +104,9 @@ int main()
     packets.reset();
     check(packets.count() == 0 && packets.credit() == queue_size && !packets.holds(0));
     check(packets.copy_front(output).status().code() == StatusCode::not_found);
-    std::printf("NET_RX_QUEUE_PASS scope=hosted-model checks=%zu copied=pass retry=pass identity=pass full=pass wrap16=pass reset-api=pass\n", checks);
+    std::printf(
+        "NET_RX_QUEUE_PASS scope=hosted-model checks=%zu copied=pass retry=pass identity=pass full=pass wrap16=pass "
+        "reset-api=pass\n",
+        checks
+    );
 }

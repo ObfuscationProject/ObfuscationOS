@@ -12,7 +12,7 @@ int dlprobe_value(int x)
     return constructed ? x * 3 + ++dlprobe_tls : -1;
 }
 
-int *dlprobe_tls_address(void)
+int* dlprobe_tls_address(void)
 {
     return &dlprobe_tls;
 }

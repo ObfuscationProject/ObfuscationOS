@@ -23,26 +23,42 @@
 #define OKPKG_INDEX_ROWS_MAX 128u
 #define OKPKG_INDEX_MAX 32768u
 
-struct okpkg_sha512 {
+struct okpkg_sha512
+{
     uint64_t state[8];
     uint64_t bytes;
     uint8_t block[128];
     size_t used;
 };
 
-void okpkg_sha512_init(struct okpkg_sha512 *hash);
-void okpkg_sha512_update(struct okpkg_sha512 *hash, const uint8_t *bytes, size_t size);
-void okpkg_sha512_final(struct okpkg_sha512 *hash, uint8_t digest[64]);
+void okpkg_sha512_init(struct okpkg_sha512* hash);
+void okpkg_sha512_update(struct okpkg_sha512* hash, const uint8_t* bytes, size_t size);
+void okpkg_sha512_final(struct okpkg_sha512* hash, uint8_t digest[64]);
 
 /* 0 when `signature` is a valid Ed25519 signature of `message` under
  * `public_key`; -1 otherwise (including a non-canonical S). */
-int okpkg_ed25519_verify(const uint8_t signature[64], const uint8_t *message, size_t size,
-                         const uint8_t public_key[32]);
+int okpkg_ed25519_verify(
+    const uint8_t signature[64],
+    const uint8_t* message,
+    size_t size,
+    const uint8_t public_key[32]
+);
 
-enum okpkg_kind { OKPKG_DIR, OKPKG_FILE, OKPKG_SYMLINK };
-enum okpkg_layout { OKPKG_LAYOUT_STORE, OKPKG_LAYOUT_SYSTEM };
+enum okpkg_kind
+{
+    OKPKG_DIR,
+    OKPKG_FILE,
+    OKPKG_SYMLINK
+};
 
-struct okpkg_entry {
+enum okpkg_layout
+{
+    OKPKG_LAYOUT_STORE,
+    OKPKG_LAYOUT_SYSTEM
+};
+
+struct okpkg_entry
+{
     enum okpkg_kind kind;
     unsigned mode;
     uint64_t size;   /* files */
@@ -53,7 +69,8 @@ struct okpkg_entry {
     char target[OKPKG_PATH_MAX + 1]; /* symlinks */
 };
 
-struct okpkg_manifest {
+struct okpkg_manifest
+{
     char name[OKPKG_NAME_MAX + 1];
     char version[OKPKG_VERSION_MAX + 1];
     char arch[OKPKG_ARCH_MAX + 1];
@@ -65,7 +82,8 @@ struct okpkg_manifest {
     struct okpkg_entry entries[OKPKG_ENTRIES_MAX];
 };
 
-struct okpkg_index_row {
+struct okpkg_index_row
+{
     char name[OKPKG_NAME_MAX + 1];
     char version[OKPKG_VERSION_MAX + 1];
     enum okpkg_layout layout;
@@ -74,7 +92,8 @@ struct okpkg_index_row {
     uint8_t sha256[32];
 };
 
-struct okpkg_index {
+struct okpkg_index
+{
     char arch[OKPKG_ARCH_MAX + 1];
     uint32_t serial;
     size_t count;
@@ -82,31 +101,42 @@ struct okpkg_index {
 };
 
 /* Every parser returns 0 or -1 with a message in `error`. */
-int okpkg_check_name(const char *name);
-int okpkg_check_version(const char *version);
-int okpkg_check_path(const char *path);
+int okpkg_check_name(const char* name);
+int okpkg_check_version(const char* version);
+int okpkg_check_path(const char* path);
 /* <0, 0, >0 like strcmp; both versions must be valid. */
-int okpkg_version_compare(const char *left, const char *right);
+int okpkg_version_compare(const char* left, const char* right);
 
 /* The manifest text alone (as stored with an installed package). */
-int okpkg_parse_manifest(const char *text, size_t size, struct okpkg_manifest *manifest, char *error,
-                         size_t error_size);
+int okpkg_parse_manifest(
+    const char* text,
+    size_t size,
+    struct okpkg_manifest* manifest,
+    char* error,
+    size_t error_size
+);
 /* A whole package in memory: framing, manifest and every file's SHA-256.
  * On success *payload points at the payload inside `blob`. */
-int okpkg_parse_package(const uint8_t *blob, size_t size, struct okpkg_manifest *manifest,
-                        const uint8_t **payload, size_t *manifest_offset, size_t *manifest_size,
-                        char *error, size_t error_size);
-int okpkg_parse_index(const char *text, size_t size, struct okpkg_index *index, char *error,
-                      size_t error_size);
+int okpkg_parse_package(
+    const uint8_t* blob,
+    size_t size,
+    struct okpkg_manifest* manifest,
+    const uint8_t** payload,
+    size_t* manifest_offset,
+    size_t* manifest_size,
+    char* error,
+    size_t error_size
+);
+int okpkg_parse_index(const char* text, size_t size, struct okpkg_index* index, char* error, size_t error_size);
 /* `ed25519 <key id> <signature>`: the key id (16 hex digits) and signature. */
-int okpkg_parse_signature(const char *text, size_t size, char key_id[17], uint8_t signature[64]);
+int okpkg_parse_signature(const char* text, size_t size, char key_id[17], uint8_t signature[64]);
 /* The first 8 bytes of SHA-256(public key) as 16 lower-case hex digits. */
 void okpkg_key_id(const uint8_t public_key[32], char key_id[17]);
-int okpkg_parse_hex(const char *text, size_t digits, uint8_t *out);
+int okpkg_parse_hex(const char* text, size_t digits, uint8_t* out);
 
 /* snprintf for %s %c %d %u %lu %zu %% only (no stdio, no floating point):
  * returns the full length; the output is truncated and NUL-terminated. */
-size_t okpkg_vformat(char *out, size_t capacity, const char *format, va_list args);
-size_t okpkg_format(char *out, size_t capacity, const char *format, ...);
+size_t okpkg_vformat(char* out, size_t capacity, const char* format, va_list args);
+size_t okpkg_format(char* out, size_t capacity, const char* format, ...);
 
 #endif

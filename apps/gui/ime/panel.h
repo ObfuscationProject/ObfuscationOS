@@ -11,18 +11,24 @@
 
 #define IME_FONT 17
 
-typedef struct ime_panel {
-    gui_fontset *fonts;  /* IME_FONT */
-    gui_fontset *small;  /* OK_THEME_FONT_STATUS */
+typedef struct ime_panel
+{
+    gui_fontset* fonts; /* IME_FONT */
+    gui_fontset* small; /* OK_THEME_FONT_STATUS */
 } ime_panel;
 
 /* What a press hits. */
-enum { IME_HIT_NONE = -1, IME_HIT_BACK = -2, IME_HIT_NEXT = -3 };
+enum
+{
+    IME_HIT_NONE = -1,
+    IME_HIT_BACK = -2,
+    IME_HIT_NEXT = -3
+};
 
 /* The window for the engine's candidates. */
-void ime_panel_size(const ime_panel *panel, const ime_engine *engine, int *width, int *height);
-void ime_panel_draw(const ime_panel *panel, const ime_engine *engine, gui_canvas *canvas);
+void ime_panel_size(const ime_panel* panel, const ime_engine* engine, int* width, int* height);
+void ime_panel_draw(const ime_panel* panel, const ime_engine* engine, gui_canvas* canvas);
 /* The candidate at a point (its index), or one of IME_HIT_*. */
-int ime_panel_hit(const ime_panel *panel, const ime_engine *engine, int width, int x, int y);
+int ime_panel_hit(const ime_panel* panel, const ime_engine* engine, int width, int x, int y);
 
 #endif

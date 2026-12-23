@@ -1,5 +1,6 @@
-#include <stdio.h>
 #include <unistd.h>
+
+#include <stdio.h>
 
 int main(void)
 {
@@ -10,6 +11,8 @@ int main(void)
     printf("Current user: %u\n", (unsigned)geteuid());
     char cwd[128];
     if (getcwd(cwd, sizeof(cwd)))
+    {
         printf("Working directory: %s\n", cwd);
+    }
     return 0;
 }

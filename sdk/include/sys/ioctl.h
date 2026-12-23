@@ -22,7 +22,8 @@
 #define TIOCSPTLCK OK_TIOCSPTLCK
 
 /* Same layout as struct ok_winsize (lib/okcrt checks it). */
-struct winsize {
+struct winsize
+{
     unsigned short ws_row;
     unsigned short ws_col;
     unsigned short ws_xpixel;

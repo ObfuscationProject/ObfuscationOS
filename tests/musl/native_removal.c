@@ -1,17 +1,20 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
-#include <stdint.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-static void line(const char *text)
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+static void line(const char* text)
 {
     size_t size = strlen(text);
     if (write(STDOUT_FILENO, text, size) != (ssize_t)size)
+    {
         _Exit(90);
+    }
 }
 
 static void fail(unsigned code)
@@ -25,13 +28,23 @@ static void fail(unsigned code)
     _Exit(1);
 }
 
-#define CHECK(test, code) do { if (!(test)) fail(code); } while (0)
-#define ERROR(test, error, code) do { errno = 0; CHECK((test) == -1 && errno == (error), code); } while (0)
+#define CHECK(test, code)                                                                                              \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(test))                                                                                                   \
+            fail(code);                                                                                                \
+    } while (0)
+#define ERROR(test, error, code)                                                                                       \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        errno = 0;                                                                                                     \
+        CHECK((test) == -1 && errno == (error), code);                                                                 \
+    } while (0)
 
 int main(void)
 {
-    const char *directory = "/tmp/removal-probe";
-    const char *leaf = "/tmp/removal-probe/leaf";
+    const char* directory = "/tmp/removal-probe";
+    const char* leaf = "/tmp/removal-probe/leaf";
     char bytes[4] = {0};
     line("REMOVAL_BEGIN cases=8\n");
     CHECK(mkdir(directory, 0700) == 0, 101);
@@ -53,7 +66,10 @@ int main(void)
     int replacement = openat(dir, "leaf", O_CREAT | O_EXCL | O_RDWR, 0600);
     CHECK(replacement >= 0 && write(replacement, "new", 3) == 3, 111);
     CHECK(lseek(old, 0, SEEK_SET) == 0 && read(old, bytes, 3) == 3 && memcmp(bytes, "old", 3) == 0, 112);
-    CHECK(lseek(replacement, 0, SEEK_SET) == 0 && read(replacement, bytes, 3) == 3 && memcmp(bytes, "new", 3) == 0, 113);
+    CHECK(
+        lseek(replacement, 0, SEEK_SET) == 0 && read(replacement, bytes, 3) == 3 && memcmp(bytes, "new", 3) == 0,
+        113
+    );
     CHECK(close(old) == 0 && close(replacement) == 0, 114);
     CHECK(unlinkat(-1, leaf, 0) == 0, 115);
     ERROR(unlinkat(dir, "leaf", 0), ENOENT, 116);

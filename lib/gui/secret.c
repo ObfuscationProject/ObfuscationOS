@@ -7,45 +7,57 @@
  */
 #include "gui.h"
 
-void gui_wipe(void *data, size_t length)
+void gui_wipe(void* data, size_t length)
 {
-    volatile unsigned char *bytes = data;
+    volatile unsigned char* bytes = data;
     while (length--)
+    {
         *bytes++ = 0;
+    }
 }
 
-void gui_secret_clear(gui_secret *secret)
+void gui_secret_clear(gui_secret* secret)
 {
     gui_wipe(secret->bytes, sizeof(secret->bytes));
     secret->length = 0;
 }
 
-int gui_secret_equal(const gui_secret *a, const gui_secret *b)
+int gui_secret_equal(const gui_secret* a, const gui_secret* b)
 {
     unsigned char difference = a->length != b->length;
     for (size_t index = 0; index < sizeof(a->bytes); ++index)
+    {
         difference |= (unsigned char)a->bytes[index] ^ (unsigned char)b->bytes[index];
+    }
     return !difference;
 }
 
-int gui_secret_key(gui_secret *secret, const gui_key *key)
+int gui_secret_key(gui_secret* secret, const gui_key* key)
 {
-    if (key->sym == GUI_KEY_CHAR && (key->mods & GUI_MOD_CTRL)) {
-        if (key->utf8[0] == 'u' || key->utf8[0] == 'U') {
+    if (key->sym == GUI_KEY_CHAR && (key->mods & GUI_MOD_CTRL))
+    {
+        if (key->utf8[0] == 'u' || key->utf8[0] == 'U')
+        {
             gui_secret_clear(secret);
             return 1;
         }
         return 0;
     }
-    if (key->sym == GUI_KEY_CHAR && !(key->mods & GUI_MOD_ALT)) {
+    if (key->sym == GUI_KEY_CHAR && !(key->mods & GUI_MOD_ALT))
+    {
         /* The built-in layout yields one ASCII byte per key. */
         if (key->utf8[0] && !key->utf8[1] && secret->length < GUI_SECRET_MAX)
+        {
             secret->bytes[secret->length++] = key->utf8[0];
+        }
         return 1;
     }
-    if (key->sym == GUI_KEY_BACKSPACE) {
+    if (key->sym == GUI_KEY_BACKSPACE)
+    {
         if (secret->length)
+        {
             secret->bytes[--secret->length] = 0;
+        }
         return 1;
     }
     return 0;

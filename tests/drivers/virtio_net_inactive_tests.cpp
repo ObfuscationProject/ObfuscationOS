@@ -1,6 +1,7 @@
-#include "drivers/virtio/net.hpp"
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
+#include "drivers/virtio/net.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 #include <type_traits>
@@ -8,12 +9,18 @@
 namespace
 {
 ok::usize checks{}, clock_calls{};
+
 void check(bool passed)
 {
     ++checks;
-    if (!passed) { std::fprintf(stderr, "NET_INACTIVE_FAIL check=%zu\n", checks); std::abort(); }
+    if (!passed)
+    {
+        std::fprintf(stderr, "NET_INACTIVE_FAIL check=%zu\n", checks);
+        std::abort();
+    }
 }
-}
+} // namespace
+
 namespace ok::arch
 {
 Result<u64> monotonic_nanoseconds()
@@ -21,28 +28,72 @@ Result<u64> monotonic_nanoseconds()
     ++clock_calls;
     return Status::not_initialized("hosted inactive-device test has no device clock");
 }
-}
+} // namespace ok::arch
+
 // The kernel's platform interrupt service, which an inactive device must not
 // reach: every entry counts a call the test requires to stay zero.
 namespace ok::interrupt
 {
 usize irq_calls{};
-bool platform_irqs_started() { ++irq_calls; return false; }
-Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void *) { ++irq_calls; return Status::unsupported(); }
-usize drain_platform_irqs() { ++irq_calls; return 0; }
-bool wait_for_line(IrqLine) { ++irq_calls; return false; }
-void drive_events(EventSource) { ++irq_calls; }
-void post_event(EventSource) { ++irq_calls; }
-void count_device_wait(DeviceWait, bool) { ++irq_calls; }
-Result<PlatformLine> virtio_mmio_line(usize) { ++irq_calls; return Status::unsupported(); }
-Result<PlatformLine> pci_intx_line(u8, u8, u8) { ++irq_calls; return Status::unsupported(); }
+
+bool platform_irqs_started()
+{
+    ++irq_calls;
+    return false;
 }
+
+Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void*)
+{
+    ++irq_calls;
+    return Status::unsupported();
+}
+
+usize drain_platform_irqs()
+{
+    ++irq_calls;
+    return 0;
+}
+
+bool wait_for_line(IrqLine)
+{
+    ++irq_calls;
+    return false;
+}
+
+void drive_events(EventSource)
+{
+    ++irq_calls;
+}
+
+void post_event(EventSource)
+{
+    ++irq_calls;
+}
+
+void count_device_wait(DeviceWait, bool)
+{
+    ++irq_calls;
+}
+
+Result<PlatformLine> virtio_mmio_line(usize)
+{
+    ++irq_calls;
+    return Status::unsupported();
+}
+
+Result<PlatformLine> pci_intx_line(u8, u8, u8)
+{
+    ++irq_calls;
+    return Status::unsupported();
+}
+} // namespace ok::interrupt
+
 int main()
 {
     static_assert(!std::is_default_constructible_v<os::drivers::VirtioNetDevice>);
     static_assert(!std::is_copy_constructible_v<os::drivers::VirtioNetDevice>);
     static_assert(!std::is_move_constructible_v<os::drivers::VirtioNetDevice>);
-    auto &device = os::drivers::virtio_net_device();
+    auto& device = os::drivers::virtio_net_device();
     std::array<std::byte, 1514> frame{};
     check(&device == &os::drivers::virtio_net_device());
     for (ok::usize turn = 0; turn < 8; ++turn)

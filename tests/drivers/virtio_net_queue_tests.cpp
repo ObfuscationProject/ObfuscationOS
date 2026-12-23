@@ -1,24 +1,35 @@
 #include "drivers/virtio/net_queue.hpp"
+
 #include <cstdio>
 #include <cstdlib>
 
 using namespace ok;
 using namespace os::drivers::net_detail;
+
 namespace
 {
 usize checks{};
+
 void check(bool passed)
 {
     ++checks;
-    if (!passed) { std::fprintf(stderr, "NET_QUEUE_FAIL check=%zu\n", checks); std::abort(); }
+    if (!passed)
+    {
+        std::fprintf(stderr, "NET_QUEUE_FAIL check=%zu\n", checks);
+        std::abort();
+    }
 }
-}
+} // namespace
+
 int main()
 {
     Ownership queue;
     check(queue.complete(0, 0, 0).status().code() == StatusCode::not_found);
     check(!queue.publish(8, 1));
-    for (u16 id = 0; id < 8; ++id) check(queue.publish(id, 1526).ok());
+    for (u16 id = 0; id < 8; ++id)
+    {
+        check(queue.publish(id, 1526).ok());
+    }
     check(!queue.publish(0, 1));
     check(!queue.validate(9, 0, 0));
     check(!queue.validate(8, 8, 0));

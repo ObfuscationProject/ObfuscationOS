@@ -1,9 +1,10 @@
 #include "../apps/init/service_graph.h"
+
 #include <assert.h>
 #include <stdio.h>
 #include <string.h>
 
-static struct sg_token start(struct service_graph *graph, unsigned index, int pid, uint64_t now)
+static struct sg_token start(struct service_graph* graph, unsigned index, int pid, uint64_t now)
 {
     struct sg_action action = sg_next(graph, now);
     assert(action.kind == SG_LAUNCH && action.token.index == index);
@@ -14,8 +15,10 @@ static struct sg_token start(struct service_graph *graph, unsigned index, int pi
 static void admission(void)
 {
     struct sg_spec specs[] = {
-        {"root", "/root", 0, SG_NOTIFY}, {"left", "/left", 1, SG_ONESHOT},
-        {"right", "/right", 1, SG_SIMPLE}, {"leaf", "/leaf", 6, SG_NOTIFY}
+        {"root", "/root", 0, SG_NOTIFY},
+        {"left", "/left", 1, SG_ONESHOT},
+        {"right", "/right", 1, SG_SIMPLE},
+        {"leaf", "/leaf", 6, SG_NOTIFY}
     };
     struct service_graph graph;
     memset(&graph, 0x5a, sizeof(graph));
@@ -32,7 +35,7 @@ static void admission(void)
     specs[1].executable = "relative";
     assert(sg_init(&graph, specs, 4) == -1);
     specs[1].executable = "/left";
-    specs[1].mode = (enum sg_mode)-1;
+    specs[1].mode = (enum sg_mode) - 1;
     assert(sg_init(&graph, specs, 4) == -1);
     specs[1].mode = (enum sg_mode)(SG_ONESHOT + 1);
     assert(sg_init(&graph, specs, 4) == -1);
@@ -44,9 +47,7 @@ static void admission(void)
 
 static void readiness_and_stale_tokens(void)
 {
-    const struct sg_spec specs[] = {
-        {"notify", "/notify", 0, SG_NOTIFY}, {"dependent", "/dependent", 1, SG_SIMPLE}
-    };
+    const struct sg_spec specs[] = {{"notify", "/notify", 0, SG_NOTIFY}, {"dependent", "/dependent", 1, SG_SIMPLE}};
     struct service_graph graph;
     assert(sg_init(&graph, specs, 2) == 0);
     struct sg_token old = start(&graph, 0, 10, 0);
@@ -77,9 +78,7 @@ static void readiness_and_stale_tokens(void)
 
 static void oneshot_and_dependency_loss(void)
 {
-    const struct sg_spec specs[] = {
-        {"setup", "/setup", 0, SG_ONESHOT}, {"daemon", "/daemon", 1, SG_NOTIFY}
-    };
+    const struct sg_spec specs[] = {{"setup", "/setup", 0, SG_ONESHOT}, {"daemon", "/daemon", 1, SG_NOTIFY}};
     struct service_graph graph;
     assert(sg_init(&graph, specs, 2) == 0);
     struct sg_token setup = start(&graph, 0, 20, 0);
@@ -107,12 +106,11 @@ static void oneshot_and_dependency_loss(void)
 
 static void reverse_shutdown_and_deadlines(void)
 {
-    const struct sg_spec specs[] = {
-        {"a", "/a", 0, SG_SIMPLE}, {"b", "/b", 1, SG_SIMPLE}, {"c", "/c", 2, SG_SIMPLE}
-    };
+    const struct sg_spec specs[] = {{"a", "/a", 0, SG_SIMPLE}, {"b", "/b", 1, SG_SIMPLE}, {"c", "/c", 2, SG_SIMPLE}};
     struct service_graph graph;
     assert(sg_init(&graph, specs, 3) == 0);
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < 3; ++i)
+    {
         struct sg_token token = start(&graph, i, (int)i + 30, i);
         assert(sg_exec(&graph, token, 1, i) == 0);
     }
@@ -131,7 +129,8 @@ static void reverse_shutdown_and_deadlines(void)
     assert(sg_reaped(&graph, 31, 1, 2402) == 1);
     assert(sg_reaped(&graph, 30, 1, 2403) == 0 && !sg_stopped(&graph));
     assert(sg_init(&graph, specs, 3) == 0);
-    for (unsigned i = 0; i < 3; ++i) {
+    for (unsigned i = 0; i < 3; ++i)
+    {
         struct sg_token token = start(&graph, i, (int)i + 30, i);
         assert(sg_exec(&graph, token, 1, i) == 0);
     }
@@ -194,8 +193,7 @@ static void late_completion_and_reserved_launch(void)
     struct sg_token token = start(&graph, 0, 50, 0);
     assert(sg_exec(&graph, token, 1, 1) == 0);
     assert(sg_reaped(&graph, 50, 1, SG_READY_MS + 1) == 0 && graph.services[0].phase == SG_WAIT);
-    const struct sg_spec pair[] = {{"provider", "/provider", 0, SG_SIMPLE},
-        {"consumer", "/consumer", 1, SG_NOTIFY}};
+    const struct sg_spec pair[] = {{"provider", "/provider", 0, SG_SIMPLE}, {"consumer", "/consumer", 1, SG_NOTIFY}};
     assert(sg_init(&graph, pair, 2) == 0);
     token = start(&graph, 0, 51, 0);
     assert(sg_exec(&graph, token, 1, 1) == 0);
@@ -214,26 +212,33 @@ static void late_completion_and_reserved_launch(void)
 /* Every service has its own dependency bit, the sixteenth too. */
 static void full_graph(void)
 {
-    static const char *const names[SG_CAPACITY] = {"a", "b", "c", "d", "e", "f", "g", "h",
-                                                   "i", "j", "k", "l", "m", "n", "o", "p"};
+    static const char* const names[SG_CAPACITY] =
+        {"a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l", "m", "n", "o", "p"};
     struct sg_spec specs[SG_CAPACITY + 1];
     struct service_graph graph;
     for (unsigned i = 0; i < SG_CAPACITY; ++i)
+    {
         specs[i] = (struct sg_spec){names[i], "/bin/service", i ? (sg_mask)(1u << (i - 1)) : 0, SG_NOTIFY};
+    }
     specs[SG_CAPACITY] = (struct sg_spec){"q", "/bin/service", 0, SG_SIMPLE};
     assert(sg_init(&graph, specs, SG_CAPACITY + 1) == -1);
     assert(sg_init(&graph, specs, SG_CAPACITY) == 0);
     assert(graph.ancestors[SG_CAPACITY - 1] == (1u << (SG_CAPACITY - 1)) - 1);
     struct sg_token first = {0, 0, 0};
-    for (unsigned i = 0; i < SG_CAPACITY; ++i) {
+    for (unsigned i = 0; i < SG_CAPACITY; ++i)
+    {
         struct sg_token token = start(&graph, i, 100 + (int)i, i);
         assert(sg_exec(&graph, token, 1, i) == 0 && sg_ack(&graph, token, i) == 0);
         assert(graph.services[i].phase == SG_READY);
-        if (!i) first = token;
+        if (!i)
+        {
+            first = token;
+        }
     }
     /* The first one's death withdraws all others, last to first. */
     assert(sg_reaped(&graph, first.pid, 0, 1000) == 0);
-    for (unsigned i = SG_CAPACITY - 1; i; --i) {
+    for (unsigned i = SG_CAPACITY - 1; i; --i)
+    {
         struct sg_action stop = sg_next(&graph, 1000);
         assert(stop.kind == SG_TERM && stop.token.index == i && sg_signaled(&graph, stop, 1000) == 0);
         assert(sg_reaped(&graph, stop.token.pid, 1, 1000) == (int)i && graph.services[i].phase == SG_WAIT);

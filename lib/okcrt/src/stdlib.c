@@ -1,5 +1,6 @@
-#include <stdlib.h>
 #include <unistd.h>
+
+#include <stdlib.h>
 
 void exit(int status)
 {
@@ -11,54 +12,70 @@ void abort(void)
     _Exit(127);
 }
 
-int atoi(const char *s)
+int atoi(const char* s)
 {
     return (int)strtol(s, 0, 10);
 }
 
-long strtol(const char *s, char **endptr, int base)
+long strtol(const char* s, char** endptr, int base)
 {
-    const char *p = s;
+    const char* p = s;
     long sign = 1;
     long value = 0;
 
-    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r') {
+    while (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r')
+    {
         ++p;
     }
-    if (*p == '-') {
+    if (*p == '-')
+    {
         sign = -1;
         ++p;
-    } else if (*p == '+') {
+    }
+    else if (*p == '+')
+    {
         ++p;
     }
-    if (base == 0) {
+    if (base == 0)
+    {
         base = 10;
-        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X'))
+        {
             base = 16;
             p += 2;
         }
     }
 
-    for (;;) {
+    for (;;)
+    {
         int digit;
-        if (*p >= '0' && *p <= '9') {
+        if (*p >= '0' && *p <= '9')
+        {
             digit = *p - '0';
-        } else if (*p >= 'a' && *p <= 'z') {
+        }
+        else if (*p >= 'a' && *p <= 'z')
+        {
             digit = *p - 'a' + 10;
-        } else if (*p >= 'A' && *p <= 'Z') {
+        }
+        else if (*p >= 'A' && *p <= 'Z')
+        {
             digit = *p - 'A' + 10;
-        } else {
+        }
+        else
+        {
             break;
         }
-        if (digit >= base) {
+        if (digit >= base)
+        {
             break;
         }
         value = value * base + digit;
         ++p;
     }
 
-    if (endptr) {
-        *endptr = (char *)p;
+    if (endptr)
+    {
+        *endptr = (char*)p;
     }
     return value * sign;
 }

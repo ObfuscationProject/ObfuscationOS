@@ -1,10 +1,10 @@
 #include "../apps/init/pid1_policy.h"
+
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 
-static void crash(struct pid1_policy *policy, int pid, uint64_t launch,
-                  uint64_t finish, uint64_t next)
+static void crash(struct pid1_policy* policy, int pid, uint64_t launch, uint64_t finish, uint64_t next)
 {
     assert(pid1_policy_launch_due(policy, launch));
     pid1_policy_launched(policy, pid, launch);

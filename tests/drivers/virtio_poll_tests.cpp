@@ -1,10 +1,12 @@
 #include "drivers/virtio/net_queue.hpp"
 #include "drivers/virtio/poll.hpp"
+
 #include <cassert>
 #include <cstdio>
 #include <string_view>
 using namespace ok;
 using namespace os::drivers::detail;
+
 int main()
 {
     u64 count = 0;
@@ -26,7 +28,8 @@ int main()
     assert(!poll_until(block_request, [] { return false; }, healthy, start, 3));
     assert(count == start + 3);
     count = 0;
-    auto slow = [&]() -> Result<u64> {
+    auto slow = [&]() -> Result<u64>
+    {
         ++count;
         return count / 1000;
     };
@@ -36,7 +39,11 @@ int main()
     // falls back to polling the same deadline.
     count = 0;
     u64 waits = 0, checks = 0;
-    auto sleeper = [&] { ++waits; return true; };
+    auto sleeper = [&]
+    {
+        ++waits;
+        return true;
+    };
     auto always = [] { return true; };
     auto never = [] { return false; };
     assert(wait_until(block_request, [] { return true; }, always, healthy, 0, 10, sleeper) && waits == 0);
@@ -45,7 +52,19 @@ int main()
     // tick wakes in between never touch it.
     waits = 0;
     count = 0;
-    assert(wait_until(block_request, [&] { ++checks; return waits >= 2; }, [&] { return waits == 4; }, healthy, 0, 10, sleeper));
+    assert(wait_until(
+        block_request,
+        [&]
+        {
+            ++checks;
+            return waits >= 2;
+        },
+        [&] { return waits == 4; },
+        healthy,
+        0,
+        10,
+        sleeper
+    ));
     assert(waits == 4 && checks == 2);
     waits = 0;
     count = 0;
@@ -54,7 +73,22 @@ int main()
     waits = 0;
     count = 0;
     checks = 0;
-    assert(!wait_until(block_request, [&] { ++checks; return false; }, never, healthy, 0, 10, sleeper) && waits == 9 && checks == 2);
+    assert(
+        !wait_until(
+            block_request,
+            [&]
+            {
+                ++checks;
+                return false;
+            },
+            never,
+            healthy,
+            0,
+            10,
+            sleeper
+        )
+        && waits == 9 && checks == 2
+    );
     count = 0;
     auto awake = [] { return false; };
     assert(wait_until(block_request, [&] { return count == 6; }, always, healthy, 0, 10, awake));
@@ -70,22 +104,36 @@ int main()
         u64 now = 0, wakes = 0;
         auto host_clock = [&]() -> Result<u64> { return now; };
         // The third wake comes after a 6 s stall; the flush completes a tick later.
-        auto stalled_wake = [&] { now += ++wakes == 3 ? 6 * second : tick; return true; };
+        auto stalled_wake = [&]
+        {
+            now += ++wakes == 3 ? 6 * second : tick;
+            return true;
+        };
         auto flushed = [&] { return now >= 6 * second + 3 * tick; };
-        assert(wait_until(block_request, flushed, always, host_clock, 0, request_deadline_ns, stalled_wake) && wakes == 4);
+        assert(
+            wait_until(block_request, flushed, always, host_clock, 0, request_deadline_ns, stalled_wake) && wakes == 4
+        );
         now = wakes = 0;
         assert(!wait_until(block_request, flushed, always, host_clock, 0, 5 * second, stalled_wake) && wakes == 3);
         // Polling: the third clock read follows a 30 s stall.
         now = 0;
         u64 reads = 0;
-        auto stalled_clock = [&]() -> Result<u64> { now += ++reads == 3 ? 30 * second : tick; return now; };
+        auto stalled_clock = [&]() -> Result<u64>
+        {
+            now += ++reads == 3 ? 30 * second : tick;
+            return now;
+        };
         auto written = [&] { return now >= 30 * second + 3 * tick; };
         assert(poll_until(block_request, written, stalled_clock, 0, request_deadline_ns) && reads == 4);
         now = reads = 0;
         assert(!poll_until(block_request, written, stalled_clock, 0, 5 * second) && reads == 3);
         // A device that never completes: bounded by the deadline.
         now = 0;
-        auto second_wake = [&] { now += second; return true; };
+        auto second_wake = [&]
+        {
+            now += second;
+            return true;
+        };
         assert(!wait_until(block_request, never, always, host_clock, 0, request_deadline_ns, second_wake));
         assert(now == request_deadline_ns);
     }
@@ -95,18 +143,22 @@ int main()
     {
         struct Named
         {
-            const WaitSubject &subject;
+            const WaitSubject& subject;
             std::string_view device;
             bool reset;
         };
+
         const Named subjects[] = {
-            {block_request, "Virtio block ", false},  {block_reset, "Virtio block ", true},
-            {entropy_request, "Virtio RNG ", false},  {entropy_reset, "Virtio RNG ", true},
-            {network_transmit, "Virtio net ", false}, {network_reset, "Virtio net ", true},
+            {block_request, "Virtio block ", false},
+            {block_reset, "Virtio block ", true},
+            {entropy_request, "Virtio RNG ", false},
+            {entropy_reset, "Virtio RNG ", true},
+            {network_transmit, "Virtio net ", false},
+            {network_reset, "Virtio net ", true},
         };
-        for (const auto &named : subjects)
+        for (const auto& named : subjects)
         {
-            const auto &subject = named.subject;
+            const auto& subject = named.subject;
             assert(subject.timed_out.starts_with(named.device) && subject.regressed.starts_with(named.device));
             assert(subject.timed_out.contains("reset") == named.reset);
             count = 0;
@@ -128,7 +180,11 @@ int main()
         constexpr u64 second = 1'000'000'000, tick = 10'000'000;
         u64 now = 0, wakes = 0;
         auto host_clock = [&]() -> Result<u64> { return now; };
-        auto stalled_wake = [&] { now += ++wakes == 2 ? 7 * second : tick; return true; };
+        auto stalled_wake = [&]
+        {
+            now += ++wakes == 2 ? 7 * second : tick;
+            return true;
+        };
         auto filled = [&] { return now >= 7 * second + 2 * tick; };
         assert(wait_until(entropy_request, filled, always, host_clock, 0, request_deadline_ns, stalled_wake));
         now = wakes = 0;
@@ -137,18 +193,30 @@ int main()
         // The RNG polls until the kernel's interrupt service starts.
         now = 0;
         u64 reads = 0;
-        auto stalled_clock = [&]() -> Result<u64> { now += ++reads == 2 ? 7 * second : tick; return now; };
+        auto stalled_clock = [&]() -> Result<u64>
+        {
+            now += ++reads == 2 ? 7 * second : tick;
+            return now;
+        };
         assert(poll_until(entropy_request, filled, stalled_clock, 0, request_deadline_ns) && reads == 3);
         // Transmit: the backend takes the frame after a 3 s stall.
         now = wakes = 0;
-        auto stalled_backend = [&] { now += ++wakes == 2 ? 3 * second : tick; return true; };
+        auto stalled_backend = [&]
+        {
+            now += ++wakes == 2 ? 3 * second : tick;
+            return true;
+        };
         auto sent = [&] { return now >= 3 * second + 2 * tick; };
         assert(wait_until(network_transmit, sent, always, host_clock, 0, request_deadline_ns, stalled_backend));
         now = wakes = 0;
         lost = wait_until(network_transmit, sent, always, host_clock, 0, 2 * second, stalled_backend);
         assert(!lost && lost.message() == "Virtio net transmit completion timed out");
         now = 0;
-        auto second_wake = [&] { now += second; return true; };
+        auto second_wake = [&]
+        {
+            now += second;
+            return true;
+        };
         assert(!wait_until(entropy_request, never, always, host_clock, 0, request_deadline_ns, second_wake));
         assert(now == request_deadline_ns);
         now = 0;
@@ -164,10 +232,18 @@ int main()
         assert(tx.publish(0, 72));
         u64 now = 0;
         auto host_clock = [&]() -> Result<u64> { return now; };
-        auto stalled = [&] { now += 1'000'000'000; return true; };
+        auto stalled = [&]
+        {
+            now += 1'000'000'000;
+            return true;
+        };
         u16 device_index = 0;
-        auto reap = [&] {
-            if (device_index != tx.consumed()) assert(tx.complete_transmit(device_index, 0, 0));
+        auto reap = [&]
+        {
+            if (device_index != tx.consumed())
+            {
+                assert(tx.complete_transmit(device_index, 0, 0));
+            }
             return !tx.owns(0);
         };
         assert(!wait_until(network_transmit, reap, always, host_clock, 0, 2'000'000'000, stalled));
@@ -180,9 +256,15 @@ int main()
             assert(free && tx.publish(free.value(), 72));
         }
         assert(tx.free_descriptor().status().code() == StatusCode::would_block);
-        for (u16 id = 0; id < os::drivers::net_detail::queue_size; ++id) assert(tx.owns(id));
+        for (u16 id = 0; id < os::drivers::net_detail::queue_size; ++id)
+        {
+            assert(tx.owns(id));
+        }
     }
-    puts("VIRTIO_POLL_PASS scope=model elapsed=pass deadline_tie=pass clock_error=pass overflow=pass interrupt_wait=pass "
-         "signalled_wait=pass host_stall=pass wait_subject=pass entropy_stall=pass transmit_stall=pass "
-         "transmit_outstanding=pass");
+    puts(
+        "VIRTIO_POLL_PASS scope=model elapsed=pass deadline_tie=pass clock_error=pass overflow=pass "
+        "interrupt_wait=pass "
+        "signalled_wait=pass host_stall=pass wait_subject=pass entropy_stall=pass transmit_stall=pass "
+        "transmit_outstanding=pass"
+    );
 }

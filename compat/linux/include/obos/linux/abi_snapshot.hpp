@@ -19,34 +19,40 @@ struct LinuxStructLayout
 
 class LinuxAbiSnapshot final
 {
-  public:
+public:
     Status begin(std::string_view baseline, bool tracks_mainline);
     Status record_required_symbol(std::string_view name);
     Status record_implemented_symbol(std::string_view name);
     Status record_layout(std::string_view name, u32 size, u32 field_count);
+
     [[nodiscard]] std::string_view baseline() const
     {
         return baseline_.view();
     }
+
     [[nodiscard]] bool tracks_mainline() const
     {
         return tracks_mainline_;
     }
+
     [[nodiscard]] usize required_symbol_count() const
     {
         return required_symbols_.size();
     }
+
     [[nodiscard]] usize implemented_symbol_count() const
     {
         return implemented_symbols_.size();
     }
+
     [[nodiscard]] usize layout_count() const
     {
         return layouts_.size();
     }
+
     [[nodiscard]] u32 coverage_x100() const;
 
-  private:
+private:
     [[nodiscard]] bool contains(std::span<const ModuleSymbol> symbols, std::string_view name) const;
 
     FixedString<max_module_text> baseline_{};

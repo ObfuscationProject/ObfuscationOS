@@ -1,9 +1,10 @@
 /* Binary128 bit-pattern and libc integration checks for the qualified MIPS N64 ABI. */
+#include <unistd.h>
+
 #include <stdint.h>
 #include <stdio.h>
-#include <string.h>
 #include <stdlib.h>
-#include <unistd.h>
+#include <string.h>
 
 #if !defined(__mips64) || __LDBL_MANT_DIG__ != 113 || __BYTE_ORDER__ != __ORDER_BIG_ENDIAN__
 #error This fixture requires MIPS64 N64 big-endian binary128 long double.
@@ -14,47 +15,87 @@ typedef int comparison __attribute__((mode(__libgcc_cmp_return__)));
 typedef __int128 wide;
 typedef unsigned __int128 uwide;
 #define BIN(name) extern quad name(quad, quad)
-BIN(__addtf3); BIN(__subtf3); BIN(__multf3); BIN(__divtf3);
+BIN(__addtf3);
+BIN(__subtf3);
+BIN(__multf3);
+BIN(__divtf3);
 extern quad __negtf2(quad);
 #define CMP(name) extern comparison name(quad, quad)
-CMP(__eqtf2); CMP(__netf2); CMP(__letf2); CMP(__lttf2);
-CMP(__getf2); CMP(__gttf2); CMP(__unordtf2);
+CMP(__eqtf2);
+CMP(__netf2);
+CMP(__letf2);
+CMP(__lttf2);
+CMP(__getf2);
+CMP(__gttf2);
+CMP(__unordtf2);
 extern quad __extendsftf2(float);
 extern quad __extenddftf2(double);
 extern float __trunctfsf2(quad);
 extern double __trunctfdf2(quad);
-extern quad __floatsitf(int); extern quad __floatunsitf(unsigned);
-extern quad __floatditf(long); extern quad __floatunditf(unsigned long);
-extern quad __floattitf(wide); extern quad __floatuntitf(uwide);
-extern int __fixtfsi(quad); extern unsigned __fixunstfsi(quad);
-extern long __fixtfdi(quad); extern unsigned long __fixunstfdi(quad);
-extern wide __fixtfti(quad); extern uwide __fixunstfti(quad);
+extern quad __floatsitf(int);
+extern quad __floatunsitf(unsigned);
+extern quad __floatditf(long);
+extern quad __floatunditf(unsigned long);
+extern quad __floattitf(wide);
+extern quad __floatuntitf(uwide);
+extern int __fixtfsi(quad);
+extern unsigned __fixunstfsi(quad);
+extern long __fixtfdi(quad);
+extern unsigned long __fixunstfdi(quad);
+extern wide __fixtfti(quad);
+extern uwide __fixunstfti(quad);
 
 static unsigned checks;
+
 static void check(int value, unsigned line)
 {
     ++checks;
-    if (!value) {
+    if (!value)
+    {
         char text[100];
         int count = snprintf(text, sizeof text, "SOFTFP_FAIL line=%u check=%u\n", line, checks);
-        if (count > 0) write(1, text, (size_t)count);
+        if (count > 0)
+        {
+            write(1, text, (size_t)count);
+        }
         _Exit(90);
     }
 }
+
 #define CHECK(x) check(!!(x), __LINE__)
+
 static quad bits(uint64_t high, uint64_t low)
 {
-    union { quad value; uint64_t words[2]; } result = {.words = {high, low}};
+    union
+    {
+        quad value;
+        uint64_t words[2];
+    } result = {.words = {high, low}};
+
     return result.value;
 }
+
 static void same(quad value, uint64_t high, uint64_t low)
 {
-    union { quad value; uint64_t words[2]; } result = {.value = value};
+    union
+    {
+        quad value;
+        uint64_t words[2];
+    } result = {.value = value};
+
     CHECK(result.words[0] == high);
     CHECK(result.words[1] == low);
 }
-static void mode(unsigned value) { __builtin_mips_set_fcsr(value); }
-static unsigned exceptions(void) { return __builtin_mips_get_fcsr() & 0x7c; }
+
+static void mode(unsigned value)
+{
+    __builtin_mips_set_fcsr(value);
+}
+
+static unsigned exceptions(void)
+{
+    return __builtin_mips_get_fcsr() & 0x7c;
+}
 
 int main(void)
 {
@@ -136,22 +177,32 @@ int main(void)
     CHECK(__fixunstfdi(__divtf3(three, two)) == 1);
     char text[256];
     mode(0);
-    int count = snprintf(text, sizeof text, "%d %u %lld %llu %.2f %.3Lf %La",
-        -17, 42u, -9223372036854775807LL, 18446744073709551615ULL, 1.25,
-        __divtf3(three, two), one);
+    int count = snprintf(
+        text,
+        sizeof text,
+        "%d %u %lld %llu %.2f %.3Lf %La",
+        -17,
+        42u,
+        -9223372036854775807LL,
+        18446744073709551615ULL,
+        1.25,
+        __divtf3(three, two),
+        one
+    );
     CHECK(count > 0 && (size_t)count == strlen(text));
     CHECK(!strcmp(text, "-17 42 -9223372036854775807 18446744073709551615 1.25 1.500 0x1p+0"));
     CHECK(snprintf(text, sizeof text, "%.36Lg", __divtf3(one, three)) == 38);
     CHECK(!strcmp(text, "0.333333333333333333333333333333333317"));
     CHECK(snprintf(text, sizeof text, "%Lg %Lg %Lg", infinity, __negtf2(infinity), negative_zero) == 11);
     CHECK(!strcmp(text, "inf -inf -0"));
-    char *end = 0;
+    char* end = 0;
     same(strtold("1.25tail", &end), 0x3fff400000000000ULL, 0);
     CHECK(end && !strcmp(end, "tail"));
     mode(saved);
     CHECK(printf("SOFTFP_PRINTF int=%d uint=%u double=%.2f quad=%.3Lf\n", -17, 42u, 1.25, __divtf3(three, two)) == 53);
     CHECK(fflush(stdout) == 0);
-    const char success[] = "OK_MUSL_SOFTFP arithmetic=pass rounding=pass exceptions=pass comparisons=pass conversions=pass stdio=pass\n";
+    const char success[] =
+        "OK_MUSL_SOFTFP arithmetic=pass rounding=pass exceptions=pass comparisons=pass conversions=pass stdio=pass\n";
     CHECK(write(1, success, sizeof success - 1) == sizeof success - 1);
     return 0;
 }

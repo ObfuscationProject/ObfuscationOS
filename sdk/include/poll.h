@@ -4,6 +4,7 @@
 #include <ok/uapi/syscall.h>
 
 typedef unsigned long nfds_t;
+
 struct pollfd
 {
     int fd;
@@ -17,6 +18,6 @@ struct pollfd
 #define POLLHUP OK_POLLHUP
 #define POLLNVAL OK_POLLNVAL
 
-int poll(struct pollfd *fds, nfds_t count, int timeout);
+int poll(struct pollfd* fds, nfds_t count, int timeout);
 
 #endif

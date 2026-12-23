@@ -4,8 +4,12 @@ namespace obos::linux_compat
 {
 namespace
 {
-Status append_tracked_symbol(StaticVector<ModuleSymbol, max_module_symbols> &symbols, std::string_view name,
-                             ModuleSymbolBinding binding, uptr address = 0)
+Status append_tracked_symbol(
+    StaticVector<ModuleSymbol, max_module_symbols>& symbols,
+    std::string_view name,
+    ModuleSymbolBinding binding,
+    uptr address = 0
+)
 {
     if (name.empty())
     {
@@ -54,7 +58,7 @@ Status LinuxAbiSnapshot::record_implemented_symbol(std::string_view name)
 
 Status LinuxAbiSnapshot::record_layout(std::string_view name, u32 size, u32 field_count)
 {
-    for (const auto &layout : layouts_)
+    for (const auto& layout : layouts_)
     {
         if (layout.name.view() == name)
         {
@@ -71,7 +75,7 @@ Status LinuxAbiSnapshot::record_layout(std::string_view name, u32 size, u32 fiel
 
 bool LinuxAbiSnapshot::contains(std::span<const ModuleSymbol> symbols, std::string_view name) const
 {
-    for (const auto &symbol : symbols)
+    for (const auto& symbol : symbols)
     {
         if (symbol.name.view() == name)
         {
@@ -88,10 +92,12 @@ u32 LinuxAbiSnapshot::coverage_x100() const
         return 10000;
     }
     usize covered = 0;
-    for (const auto &symbol : required_symbols_)
+    for (const auto& symbol : required_symbols_)
     {
-        if (contains(std::span<const ModuleSymbol>{implemented_symbols_.begin(), implemented_symbols_.size()},
-                     symbol.name.view()))
+        if (contains(
+                std::span<const ModuleSymbol>{implemented_symbols_.begin(), implemented_symbols_.size()},
+                symbol.name.view()
+            ))
         {
             ++covered;
         }

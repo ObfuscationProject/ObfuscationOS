@@ -8,17 +8,18 @@
 #ifndef OK_TERMINAL_VT_H
 #define OK_TERMINAL_VT_H
 
+#include "gui.h"
+
 #include <stddef.h>
 #include <stdint.h>
-
-#include "gui.h"
 
 #define VT_MAX_COLS 256
 #define VT_MAX_ROWS 128
 #define VT_SCROLLBACK 256
 #define VT_DEFAULT 16 /* colour index of the default foreground/background */
 
-enum {
+enum
+{
     VT_BOLD = 1,
     VT_UNDERLINE = 2,
     VT_REVERSE = 4,
@@ -31,12 +32,14 @@ enum {
 
 /* width: 1 or 2 for a cell that starts a character, 0 for the right half
  * of a double-width character. */
-typedef struct vt_cell {
+typedef struct vt_cell
+{
     uint32_t codepoint;
     uint8_t width, fg, bg, attrs;
 } vt_cell;
 
-typedef struct vt {
+typedef struct vt
+{
     int cols, rows;
     vt_cell *screen, *primary, *alternate;
     int alternate_active;
@@ -60,29 +63,37 @@ typedef struct vt {
     char response[128];
     size_t response_length;
     /* scrollback: lines scrolled off the top of the primary screen */
-    vt_cell *history;
+    vt_cell* history;
     int history_count, history_head;
     unsigned long long history_total; /* lines ever scrolled off: numbers lines (vt_line) */
-    unsigned long long bytes; /* bytes consumed */
+    unsigned long long bytes;         /* bytes consumed */
 } vt;
 
-int vt_init(vt *term, int cols, int rows);
-void vt_free(vt *term);
-void vt_write(vt *term, const uint8_t *data, size_t length);
-size_t vt_take_response(vt *term, char *out, size_t capacity);
+int vt_init(vt* term, int cols, int rows);
+void vt_free(vt* term);
+void vt_write(vt* term, const uint8_t* data, size_t length);
+size_t vt_take_response(vt* term, char* out, size_t capacity);
 /* Cell at (row, col) of the view `view` lines back into the scrollback
  * (0: the live screen). */
-const vt_cell *vt_view_cell(const vt *term, int view, int row, int col);
+const vt_cell* vt_view_cell(const vt* term, int view, int row, int col);
 /* The cells of line `line`, NULL when it is gone. Lines are numbered from the
  * first one that scrolled off the primary screen; row 0 of the screen is line
  * history_total, so a line keeps its number while it scrolls. */
-const vt_cell *vt_line(const vt *term, long long line);
+const vt_cell* vt_line(const vt* term, long long line);
 /* One row as UTF-8 (continuation cells skipped, trailing blanks trimmed);
  * returns its length. `wide` receives the columns of double-width cells
  * (up to `wide_capacity`), *wide_count their number. */
-size_t vt_row_text(const vt *term, int view, int row, char *out, size_t capacity, int *wide, int wide_capacity,
-                   int *wide_count);
+size_t vt_row_text(
+    const vt* term,
+    int view,
+    int row,
+    char* out,
+    size_t capacity,
+    int* wide,
+    int wide_capacity,
+    int* wide_count
+);
 /* Bytes a key sends to the PTY (xterm conventions); returns the length. */
-size_t vt_key_bytes(const gui_key *key, int app_cursor, char out[16]);
+size_t vt_key_bytes(const gui_key* key, int app_cursor, char out[16]);
 
 #endif

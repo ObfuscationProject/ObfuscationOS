@@ -20,22 +20,24 @@
  *   OK_SEAT_SESSION name=N closed
  *   OK_SEAT_SESSION name=N fail=WHAT errno=E
  */
-#include "../seat/seat_text.h"
-#include "../seat/seat_transport.h"
-#include <errno.h>
-#include <fcntl.h>
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/seat_text.h"
+#include "../seat/seat_transport.h"
+
+#include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
-static const char *name = "client";
+#include <stdio.h>
+#include <string.h>
 
-static void record(const char *what, const char *key1, uint64_t value1, const char *tail)
+static const char* name = "client";
+
+static void record(const char* what, const char* key1, uint64_t value1, const char* tail)
 {
     struct text_line t;
     text_reset(&t);
@@ -43,13 +45,19 @@ static void record(const char *what, const char *key1, uint64_t value1, const ch
     text_ks(&t, "name", name);
     text_add(&t, " ");
     text_add(&t, what);
-    if (key1) text_kv(&t, key1, value1);
-    if (tail) text_add(&t, tail);
+    if (key1)
+    {
+        text_kv(&t, key1, value1);
+    }
+    if (tail)
+    {
+        text_add(&t, tail);
+    }
     text_add(&t, "\n");
     text_emit(STDOUT_FILENO, &t);
 }
 
-static int fail(const char *what)
+static int fail(const char* what)
 {
     struct text_line t;
     text_reset(&t);
@@ -62,83 +70,137 @@ static int fail(const char *what)
     return 1;
 }
 
-static int colour(const char *text, uint32_t *value)
+static int colour(const char* text, uint32_t* value)
 {
     uint32_t result = 0;
-    if (strlen(text) != 6) return -1;
-    for (int i = 0; i < 6; ++i) {
+    if (strlen(text) != 6)
+    {
+        return -1;
+    }
+    for (int i = 0; i < 6; ++i)
+    {
         char c = text[i];
-        unsigned digit = c >= '0' && c <= '9' ? (unsigned)(c - '0')
-                       : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10)
-                       : c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10) : 16u;
-        if (digit > 15) return -1;
+        unsigned digit = c >= '0' && c <= '9'   ? (unsigned)(c - '0')
+                         : c >= 'a' && c <= 'f' ? (unsigned)(c - 'a' + 10)
+                         : c >= 'A' && c <= 'F' ? (unsigned)(c - 'A' + 10)
+                                                : 16u;
+        if (digit > 15)
+        {
+            return -1;
+        }
         result = result << 4 | digit;
     }
     *value = result;
     return 0;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     uint32_t fill;
     int ignore_disable = argc == 4 && !strcmp(argv[3], "--ignore-disable");
-    if ((argc != 3 && !ignore_disable) || colour(argv[2], &fill) < 0) {
+    if ((argc != 3 && !ignore_disable) || colour(argv[2], &fill) < 0)
+    {
         fputs("usage: seatclient NAME RRGGBB [--ignore-disable]\n", stderr);
         return 2;
     }
     name = argv[1];
     int seat = open("/dev/seat0", O_RDWR | O_CLOEXEC);
     int display = open("/dev/display0", O_RDWR | O_CLOEXEC);
-    if (seat < 0 || display < 0) return fail("open-seat");
+    if (seat < 0 || display < 0)
+    {
+        return fail("open-seat");
+    }
     struct ok_display_info info;
     memset(&info, 0, sizeof(info));
     info.size = sizeof(info);
-    if (ioctl(display, OK_DISPLAY_IOC_GET_INFO, &info) != 0 || info.mode_count < 1) return fail("display-info");
+    if (ioctl(display, OK_DISPLAY_IOC_GET_INFO, &info) != 0 || info.mode_count < 1)
+    {
+        return fail("display-info");
+    }
     struct ok_display_buffer_request buffer;
     memset(&buffer, 0, sizeof(buffer));
     buffer.size = sizeof(buffer);
     buffer.width = info.modes[info.active_mode].width;
     buffer.height = info.modes[info.active_mode].height;
     buffer.format = OK_DISPLAY_FORMAT_XRGB8888;
-    if (ioctl(display, OK_DISPLAY_IOC_CREATE_BUFFER, &buffer) != 0) return fail("create-buffer");
-    uint32_t *pixels = mmap(0, (size_t)buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, display, (off_t)buffer.offset);
-    if (pixels == MAP_FAILED) return fail("mmap");
+    if (ioctl(display, OK_DISPLAY_IOC_CREATE_BUFFER, &buffer) != 0)
+    {
+        return fail("create-buffer");
+    }
+    uint32_t* pixels =
+        mmap(0, (size_t)buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, display, (off_t)buffer.offset);
+    if (pixels == MAP_FAILED)
+    {
+        return fail("mmap");
+    }
     for (uint32_t y = 0; y < buffer.height; ++y)
-        for (uint32_t x = 0; x < buffer.width; ++x) pixels[(size_t)y * (buffer.pitch / 4) + x] = fill;
+    {
+        for (uint32_t x = 0; x < buffer.width; ++x)
+        {
+            pixels[(size_t)y * (buffer.pitch / 4) + x] = fill;
+        }
+    }
 
     uint64_t now;
-    if (st_clock(&now) < 0) return fail("clock");
+    if (st_clock(&now) < 0)
+    {
+        return fail("clock");
+    }
     int fd = st_connect();
     struct sp_message open_request = {.kind = SP_OPEN};
-    if (fd < 0 || st_send_message(fd, &open_request, now + 2000) < 0) return fail("connect");
+    if (fd < 0 || st_send_message(fd, &open_request, now + 2000) < 0)
+    {
+        return fail("connect");
+    }
     char input[2 * SP_LINE], line[SP_LINE + 1];
     size_t used = 0;
     int holding = 0;
-    for (;;) {
-        if (st_clock(&now) < 0) return fail("clock");
+    for (;;)
+    {
+        if (st_clock(&now) < 0)
+        {
+            return fail("clock");
+        }
         /* The connection is long-lived: wait for events without a deadline. */
         int length = st_read_line(fd, input, &used, line, UINT64_MAX);
-        if (length == 0) break;
-        if (length < 0) {
-            if (errno == ETIMEDOUT) continue;
+        if (length == 0)
+        {
+            break;
+        }
+        if (length < 0)
+        {
+            if (errno == ETIMEDOUT)
+            {
+                continue;
+            }
             return fail("read");
         }
         struct sp_message event;
-        if (sp_parse(line, (size_t)length, &event) < 0) return fail("protocol");
-        if (event.kind == SP_OPENED) {
+        if (sp_parse(line, (size_t)length, &event) < 0)
+        {
+            return fail("protocol");
+        }
+        if (event.kind == SP_OPENED)
+        {
             record("opened", "id", event.id, 0);
-        } else if (event.kind == SP_ENABLE) {
+        }
+        else if (event.kind == SP_ENABLE)
+        {
             struct ok_seat_lease lease = {sizeof(lease), OK_SEAT_UAPI_VERSION, 0, 0, 0};
             struct sp_message report = {.grant = event.grant};
-            if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != 0) {
+            if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
+            {
                 report.kind = SP_ACQUIRE_FAILED;
                 report.error = (uint64_t)errno;
                 record("enabled", "grant", event.grant, " lease=fail");
-            } else {
+            }
+            else
+            {
                 holding = 1;
                 report.kind = SP_ACQUIRED;
                 report.generation = lease.generation;
-                struct ok_display_present present = {sizeof(present), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
+                struct ok_display_present present =
+                    {sizeof(present), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
                 int presented = ioctl(display, OK_DISPLAY_IOC_PRESENT, &present) == 0;
                 struct text_line t;
                 text_reset(&t);
@@ -151,22 +213,39 @@ int main(int argc, char **argv)
                 tail[t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1] = 0;
                 record("enabled", "grant", event.grant, tail);
             }
-            if (st_send_message(fd, &report, now + 2000) < 0) return fail("report");
-        } else if (event.kind == SP_DISABLE) {
-            if (ignore_disable) {
+            if (st_send_message(fd, &report, now + 2000) < 0)
+            {
+                return fail("report");
+            }
+        }
+        else if (event.kind == SP_DISABLE)
+        {
+            if (ignore_disable)
+            {
                 record("ignoring_disable", "grant", event.grant, 0);
                 continue;
             }
-            if (holding && ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0) return fail("release");
+            if (holding && ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
+            {
+                return fail("release");
+            }
             holding = 0;
             record("released", "grant", event.grant, 0);
             struct sp_message ack = {.kind = SP_DISABLED, .grant = event.grant};
-            if (st_send_message(fd, &ack, now + 2000) < 0) return fail("acknowledge");
-        } else {
+            if (st_send_message(fd, &ack, now + 2000) < 0)
+            {
+                return fail("acknowledge");
+            }
+        }
+        else
+        {
             return fail("unexpected");
         }
     }
-    if (holding) ioctl(seat, OK_SEAT_IOC_RELEASE, 0);
+    if (holding)
+    {
+        ioctl(seat, OK_SEAT_IOC_RELEASE, 0);
+    }
     record("closed", 0, 0, 0);
     return 0;
 }

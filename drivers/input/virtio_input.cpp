@@ -13,12 +13,11 @@
 // by poll() (virtio_input_queue.hpp). seat0 reads the events from the
 // driver's staging ring through poll().
 
-#include "../virtio/transport.hpp"
-#include "virtio_input_queue.hpp"
-
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
+#include "../virtio/transport.hpp"
+#include "virtio_input_queue.hpp"
 
 namespace
 {
@@ -42,37 +41,63 @@ struct alignas(4096) Queue
     vio::Ring<queue_size> ring{};
     alignas(64) Event events[queue_size]{};
 };
+
 Queue queues[max_devices]{}; // .bss, one per device.
 
 class VirtioInput final : public display::InputDevice
 {
-  public:
-    explicit VirtioInput(Queue &queue) : ring_(queue.ring), events_(queue.events) {}
+public:
+    explicit VirtioInput(Queue& queue)
+        : ring_(queue.ring)
+        , events_(queue.events)
+    {
+    }
+
     Status initialize(usize instance)
     {
-        if (auto status = vio::discover(transport_, virtio_input_device, instance); !status) return status;
+        if (auto status = vio::discover(transport_, virtio_input_device, instance); !status)
+        {
+            return status;
+        }
         claimed_ = true;
-        if (auto status = vio::negotiate(transport_); !status) return fail(status);
+        if (auto status = vio::negotiate(transport_); !status)
+        {
+            return fail(status);
+        }
         // Event types the device reports, read before DRIVER_OK (a configuration
         // write after it raises a configuration-change notification).
         for (u16 type = 0; type < 4; ++type)
         {
             transport_.config8(config_subsel, static_cast<u8>(type));
             transport_.config8(config_select, select_event_bits);
-            if (transport_.config8(config_size)) capabilities_ |= 1u << type;
+            if (transport_.config8(config_size))
+            {
+                capabilities_ |= 1u << type;
+            }
         }
         if (capabilities_ & (1u << OK_INPUT_TYPE_ABS))
-            for (u16 code = 0; code < max_axes; ++code) read_axis(code);
+        {
+            for (u16 code = 0; code < max_axes; ++code)
+            {
+                read_axis(code);
+            }
+        }
         transport_.config8(config_select, 0);
         ring_.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         for (u16 index = 0; index < queue_size; ++index)
         {
-            ring_.descriptors[index] = {vio::little(vio::physical(&events_[index])), vio::little(u32{sizeof(Event)}),
-                                        vio::little(vio::descriptor_write), 0};
+            ring_.descriptors[index] = {
+                vio::little(vio::physical(&events_[index])),
+                vio::little(u32{sizeof(Event)}),
+                vio::little(vio::descriptor_write),
+                0
+            };
             ring_.available.ring[index] = vio::little(index);
         }
         if (auto status = transport_.setup(0, queue_size, ring_.descriptors, &ring_.available, &ring_.used); !status)
+        {
             return fail(status);
+        }
         available_ = queue_size;
         vio::barrier();
         ring_.available.index = vio::little(available_);
@@ -81,27 +106,47 @@ class VirtioInput final : public display::InputDevice
         ready_ = true;
         return Status::success();
     }
-    u32 capabilities() const override { return capabilities_; }
+
+    u32 capabilities() const override
+    {
+        return capabilities_;
+    }
+
     Result<display::InputAxis> axis(u16 code) const override
     {
         if (code >= max_axes || axes_[code].minimum >= axes_[code].maximum)
+        {
             return Status::not_found("the Virtio input device has no such absolute axis");
+        }
         return axes_[code];
     }
+
     usize poll(std::span<display::InputRecord> out) override
     {
-        if (!ready_) return 0;
+        if (!ready_)
+        {
+            return 0;
+        }
         // Without an interrupt line this pass harvests; the first harvest
         // also runs before a line is bound, so a full used ring cannot
         // leave the device without buffers (and so without interrupts).
-        if (!interrupt_bound_ && harvest()) static_cast<void>(transport_.acknowledge());
-        if (!interrupt_attempted_ && interrupt::platform_irqs_started()) attach_interrupt();
+        if (!interrupt_bound_ && harvest())
+        {
+            static_cast<void>(transport_.acknowledge());
+        }
+        if (!interrupt_attempted_ && interrupt::platform_irqs_started())
+        {
+            attach_interrupt();
+        }
         usize count = 0;
         os::drivers::input_detail::Staged event{};
         while (count < out.size() && staging_.pop(event))
+        {
             out[count++] = {event.type, event.code, event.value};
+        }
         return count;
     }
+
     // Stops a device this instance claimed (an unclaimed transport has no registers).
     Status reset()
     {
@@ -111,27 +156,37 @@ class VirtioInput final : public display::InputDevice
             interrupt_bound_ = false;
         }
         ready_ = false;
-        if (claimed_) transport_.status(0);
+        if (claimed_)
+        {
+            transport_.status(0);
+        }
         claimed_ = false;
         return Status::success();
     }
 
-  private:
+private:
     // struct virtio_input_absinfo: min, max, fuzz, flat, res (le32 each). An
     // axis the device does not have answers size 0 and stays empty.
     void read_axis(u16 code)
     {
         transport_.config8(config_subsel, static_cast<u8>(code));
         transport_.config8(config_select, select_abs_info);
-        if (transport_.config8(config_size) < 20) return;
-        auto word = [this](u32 index) {
+        if (transport_.config8(config_size) < 20)
+        {
+            return;
+        }
+        auto word = [this](u32 index)
+        {
             u32 value = 0;
             for (u32 byte = 0; byte < 4; ++byte)
+            {
                 value |= u32{transport_.config8(config_data + index * 4 + byte)} << (8 * byte);
+            }
             return value;
         };
         axes_[code] = {static_cast<i32>(word(0)), static_cast<i32>(word(1)), word(4)};
     }
+
     // Once the kernel's interrupt service runs, a used-buffer notification
     // raises the device's line: the interrupt ends the kernel's idle wait and
     // its next step drains the queue (seat0's service pass), so input reaches a
@@ -141,28 +196,44 @@ class VirtioInput final : public display::InputDevice
     {
         interrupt_attempted_ = true;
         auto line = transport_.interrupt_line();
-        if (!line) return;
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioInput::serve_interrupt, this))
+        if (!line)
+        {
             return;
+        }
+        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioInput::serve_interrupt, this))
+        {
+            return;
+        }
         line_ = line.value();
         transport_.enable_interrupts();
         ring_.available.flags = 0;
         vio::barrier();
         interrupt_bound_ = true;
     }
+
     // The top half: acknowledge, then take every completed event and give
     // its buffer back. It takes no lock: it is the staging ring's only
     // producer once the line is bound, and poll() only consumes.
-    static void serve_interrupt(void *context, interrupt::IrqLine)
+    static void serve_interrupt(void* context, interrupt::IrqLine)
     {
-        auto &device = *static_cast<VirtioInput *>(context);
+        auto& device = *static_cast<VirtioInput*>(context);
         static_cast<void>(device.transport_.acknowledge());
-        if (device.ready_) static_cast<void>(device.harvest());
+        if (device.ready_)
+        {
+            static_cast<void>(device.harvest());
+        }
     }
+
     usize harvest()
     {
-        const auto moved = os::drivers::input_detail::harvest<queue_size>(ring_, events_, used_, available_, staging_,
-                                                                           [] { vio::barrier(); });
+        const auto moved = os::drivers::input_detail::harvest<queue_size>(
+            ring_,
+            events_,
+            used_,
+            available_,
+            staging_,
+            [] { vio::barrier(); }
+        );
         if (moved)
         {
             vio::barrier();
@@ -170,14 +241,16 @@ class VirtioInput final : public display::InputDevice
         }
         return moved;
     }
+
     Status fail(Status status)
     {
         transport_.status(transport_.status() | vio::status_failed);
         return status;
     }
+
     vio::Transport transport_{};
-    vio::Ring<queue_size> &ring_;
-    Event *events_;
+    vio::Ring<queue_size>& ring_;
+    Event* events_;
     u16 available_{0}, used_{0};
     os::drivers::input_detail::Staging<staging_capacity> staging_{};
     u32 capabilities_{0};
@@ -188,28 +261,44 @@ class VirtioInput final : public display::InputDevice
     bool ready_{false};
 };
 
-VirtioInput devices[max_devices]{VirtioInput{queues[0]}, VirtioInput{queues[1]}, VirtioInput{queues[2]},
-                                 VirtioInput{queues[3]}};
+VirtioInput devices[max_devices]{
+    VirtioInput{queues[0]},
+    VirtioInput{queues[1]},
+    VirtioInput{queues[2]},
+    VirtioInput{queues[3]}
+};
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
-Status init(NativeModuleContext &context)
+Status init(NativeModuleContext& context)
 {
     for (usize index = 0; index < max_devices; ++index)
     {
         // Each instance takes the next unclaimed device: the ones taken before
         // it already have a status.
         auto status = devices[index].initialize(0);
-        if (!status && status.code() == StatusCode::not_found && published) break;
+        if (!status && status.code() == StatusCode::not_found && published)
+        {
+            break;
+        }
         if (status)
-            status = native_module_publish_device(context, ModuleDeviceClass::input, names[index],
-                                                  display::input_interface,
-                                                  static_cast<display::InputDevice *>(&devices[index]));
+        {
+            status = native_module_publish_device(
+                context,
+                ModuleDeviceClass::input,
+                names[index],
+                display::input_interface,
+                static_cast<display::InputDevice*>(&devices[index])
+            );
+        }
         if (!status)
         {
             // The loader withdraws what was published; stop every device
             // before its queue memory is released.
-            for (usize started = 0; started <= index; ++started) static_cast<void>(devices[started].reset());
+            for (usize started = 0; started <= index; ++started)
+            {
+                static_cast<void>(devices[started].reset());
+            }
             return status;
         }
         ++published;
@@ -217,11 +306,14 @@ Status init(NativeModuleContext &context)
     return Status::success();
 }
 
-Status exit(NativeModuleContext &context)
+Status exit(NativeModuleContext& context)
 {
     for (usize index = published; index > 0; --index)
     {
-        if (auto status = native_module_withdraw_device(context, names[index - 1]); !status) return status;
+        if (auto status = native_module_withdraw_device(context, names[index - 1]); !status)
+        {
+            return status;
+        }
         static_cast<void>(devices[index - 1].reset());
     }
     published = 0;

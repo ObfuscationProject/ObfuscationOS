@@ -2,6 +2,7 @@
 #include "editor.h"
 
 #include <errno.h>
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -12,80 +13,102 @@
 #define STATUSBAR (OK_THEME_STATUS_HEIGHT + GUI_CONTENT_X)
 #define TEXT_PAD 6
 
-static int line_height(const editor *ed) { return gui_fontset_line_height(ed->fonts) + 2; }
+static int line_height(const editor* ed)
+{
+    return gui_fontset_line_height(ed->fonts) + 2;
+}
 
-static void set_message(editor *ed, const char *message)
+static void set_message(editor* ed, const char* message)
 {
     snprintf(ed->message, sizeof(ed->message), "%s", message);
 }
 
-static void update_status(editor *ed)
+static void update_status(editor* ed)
 {
     char text[200];
     snprintf(text, sizeof(text), "%s%s", ed->message, ed->dirty ? gui_text("  [modified]", "  [已修改]") : "");
     gui_set_text(ed->status, text);
 }
 
-static size_t line_start(const editor *ed, size_t offset)
+static size_t line_start(const editor* ed, size_t offset)
 {
     while (offset > 0 && ed->data[offset - 1] != '\n')
+    {
         --offset;
+    }
     return offset;
 }
 
-static size_t line_end(const editor *ed, size_t offset)
+static size_t line_end(const editor* ed, size_t offset)
 {
     while (offset < ed->length && ed->data[offset] != '\n')
+    {
         ++offset;
+    }
     return offset;
 }
 
-static int line_index(const editor *ed, size_t offset)
+static int line_index(const editor* ed, size_t offset)
 {
     int line = 0;
     for (size_t index = 0; index < offset; ++index)
+    {
         line += ed->data[index] == '\n';
+    }
     return line;
 }
 
-static int line_count(const editor *ed) { return line_index(ed, ed->length) + 1; }
+static int line_count(const editor* ed)
+{
+    return line_index(ed, ed->length) + 1;
+}
 
-static size_t previous_boundary(const editor *ed, size_t offset)
+static size_t previous_boundary(const editor* ed, size_t offset)
 {
     return gui_cluster_previous(ed->data, ed->length, offset);
 }
 
-static size_t next_boundary(const editor *ed, size_t offset)
+static size_t next_boundary(const editor* ed, size_t offset)
 {
     return gui_cluster_next(ed->data, ed->length, offset);
 }
 
-static int column_of(const editor *ed, size_t offset)
+static int column_of(const editor* ed, size_t offset)
 {
     int column = 0;
     for (size_t at = line_start(ed, offset); at < offset; at = next_boundary(ed, at))
+    {
         ++column;
+    }
     return column;
 }
 
-static size_t offset_at_column(const editor *ed, size_t start, int column)
+static size_t offset_at_column(const editor* ed, size_t start, int column)
 {
     size_t end = line_end(ed, start), at = start;
     for (int step = 0; step < column && at < end; ++step)
+    {
         at = next_boundary(ed, at);
+    }
     return at;
 }
 
-static int reserve(editor *ed, size_t extra)
+static int reserve(editor* ed, size_t extra)
 {
     if (ed->length + extra + 1 <= ed->capacity)
+    {
         return 0;
+    }
     if (ed->length + extra > EDITOR_MAX_DOCUMENT)
+    {
         return -1;
+    }
     size_t grown = (ed->length + extra + 1) * 2;
-    char *next = realloc(ed->data, grown);
+    char* next = realloc(ed->data, grown);
     if (!next)
+    {
         return -1;
+    }
     ed->data = next;
     ed->capacity = grown;
     return 0;
@@ -93,9 +116,15 @@ static int reserve(editor *ed, size_t extra)
 
 /* ---- changes and their history --------------------------------------------- */
 
-enum { CHANGE_OTHER, CHANGE_TYPED, CHANGE_BACKSPACE, CHANGE_DELETE };
+enum
+{
+    CHANGE_OTHER,
+    CHANGE_TYPED,
+    CHANGE_BACKSPACE,
+    CHANGE_DELETE
+};
 
-static void drop_change(editor *ed, editor_change *change)
+static void drop_change(editor* ed, editor_change* change)
 {
     ed->history_bytes -= change->removed_length + change->inserted_length;
     free(change->removed);
@@ -103,29 +132,34 @@ static void drop_change(editor *ed, editor_change *change)
     memset(change, 0, sizeof(*change));
 }
 
-static void forget_changes(editor *ed)
+static void forget_changes(editor* ed)
 {
     for (int index = 0; index < ed->change_count; ++index)
+    {
         drop_change(ed, &ed->changes[index]);
+    }
     ed->change_count = ed->change_at = 0;
     ed->saved_at = ed->dirty ? -1 : 0;
     ed->sealed = 1;
 }
 
-static void forget_oldest(editor *ed)
+static void forget_oldest(editor* ed)
 {
     drop_change(ed, &ed->changes[0]);
     memmove(ed->changes, ed->changes + 1, (size_t)(ed->change_count - 1) * sizeof(*ed->changes));
     memset(&ed->changes[--ed->change_count], 0, sizeof(*ed->changes));
     --ed->change_at;
     if (ed->saved_at >= 0)
+    {
         --ed->saved_at; /* -1 when the saved state is out of reach */
+    }
 }
 
-static char *copy_bytes(const char *data, size_t length)
+static char* copy_bytes(const char* data, size_t length)
 {
-    char *copy = malloc(length + 1);
-    if (copy) {
+    char* copy = malloc(length + 1);
+    if (copy)
+    {
         memcpy(copy, data, length);
         copy[length] = 0;
     }
@@ -133,11 +167,13 @@ static char *copy_bytes(const char *data, size_t length)
 }
 
 /* `into` becomes first + second. */
-static int join_bytes(char **into, const char *first, size_t first_length, const char *second, size_t second_length)
+static int join_bytes(char** into, const char* first, size_t first_length, const char* second, size_t second_length)
 {
-    char *joined = malloc(first_length + second_length + 1);
+    char* joined = malloc(first_length + second_length + 1);
     if (!joined)
+    {
         return -1;
+    }
     memcpy(joined, first, first_length);
     memcpy(joined + first_length, second, second_length);
     joined[first_length + second_length] = 0;
@@ -147,26 +183,40 @@ static int join_bytes(char **into, const char *first, size_t first_length, const
 }
 
 /* A run of typed characters, of Backspace or of Delete is one change. */
-static int join_change(editor *ed, int kind, size_t from, size_t to, const char *text, size_t length)
+static int join_change(editor* ed, int kind, size_t from, size_t to, const char* text, size_t length)
 {
-    editor_change *last = ed->change_at ? &ed->changes[ed->change_at - 1] : NULL;
+    editor_change* last = ed->change_at ? &ed->changes[ed->change_at - 1] : NULL;
     if (!last || ed->sealed || last->kind != kind)
+    {
         return 0;
-    if (kind == CHANGE_TYPED && from == to && from == last->at + last->inserted_length && text[0] != '\n') {
+    }
+    if (kind == CHANGE_TYPED && from == to && from == last->at + last->inserted_length && text[0] != '\n')
+    {
         if (join_bytes(&last->inserted, last->inserted, last->inserted_length, text, length))
+        {
             return 0;
+        }
         last->inserted_length += length;
         ed->history_bytes += length;
         return 1;
     }
-    if (kind == CHANGE_BACKSPACE && to == last->at) {
+    if (kind == CHANGE_BACKSPACE && to == last->at)
+    {
         if (join_bytes(&last->removed, ed->data + from, to - from, last->removed, last->removed_length))
+        {
             return 0;
+        }
         last->at = from;
-    } else if (kind == CHANGE_DELETE && from == last->at) {
+    }
+    else if (kind == CHANGE_DELETE && from == last->at)
+    {
         if (join_bytes(&last->removed, last->removed, last->removed_length, ed->data + from, to - from))
+        {
             return 0;
-    } else {
+        }
+    }
+    else
+    {
         return 0;
     }
     last->removed_length += to - from;
@@ -174,21 +224,37 @@ static int join_change(editor *ed, int kind, size_t from, size_t to, const char 
     return 1;
 }
 
-static void record(editor *ed, int kind, size_t from, size_t to, const char *text, size_t length)
+static void record(editor* ed, int kind, size_t from, size_t to, const char* text, size_t length)
 {
     while (ed->change_count > ed->change_at) /* a change after an undo ends the redo */
+    {
         drop_change(ed, &ed->changes[--ed->change_count]);
+    }
     if (ed->saved_at > ed->change_at)
+    {
         ed->saved_at = -1;
+    }
     if (join_change(ed, kind, from, to, text, length))
+    {
         return;
+    }
     if (ed->change_count == EDITOR_MAX_CHANGES)
+    {
         forget_oldest(ed);
-    editor_change change = {.at = from, .removed_length = to - from, .inserted_length = length, .caret = ed->caret,
-                            .mark = ed->mark, .marked = ed->marked, .kind = kind};
+    }
+    editor_change change = {
+        .at = from,
+        .removed_length = to - from,
+        .inserted_length = length,
+        .caret = ed->caret,
+        .mark = ed->mark,
+        .marked = ed->marked,
+        .kind = kind
+    };
     change.removed = copy_bytes(ed->data + from, to - from);
     change.inserted = copy_bytes(text, length);
-    if (!change.removed || !change.inserted) {
+    if (!change.removed || !change.inserted)
+    {
         free(change.removed);
         free(change.inserted);
         ed->dirty = 1;
@@ -200,12 +266,15 @@ static void record(editor *ed, int kind, size_t from, size_t to, const char *tex
     ed->history_bytes += change.removed_length + change.inserted_length;
     ed->sealed = kind == CHANGE_OTHER || (kind == CHANGE_TYPED && text[0] == '\n');
     while (ed->history_bytes > EDITOR_MAX_HISTORY && ed->change_count > 1)
+    {
         forget_oldest(ed);
+    }
 }
 
-static int splice(editor *ed, size_t from, size_t to, const char *text, size_t length)
+static int splice(editor* ed, size_t from, size_t to, const char* text, size_t length)
 {
-    if (length > to - from && reserve(ed, length - (to - from))) {
+    if (length > to - from && reserve(ed, length - (to - from)))
+    {
         set_message(ed, gui_text("Document too large", "文档太大"));
         return -1;
     }
@@ -219,34 +288,44 @@ static int splice(editor *ed, size_t from, size_t to, const char *text, size_t l
 }
 
 /* Every edit: [from, to) becomes text, with an undo entry. */
-static void change(editor *ed, int kind, size_t from, size_t to, const char *text, size_t length)
+static void change(editor* ed, int kind, size_t from, size_t to, const char* text, size_t length)
 {
     if (from == to && !length)
+    {
         return;
-    if (length > to - from && ed->length + (length - (to - from)) > EDITOR_MAX_DOCUMENT) {
+    }
+    if (length > to - from && ed->length + (length - (to - from)) > EDITOR_MAX_DOCUMENT)
+    {
         set_message(ed, gui_text("Document too large", "文档太大"));
         return;
     }
     record(ed, kind, from, to, text, length);
-    if (splice(ed, from, to, text, length)) {
+    if (splice(ed, from, to, text, length))
+    {
         forget_changes(ed); /* no memory: the entry just made is wrong */
         return;
     }
     ed->dirty = 1;
 }
 
-void editor_selection(const editor *ed, size_t *from, size_t *to)
+void editor_selection(const editor* ed, size_t* from, size_t* to)
 {
     *from = *to = ed->caret;
     if (!ed->marked)
+    {
         return;
+    }
     if (ed->mark < ed->caret)
+    {
         *from = ed->mark;
+    }
     else
+    {
         *to = ed->mark;
+    }
 }
 
-static void replace_selection(editor *ed, int kind, const char *text, size_t length)
+static void replace_selection(editor* ed, int kind, const char* text, size_t length)
 {
     size_t from, to;
     editor_selection(ed, &from, &to);
@@ -254,91 +333,137 @@ static void replace_selection(editor *ed, int kind, const char *text, size_t len
 }
 
 /* Moves the caret; with `extend` the selection follows. */
-static void move_caret(editor *ed, size_t caret, int extend)
+static void move_caret(editor* ed, size_t caret, int extend)
 {
     if (extend && !ed->marked)
+    {
         ed->mark = ed->caret;
+    }
     ed->marked = extend;
     ed->caret = caret;
     ed->sealed = 1;
 }
 
-static void keep_caret_visible(editor *ed)
+static void keep_caret_visible(editor* ed)
 {
-    gui_widget *text = ed->text;
+    gui_widget* text = ed->text;
     text->content_height = line_count(ed) * line_height(ed) + 2 * TEXT_PAD;
     int top = TEXT_PAD + line_index(ed, ed->caret) * line_height(ed);
     int view = text->height - 4;
     if (top < text->offset)
+    {
         gui_scroll_to(text, top - TEXT_PAD);
+    }
     else if (top + line_height(ed) > text->offset + view)
+    {
         gui_scroll_to(text, top + line_height(ed) + TEXT_PAD - view);
+    }
     else
+    {
         gui_scroll_to(text, text->offset); /* clamp after a shrink */
+    }
 }
 
-static void draw_text(gui_widget *scroll, gui_canvas *canvas, int origin_x, int origin_y, void *user)
+static void draw_text(gui_widget* scroll, gui_canvas* canvas, int origin_x, int origin_y, void* user)
 {
-    editor *ed = user;
+    editor* ed = user;
     int height = line_height(ed), ascent = gui_fontset_ascent(ed->fonts);
     int first = (scroll->offset - TEXT_PAD) / height - 1, line = 0;
     int focused = gui_focused(&ed->ui) == scroll;
     size_t from, to;
     editor_selection(ed, &from, &to);
-    for (size_t start = 0;; ++line) {
+    for (size_t start = 0;; ++line)
+    {
         size_t end = line_end(ed, start);
         int y = origin_y + TEXT_PAD + line * height;
-        if (line >= first && y < canvas->clip_y1) {
+        if (line >= first && y < canvas->clip_y1)
+        {
             size_t a = from < start ? start : from > end ? end : from, b = to > end ? end : to < a ? a : to;
             const int here = focused && ed->caret >= start && ed->caret <= end;
-            char *joined = here && ed->ui.preedit.length ? gui_preedit_splice(&ed->ui.preedit, ed->data + start,
-                                                                              end - start, ed->caret - start) : NULL;
-            if (joined) {
+            char* joined = here && ed->ui.preedit.length
+                               ? gui_preedit_splice(&ed->ui.preedit, ed->data + start, end - start, ed->caret - start)
+                               : NULL;
+            if (joined)
+            {
                 size_t length = end - start + ed->ui.preedit.length;
                 gui_draw_text(canvas, ed->fonts, origin_x + TEXT_PAD, y + ascent + 1, joined, length, GUI_TEXT);
-                int x = gui_preedit_draw(&ed->ui.preedit, canvas, ed->fonts, origin_x + TEXT_PAD, y, height, joined,
-                                         length, ed->caret - start);
+                int x = gui_preedit_draw(
+                    &ed->ui.preedit,
+                    canvas,
+                    ed->fonts,
+                    origin_x + TEXT_PAD,
+                    y,
+                    height,
+                    joined,
+                    length,
+                    ed->caret - start
+                );
                 if (x >= 0)
+                {
                     gui_fill(canvas, origin_x + TEXT_PAD + x, y, 1, height, GUI_ACCENT);
+                }
                 free(joined);
-            } else {
-                gui_draw_selected_text(canvas, ed->fonts, origin_x + TEXT_PAD, y + ascent + 1, y, height,
-                                       ed->data + start, end - start, a - start, b - start, focused,
-                                       from <= end && to > end);
-                if (here) {
+            }
+            else
+            {
+                gui_draw_selected_text(
+                    canvas,
+                    ed->fonts,
+                    origin_x + TEXT_PAD,
+                    y + ascent + 1,
+                    y,
+                    height,
+                    ed->data + start,
+                    end - start,
+                    a - start,
+                    b - start,
+                    focused,
+                    from <= end && to > end
+                );
+                if (here)
+                {
                     int x = gui_text_caret_x(ed->fonts, ed->data + start, end - start, ed->caret - start);
                     gui_fill(canvas, origin_x + TEXT_PAD + x, y, 1, height, GUI_ACCENT);
                 }
             }
         }
         if (end >= ed->length || y >= canvas->clip_y1)
+        {
             break;
+        }
         start = end + 1;
     }
 }
 
-static void after_change(editor *ed)
+static void after_change(editor* ed)
 {
     update_status(ed);
     keep_caret_visible(ed);
     ed->ui.dirty = 1;
 }
 
-static void restore(editor *ed, size_t at, size_t length, const char *text, size_t text_length)
+static void restore(editor* ed, size_t at, size_t length, const char* text, size_t text_length)
 {
     if (splice(ed, at, at + length, text, text_length) == 0)
+    {
         ed->dirty = ed->change_at != ed->saved_at;
+    }
     else
+    {
         forget_changes(ed);
+    }
     ed->sealed = 1;
 }
 
-void editor_undo(editor *ed)
+void editor_undo(editor* ed)
 {
-    if (!ed->change_at) {
+    if (!ed->change_at)
+    {
         set_message(ed, gui_text("Nothing to undo", "没有可撤销的操作"));
-    } else {
-        const editor_change *last = &ed->changes[--ed->change_at];
+    }
+    else
+    {
+        const editor_change* last = &ed->changes[--ed->change_at];
         size_t caret = last->caret, mark = last->mark;
         int marked = last->marked;
         restore(ed, last->at, last->inserted_length, last->removed, last->removed_length);
@@ -350,25 +475,29 @@ void editor_undo(editor *ed)
     after_change(ed);
 }
 
-void editor_redo(editor *ed)
+void editor_redo(editor* ed)
 {
-    if (ed->change_at == ed->change_count) {
+    if (ed->change_at == ed->change_count)
+    {
         set_message(ed, gui_text("Nothing to redo", "没有可重做的操作"));
-    } else {
-        const editor_change *next = &ed->changes[ed->change_at++];
+    }
+    else
+    {
+        const editor_change* next = &ed->changes[ed->change_at++];
         restore(ed, next->at, next->removed_length, next->inserted, next->inserted_length);
         set_message(ed, gui_text("Redone", "已重做"));
     }
     after_change(ed);
 }
 
-static void text_paste(gui_widget *scroll, const char *text, size_t length, void *user)
+static void text_paste(gui_widget* scroll, const char* text, size_t length, void* user)
 {
     (void)scroll;
-    editor *ed = user;
+    editor* ed = user;
     size_t used;
-    char *clean = gui_clean_text(text, length, 0, &used);
-    if (!clean) {
+    char* clean = gui_clean_text(text, length, 0, &used);
+    if (!clean)
+    {
         editor_paste_failed(ed, ENOMEM);
         return;
     }
@@ -379,10 +508,10 @@ static void text_paste(gui_widget *scroll, const char *text, size_t length, void
 }
 
 /* The document for an input method, and its edits. */
-static void text_state(gui_widget *scroll, gui_text_state *out, void *user)
+static void text_state(gui_widget* scroll, gui_text_state* out, void* user)
 {
     (void)scroll;
-    const editor *ed = user;
+    const editor* ed = user;
     size_t start = line_start(ed, ed->caret);
     out->text = ed->data;
     out->length = ed->length;
@@ -393,132 +522,197 @@ static void text_state(gui_widget *scroll, gui_text_state *out, void *user)
     out->height = line_height(ed);
 }
 
-static void text_edit(gui_widget *scroll, const gui_text_edit *edit, void *user)
+static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
 {
     (void)scroll;
-    editor *ed = user;
-    if (edit->before || edit->after) {
+    editor* ed = user;
+    if (edit->before || edit->after)
+    {
         size_t from = edit->before < ed->caret ? ed->caret - edit->before : 0;
         size_t to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
-        change(ed, CHANGE_OTHER, gui_cluster_floor(ed->data, ed->length, from),
-               gui_cluster_floor(ed->data, ed->length, to), "", 0);
+        change(
+            ed,
+            CHANGE_OTHER,
+            gui_cluster_floor(ed->data, ed->length, from),
+            gui_cluster_floor(ed->data, ed->length, to),
+            "",
+            0
+        );
     }
     size_t used, from, to;
     editor_selection(ed, &from, &to);
-    char *clean = gui_clean_text(edit->commit, edit->commit_length, 0, &used);
+    char* clean = gui_clean_text(edit->commit, edit->commit_length, 0, &used);
     /* Composing replaces the selection, as the text it becomes would. */
     if (clean && (used || (edit->preedit_length && from != to)))
+    {
         replace_selection(ed, CHANGE_TYPED, clean, used);
+    }
     free(clean);
     after_change(ed);
 }
 
-static int text_command(editor *ed, int command)
+static int text_command(editor* ed, int command)
 {
     size_t from, to;
     editor_selection(ed, &from, &to);
-    switch (command) {
-    case GUI_EDIT_ALL:
-        ed->mark = 0;
-        ed->marked = 1;
-        ed->caret = ed->length;
-        ed->sealed = 1;
-        ed->ui.dirty = 1;
-        return 1; /* the view stays */
-    case GUI_EDIT_COPY:
-    case GUI_EDIT_CUT:
-        if (from == to)
+    switch (command)
+    {
+        case GUI_EDIT_ALL:
+            ed->mark = 0;
+            ed->marked = 1;
+            ed->caret = ed->length;
+            ed->sealed = 1;
+            ed->ui.dirty = 1;
+            return 1; /* the view stays */
+        case GUI_EDIT_COPY:
+        case GUI_EDIT_CUT:
+            if (from == to)
+            {
+                return 1;
+            }
+            if (ed->ui.clipboard.copy)
+            {
+                ed->ui.clipboard.copy(ed->ui.clipboard.context, ed->data + from, to - from);
+            }
+            if (command == GUI_EDIT_CUT)
+            {
+                change(ed, CHANGE_OTHER, from, to, "", 0);
+                after_change(ed);
+            }
             return 1;
-        if (ed->ui.clipboard.copy)
-            ed->ui.clipboard.copy(ed->ui.clipboard.context, ed->data + from, to - from);
-        if (command == GUI_EDIT_CUT) {
-            change(ed, CHANGE_OTHER, from, to, "", 0);
-            after_change(ed);
-        }
-        return 1;
-    case GUI_EDIT_PASTE:
-        if (ed->ui.clipboard.paste) {
-            ed->ui.paste_target = (int)(ed->text - ed->ui.widgets);
-            ed->ui.clipboard.paste(ed->ui.clipboard.context);
-        }
-        return 1;
-    case GUI_EDIT_UNDO: editor_undo(ed); return 1;
-    case GUI_EDIT_REDO: editor_redo(ed); return 1;
-    default: return 0;
+        case GUI_EDIT_PASTE:
+            if (ed->ui.clipboard.paste)
+            {
+                ed->ui.paste_target = (int)(ed->text - ed->ui.widgets);
+                ed->ui.clipboard.paste(ed->ui.clipboard.context);
+            }
+            return 1;
+        case GUI_EDIT_UNDO:
+            editor_undo(ed);
+            return 1;
+        case GUI_EDIT_REDO:
+            editor_redo(ed);
+            return 1;
+        default:
+            return 0;
     }
 }
 
 /* The caret `lines` lines further down (up when negative), in its column. */
-static size_t lines_away(const editor *ed, int lines)
+static size_t lines_away(const editor* ed, int lines)
 {
     size_t start = line_start(ed, ed->caret);
     int column = column_of(ed, ed->caret);
     for (; lines < 0 && start > 0; ++lines)
+    {
         start = line_start(ed, start - 1);
-    for (; lines > 0; --lines) {
+    }
+    for (; lines > 0; --lines)
+    {
         size_t end = line_end(ed, start);
         if (end >= ed->length)
+        {
             break;
+        }
         start = end + 1;
     }
     return offset_at_column(ed, start, column);
 }
 
-static int text_key(gui_widget *scroll, const gui_key *key, void *user)
+static int text_key(gui_widget* scroll, const gui_key* key, void* user)
 {
-    editor *ed = user;
+    editor* ed = user;
     int command = gui_edit_command(key);
     if (command)
+    {
         return text_command(ed, command);
+    }
     int extend = (key->mods & GUI_MOD_SHIFT) != 0, control = (key->mods & GUI_MOD_CTRL) != 0;
     int page = (scroll->height - 4) / line_height(ed) - 1;
     size_t from, to;
     editor_selection(ed, &from, &to);
     int selected = from != to;
-    switch (key->sym) {
-    case GUI_KEY_CHAR:
-        if (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))
+    switch (key->sym)
+    {
+        case GUI_KEY_CHAR:
+            if (key->mods & (GUI_MOD_CTRL | GUI_MOD_ALT))
+            {
+                return 0;
+            }
+            replace_selection(ed, CHANGE_TYPED, key->utf8, strlen(key->utf8));
+            break;
+        case GUI_KEY_TAB:
+            return 0; /* focus traversal */
+        case GUI_KEY_ENTER:
+            replace_selection(ed, CHANGE_TYPED, "\n", 1);
+            break;
+        case GUI_KEY_BACKSPACE:
+            change(
+                ed,
+                selected ? CHANGE_OTHER : CHANGE_BACKSPACE,
+                selected ? from : previous_boundary(ed, ed->caret),
+                to,
+                "",
+                0
+            );
+            break;
+        case GUI_KEY_DELETE:
+            change(
+                ed,
+                selected ? CHANGE_OTHER : CHANGE_DELETE,
+                from,
+                selected ? to : next_boundary(ed, ed->caret),
+                "",
+                0
+            );
+            break;
+        case GUI_KEY_LEFT:
+            move_caret(ed, selected && !extend ? from : previous_boundary(ed, ed->caret), extend);
+            break;
+        case GUI_KEY_RIGHT:
+            move_caret(ed, selected && !extend ? to : next_boundary(ed, ed->caret), extend);
+            break;
+        case GUI_KEY_HOME:
+            move_caret(ed, control ? 0 : line_start(ed, ed->caret), extend);
+            break;
+        case GUI_KEY_END:
+            move_caret(ed, control ? ed->length : line_end(ed, ed->caret), extend);
+            break;
+        case GUI_KEY_UP:
+            move_caret(ed, lines_away(ed, -1), extend);
+            break;
+        case GUI_KEY_DOWN:
+            move_caret(ed, lines_away(ed, 1), extend);
+            break;
+        case GUI_KEY_PAGE_UP:
+            move_caret(ed, lines_away(ed, -(page > 0 ? page : 1)), extend);
+            break;
+        case GUI_KEY_PAGE_DOWN:
+            move_caret(ed, lines_away(ed, page > 0 ? page : 1), extend);
+            break;
+        default:
             return 0;
-        replace_selection(ed, CHANGE_TYPED, key->utf8, strlen(key->utf8));
-        break;
-    case GUI_KEY_TAB:
-        return 0; /* focus traversal */
-    case GUI_KEY_ENTER: replace_selection(ed, CHANGE_TYPED, "\n", 1); break;
-    case GUI_KEY_BACKSPACE:
-        change(ed, selected ? CHANGE_OTHER : CHANGE_BACKSPACE, selected ? from : previous_boundary(ed, ed->caret), to,
-               "", 0);
-        break;
-    case GUI_KEY_DELETE:
-        change(ed, selected ? CHANGE_OTHER : CHANGE_DELETE, from, selected ? to : next_boundary(ed, ed->caret), "", 0);
-        break;
-    case GUI_KEY_LEFT:
-        move_caret(ed, selected && !extend ? from : previous_boundary(ed, ed->caret), extend);
-        break;
-    case GUI_KEY_RIGHT: move_caret(ed, selected && !extend ? to : next_boundary(ed, ed->caret), extend); break;
-    case GUI_KEY_HOME: move_caret(ed, control ? 0 : line_start(ed, ed->caret), extend); break;
-    case GUI_KEY_END: move_caret(ed, control ? ed->length : line_end(ed, ed->caret), extend); break;
-    case GUI_KEY_UP: move_caret(ed, lines_away(ed, -1), extend); break;
-    case GUI_KEY_DOWN: move_caret(ed, lines_away(ed, 1), extend); break;
-    case GUI_KEY_PAGE_UP: move_caret(ed, lines_away(ed, -(page > 0 ? page : 1)), extend); break;
-    case GUI_KEY_PAGE_DOWN: move_caret(ed, lines_away(ed, page > 0 ? page : 1), extend); break;
-    default:
-        return 0;
     }
     after_change(ed);
     return 1;
 }
 
 /* The byte offset under a point of the text. */
-static size_t offset_under(const editor *ed, int x, int y)
+static size_t offset_under(const editor* ed, int x, int y)
 {
     if (y < TEXT_PAD)
+    {
         y = TEXT_PAD;
+    }
     int line = (y - TEXT_PAD) / line_height(ed);
     size_t start = 0;
-    for (int index = 0; index < line; ++index) {
+    for (int index = 0; index < line; ++index)
+    {
         size_t end = line_end(ed, start);
         if (end >= ed->length)
+        {
             break;
+        }
         start = end + 1;
     }
     size_t end = line_end(ed, start);
@@ -526,22 +720,27 @@ static size_t offset_under(const editor *ed, int x, int y)
 }
 
 /* What a press of `clicks` selects at an offset: nothing, a word, a line. */
-static void unit_at(const editor *ed, int clicks, size_t offset, size_t *from, size_t *to)
+static void unit_at(const editor* ed, int clicks, size_t offset, size_t* from, size_t* to)
 {
     *from = *to = offset;
-    if (clicks == 2) {
+    if (clicks == 2)
+    {
         gui_word_at(ed->data, ed->length, offset, from, to);
-    } else if (clicks >= 3) {
+    }
+    else if (clicks >= 3)
+    {
         *from = line_start(ed, offset);
         *to = line_end(ed, offset);
         if (*to < ed->length)
+        {
             ++*to; /* with its line end */
+        }
     }
 }
 
-static void text_click(gui_widget *scroll, int x, int y, void *user)
+static void text_click(gui_widget* scroll, int x, int y, void* user)
 {
-    editor *ed = user;
+    editor* ed = user;
     gui_ui_text_reset(&ed->ui);
     unit_at(ed, scroll->clicks, offset_under(ed, x, y), &ed->press_from, &ed->press_to);
     ed->mark = ed->press_from;
@@ -551,24 +750,27 @@ static void text_click(gui_widget *scroll, int x, int y, void *user)
 }
 
 /* The selection from the press to here, by the unit the press chose. */
-static void text_drag(gui_widget *scroll, int x, int y, void *user)
+static void text_drag(gui_widget* scroll, int x, int y, void* user)
 {
-    editor *ed = user;
+    editor* ed = user;
     size_t from, to;
     unit_at(ed, scroll->clicks, offset_under(ed, x, y), &from, &to);
-    if (from < ed->press_from) {
+    if (from < ed->press_from)
+    {
         ed->mark = ed->press_to;
         ed->caret = from;
-    } else {
+    }
+    else
+    {
         ed->mark = ed->press_from;
         ed->caret = to > ed->press_to ? to : ed->press_to;
     }
     keep_caret_visible(ed);
 }
 
-void editor_open(editor *ed, const char *path)
+void editor_open(editor* ed, const char* path)
 {
-    char *data = NULL;
+    char* data = NULL;
     size_t length = 0;
     char copy[sizeof(ed->path)];
     snprintf(copy, sizeof(copy), "%s", path); /* path may be ed->path or the entry's text */
@@ -581,22 +783,36 @@ void editor_open(editor *ed, const char *path)
     free(ed->data);
     ed->data = NULL;
     ed->length = ed->capacity = 0;
-    if (error == 0 && length <= EDITOR_MAX_DOCUMENT) {
+    if (error == 0 && length <= EDITOR_MAX_DOCUMENT)
+    {
         ed->data = data;
         ed->length = length;
         ed->capacity = length;
         reserve(ed, 1);
         snprintf(message, sizeof(message), gui_text("Opened %lu bytes", "已打开，%lu 字节"), (unsigned long)length);
-    } else {
+    }
+    else
+    {
         free(data);
         reserve(ed, 64);
         if (error == ENOENT)
+        {
             snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
+        }
         else
-            snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error ? error : EFBIG);
+        {
+            snprintf(
+                message,
+                sizeof(message),
+                gui_text("Open failed (errno %d)", "打开失败（错误 %d）"),
+                error ? error : EFBIG
+            );
+        }
     }
     if (ed->data)
+    {
         ed->data[ed->length] = 0;
+    }
     ed->caret = 0;
     ed->marked = 0;
     ed->dirty = 0;
@@ -609,26 +825,34 @@ void editor_open(editor *ed, const char *path)
     gui_focus(&ed->ui, ed->text);
 }
 
-void editor_save(editor *ed)
+void editor_save(editor* ed)
 {
     char message[sizeof(ed->message)];
     int error = ed->io.save(ed->io.context, ed->path, ed->data, ed->length);
-    if (error == 0) {
+    if (error == 0)
+    {
         ed->dirty = 0;
         ed->saved_at = ed->change_at;
         ed->sealed = 1;
-        snprintf(message, sizeof(message), gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
-                 (unsigned long)ed->length);
-    } else {
+        snprintf(
+            message,
+            sizeof(message),
+            gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
+            (unsigned long)ed->length
+        );
+    }
+    else
+    {
         snprintf(message, sizeof(message), gui_text("Save failed (errno %d)", "保存失败（错误 %d）"), error);
     }
     set_message(ed, message);
     update_status(ed);
 }
 
-static void request_quit(editor *ed)
+static void request_quit(editor* ed)
 {
-    if (!ed->dirty || ed->quit_armed) {
+    if (!ed->dirty || ed->quit_armed)
+    {
         ed->quit = 1;
         return;
     }
@@ -637,27 +861,35 @@ static void request_quit(editor *ed)
     update_status(ed);
 }
 
-static void menu_action(gui_widget *widget, int index, void *user)
+static void menu_action(gui_widget* widget, int index, void* user)
 {
     (void)widget;
-    editor *ed = user;
+    editor* ed = user;
     if (index == 0)
+    {
         editor_save(ed);
+    }
     else if (index == 1)
+    {
         editor_open(ed, ed->path);
+    }
     else if (index == 2)
+    {
         request_quit(ed);
+    }
 }
 
-static void open_action(gui_widget *widget, int index, void *user)
+static void open_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
-    editor *ed = user;
+    editor* ed = user;
     if (ed->path_entry->length)
+    {
         editor_open(ed, ed->path_entry->text);
+    }
 }
 
-int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor_io *io, int width, int height)
+int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor_io* io, int width, int height)
 {
     memset(ed, 0, sizeof(*ed));
     ed->fonts = fonts;
@@ -675,12 +907,16 @@ int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor
     /* The status text lives in a hidden label and is drawn in the status bar. */
     ed->status = gui_label(&ed->ui, left, height - STATUSBAR, right - left, OK_THEME_STATUS_HEIGHT, "");
     if (!ed->menu_button || !ed->path_entry || !ed->open_button || !ed->text || !ed->status)
+    {
         return -1;
+    }
     ed->menu = gui_menu(&ed->ui, ed->menu_button, menu_action, ed);
-    if (!ed->menu || gui_list_add(ed->menu, gui_text("Save        Ctrl+S", "保存        Ctrl+S")) ||
-        gui_list_add(ed->menu, gui_text("Reload", "重新载入")) ||
-        gui_list_add(ed->menu, gui_text("Quit        Ctrl+Q", "退出        Ctrl+Q")))
+    if (!ed->menu || gui_list_add(ed->menu, gui_text("Save        Ctrl+S", "保存        Ctrl+S"))
+        || gui_list_add(ed->menu, gui_text("Reload", "重新载入"))
+        || gui_list_add(ed->menu, gui_text("Quit        Ctrl+Q", "退出        Ctrl+Q")))
+    {
         return -1;
+    }
     ed->status->visible = 0;
     ed->text->content_key = text_key;
     ed->text->content_click = text_click;
@@ -690,90 +926,138 @@ int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor
     ed->text->content_text_edit = text_edit;
     ed->changes = calloc(EDITOR_MAX_CHANGES, sizeof(*ed->changes));
     if (!ed->changes || reserve(ed, 64))
+    {
         return -1;
+    }
     ed->data[0] = 0;
     gui_focus(&ed->ui, ed->text);
     return 0;
 }
 
-void editor_free(editor *ed)
+void editor_free(editor* ed)
 {
     gui_ui_free(&ed->ui);
     if (ed->changes)
+    {
         forget_changes(ed);
+    }
     free(ed->changes);
     ed->changes = NULL;
     free(ed->data);
     ed->data = NULL;
 }
 
-void editor_key(editor *ed, const gui_key *key)
+void editor_key(editor* ed, const gui_key* key)
 {
     if (!key->pressed)
+    {
         return;
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && ed->ui.menu_open < 0) {
-        switch (key->utf8[0]) {
-        case 's': case 'S': editor_save(ed); return;
-        case 'q': case 'Q': request_quit(ed); return;
-        case 'o': case 'O':
-            gui_focus(&ed->ui, ed->path_entry);
-            return;
-        default: break;
+    }
+    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && ed->ui.menu_open < 0)
+    {
+        switch (key->utf8[0])
+        {
+            case 's':
+            case 'S':
+                editor_save(ed);
+                return;
+            case 'q':
+            case 'Q':
+                request_quit(ed);
+                return;
+            case 'o':
+            case 'O':
+                gui_focus(&ed->ui, ed->path_entry);
+                return;
+            default:
+                break;
         }
     }
-    if (key->sym == GUI_KEY_F10) {
+    if (key->sym == GUI_KEY_F10)
+    {
         gui_menu_toggle(&ed->ui, ed->menu);
         return;
     }
     gui_ui_key(&ed->ui, key);
 }
 
-void editor_pointer_button(editor *ed, int x, int y, unsigned button, int pressed)
+void editor_pointer_button(editor* ed, int x, int y, unsigned button, int pressed)
 {
-    if (button == 0x110u && pressed && gui_chrome_hit(ed->width, x, y) == GUI_CHROME_CLOSE) {
+    if (button == 0x110u && pressed && gui_chrome_hit(ed->width, x, y) == GUI_CHROME_CLOSE)
+    {
         request_quit(ed); /* as Ctrl+Q: unsaved changes ask first */
         return;
     }
     gui_ui_pointer_button(&ed->ui, x, y, button, pressed);
 }
 
-void editor_pointer_motion(editor *ed, int x, int y) { gui_ui_pointer_motion(&ed->ui, x, y); }
+void editor_pointer_motion(editor* ed, int x, int y)
+{
+    gui_ui_pointer_motion(&ed->ui, x, y);
+}
 
-void editor_paste(editor *ed, const char *text, size_t length) { gui_ui_paste(&ed->ui, text, length); }
+void editor_paste(editor* ed, const char* text, size_t length)
+{
+    gui_ui_paste(&ed->ui, text, length);
+}
 
-int editor_text_state(editor *ed, gui_text_state *out) { return gui_ui_text_state(&ed->ui, out); }
+int editor_text_state(editor* ed, gui_text_state* out)
+{
+    return gui_ui_text_state(&ed->ui, out);
+}
 
-void editor_text_edit(editor *ed, const gui_text_edit *edit) { gui_ui_text_edit(&ed->ui, edit); }
+void editor_text_edit(editor* ed, const gui_text_edit* edit)
+{
+    gui_ui_text_edit(&ed->ui, edit);
+}
 
-void editor_paste_failed(editor *ed, int error)
+void editor_paste_failed(editor* ed, int error)
 {
     char message[sizeof(ed->message)];
     ed->ui.paste_target = -1;
     if (error == ENOENT)
+    {
         snprintf(message, sizeof(message), "%s", gui_text("Nothing to paste", "没有可粘贴的内容"));
+    }
     else if (error == EFBIG)
-        snprintf(message, sizeof(message), gui_text("Paste failed: more than %u KiB", "粘贴失败：超过 %u KiB"), GUI_PASTE_LIMIT / 1024);
+    {
+        snprintf(
+            message,
+            sizeof(message),
+            gui_text("Paste failed: more than %u KiB", "粘贴失败：超过 %u KiB"),
+            GUI_PASTE_LIMIT / 1024
+        );
+    }
     else if (error == ETIMEDOUT)
-        snprintf(message, sizeof(message), "%s",
-                 gui_text("Paste failed: the other program did not answer", "粘贴失败：对方程序没有回应"));
+    {
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            gui_text("Paste failed: the other program did not answer", "粘贴失败：对方程序没有回应")
+        );
+    }
     else
+    {
         snprintf(message, sizeof(message), gui_text("Paste failed (errno %d)", "粘贴失败（错误 %d）"), error);
+    }
     set_message(ed, message);
     update_status(ed);
 }
 
-void editor_wheel(editor *ed, int x, int y, int steps)
+void editor_wheel(editor* ed, int x, int y, int steps)
 {
     gui_ui_wheel(&ed->ui, x, y, steps);
 }
 
-void editor_draw(editor *ed, gui_canvas *canvas)
+void editor_draw(editor* ed, gui_canvas* canvas)
 {
     gui_fill(canvas, 0, 0, ed->width, ed->height, GUI_CANVAS_BG);
     gui_ui_draw(&ed->ui, canvas);
     gui_chrome_status(ed->chrome, canvas, ed->width, ed->height, ed->status->text);
-    if (ed->chrome) {
-        const char *slash = strrchr(ed->path, '/');
+    if (ed->chrome)
+    {
+        const char* slash = strrchr(ed->path, '/');
         gui_chrome_draw(ed->chrome, canvas, ed->width, ed->height, slash ? slash + 1 : ed->path);
     }
 }

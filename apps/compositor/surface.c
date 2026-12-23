@@ -7,17 +7,18 @@
  * stacking of windows are window.c's.
  */
 #define _GNU_SOURCE
-#include <errno.h>
-#include <stdlib.h>
-#include <string.h>
-#include <unistd.h>
-
 #include "compositor.h"
-#include "text_input.h"
 #include "ok-shell-v1-server-protocol.h"
+#include "text_input.h"
 #include "xdg-shell-server-protocol.h"
 
-static void destroy_resource(struct wl_client *client, struct wl_resource *resource)
+#include <errno.h>
+#include <unistd.h>
+
+#include <stdlib.h>
+#include <string.h>
+
+static void destroy_resource(struct wl_client* client, struct wl_resource* resource)
 {
     (void)client;
     wl_resource_destroy(resource);
@@ -26,8 +27,14 @@ static void destroy_resource(struct wl_client *client, struct wl_resource *resou
 /* Regions: accepted and ignored. Opaque regions are an optimization this
  * renderer does not use; input regions are not honoured yet (the whole
  * surface takes input). */
-static void region_add(struct wl_client *client, struct wl_resource *resource, int32_t x, int32_t y, int32_t width,
-                       int32_t height)
+static void region_add(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    int32_t x,
+    int32_t y,
+    int32_t width,
+    int32_t height
+)
 {
     (void)client, (void)resource, (void)x, (void)y, (void)width, (void)height;
 }
@@ -38,17 +45,26 @@ static const struct wl_region_interface region_implementation = {
     .subtract = region_add,
 };
 
-struct comp_surface *comp_surface_from_resource(struct wl_resource *resource)
+struct comp_surface* comp_surface_from_resource(struct wl_resource* resource)
 {
     return wl_resource_get_user_data(resource);
 }
 
-int comp_surface_set_role(struct comp_surface *surface, enum comp_role role, struct wl_resource *error_resource,
-                          uint32_t error_code)
+int comp_surface_set_role(
+    struct comp_surface* surface,
+    enum comp_role role,
+    struct wl_resource* error_resource,
+    uint32_t error_code
+)
 {
-    if (surface->role != COMP_ROLE_NONE && surface->role != role) {
-        wl_resource_post_error(error_resource, error_code, "wl_surface@%u already has another role",
-                               wl_resource_get_id(surface->resource));
+    if (surface->role != COMP_ROLE_NONE && surface->role != role)
+    {
+        wl_resource_post_error(
+            error_resource,
+            error_code,
+            "wl_surface@%u already has another role",
+            wl_resource_get_id(surface->resource)
+        );
         return -1;
     }
     surface->role = role;
@@ -57,48 +73,56 @@ int comp_surface_set_role(struct comp_surface *surface, enum comp_role role, str
 
 /* Damage */
 
-void comp_damage_rect(struct comp_server *server, int x, int y, int width, int height)
+void comp_damage_rect(struct comp_server* server, int x, int y, int width, int height)
 {
     if (width <= 0 || height <= 0)
+    {
         return;
+    }
     pixman_region32_union_rect(&server->damage, &server->damage, x, y, (unsigned)width, (unsigned)height);
     comp_schedule_repaint(server);
 }
 
-void comp_damage_all(struct comp_server *server)
+void comp_damage_all(struct comp_server* server)
 {
     comp_damage_rect(server, 0, 0, (int)server->width, (int)server->height);
 }
 
 /* Part of a surface, in output coordinates; hidden surfaces damage nothing. */
-static void surface_damage_output(struct comp_surface *surface, int x, int y, int width, int height)
+static void surface_damage_output(struct comp_surface* surface, int x, int y, int width, int height)
 {
     if (comp_surface_visible(surface))
-        comp_damage_rect(surface->server, x, y, width, height);
-}
-
-void comp_surface_damage_tree(struct comp_surface *surface)
-{
-    surface_damage_output(surface, surface->x, surface->y, surface->width, surface->height);
-    struct comp_subsurface *sub;
-    wl_list_for_each(sub, &surface->children, link)
     {
-        if (sub->surface->mapped)
-            comp_surface_damage_tree(sub->surface);
+        comp_damage_rect(surface->server, x, y, width, height);
     }
 }
 
-struct comp_surface *comp_surface_root(struct comp_surface *surface)
+void comp_surface_damage_tree(struct comp_surface* surface)
+{
+    surface_damage_output(surface, surface->x, surface->y, surface->width, surface->height);
+    struct comp_subsurface* sub;
+    wl_list_for_each(sub, &surface->children, link)
+    {
+        if (sub->surface->mapped)
+        {
+            comp_surface_damage_tree(sub->surface);
+        }
+    }
+}
+
+struct comp_surface* comp_surface_root(struct comp_surface* surface)
 {
     while (surface && surface->role == COMP_ROLE_SUBSURFACE)
+    {
         surface = surface->sub && surface->sub->parent ? surface->sub->parent : NULL;
+    }
     return surface;
 }
 
 /* Subsurfaces follow their parent: absolute positions from the parent's. */
-void comp_surface_reposition(struct comp_surface *surface)
+void comp_surface_reposition(struct comp_surface* surface)
 {
-    struct comp_subsurface *sub;
+    struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
         sub->surface->x = surface->x + sub->x;
@@ -107,31 +131,45 @@ void comp_surface_reposition(struct comp_surface *surface)
     }
 }
 
-static int subsurface_synchronized(struct comp_surface *surface)
+static int subsurface_synchronized(struct comp_surface* surface)
 {
     for (; surface && surface->role == COMP_ROLE_SUBSURFACE && surface->sub; surface = surface->sub->parent)
+    {
         if (surface->sub->sync)
+        {
             return 1;
+        }
+    }
     return 0;
 }
 
 /* Subsurfaces are mapped while their parent is mapped and they have content. */
-void comp_surface_map_children(struct comp_surface *surface)
+void comp_surface_map_children(struct comp_surface* surface)
 {
-    struct comp_subsurface *sub;
+    struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
-        struct comp_surface *child = sub->surface;
+        struct comp_surface* child = sub->surface;
         int want = surface->mapped && child->image != NULL;
-        if (want && !child->mapped) {
+        if (want && !child->mapped)
+        {
             child->mapped = 1;
             child->x = surface->x + sub->x;
             child->y = surface->y + sub->y;
-            comp_trace("OK_COMPOSITOR subsurface=mapped surface=%u parent=%u x=%d y=%d width=%d height=%d\n", child->id,
-                     surface->id, sub->x, sub->y, child->width, child->height);
+            comp_trace(
+                "OK_COMPOSITOR subsurface=mapped surface=%u parent=%u x=%d y=%d width=%d height=%d\n",
+                child->id,
+                surface->id,
+                sub->x,
+                sub->y,
+                child->width,
+                child->height
+            );
             comp_surface_damage_tree(child);
             child->content_changed = 1;
-        } else if (!want && child->mapped) {
+        }
+        else if (!want && child->mapped)
+        {
             comp_surface_damage_tree(child);
             child->mapped = 0;
             comp_trace("OK_COMPOSITOR subsurface=unmapped surface=%u\n", child->id);
@@ -142,72 +180,93 @@ void comp_surface_map_children(struct comp_surface *surface)
 
 /* Buffers */
 
-static void pending_buffer_destroyed(struct wl_listener *listener, void *data)
+static void pending_buffer_destroyed(struct wl_listener* listener, void* data)
 {
     (void)data;
-    struct comp_surface *surface = wl_container_of(listener, surface, pending_buffer_destroy);
+    struct comp_surface* surface = wl_container_of(listener, surface, pending_buffer_destroy);
     surface->pending_buffer = NULL;
     wl_list_remove(&surface->pending_buffer_destroy.link);
     wl_list_init(&surface->pending_buffer_destroy.link);
 }
 
-static void set_pending_buffer(struct comp_surface *surface, struct wl_resource *buffer)
+static void set_pending_buffer(struct comp_surface* surface, struct wl_resource* buffer)
 {
-    if (surface->pending_buffer) {
+    if (surface->pending_buffer)
+    {
         wl_list_remove(&surface->pending_buffer_destroy.link);
         wl_list_init(&surface->pending_buffer_destroy.link);
     }
     surface->pending_buffer = buffer;
     if (buffer)
+    {
         wl_resource_add_destroy_listener(buffer, &surface->pending_buffer_destroy);
+    }
 }
 
 /* Copies the damaged part of an shm buffer into `*image` (all of it when the
  * image is new or changes size or format) and narrows `damage` to what was
  * copied. Returns 0, or -1 after posting an error. */
-static int copy_buffer(struct comp_surface *surface, struct wl_resource *buffer, pixman_image_t **image,
-                       pixman_region32_t *damage)
+static int copy_buffer(
+    struct comp_surface* surface,
+    struct wl_resource* buffer,
+    pixman_image_t** image,
+    pixman_region32_t* damage
+)
 {
-    struct wl_shm_buffer *shm = wl_shm_buffer_get(buffer);
-    if (!shm) {
-        wl_resource_post_error(surface->resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
-                               "only wl_shm buffers are supported");
+    struct wl_shm_buffer* shm = wl_shm_buffer_get(buffer);
+    if (!shm)
+    {
+        wl_resource_post_error(surface->resource, WL_DISPLAY_ERROR_INVALID_OBJECT, "only wl_shm buffers are supported");
         return -1;
     }
     uint32_t format = wl_shm_buffer_get_format(shm);
     pixman_format_code_t code;
     if (format == WL_SHM_FORMAT_ARGB8888)
+    {
         code = PIXMAN_a8r8g8b8;
+    }
     else if (format == WL_SHM_FORMAT_XRGB8888)
+    {
         code = PIXMAN_x8r8g8b8;
-    else {
+    }
+    else
+    {
         wl_resource_post_error(buffer, WL_SHM_ERROR_INVALID_FORMAT, "unsupported shm format");
         return -1;
     }
     int width = wl_shm_buffer_get_width(shm), height = wl_shm_buffer_get_height(shm);
     int stride = wl_shm_buffer_get_stride(shm);
     int whole = 0;
-    if (*image && (pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height ||
-                   pixman_image_get_format(*image) != code)) {
+    if (*image
+        && (pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height
+            || pixman_image_get_format(*image) != code))
+    {
         pixman_image_unref(*image);
         *image = NULL;
     }
-    if (!*image) {
+    if (!*image)
+    {
         *image = pixman_image_create_bits(code, width, height, NULL, 0);
-        if (!*image) {
+        if (!*image)
+        {
             wl_client_post_no_memory(wl_resource_get_client(surface->resource));
             return -1;
         }
         whole = 1;
     }
-    if (whole) {
+    if (whole)
+    {
         pixman_box32_t all = {0, 0, width, height};
         pixman_region32_reset(damage, &all);
-    } else
+    }
+    else
+    {
         pixman_region32_intersect_rect(damage, damage, 0, 0, (unsigned)width, (unsigned)height);
+    }
     wl_shm_buffer_begin_access(shm);
-    pixman_image_t *source = pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride);
-    if (source) {
+    pixman_image_t* source = pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride);
+    if (source)
+    {
         pixman_image_set_clip_region32(*image, damage);
         pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, *image, 0, 0, 0, 0, 0, 0, width, height);
         pixman_image_set_clip_region32(*image, NULL);
@@ -220,12 +279,18 @@ static int copy_buffer(struct comp_surface *surface, struct wl_resource *buffer,
 
 /* wl_surface */
 
-static void surface_attach(struct wl_client *client, struct wl_resource *resource, struct wl_resource *buffer,
-                           int32_t x, int32_t y)
+static void surface_attach(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    struct wl_resource* buffer,
+    int32_t x,
+    int32_t y
+)
 {
     (void)client;
-    struct comp_surface *surface = comp_surface_from_resource(resource);
-    if ((x || y) && wl_resource_get_version(resource) >= WL_SURFACE_OFFSET_SINCE_VERSION) {
+    struct comp_surface* surface = comp_surface_from_resource(resource);
+    if ((x || y) && wl_resource_get_version(resource) >= WL_SURFACE_OFFSET_SINCE_VERSION)
+    {
         wl_resource_post_error(resource, WL_SURFACE_ERROR_INVALID_OFFSET, "attach offset must be 0 since version 5");
         return;
     }
@@ -234,27 +299,42 @@ static void surface_attach(struct wl_client *client, struct wl_resource *resourc
 }
 
 /* Scale 1 and the normal transform: surface and buffer damage coincide. */
-static void surface_damage(struct wl_client *client, struct wl_resource *resource, int32_t x, int32_t y,
-                           int32_t width, int32_t height)
+static void surface_damage(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    int32_t x,
+    int32_t y,
+    int32_t width,
+    int32_t height
+)
 {
     (void)client;
-    struct comp_surface *surface = comp_surface_from_resource(resource);
+    struct comp_surface* surface = comp_surface_from_resource(resource);
     if (width <= 0 || height <= 0)
+    {
         return;
-    pixman_region32_union_rect(&surface->pending_damage, &surface->pending_damage, x, y, (unsigned)width,
-                               (unsigned)height);
+    }
+    pixman_region32_union_rect(
+        &surface->pending_damage,
+        &surface->pending_damage,
+        x,
+        y,
+        (unsigned)width,
+        (unsigned)height
+    );
 }
 
-static void callback_unlink(struct wl_resource *resource)
+static void callback_unlink(struct wl_resource* resource)
 {
     wl_list_remove(wl_resource_get_link(resource));
 }
 
-static void surface_frame(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+static void surface_frame(struct wl_client* client, struct wl_resource* resource, uint32_t id)
 {
-    struct comp_surface *surface = comp_surface_from_resource(resource);
-    struct wl_resource *callback = wl_resource_create(client, &wl_callback_interface, 1, id);
-    if (!callback) {
+    struct comp_surface* surface = comp_surface_from_resource(resource);
+    struct wl_resource* callback = wl_resource_create(client, &wl_callback_interface, 1, id);
+    if (!callback)
+    {
         wl_client_post_no_memory(client);
         return;
     }
@@ -262,52 +342,71 @@ static void surface_frame(struct wl_client *client, struct wl_resource *resource
     wl_list_insert(surface->pending_frames.prev, wl_resource_get_link(callback));
 }
 
-static void surface_set_region(struct wl_client *client, struct wl_resource *resource, struct wl_resource *region)
+static void surface_set_region(struct wl_client* client, struct wl_resource* resource, struct wl_resource* region)
 {
     (void)client, (void)resource, (void)region;
 }
 
 /* Makes `image` with `damage` (surface coordinates) the surface's current content. */
-static void apply_content(struct comp_surface *surface, pixman_image_t *image, pixman_region32_t *damage,
-                          int replaced)
+static void apply_content(struct comp_surface* surface, pixman_image_t* image, pixman_region32_t* damage, int replaced)
 {
-    if (surface->mapped) {
+    if (surface->mapped)
+    {
         /* The old extent (a shrink exposes what was below) and the new damage. */
         if (replaced)
+        {
             surface_damage_output(surface, surface->x, surface->y, surface->width, surface->height);
-        pixman_box32_t *boxes;
+        }
+        pixman_box32_t* boxes;
         int count = 0;
         boxes = pixman_region32_rectangles(damage, &count);
         for (int i = 0; i < count; ++i)
-            surface_damage_output(surface, surface->x + boxes[i].x1, surface->y + boxes[i].y1,
-                                  boxes[i].x2 - boxes[i].x1, boxes[i].y2 - boxes[i].y1);
+        {
+            surface_damage_output(
+                surface,
+                surface->x + boxes[i].x1,
+                surface->y + boxes[i].y1,
+                boxes[i].x2 - boxes[i].x1,
+                boxes[i].y2 - boxes[i].y1
+            );
+        }
     }
-    if (surface->image != image) {
+    if (surface->image != image)
+    {
         if (surface->image)
+        {
             pixman_image_unref(surface->image);
+        }
         surface->image = image;
     }
     int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
     if (surface->mapped && (width != surface->width || height != surface->height))
+    {
         surface_damage_output(surface, surface->x, surface->y, width, height);
+    }
     surface->width = width;
     surface->height = height;
     if (pixman_region32_not_empty(damage))
+    {
         surface->content_changed = 1;
+    }
 }
 
-static void apply_cached_children(struct comp_surface *surface);
+static void apply_cached_children(struct comp_surface* surface);
 
 /* The children's pending positions and cached states take effect with the
  * parent's commit (wl_subsurface.set_position, synchronized mode). */
-static void commit_children(struct comp_surface *surface)
+static void commit_children(struct comp_surface* surface)
 {
-    struct comp_subsurface *sub;
+    struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
-        if (sub->position_pending) {
+        if (sub->position_pending)
+        {
             if (sub->surface->mapped)
+            {
                 comp_surface_damage_tree(sub->surface);
+            }
             sub->x = sub->pending_x;
             sub->y = sub->pending_y;
             sub->position_pending = 0;
@@ -317,18 +416,21 @@ static void commit_children(struct comp_surface *surface)
     wl_list_for_each(sub, &surface->children, link)
     {
         if (sub->surface->mapped)
+        {
             comp_surface_damage_tree(sub->surface);
+        }
     }
     apply_cached_children(surface);
 }
 
-static void apply_cached_children(struct comp_surface *surface)
+static void apply_cached_children(struct comp_surface* surface)
 {
-    struct comp_subsurface *sub;
+    struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
-        struct comp_surface *child = sub->surface;
-        if (child->cached) {
+        struct comp_surface* child = sub->surface;
+        if (child->cached)
+        {
             child->cached = 0;
             /* apply_content takes the cached image's reference (none when it is the current one). */
             apply_content(child, child->cached_image, &child->cached_damage, child->cached_image != child->image);
@@ -342,21 +444,29 @@ static void apply_cached_children(struct comp_surface *surface)
     comp_surface_map_children(surface);
 }
 
-static void surface_commit(struct wl_client *client, struct wl_resource *resource)
+static void surface_commit(struct wl_client* client, struct wl_resource* resource)
 {
     (void)client;
-    struct comp_surface *surface = comp_surface_from_resource(resource);
-    struct comp_server *server = surface->server;
+    struct comp_surface* surface = comp_surface_from_resource(resource);
+    struct comp_server* server = surface->server;
     int attached = surface->pending_attached;
-    struct wl_resource *buffer = surface->pending_buffer;
-    if (surface->xdg && attached && buffer && !surface->xdg->acked) {
-        wl_resource_post_error(surface->xdg->resource, XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER,
-                               "buffer attached before the first configure was acknowledged");
+    struct wl_resource* buffer = surface->pending_buffer;
+    if (surface->xdg && attached && buffer && !surface->xdg->acked)
+    {
+        wl_resource_post_error(
+            surface->xdg->resource,
+            XDG_SURFACE_ERROR_UNCONFIGURED_BUFFER,
+            "buffer attached before the first configure was acknowledged"
+        );
         return;
     }
-    if (surface->layer && attached && buffer && !surface->layer->acked) {
-        wl_resource_post_error(surface->layer->resource, OK_SHELL_V1_ERROR_INVALID,
-                               "buffer attached before a configure was acknowledged");
+    if (surface->layer && attached && buffer && !surface->layer->acked)
+    {
+        wl_resource_post_error(
+            surface->layer->resource,
+            OK_SHELL_V1_ERROR_INVALID,
+            "buffer attached before a configure was acknowledged"
+        );
         return;
     }
     surface->pending_attached = 0;
@@ -365,23 +475,31 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
     pixman_region32_init(&damage);
     pixman_region32_copy(&damage, &surface->pending_damage);
     pixman_region32_clear(&surface->pending_damage);
-    if (surface->role == COMP_ROLE_SUBSURFACE && subsurface_synchronized(surface)) {
+    if (surface->role == COMP_ROLE_SUBSURFACE && subsurface_synchronized(surface))
+    {
         /* Cached until the parent commits. cached_image is owned unless it
          * is the current image itself (no new buffer since). */
-        if (!surface->cached) {
+        if (!surface->cached)
+        {
             surface->cached_image = surface->image;
             surface->cached = 1;
         }
-        if (attached && buffer) {
-            pixman_image_t *target = surface->cached_image != surface->image ? surface->cached_image : NULL;
-            if (copy_buffer(surface, buffer, &target, &damage) != 0) {
+        if (attached && buffer)
+        {
+            pixman_image_t* target = surface->cached_image != surface->image ? surface->cached_image : NULL;
+            if (copy_buffer(surface, buffer, &target, &damage) != 0)
+            {
                 pixman_region32_fini(&damage);
                 return;
             }
             surface->cached_image = target;
-        } else if (attached) {
+        }
+        else if (attached)
+        {
             if (surface->cached_image && surface->cached_image != surface->image)
+            {
                 pixman_image_unref(surface->cached_image);
+            }
             surface->cached_image = NULL;
         }
         pixman_region32_union(&surface->cached_damage, &surface->cached_damage, &damage);
@@ -390,25 +508,38 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
         pixman_region32_fini(&damage);
         return;
     }
-    if (attached) {
-        if (buffer) {
+    if (attached)
+    {
+        if (buffer)
+        {
             /* An extra reference: copy_buffer drops it when it replaces the image. */
-            pixman_image_t *image = surface->image;
+            pixman_image_t* image = surface->image;
             if (image)
+            {
                 pixman_image_ref(image);
-            if (copy_buffer(surface, buffer, &image, &damage) != 0) {
+            }
+            if (copy_buffer(surface, buffer, &image, &damage) != 0)
+            {
                 if (image && image == surface->image)
+                {
                     pixman_image_unref(image);
+                }
                 pixman_region32_fini(&damage);
                 return;
             }
             const int replaced = image != surface->image;
             if (!replaced && image)
+            {
                 pixman_image_unref(image);
+            }
             apply_content(surface, image, &damage, replaced);
-        } else if (surface->image) {
+        }
+        else if (surface->image)
+        {
             if (surface->mapped)
+            {
                 comp_damage_window(surface); /* while its size still tells the frame's */
+            }
             pixman_image_unref(surface->image);
             surface->image = NULL;
             surface->width = surface->height = 0;
@@ -418,35 +549,51 @@ static void surface_commit(struct wl_client *client, struct wl_resource *resourc
     wl_list_insert_list(surface->frames.prev, &surface->pending_frames);
     wl_list_init(&surface->pending_frames);
     if (surface->xdg && comp_xdg_commit(surface, attached))
+    {
         return;
+    }
     if (surface->layer && comp_layer_commit(surface, attached))
+    {
         return;
+    }
     commit_children(surface);
     if (surface->role == COMP_ROLE_SUBSURFACE && surface->sub && surface->sub->parent)
+    {
         comp_surface_map_children(surface->sub->parent);
+    }
     if (surface->role == COMP_ROLE_CURSOR)
+    {
         comp_cursor_changed(server);
+    }
     if (surface->role == COMP_ROLE_INPUT_POPUP)
+    {
         comp_input_popup_commit(surface);
+    }
     if (!wl_list_empty(&surface->frames))
+    {
         comp_schedule_repaint(server);
+    }
 }
 
-static void surface_set_buffer_transform(struct wl_client *client, struct wl_resource *resource, int32_t transform)
+static void surface_set_buffer_transform(struct wl_client* client, struct wl_resource* resource, int32_t transform)
 {
     (void)client;
     if (transform != WL_OUTPUT_TRANSFORM_NORMAL)
+    {
         wl_resource_post_error(resource, WL_SURFACE_ERROR_INVALID_TRANSFORM, "only the normal transform is supported");
+    }
 }
 
-static void surface_set_buffer_scale(struct wl_client *client, struct wl_resource *resource, int32_t scale)
+static void surface_set_buffer_scale(struct wl_client* client, struct wl_resource* resource, int32_t scale)
 {
     (void)client;
     if (scale != 1)
+    {
         wl_resource_post_error(resource, WL_SURFACE_ERROR_INVALID_SCALE, "only scale 1 is supported");
+    }
 }
 
-static void surface_offset(struct wl_client *client, struct wl_resource *resource, int32_t x, int32_t y)
+static void surface_offset(struct wl_client* client, struct wl_resource* resource, int32_t x, int32_t y)
 {
     (void)client, (void)resource, (void)x, (void)y;
 }
@@ -465,39 +612,50 @@ static const struct wl_surface_interface surface_implementation = {
     .offset = surface_offset,
 };
 
-static void destroy_callbacks(struct wl_list *list)
+static void destroy_callbacks(struct wl_list* list)
 {
     struct wl_resource *callback, *next;
     wl_resource_for_each_safe(callback, next, list) wl_resource_destroy(callback);
 }
 
-static void subsurface_detach(struct comp_subsurface *sub);
+static void subsurface_detach(struct comp_subsurface* sub);
 
-static void surface_resource_destroyed(struct wl_resource *resource)
+static void surface_resource_destroyed(struct wl_resource* resource)
 {
-    struct comp_surface *surface = comp_surface_from_resource(resource);
-    struct comp_server *server = surface->server;
+    struct comp_surface* surface = comp_surface_from_resource(resource);
+    struct comp_server* server = surface->server;
     surface->destroying = 1;
     if (surface->xdg)
+    {
         comp_xdg_surface_destroyed(surface);
+    }
     if (surface->layer)
+    {
         comp_layer_surface_destroyed(surface);
+    }
     if (surface->role == COMP_ROLE_INPUT_POPUP)
+    {
         comp_input_popup_surface_gone(surface);
+    }
     /* Popups it was the parent of stay unparented. */
-    struct comp_surface *other;
+    struct comp_surface* other;
     wl_list_for_each(other, &server->surfaces, link)
     {
         if (other->xdg && other->xdg->parent == surface)
+        {
             other->xdg->parent = NULL;
+        }
     }
     if (surface->sub)
+    {
         subsurface_detach(surface->sub);
+    }
     /* Orphaned children: their wl_subsurface objects stay inert. */
     struct comp_subsurface *sub, *next;
     wl_list_for_each_safe(sub, next, &surface->children, link)
     {
-        if (sub->surface->mapped) {
+        if (sub->surface->mapped)
+        {
             comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
         }
@@ -512,25 +670,31 @@ static void surface_resource_destroyed(struct wl_resource *resource)
     destroy_callbacks(&surface->cached_frames);
     destroy_callbacks(&surface->frames);
     if (surface->cached_image && surface->cached_image != surface->image)
+    {
         pixman_image_unref(surface->cached_image);
+    }
     if (surface->image)
+    {
         pixman_image_unref(surface->image);
+    }
     pixman_region32_fini(&surface->pending_damage);
     pixman_region32_fini(&surface->cached_damage);
     wl_list_remove(&surface->link);
     free(surface);
 }
 
-static void compositor_create_surface(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+static void compositor_create_surface(struct wl_client* client, struct wl_resource* resource, uint32_t id)
 {
-    struct comp_server *server = wl_resource_get_user_data(resource);
-    struct comp_surface *surface = calloc(1, sizeof(*surface));
-    if (!surface) {
+    struct comp_server* server = wl_resource_get_user_data(resource);
+    struct comp_surface* surface = calloc(1, sizeof(*surface));
+    if (!surface)
+    {
         wl_client_post_no_memory(client);
         return;
     }
     surface->resource = wl_resource_create(client, &wl_surface_interface, wl_resource_get_version(resource), id);
-    if (!surface->resource) {
+    if (!surface->resource)
+    {
         free(surface);
         wl_client_post_no_memory(client);
         return;
@@ -551,11 +715,12 @@ static void compositor_create_surface(struct wl_client *client, struct wl_resour
     wl_resource_set_implementation(surface->resource, &surface_implementation, surface, surface_resource_destroyed);
 }
 
-static void compositor_create_region(struct wl_client *client, struct wl_resource *resource, uint32_t id)
+static void compositor_create_region(struct wl_client* client, struct wl_resource* resource, uint32_t id)
 {
-    struct wl_resource *region = wl_resource_create(client, &wl_region_interface, 1, id);
+    struct wl_resource* region = wl_resource_create(client, &wl_region_interface, 1, id);
     (void)resource;
-    if (!region) {
+    if (!region)
+    {
         wl_client_post_no_memory(client);
         return;
     }
@@ -567,34 +732,38 @@ static const struct wl_compositor_interface compositor_implementation = {
     .create_region = compositor_create_region,
 };
 
-static void bind_compositor(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+static void bind_compositor(struct wl_client* client, void* data, uint32_t version, uint32_t id)
 {
-    struct wl_resource *resource = wl_resource_create(client, &wl_compositor_interface, version, id);
-    if (!resource) {
+    struct wl_resource* resource = wl_resource_create(client, &wl_compositor_interface, version, id);
+    if (!resource)
+    {
         wl_client_post_no_memory(client);
         return;
     }
     wl_resource_set_implementation(resource, &compositor_implementation, data, NULL);
 }
 
-int comp_surface_init(struct comp_server *server)
+int comp_surface_init(struct comp_server* server)
 {
     return wl_global_create(server->display, &wl_compositor_interface, 5, server, bind_compositor) ? 0 : -1;
 }
 
 /* wl_subcompositor and wl_subsurface */
 
-static void subsurface_detach(struct comp_subsurface *sub)
+static void subsurface_detach(struct comp_subsurface* sub)
 {
-    if (sub->surface) {
-        if (sub->surface->mapped) {
+    if (sub->surface)
+    {
+        if (sub->surface->mapped)
+        {
             comp_surface_damage_tree(sub->surface);
             sub->surface->mapped = 0;
             comp_trace("OK_COMPOSITOR subsurface=unmapped surface=%u\n", sub->surface->id);
         }
         sub->surface->sub = NULL;
     }
-    if (sub->parent) {
+    if (sub->parent)
+    {
         wl_list_remove(&sub->link);
         wl_list_init(&sub->link);
     }
@@ -602,103 +771,138 @@ static void subsurface_detach(struct comp_subsurface *sub)
     sub->surface = NULL;
 }
 
-static void subsurface_resource_destroyed(struct wl_resource *resource)
+static void subsurface_resource_destroyed(struct wl_resource* resource)
 {
-    struct comp_subsurface *sub = wl_resource_get_user_data(resource);
+    struct comp_subsurface* sub = wl_resource_get_user_data(resource);
     if (!sub)
+    {
         return;
+    }
     subsurface_detach(sub);
     free(sub);
 }
 
-static void subsurface_set_position(struct wl_client *client, struct wl_resource *resource, int32_t x, int32_t y)
+static void subsurface_set_position(struct wl_client* client, struct wl_resource* resource, int32_t x, int32_t y)
 {
     (void)client;
-    struct comp_subsurface *sub = wl_resource_get_user_data(resource);
+    struct comp_subsurface* sub = wl_resource_get_user_data(resource);
     if (!sub || !sub->surface)
+    {
         return;
+    }
     sub->pending_x = x;
     sub->pending_y = y;
     sub->position_pending = 1;
 }
 
-static struct comp_subsurface *sibling(struct comp_subsurface *sub, struct wl_resource *reference)
+static struct comp_subsurface* sibling(struct comp_subsurface* sub, struct wl_resource* reference)
 {
-    struct comp_surface *other = comp_surface_from_resource(reference);
+    struct comp_surface* other = comp_surface_from_resource(reference);
     if (other == sub->parent)
+    {
         return NULL;
+    }
     if (!other->sub || other->sub->parent != sub->parent)
-        return (struct comp_subsurface *)-1;
+    {
+        return (struct comp_subsurface*)-1;
+    }
     return other->sub;
 }
 
-static void subsurface_restack(struct wl_resource *resource, struct wl_resource *reference, int above)
+static void subsurface_restack(struct wl_resource* resource, struct wl_resource* reference, int above)
 {
-    struct comp_subsurface *sub = wl_resource_get_user_data(resource);
+    struct comp_subsurface* sub = wl_resource_get_user_data(resource);
     if (!sub || !sub->surface || !sub->parent)
+    {
         return;
-    struct comp_subsurface *other = sibling(sub, reference);
-    if (other == (struct comp_subsurface *)-1) {
+    }
+    struct comp_subsurface* other = sibling(sub, reference);
+    if (other == (struct comp_subsurface*)-1)
+    {
         wl_resource_post_error(resource, WL_SUBSURFACE_ERROR_BAD_SURFACE, "not a sibling or the parent");
         return;
     }
     wl_list_remove(&sub->link);
-    if (!other) {
+    if (!other)
+    {
         /* Relative to the parent: just above it, or just below it. */
         sub->above = above;
         if (above)
+        {
             wl_list_insert(&sub->parent->children, &sub->link);
+        }
         else
+        {
             wl_list_insert(sub->parent->children.prev, &sub->link);
-        if (!above) {
+        }
+        if (!above)
+        {
             /* Below the parent: before every child that is above it. */
             wl_list_remove(&sub->link);
             struct comp_subsurface *first_above = NULL, *child;
             wl_list_for_each(child, &sub->parent->children, link)
             {
-                if (child->above) {
+                if (child->above)
+                {
                     first_above = child;
                     break;
                 }
             }
             wl_list_insert(first_above ? first_above->link.prev : sub->parent->children.prev, &sub->link);
         }
-    } else {
+    }
+    else
+    {
         sub->above = other->above;
         wl_list_insert(above ? &other->link : other->link.prev, &sub->link);
     }
     if (sub->surface->mapped)
+    {
         comp_surface_damage_tree(sub->surface);
+    }
 }
 
-static void subsurface_place_above(struct wl_client *client, struct wl_resource *resource, struct wl_resource *reference)
+static void subsurface_place_above(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    struct wl_resource* reference
+)
 {
     (void)client;
     subsurface_restack(resource, reference, 1);
 }
 
-static void subsurface_place_below(struct wl_client *client, struct wl_resource *resource, struct wl_resource *reference)
+static void subsurface_place_below(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    struct wl_resource* reference
+)
 {
     (void)client;
     subsurface_restack(resource, reference, 0);
 }
 
-static void subsurface_set_sync(struct wl_client *client, struct wl_resource *resource)
+static void subsurface_set_sync(struct wl_client* client, struct wl_resource* resource)
 {
     (void)client;
-    struct comp_subsurface *sub = wl_resource_get_user_data(resource);
+    struct comp_subsurface* sub = wl_resource_get_user_data(resource);
     if (sub)
+    {
         sub->sync = 1;
+    }
 }
 
-static void subsurface_set_desync(struct wl_client *client, struct wl_resource *resource)
+static void subsurface_set_desync(struct wl_client* client, struct wl_resource* resource)
 {
     (void)client;
-    struct comp_subsurface *sub = wl_resource_get_user_data(resource);
+    struct comp_subsurface* sub = wl_resource_get_user_data(resource);
     if (!sub || !sub->surface)
+    {
         return;
+    }
     sub->sync = 0;
-    if (!subsurface_synchronized(sub->surface) && sub->surface->cached && sub->parent) {
+    if (!subsurface_synchronized(sub->surface) && sub->surface->cached && sub->parent)
+    {
         /* A cached state applies when the surface becomes effectively desynchronized. */
         apply_cached_children(sub->parent);
     }
@@ -713,36 +917,51 @@ static const struct wl_subsurface_interface subsurface_implementation = {
     .set_desync = subsurface_set_desync,
 };
 
-static int is_ancestor(struct comp_surface *candidate, struct comp_surface *surface)
+static int is_ancestor(struct comp_surface* candidate, struct comp_surface* surface)
 {
-    for (struct comp_surface *s = surface; s; s = s->sub ? s->sub->parent : NULL)
+    for (struct comp_surface* s = surface; s; s = s->sub ? s->sub->parent : NULL)
+    {
         if (s == candidate)
+        {
             return 1;
+        }
+    }
     return 0;
 }
 
-static void subcompositor_get_subsurface(struct wl_client *client, struct wl_resource *resource, uint32_t id,
-                                         struct wl_resource *surface_resource, struct wl_resource *parent_resource)
+static void subcompositor_get_subsurface(
+    struct wl_client* client,
+    struct wl_resource* resource,
+    uint32_t id,
+    struct wl_resource* surface_resource,
+    struct wl_resource* parent_resource
+)
 {
-    struct comp_surface *surface = comp_surface_from_resource(surface_resource);
-    struct comp_surface *parent = comp_surface_from_resource(parent_resource);
-    if (surface->sub) {
+    struct comp_surface* surface = comp_surface_from_resource(surface_resource);
+    struct comp_surface* parent = comp_surface_from_resource(parent_resource);
+    if (surface->sub)
+    {
         wl_resource_post_error(resource, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE, "surface is already a subsurface");
         return;
     }
-    if (is_ancestor(surface, parent)) {
+    if (is_ancestor(surface, parent))
+    {
         wl_resource_post_error(resource, WL_SUBCOMPOSITOR_ERROR_BAD_PARENT, "parent would be its own ancestor");
         return;
     }
     if (comp_surface_set_role(surface, COMP_ROLE_SUBSURFACE, resource, WL_SUBCOMPOSITOR_ERROR_BAD_SURFACE) != 0)
+    {
         return;
-    struct comp_subsurface *sub = calloc(1, sizeof(*sub));
-    if (!sub) {
+    }
+    struct comp_subsurface* sub = calloc(1, sizeof(*sub));
+    if (!sub)
+    {
         wl_client_post_no_memory(client);
         return;
     }
     sub->resource = wl_resource_create(client, &wl_subsurface_interface, wl_resource_get_version(resource), id);
-    if (!sub->resource) {
+    if (!sub->resource)
+    {
         free(sub);
         wl_client_post_no_memory(client);
         return;
@@ -761,17 +980,18 @@ static const struct wl_subcompositor_interface subcompositor_implementation = {
     .get_subsurface = subcompositor_get_subsurface,
 };
 
-static void bind_subcompositor(struct wl_client *client, void *data, uint32_t version, uint32_t id)
+static void bind_subcompositor(struct wl_client* client, void* data, uint32_t version, uint32_t id)
 {
-    struct wl_resource *resource = wl_resource_create(client, &wl_subcompositor_interface, version, id);
-    if (!resource) {
+    struct wl_resource* resource = wl_resource_create(client, &wl_subcompositor_interface, version, id);
+    if (!resource)
+    {
         wl_client_post_no_memory(client);
         return;
     }
     wl_resource_set_implementation(resource, &subcompositor_implementation, data, NULL);
 }
 
-int comp_subcompositor_init(struct comp_server *server)
+int comp_subcompositor_init(struct comp_server* server)
 {
     return wl_global_create(server->display, &wl_subcompositor_interface, 1, server, bind_subcompositor) ? 0 : -1;
 }

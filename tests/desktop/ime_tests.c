@@ -5,19 +5,21 @@
  *
  *   ime_tests DICTIONARY FONT_DIR
  */
+#include "engine.h"
+#include "panel.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#include "engine.h"
-#include "panel.h"
-
 static int checks, failures;
 
 #define CHECK(what, ...)                                                                                               \
-    do {                                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
         ++checks;                                                                                                      \
-        if (!(what)) {                                                                                                 \
+        if (!(what))                                                                                                   \
+        {                                                                                                              \
             ++failures;                                                                                                \
             printf("FAIL %s:%d %s: ", __FILE__, __LINE__, #what);                                                      \
             printf(__VA_ARGS__);                                                                                       \
@@ -30,7 +32,7 @@ static ime_learn learn;
 static ime_engine engine;
 static char committed[4096]; /* everything the keys committed */
 
-static int press(uint16_t sym, const char *text, uint32_t mods, uint32_t code)
+static int press(uint16_t sym, const char* text, uint32_t mods, uint32_t code)
 {
     char commit[IME_COMMIT];
     gui_key key = {.sym = sym, .mods = mods, .pressed = 1, .code = code};
@@ -46,10 +48,12 @@ static int character(char c)
     return press(GUI_KEY_CHAR, text, 0, 0);
 }
 
-static void type(const char *text)
+static void type(const char* text)
 {
     for (; *text; ++text)
+    {
         character(*text);
+    }
 }
 
 static int release(uint32_t code)
@@ -67,46 +71,58 @@ static void restart(void)
     ime_engine_free(&engine);
     ime_learn_free(&learn);
     if (ime_learn_init(&learn) || ime_engine_init(&engine, &dict, &learn))
+    {
         abort();
+    }
     engine.chinese = 1;
     committed[0] = 0;
 }
 
-static const char *candidate(int index)
+static const char* candidate(int index)
 {
     static char text[IME_TEXT];
     ime_engine_candidate(&engine, index, text);
     return text;
 }
 
-static const char *preedit(void)
+static const char* preedit(void)
 {
     static char text[512];
     ime_engine_preedit(&engine, text, sizeof(text));
     return text;
 }
 
-static int place_of(const char *text)
+static int place_of(const char* text)
 {
     for (int index = 0; index < ime_engine_candidates(&engine); ++index)
+    {
         if (!strcmp(candidate(index), text))
+        {
             return index;
+        }
+    }
     return -1;
 }
 
 /* ---- the dictionary ---------------------------------------------------------- */
 
-static void test_dictionary(const char *data, size_t size)
+static void test_dictionary(const char* data, size_t size)
 {
     ime_dict other;
-    CHECK(dict.syllables == 406 && dict.characters > 6700, "%u syllables, %u characters", dict.syllables, dict.characters);
-    char *copy = malloc(size + 1);
+    CHECK(
+        dict.syllables == 406 && dict.characters > 6700,
+        "%u syllables, %u characters",
+        dict.syllables,
+        dict.characters
+    );
+    char* copy = malloc(size + 1);
     memcpy(copy, data, size);
     copy[size] = 0;
     CHECK(ime_dict_open(&other, copy, size - 1) == -1, "one byte short");
     CHECK(ime_dict_open(&other, copy, size + 1) == -1, "one byte more");
     CHECK(ime_dict_open(&other, copy, 0) == -1 && ime_dict_open(&other, copy, 87) == -1, "less than a header");
-    for (size_t at = 0; at < size; at += at < 200 ? 1 : size / 37) {
+    for (size_t at = 0; at < size; at += at < 200 ? 1 : size / 37)
+    {
         copy[at] = (char)(copy[at] ^ 0x10);
         CHECK(ime_dict_open(&other, copy, size) == -1, "byte %zu changed", at);
         copy[at] = data[at];
@@ -130,7 +146,8 @@ static void test_dictionary(const char *data, size_t size)
 
 static void test_segmentation(void)
 {
-    static const struct {
+    static const struct
+    {
         const char *typed, *cut, *first;
     } cases[] = {
         {"nihao", "ni'hao", "你好"},
@@ -153,12 +170,16 @@ static void test_segmentation(void)
         {"vvv", "vvv", NULL},
         {"nihaov", "ni'hao'v", NULL},
     };
-    for (size_t index = 0; index < sizeof(cases) / sizeof(*cases); ++index) {
+
+    for (size_t index = 0; index < sizeof(cases) / sizeof(*cases); ++index)
+    {
         restart();
         type(cases[index].typed);
         CHECK(!strcmp(preedit(), cases[index].cut), "%s cut as %s", cases[index].typed, preedit());
         if (cases[index].first)
+        {
             CHECK(!strcmp(candidate(0), cases[index].first), "%s gives %s", cases[index].typed, candidate(0));
+        }
     }
     restart();
     type("xian");
@@ -169,14 +190,19 @@ static void test_segmentation(void)
     character(' ');
     CHECK(!strcmp(committed, "vvv"), "a blank commits what is no pinyin: %s", committed);
     /* The longest input, in the worst cases for the search. */
-    static const char *const heavy[] = {"s", "zh", "a", "n''", "ang", "x'"};
-    for (size_t index = 0; index < sizeof(heavy) / sizeof(*heavy); ++index) {
+    static const char* const heavy[] = {"s", "zh", "a", "n''", "ang", "x'"};
+    for (size_t index = 0; index < sizeof(heavy) / sizeof(*heavy); ++index)
+    {
         restart();
         for (int count = 0; count < 60; ++count)
+        {
             type(heavy[index]);
+        }
         CHECK(engine.length <= IME_INPUT && strlen(preedit()) < 3 * IME_INPUT, "%s fills the input", heavy[index]);
         for (int count = 0; count < 60 && ime_engine_composing(&engine); ++count)
+        {
             press(GUI_KEY_BACKSPACE, "", 0, 0);
+        }
         CHECK(!ime_engine_composing(&engine) && !*committed, "and is erased");
     }
 }
@@ -188,18 +214,27 @@ static void test_ranking(void)
     int count = ime_engine_candidates(&engine);
     CHECK(count > 60 && place_of("是") == 0, "%d for shi, first %s", count, candidate(0));
     for (int index = 1; index < engine.count; ++index)
-        CHECK(engine.candidates[index - 1].end > engine.candidates[index].end ||
-                  (engine.candidates[index - 1].end == engine.candidates[index].end &&
-                   engine.candidates[index - 1].cost <= engine.candidates[index].cost),
-              "candidate %d is out of order", index);
-    for (int index = 0; index < count; ++index) {
+    {
+        CHECK(
+            engine.candidates[index - 1].end > engine.candidates[index].end
+                || (engine.candidates[index - 1].end == engine.candidates[index].end
+                    && engine.candidates[index - 1].cost <= engine.candidates[index].cost),
+            "candidate %d is out of order",
+            index
+        );
+    }
+    for (int index = 0; index < count; ++index)
+    {
         char text[IME_TEXT];
         snprintf(text, sizeof(text), "%s", candidate(index));
         CHECK(place_of(text) == index, "%s twice", text);
     }
     restart();
     type("beijing");
-    CHECK(place_of("北京") == 0 && place_of("背景") > 0 && place_of("北") > place_of("背景"), "words before characters");
+    CHECK(
+        place_of("北京") == 0 && place_of("背景") > 0 && place_of("北") > place_of("背景"),
+        "words before characters"
+    );
 }
 
 /* ---- the keys ----------------------------------------------------------------------- */
@@ -226,12 +261,17 @@ static void test_paging(void)
     restart();
     type("shi");
     for (int page = 0; page < 1000; ++page)
+    {
         press(GUI_KEY_RIGHT, "", 0, 0);
+    }
     CHECK(engine.selected == (count - 1) / IME_PAGE * IME_PAGE, "the last page starts at %d", engine.selected);
     for (int row = 0; row < 20; ++row)
+    {
         press(GUI_KEY_DOWN, "", 0, 0);
+    }
     CHECK(engine.selected == count - 1, "the last candidate");
-    if (count % IME_PAGE) {
+    if (count % IME_PAGE)
+    {
         character('7');
         CHECK(ime_engine_composing(&engine) && !*committed, "a number without a candidate does nothing");
     }
@@ -255,7 +295,9 @@ static void test_choosing(void)
     type("women");
     ime_engine_choose(&engine, place_of("我"), committed);
     for (int count = 0; count < 3; ++count)
+    {
         press(GUI_KEY_BACKSPACE, "", 0, 0);
+    }
     CHECK(!strcmp(preedit(), "wo"), "a choice taken back with its letters open: %s", preedit());
     ime_engine_choose(&engine, -1, committed);
     ime_engine_choose(&engine, 100000, committed);
@@ -289,11 +331,16 @@ static void test_modes(void)
     restart();
     type("ni");
     CHECK(press(GUI_KEY_CHAR, "s", GUI_MOD_CTRL, 31) == 0 && !strcmp(committed, "ni"), "Ctrl+S after the letters");
-    CHECK(press(GUI_KEY_ENTER, "", 0, 0) == 0 && press(GUI_KEY_LEFT, "", 0, 0) == 0 && press(GUI_KEY_BACKSPACE, "", 0, 0) == 0,
-          "nothing composed: the keys pass");
+    CHECK(
+        press(GUI_KEY_ENTER, "", 0, 0) == 0 && press(GUI_KEY_LEFT, "", 0, 0) == 0
+            && press(GUI_KEY_BACKSPACE, "", 0, 0) == 0,
+        "nothing composed: the keys pass"
+    );
     type("ni");
-    CHECK(press(GUI_KEY_LEFT, "", 0, 0) == 1 && press(GUI_KEY_TAB, "", 0, 0) == 1 && press(GUI_KEY_DELETE, "", 0, 0) == 1,
-          "composing: they do not");
+    CHECK(
+        press(GUI_KEY_LEFT, "", 0, 0) == 1 && press(GUI_KEY_TAB, "", 0, 0) == 1 && press(GUI_KEY_DELETE, "", 0, 0) == 1,
+        "composing: they do not"
+    );
     ime_engine_reset(&engine);
     CHECK(!ime_engine_composing(&engine), "reset");
 }
@@ -326,7 +373,7 @@ static void test_learned_prefix(void)
     CHECK(engine.candidates[0].end == 2 && place_of("你好") < 0, "%s for ni", candidate(0));
 }
 
-static void choose_text(const char *typed, const char *text)
+static void choose_text(const char* typed, const char* text)
 {
     type(typed);
     int index = place_of(text);
@@ -341,16 +388,20 @@ static void test_learning(void)
     int before = place_of("背景");
     ime_engine_reset(&engine);
     for (int count = 0; count < 4; ++count)
+    {
         choose_text("beijing", "背景");
+    }
     type("beijing");
     CHECK(before > 0 && place_of("背景") == 0, "背景 from %d to %d", before, place_of("背景"));
     ime_engine_reset(&engine);
     /* A phrase of single choices is one word afterwards. */
     type("wuyanzu");
     CHECK(place_of("吴彦祖") < 0, "not in the dictionary");
-    static const char *const parts[] = {"吴", "彦", "祖"};
+    static const char* const parts[] = {"吴", "彦", "祖"};
     for (int part = 0; part < 3; ++part)
+    {
         ime_engine_choose(&engine, place_of(parts[part]), committed);
+    }
     CHECK(!ime_engine_composing(&engine), "all chosen");
     type("wuyanzu");
     CHECK(place_of("吴彦祖") >= 0 && place_of("吴彦祖") <= 1, "learned, at %d", place_of("吴彦祖"));
@@ -359,19 +410,22 @@ static void test_learning(void)
     CHECK(place_of("吴彦祖") >= 0, "and by its initials");
 
     size_t size, again_size;
-    char *file = ime_learn_format(&learn, &dict, &size);
+    char* file = ime_learn_format(&learn, &dict, &size);
     CHECK(!learn.changed && strstr(file, " bei jing 背景\n") && strstr(file, " wu yan zu 吴彦祖\n"), "%s", file);
     ime_learn other;
     ime_learn_init(&other);
     CHECK(ime_learn_parse(&other, &dict, file, size) == 0 && other.count == learn.count, "read back %d", other.count);
-    char *again = ime_learn_format(&other, &dict, &again_size);
+    char* again = ime_learn_format(&other, &dict, &again_size);
     CHECK(size == again_size && !memcmp(file, again, size), "the same file again");
     free(again);
     /* Damage: every cut and every changed byte is noticed, and leaves nothing. */
     for (size_t length = 0; length < size; ++length)
+    {
         CHECK(ime_learn_parse(&other, &dict, file, length) == -1 && !other.count, "cut at %zu", length);
-    char *copy = malloc(size);
-    for (size_t at = 0; at < size; ++at) {
+    }
+    char* copy = malloc(size);
+    for (size_t at = 0; at < size; ++at)
+    {
         memcpy(copy, file, size);
         copy[at] = (char)(copy[at] ^ 0x04);
         CHECK(ime_learn_parse(&other, &dict, copy, size) == -1 && !other.count, "byte %zu changed", at);
@@ -383,7 +437,8 @@ static void test_learning(void)
 
     /* Full: the least recently used entry goes. */
     uint16_t syllables[4] = {0}, codes[4] = {0x4e00, 0x4e00, 0x4e00, 0x4e00};
-    for (int number = 0; number < IME_LEARNED + 10; ++number) {
+    for (int number = 0; number < IME_LEARNED + 10; ++number)
+    {
         codes[1] = (uint16_t)(0x4e00 + number % 64);
         codes[2] = (uint16_t)(0x4e00 + number / 64);
         ime_learn_use(&other, &dict, syllables, codes, 4);
@@ -391,7 +446,9 @@ static void test_learning(void)
     CHECK(other.count == IME_LEARNED, "%d entries", other.count);
     int oldest = 0;
     for (int index = 0; index < other.count; ++index)
+    {
         oldest |= other.entries[index].codes[2] == 0x4e00 && other.entries[index].codes[1] < 0x4e00 + 10;
+    }
     CHECK(!oldest, "the oldest are gone");
     file = ime_learn_format(&other, &dict, &size);
     CHECK(size < IME_LEARNED_FILE, "a full file has %zu bytes", size);
@@ -405,52 +462,68 @@ static void test_random(void)
     restart();
     uint32_t seed = 20261222;
     static const char keys[] = "nihaozhonguwxsebdtlvqjr'''  123456789,.-=";
-    for (int count = 0; count < 6000; ++count) {
+    for (int count = 0; count < 6000; ++count)
+    {
         seed = seed * 1103515245u + 12345u;
         unsigned pick = (seed >> 16) % 64;
         committed[0] = 0;
         if (pick < sizeof(keys) - 1)
+        {
             character(keys[pick]);
+        }
         else
+        {
             press((uint16_t)(GUI_KEY_CHAR + 1 + pick % 14), "", 0, 0);
+        }
         CHECK(strlen(committed) < IME_COMMIT && strlen(preedit()) < IME_TEXT + 2 * IME_INPUT, "key %d", count);
         CHECK(engine.selected < ime_engine_candidates(&engine) || !ime_engine_candidates(&engine), "selected");
         if (ime_engine_composing(&engine) && !engine.chinese)
+        {
             CHECK(0, "composing in English");
+        }
     }
 }
 
 /* ---- the window ------------------------------------------------------------------------------ */
 
-static void test_panel(const char *font_dir)
+static void test_panel(const char* font_dir)
 {
-    ime_panel panel = {.fonts = gui_open_ui_fonts(font_dir, IME_FONT),
-                       .small = gui_open_ui_fonts(font_dir, OK_THEME_FONT_STATUS)};
+    ime_panel panel = {
+        .fonts = gui_open_ui_fonts(font_dir, IME_FONT),
+        .small = gui_open_ui_fonts(font_dir, OK_THEME_FONT_STATUS)
+    };
     CHECK(panel.fonts && panel.small, "the fonts open");
     if (!panel.fonts || !panel.small)
+    {
         return;
+    }
     restart();
     type("shi");
     int width, height;
     ime_panel_size(&panel, &engine, &width, &height);
-    uint32_t *pixels = calloc((size_t)(width * height), sizeof(*pixels));
+    uint32_t* pixels = calloc((size_t)(width * height), sizeof(*pixels));
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, width, height, width);
     ime_panel_draw(&panel, &engine, &canvas);
     uint32_t first = gui_canvas_digest(&canvas);
     CHECK((pixels[0] & 0xffffffu) == OK_THEME_INK, "an ink border");
     int seen = 0, last = IME_HIT_NONE;
-    for (int y = 0; y < height; ++y) {
+    for (int y = 0; y < height; ++y)
+    {
         int hit = ime_panel_hit(&panel, &engine, width, width / 2, y);
         if (hit >= 0 && hit != last)
+        {
             CHECK(hit == seen++, "row %d at %d", hit, y);
+        }
         last = hit;
     }
     CHECK(seen == IME_PAGE, "%d rows", seen);
-    CHECK(ime_panel_hit(&panel, &engine, width, 12, height - 8) == IME_HIT_BACK &&
-              ime_panel_hit(&panel, &engine, width, width - 12, height - 8) == IME_HIT_NEXT &&
-              ime_panel_hit(&panel, &engine, width, -1, 5) == IME_HIT_NONE,
-          "the arrows");
+    CHECK(
+        ime_panel_hit(&panel, &engine, width, 12, height - 8) == IME_HIT_BACK
+            && ime_panel_hit(&panel, &engine, width, width - 12, height - 8) == IME_HIT_NEXT
+            && ime_panel_hit(&panel, &engine, width, -1, 5) == IME_HIT_NONE,
+        "the arrows"
+    );
     press(GUI_KEY_DOWN, "", 0, 0);
     ime_panel_draw(&panel, &engine, &canvas);
     CHECK(gui_canvas_digest(&canvas) != first, "the highlight moves");
@@ -459,11 +532,12 @@ static void test_panel(const char *font_dir)
     gui_fontset_close(panel.small);
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
-    char *data;
+    char* data;
     size_t size;
-    if (argc != 3 || gui_read_file(argv[1], 4u << 20, &data, &size) || ime_dict_open(&dict, data, size)) {
+    if (argc != 3 || gui_read_file(argv[1], 4u << 20, &data, &size) || ime_dict_open(&dict, data, size))
+    {
         fprintf(stderr, "usage: ime_tests DICTIONARY FONT_DIR\n");
         return 2;
     }

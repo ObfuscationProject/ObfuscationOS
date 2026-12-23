@@ -29,13 +29,20 @@ struct NetShutdownState
     bool transmit_stalled{};
 };
 
-[[nodiscard]] constexpr ok::Status net_shutdown_admission(const NetShutdownState &state)
+[[nodiscard]] constexpr ok::Status net_shutdown_admission(const NetShutdownState& state)
 {
-    if (!state.owned && !state.active && !state.retired) return {};
+    if (!state.owned && !state.active && !state.retired)
+    {
+        return {};
+    }
     if (state.retired || !state.owned || !state.active || !state.device_ready)
+    {
         return ok::Status::unsupported("Virtio net link failed or is quarantined");
+    }
     if (state.transmit_outstanding && !state.transmit_stalled)
+    {
         return ok::Status::busy("Virtio net transmit descriptors are still owned by the device");
+    }
     return {};
 }
 } // namespace os::drivers

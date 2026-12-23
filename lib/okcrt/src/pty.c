@@ -8,6 +8,5 @@ _Static_assert(OK_PTY_CLOEXEC == OK_NATIVE_PTY_CLOEXEC, "native PTY cloexec flag
 
 int ok_pty_pair(int descriptors[2], uint32_t flags)
 {
-    return (int)ok_syscall_ret(ok_syscall6(OK_SYS_PTY_PAIR, (long)descriptors,
-                                         (long)flags, 0, 0, 0, 0));
+    return (int)ok_syscall_ret(ok_syscall6(OK_SYS_PTY_PAIR, (long)descriptors, (long)flags, 0, 0, 0, 0));
 }

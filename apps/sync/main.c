@@ -1,7 +1,9 @@
 #include <fcntl.h>
-#include <stdio.h>
 #include <unistd.h>
-int main(int argc, char **argv)
+
+#include <stdio.h>
+
+int main(int argc, char** argv)
 {
     // An explicit file or directory also reaches non-root data filesystems.
     for (int i = 1; i < (argc > 1 ? argc : 2); ++i)
@@ -10,10 +12,17 @@ int main(int argc, char **argv)
         if (fd < 0 || fsync(fd) != 0)
         {
             perror("sync");
-            if (fd >= 0) close(fd);
+            if (fd >= 0)
+            {
+                close(fd);
+            }
             return 1;
         }
-        if (close(fd) != 0) { perror("sync"); return 1; }
+        if (close(fd) != 0)
+        {
+            perror("sync");
+            return 1;
+        }
     }
     puts("Filesystem synchronized");
     return 0;
