@@ -7,7 +7,7 @@ changed only by a later record that supersedes it.
 | ID | Decision |
 | --- | --- |
 | [0001](0001-musl-primary-userland.md) | musl over the Linux personality is the primary userland; okcrt shrinks to init/rescue |
-| [0002](0002-desktop-moves-to-user-space.md) | The prelinked kernel-space desktop is frozen; the desktop moves to user-space Wayland |
+| [0002](0002-desktop-moves-to-user-space.md) | The prelinked kernel-space desktop is frozen; the desktop moves to user-space Wayland (Wayland as the native protocol superseded by 0011) |
 | [0003](0003-evidence-repository.md) | Qualification evidence lives in ObfuscationEvidence, never in product working trees |
 | [0004](0004-busybox-shell-and-utilities.md) | BusyBox 1.37.0 supplies the musl `sh` and utility set; dash and toybox are not ported |
 | [0005](0005-package-format.md) | OKPKG packages with an Ed25519-signed repository index; versions switch by one symlink rename on the durable root |
@@ -16,3 +16,4 @@ changed only by a later record that supersedes it.
 | [0008](0008-art-direction.md) | 朱印夜墨 art direction; one dependency-free theme header for every desktop surface |
 | [0009](0009-plain-names-by-default.md) | Plain app names by default, fun names opt-in; proper names only for platform technology (画皮, 纯血, 混血层; 马良 reserved) (amended by 0010) |
 | [0010](0010-root-names.md) | Root names after HarmonyOS (葫芦 / LArk for Ark, the 哄蒙 prefix); no HarmonyOS counterpart, no name; the desktop is just 桌面 |
+| [0011](0011-native-window-protocol.md) | The system's own window protocol with a window service in the kernel; composition in user space; Wayland and X11 for foreign programs only |

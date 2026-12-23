@@ -74,6 +74,13 @@ Module ABI 98 (ObfuscationKernel `fix/ds-followups-2`) changes the layout of
 driver window on i386 and x86_64, which the VirtIO drivers take when another
 device covers the first. Modules need only the rebuild.
 
+Module ABI 99, with public UAPI 0.20.0 (ObfuscationKernel
+`feat/native-windows`), adds the kernel's window service: `ok/uapi/window.h`
+and the node `/dev/windows`, a module file that belongs to the kernel itself.
+The module file and module memory tables gain one slot for the kernel, which
+changes their layout. No module may register character device 10:243. Modules
+need only the rebuild.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
@@ -360,7 +367,7 @@ booted guest, in both personalities, before any DRM code exists.
   (ObfuscationKernel `src/user/runtime/entry.cpp` routes only an allow-list
   of generic numbers to the syscall table).
 - The gate requires the module loaded at boot, both probes' lines with
-  `result=pass` (`pio` and `anon_stat` included), the native probe's
+  `result=pass` (`pio`, `anon_stat` and `windows` included), the native probe's
   `epoll=n/a threads=n/a`, and
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that
@@ -381,7 +388,7 @@ Run it against a Kernel SDK export (one profile; ppc also needs
 SDK=/path/to/sdk/x86_64   # a copy of ObfuscationKernel build/sdk/x86_64/debug
 TC=$HOME/.cache/systoolchain-0.1.0/tc/x86_64-elf
 xmake module-files-musl-probe --arch=x86_64 --musl-build=MUSL_BUILD \
-    --toolchain=KERNEL_TOOLCHAIN/x86_64-elf --out=PROBE
+    --toolchain=KERNEL_TOOLCHAIN/x86_64-elf --kernel-sdk=$SDK --out=PROBE
 xmake f -c -y -m debug -a x86_64 --systoolchain_dir=$TC --kernel_sdk=$SDK \
     --module_files_musl_probe=PROBE \
     --module_files_musl_probe_manifest_sha256=$(sha256sum PROBE/manifest.json | cut -d' ' -f1)

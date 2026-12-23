@@ -52,7 +52,7 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
             validate(kernel_checkout.INCLUDE)
         self.assertEqual(self.good, (kernel_checkout.INCLUDE /
                                     consumer.NATIVE_CONSOLE_CONTROL_PROFILE_HEADER).read_text())
-        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 98)
+        self.assertEqual(consumer.validate_sdk(self.sdk, 'x86_64', 'debug')['abi_version'], 99)
         self.fixture.test_all_ten_profile_contracts()
 
     def test_manifest_requires_explicit_console_capability(self):
@@ -86,9 +86,9 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
         attacks = [self.good + self.good, '/*\n' + self.good + '*/\n',
                    '#if 0\n' + self.good + '#endif\n',
                    'const char *example = R"(\n' + self.good + ')";\n',
-                   '#define native_console_control_module_abi 98\n' + self.good,
-                   self.good.replace('module_abi = 98', 'module_abi = 72'),
-                   self.good.replace('module_abi = 98', 'module_abi = 99'),
+                   '#define native_console_control_module_abi 99\n' + self.good,
+                   self.good.replace('module_abi = 99', 'module_abi = 72'),
+                   self.good.replace('module_abi = 99', 'module_abi = 100'),
                    self.good.replace('ioctl-v2', 'ioctl-v1'), self.good.replace('ioctl-v2', 'ioctl-v3'),
                    self.good.replace('\n', '\u2028'),
                    self.good.replace('#pragma once', '#pragma once\\\n')]
@@ -119,15 +119,15 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
     def test_old_future_and_mixed_cohorts_are_refused(self):
         module = self.sdk / 'include/ok/core/module.hpp'
         good_module = module.read_text()
-        for abi in (72, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 99):
-            module.write_text(good_module.replace('= 98;', '= ' + str(abi) + ';'))
+        for abi in (72, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 97, 98, 100):
+            module.write_text(good_module.replace('= 99;', '= ' + str(abi) + ';'))
             self.rehash(module)
             with self.subTest(abi=abi):
                 self.refused()
         module.write_text(good_module)
         self.rehash(module)
-        for minor in (14, 15, 16, 17, 18, 20):
-            self.uapi.write_text(self.good_uapi.replace('MINOR 19', 'MINOR ' + str(minor)))
+        for minor in (14, 15, 16, 17, 18, 19, 21):
+            self.uapi.write_text(self.good_uapi.replace('MINOR 20', 'MINOR ' + str(minor)))
             self.rehash(self.uapi)
             with self.subTest(minor=minor):
                 self.refused()
@@ -154,7 +154,7 @@ class NativeConsoleControlSdkTests(unittest.TestCase):
         marker.write_bytes(b'prior SDK')
         args = argparse.Namespace(headers=self.sdk / 'include', output=output, mode='debug',
                                   arch='x86_64', define=['OK_NATIVE_SIGNAL_RUNTIME'], asflag=[], cxxflag=[])
-        for attack in (self.good.replace('module_abi = 98', 'module_abi = 72'),
+        for attack in (self.good.replace('module_abi = 99', 'module_abi = 72'),
                        self.good.replace('pty = 1', 'pty = 0')):
             self.header.write_text(attack)
             with self.subTest(attack=attack), self.assertRaisesRegex(ValueError, 'native console control profile'):

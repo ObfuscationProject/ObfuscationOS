@@ -35,3 +35,6 @@ The user-space desktop replaced it. Distribution images neither link nor stage
 tests. The completion marker is `OK_DISTRIBUTION boot=complete`, printed by
 `modules/boot/distribution.cpp` in every image when the kernel extension has
 started. The desktop reports itself with `OK_GREETER ready`.
+
+The same day, [0011](0011-native-window-protocol.md) superseded Wayland as the
+native protocol. The rest of this record stands.

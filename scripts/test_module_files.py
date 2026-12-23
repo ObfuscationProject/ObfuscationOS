@@ -36,6 +36,12 @@ routed in the kernel's native personality (ENOSYS). The harness
    given, which also requires the debug kernel's `OK_MODULE_CALL_SIGNALS ...
    result=pass` (its runtime-start check of every profile's task platform).
 
+5. windows (ObfuscationKernel docs/modules/window-service.md): on /dev/windows
+   a root manager and a program with another uid make a desktop, a window and
+   buffers, draw into them from two processes, present them, read their
+   events, wake a blocked reader when the desktop ends, and leave without
+   cleaning up, 70 times nine megabytes.
+
 With --smp N (N > 1; x86_64, aarch64 and rv64 start secondary CPUs) the guest
 has N CPUs, the module code must reach all of them and every counter of the
 kernel's OK_SMP_KERNEL_CHECKS report after the probes must read 0.
@@ -68,9 +74,9 @@ COUNTS = re.compile(rb"OK_MODULE_FILES_COUNTS [^\r\n]*")
 # Fields each probe must report as pass; the others may read n/a.
 REQUIRED = {
     "native": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "anon", "scm_rights", "pio",
-               "anon_stat", "close"),
+               "anon_stat", "windows", "close"),
     "musl": ("open", "ioctl", "efault", "read_eagain", "read_wake", "poll", "epoll", "anon", "scm_rights",
-             "threads", "pio", "anon_stat", "close"),
+             "threads", "pio", "anon_stat", "windows", "close"),
 }
 NOT_APPLICABLE = {"native": {"epoll": "n/a", "threads": "n/a"}, "musl": {}}
 SIGNAL_FIELDS = ("signal_read", "signal_wait")

@@ -37,6 +37,9 @@
  * `--smp` (the gate passes it when the guest has more than one CPU); with one
  * CPU signal_wait=n/a.
  *
+ * Windows (window_steps.h): the kernel's window service on /dev/windows, a
+ * module file of the kernel itself.
+ *
  * It prints one line:
  *   OK_MODULE_FILES_GATE probe=native|musl open=pass ioctl=pass ... result=pass|fail
  * and, on the first failed check, OK_MODULE_FILES_DETAIL probe=... step=... errno=N.
@@ -95,6 +98,7 @@ enum field
     F_SIGNAL_READ,
     F_SIGNAL_WAIT,
     F_MMAP,
+    F_WINDOWS,
     F_CLOSE,
     F_COUNT
 };
@@ -115,6 +119,7 @@ static const char* const field_names[F_COUNT] = {
     "signal_read",
     "signal_wait",
     "mmap",
+    "windows",
     "close",
 };
 static const char* field_values[F_COUNT];
@@ -1351,6 +1356,8 @@ static void step_threads(void)
 
 /* ---- Main -------------------------------------------------------------- */
 
+#include "window_steps.h"
+
 int main(int argc, char** argv)
 {
     /* --smp: the guest has more than one CPU (in-place wait signals). */
@@ -1377,6 +1384,7 @@ int main(int argc, char** argv)
         field_values[F_THREADS] = "n/a"; /* okcrt has no threads. */
 #endif
         step_mmap(fd);
+        step_windows();
         expect(F_CLOSE, nonblocking < 0 || close(nonblocking) == 0, "close-nonblocking", 0);
         expect(F_CLOSE, close(fd) == 0, "close", 0);
         /* Every file this probe opened or made was released exactly once.

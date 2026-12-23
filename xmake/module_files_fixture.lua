@@ -12,12 +12,13 @@ for _, name in ipairs({"module_files_musl_probe", "module_files_musl_probe_manif
 end
 
 task("module-files-musl-probe")
-    set_menu {usage = "xmake module-files-musl-probe --arch=ARCH --musl-build=DIR --toolchain=DIR --out=DIR",
+    set_menu {usage = "xmake module-files-musl-probe --arch=ARCH --musl-build=DIR --toolchain=DIR --kernel-sdk=DIR --out=DIR",
         description = "Build the static musl module-files probe for one profile without executing it",
         options = {
             {nil, "arch", "kv", nil, "Architecture profile"},
             {nil, "musl-build", "kv", nil, "Admitted static musl build (xmake port-build --name=musl)"},
             {nil, "toolchain", "kv", nil, "Explicit cross toolchain directory (the one that built musl)"},
+            {nil, "kernel-sdk", "kv", nil, "Kernel SDK export with the window service's UAPI header"},
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
@@ -25,14 +26,14 @@ task("module-files-musl-probe")
         }}
     on_run(function ()
         import("core.base.option")
-        for _, name in ipairs({"arch", "musl-build", "toolchain", "out"}) do
+        for _, name in ipairs({"arch", "musl-build", "toolchain", "kernel-sdk", "out"}) do
             assert(option.get(name), "module-files-musl-probe requires --%s", name)
         end
         local project = os.projectdir()
         local args = {"-B", path.join(project, "tools/build_musl_probe.py"),
             "--source", path.join(project, "tests/native/module_files_probe.c"),
             "--linker-script", path.join(project, "tests/musl/bootstrap.ld")}
-        for _, name in ipairs({"arch", "musl-build", "toolchain", "ppc-clang", "softfp-build",
+        for _, name in ipairs({"arch", "musl-build", "toolchain", "kernel-sdk", "ppc-clang", "softfp-build",
                                "softfp-manifest-sha256", "out"}) do
             local value = option.get(name)
             if value then

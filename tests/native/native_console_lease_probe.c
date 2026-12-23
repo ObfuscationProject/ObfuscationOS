@@ -9,8 +9,8 @@
 #include <stdlib.h>
 
 _Static_assert(
-    OK_UAPI_VERSION_MAJOR == 0 && OK_UAPI_VERSION_MINOR == 19 && OK_UAPI_VERSION_PATCH == 0,
-    "console lease fixture requires the explicit UAPI 0.19.0 SDK"
+    OK_UAPI_VERSION_MAJOR == 0 && OK_UAPI_VERSION_MINOR == 20 && OK_UAPI_VERSION_PATCH == 0,
+    "console lease fixture requires the explicit UAPI 0.20.0 SDK"
 );
 _Static_assert(OK_NATIVE_CONSOLE_LEASE_VERSION == 1, "console lease version");
 

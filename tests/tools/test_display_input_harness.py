@@ -87,6 +87,16 @@ class InterjectionTests(unittest.TestCase):
         serial = b"OK_SEAT_CLIENT displays=2\r\nOK_NATIVE scope=hardware timer=preempted\r\nOK_INPUT_CLIENT ready\r\n"
         self.assertEqual(harness.client_view(serial), b"OK_SEAT_CLIENT displays=2\nOK_INPUT_CLIENT ready\r\n")
 
+    def test_a_report_behind_a_console_prompt_is_a_line(self):
+        for prompt in (b"Login:", b"Account name:", b"Password:", b"New account name:", b"Repeat new password:", b"oksh>"):
+            for report in (b"OK_GREETER ready output=640x480\r\n", b"netd: configured eth0 dhcp\r\n"):
+                with self.subTest(prompt=prompt, report=report):
+                    serial = b"\r\n" + prompt + b" " + report
+                    self.assertEqual(harness.client_view(serial), b"\r\n" + prompt + b"\n" + report)
+        for serial in (b"Login: ", b"Login: ann\r\n", b"oksh> echo OK_\r\n", b"x Login: OK_A\r\n"):
+            with self.subTest(serial=serial):
+                self.assertEqual(harness.client_view(serial), serial)
+
 
 class ScreendumpTests(unittest.TestCase):
     def write(self, width, height, pixel):
