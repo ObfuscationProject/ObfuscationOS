@@ -117,6 +117,8 @@ def main():
                         help='Explicit Linux-targeted Clang frontend for ordinary PowerPC main/TLS')
     parser.add_argument('--source', type=Path, help='Explicit C probe source; default tests/musl/bootstrap.c')
     parser.add_argument('--linker-script', type=Path, help='Explicit linker script; default tests/musl/bootstrap.ld')
+    parser.add_argument('--kernel-sdk', type=Path,
+                        help='Kernel SDK export whose public UAPI headers (include/ok/uapi) the probe includes')
     parser.add_argument('--no-builtins', action='store_true', help='Explicitly request actual libc calls (already enforced for all probes)')
     parser.add_argument('--capture-compile-dependencies', action='store_true',
                         help='Record -MD dependencies from the actual object-producing invocation')
@@ -155,8 +157,12 @@ def main():
     if frontend:
         compile_command = [frontend['path'], *frontend['flags'], '-O2', '-fno-builtin', '-fno-stack-protector', '-fno-pie']
     address = 0x10000000 if args.arch in ('aarch64', 'arm32') else 0x40000000
-    commands = [compile_command + ['-nostdinc', '-isystem', str(sysroot / 'include'), '-c', str(source),
-                                  '-o', str(output / 'bootstrap.o')],
+    uapi = args.kernel_sdk.resolve() / 'include' if args.kernel_sdk else None
+    if uapi and not (uapi / 'ok/uapi/syscall.h').is_file():
+        raise ValueError('kernel SDK lacks its public UAPI headers')
+    commands = [compile_command + ['-nostdinc', '-isystem', str(sysroot / 'include'),
+                                   *(['-isystem', str(uapi)] if uapi else []), '-c', str(source),
+                                   '-o', str(output / 'bootstrap.o')],
                 [str(compiler), *flags, '-nostdlib', '-static', '-Wl,-e,_start',
                  '-Wl,-T,' + str(linker_script), '-Wl,--defsym,USER_BASE=' + hex(address),
                  '-Wl,-z,max-page-size=4096', '-Wl,-z,noexecstack',
@@ -171,6 +177,8 @@ def main():
               'source_version': manifest['version'], 'source_mode': manifest['mode'], 'mode': manifest['mode'],
               'source_manifest_sha256': digest(build / 'manifest.json'), 'probe_sha256': digest(source),
               'probe_sources': {str(source): digest(source)},
+              'kernel_uapi_sha256': {path.name: digest(path) for path in sorted((uapi / 'ok/uapi').glob('*.h'))}
+              if uapi else None,
               'linker_script_sha256': digest(linker_script),
               'compiler_sha256': digest(Path(compile_command[0])), 'link_driver_sha256': digest(compiler),
               'probe_compiler': frontend or {'path': str(compiler), 'target': triple, 'sha256': digest(compiler)},
