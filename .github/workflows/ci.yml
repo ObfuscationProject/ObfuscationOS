@@ -24,6 +24,16 @@ on:
 # arm32 and runs the QEMU gates, the last of them on the distribution's desktop
 # image. ppc stays local for the reason above.
 jobs:
+  source-format:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the source format
+        run: |
+          python3 -m venv "$RUNNER_TEMP/format"
+          "$RUNNER_TEMP/format/bin/pip" install --quiet clang-format==22.1.8
+          CLANG_FORMAT="$RUNNER_TEMP/format/bin/clang-format" python3 scripts/format.py --check
   kernel-sdk:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
