@@ -9,62 +9,87 @@
 #define SECTION_WALLPAPER (SECTION_LANGUAGE + 100)
 
 /* The window speaks the language it opened with, like every application. */
-static const char *text(const prefs_app *app, const char *en, const char *zh) { return app->chinese ? zh : en; }
+static const char* text(const prefs_app* app, const char* en, const char* zh)
+{
+    return app->chinese ? zh : en;
+}
 
-static void save(prefs_app *app)
+static void save(prefs_app* app)
 {
     int error = app->io.save(app->io.context, app->plain, app->locale_mode, app->wallpaper_choice);
     char line[160];
     if (error)
-        snprintf(line, sizeof(line), text(app, "Not saved (errno %d). Nothing changed, as far as we know.",
-                                          "没有保存（错误 %d）。据我们所知，什么都没变。"), error);
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            text(
+                app,
+                "Not saved (errno %d). Nothing changed, as far as we know.",
+                "没有保存（错误 %d）。据我们所知，什么都没变。"
+            ),
+            error
+        );
+    }
     else
-        snprintf(line, sizeof(line), "%s", text(app, "Saved. The desktop follows now, apps when they restart.",
-                                                "已保存。桌面马上生效，应用重新打开后生效。"));
+    {
+        snprintf(
+            line,
+            sizeof(line),
+            "%s",
+            text(
+                app,
+                "Saved. The desktop follows now, apps when they restart.",
+                "已保存。桌面马上生效，应用重新打开后生效。"
+            )
+        );
+    }
     gui_set_text(app->status, line);
 }
 
-static void show_title(prefs_app *app)
+static void show_title(prefs_app* app)
 {
-    const char *title = prefs_title(app);
+    const char* title = prefs_title(app);
     if (!title || !app->chrome || !strcmp(app->chrome->name, title))
+    {
         return;
+    }
     snprintf(app->chrome->name, sizeof(app->chrome->name), "%s", title);
     app->retitled = 1;
 }
 
-static void names_action(gui_widget *widget, int index, void *user)
+static void names_action(gui_widget* widget, int index, void* user)
 {
     (void)widget;
-    prefs_app *app = user;
+    prefs_app* app = user;
     app->plain = index == 1;
     show_title(app);
     save(app);
 }
 
-static void language_action(gui_widget *widget, int index, void *user)
+static void language_action(gui_widget* widget, int index, void* user)
 {
     (void)widget;
-    prefs_app *app = user;
+    prefs_app* app = user;
     app->locale_mode = index;
     save(app);
 }
 
-static void wallpaper_action(gui_widget *widget, int index, void *user)
+static void wallpaper_action(gui_widget* widget, int index, void* user)
 {
     (void)widget;
-    prefs_app *app = user;
+    prefs_app* app = user;
     app->wallpaper_choice = index;
     save(app);
 }
 
-static void done_action(gui_widget *widget, int index, void *user)
+static void done_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
-    ((prefs_app *)user)->quit = 1;
+    ((prefs_app*)user)->quit = 1;
 }
 
-int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const prefs_io *io, int width, int height)
+int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height)
 {
     memset(app, 0, sizeof(*app));
     app->fonts = fonts;
@@ -75,22 +100,32 @@ int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const pre
     app->chinese = gui_names_locale() == GUI_LOCALE_ZH;
     gui_ui_init(&app->ui, fonts);
     app->ui.bold = chrome ? chrome->title : NULL;
-    gui_ui *ui = &app->ui;
+    gui_ui* ui = &app->ui;
     const int left = GUI_CONTENT_X + 16, right = width - GUI_CONTENT_X - 16;
     app->names = gui_segmented(ui, left, SECTION_NAMES + 44, 240, 32, names_action, app);
     app->language = gui_segmented(ui, left, SECTION_LANGUAGE + 44, 300, 32, language_action, app);
     app->wallpaper = gui_segmented(ui, left, SECTION_WALLPAPER + 44, 300, 32, wallpaper_action, app);
-    app->done = gui_button(ui, right - 88, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 16 - 30, 88, 30,
-                           text(app, "Done", "完成"), done_action, app);
-    app->status = gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left,
-                            OK_THEME_STATUS_HEIGHT, "");
-    if (!app->names || !app->language || !app->wallpaper || !app->done || !app->status || gui_list_add(app->names, "整活名") ||
-        gui_list_add(app->names, "正常名") || gui_list_add(app->language, text(app, "Auto", "自动")) ||
-        gui_list_add(app->language, "中文") || gui_list_add(app->language, "English") ||
-        gui_list_add(app->wallpaper, text(app, "Night hills", "夜山")) ||
-        gui_list_add(app->wallpaper, text(app, "Paper", "白日")) ||
-        gui_list_add(app->wallpaper, text(app, "Plain ink", "纯墨")))
+    app->done = gui_button(
+        ui,
+        right - 88,
+        height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT - 16 - 30,
+        88,
+        30,
+        text(app, "Done", "完成"),
+        done_action,
+        app
+    );
+    app->status =
+        gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
+    if (!app->names || !app->language || !app->wallpaper || !app->done || !app->status
+        || gui_list_add(app->names, "整活名") || gui_list_add(app->names, "正常名")
+        || gui_list_add(app->language, text(app, "Auto", "自动")) || gui_list_add(app->language, "中文")
+        || gui_list_add(app->language, "English") || gui_list_add(app->wallpaper, text(app, "Night hills", "夜山"))
+        || gui_list_add(app->wallpaper, text(app, "Paper", "白日"))
+        || gui_list_add(app->wallpaper, text(app, "Plain ink", "纯墨")))
+    {
         return -1;
+    }
     app->done->primary = 1;
     app->plain = 1; /* 正常名 until prefs_set says otherwise */
     app->names->selected = 1;
@@ -100,9 +135,12 @@ int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const pre
     return 0;
 }
 
-void prefs_free(prefs_app *app) { gui_ui_free(&app->ui); }
+void prefs_free(prefs_app* app)
+{
+    gui_ui_free(&app->ui);
+}
 
-void prefs_set(prefs_app *app, int plain, int locale_mode, int wallpaper)
+void prefs_set(prefs_app* app, int plain, int locale_mode, int wallpaper)
 {
     app->plain = plain != 0;
     app->locale_mode = locale_mode >= 0 && locale_mode <= PREFS_LOCALE_EN ? locale_mode : PREFS_LOCALE_AUTO;
@@ -114,66 +152,99 @@ void prefs_set(prefs_app *app, int plain, int locale_mode, int wallpaper)
     show_title(app);
 }
 
-void prefs_titles(prefs_app *app, const char *fun, const char *plain)
+void prefs_titles(prefs_app* app, const char* fun, const char* plain)
 {
     snprintf(app->titles[0], sizeof(app->titles[0]), "%s", fun);
     snprintf(app->titles[1], sizeof(app->titles[1]), "%s", plain);
     show_title(app);
 }
 
-const char *prefs_title(const prefs_app *app)
+const char* prefs_title(const prefs_app* app)
 {
-    const char *title = app->titles[app->plain ? 1 : 0];
+    const char* title = app->titles[app->plain ? 1 : 0];
     return title[0] ? title : NULL;
 }
 
-void prefs_key(prefs_app *app, const gui_key *key)
+void prefs_key(prefs_app* app, const gui_key* key)
 {
     if (!key->pressed)
+    {
         return;
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && (key->utf8[0] == 'q' || key->utf8[0] == 'Q')) {
+    }
+    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && (key->utf8[0] == 'q' || key->utf8[0] == 'Q'))
+    {
         app->quit = 1;
         return;
     }
     gui_ui_key(&app->ui, key);
 }
 
-void prefs_pointer_button(prefs_app *app, int x, int y, unsigned button, int pressed)
+void prefs_pointer_button(prefs_app* app, int x, int y, unsigned button, int pressed)
 {
-    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE) {
+    if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE)
+    {
         app->quit = 1;
         return;
     }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
 }
 
-static void heading(prefs_app *app, gui_canvas *canvas, int y, const char *title, const char *note)
+static void heading(prefs_app* app, gui_canvas* canvas, int y, const char* title, const char* note)
 {
     const int left = GUI_CONTENT_X + 16;
-    gui_fontset *bold = app->chrome ? app->chrome->title : app->fonts;
+    gui_fontset* bold = app->chrome ? app->chrome->title : app->fonts;
     gui_draw_text(canvas, bold, left, y + gui_fontset_ascent(bold), title, strlen(title), OK_THEME_TEXT);
-    if (app->chrome) {
-        gui_fontset *small = app->chrome->status;
+    if (app->chrome)
+    {
+        gui_fontset* small = app->chrome->status;
         gui_draw_text(canvas, small, left, y + 22 + gui_fontset_ascent(small), note, strlen(note), OK_THEME_MUTED);
     }
 }
 
-void prefs_draw(prefs_app *app, gui_canvas *canvas)
+void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    heading(app, canvas, SECTION_NAMES, text(app, "Display names", "显示名称"),
-            text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。"));
-    heading(app, canvas, SECTION_LANGUAGE, text(app, "Language", "语言"),
-            text(app, "Auto follows $LANG. Applies to every window.",
-                 "自动即跟随 $LANG。对所有窗口生效。"));
-    heading(app, canvas, SECTION_WALLPAPER, text(app, "Wallpaper", "壁纸"),
-            text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。"));
-    gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_LANGUAGE - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
-             OK_THEME_AGED_LINE);
-    gui_fill(canvas, GUI_CONTENT_X + 16, SECTION_WALLPAPER - 12, app->width - 2 * GUI_CONTENT_X - 32, 1,
-             OK_THEME_AGED_LINE);
+    heading(
+        app,
+        canvas,
+        SECTION_NAMES,
+        text(app, "Display names", "显示名称"),
+        text(app, "Plain by default. Commands keep their technical names.", "默认用正常名。命令始终用技术名称。")
+    );
+    heading(
+        app,
+        canvas,
+        SECTION_LANGUAGE,
+        text(app, "Language", "语言"),
+        text(app, "Auto follows $LANG. Applies to every window.", "自动即跟随 $LANG。对所有窗口生效。")
+    );
+    heading(
+        app,
+        canvas,
+        SECTION_WALLPAPER,
+        text(app, "Wallpaper", "壁纸"),
+        text(app, "Drawn on the spot; no photograph was harmed.", "当场画的，没有照片受到伤害。")
+    );
+    gui_fill(
+        canvas,
+        GUI_CONTENT_X + 16,
+        SECTION_LANGUAGE - 12,
+        app->width - 2 * GUI_CONTENT_X - 32,
+        1,
+        OK_THEME_AGED_LINE
+    );
+    gui_fill(
+        canvas,
+        GUI_CONTENT_X + 16,
+        SECTION_WALLPAPER - 12,
+        app->width - 2 * GUI_CONTENT_X - 32,
+        1,
+        OK_THEME_AGED_LINE
+    );
     gui_ui_draw(&app->ui, canvas);
     gui_chrome_status(app->chrome, canvas, app->width, app->height, app->status->text);
     if (app->chrome)
+    {
         gui_chrome_draw(app->chrome, canvas, app->width, app->height, NULL);
+    }
 }

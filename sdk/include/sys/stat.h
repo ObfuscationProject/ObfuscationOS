@@ -2,9 +2,11 @@
 #define _SYS_STAT_H
 
 #include <ok/uapi/syscall.h>
+
 #include <sys/types.h>
 
-struct stat {
+struct stat
+{
     uint64_t st_ino;
     mode_t st_mode;
     unsigned int st_nlink;
@@ -39,13 +41,13 @@ struct stat {
 #define S_ISDIR(mode) (((mode) & S_IFMT) == S_IFDIR)
 #define S_ISLNK(mode) (((mode) & S_IFMT) == S_IFLNK)
 
-int stat(const char *path, struct stat *st);
-int lstat(const char *path, struct stat *st);
-int fstat(int fd, struct stat *st);
-int fstatat(int dirfd, const char *path, struct stat *st, int flags);
-int mkdir(const char *path, mode_t mode);
-int chmod(const char *path, mode_t mode);
+int stat(const char* path, struct stat* st);
+int lstat(const char* path, struct stat* st);
+int fstat(int fd, struct stat* st);
+int fstatat(int dirfd, const char* path, struct stat* st, int flags);
+int mkdir(const char* path, mode_t mode);
+int chmod(const char* path, mode_t mode);
 int fchmod(int fd, mode_t mode);
-int fchmodat(int dirfd, const char *path, mode_t mode, int flags);
+int fchmodat(int dirfd, const char* path, mode_t mode, int flags);
 
 #endif

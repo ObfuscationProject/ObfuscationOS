@@ -9,35 +9,40 @@
 #include "net.h"
 
 #include <errno.h>
+#include <time.h>
+
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 
 static const char program[] = "sntp";
 
-struct exchange {
+struct exchange
+{
     uint64_t sent;
     struct np_ntp_reply reply;
     struct timespec received;
 };
 
-static uint64_t realtime_ntp(struct timespec *now)
+static uint64_t realtime_ntp(struct timespec* now)
 {
     clock_gettime(CLOCK_REALTIME, now);
     return np_ntp_from_unix((int64_t)now->tv_sec, (uint32_t)now->tv_nsec);
 }
 
-static int accept_reply(void *context, const uint8_t *bytes, size_t size)
+static int accept_reply(void* context, const uint8_t* bytes, size_t size)
 {
-    struct exchange *e = context;
+    struct exchange* e = context;
     clock_gettime(CLOCK_REALTIME, &e->received);
     np_ntp_response_parse(bytes, size, e->sent, &e->reply);
-    if (e->reply.status == NP_NTP_MISMATCH) return 0;
+    if (e->reply.status == NP_NTP_MISMATCH)
+    {
+        return 0;
+    }
     return e->reply.status == NP_NTP_OK ? 1 : -1;
 }
 
 /* UTC calendar date of a Unix day count (H. Hinnant's civil_from_days). */
-static void utc_text(struct np_text *text, int64_t seconds)
+static void utc_text(struct np_text* text, int64_t seconds)
 {
     int64_t days = seconds >= 0 ? seconds / 86400 : (seconds - 86399) / 86400;
     int64_t rest = seconds - days * 86400;
@@ -49,50 +54,78 @@ static void utc_text(struct np_text *text, int64_t seconds)
     int64_t fields[5] = {month, day, rest / 3600, rest / 60 % 60, rest % 60};
     static const char separators[] = "--T::";
     np_text_i64(text, year);
-    for (unsigned i = 0; i < 5; ++i) {
+    for (unsigned i = 0; i < 5; ++i)
+    {
         np_text_char(text, separators[i]);
-        if (fields[i] < 10) np_text_char(text, '0');
+        if (fields[i] < 10)
+        {
+            np_text_char(text, '0');
+        }
         np_text_i64(text, fields[i]);
     }
     np_text_char(text, 'Z');
 }
 
-static int default_server(struct np_address *server)
+static int default_server(struct np_address* server)
 {
     static char text[NET_FILE_MAX];
     char value[64];
     size_t size;
-    if (net_read_file(NET_STATE_PATH, text, sizeof(text), &size) == 0 &&
-        net_config_value(text, size, "ntp", 0, value, sizeof(value)) && net_address_parse(value, server) == 0)
+    if (net_read_file(NET_STATE_PATH, text, sizeof(text), &size) == 0
+        && net_config_value(text, size, "ntp", 0, value, sizeof(value)) && net_address_parse(value, server) == 0)
+    {
         return 0;
-    if (net_read_file(NET_CONFIG_PATH, text, sizeof(text), &size) == 0 &&
-        net_config_value(text, size, "ntp", 0, value, sizeof(value)) && net_address_parse(value, server) == 0)
+    }
+    if (net_read_file(NET_CONFIG_PATH, text, sizeof(text), &size) == 0
+        && net_config_value(text, size, "ntp", 0, value, sizeof(value)) && net_address_parse(value, server) == 0)
+    {
         return 0;
+    }
     return -1;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     int query_only = 0;
     uint64_t timeout_ms = 2000, attempts = 4;
-    const char *name = NULL;
-    for (int i = 1; i < argc; ++i) {
-        if (!strcmp(argv[i], "-n")) query_only = 1;
-        else if (!strcmp(argv[i], "-t") && i + 1 < argc &&
-                 np_u64_parse(argv[i + 1], strlen(argv[i + 1]), 60000, &timeout_ms) == 0 && timeout_ms >= 10) ++i;
-        else if (!strcmp(argv[i], "-a") && i + 1 < argc &&
-                 np_u64_parse(argv[i + 1], strlen(argv[i + 1]), 16, &attempts) == 0 && attempts) ++i;
-        else if (argv[i][0] != '-' && !name) name = argv[i];
-        else {
+    const char* name = NULL;
+    for (int i = 1; i < argc; ++i)
+    {
+        if (!strcmp(argv[i], "-n"))
+        {
+            query_only = 1;
+        }
+        else if (
+            !strcmp(argv[i], "-t") && i + 1 < argc
+            && np_u64_parse(argv[i + 1], strlen(argv[i + 1]), 60000, &timeout_ms) == 0 && timeout_ms >= 10
+        )
+        {
+            ++i;
+        }
+        else if (
+            !strcmp(argv[i], "-a") && i + 1 < argc && np_u64_parse(argv[i + 1], strlen(argv[i + 1]), 16, &attempts) == 0
+            && attempts
+        )
+        {
+            ++i;
+        }
+        else if (argv[i][0] != '-' && !name)
+        {
+            name = argv[i];
+        }
+        else
+        {
             net_print(2, NULL, "usage: sntp [-n] [-t TIMEOUT_MS] [-a ATTEMPTS] [SERVER]");
             return 2;
         }
     }
     struct np_address server;
     struct net_line line;
-    if (name) {
+    if (name)
+    {
         struct net_resolution r;
-        if (net_resolve(name, 0, NULL, &r) < 0 || !r.count) {
+        if (net_resolve(name, 0, NULL, &r) < 0 || !r.count)
+        {
             net_line_begin(&line, program);
             np_text_str(&line.text, name);
             np_text_str(&line.text, ": cannot resolve");
@@ -100,7 +133,9 @@ int main(int argc, char **argv)
             return 1;
         }
         server = r.addresses[0];
-    } else if (default_server(&server) < 0) {
+    }
+    else if (default_server(&server) < 0)
+    {
         net_print(2, program, "no server given and none configured (netd state or " NET_CONFIG_PATH ")");
         return 2;
     }
@@ -111,25 +146,48 @@ int main(int argc, char **argv)
     int error = ETIMEDOUT;
     struct timespec sent_at;
     uint8_t request[NP_NTP_PACKET], reply[128];
-    for (uint64_t attempt = 0; attempt < attempts && got < 0; ++attempt) {
+    for (uint64_t attempt = 0; attempt < attempts && got < 0; ++attempt)
+    {
         memset(&e, 0, sizeof(e));
         e.sent = realtime_ntp(&sent_at);
         np_ntp_request_build(request, e.sent);
-        got = net_udp_exchange(&server, NP_NTP_PORT, request, sizeof(request), reply, sizeof(reply),
-                               (unsigned)timeout_ms, 1, accept_reply, &e);
-        if (got < 0) error = errno;
-        if (got < 0 && error == EPROTO) break;
+        got = net_udp_exchange(
+            &server,
+            NP_NTP_PORT,
+            request,
+            sizeof(request),
+            reply,
+            sizeof(reply),
+            (unsigned)timeout_ms,
+            1,
+            accept_reply,
+            &e
+        );
+        if (got < 0)
+        {
+            error = errno;
+        }
+        if (got < 0 && error == EPROTO)
+        {
+            break;
+        }
     }
-    if (got < 0) {
+    if (got < 0)
+    {
         net_line_begin(&line, program);
         net_address_text(&line.text, &server);
         np_text_str(&line.text, ": ");
-        if (error == EPROTO && e.reply.status == NP_NTP_KISS) {
+        if (error == EPROTO && e.reply.status == NP_NTP_KISS)
+        {
             np_text_str(&line.text, "kiss-o'-death ");
             np_text_str(&line.text, e.reply.kiss);
-        } else if (error == EPROTO) {
+        }
+        else if (error == EPROTO)
+        {
             np_text_str(&line.text, "unsynchronized server");
-        } else {
+        }
+        else
+        {
             np_text_str(&line.text, "no reply (");
             np_text_str(&line.text, net_errno_name(error));
             np_text_char(&line.text, ')');
@@ -150,14 +208,22 @@ int main(int argc, char **argv)
     np_text_fixed(&line.text, delay_ns / 1000, 3);
     np_text_str(&line.text, " ms");
     net_line_end(&line, 1);
-    if (query_only) return 0;
+    if (query_only)
+    {
+        return 0;
+    }
     struct timespec now, target;
     clock_gettime(CLOCK_REALTIME, &now);
     int64_t nanoseconds = (int64_t)now.tv_sec * 1000000000 + now.tv_nsec + offset_ns;
     target.tv_sec = (time_t)(nanoseconds / 1000000000);
     target.tv_nsec = (long)(nanoseconds % 1000000000);
-    if (target.tv_nsec < 0) { target.tv_nsec += 1000000000; --target.tv_sec; }
-    if (clock_settime(CLOCK_REALTIME, &target) < 0) {
+    if (target.tv_nsec < 0)
+    {
+        target.tv_nsec += 1000000000;
+        --target.tv_sec;
+    }
+    if (clock_settime(CLOCK_REALTIME, &target) < 0)
+    {
         net_line_begin(&line, program);
         np_text_str(&line.text, "clock_settime: ");
         np_text_str(&line.text, net_errno_name(errno));

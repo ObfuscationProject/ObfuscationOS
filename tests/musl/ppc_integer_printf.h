@@ -6,7 +6,12 @@
 #ifndef PPC_INTEGER_PRINTF_H
 #define PPC_INTEGER_PRINTF_H
 #if defined(__powerpc__)
-#define PPC_INTEGER_PRINTF_TRAP(name) void name(void); void name(void) { __builtin_trap(); }
+#define PPC_INTEGER_PRINTF_TRAP(name)                                                                                  \
+    void name(void);                                                                                                   \
+    void name(void)                                                                                                    \
+    {                                                                                                                  \
+        __builtin_trap();                                                                                              \
+    }
 PPC_INTEGER_PRINTF_TRAP(__adddf3)
 PPC_INTEGER_PRINTF_TRAP(__subdf3)
 PPC_INTEGER_PRINTF_TRAP(__muldf3)

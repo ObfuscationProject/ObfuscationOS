@@ -59,26 +59,27 @@
 #define CTX_BUFFER(c) ((c)->uc_regs->gregs[4])
 #define CTX_COUNT(c) ((c)->uc_regs->gregs[5])
 #endif
-static long context_result(ucontext_t *c)
+static long context_result(ucontext_t* c)
 {
 #if defined(__mips__)
-    return c->uc_mcontext.gregs[7]?-(long)CTX_RESULT(c):(long)CTX_RESULT(c);
+    return c->uc_mcontext.gregs[7] ? -(long)CTX_RESULT(c) : (long)CTX_RESULT(c);
 #elif defined(__powerpc__)
-    return c->uc_regs->gregs[38]&0x10000000u?-(long)CTX_RESULT(c):(long)CTX_RESULT(c);
+    return c->uc_regs->gregs[38] & 0x10000000u ? -(long)CTX_RESULT(c) : (long)CTX_RESULT(c);
 #else
     return (long)CTX_RESULT(c);
 #endif
 }
-static void context_success(ucontext_t *c,long value)
+
+static void context_success(ucontext_t* c, long value)
 {
-    CTX_RESULT(c)=value;
+    CTX_RESULT(c) = value;
 #if defined(__mips__)
-    c->uc_mcontext.gregs[7]=0;
+    c->uc_mcontext.gregs[7] = 0;
 #elif defined(__powerpc__)
-    c->uc_regs->gregs[38]&=~0x10000000u;
+    c->uc_regs->gregs[38] &= ~0x10000000u;
     /* This diagnostic is deliberately contradictory: it must not authorize replay. */
-    c->uc_regs->gregs[43]=0x123;
-    c->uc_regs->gregs[34]=0x234;
+    c->uc_regs->gregs[43] = 0x123;
+    c->uc_regs->gregs[34] = 0x234;
 #endif
 }
 

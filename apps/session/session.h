@@ -46,15 +46,38 @@
 #define SS_LINE 96u
 #define SS_SECRET_LINE 512u
 
-enum { SS_SESSIONS = 8, SS_TTY = 16, SS_NAME = 32, SS_SECRET = 128 };
-
-enum ss_kind {
-    SS_INVALID, SS_CREATE, SS_LIST, SS_ACTIVATE, SS_TERMINATE,
-    SS_STATE, SS_USERS, SS_ENROLL, SS_AUTHENTICATE, SS_LOCK, SS_UNLOCK, SS_LOGOUT, SS_SHUTDOWN, SS_REBOOT, SS_WATCH,
-    SS_CREATED, SS_OK, SS_ERROR
+enum
+{
+    SS_SESSIONS = 8,
+    SS_TTY = 16,
+    SS_NAME = 32,
+    SS_SECRET = 128
 };
 
-struct ss_message {
+enum ss_kind
+{
+    SS_INVALID,
+    SS_CREATE,
+    SS_LIST,
+    SS_ACTIVATE,
+    SS_TERMINATE,
+    SS_STATE,
+    SS_USERS,
+    SS_ENROLL,
+    SS_AUTHENTICATE,
+    SS_LOCK,
+    SS_UNLOCK,
+    SS_LOGOUT,
+    SS_SHUTDOWN,
+    SS_REBOOT,
+    SS_WATCH,
+    SS_CREATED,
+    SS_OK,
+    SS_ERROR
+};
+
+struct ss_message
+{
     enum ss_kind kind;
     uint64_t id;
     char text[SS_NAME]; /* tty name, account name, or the error code */
@@ -64,17 +87,19 @@ struct ss_message {
     unsigned char secret[SS_SECRET];
 };
 
-enum ss_phase {
-    SS_CONSOLE,   /* registered by its leader; sessiond only watches it */
-    SS_RUNNING,   /* graphical, shown and unlocked */
-    SS_LOCKING,   /* graphical, the compositor has not confirmed the lock */
+enum ss_phase
+{
+    SS_CONSOLE, /* registered by its leader; sessiond only watches it */
+    SS_RUNNING, /* graphical, shown and unlocked */
+    SS_LOCKING, /* graphical, the compositor has not confirmed the lock */
     SS_LOCKED,
     SS_UNLOCKING, /* verified, the compositor has not confirmed */
     SS_ENDING     /* graphical, being closed */
 };
 
-struct ss_session {
-    uint32_t id;      /* 0: free slot */
+struct ss_session
+{
+    uint32_t id; /* 0: free slot */
     uint32_t uid, gid;
     int32_t leader, sid;
     enum ss_phase phase;
@@ -82,36 +107,49 @@ struct ss_session {
     char name[SS_NAME]; /* a graphical session's account */
 };
 
-struct ss_table {
+struct ss_table
+{
     struct ss_session sessions[SS_SESSIONS];
     uint32_t next_id, active;
 };
 
-int ss_parse(const char *line, size_t size, struct ss_message *message);
+int ss_parse(const char* line, size_t size, struct ss_message* message);
 /* Never encodes a request with a secret: only the greeter sends those. */
-size_t ss_encode(const struct ss_message *message, char *out, size_t capacity);
+size_t ss_encode(const struct ss_message* message, char* out, size_t capacity);
 /* The length of the first line in buffer including its LF; 0 when there is
  * none yet; -1 when it is longer than its kind of request allows. */
-int ss_line(const char *buffer, size_t used);
+int ss_line(const char* buffer, size_t used);
 /* The account name rule of apps/login/accounts.h. */
-int ss_name_valid(const char *name, size_t size);
+int ss_name_valid(const char* name, size_t size);
 
-void ss_init(struct ss_table *table);
+void ss_init(struct ss_table* table);
 /* Reserve the next session number: a graphical session's socket is named by
  * it before its leader exists. */
-uint32_t ss_reserve(struct ss_table *table);
+uint32_t ss_reserve(struct ss_table* table);
 /* Returns the new session or 0 (EBUSY full, EEXIST the kernel session is already registered). */
-struct ss_session *ss_create(struct ss_table *table, uint32_t uid, uint32_t gid, int32_t leader, int32_t sid,
-                             const char *tty);
+struct ss_session* ss_create(
+    struct ss_table* table,
+    uint32_t uid,
+    uint32_t gid,
+    int32_t leader,
+    int32_t sid,
+    const char* tty
+);
 /* The graphical session of a reserved id. Only one exists at a time (EBUSY). */
-struct ss_session *ss_create_graphical(struct ss_table *table, uint32_t id, uint32_t uid, uint32_t gid,
-                                       int32_t leader, const char *name);
-struct ss_session *ss_find(struct ss_table *table, uint32_t id);
-struct ss_session *ss_find_sid(struct ss_table *table, int32_t sid);
-struct ss_session *ss_find_graphical(struct ss_table *table);
+struct ss_session* ss_create_graphical(
+    struct ss_table* table,
+    uint32_t id,
+    uint32_t uid,
+    uint32_t gid,
+    int32_t leader,
+    const char* name
+);
+struct ss_session* ss_find(struct ss_table* table, uint32_t id);
+struct ss_session* ss_find_sid(struct ss_table* table, int32_t sid);
+struct ss_session* ss_find_graphical(struct ss_table* table);
 /* Remove a session; returns 1 when no other session of the same uid remains
  * (its runtime directory may then be removed). */
-int ss_remove(struct ss_table *table, struct ss_session *session);
-unsigned ss_count(const struct ss_table *table);
+int ss_remove(struct ss_table* table, struct ss_session* session);
+unsigned ss_count(const struct ss_table* table);
 
 #endif

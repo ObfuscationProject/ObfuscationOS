@@ -7,10 +7,11 @@
  * starting with 'q', or CLOCK_FAIL with the errno. */
 #define _GNU_SOURCE
 #include <errno.h>
-#include <stdint.h>
-#include <stdio.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <stdint.h>
+#include <stdio.h>
 
 #if defined(__i386__)
 #define PROBE_ARCH "i386"
@@ -36,13 +37,15 @@
 #error "Unsupported clock probe profile"
 #endif
 
-static void emit(const char *text, size_t size)
+static void emit(const char* text, size_t size)
 {
     while (size)
     {
         const ssize_t written = write(1, text, size);
         if (written <= 0 && errno != EINTR)
+        {
             _exit(1);
+        }
         if (written > 0)
         {
             text += written;
@@ -55,7 +58,9 @@ static int64_t monotonic(void)
 {
     struct timespec t;
     if (clock_gettime(CLOCK_MONOTONIC, &t))
+    {
         return -1;
+    }
     return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec;
 }
 
@@ -71,7 +76,7 @@ static void spin(unsigned long iterations)
 
 // Each system call starts a fresh 10 ms quantum, so the chunks between clock
 // reads grow until one takes at least 40 ms and the timer ticks inside them.
-static void busy(char *out, size_t capacity)
+static void busy(char* out, size_t capacity)
 {
     const int64_t start = monotonic();
     unsigned long chunk = 1 << 16;
@@ -80,7 +85,9 @@ static void busy(char *out, size_t capacity)
         const int64_t before = monotonic();
         spin(chunk);
         if (monotonic() - before >= 40000000 || chunk >= (1ul << 30))
+        {
             break;
+        }
         chunk *= 2;
     }
     unsigned chunks = 0;
@@ -89,8 +96,14 @@ static void busy(char *out, size_t capacity)
         spin(chunk);
         ++chunks;
     }
-    const int size = snprintf(out, capacity, "CLOCK_BUSY arch=%s ms=%lld chunks=%u\n", PROBE_ARCH,
-                              (long long)((monotonic() - start) / 1000000), chunks);
+    const int size = snprintf(
+        out,
+        capacity,
+        "CLOCK_BUSY arch=%s ms=%lld chunks=%u\n",
+        PROBE_ARCH,
+        (long long)((monotonic() - start) / 1000000),
+        chunks
+    );
     emit(out, (size_t)size);
 }
 
@@ -103,11 +116,17 @@ int main(void)
     while (fgets(line, sizeof line, stdin))
     {
         if (line[0] == 'q')
+        {
             break;
+        }
         if (line[0] == 'b')
+        {
             busy(out, sizeof out);
+        }
         if (line[0] != 's')
+        {
             continue;
+        }
         struct timespec mono, real;
         if (clock_gettime(CLOCK_MONOTONIC, &mono))
         {
@@ -119,11 +138,30 @@ int main(void)
         // monotonic clock is still measured.
         const int real_errno = clock_gettime(CLOCK_REALTIME, &real) ? errno : 0;
         if (real_errno)
-            size = snprintf(out, sizeof out, "CLOCK seq=%u mono=%lld.%09ld real=none errno=%d\n", samples,
-                            (long long)mono.tv_sec, (long)mono.tv_nsec, real_errno);
+        {
+            size = snprintf(
+                out,
+                sizeof out,
+                "CLOCK seq=%u mono=%lld.%09ld real=none errno=%d\n",
+                samples,
+                (long long)mono.tv_sec,
+                (long)mono.tv_nsec,
+                real_errno
+            );
+        }
         else
-            size = snprintf(out, sizeof out, "CLOCK seq=%u mono=%lld.%09ld real=%lld.%09ld\n", samples,
-                            (long long)mono.tv_sec, (long)mono.tv_nsec, (long long)real.tv_sec, (long)real.tv_nsec);
+        {
+            size = snprintf(
+                out,
+                sizeof out,
+                "CLOCK seq=%u mono=%lld.%09ld real=%lld.%09ld\n",
+                samples,
+                (long long)mono.tv_sec,
+                (long)mono.tv_nsec,
+                (long long)real.tv_sec,
+                (long)real.tv_nsec
+            );
+        }
         emit(out, (size_t)size);
         ++samples;
     }

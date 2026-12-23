@@ -9,10 +9,9 @@
 // Virtio 1.2 section 5.7. virtio-gpu has no vblank; the kernel's software
 // vblank paces presents.
 
-#include "../virtio/transport.hpp"
-
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include "../virtio/transport.hpp"
 
 namespace
 {
@@ -20,11 +19,13 @@ using namespace ok;
 namespace vio = os::drivers::virtio;
 
 constexpr u32 virtio_gpu_device = 16;
+
 // The modes the driver offers; the framebuffer is sized for the largest.
 struct Mode
 {
     u32 width, height;
 };
+
 constexpr Mode modes[]{{640, 480}, {800, 600}, {1024, 768}};
 constexpr usize mode_total = sizeof(modes) / sizeof(modes[0]);
 constexpr u32 max_width = 1024, max_height = 768;
@@ -43,6 +44,7 @@ enum : u32
     response_ok_nodata = 0x1100,
     response_ok_display_info = 0x1101,
 };
+
 // The resource format whose memory order matches a native-endian 0x00RRGGBB word.
 #if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
 constexpr u32 resource_format = 4; // X8R8G8B8_UNORM: bytes X, R, G, B
@@ -57,31 +59,39 @@ struct Header
     u32 context;
     u8 ring, padding[3];
 };
+
 static_assert(sizeof(Header) == 24);
+
 struct Rect
 {
     u32 x, y, width, height;
 };
+
 struct DisplayInfo
 {
     Header header;
+
     struct
     {
         Rect rect;
         u32 enabled, flags;
     } modes[16];
 };
+
 static_assert(sizeof(DisplayInfo) == 408);
+
 struct Create2d
 {
     Header header;
     u32 resource, format, width, height;
 };
+
 struct Unref
 {
     Header header;
     u32 resource, padding;
 };
+
 struct AttachBacking
 {
     Header header;
@@ -89,19 +99,23 @@ struct AttachBacking
     u64 address;
     u32 length, padding;
 };
+
 static_assert(sizeof(AttachBacking) == 48);
+
 struct SetScanout
 {
     Header header;
     Rect rect;
     u32 scanout, resource;
 };
+
 struct Flush
 {
     Header header;
     Rect rect;
     u32 resource, padding;
 };
+
 struct Transfer
 {
     Header header;
@@ -109,6 +123,7 @@ struct Transfer
     u64 offset;
     u32 resource, padding;
 };
+
 static_assert(sizeof(Transfer) == 56);
 
 struct alignas(4096) Memory
@@ -127,6 +142,7 @@ Header header(u32 type)
 {
     return {vio::little(type), 0, 0, 0, 0, {}};
 }
+
 Rect rect(u32 x, u32 y, u32 w, u32 h)
 {
     return {vio::little(x), vio::little(y), vio::little(w), vio::little(h)};
@@ -134,79 +150,160 @@ Rect rect(u32 x, u32 y, u32 w, u32 h)
 
 class VirtioGpu final : public display::ScanoutDevice
 {
-  public:
+public:
     Status initialize()
     {
-        if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status) return status;
-        if (auto status = arch::initialize_clock(); !status) return status;
-        if (auto status = vio::negotiate(transport_); !status) return fail(status);
-        memory_.control.available.flags = vio::little(u16{1}); // Polled: no interrupts.
-        if (auto status = transport_.setup(0, queue_size, memory_.control.descriptors, &memory_.control.available,
-                                           &memory_.control.used);
-            !status)
+        if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status)
+        {
+            return status;
+        }
+        if (auto status = arch::initialize_clock(); !status)
+        {
+            return status;
+        }
+        if (auto status = vio::negotiate(transport_); !status)
+        {
             return fail(status);
+        }
+        memory_.control.available.flags = vio::little(u16{1}); // Polled: no interrupts.
+        if (auto status = transport_.setup(
+                0,
+                queue_size,
+                memory_.control.descriptors,
+                &memory_.control.available,
+                &memory_.control.used
+            );
+            !status)
+        {
+            return fail(status);
+        }
         transport_.status(transport_.status() | vio::status_driver_ok);
         ready_ = true;
 
         auto request = header(get_display_info);
         if (auto status = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info); !status)
+        {
             return fail(status);
+        }
         active_ = preferred_mode();
-        if (auto status = create_resource(1, modes[active_]); !status) return fail(status);
+        if (auto status = create_resource(1, modes[active_]); !status)
+        {
+            return fail(status);
+        }
         resource_ = 1;
         return Status::success();
     }
 
-    display::ScanoutMode mode() const override { return mode_at(active_); }
-    usize mode_count() const override { return mode_total; }
+    display::ScanoutMode mode() const override
+    {
+        return mode_at(active_);
+    }
+
+    usize mode_count() const override
+    {
+        return mode_total;
+    }
+
     display::ScanoutMode mode_at(usize index) const override
     {
-        if (index >= mode_total) return {};
+        if (index >= mode_total)
+        {
+            return {};
+        }
         return {modes[index].width, modes[index].height, modes[index].width * 4, 60000, false};
     }
-    usize active_mode() const override { return active_; }
+
+    usize active_mode() const override
+    {
+        return active_;
+    }
+
     // A new host resource of the new size over the same backing memory; the
     // scanout moves to it when it is showing, then the old one is released.
     Status set_mode(usize index) override
     {
-        if (index >= mode_total) return Status::invalid_argument("no such virtio-gpu mode");
-        if (index == active_) return Status::success();
-        if (!ready_) return Status::no_device("virtio-gpu is not ready");
+        if (index >= mode_total)
+        {
+            return Status::invalid_argument("no such virtio-gpu mode");
+        }
+        if (index == active_)
+        {
+            return Status::success();
+        }
+        if (!ready_)
+        {
+            return Status::no_device("virtio-gpu is not ready");
+        }
         const u32 next = resource_ == 1 ? 2 : 1;
-        if (auto status = create_resource(next, modes[index]); !status) return status;
+        if (auto status = create_resource(next, modes[index]); !status)
+        {
+            return status;
+        }
         const auto previous = resource_;
         resource_ = next;
         active_ = index;
         if (showing_)
-            if (auto status = scanout(resource_); !status) return status;
+        {
+            if (auto status = scanout(resource_); !status)
+            {
+                return status;
+            }
+        }
         Unref unref{header(resource_unref), vio::little(previous), 0};
         return submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata);
     }
-    u32 *framebuffer() override { return framebuffer_; }
+
+    u32* framebuffer() override
+    {
+        return framebuffer_;
+    }
+
     Status activate() override
     {
         showing_ = true;
         return scanout(resource_);
     }
+
     Status deactivate() override
     {
         showing_ = false;
         return scanout(0);
     }
+
     Status flush(u32 x, u32 y, u32 w, u32 h) override
     {
-        if (!ready_) return Status::no_device("virtio-gpu is not ready");
+        if (!ready_)
+        {
+            return Status::no_device("virtio-gpu is not ready");
+        }
         const auto width = modes[active_].width, height = modes[active_].height, pitch = width * 4;
-        if (x >= width || y >= height || !w || !h) return Status::success();
-        if (w > width - x) w = width - x;
-        if (h > height - y) h = height - y;
-        Transfer transfer{header(transfer_to_host_2d), rect(x, y, w, h), vio::little(u64{y} * pitch + u64{x} * 4),
-                          vio::little(resource_), 0};
+        if (x >= width || y >= height || !w || !h)
+        {
+            return Status::success();
+        }
+        if (w > width - x)
+        {
+            w = width - x;
+        }
+        if (h > height - y)
+        {
+            h = height - y;
+        }
+        Transfer transfer{
+            header(transfer_to_host_2d),
+            rect(x, y, w, h),
+            vio::little(u64{y} * pitch + u64{x} * 4),
+            vio::little(resource_),
+            0
+        };
         if (auto status = submit(&transfer, sizeof(transfer), sizeof(Header), response_ok_nodata); !status)
+        {
             return status;
+        }
         Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(resource_), 0};
         return submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
     }
+
     Status reset()
     {
         ready_ = false;
@@ -214,78 +311,145 @@ class VirtioGpu final : public display::ScanoutDevice
         return Status::success();
     }
 
-  private:
+private:
     // From the get_display_info response in memory_: the host's size of
     // scanout 0. The smallest mode without one, or when nothing fits.
     usize preferred_mode() const
     {
         DisplayInfo info{};
-        auto *target = reinterpret_cast<std::byte *>(&info);
-        for (usize index = 0; index < sizeof(info); ++index) target[index] = memory_.response[index];
-        const auto &host = info.modes[0];
+        auto* target = reinterpret_cast<std::byte*>(&info);
+        for (usize index = 0; index < sizeof(info); ++index)
+        {
+            target[index] = memory_.response[index];
+        }
+        const auto& host = info.modes[0];
         usize best = 0;
-        if (!vio::little(host.enabled)) return best;
+        if (!vio::little(host.enabled))
+        {
+            return best;
+        }
         for (usize index = 1; index < mode_total; ++index)
-            if (modes[index].width <= vio::little(host.rect.width) &&
-                modes[index].height <= vio::little(host.rect.height))
+        {
+            if (modes[index].width <= vio::little(host.rect.width)
+                && modes[index].height <= vio::little(host.rect.height))
+            {
                 best = index;
+            }
+        }
         return best;
     }
+
     Status create_resource(u32 id, Mode mode)
     {
-        Create2d create{header(resource_create_2d), vio::little(id), vio::little(resource_format),
-                        vio::little(mode.width), vio::little(mode.height)};
-        if (auto status = submit(&create, sizeof(create), sizeof(Header), response_ok_nodata); !status) return status;
-        AttachBacking attach{header(resource_attach_backing), vio::little(id), vio::little(u32{1}),
-                             vio::little(vio::physical(framebuffer_)), vio::little(mode.width * mode.height * 4), 0};
+        Create2d create{
+            header(resource_create_2d),
+            vio::little(id),
+            vio::little(resource_format),
+            vio::little(mode.width),
+            vio::little(mode.height)
+        };
+        if (auto status = submit(&create, sizeof(create), sizeof(Header), response_ok_nodata); !status)
+        {
+            return status;
+        }
+        AttachBacking attach{
+            header(resource_attach_backing),
+            vio::little(id),
+            vio::little(u32{1}),
+            vio::little(vio::physical(framebuffer_)),
+            vio::little(mode.width * mode.height * 4),
+            0
+        };
         return submit(&attach, sizeof(attach), sizeof(Header), response_ok_nodata);
     }
+
     Status scanout(u32 resource)
     {
-        if (!ready_) return Status::no_device("virtio-gpu is not ready");
+        if (!ready_)
+        {
+            return Status::no_device("virtio-gpu is not ready");
+        }
         const auto width = modes[active_].width, height = modes[active_].height;
-        SetScanout command{header(set_scanout), resource ? rect(0, 0, width, height) : rect(0, 0, 0, 0),
-                           0, vio::little(resource)};
+        SetScanout command{
+            header(set_scanout),
+            resource ? rect(0, 0, width, height) : rect(0, 0, 0, 0),
+            0,
+            vio::little(resource)
+        };
         return submit(&command, sizeof(command), sizeof(Header), response_ok_nodata);
     }
+
     // One request/response pair on the control queue, polled to completion.
-    Status submit(const void *request, usize request_bytes, usize response_bytes, u32 expected)
+    Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected)
     {
         if (request_bytes > memory_.request.size() || response_bytes > memory_.response.size())
+        {
             return Status::invalid_argument("virtio-gpu command exceeds its staging buffer");
-        const auto *source = static_cast<const std::byte *>(request);
-        for (usize index = 0; index < request_bytes; ++index) memory_.request[index] = source[index];
-        for (auto &byte : memory_.response) byte = std::byte{};
-        auto &ring = memory_.control;
-        ring.descriptors[0] = {vio::little(vio::physical(memory_.request.data())),
-                               vio::little(static_cast<u32>(request_bytes)), vio::little(vio::descriptor_next),
-                               vio::little(u16{1})};
-        ring.descriptors[1] = {vio::little(vio::physical(memory_.response.data())),
-                               vio::little(static_cast<u32>(response_bytes)), vio::little(vio::descriptor_write), 0};
+        }
+        const auto* source = static_cast<const std::byte*>(request);
+        for (usize index = 0; index < request_bytes; ++index)
+        {
+            memory_.request[index] = source[index];
+        }
+        for (auto& byte : memory_.response)
+        {
+            byte = std::byte{};
+        }
+        auto& ring = memory_.control;
+        ring.descriptors[0] = {
+            vio::little(vio::physical(memory_.request.data())),
+            vio::little(static_cast<u32>(request_bytes)),
+            vio::little(vio::descriptor_next),
+            vio::little(u16{1})
+        };
+        ring.descriptors[1] = {
+            vio::little(vio::physical(memory_.response.data())),
+            vio::little(static_cast<u32>(response_bytes)),
+            vio::little(vio::descriptor_write),
+            0
+        };
         ring.available.ring[available_ % queue_size] = 0;
         vio::barrier();
-        *reinterpret_cast<volatile u16 *>(&ring.available.index) = vio::little(++available_);
+        *reinterpret_cast<volatile u16*>(&ring.available.index) = vio::little(++available_);
         vio::barrier();
         transport_.notify(0);
         auto started = arch::monotonic_nanoseconds();
-        if (!started) return started.status();
+        if (!started)
+        {
+            return started.status();
+        }
         for (;;)
         {
             vio::barrier();
-            if (vio::little(*reinterpret_cast<volatile u16 *>(&ring.used.index)) != used_) break;
+            if (vio::little(*reinterpret_cast<volatile u16*>(&ring.used.index)) != used_)
+            {
+                break;
+            }
             auto now = arch::monotonic_nanoseconds();
-            if (!now) return now.status();
+            if (!now)
+            {
+                return now.status();
+            }
             if (now.value() - started.value() > command_timeout_ns)
+            {
                 return Status::io_error("virtio-gpu command timed out");
+            }
         }
         ++used_;
         transport_.acknowledge();
         Header answer{};
-        auto *target = reinterpret_cast<std::byte *>(&answer);
-        for (usize index = 0; index < sizeof(answer); ++index) target[index] = memory_.response[index];
-        if (vio::little(answer.type) != expected) return Status::io_error("virtio-gpu refused a command");
+        auto* target = reinterpret_cast<std::byte*>(&answer);
+        for (usize index = 0; index < sizeof(answer); ++index)
+        {
+            target[index] = memory_.response[index];
+        }
+        if (vio::little(answer.type) != expected)
+        {
+            return Status::io_error("virtio-gpu refused a command");
+        }
         return Status::success();
     }
+
     Status fail(Status status)
     {
         ready_ = false;
@@ -303,16 +467,27 @@ class VirtioGpu final : public display::ScanoutDevice
 VirtioGpu gpu;
 constexpr std::string_view device_name{"virtio-gpu0"};
 
-Status init(NativeModuleContext &context)
+Status init(NativeModuleContext& context)
 {
-    if (auto status = gpu.initialize(); !status) return status;
-    return native_module_publish_device(context, ModuleDeviceClass::display, device_name, display::scanout_interface,
-                                        static_cast<display::ScanoutDevice *>(&gpu));
+    if (auto status = gpu.initialize(); !status)
+    {
+        return status;
+    }
+    return native_module_publish_device(
+        context,
+        ModuleDeviceClass::display,
+        device_name,
+        display::scanout_interface,
+        static_cast<display::ScanoutDevice*>(&gpu)
+    );
 }
 
-Status exit(NativeModuleContext &context)
+Status exit(NativeModuleContext& context)
 {
-    if (auto status = native_module_withdraw_device(context, device_name); !status) return status;
+    if (auto status = native_module_withdraw_device(context, device_name); !status)
+    {
+        return status;
+    }
     return gpu.reset();
 }
 } // namespace

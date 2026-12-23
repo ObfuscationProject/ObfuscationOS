@@ -43,7 +43,7 @@ struct DeviceInfo
     ok::u8 interface_number{0}, interface_class{0}, interface_subclass{0}, interface_protocol{0};
     ok::u8 endpoint{0}; // Interrupt IN endpoint address (0x81 ...), 0 when none.
     ok::u16 max_packet{0};
-    ok::u8 interval{0}; // bInterval of that endpoint.
+    ok::u8 interval{0};                  // bInterval of that endpoint.
     ok::u16 report_descriptor_length{0}; // From the interface's HID descriptor, 0 when it has none.
 };
 
@@ -57,28 +57,28 @@ struct Setup
 
 class Host
 {
-  public:
+public:
     [[nodiscard]] virtual ok::usize device_count() const = 0;
-    [[nodiscard]] virtual const DeviceInfo *device(ok::usize index) const = 0;
+    [[nodiscard]] virtual const DeviceInfo* device(ok::usize index) const = 0;
     // A control transfer on the device's default endpoint; `data` is the data
     // stage (direction from request_type bit 7), empty for none.
-    virtual ok::Status control(ok::usize index, const Setup &setup, std::span<ok::u8> data) = 0;
+    virtual ok::Status control(ok::usize index, const Setup& setup, std::span<ok::u8> data) = 0;
     // Configures the selected interrupt IN endpoint and keeps transfers queued.
     virtual ok::Status start_interrupt(ok::usize index) = 0;
     // The next completed interrupt transfer's bytes (0 when none yet).
     virtual ok::Result<ok::usize> interrupt(ok::usize index, std::span<ok::u8> report) = 0;
 
-  protected:
+protected:
     ~Host() = default;
 };
 
 class ClassDriver
 {
-  public:
+public:
     // Takes the devices of its class on `host` and publishes their devices.
-    virtual ok::Status bind(Host &host) = 0;
+    virtual ok::Status bind(Host& host) = 0;
 
-  protected:
+protected:
     ~ClassDriver() = default;
 };
 

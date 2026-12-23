@@ -22,14 +22,17 @@
  */
 #define OK_ACCOUNT_LOCK_DIRECTORY "/run/accounts.lock"
 
-struct ok_account_lock { int directory; };
+struct ok_account_lock
+{
+    int directory;
+};
 
 #define OK_ACCOUNT_LOCK_FREE {.directory = -1}
 
 /* 0, or -1 with errno: ETIMEDOUT when another live process kept it. One lock
  * per process at a time. */
-int ok_account_lock(struct ok_account_lock *lock, uint32_t timeout_ms);
+int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms);
 /* Idempotent; keeps errno. */
-void ok_account_unlock(struct ok_account_lock *lock);
+void ok_account_unlock(struct ok_account_lock* lock);
 
 #endif

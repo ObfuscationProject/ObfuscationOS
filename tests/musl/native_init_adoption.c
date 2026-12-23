@@ -2,16 +2,17 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <signal.h>
-#include <stdarg.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
-static const char *stage = "startup";
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
 
-static void record(const char *format, ...)
+static const char* stage = "startup";
+
+static void record(const char* format, ...)
 {
     char buffer[256];
     va_list args;
@@ -19,7 +20,9 @@ static void record(const char *format, ...)
     int size = vsnprintf(buffer, sizeof(buffer), format, args);
     va_end(args);
     if (size <= 0 || (unsigned)size >= sizeof(buffer) || write(1, buffer, size) != size)
+    {
         _Exit(91);
+    }
 }
 
 static __attribute__((noreturn)) void fail(unsigned line)
@@ -28,27 +31,38 @@ static __attribute__((noreturn)) void fail(unsigned line)
     _Exit(90);
 }
 
-#define CHECK(expression) do { if (!(expression)) fail(__LINE__); } while (0)
+#define CHECK(expression)                                                                                              \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(expression))                                                                                             \
+            fail(__LINE__);                                                                                            \
+    } while (0)
 
-static void exact_read(int descriptor, void *buffer, unsigned size)
+static void exact_read(int descriptor, void* buffer, unsigned size)
 {
     unsigned done = 0;
     while (done < size)
     {
-        ssize_t received = read(descriptor, (char *)buffer + done, size - done);
-        if (received == -1 && errno == EINTR) continue;
+        ssize_t received = read(descriptor, (char*)buffer + done, size - done);
+        if (received == -1 && errno == EINTR)
+        {
+            continue;
+        }
         CHECK(received > 0);
         done += received;
     }
 }
 
-static void exact_write(int descriptor, const void *buffer, unsigned size)
+static void exact_write(int descriptor, const void* buffer, unsigned size)
 {
     unsigned done = 0;
     while (done < size)
     {
-        ssize_t sent = write(descriptor, (const char *)buffer + done, size - done);
-        if (sent == -1 && errno == EINTR) continue;
+        ssize_t sent = write(descriptor, (const char*)buffer + done, size - done);
+        if (sent == -1 && errno == EINTR)
+        {
+            continue;
+        }
         CHECK(sent > 0);
         done += sent;
     }
@@ -61,15 +75,14 @@ static sigset_t child_signals(void)
     return set;
 }
 
-static void notification(const char *case_name, const char *owner, pid_t child, int code)
+static void notification(const char* case_name, const char* owner, pid_t child, int code)
 {
     sigset_t set = child_signals();
     siginfo_t info;
     struct timespec timeout = {2, 0};
     CHECK(sigtimedwait(&set, &info, &timeout) == SIGCHLD);
     CHECK(info.si_pid == child && info.si_code == CLD_EXITED && info.si_status == code);
-    record("INIT_ADOPTION_SIGNAL case=%s owner=%s child=%ld status=%d\n",
-           case_name, owner, (long)child, code);
+    record("INIT_ADOPTION_SIGNAL case=%s owner=%s child=%ld status=%d\n", case_name, owner, (long)child, code);
 }
 
 static pid_t wait_any(int code)
@@ -99,8 +112,7 @@ static void live_orphan(void)
             CHECK(close(identity[1]) == 0);
             exact_read(gate[0], &go, 1);
             CHECK(go == 'G' && getppid() == 1);
-            record("INIT_ADOPTION_GRANDCHILD case=live pid=%ld ppid=%ld\n",
-                   (long)getpid(), (long)getppid());
+            record("INIT_ADOPTION_GRANDCHILD case=live pid=%ld ppid=%ld\n", (long)getpid(), (long)getppid());
             _Exit(23);
         }
         exact_write(identity[1], &grandchild, sizeof(grandchild));
@@ -116,8 +128,7 @@ static void live_orphan(void)
     CHECK(close(gate[1]) == 0);
     CHECK(wait_any(23) == grandchild);
     notification("live", "init", grandchild, 23);
-    record("INIT_ADOPTION_CASE case=live service=%ld grandchild=%ld pass=1\n",
-           (long)service, (long)grandchild);
+    record("INIT_ADOPTION_CASE case=live service=%ld grandchild=%ld pass=1\n", (long)service, (long)grandchild);
 }
 
 static void completed_orphan(void)
@@ -148,8 +159,7 @@ static void completed_orphan(void)
     CHECK(wait_any(19) == service);
     notification("completed", "init", service, 19);
     CHECK(wait_any(31) == grandchild);
-    record("INIT_ADOPTION_CASE case=completed service=%ld grandchild=%ld pass=1\n",
-           (long)service, (long)grandchild);
+    record("INIT_ADOPTION_CASE case=completed service=%ld grandchild=%ld pass=1\n", (long)service, (long)grandchild);
 }
 
 int main(void)
@@ -164,5 +174,8 @@ int main(void)
     errno = 0;
     CHECK(waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
     record("INIT_ADOPTION_PASS live=1 completed=1 wait_any=1 signal=1 drained=1\n");
-    for (;;) pause();
+    for (;;)
+    {
+        pause();
+    }
 }

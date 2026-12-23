@@ -1,20 +1,22 @@
 #define _GNU_SOURCE
-#include <assert.h>
-#include <stdint.h>
-#include <stdio.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+
 static struct timespec clock_value;
-static int fake_clock_gettime(clockid_t id, struct timespec *result)
+
+static int fake_clock_gettime(clockid_t id, struct timespec* result)
 {
     (void)id;
     *result = clock_value;
     return 0;
 }
 
-static ssize_t fake_write(int descriptor, const void *data, size_t length)
+static ssize_t fake_write(int descriptor, const void* data, size_t length)
 {
     (void)descriptor;
     (void)data;

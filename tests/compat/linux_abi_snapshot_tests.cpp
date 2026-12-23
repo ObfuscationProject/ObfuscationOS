@@ -30,16 +30,16 @@ Status test_linux_abi_snapshot()
     {
         return status;
     }
-    if (!snapshot.tracks_mainline() || snapshot.required_symbol_count() != 2 ||
-        snapshot.implemented_symbol_count() != 1 || snapshot.layout_count() != 1 || snapshot.coverage_x100() != 5000)
+    if (!snapshot.tracks_mainline() || snapshot.required_symbol_count() != 2 || snapshot.implemented_symbol_count() != 1
+        || snapshot.layout_count() != 1 || snapshot.coverage_x100() != 5000)
     {
         return Status::fault("Linux mainline ABI snapshot validation failed");
     }
 
-    if (snapshot.baseline() != "mainline-tracking" ||
-        snapshot.record_required_symbol("pci_register_driver").code() != StatusCode::already_exists ||
-        snapshot.record_implemented_symbol("pci_register_driver").code() != StatusCode::already_exists ||
-        snapshot.record_layout("struct pci_driver", 128, 9).code() != StatusCode::already_exists)
+    if (snapshot.baseline() != "mainline-tracking"
+        || snapshot.record_required_symbol("pci_register_driver").code() != StatusCode::already_exists
+        || snapshot.record_implemented_symbol("pci_register_driver").code() != StatusCode::already_exists
+        || snapshot.record_layout("struct pci_driver", 128, 9).code() != StatusCode::already_exists)
     {
         return Status::fault("Linux ABI snapshot did not preserve its baseline or reject duplicates");
     }
@@ -47,8 +47,9 @@ Status test_linux_abi_snapshot()
     {
         return status;
     }
-    if (snapshot.baseline() != "selected-lts" || snapshot.tracks_mainline() || snapshot.required_symbol_count() != 0 ||
-        snapshot.implemented_symbol_count() != 0 || snapshot.layout_count() != 0 || snapshot.coverage_x100() != 10000)
+    if (snapshot.baseline() != "selected-lts" || snapshot.tracks_mainline() || snapshot.required_symbol_count() != 0
+        || snapshot.implemented_symbol_count() != 0 || snapshot.layout_count() != 0
+        || snapshot.coverage_x100() != 10000)
     {
         return Status::fault("Linux ABI snapshot did not reset for a new baseline");
     }

@@ -14,31 +14,31 @@ namespace os::boot
 
 class DistributionRuntime : public ok::KernelExtension
 {
-  public:
-    ok::Status self_test(ok::Kernel &kernel) override;
-    ok::Status start(ok::Kernel &kernel) override;
-    ok::Status shutdown_preflight(ok::Kernel &kernel) override;
-    ok::Status shutdown_stop_producers(ok::Kernel &kernel) override;
-    ok::Result<ok::net::NativeUdpLink> network_link(ok::Kernel &kernel) override;
-    ok::Result<ok::net::InterfaceConfig> network_interface(ok::Kernel &kernel) override;
-    ok::Result<ok::net::ProbePlan> network_probe(ok::Kernel &kernel) override;
-    ok::Result<ok::usize> network_receive(ok::Kernel &kernel, std::span<std::byte> frame) override;
-    ok::Status network_transmit(ok::Kernel &kernel, std::span<const std::byte> frame) override;
-    ok::Status network_try_transmit(ok::Kernel &kernel, std::span<const std::byte> frame) override;
-    ok::Result<ok::net::NativeUdpTransmitState> network_poll_transmit(ok::Kernel &kernel, ok::usize budget) override;
+public:
+    ok::Status self_test(ok::Kernel& kernel) override;
+    ok::Status start(ok::Kernel& kernel) override;
+    ok::Status shutdown_preflight(ok::Kernel& kernel) override;
+    ok::Status shutdown_stop_producers(ok::Kernel& kernel) override;
+    ok::Result<ok::net::NativeUdpLink> network_link(ok::Kernel& kernel) override;
+    ok::Result<ok::net::InterfaceConfig> network_interface(ok::Kernel& kernel) override;
+    ok::Result<ok::net::ProbePlan> network_probe(ok::Kernel& kernel) override;
+    ok::Result<ok::usize> network_receive(ok::Kernel& kernel, std::span<std::byte> frame) override;
+    ok::Status network_transmit(ok::Kernel& kernel, std::span<const std::byte> frame) override;
+    ok::Status network_try_transmit(ok::Kernel& kernel, std::span<const std::byte> frame) override;
+    ok::Result<ok::net::NativeUdpTransmitState> network_poll_transmit(ok::Kernel& kernel, ok::usize budget) override;
 
-  protected:
+protected:
     // Admits the shutdown only if every kernel window belongs to the
     // extension; this runtime owns none.
-    virtual ok::Status window_preflight(ok::Kernel &kernel);
+    virtual ok::Status window_preflight(ok::Kernel& kernel);
     // Writes the marker once; in a debug kernel only after its self-tests.
-    void announce(ok::Kernel &kernel);
+    void announce(ok::Kernel& kernel);
 
-    ok::Kernel *kernel_{nullptr};
+    ok::Kernel* kernel_{nullptr};
     bool self_test_passed_{false};
     bool shutdown_started_{false};
 
-  private:
+private:
     bool boot_announced_{false};
     bool network_started_{false};
     bool shutdown_stopped_{false};

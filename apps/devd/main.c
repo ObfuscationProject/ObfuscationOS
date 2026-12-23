@@ -21,17 +21,19 @@
  *   OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E
  *   OK_DEVD module name=X load=pass|fail errno=E
  */
-#include "../seat/seat_text.h"
-#include "inventory.h"
-#include <errno.h>
-#include <fcntl.h>
 #include <ok/dirent.h>
 #include <ok/syscall.h>
-#include <stdio.h>
-#include <string.h>
+#include "../seat/seat_text.h"
+#include "inventory.h"
+
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+
+#include <stdio.h>
+#include <string.h>
 
 #ifndef S_ISBLK
 #define S_ISBLK(mode) (((mode) & 0170000) == 0060000)
@@ -45,168 +47,320 @@
 static struct dd_config config = {.interval_ms = 500};
 static uint64_t generation;
 
-static int ready_descriptor(char **environment)
+static int ready_descriptor(char** environment)
 {
-    const char *value = 0;
+    const char* value = 0;
     for (; environment && *environment; ++environment)
-        if (!strncmp(*environment, "OK_SERVICE_READY_FD=", 20)) {
-            if (value) return -2;
+    {
+        if (!strncmp(*environment, "OK_SERVICE_READY_FD=", 20))
+        {
+            if (value)
+            {
+                return -2;
+            }
             value = *environment + 20;
         }
-    if (!value) return -1;
+    }
+    if (!value)
+    {
+        return -1;
+    }
     unsigned result = 0, digits = 0;
-    for (const char *p = value; *p; ++p) {
-        if (*p < '0' || *p > '9' || ++digits > 2) return -2;
+    for (const char* p = value; *p; ++p)
+    {
+        if (*p < '0' || *p > '9' || ++digits > 2)
+        {
+            return -2;
+        }
         result = result * 10 + (unsigned)(*p - '0');
     }
     return digits && result >= 3 && result < 32 ? (int)result : -2;
 }
 
-static void decode_device(unsigned device, uint32_t *major, uint32_t *minor)
+static void decode_device(unsigned device, uint32_t* major, uint32_t* minor)
 {
     /* Linux's 32-bit dev_t encoding, which the native stat record uses. */
     *major = (device & 0xfff00u) >> 8;
     *minor = (device & 0xffu) | ((device >> 12) & 0xfff00u);
 }
 
-static int scan_directory(struct dd_snapshot *snapshot, const char *path, int depth)
+static int scan_directory(struct dd_snapshot* snapshot, const char* path, int depth)
 {
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    if (fd < 0)
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
     char buffer[1024];
     char children[4][DD_PATH];
     unsigned child_count = 0;
-    for (;;) {
+    for (;;)
+    {
         ssize_t count = getdents64(fd, buffer, sizeof(buffer));
-        if (count < 0) { int error = errno; close(fd); errno = error; return -1; }
-        if (!count) break;
-        for (ssize_t at = 0; at < count;) {
-            struct dirent *entry = (struct dirent *)(void *)(buffer + at);
+        if (count < 0)
+        {
+            int error = errno;
+            close(fd);
+            errno = error;
+            return -1;
+        }
+        if (!count)
+        {
+            break;
+        }
+        for (ssize_t at = 0; at < count;)
+        {
+            struct dirent* entry = (struct dirent*)(void*)(buffer + at);
             at += entry->d_reclen;
-            if (!entry->d_reclen) break;
-            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+            if (!entry->d_reclen)
+            {
+                break;
+            }
+            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
+            {
+                continue;
+            }
             struct dd_entry e = {.kind = DD_NODE};
             size_t base = strlen(path), name = strlen(entry->d_name);
-            if (base + 1 + name >= sizeof(e.name)) continue;
+            if (base + 1 + name >= sizeof(e.name))
+            {
+                continue;
+            }
             memcpy(e.name, path, base);
             e.name[base] = '/';
             memcpy(e.name + base + 1, entry->d_name, name + 1);
             struct stat s;
-            if (fstatat(fd, entry->d_name, &s, AT_SYMLINK_NOFOLLOW) < 0) continue; /* vanished while scanning */
-            if (S_ISCHR(s.st_mode)) e.type = 'c';
-            else if (S_ISBLK(s.st_mode)) e.type = 'b';
-            else if (S_ISDIR(s.st_mode)) e.type = 'd';
-            else continue;
+            if (fstatat(fd, entry->d_name, &s, AT_SYMLINK_NOFOLLOW) < 0)
+            {
+                continue; /* vanished while scanning */
+            }
+            if (S_ISCHR(s.st_mode))
+            {
+                e.type = 'c';
+            }
+            else if (S_ISBLK(s.st_mode))
+            {
+                e.type = 'b';
+            }
+            else if (S_ISDIR(s.st_mode))
+            {
+                e.type = 'd';
+            }
+            else
+            {
+                continue;
+            }
             /* okcrt's stat always reports st_rdev 0: the native record
              * (ok_stat_v2) carries no device number. */
             decode_device(s.st_rdev, &e.major, &e.minor);
-            if (e.type == 'd') e.major = e.minor = 0;
+            if (e.type == 'd')
+            {
+                e.major = e.minor = 0;
+            }
             e.inode = s.st_ino;
             e.mode = s.st_mode & 07777;
             e.uid = s.st_uid;
             e.gid = s.st_gid;
-            if (dd_add(snapshot, &e) < 0) { close(fd); errno = ENOSPC; return -1; }
-            if (e.type == 'd' && depth > 0 && child_count < 4) memcpy(children[child_count++], e.name, sizeof(e.name));
+            if (dd_add(snapshot, &e) < 0)
+            {
+                close(fd);
+                errno = ENOSPC;
+                return -1;
+            }
+            if (e.type == 'd' && depth > 0 && child_count < 4)
+            {
+                memcpy(children[child_count++], e.name, sizeof(e.name));
+            }
         }
     }
     close(fd);
     for (unsigned i = 0; i < child_count; ++i)
-        if (scan_directory(snapshot, children[i], depth - 1) < 0) return -1;
+    {
+        if (scan_directory(snapshot, children[i], depth - 1) < 0)
+        {
+            return -1;
+        }
+    }
     return 0;
 }
 
-static ssize_t read_small(const char *path, char *buffer, size_t capacity)
+static ssize_t read_small(const char* path, char* buffer, size_t capacity)
 {
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
+    if (fd < 0)
+    {
+        return -1;
+    }
     size_t used = 0;
-    for (;;) {
+    for (;;)
+    {
         ssize_t count = read(fd, buffer + used, capacity - used);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) { close(fd); return count < 0 ? -1 : (ssize_t)used; }
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (count <= 0)
+        {
+            close(fd);
+            return count < 0 ? -1 : (ssize_t)used;
+        }
         used += (size_t)count;
-        if (used == capacity) { close(fd); errno = EFBIG; return -1; }
+        if (used == capacity)
+        {
+            close(fd);
+            errno = EFBIG;
+            return -1;
+        }
     }
 }
 
-static int scan_cpus(struct dd_snapshot *snapshot)
+static int scan_cpus(struct dd_snapshot* snapshot)
 {
     char text[64];
     uint64_t present, online;
     ssize_t size = read_small("/sys/devices/system/cpu/present", text, sizeof(text));
-    if (size < 0) return errno == ENOENT ? 0 : -1;
-    if (dd_cpulist(text, (size_t)size, &present) < 0) { errno = EINVAL; return -1; }
+    if (size < 0)
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
+    if (dd_cpulist(text, (size_t)size, &present) < 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
     size = read_small("/sys/devices/system/cpu/online", text, sizeof(text));
-    if (size < 0 || dd_cpulist(text, (size_t)size, &online) < 0) { errno = EINVAL; return -1; }
-    for (unsigned cpu = 0; cpu < 64; ++cpu) {
-        if (!(present >> cpu & 1)) continue;
+    if (size < 0 || dd_cpulist(text, (size_t)size, &online) < 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    for (unsigned cpu = 0; cpu < 64; ++cpu)
+    {
+        if (!(present >> cpu & 1))
+        {
+            continue;
+        }
         struct dd_entry e = {.kind = DD_CPU, .type = (online >> cpu & 1) ? '1' : '0'};
         struct text_line t;
         text_reset(&t);
         text_u64(&t, cpu);
         memcpy(e.name, t.bytes, t.size);
-        if (dd_add(snapshot, &e) < 0) { errno = ENOSPC; return -1; }
+        if (dd_add(snapshot, &e) < 0)
+        {
+            errno = ENOSPC;
+            return -1;
+        }
     }
     return 0;
 }
 
-static int scan_modules(struct dd_snapshot *snapshot)
+static int scan_modules(struct dd_snapshot* snapshot)
 {
     int fd = open("/lib/modules", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    if (fd < 0)
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
     char buffer[1024];
-    for (;;) {
+    for (;;)
+    {
         ssize_t count = getdents64(fd, buffer, sizeof(buffer));
-        if (count <= 0) { int error = errno; close(fd); errno = error; return count < 0 ? -1 : 0; }
-        for (ssize_t at = 0; at < count;) {
-            struct dirent *entry = (struct dirent *)(void *)(buffer + at);
+        if (count <= 0)
+        {
+            int error = errno;
+            close(fd);
+            errno = error;
+            return count < 0 ? -1 : 0;
+        }
+        for (ssize_t at = 0; at < count;)
+        {
+            struct dirent* entry = (struct dirent*)(void*)(buffer + at);
             at += entry->d_reclen;
-            if (!entry->d_reclen) break;
+            if (!entry->d_reclen)
+            {
+                break;
+            }
             size_t length = strlen(entry->d_name);
-            if (length <= 6 || strcmp(entry->d_name + length - 6, ".okmod") || length - 6 >= DD_PATH) continue;
+            if (length <= 6 || strcmp(entry->d_name + length - 6, ".okmod") || length - 6 >= DD_PATH)
+            {
+                continue;
+            }
             struct dd_entry e = {.kind = DD_MODULE, .type = 'm'};
             memcpy(e.name, entry->d_name, length - 6);
-            if (dd_add(snapshot, &e) < 0) { close(fd); errno = ENOSPC; return -1; }
+            if (dd_add(snapshot, &e) < 0)
+            {
+                close(fd);
+                errno = ENOSPC;
+                return -1;
+            }
         }
     }
 }
 
-static int scan(struct dd_snapshot *snapshot)
+static int scan(struct dd_snapshot* snapshot)
 {
     dd_reset(snapshot);
-    if (scan_directory(snapshot, "/dev", 1) < 0 || scan_cpus(snapshot) < 0 || scan_modules(snapshot) < 0) return -1;
+    if (scan_directory(snapshot, "/dev", 1) < 0 || scan_cpus(snapshot) < 0 || scan_modules(snapshot) < 0)
+    {
+        return -1;
+    }
     dd_sort(snapshot);
     return 0;
 }
 
-static int publish(const struct dd_snapshot *snapshot)
+static int publish(const struct dd_snapshot* snapshot)
 {
     static char text[DD_SNAPSHOT_BYTES];
     size_t size = dd_encode(snapshot, generation, text, sizeof(text));
-    if (!size) { errno = ENOSPC; return -1; }
+    if (!size)
+    {
+        errno = ENOSPC;
+        return -1;
+    }
     int fd = open(SNAPSHOT_NEXT, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW | O_CLOEXEC, 0644);
-    if (fd < 0) return -1;
+    if (fd < 0)
+    {
+        return -1;
+    }
     size_t sent = 0;
-    while (sent < size) {
+    while (sent < size)
+    {
         ssize_t count = write(fd, text + sent, size - sent);
-        if (count < 0 && errno == EINTR) continue;
-        if (count <= 0) { int error = errno; close(fd); errno = count ? error : EIO; return -1; }
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (count <= 0)
+        {
+            int error = errno;
+            close(fd);
+            errno = count ? error : EIO;
+            return -1;
+        }
         sent += (size_t)count;
     }
-    if (fchmod(fd, 0644) < 0 || close(fd) < 0) return -1;
+    if (fchmod(fd, 0644) < 0 || close(fd) < 0)
+    {
+        return -1;
+    }
     /* Readers see the old or the new snapshot, never a partial one. */
     return rename(SNAPSHOT_NEXT, SNAPSHOT);
 }
 
-static const char *kind_name(enum dd_kind kind)
+static const char* kind_name(enum dd_kind kind)
 {
     return kind == DD_NODE ? "node" : kind == DD_CPU ? "cpu" : "module";
 }
 
-static void mode_text(struct text_line *t, uint32_t mode, uint32_t uid, uint32_t gid)
+static void mode_text(struct text_line* t, uint32_t mode, uint32_t uid, uint32_t gid)
 {
-    char digits[5] = {(char)('0' + (mode >> 9 & 7)), (char)('0' + (mode >> 6 & 7)), (char)('0' + (mode >> 3 & 7)),
-                      (char)('0' + (mode & 7)), 0};
+    char digits[5] = {
+        (char)('0' + (mode >> 9 & 7)),
+        (char)('0' + (mode >> 6 & 7)),
+        (char)('0' + (mode >> 3 & 7)),
+        (char)('0' + (mode & 7)),
+        0
+    };
     text_add(t, digits);
     text_add(t, ":");
     text_u64(t, uid);
@@ -215,19 +369,31 @@ static void mode_text(struct text_line *t, uint32_t mode, uint32_t uid, uint32_t
 }
 
 /* Apply the node rule for one entry that appeared or changed. */
-static void apply_policy(const struct dd_entry *e)
+static void apply_policy(const struct dd_entry* e)
 {
-    if (e->kind != DD_NODE) return;
-    for (unsigned i = 0; i < config.rules; ++i) {
-        const struct dd_rule *rule = &config.rule[i];
-        if (strcmp(rule->path, e->name)) continue;
-        if (rule->mode == e->mode && rule->uid == e->uid && rule->gid == e->gid) return;
+    if (e->kind != DD_NODE)
+    {
+        return;
+    }
+    for (unsigned i = 0; i < config.rules; ++i)
+    {
+        const struct dd_rule* rule = &config.rule[i];
+        if (strcmp(rule->path, e->name))
+        {
+            continue;
+        }
+        if (rule->mode == e->mode && rule->uid == e->uid && rule->gid == e->gid)
+        {
+            return;
+        }
         int result = 0, error = 0;
-        if ((rule->uid != e->uid || rule->gid != e->gid) && chown(e->name, rule->uid, rule->gid) < 0) {
+        if ((rule->uid != e->uid || rule->gid != e->gid) && chown(e->name, rule->uid, rule->gid) < 0)
+        {
             result = -1;
             error = errno;
         }
-        if (!result && rule->mode != e->mode && chmod(e->name, rule->mode) < 0) {
+        if (!result && rule->mode != e->mode && chmod(e->name, rule->mode) < 0)
+        {
             result = -1;
             error = errno;
         }
@@ -247,10 +413,11 @@ static void apply_policy(const struct dd_entry *e)
     }
 }
 
-static void report(void *context, enum dd_change change, const struct dd_entry *e)
+static void report(void* context, enum dd_change change, const struct dd_entry* e)
 {
-    int *ready = context;
-    if (*ready) {
+    int* ready = context;
+    if (*ready)
+    {
         struct text_line t;
         text_reset(&t);
         text_add(&t, "OK_DEVD event=");
@@ -258,11 +425,17 @@ static void report(void *context, enum dd_change change, const struct dd_entry *
         text_ks(&t, "kind", kind_name(e->kind));
         text_ks(&t, "name", e->name);
         text_kv(&t, "generation", generation);
-        if (e->kind == DD_CPU) text_add(&t, e->type == '1' ? " online=1" : " online=0");
+        if (e->kind == DD_CPU)
+        {
+            text_add(&t, e->type == '1' ? " online=1" : " online=0");
+        }
         text_add(&t, "\n");
         text_emit(STDOUT_FILENO, &t);
     }
-    if (change != DD_REMOVED) apply_policy(e);
+    if (change != DD_REMOVED)
+    {
+        apply_policy(e);
+    }
 }
 
 static int load_config(void)
@@ -270,30 +443,57 @@ static int load_config(void)
     static char bytes[DD_CONFIG_BYTES + 1];
     struct stat s;
     int fd = open(CONFIG, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    if (fd < 0)
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
     /* Policy is root's: refuse a file others could have written. */
-    if (fstat(fd, &s) < 0 || !S_ISREG(s.st_mode) || s.st_uid || (s.st_mode & 022)) {
+    if (fstat(fd, &s) < 0 || !S_ISREG(s.st_mode) || s.st_uid || (s.st_mode & 022))
+    {
         close(fd);
         errno = EACCES;
         return -1;
     }
     size_t used = 0;
-    for (;;) {
+    for (;;)
+    {
         ssize_t count = read(fd, bytes + used, sizeof(bytes) - used);
-        if (count < 0 && errno == EINTR) continue;
-        if (count < 0) { int error = errno; close(fd); errno = error; return -1; }
-        if (!count) break;
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (count < 0)
+        {
+            int error = errno;
+            close(fd);
+            errno = error;
+            return -1;
+        }
+        if (!count)
+        {
+            break;
+        }
         used += (size_t)count;
-        if (used == sizeof(bytes)) { close(fd); errno = EFBIG; return -1; }
+        if (used == sizeof(bytes))
+        {
+            close(fd);
+            errno = EFBIG;
+            return -1;
+        }
     }
     close(fd);
-    if (dd_config_parse(bytes, used, &config) < 0) { errno = EINVAL; return -1; }
+    if (dd_config_parse(bytes, used, &config) < 0)
+    {
+        errno = EINVAL;
+        return -1;
+    }
     return 1;
 }
 
 static void load_modules(void)
 {
-    for (unsigned i = 0; i < config.loads; ++i) {
+    for (unsigned i = 0; i < config.loads; ++i)
+    {
         char path[64] = "/lib/modules/";
         size_t length = strlen(config.load[i]);
         memcpy(path + 13, config.load[i], length);
@@ -310,53 +510,72 @@ static void load_modules(void)
     }
 }
 
-static unsigned count_kind(const struct dd_snapshot *s, enum dd_kind kind)
+static unsigned count_kind(const struct dd_snapshot* s, enum dd_kind kind)
 {
     unsigned n = 0;
-    for (unsigned i = 0; i < s->count; ++i) n += s->entries[i].kind == kind;
+    for (unsigned i = 0; i < s->count; ++i)
+    {
+        n += s->entries[i].kind == kind;
+    }
     return n;
 }
 
-int main(int argc, char **argv, char **environment)
+int main(int argc, char** argv, char** environment)
 {
     (void)argv;
     static struct dd_snapshot current, next;
     int ready_fd = ready_descriptor(environment), ready = 0;
-    if (argc != 1 || geteuid() || getegid() || ready_fd == -2) {
+    if (argc != 1 || geteuid() || getegid() || ready_fd == -2)
+    {
         fputs("devd: invalid service launch\n", stderr);
         return 1;
     }
-    if (load_config() < 0) {
+    if (load_config() < 0)
+    {
         perror("devd: " CONFIG);
         return 1;
     }
-    if (mkdir(RUN_DIRECTORY, 0755) < 0 && errno != EEXIST) {
+    if (mkdir(RUN_DIRECTORY, 0755) < 0 && errno != EEXIST)
+    {
         perror("devd: " RUN_DIRECTORY);
         return 1;
     }
     load_modules();
     dd_reset(&current);
-    for (;;) {
-        if (scan(&next) < 0) {
+    for (;;)
+    {
+        if (scan(&next) < 0)
+        {
             perror("devd: scan");
             return 1;
         }
-        if (!ready || dd_diff(&current, &next, 0, 0)) {
+        if (!ready || dd_diff(&current, &next, 0, 0))
+        {
             ++generation;
             dd_diff(&current, &next, report, &ready);
-            if (publish(&next) < 0) {
+            if (publish(&next) < 0)
+            {
                 perror("devd: publish");
                 return 1;
             }
             current = next;
         }
-        if (!ready) {
+        if (!ready)
+        {
             ready = 1;
-            if (ready_fd >= 0) {
+            if (ready_fd >= 0)
+            {
                 ssize_t count;
-                do count = write(ready_fd, "R", 1); while (count < 0 && errno == EINTR);
+                do
+                {
+                    count = write(ready_fd, "R", 1);
+                } while (count < 0 && errno == EINTR);
                 close(ready_fd);
-                if (count != 1) { perror("devd: ready"); return 1; }
+                if (count != 1)
+                {
+                    perror("devd: ready");
+                    return 1;
+                }
             }
             struct text_line t;
             text_reset(&t);

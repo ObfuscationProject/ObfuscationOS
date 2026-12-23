@@ -24,71 +24,108 @@ struct Bus
         std::array<u32, 64> registers{};
         std::array<u32, 6> masks{}; // Writable bits of each BAR.
     };
+
     std::map<std::pair<u8, u8>, Function> functions;
     u8 slot{2}, function{0};
     unsigned writes{};
 
-    Function &add(u8 at, u8 number, u32 id, u32 header = 0)
+    Function& add(u8 at, u8 number, u32 id, u32 header = 0)
     {
-        auto &added = functions[{at, number}];
+        auto& added = functions[{at, number}];
         added.registers[0] = id;
         added.registers[1] = 0x00100002; // Memory decoding on, capabilities bit set.
         added.registers[3] = header << 16;
         return added;
     }
-    static void bar(Function &function, unsigned index, u32 base, u32 size, u32 type = 0)
+
+    static void bar(Function& function, unsigned index, u32 base, u32 size, u32 type = 0)
     {
         function.registers[4 + index] = base | type;
         function.masks[index] = ~(size - 1);
     }
+
     u32 read(u16 offset)
     {
         const auto found = functions.find({slot, function});
         return found == functions.end() ? 0xffffffff : found->second.registers[offset / 4];
     }
+
     void write(u16 offset, u32 value)
     {
         ++writes;
-        auto &target = functions.at({slot, function});
+        auto& target = functions.at({slot, function});
         const unsigned index = offset / 4;
         if (index >= 4 && index < 10) // A sizing write must find decoding off.
         {
-            if (target.registers[1] & 2) std::puts("BAR written while it decodes"), std::exit(1);
+            if (target.registers[1] & 2)
+            {
+                std::puts("BAR written while it decodes"), std::exit(1);
+            }
             value = (value & target.masks[index - 4]) | (target.registers[index] & 15);
         }
         if (index == 1)
         {
-            if (value >> 16) std::puts("status bits written"), std::exit(1);
+            if (value >> 16)
+            {
+                std::puts("status bits written"), std::exit(1);
+            }
             value |= target.registers[1] & 0xffff0000;
         }
         target.registers[index] = value;
     }
+
     bool free()
     {
         const auto before = functions;
         const bool result = os::drivers::pci::range_is_free(
-            slot, function, window, mib, [&](u16 offset) { return read(offset); },
-            [&](u16 offset, u32 value) { write(offset, value); });
-        if (slot != 2 || function != 0) std::puts("selectors not restored"), std::exit(1);
-        for (const auto &[at, one] : before)
-            if (functions.at(at).registers != one.registers) std::puts("registers not restored"), std::exit(1);
+            slot,
+            function,
+            window,
+            mib,
+            [&](u16 offset) { return read(offset); },
+            [&](u16 offset, u32 value) { write(offset, value); }
+        );
+        if (slot != 2 || function != 0)
+        {
+            std::puts("selectors not restored"), std::exit(1);
+        }
+        for (const auto& [at, one] : before)
+        {
+            if (functions.at(at).registers != one.registers)
+            {
+                std::puts("registers not restored"), std::exit(1);
+            }
+        }
         return result;
     }
+
     // Where slot 2's driver puts its BARs; 0 when it is refused.
     u64 place()
     {
         const auto chosen = os::drivers::pci::slot_window(
-            slot, function, [&](u16 offset) { return read(offset); }, [&](u16 offset, u32 value) { write(offset, value); });
-        if (!chosen && chosen.status().code() != os::drivers::pci::window_covered) std::puts("wrong status"), std::exit(1);
+            slot,
+            function,
+            [&](u16 offset) { return read(offset); },
+            [&](u16 offset, u32 value) { write(offset, value); }
+        );
+        if (!chosen && chosen.status().code() != os::drivers::pci::window_covered)
+        {
+            std::puts("wrong status"), std::exit(1);
+        }
         return chosen ? chosen.value() : 0;
     }
 };
 
 int failures;
-void expect(bool holds, const char *what)
+
+void expect(bool holds, const char* what)
 {
-    if (!holds) std::printf("FAIL %s\n", what), ++failures;
+    if (!holds)
+    {
+        std::printf("FAIL %s\n", what), ++failures;
+    }
 }
+
 Bus board()
 {
     Bus bus;
@@ -148,7 +185,7 @@ int main()
     }
     {
         auto bus = board();
-        auto &bridge = bus.add(4, 0, 0x00011b36, 1);
+        auto& bridge = bus.add(4, 0, 0x00011b36, 1);
         bridge.registers[8] = 0xe010e000; // 0xe0000000..0xe01fffff.
         bridge.registers[9] = 0x0001fff1; // Closed prefetchable window.
         expect(bus.free(), "a bridge window below the slot");
@@ -157,7 +194,7 @@ int main()
     }
     {
         auto bus = board();
-        auto &host = bus.functions[{0, 0}];
+        auto& host = bus.functions[{0, 0}];
         host.registers[0] = 0x29c08086;
         host.registers[0x60 / 4] = 0xb0000001; // SeaBIOS.
         expect(bus.free(), "Q35 configuration space at 0xb0000000");
@@ -179,6 +216,9 @@ int main()
         Bus::bar(bus.add(5, 0, 0x11111234), 0, 0xf8000000, 0x8000000, 8);
         expect(bus.place() == 0, "both windows covered");
     }
-    if (!failures) std::puts("OK_HOST pci_window=pass scope=model");
+    if (!failures)
+    {
+        std::puts("OK_HOST pci_window=pass scope=model");
+    }
     return failures != 0;
 }

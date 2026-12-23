@@ -7,71 +7,74 @@
 #ifndef OK_EDITOR_H
 #define OK_EDITOR_H
 
-#include <stddef.h>
-
 #include "gui.h"
+
+#include <stddef.h>
 
 #define EDITOR_MAX_DOCUMENT (1u << 20)
 /* Undo history: the oldest changes go first beyond either limit. */
 #define EDITOR_MAX_CHANGES 512
 #define EDITOR_MAX_HISTORY (4u << 20)
 
-typedef struct editor_io {
+typedef struct editor_io
+{
     /* 0 or an errno value; on success *data is malloc'd (may be empty). */
-    int (*load)(void *context, const char *path, char **data, size_t *length);
-    int (*save)(void *context, const char *path, const char *data, size_t length);
-    void *context;
+    int (*load)(void* context, const char* path, char** data, size_t* length);
+    int (*save)(void* context, const char* path, const char* data, size_t length);
+    void* context;
 } editor_io;
 
 /* One undoable change: [at, at + removed) became `inserted`. */
-typedef struct editor_change {
+typedef struct editor_change
+{
     size_t at, removed_length, inserted_length;
     char *removed, *inserted;
     size_t caret, mark; /* before the change */
     int marked;
-    int kind;           /* editor.c: typing and erasing runs are joined */
+    int kind; /* editor.c: typing and erasing runs are joined */
 } editor_change;
 
-typedef struct editor {
+typedef struct editor
+{
     gui_ui ui;
-    gui_fontset *fonts;
-    gui_chrome *chrome; /* title bar and status bar (NULL: not drawn) */
+    gui_fontset* fonts;
+    gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
     char path[512];
-    char *data;
+    char* data;
     size_t length, capacity, caret;
     size_t mark; /* the selection's other end, when `marked` */
     int marked;
     size_t press_from, press_to; /* what the press that a drag extends selected */
-    editor_change *changes;      /* EDITOR_MAX_CHANGES */
+    editor_change* changes;      /* EDITOR_MAX_CHANGES */
     int change_count, change_at; /* undone ones follow change_at */
     int saved_at;                /* change_at of the saved document, -1: none */
     size_t history_bytes;
-    int sealed;                  /* the next change starts a new entry */
+    int sealed; /* the next change starts a new entry */
     int dirty, quit_armed, quit;
     char message[160];
 } editor;
 
-int editor_init(editor *ed, gui_fontset *fonts, gui_chrome *chrome, const editor_io *io, int width, int height);
-void editor_free(editor *ed);
-void editor_open(editor *ed, const char *path);
-void editor_save(editor *ed);
-void editor_key(editor *ed, const gui_key *key);
-void editor_pointer_button(editor *ed, int x, int y, unsigned button, int pressed);
-void editor_pointer_motion(editor *ed, int x, int y);
+int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor_io* io, int width, int height);
+void editor_free(editor* ed);
+void editor_open(editor* ed, const char* path);
+void editor_save(editor* ed);
+void editor_key(editor* ed, const gui_key* key);
+void editor_pointer_button(editor* ed, int x, int y, unsigned button, int pressed);
+void editor_pointer_motion(editor* ed, int x, int y);
 /* The clipboard's text, or why it did not come (an errno value). */
-void editor_paste(editor *ed, const char *text, size_t length);
-void editor_paste_failed(editor *ed, int error);
+void editor_paste(editor* ed, const char* text, size_t length);
+void editor_paste_failed(editor* ed, int error);
 /* The focused field for an input method, and its edits. */
-int editor_text_state(editor *ed, gui_text_state *out);
-void editor_text_edit(editor *ed, const gui_text_edit *edit);
-void editor_undo(editor *ed);
-void editor_redo(editor *ed);
+int editor_text_state(editor* ed, gui_text_state* out);
+void editor_text_edit(editor* ed, const gui_text_edit* edit);
+void editor_undo(editor* ed);
+void editor_redo(editor* ed);
 /* The selected bytes (from == to: none). */
-void editor_selection(const editor *ed, size_t *from, size_t *to);
-void editor_wheel(editor *ed, int x, int y, int steps);
-void editor_draw(editor *ed, gui_canvas *canvas);
+void editor_selection(const editor* ed, size_t* from, size_t* to);
+void editor_wheel(editor* ed, int x, int y, int steps);
+void editor_draw(editor* ed, gui_canvas* canvas);
 
 #endif

@@ -18,20 +18,21 @@
  *
  * The probe never takes a CPU offline. Prints exactly one line:
  *
- *   CPU_SYSFS_PASS arch=<arch> present=<n> online=<n> nproc_all=<n> sysconf=<n> affinity_bytes=<n> pinned=<n> negatives=<n>
- *   CPU_SYSFS_FAIL arch=<arch> reason=<token> errno=<n>
+ *   CPU_SYSFS_PASS arch=<arch> present=<n> online=<n> nproc_all=<n> sysconf=<n> affinity_bytes=<n> pinned=<n>
+ * negatives=<n> CPU_SYSFS_FAIL arch=<arch> reason=<token> errno=<n>
  */
 #define _GNU_SOURCE
-#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
-#include <stdlib.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
 
 #if defined(__i386__)
 #define PROBE_ARCH "i386"
@@ -68,42 +69,51 @@ struct line
     size_t size;
 };
 
-static void put(struct line *out, const char *text)
+static void put(struct line* out, const char* text)
 {
     while (*text && out->size + 1 < sizeof out->text)
+    {
         out->text[out->size++] = *text++;
+    }
 }
 
-static void put_number(struct line *out, long value)
+static void put_number(struct line* out, long value)
 {
     char digits[24];
     size_t count = 0;
     unsigned long magnitude = value < 0 ? 0UL - (unsigned long)value : (unsigned long)value;
     if (value < 0)
+    {
         put(out, "-");
+    }
     do
+    {
         digits[count++] = (char)('0' + magnitude % 10);
-    while (magnitude /= 10);
+    } while (magnitude /= 10);
     while (count && out->size + 1 < sizeof out->text)
+    {
         out->text[out->size++] = digits[--count];
+    }
 }
 
-static void emit(struct line *out)
+static void emit(struct line* out)
 {
     out->text[out->size++] = '\n';
-    const char *text = out->text;
+    const char* text = out->text;
     size_t size = out->size;
     while (size)
     {
         const ssize_t written = write(1, text, size);
         if (written <= 0)
+        {
             return;
+        }
         text += written;
         size -= (size_t)written;
     }
 }
 
-static int fail(const char *reason)
+static int fail(const char* reason)
 {
     const long error = errno;
     struct line out = {{0}, 0};
@@ -116,12 +126,14 @@ static int fail(const char *reason)
 }
 
 /* ROOT "/" name, or ROOT "/cpuN/online" when name is null. */
-static void sys_path(char *path, const char *name, int cpu)
+static void sys_path(char* path, const char* name, int cpu)
 {
     struct line out = {{0}, 0};
     put(&out, ROOT "/");
     if (name)
+    {
         put(&out, name);
+    }
     else
     {
         put(&out, "cpu");
@@ -132,56 +144,94 @@ static void sys_path(char *path, const char *name, int cpu)
     memcpy(path, out.text, out.size + 1);
 }
 
-#define CHECK(condition, reason) do { if (!(condition)) return fail(reason); } while (0)
+#define CHECK(condition, reason)                                                                                       \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(condition))                                                                                              \
+            return fail(reason);                                                                                       \
+    } while (0)
 
-static int read_text(const char *path, char *buffer, size_t size)
+static int read_text(const char* path, char* buffer, size_t size)
 {
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return -1;
+    if (fd < 0)
+    {
+        return -1;
+    }
     ssize_t total = 0, got;
-    while ((got = read(fd, buffer + total, size - 1 - (size_t)total)) > 0) total += got;
+    while ((got = read(fd, buffer + total, size - 1 - (size_t)total)) > 0)
+    {
+        total += got;
+    }
     int saved = errno;
     close(fd);
     errno = saved;
-    if (got < 0) return -1;
+    if (got < 0)
+    {
+        return -1;
+    }
     buffer[total] = 0;
     return (int)total;
 }
 
 /* A cpulist ("0-3,5\n", "\n") as a mask; -1 when it is not one. */
-static long parse_list(const char *text)
+static long parse_list(const char* text)
 {
     long mask = 0;
-    const char *p = text;
-    if (*p == '\n') return p[1] ? -1 : 0;
-    for (;;) {
-        char *end;
+    const char* p = text;
+    if (*p == '\n')
+    {
+        return p[1] ? -1 : 0;
+    }
+    for (;;)
+    {
+        char* end;
         long first = strtol(p, &end, 10), last = first;
-        if (end == p || first < 0 || first >= MAX_CPUS) return -1;
+        if (end == p || first < 0 || first >= MAX_CPUS)
+        {
+            return -1;
+        }
         p = end;
-        if (*p == '-') {
+        if (*p == '-')
+        {
             last = strtol(p + 1, &end, 10);
-            if (end == p + 1 || last < first || last >= MAX_CPUS) return -1;
+            if (end == p + 1 || last < first || last >= MAX_CPUS)
+            {
+                return -1;
+            }
             p = end;
         }
-        for (long cpu = first; cpu <= last; ++cpu) mask |= 1L << cpu;
-        if (*p == ',') { ++p; continue; }
+        for (long cpu = first; cpu <= last; ++cpu)
+        {
+            mask |= 1L << cpu;
+        }
+        if (*p == ',')
+        {
+            ++p;
+            continue;
+        }
         return *p == '\n' && !p[1] ? mask : -1;
     }
 }
 
-static long read_list(const char *name)
+static long read_list(const char* name)
 {
     char path[96], text[64];
     sys_path(path, name, 0);
-    if (read_text(path, text, sizeof text) < 0) return -2;
+    if (read_text(path, text, sizeof text) < 0)
+    {
+        return -2;
+    }
     return parse_list(text);
 }
 
 static int count(long mask)
 {
     int total = 0;
-    for (; mask; mask &= mask - 1) ++total;
+    for (; mask; mask &= mask - 1)
+    {
+        ++total;
+    }
     return total;
 }
 
@@ -189,13 +239,22 @@ static long current_affinity(void)
 {
     cpu_set_t set;
     CPU_ZERO(&set);
-    if (sched_getaffinity(0, sizeof set, &set) != 0) return -1;
+    if (sched_getaffinity(0, sizeof set, &set) != 0)
+    {
+        return -1;
+    }
     long mask = 0;
     for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu)
-        if (CPU_ISSET(cpu, &set)) {
-            if (cpu >= MAX_CPUS) return -1;
+    {
+        if (CPU_ISSET(cpu, &set))
+        {
+            if (cpu >= MAX_CPUS)
+            {
+                return -1;
+            }
             mask |= 1L << cpu;
         }
+    }
     return mask;
 }
 
@@ -204,15 +263,21 @@ static int pin(long mask)
     cpu_set_t set;
     CPU_ZERO(&set);
     for (int cpu = 0; cpu < MAX_CPUS; ++cpu)
-        if (mask & (1L << cpu)) CPU_SET(cpu, &set);
+    {
+        if (mask & (1L << cpu))
+        {
+            CPU_SET(cpu, &set);
+        }
+    }
     return sched_setaffinity(0, sizeof set, &set);
 }
 
 /* Opens `path` with `flags` and expects failure with `expected`. */
-static int refused(const char *path, int flags, int expected)
+static int refused(const char* path, int flags, int expected)
 {
     int fd = open(path, flags, 0644);
-    if (fd >= 0) {
+    if (fd >= 0)
+    {
         close(fd);
         errno = 0;
         return 0;
@@ -233,15 +298,23 @@ int main(void)
     CHECK(possible == present, "possible");
     CHECK(online > 0 && (online & 1) && (online & ~present) == 0, "online");
     CHECK(offline == (present & ~online), "offline");
-    DIR *directory = opendir(ROOT);
+    DIR* directory = opendir(ROOT);
     CHECK(directory, "opendir");
     long listed = 0;
-    for (struct dirent *entry; (entry = readdir(directory));) {
-        const char *name = entry->d_name;
-        if (strncmp(name, "cpu", 3) || name[3] < '0' || name[3] > '9') continue;
-        char *end;
+    for (struct dirent* entry; (entry = readdir(directory));)
+    {
+        const char* name = entry->d_name;
+        if (strncmp(name, "cpu", 3) || name[3] < '0' || name[3] > '9')
+        {
+            continue;
+        }
+        char* end;
         long cpu = strtol(name + 3, &end, 10);
-        if (*end || cpu >= MAX_CPUS) { closedir(directory); return fail("cpu-entry"); }
+        if (*end || cpu >= MAX_CPUS)
+        {
+            closedir(directory);
+            return fail("cpu-entry");
+        }
         listed |= 1L << cpu;
     }
     closedir(directory);
@@ -249,15 +322,20 @@ int main(void)
     struct stat status;
     CHECK(stat(ROOT "/cpu0", &status) == 0 && S_ISDIR(status.st_mode), "cpu0-directory");
     CHECK(stat(ROOT "/cpu0/online", &status) != 0 && errno == ENOENT, "cpu0-online-present");
-    for (int cpu = 1; cpu < MAX_CPUS; ++cpu) {
+    for (int cpu = 1; cpu < MAX_CPUS; ++cpu)
+    {
         char path[96];
         sys_path(path, 0, cpu);
-        if (!(present & (1L << cpu))) {
+        if (!(present & (1L << cpu)))
+        {
             CHECK(stat(path, &status) != 0, "absent-cpu-online");
             continue;
         }
-        CHECK(stat(path, &status) == 0 && S_ISREG(status.st_mode) && (status.st_mode & 0777) == 0644 &&
-              status.st_uid == 0, "cpu-online-mode");
+        CHECK(
+            stat(path, &status) == 0 && S_ISREG(status.st_mode) && (status.st_mode & 0777) == 0644
+                && status.st_uid == 0,
+            "cpu-online-mode"
+        );
         CHECK(read_text(path, text, sizeof text) == 2, "cpu-online-read");
         CHECK(text[0] == ((online & (1L << cpu)) ? '1' : '0') && text[1] == '\n', "cpu-online-state");
     }
@@ -275,8 +353,12 @@ int main(void)
     int here = sched_getcpu();
     CHECK(here >= 0 && here < MAX_CPUS && (online & (1L << here)), "getcpu");
     int pinned = 0;
-    for (int cpu = 0; cpu < MAX_CPUS; ++cpu) {
-        if (!(online & (1L << cpu))) continue;
+    for (int cpu = 0; cpu < MAX_CPUS; ++cpu)
+    {
+        if (!(online & (1L << cpu)))
+        {
+            continue;
+        }
         CHECK(pin(1L << cpu) == 0, "pin");
         CHECK(current_affinity() == (1L << cpu), "pinned-affinity");
         /* The thread leaves for its CPU before its next user entry. */
@@ -284,7 +366,8 @@ int main(void)
         CHECK(sched_getcpu() == cpu, "pinned-getcpu");
         ++pinned;
     }
-    if (count(present) < MAX_CPUS) {
+    if (count(present) < MAX_CPUS)
+    {
         long absent = ~present & ((1L << MAX_CPUS) - 1);
         long lowest = absent & -absent;
         CHECK(pin(lowest) == -1 && errno == EINVAL, "pin-absent");
@@ -301,8 +384,14 @@ int main(void)
     negatives += 5;
     int secondary = 0;
     for (int cpu = 1; cpu < MAX_CPUS && !secondary; ++cpu)
-        if (present & (1L << cpu)) secondary = cpu;
-    if (secondary) {
+    {
+        if (present & (1L << cpu))
+        {
+            secondary = cpu;
+        }
+    }
+    if (secondary)
+    {
         char path[96];
         sys_path(path, 0, secondary);
         int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644); /* As a shell redirection. */
@@ -311,7 +400,7 @@ int main(void)
         static char page[4097];
         memset(page, '1', sizeof page);
         CHECK(write(fd, page, sizeof page) == -1 && errno == E2BIG, "write-too-big");
-        const char *same = (online & (1L << secondary)) ? "1\n" : "0\n";
+        const char* same = (online & (1L << secondary)) ? "1\n" : "0\n";
         CHECK(write(fd, same, 2) == 2, "write-noop");
         CHECK(pwrite(fd, same, 1, 0) == 1, "pwrite-noop");
         close(fd);
@@ -319,10 +408,17 @@ int main(void)
         /* uid 1000 reads the tree but may not write. */
         pid_t child = fork();
         CHECK(child >= 0, "fork");
-        if (child == 0) {
-            if (setgid(1000) || setuid(1000)) _exit(2);
+        if (child == 0)
+        {
+            if (setgid(1000) || setuid(1000))
+            {
+                _exit(2);
+            }
             char state[8];
-            if (read_text(path, state, sizeof state) != 2) _exit(3);
+            if (read_text(path, state, sizeof state) != 2)
+            {
+                _exit(3);
+            }
             _exit(refused(path, O_WRONLY, EACCES) ? 0 : 4);
         }
         int wstatus = 0;

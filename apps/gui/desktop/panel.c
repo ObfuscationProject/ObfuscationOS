@@ -12,7 +12,7 @@
 #define MORE_WIDTH 40
 #define SLOT 30 /* the icons on the right */
 
-int dk_fonts_open(dk_fonts *fonts, const gui_font_data *data)
+int dk_fonts_open(dk_fonts* fonts, const gui_font_data* data)
 {
     memset(fonts, 0, sizeof(*fonts));
     fonts->data = data;
@@ -23,105 +23,156 @@ int dk_fonts_open(dk_fonts *fonts, const gui_font_data *data)
     fonts->seal = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_SEAL_PANEL - 7);
     fonts->seal_large = gui_font_data_open(data, GUI_FACE_BOLD, OK_THEME_SEAL_SIZE - 11);
     if (fonts->ui && fonts->bold && fonts->small && fonts->heading && fonts->seal && fonts->seal_large)
+    {
         return 0;
+    }
     dk_fonts_close(fonts);
     return -1;
 }
 
-void dk_fonts_close(dk_fonts *fonts)
+void dk_fonts_close(dk_fonts* fonts)
 {
-    gui_fontset *sets[] = {fonts->ui, fonts->bold, fonts->small, fonts->heading, fonts->seal, fonts->seal_large};
+    gui_fontset* sets[] = {fonts->ui, fonts->bold, fonts->small, fonts->heading, fonts->seal, fonts->seal_large};
     for (size_t index = 0; index < sizeof(sets) / sizeof(sets[0]); ++index)
+    {
         if (sets[index])
+        {
             gui_fontset_close(sets[index]);
+        }
+    }
     memset(fonts, 0, sizeof(*fonts));
 }
 
 /* ---- tasks ---------------------------------------------------------------------- */
 
-static int find_task(const dk_panel *panel, uint32_t id)
+static int find_task(const dk_panel* panel, uint32_t id)
 {
     for (int index = 0; index < panel->task_count; ++index)
+    {
         if (panel->tasks[index].id == id)
+        {
             return index;
+        }
+    }
     return -1;
 }
 
 /* At most capacity - 1 bytes, cut between characters. */
-static void copy_text(char *out, size_t capacity, const char *text)
+static void copy_text(char* out, size_t capacity, const char* text)
 {
     size_t length = strlen(text);
-    if (length >= capacity) {
+    if (length >= capacity)
+    {
         length = capacity - 1;
         while (length && ((unsigned char)text[length] & 0xc0u) == 0x80u)
+        {
             --length;
+        }
     }
     memcpy(out, text, length);
     memset(out + length, 0, capacity - length);
 }
 
-int dk_panel_task(dk_panel *panel, uint32_t id, uint32_t state, const char *app_id, const char *title)
+int dk_panel_task(dk_panel* panel, uint32_t id, uint32_t state, const char* app_id, const char* title)
 {
     dk_task next = {.id = id, .state = state};
     copy_text(next.app_id, sizeof(next.app_id), app_id);
     copy_text(next.title, sizeof(next.title), title);
     int index = find_task(panel, id);
-    if (index < 0) {
+    if (index < 0)
+    {
         if (panel->task_count == DK_MAX_TASKS)
+        {
             return 0;
+        }
         index = panel->task_count++;
-    } else if (!memcmp(&panel->tasks[index], &next, sizeof(next))) {
+    }
+    else if (!memcmp(&panel->tasks[index], &next, sizeof(next)))
+    {
         return 0;
     }
     panel->tasks[index] = next;
     return 1;
 }
 
-int dk_panel_task_gone(dk_panel *panel, uint32_t id)
+int dk_panel_task_gone(dk_panel* panel, uint32_t id)
 {
     int index = find_task(panel, id);
     if (index < 0)
+    {
         return 0;
-    memmove(&panel->tasks[index], &panel->tasks[index + 1],
-            (size_t)(--panel->task_count - index) * sizeof(panel->tasks[0]));
+    }
+    memmove(
+        &panel->tasks[index],
+        &panel->tasks[index + 1],
+        (size_t)(--panel->task_count - index) * sizeof(panel->tasks[0])
+    );
     if (panel->first && panel->first >= panel->task_count)
+    {
         panel->first = panel->task_count ? panel->task_count - 1 : 0;
+    }
     return 1;
 }
 
 /* ---- geometry -------------------------------------------------------------------- */
 
-struct place {
+struct place
+{
     int menu_width;
     int tasks_x, task_width, shown, first, more_x; /* more_x: -1 when all fit */
     int im_x, net_x, clock_x, clock_width, power_x;
 };
 
-static const char *menu_caption(void) { return gui_display_name("desktop", "Desktop"); }
-
-static void clock_text(const struct tm *now, int width, char *out, size_t capacity)
+static const char* menu_caption(void)
 {
-    static const char *const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-    static const char *const months[] = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov",
-                                         "Dec"};
-    static const char *const week[] = {"日", "一", "二", "三", "四", "五", "六"};
+    return gui_display_name("desktop", "Desktop");
+}
+
+static void clock_text(const struct tm* now, int width, char* out, size_t capacity)
+{
+    static const char* const days[] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static const char* const months[] =
+        {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"};
+    static const char* const week[] = {"日", "一", "二", "三", "四", "五", "六"};
     int day = now->tm_wday >= 0 && now->tm_wday < 7 ? now->tm_wday : 0;
     int month = now->tm_mon >= 0 && now->tm_mon < 12 ? now->tm_mon : 0;
     if (width < 800)
+    {
         snprintf(out, capacity, "%02d:%02d", now->tm_hour, now->tm_min);
+    }
     else if (gui_names_locale() == GUI_LOCALE_ZH)
-        snprintf(out, capacity, "%d月%d日 周%s  %02d:%02d", month + 1, now->tm_mday, week[day], now->tm_hour,
-                 now->tm_min);
+    {
+        snprintf(
+            out,
+            capacity,
+            "%d月%d日 周%s  %02d:%02d",
+            month + 1,
+            now->tm_mday,
+            week[day],
+            now->tm_hour,
+            now->tm_min
+        );
+    }
     else
-        snprintf(out, capacity, "%s %d %s  %02d:%02d", days[day], now->tm_mday, months[month], now->tm_hour,
-                 now->tm_min);
+    {
+        snprintf(
+            out,
+            capacity,
+            "%s %d %s  %02d:%02d",
+            days[day],
+            now->tm_mday,
+            months[month],
+            now->tm_hour,
+            now->tm_min
+        );
+    }
 }
 
-static struct place place_all(const dk_panel *panel, const dk_fonts *fonts)
+static struct place place_all(const dk_panel* panel, const dk_fonts* fonts)
 {
     struct place p;
     char clock[64];
-    const char *caption = menu_caption();
+    const char* caption = menu_caption();
     p.menu_width = 10 + OK_THEME_SEAL_PANEL + 8 + gui_text_width(fonts->bold, caption, strlen(caption)) + 12;
     clock_text(&panel->now, panel->width, clock, sizeof(clock));
     p.power_x = panel->width - SLOT - 6;
@@ -135,90 +186,124 @@ static struct place place_all(const dk_panel *panel, const dk_fonts *fonts)
     p.first = 0;
     p.shown = panel->task_count;
     p.task_width = TASK_MAX;
-    if (panel->task_count) {
+    if (panel->task_count)
+    {
         p.task_width = (room + TASK_GAP) / panel->task_count - TASK_GAP;
         if (p.task_width > TASK_MAX)
+        {
             p.task_width = TASK_MAX;
-        if (p.task_width < TASK_MIN) {
+        }
+        if (p.task_width < TASK_MIN)
+        {
             room -= MORE_WIDTH;
             p.shown = (room + TASK_GAP) / (TASK_MIN + TASK_GAP);
             if (p.shown < 1)
+            {
                 p.shown = 1;
+            }
             p.task_width = (room + TASK_GAP) / p.shown - TASK_GAP;
             p.first = panel->first;
             if (p.first > panel->task_count - p.shown)
+            {
                 p.first = panel->task_count - p.shown;
+            }
             p.more_x = p.tasks_x + p.shown * (p.task_width + TASK_GAP);
         }
     }
     return p;
 }
 
-enum dk_hit dk_panel_hit(const dk_panel *panel, const dk_fonts *fonts, int x, int y, int *task)
+enum dk_hit dk_panel_hit(const dk_panel* panel, const dk_fonts* fonts, int x, int y, int* task)
 {
     struct place p = place_all(panel, fonts);
     *task = -1;
     if (y < 0 || y >= HEIGHT || x < 0 || x >= panel->width)
+    {
         return DK_HIT_NONE;
+    }
     if (x < p.menu_width)
+    {
         return DK_HIT_MENU;
+    }
     if (x >= p.power_x)
+    {
         return DK_HIT_POWER;
+    }
     if (x >= p.clock_x)
+    {
         return DK_HIT_CLOCK;
+    }
     if (x >= p.net_x)
+    {
         return DK_HIT_NET;
+    }
     if (x >= p.im_x)
+    {
         return DK_HIT_IM;
+    }
     if (p.more_x >= 0 && x >= p.more_x)
+    {
         return x < p.more_x + MORE_WIDTH ? DK_HIT_MORE : DK_HIT_NONE;
+    }
     int at = x - p.tasks_x, step = p.task_width + TASK_GAP;
     if (at < 0 || at / step >= p.shown || at % step >= p.task_width)
+    {
         return DK_HIT_NONE;
+    }
     *task = p.first + at / step;
     return at % step >= p.task_width - 24 ? DK_HIT_TASK_CLOSE : DK_HIT_TASK;
 }
 
-void dk_panel_scroll(dk_panel *panel, const dk_fonts *fonts, int step)
+void dk_panel_scroll(dk_panel* panel, const dk_fonts* fonts, int step)
 {
     struct place p = place_all(panel, fonts);
     int last = panel->task_count - p.shown;
-    if (p.more_x < 0) {
+    if (p.more_x < 0)
+    {
         panel->first = 0;
         return;
     }
     /* Past the end the list starts again: one button reaches every task. */
     panel->first = p.first + step * p.shown;
     if (panel->first < 0)
+    {
         panel->first = p.first ? 0 : last;
+    }
     else if (panel->first > last)
+    {
         panel->first = p.first < last ? last : 0;
+    }
 }
 
 /* ---- drawing ----------------------------------------------------------------------- */
 
-static int middle(gui_fontset *fonts, int y, int height)
+static int middle(gui_fontset* fonts, int y, int height)
 {
     return y + (height - gui_fontset_line_height(fonts)) / 2 + gui_fontset_ascent(fonts);
 }
 
-static int entry_icon(const dk_entry *entries, int count, const char *app_id)
+static int entry_icon(const dk_entry* entries, int count, const char* app_id)
 {
     for (int index = 0; index < count; ++index)
+    {
         if (!strcmp(entries[index].app_id, app_id))
+        {
             return gui_icon_find(entries[index].icon);
+        }
+    }
     return -1;
 }
 
-void dk_draw_cut(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, int width, const char *text,
-                 uint32_t rgb)
+void dk_draw_cut(gui_canvas* canvas, gui_fontset* fonts, int x, int baseline, int width, const char* text, uint32_t rgb)
 {
     size_t length = strlen(text);
-    if (gui_text_width(fonts, text, length) > width) {
+    if (gui_text_width(fonts, text, length) > width)
+    {
         int dots = gui_text_width(fonts, "…", 3);
         length = gui_text_offset_at(fonts, text, length, width - dots);
         int used = gui_text_width(fonts, text, length);
-        if (used + dots > width && length) {
+        if (used + dots > width && length)
+        {
             while (length && ((unsigned char)text[--length] & 0xc0u) == 0x80u)
                 ;
             used = gui_text_width(fonts, text, length);
@@ -228,129 +313,247 @@ void dk_draw_cut(gui_canvas *canvas, gui_fontset *fonts, int x, int baseline, in
     gui_draw_text(canvas, fonts, x, baseline, text, length, rgb);
 }
 
-static void draw_task(const dk_task *task, const dk_fonts *fonts, int icon, int x, int width, gui_canvas *canvas)
+static void draw_task(const dk_task* task, const dk_fonts* fonts, int icon, int x, int width, gui_canvas* canvas)
 {
     const int active = (task->state & 1u) != 0, minimized = (task->state & 2u) != 0;
     uint32_t text = active ? OK_THEME_TEXT : minimized ? OK_THEME_SMOKE : OK_THEME_PAPER;
-    if (active) {
+    if (active)
+    {
         gui_fill(canvas, x, 0, width, HEIGHT - 1, OK_THEME_PAPER);
         gui_fill(canvas, x, 0, width, OK_THEME_FOCUS_LINE, OK_THEME_CINNABAR);
-    } else {
+    }
+    else
+    {
         gui_box(canvas, x, 4, width, HEIGHT - 9, OK_THEME_RADIUS_CONTROL, OK_THEME_DAI, OK_THEME_LINE_DARK, 1);
     }
-    gui_icon_draw(canvas, icon, x + 8, (HEIGHT - 18) / 2 + (active ? 1 : 0), 18, text,
-                  active ? OK_THEME_CINNABAR : minimized ? OK_THEME_SMOKE : OK_THEME_GAMBOGE);
-    dk_draw_cut(canvas, fonts->ui, x + 32, middle(fonts->ui, active ? 1 : 0, HEIGHT), width - 32 - 26,
-             task->title[0] ? task->title : task->app_id, text);
+    gui_icon_draw(
+        canvas,
+        icon,
+        x + 8,
+        (HEIGHT - 18) / 2 + (active ? 1 : 0),
+        18,
+        text,
+        active      ? OK_THEME_CINNABAR
+        : minimized ? OK_THEME_SMOKE
+                    : OK_THEME_GAMBOGE
+    );
+    dk_draw_cut(
+        canvas,
+        fonts->ui,
+        x + 32,
+        middle(fonts->ui, active ? 1 : 0, HEIGHT),
+        width - 32 - 26,
+        task->title[0] ? task->title : task->app_id,
+        text
+    );
     int cx = x + width - 18, cy = HEIGHT / 2 - 4 + (active ? 1 : 0);
     gui_line(canvas, cx, cy, cx + 7, cy + 7, 1, text);
     gui_line(canvas, cx + 7, cy, cx, cy + 7, 1, text);
 }
 
-void dk_panel_draw(const dk_panel *panel, const dk_fonts *fonts, const dk_entry *entries, int entry_count,
-                   gui_canvas *canvas)
+void dk_panel_draw(
+    const dk_panel* panel,
+    const dk_fonts* fonts,
+    const dk_entry* entries,
+    int entry_count,
+    gui_canvas* canvas
+)
 {
-    static const char *const net_icons[] = {"network-off", "network-wait", "network"};
+    static const char* const net_icons[] = {"network-off", "network-wait", "network"};
     struct place p = place_all(panel, fonts);
     char text[64];
     gui_fill(canvas, 0, 0, panel->width, HEIGHT, OK_THEME_DAI);
     if (panel->open == DK_HIT_MENU)
+    {
         gui_fill(canvas, 0, 0, p.menu_width, HEIGHT - 1, OK_THEME_INK);
+    }
     if (panel->open == DK_HIT_POWER)
+    {
         gui_fill(canvas, p.power_x, 0, panel->width - p.power_x, HEIGHT - 1, OK_THEME_INK);
+    }
     gui_fill(canvas, 0, HEIGHT - 1, panel->width, 1, OK_THEME_SHADOW);
     const int seal = OK_THEME_SEAL_PANEL;
     gui_fill_round(canvas, 10, (HEIGHT - seal) / 2, seal, seal, 4, OK_THEME_CINNABAR);
     gui_seal(canvas, fonts->seal, 10, (HEIGHT - seal) / 2, seal, "哄", OK_THEME_PAPER);
-    gui_draw_text(canvas, fonts->bold, 10 + seal + 8, middle(fonts->bold, 0, HEIGHT), menu_caption(),
-                  strlen(menu_caption()), OK_THEME_PAPER);
-    for (int index = 0; index < p.shown; ++index) {
-        const dk_task *task = &panel->tasks[p.first + index];
-        draw_task(task, fonts, entry_icon(entries, entry_count, task->app_id),
-                  p.tasks_x + index * (p.task_width + TASK_GAP), p.task_width, canvas);
+    gui_draw_text(
+        canvas,
+        fonts->bold,
+        10 + seal + 8,
+        middle(fonts->bold, 0, HEIGHT),
+        menu_caption(),
+        strlen(menu_caption()),
+        OK_THEME_PAPER
+    );
+    for (int index = 0; index < p.shown; ++index)
+    {
+        const dk_task* task = &panel->tasks[p.first + index];
+        draw_task(
+            task,
+            fonts,
+            entry_icon(entries, entry_count, task->app_id),
+            p.tasks_x + index * (p.task_width + TASK_GAP),
+            p.task_width,
+            canvas
+        );
     }
-    if (p.more_x >= 0) {
+    if (p.more_x >= 0)
+    {
         snprintf(text, sizeof(text), "+%d", panel->task_count - p.shown);
         int width = gui_text_width(fonts->small, text, strlen(text));
-        gui_draw_text(canvas, fonts->small, p.more_x + (MORE_WIDTH - width) / 2, middle(fonts->small, 0, HEIGHT), text,
-                      strlen(text), OK_THEME_GAMBOGE);
+        gui_draw_text(
+            canvas,
+            fonts->small,
+            p.more_x + (MORE_WIDTH - width) / 2,
+            middle(fonts->small, 0, HEIGHT),
+            text,
+            strlen(text),
+            OK_THEME_GAMBOGE
+        );
     }
-    if (panel->im[0]) {
+    if (panel->im[0])
+    {
         int width = gui_text_width(fonts->small, panel->im, strlen(panel->im));
         gui_box(canvas, p.im_x + 3, 6, SLOT - 6, HEIGHT - 13, 4, OK_THEME_DAI, OK_THEME_LINE_DARK, 1);
-        gui_draw_text(canvas, fonts->small, p.im_x + (SLOT - width) / 2, middle(fonts->small, 0, HEIGHT - 1), panel->im,
-                      strlen(panel->im), OK_THEME_PAPER);
+        gui_draw_text(
+            canvas,
+            fonts->small,
+            p.im_x + (SLOT - width) / 2,
+            middle(fonts->small, 0, HEIGHT - 1),
+            panel->im,
+            strlen(panel->im),
+            OK_THEME_PAPER
+        );
     }
     int net = panel->net >= 0 && panel->net <= DK_NET_UP ? panel->net : DK_NET_OFF;
-    gui_icon_draw(canvas, gui_icon_find(net_icons[net]), p.net_x + (SLOT - 18) / 2, (HEIGHT - 18) / 2, 18,
-                  net == DK_NET_UP ? OK_THEME_PAPER : OK_THEME_SMOKE,
-                  net == DK_NET_WAIT ? OK_THEME_GAMBOGE : OK_THEME_CINNABAR);
+    gui_icon_draw(
+        canvas,
+        gui_icon_find(net_icons[net]),
+        p.net_x + (SLOT - 18) / 2,
+        (HEIGHT - 18) / 2,
+        18,
+        net == DK_NET_UP ? OK_THEME_PAPER : OK_THEME_SMOKE,
+        net == DK_NET_WAIT ? OK_THEME_GAMBOGE : OK_THEME_CINNABAR
+    );
     clock_text(&panel->now, panel->width, text, sizeof(text));
     gui_draw_text(canvas, fonts->ui, p.clock_x + 10, middle(fonts->ui, 0, HEIGHT), text, strlen(text), OK_THEME_PAPER);
-    gui_icon_draw(canvas, gui_icon_find("shutdown"), p.power_x + (SLOT - 18) / 2, (HEIGHT - 18) / 2, 18,
-                  OK_THEME_PAPER, OK_THEME_GAMBOGE);
+    gui_icon_draw(
+        canvas,
+        gui_icon_find("shutdown"),
+        p.power_x + (SLOT - 18) / 2,
+        (HEIGHT - 18) / 2,
+        18,
+        OK_THEME_PAPER,
+        OK_THEME_GAMBOGE
+    );
 }
 
 /* ---- markers ------------------------------------------------------------------------- */
 
-void dk_panel_describe(const dk_panel *panel, char *out, size_t capacity)
+void dk_panel_describe(const dk_panel* panel, char* out, size_t capacity)
 {
     char im[33];
     gui_hex(im, panel->im, strlen(panel->im));
-    size_t used = (size_t)snprintf(out, capacity, "time=%d-%d-%d-%d-%d net=%d im=%s open=%d first=%d tasks=%d",
-                                   panel->now.tm_mon, panel->now.tm_mday, panel->now.tm_wday, panel->now.tm_hour,
-                                   panel->now.tm_min, panel->net, im[0] ? im : "-", panel->open, panel->first,
-                                   panel->task_count);
-    for (int index = 0; index < panel->task_count && used < capacity; ++index) {
-        const dk_task *task = &panel->tasks[index];
+    size_t used = (size_t)snprintf(
+        out,
+        capacity,
+        "time=%d-%d-%d-%d-%d net=%d im=%s open=%d first=%d tasks=%d",
+        panel->now.tm_mon,
+        panel->now.tm_mday,
+        panel->now.tm_wday,
+        panel->now.tm_hour,
+        panel->now.tm_min,
+        panel->net,
+        im[0] ? im : "-",
+        panel->open,
+        panel->first,
+        panel->task_count
+    );
+    for (int index = 0; index < panel->task_count && used < capacity; ++index)
+    {
+        const dk_task* task = &panel->tasks[index];
         char app[2 * sizeof(task->app_id)], title[2 * sizeof(task->title)];
         gui_hex(app, task->app_id, strlen(task->app_id));
         gui_hex(title, task->title, strlen(task->title));
-        used += (size_t)snprintf(out + used, capacity - used, " %u:%u:%s:%s", task->id, task->state,
-                                 app[0] ? app : "-", title[0] ? title : "-");
+        used += (size_t)snprintf(
+            out + used,
+            capacity - used,
+            " %u:%u:%s:%s",
+            task->id,
+            task->state,
+            app[0] ? app : "-",
+            title[0] ? title : "-"
+        );
     }
 }
 
-static int from_hex(const char *hex, size_t length, char *out, size_t capacity)
+static int from_hex(const char* hex, size_t length, char* out, size_t capacity)
 {
     memset(out, 0, capacity);
     if (length == 1 && *hex == '-')
+    {
         return 0;
+    }
     if (length % 2 || length / 2 >= capacity)
+    {
         return -1;
-    for (size_t index = 0; index < length; ++index) {
+    }
+    for (size_t index = 0; index < length; ++index)
+    {
         const char *digits = "0123456789abcdef", *at = memchr(digits, hex[index], 16);
         if (!at)
+        {
             return -1;
+        }
         out[index / 2] = (char)((unsigned char)out[index / 2] << 4 | (unsigned)(at - digits));
     }
     return 0;
 }
 
-int dk_panel_restore(dk_panel *panel, const char *line)
+int dk_panel_restore(dk_panel* panel, const char* line)
 {
     char im[40];
     int consumed = 0, count = 0;
     memset(&panel->now, 0, sizeof(panel->now));
-    if (sscanf(line, "time=%d-%d-%d-%d-%d net=%d im=%39s open=%d first=%d tasks=%d%n", &panel->now.tm_mon,
-               &panel->now.tm_mday, &panel->now.tm_wday, &panel->now.tm_hour, &panel->now.tm_min, &panel->net, im,
-               &panel->open, &panel->first, &count, &consumed) != 10 ||
-        count < 0 || count > DK_MAX_TASKS || from_hex(im, strlen(im), panel->im, sizeof(panel->im)))
+    if (sscanf(
+            line,
+            "time=%d-%d-%d-%d-%d net=%d im=%39s open=%d first=%d tasks=%d%n",
+            &panel->now.tm_mon,
+            &panel->now.tm_mday,
+            &panel->now.tm_wday,
+            &panel->now.tm_hour,
+            &panel->now.tm_min,
+            &panel->net,
+            im,
+            &panel->open,
+            &panel->first,
+            &count,
+            &consumed
+        ) != 10
+        || count < 0 || count > DK_MAX_TASKS || from_hex(im, strlen(im), panel->im, sizeof(panel->im)))
+    {
         return -1;
+    }
     line += consumed;
     panel->task_count = 0;
-    for (int index = 0; index < count; ++index) {
-        dk_task *task = &panel->tasks[index];
+    for (int index = 0; index < count; ++index)
+    {
+        dk_task* task = &panel->tasks[index];
         if (sscanf(line, " %u:%u:%n", &task->id, &task->state, &consumed) != 2)
+        {
             return -1;
+        }
         line += consumed;
         size_t length = strcspn(line, ":");
         if (line[length] != ':' || from_hex(line, length, task->app_id, sizeof(task->app_id)))
+        {
             return -1;
+        }
         line += length + 1;
         length = strcspn(line, " ");
         if (from_hex(line, length, task->title, sizeof(task->title)))
+        {
             return -1;
+        }
         line += length;
         ++panel->task_count;
     }

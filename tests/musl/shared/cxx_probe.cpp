@@ -23,13 +23,18 @@
 namespace
 {
 int constructed_globals;
+
 struct Global
 {
-    Global() { ++constructed_globals; }
+    Global()
+    {
+        ++constructed_globals;
+    }
 };
+
 Global global_object;
 
-[[noreturn]] void fail(const char *check)
+[[noreturn]] void fail(const char* check)
 {
     std::cout << "OK_SHARED_MUSL_FAIL program=cxx-probe check=" << check << std::endl;
     std::_Exit(1);
@@ -37,15 +42,21 @@ Global global_object;
 
 struct Guard
 {
-    int &count;
-    ~Guard() { ++count; }
+    int& count;
+
+    ~Guard()
+    {
+        ++count;
+    }
 };
 
-int thrower(int depth, int &destroyed)
+int thrower(int depth, int& destroyed)
 {
     Guard guard{destroyed};
     if (depth == 0)
+    {
         throw std::runtime_error("depth reached");
+    }
     return thrower(depth - 1, destroyed) + 1;
 }
 
@@ -56,9 +67,12 @@ bool exceptions()
     {
         thrower(5, destroyed);
     }
-    catch (const std::runtime_error &error)
+    catch (const std::runtime_error& error)
     {
-        if (std::string(error.what()) != "depth reached" || destroyed != 6) return false;
+        if (std::string(error.what()) != "depth reached" || destroyed != 6)
+        {
+            return false;
+        }
     }
     try
     {
@@ -66,7 +80,7 @@ bool exceptions()
         (void)values.at(10);
         return false;
     }
-    catch (const std::out_of_range &)
+    catch (const std::out_of_range&)
     {
     }
     try
@@ -99,39 +113,57 @@ bool threads()
     int arrived = 0;
     std::vector<std::thread> workers;
     for (int i = 1; i <= 4; ++i)
-        workers.emplace_back([&, i] {
-            sum += i * 10;
-            std::lock_guard<std::mutex> hold(lock);
-            ++arrived;
-            ready.notify_one();
-        });
+    {
+        workers.emplace_back(
+            [&, i]
+            {
+                sum += i * 10;
+                std::lock_guard<std::mutex> hold(lock);
+                ++arrived;
+                ready.notify_one();
+            }
+        );
+    }
     {
         std::unique_lock<std::mutex> hold(lock);
-        if (!ready.wait_for(hold, std::chrono::seconds(20), [&] { return arrived == 4; })) return false;
+        if (!ready.wait_for(hold, std::chrono::seconds(20), [&] { return arrived == 4; }))
+        {
+            return false;
+        }
     }
-    for (auto &worker : workers) worker.join();
-    auto future = std::async(std::launch::async, [] {
-        std::vector<int> values(1000);
-        std::iota(values.begin(), values.end(), 1);
-        return std::accumulate(values.begin(), values.end(), 0);
-    });
+    for (auto& worker : workers)
+    {
+        worker.join();
+    }
+    auto future = std::async(
+        std::launch::async,
+        []
+        {
+            std::vector<int> values(1000);
+            std::iota(values.begin(), values.end(), 1);
+            return std::accumulate(values.begin(), values.end(), 0);
+        }
+    );
     std::promise<std::string> promise;
-    std::thread producer([&] {
-        try
+    std::thread producer(
+        [&]
         {
-            throw std::logic_error("from a thread");
+            try
+            {
+                throw std::logic_error("from a thread");
+            }
+            catch (...)
+            {
+                promise.set_exception(std::current_exception());
+            }
         }
-        catch (...)
-        {
-            promise.set_exception(std::current_exception());
-        }
-    });
+    );
     bool rethrown = false;
     try
     {
         promise.get_future().get();
     }
-    catch (const std::logic_error &error)
+    catch (const std::logic_error& error)
     {
         rethrown = std::string(error.what()) == "from a thread";
     }
@@ -142,15 +174,29 @@ bool threads()
 
 int main()
 {
-    if (constructed_globals != 1) fail("static-init");
-    if (!exceptions()) fail("exceptions");
-    if (!streams()) fail("iostream");
-    if (!threads()) fail("threads");
+    if (constructed_globals != 1)
+    {
+        fail("static-init");
+    }
+    if (!exceptions())
+    {
+        fail("exceptions");
+    }
+    if (!streams())
+    {
+        fail("iostream");
+    }
+    if (!threads())
+    {
+        fail("threads");
+    }
     std::function<int(int)> twice = [](int x) { return x * 2; };
     auto owned = std::make_unique<std::vector<int>>(std::initializer_list<int>{3, 1, 2});
     std::sort(owned->begin(), owned->end());
-    if (twice(21) != 42 || (*owned)[0] != 1) fail("library");
-    std::cout << "OK_SHARED_MUSL_CXX exceptions=pass iostream=pass threads=pass futures=pass library=pass"
-              << std::endl;
+    if (twice(21) != 42 || (*owned)[0] != 1)
+    {
+        fail("library");
+    }
+    std::cout << "OK_SHARED_MUSL_CXX exceptions=pass iostream=pass threads=pass futures=pass library=pass" << std::endl;
     return 0;
 }

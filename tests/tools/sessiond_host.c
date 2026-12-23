@@ -1,47 +1,65 @@
 #define SESSIOND_HOST_IMPLEMENTATION
 #include "sessiond_host.h"
+
 #include <ok/socket.h>
-#include <poll.h>
-#include <stdarg.h>
-#include <sys/syscall.h>
 #include "../../apps/init/native_control_client.h"
 #include "../../apps/login/home.h"
 #include "../../apps/login/lock.h"
 #include "../../apps/login/store.h"
 #include "../../apps/login/users_store.h"
 
-static const char *base(void)
+#include <poll.h>
+#include <sys/syscall.h>
+
+#include <stdarg.h>
+
+static const char* base(void)
 {
     static char kept[128];
-    if (!kept[0]) snprintf(kept, sizeof(kept), "%s", getenv("SESSIOND_HOST"));
+    if (!kept[0])
+    {
+        snprintf(kept, sizeof(kept), "%s", getenv("SESSIOND_HOST"));
+    }
     return kept;
 }
 
 /* A guest path below the test's directory; /dev is the host's. */
-static const char *in(const char *path)
+static const char* in(const char* path)
 {
     static char mapped[2][256];
     static unsigned turn;
-    if (path[0] != '/' || !strncmp(path, "/dev/", 5)) return path;
+    if (path[0] != '/' || !strncmp(path, "/dev/", 5))
+    {
+        return path;
+    }
     turn ^= 1;
     snprintf(mapped[turn], sizeof(mapped[0]), "%s/root%s", base(), path);
     return mapped[turn];
 }
 
 /* The process and file owners the host cannot give: one record per ID. */
-static uint32_t record(const char *kind, uint64_t key, const uint32_t *set)
+static uint32_t record(const char* kind, uint64_t key, const uint32_t* set)
 {
     char path[256], text[16] = {0};
     snprintf(path, sizeof(path), "%s/%s/%llu", base(), kind, (unsigned long long)key);
     int fd = open(path, set ? O_WRONLY | O_CREAT | O_TRUNC : O_RDONLY, 0600);
-    if (fd < 0) return 0;
-    if (set) dprintf(fd, "%u", *set);
-    else if (read(fd, text, sizeof(text) - 1) < 0) text[0] = 0;
+    if (fd < 0)
+    {
+        return 0;
+    }
+    if (set)
+    {
+        dprintf(fd, "%u", *set);
+    }
+    else if (read(fd, text, sizeof(text) - 1) < 0)
+    {
+        text[0] = 0;
+    }
     close(fd);
     return (uint32_t)strtoul(text, 0, 10);
 }
 
-int host_open(const char *path, int flags, ...)
+int host_open(const char* path, int flags, ...)
 {
     va_list list;
     va_start(list, flags);
@@ -49,123 +67,211 @@ int host_open(const char *path, int flags, ...)
     va_end(list);
     return open(in(path), flags, mode);
 }
-int host_mkdir(const char *path, mode_t mode) { return mkdir(in(path), mode); }
-int host_rmdir(const char *path) { return rmdir(in(path)); }
-int host_unlink(const char *path) { return unlink(in(path)); }
-int host_chdir(const char *path) { return chdir(in(path)); }
-int host_chmod(const char *path, mode_t mode) { return chmod(in(path), mode); }
 
-int host_chown(const char *path, uid_t uid, gid_t gid)
+int host_mkdir(const char* path, mode_t mode)
+{
+    return mkdir(in(path), mode);
+}
+
+int host_rmdir(const char* path)
+{
+    return rmdir(in(path));
+}
+
+int host_unlink(const char* path)
+{
+    return unlink(in(path));
+}
+
+int host_chdir(const char* path)
+{
+    return chdir(in(path));
+}
+
+int host_chmod(const char* path, mode_t mode)
+{
+    return chmod(in(path), mode);
+}
+
+int host_chown(const char* path, uid_t uid, gid_t gid)
 {
     struct stat st;
     (void)gid;
-    if (lstat(in(path), &st) < 0) return -1;
+    if (lstat(in(path), &st) < 0)
+    {
+        return -1;
+    }
     record("owner", st.st_ino, &uid);
     return 0;
 }
 
-static int owned(int result, struct stat *st)
+static int owned(int result, struct stat* st)
 {
-    if (!result) st->st_uid = st->st_gid = record("owner", st->st_ino, 0);
+    if (!result)
+    {
+        st->st_uid = st->st_gid = record("owner", st->st_ino, 0);
+    }
     return result;
 }
-int host_stat(const char *path, struct stat *st) { return owned(stat(in(path), st), st); }
-int host_lstat(const char *path, struct stat *st) { return owned(lstat(in(path), st), st); }
 
-int host_execve(const char *path, char *const arguments[], char *const environment[])
+int host_stat(const char* path, struct stat* st)
+{
+    return owned(stat(in(path), st), st);
+}
+
+int host_lstat(const char* path, struct stat* st)
+{
+    return owned(lstat(in(path), st), st);
+}
+
+int host_execve(const char* path, char* const arguments[], char* const environment[])
 {
     return execve(in(path), arguments, environment);
 }
 
 int host_setresuid(uid_t r, uid_t e, uid_t s)
 {
-    if (r != e || e != s) { errno = EINVAL; return -1; }
+    if (r != e || e != s)
+    {
+        errno = EINVAL;
+        return -1;
+    }
     record("uid", (uint64_t)getpid(), &r);
     return 0;
 }
+
 int host_setresgid(gid_t r, gid_t e, gid_t s)
 {
-    if (r != e || e != s) { errno = EINVAL; return -1; }
+    if (r != e || e != s)
+    {
+        errno = EINVAL;
+        return -1;
+    }
     record("gid", (uint64_t)getpid(), &r);
     return 0;
 }
-int host_getresuid(uid_t *r, uid_t *e, uid_t *s) { *r = *e = *s = record("uid", (uint64_t)getpid(), 0); return 0; }
-int host_getresgid(gid_t *r, gid_t *e, gid_t *s) { *r = *e = *s = record("gid", (uint64_t)getpid(), 0); return 0; }
-ssize_t host_getdents64(int fd, void *buffer, size_t size) { return syscall(SYS_getdents64, fd, buffer, size); }
+
+int host_getresuid(uid_t* r, uid_t* e, uid_t* s)
+{
+    *r = *e = *s = record("uid", (uint64_t)getpid(), 0);
+    return 0;
+}
+
+int host_getresgid(gid_t* r, gid_t* e, gid_t* s)
+{
+    *r = *e = *s = record("gid", (uint64_t)getpid(), 0);
+    return 0;
+}
+
+ssize_t host_getdents64(int fd, void* buffer, size_t size)
+{
+    return syscall(SYS_getdents64, fd, buffer, size);
+}
 
 /* okcrt's sockets */
 
-static struct sockaddr_un host_address(const struct ok_sockaddr_un *a)
+static struct sockaddr_un host_address(const struct ok_sockaddr_un* a)
 {
     struct sockaddr_un h = {.sun_family = AF_UNIX};
     snprintf(h.sun_path, sizeof(h.sun_path), "%s", in(a->path));
     return h;
 }
+
 int ok_socket(int domain, int type, int protocol)
 {
     (void)domain;
-    return socket(AF_UNIX, SOCK_STREAM | (type & OK_SOCK_NONBLOCK ? SOCK_NONBLOCK : 0) |
-                  (type & OK_SOCK_CLOEXEC ? SOCK_CLOEXEC : 0), protocol);
+    return socket(
+        AF_UNIX,
+        SOCK_STREAM | (type & OK_SOCK_NONBLOCK ? SOCK_NONBLOCK : 0) | (type & OK_SOCK_CLOEXEC ? SOCK_CLOEXEC : 0),
+        protocol
+    );
 }
-int ok_bind(int fd, const struct ok_sockaddr_un *a, ok_socklen_t length)
+
+int ok_bind(int fd, const struct ok_sockaddr_un* a, ok_socklen_t length)
 {
     struct sockaddr_un h = host_address(a);
     (void)length;
-    return bind(fd, (struct sockaddr *)&h, sizeof(h));
+    return bind(fd, (struct sockaddr*)&h, sizeof(h));
 }
-int ok_listen(int fd, int backlog) { return listen(fd, backlog); }
-int ok_connect(int fd, const struct ok_sockaddr_un *a, ok_socklen_t length)
+
+int ok_listen(int fd, int backlog)
+{
+    return listen(fd, backlog);
+}
+
+int ok_connect(int fd, const struct ok_sockaddr_un* a, ok_socklen_t length)
 {
     struct sockaddr_un h = host_address(a);
     (void)length;
-    return connect(fd, (struct sockaddr *)&h, sizeof(h));
+    return connect(fd, (struct sockaddr*)&h, sizeof(h));
 }
-int ok_accept4(int fd, struct ok_sockaddr_un *a, ok_socklen_t *length, int flags)
+
+int ok_accept4(int fd, struct ok_sockaddr_un* a, ok_socklen_t* length, int flags)
 {
-    (void)a; (void)length; (void)flags;
+    (void)a;
+    (void)length;
+    (void)flags;
     return accept4(fd, 0, 0, SOCK_NONBLOCK | SOCK_CLOEXEC);
 }
-int ok_getsockopt(int fd, int level, int option, void *value, ok_socklen_t *length)
+
+int ok_getsockopt(int fd, int level, int option, void* value, ok_socklen_t* length)
 {
     struct ucred peer;
     socklen_t size = sizeof(peer);
-    (void)level; (void)option;
-    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0) return -1;
+    (void)level;
+    (void)option;
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &peer, &size) < 0)
+    {
+        return -1;
+    }
     struct ok_ucred out = {.pid = peer.pid, .uid = record("uid", (uint64_t)peer.pid, 0)};
     out.gid = out.uid;
     memcpy(value, &out, sizeof(out));
     *length = sizeof(out);
     return 0;
 }
-ssize_t ok_sendmsg(int fd, const struct ok_msghdr *m, int flags)
+
+ssize_t ok_sendmsg(int fd, const struct ok_msghdr* m, int flags)
 {
-    const struct ok_iovec *v = (const struct ok_iovec *)m->vectors;
+    const struct ok_iovec* v = (const struct ok_iovec*)m->vectors;
     (void)flags;
-    return send(fd, (const void *)v->base, v->length, MSG_DONTWAIT | MSG_NOSIGNAL);
+    return send(fd, (const void*)v->base, v->length, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
-ssize_t ok_recvmsg(int fd, struct ok_msghdr *m, int flags)
+
+ssize_t ok_recvmsg(int fd, struct ok_msghdr* m, int flags)
 {
-    const struct ok_iovec *v = (const struct ok_iovec *)m->vectors;
+    const struct ok_iovec* v = (const struct ok_iovec*)m->vectors;
     (void)flags;
     m->flags = 0;
     m->control_length = 0;
-    return recv(fd, (void *)v->base, v->length, MSG_DONTWAIT);
+    return recv(fd, (void*)v->base, v->length, MSG_DONTWAIT);
 }
 
 /* PID1: records the request and answers what the test put there. */
-int nc_exchange(const char *request, size_t size, struct nc_buffer *reply)
+int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
 {
     char path[256], answer[32] = "0";
     snprintf(path, sizeof(path), "%s/power", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
-    if (fd < 0 || write(fd, request, size) != (ssize_t)size) return -1;
+    if (fd < 0 || write(fd, request, size) != (ssize_t)size)
+    {
+        return -1;
+    }
     close(fd);
     snprintf(path, sizeof(path), "%s/power-answer", base());
     fd = open(path, O_RDONLY);
-    if (fd >= 0) { (void)!read(fd, answer, sizeof(answer) - 1); close(fd); }
+    if (fd >= 0)
+    {
+        (void)!read(fd, answer, sizeof(answer) - 1);
+        close(fd);
+    }
     errno = EIO;
-    if (!strcmp(answer, "no-poweroff")) {
-        if (!memmem(request, size, "POWEROFF", 8)) return 0;
+    if (!strcmp(answer, "no-poweroff"))
+    {
+        if (!memmem(request, size, "POWEROFF", 8))
+        {
+            return 0;
+        }
         nc_text(reply, NC_PREFIX "ERROR code=unsupported\nEND\n");
         return 1;
     }
@@ -175,40 +281,70 @@ int nc_exchange(const char *request, size_t size, struct nc_buffer *reply)
 /* Account stand-ins: ada (administrator, "hi"), bob (uid 1000, "yo"). The
  * verifier is the password itself; test_account_store.py covers the stores
  * and test_native_accounts.py PBKDF2. */
-int ok_account_lock(struct ok_account_lock *lock, uint32_t timeout_ms) { (void)timeout_ms; lock->directory = 1; return 0; }
-void ok_account_unlock(struct ok_account_lock *lock) { lock->directory = -1; }
+int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
+{
+    (void)timeout_ms;
+    lock->directory = 1;
+    return 0;
+}
 
-static void keep(unsigned char out[OK_PASSWORD_VERIFIER_BYTES], const char *text)
+void ok_account_unlock(struct ok_account_lock* lock)
+{
+    lock->directory = -1;
+}
+
+static void keep(unsigned char out[OK_PASSWORD_VERIFIER_BYTES], const char* text)
 {
     memset(out, 0, OK_PASSWORD_VERIFIER_BYTES);
     memcpy(out, text, strlen(text));
 }
 
-int ok_account_store_open(struct ok_account_store *store)
+int ok_account_store_open(struct ok_account_store* store)
 {
     char path[256];
     memset(store, 0, sizeof(*store));
     snprintf(path, sizeof(path), "%s/account", base());
     int fd = open(path, O_RDONLY);
-    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    if (fd < 0)
+    {
+        return errno == ENOENT ? 0 : -1;
+    }
     int whole = read(fd, &store->account, sizeof(store->account)) == (ssize_t)sizeof(store->account);
     close(fd);
     return whole ? 0 : -1;
 }
-int ok_account_store_commit(struct ok_account_store *store, const struct ok_account *next)
+
+int ok_account_store_commit(struct ok_account_store* store, const struct ok_account* next)
 {
     char path[256];
-    if (next->state != store->account.state + 1) return -1; /* unconfigured, pending, active */
+    if (next->state != store->account.state + 1)
+    {
+        return -1; /* unconfigured, pending, active */
+    }
     snprintf(path, sizeof(path), "%s/account", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-    if (fd < 0 || write(fd, next, sizeof(*next)) != (ssize_t)sizeof(*next)) return -1;
+    if (fd < 0 || write(fd, next, sizeof(*next)) != (ssize_t)sizeof(*next))
+    {
+        return -1;
+    }
     close(fd);
     store->account = *next;
     return 0;
 }
-int ok_account_store_recover(struct ok_account_store *store) { (void)store; return -1; }
-int ok_account_store_close(struct ok_account_store *store) { store->directory = -1; return 0; }
-int ok_users_store_open(struct ok_users_store *store, const char *administrator)
+
+int ok_account_store_recover(struct ok_account_store* store)
+{
+    (void)store;
+    return -1;
+}
+
+int ok_account_store_close(struct ok_account_store* store)
+{
+    store->directory = -1;
+    return 0;
+}
+
+int ok_users_store_open(struct ok_users_store* store, const char* administrator)
 {
     (void)administrator;
     memset(store, 0, sizeof(*store));
@@ -219,48 +355,103 @@ int ok_users_store_open(struct ok_users_store *store, const char *administrator)
     store->observed = store->users;
     return 0;
 }
-int ok_users_store_recover(struct ok_users_store *store) { (void)store; return -1; }
-int ok_users_store_close(struct ok_users_store *store) { store->directory = -1; return 0; }
-int ok_users_find(const struct ok_users *users, const char *name, size_t size)
+
+int ok_users_store_recover(struct ok_users_store* store)
+{
+    (void)store;
+    return -1;
+}
+
+int ok_users_store_close(struct ok_users_store* store)
+{
+    store->directory = -1;
+    return 0;
+}
+
+int ok_users_find(const struct ok_users* users, const char* name, size_t size)
 {
     return size == strlen(users->entries[0].name) && !memcmp(name, users->entries[0].name, size) ? 0 : -1;
 }
-int ok_account_name_valid(const char *name, size_t size) { (void)name; return size > 0; }
-int ok_login_home_prepare(const struct ok_user *user) { (void)user; return -1; }
-int ok_login_home_enter(const char *name, uint32_t uid, uint32_t gid)
+
+int ok_account_name_valid(const char* name, size_t size)
+{
+    (void)name;
+    return size > 0;
+}
+
+int ok_login_home_prepare(const struct ok_user* user)
+{
+    (void)user;
+    return -1;
+}
+
+int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)
 {
     char path[64];
     snprintf(path, sizeof(path), "/home/%s", name);
     return host_setresgid(gid, gid, gid) || host_setresuid(uid, uid, uid) || host_chdir(path) ? -1 : 0;
 }
+
 /* With `linger` present a child that is done takes its time to be gone, as on
    a loaded guest: whoever waits for the exit instead of the result shows. */
 _Noreturn void host_exit(int status)
 {
     char path[512];
     snprintf(path, sizeof(path), "%s/linger", base());
-    if (status == 0 && access(path, F_OK) == 0) usleep(500000);
+    if (status == 0 && access(path, F_OK) == 0)
+    {
+        usleep(500000);
+    }
     _Exit(status);
 }
+
 /* A check takes a while, as PBKDF2 does; "crash" ends the worker mid-way. */
-int ok_password_derive(const void *password, size_t size, const unsigned char salt[OK_PASSWORD_SALT_BYTES],
-                       unsigned char result[OK_PASSWORD_VERIFIER_BYTES])
+int ok_password_derive(
+    const void* password,
+    size_t size,
+    const unsigned char salt[OK_PASSWORD_SALT_BYTES],
+    unsigned char result[OK_PASSWORD_VERIFIER_BYTES]
+)
 {
     (void)salt;
     usleep(300000);
-    if (size == 5 && !memcmp(password, "crash", 5)) kill(getpid(), SIGKILL);
+    if (size == 5 && !memcmp(password, "crash", 5))
+    {
+        kill(getpid(), SIGKILL);
+    }
     memset(result, 0, OK_PASSWORD_VERIFIER_BYTES);
     memcpy(result, password, size < OK_PASSWORD_VERIFIER_BYTES ? size : OK_PASSWORD_VERIFIER_BYTES);
     return 0;
 }
-int ok_password_verify(const void *password, size_t size, const unsigned char salt[OK_PASSWORD_SALT_BYTES],
-                       const unsigned char expected[OK_PASSWORD_VERIFIER_BYTES])
+
+int ok_password_verify(
+    const void* password,
+    size_t size,
+    const unsigned char salt[OK_PASSWORD_SALT_BYTES],
+    const unsigned char expected[OK_PASSWORD_VERIFIER_BYTES]
+)
 {
     unsigned char derived[OK_PASSWORD_VERIFIER_BYTES];
     ok_password_derive(password, size, salt, derived);
     return !memcmp(derived, expected, sizeof(derived));
 }
-void ok_password_clear(void *memory, size_t size) { explicit_bzero(memory, size); }
 
-long ok_syscall1(long number, long value) { return number == OK_SYS_UMASK ? (long)umask((mode_t)value) : -ENOSYS; }
-long ok_syscall_ret(long result) { if (result < 0) { errno = (int)-result; return -1; } return result; }
+void ok_password_clear(void* memory, size_t size)
+{
+    explicit_bzero(memory, size);
+}
+
+long ok_syscall1(long number, long value)
+{
+    return number == OK_SYS_UMASK ? (long)umask((mode_t)value) : -ENOSYS;
+}
+
+long ok_syscall_ret(long result)
+{
+    if (result < 0)
+    {
+        errno = (int)-result;
+        return -1;
+    }
+    return result;
+}

@@ -11,39 +11,46 @@
 
 #include "gui.h"
 
-enum { PREFS_LOCALE_AUTO, PREFS_LOCALE_ZH, PREFS_LOCALE_EN };
+enum
+{
+    PREFS_LOCALE_AUTO,
+    PREFS_LOCALE_ZH,
+    PREFS_LOCALE_EN
+};
 
-typedef struct prefs_io {
+typedef struct prefs_io
+{
     /* 0 or an errno value. */
-    int (*save)(void *context, int plain, int locale_mode, int wallpaper);
-    void *context;
+    int (*save)(void* context, int plain, int locale_mode, int wallpaper);
+    void* context;
 } prefs_io;
 
-typedef struct prefs_app {
+typedef struct prefs_app
+{
     gui_ui ui;
-    gui_fontset *fonts;
-    gui_chrome *chrome;
+    gui_fontset* fonts;
+    gui_chrome* chrome;
     prefs_io io;
     int width, height;
     gui_widget *names, *language, *wallpaper, *done, *status;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
-    int chinese; /* the window's own language, fixed when it opens */
+    int chinese;                                    /* the window's own language, fixed when it opens */
     /* The window title in each style (fun, plain); empty: no retitle. */
     char titles[2][128];
     int retitled; /* the style changed the title: the caller retitles the window */
 } prefs_app;
 
-int prefs_init(prefs_app *app, gui_fontset *fonts, gui_chrome *chrome, const prefs_io *io, int width, int height);
-void prefs_free(prefs_app *app);
+int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height);
+void prefs_free(prefs_app* app);
 /* The stored choice, shown without saving. */
-void prefs_set(prefs_app *app, int plain, int locale_mode, int wallpaper);
+void prefs_set(prefs_app* app, int plain, int locale_mode, int wallpaper);
 /* The window's title with fun and with plain names; the chrome shows the
  * one of the current style. */
-void prefs_titles(prefs_app *app, const char *fun, const char *plain);
+void prefs_titles(prefs_app* app, const char* fun, const char* plain);
 /* The title of the current style, or NULL without prefs_titles. */
-const char *prefs_title(const prefs_app *app);
-void prefs_key(prefs_app *app, const gui_key *key);
-void prefs_pointer_button(prefs_app *app, int x, int y, unsigned button, int pressed);
-void prefs_draw(prefs_app *app, gui_canvas *canvas);
+const char* prefs_title(const prefs_app* app);
+void prefs_key(prefs_app* app, const gui_key* key);
+void prefs_pointer_button(prefs_app* app, int x, int y, unsigned button, int pressed);
+void prefs_draw(prefs_app* app, gui_canvas* canvas);
 
 #endif

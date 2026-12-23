@@ -1,14 +1,24 @@
+#include "../chmod_fixture.h"
+
 #include <errno.h>
 #include <fcntl.h>
-#include <stdint.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include "../chmod_fixture.h"
 
-#define CHECK(x) do { if (!(x)) { printf("LINUX_CHMOD_NATIVE_FAIL line=%d errno=%d\n", __LINE__, errno); return 1; } } while (0)
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define CHECK(x)                                                                                                       \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(x))                                                                                                      \
+        {                                                                                                              \
+            printf("LINUX_CHMOD_NATIVE_FAIL line=%d errno=%d\n", __LINE__, errno);                                     \
+            return 1;                                                                                                  \
+        }                                                                                                              \
+    } while (0)
 
 /* Native printf has no portable long-long conversion on the 32-bit profiles. */
 static void decimal64(char out[32], int64_t value)
@@ -16,9 +26,19 @@ static void decimal64(char out[32], int64_t value)
     char reverse[24];
     unsigned count = 0, offset = 0;
     uint64_t magnitude = value < 0 ? (uint64_t)(-(value + 1)) + 1 : (uint64_t)value;
-    do { reverse[count++] = (char)('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
-    if (value < 0) out[offset++] = '-';
-    while (count) out[offset++] = reverse[--count];
+    do
+    {
+        reverse[count++] = (char)('0' + magnitude % 10);
+        magnitude /= 10;
+    } while (magnitude);
+    if (value < 0)
+    {
+        out[offset++] = '-';
+    }
+    while (count)
+    {
+        out[offset++] = reverse[--count];
+    }
     out[offset] = 0;
 }
 
@@ -61,16 +81,15 @@ int main(void)
     CHECK(mkdir(CHMOD_CWD, 0700) == 0 && chdir(CHMOD_CWD) == 0);
     CHECK(rmdir(CHMOD_CWD) == 0);
     struct stat native;
-    CHECK(fstat(CHMOD_HELD_FD, &native) == 0 && native.st_nlink == 0 &&
-          native.st_size == (off_t)CHMOD_CONTENT_SIZE);
+    CHECK(fstat(CHMOD_HELD_FD, &native) == 0 && native.st_nlink == 0 && native.st_size == (off_t)CHMOD_CONTENT_SIZE);
     CHECK(fstat(CHMOD_DIR_FD, &native) == 0 && S_ISDIR(native.st_mode));
     CHECK(clock_gettime(CLOCK_REALTIME, &last) == 0 && last.tv_sec >= first.tv_sec);
     char lower[32], upper[32];
     decimal64(lower, first.tv_sec);
     decimal64(upper, last.tv_sec);
     puts("LINUX_CHMOD_NATIVE_PASS authority=uid1000 held-fd=10 renamed-dir-fd=11 cwd=detached");
-    char *argv[] = {"musl-linux-chmod", lower, upper, 0};
-    char *env[] = {"PATH=/bin", 0};
+    char* argv[] = {"musl-linux-chmod", lower, upper, 0};
+    char* env[] = {"PATH=/bin", 0};
     execve(CHMOD_PROBE, argv, env);
     CHECK(0);
 }

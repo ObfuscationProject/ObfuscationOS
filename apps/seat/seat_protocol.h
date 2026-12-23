@@ -26,6 +26,7 @@
  */
 
 #include <errno.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -48,29 +49,41 @@
 #define SP_NAME "seatd.sock"
 #define SP_LINE 96u
 
-enum sp_kind {
+enum sp_kind
+{
     SP_INVALID,
     /* requests */
-    SP_OPEN, SP_ACQUIRED, SP_ACQUIRE_FAILED, SP_DISABLED, SP_STATUS, SP_SWITCH, SP_REVOKE,
+    SP_OPEN,
+    SP_ACQUIRED,
+    SP_ACQUIRE_FAILED,
+    SP_DISABLED,
+    SP_STATUS,
+    SP_SWITCH,
+    SP_REVOKE,
     /* seatd messages */
-    SP_OPENED, SP_ENABLE, SP_DISABLE, SP_OK, SP_ERROR,
+    SP_OPENED,
+    SP_ENABLE,
+    SP_DISABLE,
+    SP_OK,
+    SP_ERROR,
 };
 
-struct sp_message {
+struct sp_message
+{
     enum sp_kind kind;
     uint64_t id, grant, generation, error;
     char code[24];
 };
 
 /* Canonical unsigned decimal: no sign, padding or leading zero. */
-int sp_unsigned(const char *bytes, size_t size, uint64_t limit, uint64_t *value);
+int sp_unsigned(const char* bytes, size_t size, uint64_t limit, uint64_t* value);
 /* Find one complete line in bytes[0, size). Returns its length including the
  * LF, 0 when incomplete, -1 when malformed (oversized, NUL or control bytes). */
-int sp_line(const char *bytes, size_t size);
+int sp_line(const char* bytes, size_t size);
 /* Parse one complete line (with its LF). 0 on success, -1 malformed. */
-int sp_parse(const char *line, size_t size, struct sp_message *message);
+int sp_parse(const char* line, size_t size, struct sp_message* message);
 /* Encode into out[SP_LINE]; returns the length or 0 on overflow. */
-size_t sp_encode(const struct sp_message *message, char *out, size_t capacity);
-const char *sp_errno_code(int error);
+size_t sp_encode(const struct sp_message* message, char* out, size_t capacity);
+const char* sp_errno_code(int error);
 
 #endif

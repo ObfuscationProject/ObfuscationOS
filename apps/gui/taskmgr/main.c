@@ -21,62 +21,77 @@
  *   OK_TASKS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
-#include <dirent.h>
+#include "gui.h"
+#include "tasks.h"
+
 #include <errno.h>
 #include <fcntl.h>
-#include <pwd.h>
 #include <signal.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <dirent.h>
+#include <pwd.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
 
-#include "gui.h"
-#include "tasks.h"
-
-struct app {
+struct app
+{
     gui_chrome chrome;
     tasks_app tasks;
-    gui_window *window;
-    const char *proc;
+    gui_window* window;
+    const char* proc;
     unsigned events, drawn_events;
     char drawn[96];
     int drawn_focus;
-    struct {
+
+    struct
+    {
         unsigned uid;
         char name[TASKS_USER];
     } users[16];
+
     int user_count;
 };
 
-static int fail(const char *step)
+static int fail(const char* step)
 {
     gui_report("OK_TASKS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
 /* A whole /proc file, NUL-terminated; its length or -1. */
-static long read_text(const char *directory, const char *name, char *out, size_t capacity)
+static long read_text(const char* directory, const char* name, char* out, size_t capacity)
 {
     char path[320];
     if (snprintf(path, sizeof(path), "%s/%s", directory, name) >= (int)sizeof(path))
+    {
         return -1;
+    }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0)
+    {
         return -1;
+    }
     size_t used = 0;
-    while (used + 1 < capacity) {
+    while (used + 1 < capacity)
+    {
         ssize_t got = read(fd, out + used, capacity - 1 - used);
         if (got < 0 && errno == EINTR)
+        {
             continue;
-        if (got < 0) {
+        }
+        if (got < 0)
+        {
             close(fd);
             return -1;
         }
         if (got == 0)
+        {
             break;
+        }
         used += (size_t)got;
     }
     close(fd);
@@ -84,27 +99,34 @@ static long read_text(const char *directory, const char *name, char *out, size_t
     return (long)used;
 }
 
-static const char *user_name(struct app *app, unsigned uid)
+static const char* user_name(struct app* app, unsigned uid)
 {
     for (int index = 0; index < app->user_count; ++index)
+    {
         if (app->users[index].uid == uid)
+        {
             return app->users[index].name;
+        }
+    }
     const int at = app->user_count < 16 ? app->user_count++ : 15;
-    const struct passwd *entry = getpwuid(uid);
+    const struct passwd* entry = getpwuid(uid);
     app->users[at].uid = uid;
     snprintf(app->users[at].name, sizeof(app->users[at].name), "%u", uid);
     /* One word: the sample separates its fields with blanks. */
     if (entry && *entry->pw_name && !strpbrk(entry->pw_name, " \t\n"))
+    {
         snprintf(app->users[at].name, sizeof(app->users[at].name), "%s", entry->pw_name);
+    }
     return app->users[at].name;
 }
 
-struct text {
-    char *data;
+struct text
+{
+    char* data;
     size_t length, capacity;
 };
 
-static void put(struct text *text, const char *format, ...)
+static void put(struct text* text, const char* format, ...)
 {
     char line[256];
     va_list arguments;
@@ -112,14 +134,21 @@ static void put(struct text *text, const char *format, ...)
     int length = vsnprintf(line, sizeof(line), format, arguments);
     va_end(arguments);
     if (length < 0)
+    {
         return;
+    }
     if ((size_t)length >= sizeof(line))
+    {
         length = sizeof(line) - 1;
-    if (text->length + (size_t)length + 1 > text->capacity) {
+    }
+    if (text->length + (size_t)length + 1 > text->capacity)
+    {
         const size_t capacity = text->capacity ? 2 * text->capacity : 4096;
-        char *data = realloc(text->data, capacity);
+        char* data = realloc(text->data, capacity);
         if (!data)
+        {
             return; /* the row is left out */
+        }
         text->data = data;
         text->capacity = capacity;
     }
@@ -127,7 +156,7 @@ static void put(struct text *text, const char *format, ...)
     text->length += (size_t)length;
 }
 
-static void sample(struct app *app)
+static void sample(struct app* app)
 {
     static char data[16384];
     struct text text = {0};
@@ -135,17 +164,26 @@ static void sample(struct app *app)
     unsigned long total = 0, available = 0;
     double uptime = 0;
     if (read_text(app->proc, "stat", data, sizeof(data)) > 0)
+    {
         tasks_parse_cpu(data, &busy, &all);
+    }
     if (read_text(app->proc, "meminfo", data, sizeof(data)) > 0)
+    {
         tasks_parse_memory(data, &total, &available);
+    }
     if (read_text(app->proc, "uptime", data, sizeof(data)) > 0)
+    {
         uptime = strtod(data, NULL);
+    }
     put(&text, "T %llu %llu %llu %lu %lu\n", (unsigned long long)(uptime * 100 + 0.5), busy, all, total, available);
     const unsigned long page_kb = (unsigned long)sysconf(_SC_PAGESIZE) / 1024;
-    DIR *directory = opendir(app->proc);
-    for (struct dirent *entry; directory && (entry = readdir(directory));) {
+    DIR* directory = opendir(app->proc);
+    for (struct dirent* entry; directory && (entry = readdir(directory));)
+    {
         if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
+        {
             continue;
+        }
         char path[300];
         struct stat status;
         tasks_row row;
@@ -154,15 +192,30 @@ static void sample(struct app *app)
         const long length = read_text(app->proc, path, data, sizeof(data));
         snprintf(path, sizeof(path), "%.200s/%.32s", app->proc, entry->d_name);
         if (length <= 0 || stat(path, &status) || tasks_parse_stat(data, (size_t)length, page_kb, &row))
+        {
             continue;
+        }
         const int may = row.pid > 1 && kill((pid_t)row.pid, 0) == 0;
-        put(&text, "P %ld %ld %u %c %d %llu %llu %lu %s %s\n", row.pid, row.parent, (unsigned)status.st_uid, row.state,
-            may, row.start, row.ticks, row.resident_kb, user_name(app, status.st_uid), row.name);
+        put(&text,
+            "P %ld %ld %u %c %d %llu %llu %lu %s %s\n",
+            row.pid,
+            row.parent,
+            (unsigned)status.st_uid,
+            row.state,
+            may,
+            row.start,
+            row.ticks,
+            row.resident_kb,
+            user_name(app, status.st_uid),
+            row.name);
     }
     if (directory)
+    {
         closedir(directory);
-    char *hex = malloc(2 * text.length + 1);
-    if (!text.data || !hex) {
+    }
+    char* hex = malloc(2 * text.length + 1);
+    if (!text.data || !hex)
+    {
         free(text.data);
         free(hex);
         return;
@@ -175,9 +228,9 @@ static void sample(struct app *app)
     gui_window_redraw(app->window);
 }
 
-static int real_kill(void *context, long pid, unsigned long long start, int signal)
+static int real_kill(void* context, long pid, unsigned long long start, int signal)
 {
-    struct app *app = context;
+    struct app* app = context;
     char name[48], data[1024];
     tasks_row row;
     snprintf(name, sizeof(name), "%ld/stat", pid);
@@ -185,63 +238,82 @@ static int real_kill(void *context, long pid, unsigned long long start, int sign
     const long length = read_text(app->proc, name, data, sizeof(data));
     int error = 0;
     if (length <= 0 || tasks_parse_stat(data, (size_t)length, 1, &row) || row.start != start)
+    {
         error = ESRCH;
+    }
     else if (pid <= 1)
+    {
         error = EPERM;
+    }
     else if (kill((pid_t)pid, signal))
+    {
         error = errno;
+    }
     gui_report("OK_TASKS io=kill pid=%ld signal=%d result=%d\n", pid, signal, error);
     return error;
 }
 
-static void after_event(struct app *app)
+static void after_event(struct app* app)
 {
     if (app->tasks.quit)
+    {
         gui_window_quit(app->window, 0);
+    }
     else if (app->tasks.resample)
+    {
         sample(app);
+    }
     gui_window_redraw(app->window);
 }
 
-static void key(void *user, const gui_key *key_event)
+static void key(void* user, const gui_key* key_event)
 {
-    struct app *app = user;
-    gui_report("OK_TASKS ev=%u key=%u mods=%u pressed=%d\n", ++app->events, key_event->code, key_event->mods,
-               key_event->pressed);
+    struct app* app = user;
+    gui_report(
+        "OK_TASKS ev=%u key=%u mods=%u pressed=%d\n",
+        ++app->events,
+        key_event->code,
+        key_event->mods,
+        key_event->pressed
+    );
     tasks_key(&app->tasks, key_event);
     after_event(app);
 }
 
-static void focus(void *user, int focused)
+static void focus(void* user, int focused)
 {
-    struct app *app = user;
+    struct app* app = user;
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }
 
-static void pointer_button(void *user, int x, int y, uint32_t button, int pressed)
+static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
-    struct app *app = user;
+    struct app* app = user;
     gui_report("OK_TASKS ev=%u button=%u pressed=%d x=%d y=%d\n", ++app->events, button, pressed, x, y);
     if (button == 0x110u && pressed && gui_chrome_hit(app->tasks.width, x, y) == GUI_CHROME_MINIMIZE)
+    {
         gui_window_minimize(app->window);
+    }
     tasks_pointer_button(&app->tasks, x, y, button, pressed);
     after_event(app);
 }
 
-static void pointer_motion(void *user, int x, int y)
+static void pointer_motion(void* user, int x, int y)
 {
-    struct app *app = user;
+    struct app* app = user;
     if (app->tasks.ui.drag < 0)
+    {
         return;
+    }
     gui_report("OK_TASKS ev=%u motion x=%d y=%d\n", ++app->events, x, y);
     tasks_pointer_motion(&app->tasks, x, y);
     gui_window_redraw(app->window);
 }
 
-static void wheel(void *user, int x, int y, int steps)
+static void wheel(void* user, int x, int y, int steps)
 {
-    struct app *app = user;
+    struct app* app = user;
     gui_report("OK_TASKS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
     tasks_wheel(&app->tasks, x, y, steps);
     after_event(app);
@@ -249,98 +321,165 @@ static void wheel(void *user, int x, int y, int steps)
 
 /* An entry takes at most GUI_ENTRY_LIMIT bytes, so a longer paste is cut
  * before it is reported and replayed. */
-static void paste(void *user, const char *text, size_t length, int error)
+static void paste(void* user, const char* text, size_t length, int error)
 {
-    struct app *app = user;
+    struct app* app = user;
     if (error)
+    {
         return; /* nothing to paste: the field stays */
+    }
     if (length > GUI_ENTRY_LIMIT)
+    {
         length = GUI_ENTRY_LIMIT;
+    }
     static char hex[2 * GUI_ENTRY_LIMIT + 1];
     gui_hex(hex, text, length);
-    gui_report("OK_TASKS ev=%u paste=%s bytes=%lu fnv=0x%08x\n", ++app->events, length ? hex : "-",
-               (unsigned long)length, gui_fnv1a(text, length));
+    gui_report(
+        "OK_TASKS ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
+        ++app->events,
+        length ? hex : "-",
+        (unsigned long)length,
+        gui_fnv1a(text, length)
+    );
     tasks_paste(&app->tasks, text, length);
     after_event(app);
 }
 
-static void timer(void *user) { sample(user); }
-
-static void draw(void *user, gui_canvas *canvas)
+static void timer(void* user)
 {
-    struct app *app = user;
+    sample(user);
+}
+
+static void draw(void* user, gui_canvas* canvas)
+{
+    struct app* app = user;
     tasks_draw(&app->tasks, canvas);
     app->drawn_events = app->events;
     app->drawn_focus = app->chrome.focused;
-    snprintf(app->drawn, sizeof(app->drawn), "tasks=%d shown=%d selected=%ld step=%d", app->tasks.count,
-             app->tasks.shown_count, app->tasks.selected, (int)app->tasks.step);
+    snprintf(
+        app->drawn,
+        sizeof(app->drawn),
+        "tasks=%d shown=%d selected=%ld step=%d",
+        app->tasks.count,
+        app->tasks.shown_count,
+        app->tasks.selected,
+        (int)app->tasks.step
+    );
 }
 
-static void presented(void *user, unsigned frame, uint32_t digest)
+static void presented(void* user, unsigned frame, uint32_t digest)
 {
-    struct app *app = user;
-    gui_report("OK_TASKS frame=%u events=%u %s focus=%d digest=0x%08x\n", frame, app->drawn_events, app->drawn,
-               app->drawn_focus, digest);
+    struct app* app = user;
+    gui_report(
+        "OK_TASKS frame=%u events=%u %s focus=%d digest=0x%08x\n",
+        frame,
+        app->drawn_events,
+        app->drawn,
+        app->drawn_focus,
+        digest
+    );
 }
 
-static void close_request(void *user)
+static void close_request(void* user)
 {
-    struct app *app = user;
+    struct app* app = user;
     gui_window_quit(app->window, 0);
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     static struct app app;
     int width = 600, height = 420 + GUI_CONTENT_Y, size = 14, interval = 2000;
-    const char *font_dir = NULL;
+    const char* font_dir = NULL;
     app.proc = "/proc";
-    for (int index = 1; index < argc; ++index) {
-        if (!strcmp(argv[index], "--size") && index + 1 < argc) {
+    for (int index = 1; index < argc; ++index)
+    {
+        if (!strcmp(argv[index], "--size") && index + 1 < argc)
+        {
             if (sscanf(argv[++index], "%dx%d", &width, &height) != 2)
+            {
                 return 2;
-        } else if (!strcmp(argv[index], "--font-size") && index + 1 < argc) {
+            }
+        }
+        else if (!strcmp(argv[index], "--font-size") && index + 1 < argc)
+        {
             size = atoi(argv[++index]);
-        } else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc) {
+        }
+        else if (!strcmp(argv[index], "--font-dir") && index + 1 < argc)
+        {
             font_dir = argv[++index];
-        } else if (!strcmp(argv[index], "--interval") && index + 1 < argc) {
+        }
+        else if (!strcmp(argv[index], "--interval") && index + 1 < argc)
+        {
             interval = atoi(argv[++index]);
-        } else if (!strcmp(argv[index], "--proc") && index + 1 < argc) {
+        }
+        else if (!strcmp(argv[index], "--proc") && index + 1 < argc)
+        {
             app.proc = argv[++index];
-        } else {
-            fprintf(stderr, "usage: wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] "
-                            "[--proc DIR]\n");
+        }
+        else
+        {
+            fprintf(
+                stderr,
+                "usage: wltasks [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] "
+                "[--proc DIR]\n"
+            );
             return 2;
         }
     }
     if (interval < 100)
+    {
         interval = 100;
-    gui_fontset *fonts = gui_open_ui_fonts(font_dir, size);
-    const char *name = gui_display_name("tasks", "Task Manager");
+    }
+    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
+    const char* name = gui_display_name("tasks", "Task Manager");
     if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    {
         return fail("fonts");
+    }
     tasks_io io = {.kill = real_kill, .context = &app};
-    if (tasks_init(&app.tasks, fonts, &app.chrome, &io, width, height)) {
+    if (tasks_init(&app.tasks, fonts, &app.chrome, &io, width, height))
+    {
         errno = ENOMEM;
         return fail("init");
     }
-    gui_window_handlers handlers = {.draw = draw, .key = key, .pointer_button = pointer_button, .wheel = wheel,
-                                    .pointer_motion = pointer_motion, .presented = presented, .close = close_request,
-                                    .timer = timer, .focus = focus, .paste = paste};
+    gui_window_handlers handlers = {
+        .draw = draw,
+        .key = key,
+        .pointer_button = pointer_button,
+        .wheel = wheel,
+        .pointer_motion = pointer_motion,
+        .presented = presented,
+        .close = close_request,
+        .timer = timer,
+        .focus = focus,
+        .paste = paste
+    };
     app.window = gui_window_open(name, "org.obfuscationos.tasks", width, height, &handlers, &app);
     if (!app.window)
+    {
         return fail("window");
+    }
     app.tasks.ui.clipboard = gui_window_clipboard(app.window);
     char title[260];
     const size_t title_length = strlen(name) < 128 ? strlen(name) : 128;
     gui_hex(title, name, title_length);
-    gui_report("OK_TASKS ready window=%dx%d font=%d interval=%d language=%d title=%s\n", width, height, size, interval,
-               gui_names_locale() == GUI_LOCALE_ZH, title);
+    gui_report(
+        "OK_TASKS ready window=%dx%d font=%d interval=%d language=%d title=%s\n",
+        width,
+        height,
+        size,
+        interval,
+        gui_names_locale() == GUI_LOCALE_ZH,
+        title
+    );
     sample(&app);
     gui_window_set_timer(app.window, interval);
     int status = gui_window_run(app.window);
     if (status)
+    {
         fail("dispatch");
+    }
     gui_window_close(app.window);
     tasks_free(&app.tasks);
     gui_chrome_close(&app.chrome);

@@ -1,12 +1,13 @@
 /* okgui reports: marker lines for the harnesses (gui.h). */
 #include "gui.h"
 
+#include <unistd.h>
+
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <unistd.h>
 
-void gui_report(const char *format, ...)
+void gui_report(const char* format, ...)
 {
     static char line[32769];
     va_list arguments;
@@ -14,51 +15,68 @@ void gui_report(const char *format, ...)
     int length = vsnprintf(line, sizeof(line), format, arguments);
     va_end(arguments);
     if (length < 0)
+    {
         return;
-    if ((size_t)length >= sizeof(line)) {
+    }
+    if ((size_t)length >= sizeof(line))
+    {
         length = (int)sizeof(line) - 1;
         line[length - 1] = '\n';
     }
     size_t done = 0;
-    while (done < (size_t)length) {
+    while (done < (size_t)length)
+    {
         ssize_t wrote = write(1, line + done, (size_t)length - done);
         if (wrote <= 0)
+        {
             return;
+        }
         done += (size_t)wrote;
     }
 }
 
-void gui_hex(char *out, const void *data, size_t length)
+void gui_hex(char* out, const void* data, size_t length)
 {
     static const char digits[] = "0123456789abcdef";
-    const unsigned char *bytes = data;
-    for (size_t index = 0; index < length; ++index) {
+    const unsigned char* bytes = data;
+    for (size_t index = 0; index < length; ++index)
+    {
         out[2 * index] = digits[bytes[index] >> 4];
         out[2 * index + 1] = digits[bytes[index] & 15];
     }
     out[2 * length] = 0;
 }
 
-uint32_t gui_fnv1a(const void *data, size_t length)
+uint32_t gui_fnv1a(const void* data, size_t length)
 {
-    const unsigned char *bytes = data;
+    const unsigned char* bytes = data;
     uint32_t hash = 0x811c9dc5u;
-    for (size_t index = 0; index < length; ++index) {
+    for (size_t index = 0; index < length; ++index)
+    {
         hash ^= bytes[index];
         hash *= 0x01000193u;
     }
     return hash;
 }
 
-void gui_report_text(const char *marker, unsigned event, const gui_text_edit *edit)
+void gui_report_text(const char* marker, unsigned event, const gui_text_edit* edit)
 {
     char *preedit = malloc(2 * edit->preedit_length + 1), *commit = malloc(2 * edit->commit_length + 1);
-    if (preedit && commit) {
+    if (preedit && commit)
+    {
         gui_hex(preedit, edit->preedit, edit->preedit_length);
         gui_hex(commit, edit->commit, edit->commit_length);
-        gui_report("%s ev=%u text preedit=%s caret=%d,%d commit=%s delete=%u,%u\n", marker, event,
-                   *preedit ? preedit : "-", edit->begin, edit->end, *commit ? commit : "-", edit->before,
-                   edit->after);
+        gui_report(
+            "%s ev=%u text preedit=%s caret=%d,%d commit=%s delete=%u,%u\n",
+            marker,
+            event,
+            *preedit ? preedit : "-",
+            edit->begin,
+            edit->end,
+            *commit ? commit : "-",
+            edit->before,
+            edit->after
+        );
     }
     free(preedit);
     free(commit);

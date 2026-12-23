@@ -1,54 +1,92 @@
 /* Hosted actual-code checks of the seatd broker policy and wire protocol.
  * They never touch a kernel seat lease and are not guest evidence. */
-#include <assert.h>
-#include <errno.h>
-#include <stdio.h>
-#include <string.h>
 #include "../apps/seat/seat_broker.h"
 #include "../apps/seat/seat_protocol.h"
 
-static int has(const struct sb_actions *a, enum sb_action_kind kind, int slot)
+#include <errno.h>
+
+#include <assert.h>
+#include <stdio.h>
+#include <string.h>
+
+static int has(const struct sb_actions* a, enum sb_action_kind kind, int slot)
 {
     for (unsigned i = 0; i < a->count; ++i)
-        if (a->items[i].kind == kind && a->items[i].slot == slot) return 1;
+    {
+        if (a->items[i].kind == kind && a->items[i].slot == slot)
+        {
+            return 1;
+        }
+    }
     return 0;
 }
 
-static uint64_t grant_of(const struct sb_actions *a, enum sb_action_kind kind, int slot)
+static uint64_t grant_of(const struct sb_actions* a, enum sb_action_kind kind, int slot)
 {
     for (unsigned i = 0; i < a->count; ++i)
-        if (a->items[i].kind == kind && a->items[i].slot == slot) return a->items[i].grant;
+    {
+        if (a->items[i].kind == kind && a->items[i].slot == slot)
+        {
+            return a->items[i].grant;
+        }
+    }
     assert(!"missing action");
     return 0;
 }
 
 static void protocol(void)
 {
-    static const char *good[] = {
-        "OKSEAT1 OPEN\n", "OKSEAT1 ACQUIRED grant=1 generation=7\n", "OKSEAT1 ACQUIRE-FAILED grant=3 errno=16\n",
-        "OKSEAT1 DISABLED grant=18446744073709551615\n", "OKSEAT1 STATUS\n", "OKSEAT1 SWITCH id=4294967295\n",
-        "OKSEAT1 REVOKE\n", "OKSEAT1 OPENED id=1\n", "OKSEAT1 ENABLE grant=2\n", "OKSEAT1 DISABLE grant=2\n",
-        "OKSEAT1 OK\n", "OKSEAT1 ERROR code=no-client\n",
+    static const char* good[] = {
+        "OKSEAT1 OPEN\n",
+        "OKSEAT1 ACQUIRED grant=1 generation=7\n",
+        "OKSEAT1 ACQUIRE-FAILED grant=3 errno=16\n",
+        "OKSEAT1 DISABLED grant=18446744073709551615\n",
+        "OKSEAT1 STATUS\n",
+        "OKSEAT1 SWITCH id=4294967295\n",
+        "OKSEAT1 REVOKE\n",
+        "OKSEAT1 OPENED id=1\n",
+        "OKSEAT1 ENABLE grant=2\n",
+        "OKSEAT1 DISABLE grant=2\n",
+        "OKSEAT1 OK\n",
+        "OKSEAT1 ERROR code=no-client\n",
     };
-    static const char *bad[] = {
-        "OKSEAT1 OPEN", "OKSEAT1 OPEN \n", "OKSEAT1  OPEN\n", "OKSEAT2 OPEN\n", "okseat1 OPEN\n",
-        "OKSEAT1 OPEN extra\n", "OKSEAT1 ACQUIRED grant=1\n", "OKSEAT1 ACQUIRED grant=1 generation=0\n",
-        "OKSEAT1 ACQUIRED grant=01 generation=2\n", "OKSEAT1 ACQUIRED generation=2 grant=1\n",
-        "OKSEAT1 ACQUIRE-FAILED grant=1 errno=0\n", "OKSEAT1 ACQUIRE-FAILED grant=1 errno=4096\n",
-        "OKSEAT1 DISABLED grant=0\n", "OKSEAT1 DISABLED grant=18446744073709551616\n",
-        "OKSEAT1 SWITCH id=0\n", "OKSEAT1 SWITCH id=4294967296\n", "OKSEAT1 SWITCH id=-1\n",
-        "OKSEAT1 SWITCH id=1 \n", "OKSEAT1 ERROR code=\n", "OKSEAT1 ERROR code=Bad\n",
-        "OKSEAT1 ERROR code=abcdefghijklmnopqrstuvwxyz\n", "OKSEAT1 OPEN\r\n", "OKSEAT1 UNKNOWN\n",
+    static const char* bad[] = {
+        "OKSEAT1 OPEN",
+        "OKSEAT1 OPEN \n",
+        "OKSEAT1  OPEN\n",
+        "OKSEAT2 OPEN\n",
+        "okseat1 OPEN\n",
+        "OKSEAT1 OPEN extra\n",
+        "OKSEAT1 ACQUIRED grant=1\n",
+        "OKSEAT1 ACQUIRED grant=1 generation=0\n",
+        "OKSEAT1 ACQUIRED grant=01 generation=2\n",
+        "OKSEAT1 ACQUIRED generation=2 grant=1\n",
+        "OKSEAT1 ACQUIRE-FAILED grant=1 errno=0\n",
+        "OKSEAT1 ACQUIRE-FAILED grant=1 errno=4096\n",
+        "OKSEAT1 DISABLED grant=0\n",
+        "OKSEAT1 DISABLED grant=18446744073709551616\n",
+        "OKSEAT1 SWITCH id=0\n",
+        "OKSEAT1 SWITCH id=4294967296\n",
+        "OKSEAT1 SWITCH id=-1\n",
+        "OKSEAT1 SWITCH id=1 \n",
+        "OKSEAT1 ERROR code=\n",
+        "OKSEAT1 ERROR code=Bad\n",
+        "OKSEAT1 ERROR code=abcdefghijklmnopqrstuvwxyz\n",
+        "OKSEAT1 OPEN\r\n",
+        "OKSEAT1 UNKNOWN\n",
     };
     struct sp_message m;
     char out[SP_LINE + 1];
-    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); ++i) {
+    for (size_t i = 0; i < sizeof(good) / sizeof(good[0]); ++i)
+    {
         assert(sp_parse(good[i], strlen(good[i]), &m) == 0);
         size_t size = sp_encode(&m, out, sizeof(out));
         assert(size == strlen(good[i]) && !memcmp(out, good[i], size)); /* canonical round trip */
     }
     for (size_t i = 0; i < sizeof(bad) / sizeof(bad[0]); ++i)
+    {
         assert(sp_parse(bad[i], strlen(bad[i]), &m) < 0);
+    }
     /* Framing: incomplete, complete, oversized, control bytes. */
     assert(sp_line("OKSEAT1 OP", 10) == 0);
     assert(sp_line("OKSEAT1 OPEN\nX", 14) == 13);
@@ -152,7 +190,10 @@ static void departures(void)
     assert(has(&a, SB_SEND_ENABLE, three));
     /* Table limit. */
     sb_init(&b);
-    for (int i = 0; i < SB_CLIENTS; ++i) assert(sb_open(&b, 100 + i, 0, 0, 0, &a) >= 0);
+    for (int i = 0; i < SB_CLIENTS; ++i)
+    {
+        assert(sb_open(&b, 100 + i, 0, 0, 0, &a) >= 0);
+    }
     assert(sb_open(&b, 999, 0, 0, 0, &a) < 0 && errno == EBUSY);
     assert(sb_open(&b, 0, 0, 0, 0, &a) < 0);
     /* Failed ACQUIRE is recorded, not treated as a lease. */

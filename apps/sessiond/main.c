@@ -43,15 +43,17 @@
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
 #include "sessiond.h"
+
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
-#include <stdio.h>
-#include <string.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
+
+#include <stdio.h>
+#include <string.h>
 
 #ifndef SIGPIPE
 #define SIGPIPE 13
@@ -64,24 +66,37 @@
 #define SESSIOND_COMPOSITOR_MS 30000
 #endif
 
-enum {
-    REQUEST_MS = 5000,        /* a client's whole request line */
-    SEAT_MS = 1000,           /* seatd's answers for ACTIVATE */
+enum
+{
+    REQUEST_MS = 5000, /* a client's whole request line */
+    SEAT_MS = 1000,    /* seatd's answers for ACTIVATE */
     TICK_MS = 100,
-    CLIENTS = 12, CLIENTS_PER_USER = 5,
+    CLIENTS = 12,
+    CLIENTS_PER_USER = 5,
     COMPOSITOR_MS = SESSIOND_COMPOSITOR_MS, /* one answer; LOCK waits for a software-rendered frame */
     RECONNECT_MS = 250,
-    READY_MS = 30000,         /* first surface of a session, then the greeter goes anyway */
-    BACKOFF_MS = 250, BACKOFF_CAP_MS = 8000, STABLE_MS = 10000,
+    READY_MS = 30000, /* first surface of a session, then the greeter goes anyway */
+    BACKOFF_MS = 250,
+    BACKOFF_CAP_MS = 8000,
+    STABLE_MS = 10000,
     IDLE_LOCK_S = 600,
     QUEUE = 8,
     POWER_TRIES = 5
 };
 
-enum waiting { READING, WAIT_WORKER, WAIT_START, WAIT_LOCK, WAIT_UNLOCK, WATCHING };
+enum waiting
+{
+    READING,
+    WAIT_WORKER,
+    WAIT_START,
+    WAIT_LOCK,
+    WAIT_UNLOCK,
+    WATCHING
+};
 
-struct client {
-    int fd;                   /* -1: free */
+struct client
+{
+    int fd; /* -1: free */
     uint32_t uid;
     enum waiting state;
     uint64_t deadline;
@@ -92,68 +107,93 @@ struct client {
 static struct ss_table table;
 static struct client clients[CLIENTS];
 static uint64_t now;
-static int accounts_ready;    /* an administrator exists: that never changes back */
+static int accounts_ready; /* an administrator exists: that never changes back */
 
 /* The one account check, for the one client that waits for it. It runs while
    its result pipe is open, a refusal's delay included. The child still has to
    exit after its verdict was read and answered; that is no check any more, so
    whoever retypes a password at once is not told `busy`. */
-static struct {
-    int fd;                   /* -1: idle */
+static struct
+{
+    int fd; /* -1: idle */
     enum ss_kind kind;
-    uint32_t id;              /* UNLOCK: the session */
+    uint32_t id; /* UNLOCK: the session */
 } worker = {.fd = -1};
 
-static struct {
-    int fd;                   /* -1: not connected */
-    pid_t pid;                /* the compositor last connected to, until it is known dead */
+static struct
+{
+    int fd;    /* -1: not connected */
+    pid_t pid; /* the compositor last connected to, until it is known dead */
     uint64_t retry;
     size_t used;
     char buffer[2 * CP_LINE];
-    struct { enum cp_request request; uint32_t id; uint64_t deadline; } queue[QUEUE];
+
+    struct
+    {
+        enum cp_request request;
+        uint32_t id;
+        uint64_t deadline;
+    } queue[QUEUE];
+
     unsigned count;
 } control = {.fd = -1};
 
 /* An authenticated user whose session waits for its socket. */
-static struct { uint32_t id, uid, gid; char name[SS_NAME]; } login;
+static struct
+{
+    uint32_t id, uid, gid;
+    char name[SS_NAME];
+} login;
 
-static struct {
-    int mapped;               /* the compositor reported the first surface */
+static struct
+{
+    int mapped; /* the compositor reported the first surface */
     uint64_t mapped_by;
-    int closed;               /* END was answered, or there is no compositor to ask */
+    int closed; /* END was answered, or there is no compositor to ask */
     int leader_alive;
     struct pr_kill kill;
 } graphical;
 
-static struct {
-    pid_t pid;                /* 0: not running */
-    int lock;                 /* its mode */
-    uint32_t id;              /* the locked session */
-    int asked;                /* GREETER is on its way */
+static struct
+{
+    pid_t pid;   /* 0: not running */
+    int lock;    /* its mode */
+    uint32_t id; /* the locked session */
+    int asked;   /* GREETER is on its way */
     uint64_t started, next;
     unsigned backoff;
     struct pr_kill kill;
 } greeter;
 
-static struct { pid_t pid; int fd; } guard = {.fd = -1};
-static struct { enum nc_operation operation; unsigned tries; uint64_t next; } power;
+static struct
+{
+    pid_t pid;
+    int fd;
+} guard = {.fd = -1};
+
+static struct
+{
+    enum nc_operation operation;
+    unsigned tries;
+    uint64_t next;
+} power;
 
 /* Records */
 
-static void emit(struct text_line *t)
+static void emit(struct text_line* t)
 {
     text_add(t, "\n");
     text_emit(STDOUT_FILENO, t);
 }
 
-static void event_begin(struct text_line *t, const char *name)
+static void event_begin(struct text_line* t, const char* name)
 {
     text_reset(t);
     text_add(t, "OK_SESSIOND event=");
     text_add(t, name);
 }
 
-static void event_id(const char *name, uint32_t id)
+static void event_id(const char* name, uint32_t id)
 {
     struct text_line t;
     event_begin(&t, name);
@@ -163,53 +203,83 @@ static void event_id(const char *name, uint32_t id)
 
 /* Clients */
 
-static void drop(struct client *c)
+static void drop(struct client* c)
 {
-    if (c->fd >= 0) close(c->fd);
+    if (c->fd >= 0)
+    {
+        close(c->fd);
+    }
     ok_password_clear(c->buffer, sizeof(c->buffer));
     memset(c, 0, sizeof(*c));
     c->fd = -1;
 }
 
 /* A client that does not take its few short lines loses the connection. */
-static int send_line(struct client *c, const char *line, size_t size)
+static int send_line(struct client* c, const char* line, size_t size)
 {
     return st_send(c->fd, line, size) == (ssize_t)size ? 0 : -1;
 }
 
-static void answer(struct client *c, enum ss_kind kind, uint32_t id, const char *code)
+static void answer(struct client* c, enum ss_kind kind, uint32_t id, const char* code)
 {
     struct ss_message m = {.kind = kind, .id = id};
     char line[SS_LINE + 1];
-    if (code) memcpy(m.text, code, strlen(code) + 1);
+    if (code)
+    {
+        memcpy(m.text, code, strlen(code) + 1);
+    }
     size_t size = ss_encode(&m, line, sizeof(line));
-    if (size) (void)send_line(c, line, size);
+    if (size)
+    {
+        (void)send_line(c, line, size);
+    }
     drop(c);
 }
 
-static void refuse(struct client *c, const char *code) { answer(c, SS_ERROR, 0, code); }
+static void refuse(struct client* c, const char* code)
+{
+    answer(c, SS_ERROR, 0, code);
+}
 
 /* Answer everyone who waits in this state. */
-static void answer_waiting(enum waiting state, enum ss_kind kind, uint32_t id, const char *code)
+static void answer_waiting(enum waiting state, enum ss_kind kind, uint32_t id, const char* code)
 {
     for (unsigned i = 0; i < CLIENTS; ++i)
-        if (clients[i].fd >= 0 && clients[i].state == state) answer(&clients[i], kind, id, code);
+    {
+        if (clients[i].fd >= 0 && clients[i].state == state)
+        {
+            answer(&clients[i], kind, id, code);
+        }
+    }
 }
 
 /* EVENT lines: root and the greeter see all sessions, a user their own. */
-static void announce(const char *name, const struct ss_session *s)
+static void announce(const char* name, const struct ss_session* s)
 {
     struct text_line t;
     text_reset(&t);
     text_add(&t, "OKSESS1 EVENT ");
     text_add(&t, name);
-    if (s) text_kv(&t, "id", s->id);
+    if (s)
+    {
+        text_kv(&t, "id", s->id);
+    }
     text_add(&t, "\n");
-    for (unsigned i = 0; i < CLIENTS; ++i) {
-        struct client *c = &clients[i];
-        if (c->fd < 0 || c->state != WATCHING) continue;
-        if (s && c->uid && c->uid != OK_SYSTEM_GREETER_UID && c->uid != s->uid) continue;
-        if (send_line(c, t.bytes, t.size) < 0) drop(c);
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        struct client* c = &clients[i];
+        if (c->fd < 0 || c->state != WATCHING)
+        {
+            continue;
+        }
+        if (s && c->uid && c->uid != OK_SYSTEM_GREETER_UID && c->uid != s->uid)
+        {
+            continue;
+        }
+        if (send_line(c, t.bytes, t.size) < 0)
+        {
+            drop(c);
+        }
     }
 }
 
@@ -218,24 +288,36 @@ static void announce(const char *name, const struct ss_session *s)
 static int guard_start(void)
 {
     guard.fd = pr_guard_start(&guard.pid);
-    if (guard.fd < 0) return -1;
-    struct ss_session *s = ss_find_graphical(&table);
-    if (s) pr_guard_record(guard.fd, s->sid, 1);
-    if (greeter.pid) pr_guard_record(guard.fd, greeter.pid, 1);
+    if (guard.fd < 0)
+    {
+        return -1;
+    }
+    struct ss_session* s = ss_find_graphical(&table);
+    if (s)
+    {
+        pr_guard_record(guard.fd, s->sid, 1);
+    }
+    if (greeter.pid)
+    {
+        pr_guard_record(guard.fd, greeter.pid, 1);
+    }
     return 0;
 }
 
 /* The compositor */
 
-static const char *request_name(enum cp_request request)
+static const char* request_name(enum cp_request request)
 {
-    static const char *const names[] = {"greeter", "start", "lock", "unlock", "end", "status"};
+    static const char* const names[] = {"greeter", "start", "lock", "unlock", "end", "status"};
     return names[request];
 }
 
 static void control_close(void)
 {
-    if (control.fd >= 0) close(control.fd);
+    if (control.fd >= 0)
+    {
+        close(control.fd);
+    }
     control.fd = -1;
     control.used = 0;
     control.count = 0;
@@ -247,8 +329,12 @@ static int control_send(enum cp_request request, uint32_t id, uint32_t uid)
 {
     char line[CP_LINE + 1];
     size_t size = cp_encode(request, id, uid, line);
-    if (control.fd < 0) return -1;
-    if (control.count == QUEUE || st_send(control.fd, line, size) != (ssize_t)size) {
+    if (control.fd < 0)
+    {
+        return -1;
+    }
+    if (control.count == QUEUE || st_send(control.fd, line, size) != (ssize_t)size)
+    {
         control_close();
         return -1;
     }
@@ -260,20 +346,38 @@ static int control_send(enum cp_request request, uint32_t id, uint32_t uid)
 
 /* The display user's socket in the display user's directory, served by it:
  * anyone else could show a login screen of their own. */
-static int control_open(pid_t *pid)
+static int control_open(pid_t* pid)
 {
     struct stat st;
     struct ok_ucred peer;
     struct ok_sockaddr_un address = {.family = OK_AF_UNIX};
-    if (lstat(CP_DIRECTORY, &st) < 0) return -1;
-    if (!S_ISDIR(st.st_mode) || st.st_uid != OK_SYSTEM_DISPLAY_UID || (st.st_mode & 022)) { errno = EACCES; return -1; }
-    if (lstat(CP_PATH, &st) < 0) return -1;
-    if ((st.st_mode & 0170000) != 0140000 || st.st_uid != OK_SYSTEM_DISPLAY_UID) { errno = EACCES; return -1; }
+    if (lstat(CP_DIRECTORY, &st) < 0)
+    {
+        return -1;
+    }
+    if (!S_ISDIR(st.st_mode) || st.st_uid != OK_SYSTEM_DISPLAY_UID || (st.st_mode & 022))
+    {
+        errno = EACCES;
+        return -1;
+    }
+    if (lstat(CP_PATH, &st) < 0)
+    {
+        return -1;
+    }
+    if ((st.st_mode & 0170000) != 0140000 || st.st_uid != OK_SYSTEM_DISPLAY_UID)
+    {
+        errno = EACCES;
+        return -1;
+    }
     int fd = st_socket();
-    if (fd < 0) return -1;
+    if (fd < 0)
+    {
+        return -1;
+    }
     memcpy(address.path, CP_PATH, sizeof(CP_PATH));
-    if (ok_connect(fd, &address, (ok_socklen_t)(2 + sizeof(CP_PATH))) < 0 || st_peer(fd, &peer) < 0 ||
-        peer.uid != OK_SYSTEM_DISPLAY_UID) {
+    if (ok_connect(fd, &address, (ok_socklen_t)(2 + sizeof(CP_PATH))) < 0 || st_peer(fd, &peer) < 0
+        || peer.uid != OK_SYSTEM_DISPLAY_UID)
+    {
         close(fd);
         return -1;
     }
@@ -281,7 +385,7 @@ static int control_open(pid_t *pid)
     return fd;
 }
 
-static void end_session(struct ss_session *s, const char *reason);
+static void end_session(struct ss_session* s, const char* reason);
 
 /* Nothing it showed or guarded exists any more. */
 static void compositor_dead(void)
@@ -292,12 +396,14 @@ static void compositor_dead(void)
     emit(&t);
     control_close();
     control.pid = 0;
-    if (login.id) {
+    if (login.id)
+    {
         ok_password_clear(&login, sizeof(login));
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
-    struct ss_session *s = ss_find_graphical(&table);
-    if (s) {
+    struct ss_session* s = ss_find_graphical(&table);
+    if (s)
+    {
         graphical.closed = 1;
         end_session(s, "compositor-lost");
     }
@@ -306,29 +412,54 @@ static void compositor_dead(void)
 /* The same compositor again: repeat what it did not answer. */
 static void resume(void)
 {
-    struct ss_session *s = ss_find_graphical(&table);
-    if (login.id) {
+    struct ss_session* s = ss_find_graphical(&table);
+    if (login.id)
+    {
         /* Whether START was carried out is unknown: take it back. */
         control_send(CP_END, login.id, 0);
         ok_password_clear(&login, sizeof(login));
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
-    if (!s) return;
-    if (s->phase == SS_LOCKING) control_send(CP_LOCK, s->id, 0);
-    if (s->phase == SS_UNLOCKING) control_send(CP_UNLOCK, s->id, 0);
-    if (s->phase == SS_ENDING && !graphical.closed) control_send(CP_END, s->id, 0);
+    if (!s)
+    {
+        return;
+    }
+    if (s->phase == SS_LOCKING)
+    {
+        control_send(CP_LOCK, s->id, 0);
+    }
+    if (s->phase == SS_UNLOCKING)
+    {
+        control_send(CP_UNLOCK, s->id, 0);
+    }
+    if (s->phase == SS_ENDING && !graphical.closed)
+    {
+        control_send(CP_END, s->id, 0);
+    }
 }
 
 static void connect_compositor(void)
 {
-    if (control.pid && kill(control.pid, 0) < 0 && errno == ESRCH) compositor_dead();
-    if (now < control.retry) return;
+    if (control.pid && kill(control.pid, 0) < 0 && errno == ESRCH)
+    {
+        compositor_dead();
+    }
+    if (now < control.retry)
+    {
+        return;
+    }
     control.retry = now + RECONNECT_MS;
     pid_t pid;
     int fd = control_open(&pid);
-    if (fd < 0) return;
+    if (fd < 0)
+    {
+        return;
+    }
     /* A zombie still answers kill(): a new process at the socket is as certain. */
-    if (control.pid && control.pid != pid) compositor_dead();
+    if (control.pid && control.pid != pid)
+    {
+        compositor_dead();
+    }
     int again = control.pid == pid;
     control.fd = fd;
     control.pid = pid;
@@ -337,21 +468,28 @@ static void connect_compositor(void)
     event_begin(&t, "compositor");
     text_kv(&t, "pid", (uint64_t)pid);
     emit(&t);
-    if (again) resume();
+    if (again)
+    {
+        resume();
+    }
     /* Sessions of an earlier sessiond are closed when the answer shows one. */
     control_send(CP_STATUS, 0, 0);
 }
 
 /* The graphical session */
 
-static void begin_kill(struct ss_session *s)
+static void begin_kill(struct ss_session* s)
 {
-    if (!graphical.kill.sid) pr_kill_begin(&graphical.kill, s->sid, now);
+    if (!graphical.kill.sid)
+    {
+        pr_kill_begin(&graphical.kill, s->sid, now);
+    }
 }
 
-static void end_session(struct ss_session *s, const char *reason)
+static void end_session(struct ss_session* s, const char* reason)
 {
-    if (s->phase != SS_ENDING) {
+    if (s->phase != SS_ENDING)
+    {
         struct text_line t;
         event_begin(&t, "ending");
         text_kv(&t, "id", s->id);
@@ -361,14 +499,23 @@ static void end_session(struct ss_session *s, const char *reason)
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
         /* The compositor closes the windows first, so programs can save. */
-        if (!graphical.closed && control.fd >= 0) control_send(CP_END, s->id, 0);
-        else if (!control.pid) graphical.closed = 1;
+        if (!graphical.closed && control.fd >= 0)
+        {
+            control_send(CP_END, s->id, 0);
+        }
+        else if (!control.pid)
+        {
+            graphical.closed = 1;
+        }
     }
-    if (graphical.closed) begin_kill(s);
+    if (graphical.closed)
+    {
+        begin_kill(s);
+    }
 }
 
 /* The last step of a session, console or graphical. */
-static void ended(struct ss_session *s)
+static void ended(struct ss_session* s)
 {
     struct ss_session gone = *s;
     int last = ss_remove(&table, s);
@@ -382,7 +529,7 @@ static void ended(struct ss_session *s)
     announce("ended", &gone);
 }
 
-static void created(const struct ss_session *s)
+static void created(const struct ss_session* s)
 {
     struct text_line t;
     event_begin(&t, "created");
@@ -397,42 +544,63 @@ static void created(const struct ss_session *s)
     announce("created", s);
 }
 
-static void refused(pid_t pid, const char *code, const char *step, int error)
+static void refused(pid_t pid, const char* code, const char* step, int error)
 {
     struct text_line t;
     event_begin(&t, "refused");
     text_kv(&t, "pid", (uint64_t)pid);
     text_ks(&t, "code", code);
-    if (step) text_ks(&t, "step", step);
+    if (step)
+    {
+        text_ks(&t, "step", step);
+    }
     text_kv(&t, "errno", (uint64_t)error);
     emit(&t);
 }
 
 /* START was answered with the session's socket. */
-static void start_session(const char *display)
+static void start_session(const char* display)
 {
     char home[sizeof("/home/") + SS_NAME] = "/root";
     const char *code = 0, *step = 0;
-    struct ss_session *s = 0;
-    if (login.uid) {
+    struct ss_session* s = 0;
+    if (login.uid)
+    {
         memcpy(home, "/home/", 6);
         memcpy(home + 6, login.name, strlen(login.name) + 1);
     }
-    if (ss_count(&table) == SS_SESSIONS) {
+    if (ss_count(&table) == SS_SESSIONS)
+    {
         code = "busy";
-    } else if (pr_runtime_make(login.uid, login.gid, &step) < 0) {
+    }
+    else if (pr_runtime_make(login.uid, login.gid, &step) < 0)
+    {
         code = "runtime-directory";
         refused(0, code, step, errno);
-    } else {
-        const struct pr_launch launch = {.program = SESSION_PROGRAM, .name = login.name, .home = home,
-            .display = display, .uid = login.uid, .gid = login.gid, .session = login.id};
+    }
+    else
+    {
+        const struct pr_launch launch = {
+            .program = SESSION_PROGRAM,
+            .name = login.name,
+            .home = home,
+            .display = display,
+            .uid = login.uid,
+            .gid = login.gid,
+            .session = login.id
+        };
         pid_t pid = pr_spawn(&launch, guard.fd);
         if (pid < 0 || !(s = ss_create_graphical(&table, login.id, login.uid, login.gid, (int32_t)pid, login.name)))
+        {
             code = "failed";
+        }
     }
-    if (!s) {
+    if (!s)
+    {
         control_send(CP_END, login.id, 0);
-    } else {
+    }
+    else
+    {
         memset(&graphical, 0, sizeof(graphical));
         graphical.leader_alive = 1;
         graphical.mapped_by = now + READY_MS;
@@ -443,27 +611,48 @@ static void start_session(const char *display)
     ok_password_clear(&login, sizeof(login));
 }
 
-static void lock_session(struct ss_session *s)
+static void lock_session(struct ss_session* s)
 {
-    if (s->phase != SS_RUNNING) return;
+    if (s->phase != SS_RUNNING)
+    {
+        return;
+    }
     s->phase = SS_LOCKING;
     control_send(CP_LOCK, s->id, 0); /* lost: repeated by resume() */
 }
 
 /* The greeter */
 
-enum wanted { WANT_NONE, WANT_LOGIN, WANT_LOCK, WANT_KEEP };
-
-static enum wanted greeter_wanted(uint32_t *id)
+enum wanted
 {
-    struct ss_session *s = ss_find_graphical(&table);
+    WANT_NONE,
+    WANT_LOGIN,
+    WANT_LOCK,
+    WANT_KEEP
+};
+
+static enum wanted greeter_wanted(uint32_t* id)
+{
+    struct ss_session* s = ss_find_graphical(&table);
     *id = 0;
-    if (power.operation || control.fd < 0) return control.pid && !power.operation ? WANT_KEEP : WANT_NONE;
-    if (!s) return login.id ? WANT_KEEP : WANT_LOGIN;
+    if (power.operation || control.fd < 0)
+    {
+        return control.pid && !power.operation ? WANT_KEEP : WANT_NONE;
+    }
+    if (!s)
+    {
+        return login.id ? WANT_KEEP : WANT_LOGIN;
+    }
     *id = s->id;
-    if (s->phase == SS_LOCKED || s->phase == SS_UNLOCKING) return WANT_LOCK;
+    if (s->phase == SS_LOCKED || s->phase == SS_UNLOCKING)
+    {
+        return WANT_LOCK;
+    }
     /* It covers the screen until the session has something to show. */
-    if (s->phase == SS_RUNNING && !greeter.lock && !graphical.mapped && now < graphical.mapped_by) return WANT_KEEP;
+    if (s->phase == SS_RUNNING && !greeter.lock && !graphical.mapped && now < graphical.mapped_by)
+    {
+        return WANT_KEEP;
+    }
     return WANT_NONE;
 }
 
@@ -471,38 +660,61 @@ static void greeter_step(void)
 {
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    if (greeter.kill.sid) {
+    if (greeter.kill.sid)
+    {
         const int32_t sid = greeter.kill.sid;
         unsigned left;
-        if (!pr_kill_step(&greeter.kill, now, &left)) return;
+        if (!pr_kill_step(&greeter.kill, now, &left))
+        {
+            return;
+        }
         pr_guard_record(guard.fd, sid, 0);
     }
-    if (greeter.pid) {
-        if (want == WANT_KEEP || (want == WANT_LOGIN && !greeter.lock) ||
-            (want == WANT_LOCK && greeter.lock && greeter.id == id)) return;
+    if (greeter.pid)
+    {
+        if (want == WANT_KEEP || (want == WANT_LOGIN && !greeter.lock)
+            || (want == WANT_LOCK && greeter.lock && greeter.id == id))
+        {
+            return;
+        }
         greeter.backoff = 0;
         greeter.next = now;
         pr_kill_begin(&greeter.kill, greeter.pid, now);
         return;
     }
-    if ((want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next &&
-        control_send(CP_GREETER, 0, OK_SYSTEM_GREETER_UID) == 0) greeter.asked = 1;
+    if ((want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
+        && control_send(CP_GREETER, 0, OK_SYSTEM_GREETER_UID) == 0)
+    {
+        greeter.asked = 1;
+    }
 }
 
 /* GREETER was answered with its socket. */
-static void start_greeter(const char *display)
+static void start_greeter(const char* display)
 {
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    const char *step = 0;
+    const char* step = 0;
     greeter.asked = 0;
-    if (greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK)) return;
-    struct ss_session *s = want == WANT_LOCK ? ss_find(&table, id) : 0;
-    const struct pr_launch launch = {.program = GREETER_PROGRAM, .name = "greeter", .home = "/", .display = display,
-        .uid = OK_SYSTEM_GREETER_UID, .gid = OK_SYSTEM_GREETER_UID, .session = id, .mode = s ? "lock" : "login",
-        .user = s ? s->name : 0};
+    if (greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
+    {
+        return;
+    }
+    struct ss_session* s = want == WANT_LOCK ? ss_find(&table, id) : 0;
+    const struct pr_launch launch = {
+        .program = GREETER_PROGRAM,
+        .name = "greeter",
+        .home = "/",
+        .display = display,
+        .uid = OK_SYSTEM_GREETER_UID,
+        .gid = OK_SYSTEM_GREETER_UID,
+        .session = id,
+        .mode = s ? "lock" : "login",
+        .user = s ? s->name : 0
+    };
     pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_spawn(&launch, guard.fd);
-    if (pid < 0) {
+    if (pid < 0)
+    {
         refused(0, "greeter", step ? step : "fork", errno);
         greeter.next = now + BACKOFF_CAP_MS;
         return;
@@ -522,12 +734,22 @@ static void greeter_exited(int status)
 {
     pid_t pid = greeter.pid;
     greeter.pid = 0;
-    if (!greeter.kill.sid) {
+    if (!greeter.kill.sid)
+    {
         /* Its own end: whatever it started goes too, then it comes back. */
-        if (now - greeter.started >= STABLE_MS) greeter.backoff = 0;
+        if (now - greeter.started >= STABLE_MS)
+        {
+            greeter.backoff = 0;
+        }
         unsigned wait = (unsigned)BACKOFF_MS << greeter.backoff;
-        if (wait < BACKOFF_CAP_MS) ++greeter.backoff;
-        else wait = BACKOFF_CAP_MS;
+        if (wait < BACKOFF_CAP_MS)
+        {
+            ++greeter.backoff;
+        }
+        else
+        {
+            wait = BACKOFF_CAP_MS;
+        }
         greeter.next = now + wait;
         pr_kill_begin(&greeter.kill, (int32_t)pid, now);
     }
@@ -541,25 +763,36 @@ static void greeter_exited(int status)
 
 /* The compositor's answers and events */
 
-static void compositor_line(const struct cp_message *m)
+static void compositor_line(const struct cp_message* m)
 {
-    struct ss_session *s = ss_find_graphical(&table);
-    if (m->kind == CP_READY) {
-        if (s && s->id == m->id && !graphical.mapped) {
+    struct ss_session* s = ss_find_graphical(&table);
+    if (m->kind == CP_READY)
+    {
+        if (s && s->id == m->id && !graphical.mapped)
+        {
             graphical.mapped = 1;
             event_id("ready", s->id);
         }
         return;
     }
-    if (m->kind == CP_IDLE) {
-        if (s && m->seconds >= IDLE_LOCK_S) lock_session(s);
+    if (m->kind == CP_IDLE)
+    {
+        if (s && m->seconds >= IDLE_LOCK_S)
+        {
+            lock_session(s);
+        }
         return;
     }
-    if (!control.count) { control_close(); return; } /* an answer to nothing */
+    if (!control.count)
+    {
+        control_close();
+        return;
+    } /* an answer to nothing */
     const enum cp_request request = control.queue[0].request;
     const uint32_t id = control.queue[0].id;
     memmove(control.queue, control.queue + 1, --control.count * sizeof(control.queue[0]));
-    if (m->kind == CP_ERROR) {
+    if (m->kind == CP_ERROR)
+    {
         struct text_line t;
         event_begin(&t, "compositor-refused");
         text_ks(&t, "request", request_name(request));
@@ -568,86 +801,136 @@ static void compositor_line(const struct cp_message *m)
         emit(&t);
     }
     const int ok = m->kind == CP_OK;
-    if (!s || s->id != id) s = 0;
-    switch (request) {
-    case CP_STATUS:
-        /* A session this sessiond does not know: its processes are gone with
-         * the guard of the one before; close what is left of it. */
-        if (m->kind == CP_STATUS_REPLY && m->active && m->active != login.id && !ss_find(&table, m->active)) {
-            control_send(CP_END, m->active, 0);
-            control_send(CP_STATUS, 0, 0);
-        }
-        break;
-    case CP_GREETER:
-        if (ok && m->display[0]) {
-            start_greeter(m->display);
-        } else {
-            greeter.asked = 0;
-            greeter.next = now + BACKOFF_CAP_MS;
-        }
-        break;
-    case CP_START:
-        if (login.id != id) break;
-        if (ok && m->display[0]) {
-            start_session(m->display);
-        } else {
-            ok_password_clear(&login, sizeof(login));
-            answer_waiting(WAIT_START, SS_ERROR, 0, "display");
-        }
-        break;
-    case CP_LOCK:
-        if (!s || s->phase != SS_LOCKING) break;
-        if (!ok) { end_session(s, "lock-refused"); break; }
-        s->phase = SS_LOCKED;
-        event_id("locked", s->id);
-        announce("locked", s);
-        answer_waiting(WAIT_LOCK, SS_OK, 0, 0);
-        break;
-    case CP_UNLOCK:
-        if (!s || s->phase != SS_UNLOCKING) break;
-        if (!ok) {
-            s->phase = SS_LOCKED;
-            answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "display");
+    if (!s || s->id != id)
+    {
+        s = 0;
+    }
+    switch (request)
+    {
+        case CP_STATUS:
+            /* A session this sessiond does not know: its processes are gone with
+             * the guard of the one before; close what is left of it. */
+            if (m->kind == CP_STATUS_REPLY && m->active && m->active != login.id && !ss_find(&table, m->active))
+            {
+                control_send(CP_END, m->active, 0);
+                control_send(CP_STATUS, 0, 0);
+            }
             break;
-        }
-        s->phase = SS_RUNNING;
-        event_id("unlocked", s->id);
-        announce("unlocked", s);
-        answer_waiting(WAIT_UNLOCK, SS_OK, 0, 0);
-        break;
-    case CP_END:
-        if (!s || s->phase != SS_ENDING) break;
-        graphical.closed = 1;
-        begin_kill(s);
-        break;
+        case CP_GREETER:
+            if (ok && m->display[0])
+            {
+                start_greeter(m->display);
+            }
+            else
+            {
+                greeter.asked = 0;
+                greeter.next = now + BACKOFF_CAP_MS;
+            }
+            break;
+        case CP_START:
+            if (login.id != id)
+            {
+                break;
+            }
+            if (ok && m->display[0])
+            {
+                start_session(m->display);
+            }
+            else
+            {
+                ok_password_clear(&login, sizeof(login));
+                answer_waiting(WAIT_START, SS_ERROR, 0, "display");
+            }
+            break;
+        case CP_LOCK:
+            if (!s || s->phase != SS_LOCKING)
+            {
+                break;
+            }
+            if (!ok)
+            {
+                end_session(s, "lock-refused");
+                break;
+            }
+            s->phase = SS_LOCKED;
+            event_id("locked", s->id);
+            announce("locked", s);
+            answer_waiting(WAIT_LOCK, SS_OK, 0, 0);
+            break;
+        case CP_UNLOCK:
+            if (!s || s->phase != SS_UNLOCKING)
+            {
+                break;
+            }
+            if (!ok)
+            {
+                s->phase = SS_LOCKED;
+                answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "display");
+                break;
+            }
+            s->phase = SS_RUNNING;
+            event_id("unlocked", s->id);
+            announce("unlocked", s);
+            answer_waiting(WAIT_UNLOCK, SS_OK, 0, 0);
+            break;
+        case CP_END:
+            if (!s || s->phase != SS_ENDING)
+            {
+                break;
+            }
+            graphical.closed = 1;
+            begin_kill(s);
+            break;
     }
 }
 
 static void compositor_readable(void)
 {
     ssize_t count = st_receive(control.fd, control.buffer + control.used, sizeof(control.buffer) - control.used);
-    if (count < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    if (count <= 0) { control_close(); return; }
+    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    if (count <= 0)
+    {
+        control_close();
+        return;
+    }
     control.used += (size_t)count;
-    while (control.fd >= 0) {
+    while (control.fd >= 0)
+    {
         size_t length = 0;
-        while (length < control.used && control.buffer[length] != '\n') ++length;
-        if (length == control.used) {
-            if (length >= CP_LINE) control_close();
+        while (length < control.used && control.buffer[length] != '\n')
+        {
+            ++length;
+        }
+        if (length == control.used)
+        {
+            if (length >= CP_LINE)
+            {
+                control_close();
+            }
             return;
         }
         struct cp_message m;
         int bad = cp_parse(control.buffer, ++length, &m);
         control.used -= length;
         memmove(control.buffer, control.buffer + length, control.used);
-        if (bad) control_close();
-        else compositor_line(&m);
+        if (bad)
+        {
+            control_close();
+        }
+        else
+        {
+            compositor_line(&m);
+        }
     }
 }
 
 static void compositor_step(void)
 {
-    if (control.fd >= 0 && control.count && now >= control.queue[0].deadline) {
+    if (control.fd >= 0 && control.count && now >= control.queue[0].deadline)
+    {
         /* It holds the screen and answers nothing: PID1 starts another. */
         struct text_line t;
         event_begin(&t, "compositor-hung");
@@ -657,47 +940,72 @@ static void compositor_step(void)
         kill(control.pid, SIGKILL);
         compositor_dead();
     }
-    if (control.fd < 0) connect_compositor();
+    if (control.fd < 0)
+    {
+        connect_compositor();
+    }
 }
 
 /* Account workers */
 
-static void worker_done(const struct ac_result *r)
+static void worker_done(const struct ac_result* r)
 {
-    static const char *const names[] = {"failed", "denied", "ok", "configured", "unconfigured", "name"};
+    static const char* const names[] = {"failed", "denied", "ok", "configured", "unconfigured", "name"};
     const enum ss_kind kind = worker.kind;
-    const char *code = r->verdict >= AC_FAILED && r->verdict <= AC_NAME ? names[r->verdict + 1] : "failed";
-    struct ss_session *s = ss_find_graphical(&table);
+    const char* code = r->verdict >= AC_FAILED && r->verdict <= AC_NAME ? names[r->verdict + 1] : "failed";
+    struct ss_session* s = ss_find_graphical(&table);
     struct text_line t;
     event_begin(&t, kind == SS_ENROLL ? "enroll" : kind == SS_UNLOCK ? "unlock" : "authenticate");
     text_ks(&t, "result", code);
     emit(&t);
-    if (r->verdict == AC_GRANTED || r->verdict == AC_CONFIGURED) accounts_ready = 1;
-    if (r->verdict != AC_GRANTED) {
+    if (r->verdict == AC_GRANTED || r->verdict == AC_CONFIGURED)
+    {
+        accounts_ready = 1;
+    }
+    if (r->verdict != AC_GRANTED)
+    {
         answer_waiting(WAIT_WORKER, SS_ERROR, 0, code);
-    } else if (kind == SS_ENROLL) {
+    }
+    else if (kind == SS_ENROLL)
+    {
         answer_waiting(WAIT_WORKER, SS_OK, 0, 0);
-    } else if (kind == SS_UNLOCK) {
-        if (!s || s->id != worker.id || s->phase != SS_LOCKED || r->uid != s->uid) {
+    }
+    else if (kind == SS_UNLOCK)
+    {
+        if (!s || s->id != worker.id || s->phase != SS_LOCKED || r->uid != s->uid)
+        {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, "no-session");
             return;
         }
         s->phase = SS_UNLOCKING;
         for (unsigned i = 0; i < CLIENTS; ++i)
-            if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER) clients[i].state = WAIT_UNLOCK;
+        {
+            if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER)
+            {
+                clients[i].state = WAIT_UNLOCK;
+            }
+        }
         control_send(CP_UNLOCK, s->id, 0); /* lost: repeated by resume() */
-    } else {
+    }
+    else
+    {
         login.id = s || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
-        if (!login.id || control_send(CP_START, login.id, login.uid) < 0) {
+        if (!login.id || control_send(CP_START, login.id, login.uid) < 0)
+        {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, login.id ? "display" : "busy");
             ok_password_clear(&login, sizeof(login));
             return;
         }
         for (unsigned i = 0; i < CLIENTS; ++i)
-            if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER) clients[i].state = WAIT_START;
+        {
+            if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER)
+            {
+                clients[i].state = WAIT_START;
+            }
+        }
     }
 }
 
@@ -705,18 +1013,32 @@ static void worker_readable(void)
 {
     struct ac_result r = {.verdict = AC_FAILED};
     ssize_t count = read(worker.fd, &r, sizeof(r));
-    if (count < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1]) r = (struct ac_result){.verdict = AC_FAILED};
+    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1])
+    {
+        r = (struct ac_result){.verdict = AC_FAILED};
+    }
     close(worker.fd);
     worker.fd = -1;
     worker_done(&r);
 }
 
-static void start_worker(struct client *c, struct ss_message *m, const char *name)
+static void start_worker(struct client* c, struct ss_message* m, const char* name)
 {
-    if (worker.fd >= 0 || login.id) { refuse(c, "busy"); return; }
+    if (worker.fd >= 0 || login.id)
+    {
+        refuse(c, "busy");
+        return;
+    }
     pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &worker.fd);
-    if (pid < 0) { refuse(c, "failed"); return; }
+    if (pid < 0)
+    {
+        refuse(c, "failed");
+        return;
+    }
     worker.kind = m->kind;
     worker.id = (uint32_t)m->id;
     c->state = WAIT_WORKER;
@@ -725,68 +1047,125 @@ static void start_worker(struct client *c, struct ss_message *m, const char *nam
 /* Requests */
 
 /* Find seatd's client for a kernel session and switch to it. */
-static int activate(const struct ss_session *s, uint64_t *client, const char **code)
+static int activate(const struct ss_session* s, uint64_t* client, const char** code)
 {
     const uint64_t deadline = now + SEAT_MS;
     int fd = st_connect();
     struct sp_message request = {.kind = SP_STATUS};
     *client = 0;
-    if (fd < 0 || st_send_message(fd, &request, deadline) < 0) { *code = "seatd-unavailable"; if (fd >= 0) close(fd); return -1; }
+    if (fd < 0 || st_send_message(fd, &request, deadline) < 0)
+    {
+        *code = "seatd-unavailable";
+        if (fd >= 0)
+        {
+            close(fd);
+        }
+        return -1;
+    }
     char buffer[2 * SP_LINE], line[SP_LINE + 1];
     size_t used = 0;
-    for (;;) {
+    for (;;)
+    {
         int length = st_read_line(fd, buffer, &used, line, deadline);
-        if (length <= 0) break;
-        if (length == 4 && !memcmp(line, "END\n", 4)) break;
-        if (strncmp(line, "CLIENT id=", 10)) continue;
+        if (length <= 0)
+        {
+            break;
+        }
+        if (length == 4 && !memcmp(line, "END\n", 4))
+        {
+            break;
+        }
+        if (strncmp(line, "CLIENT id=", 10))
+        {
+            continue;
+        }
         /* CLIENT id=N pid=P ... */
-        const char *p = line + 10;
+        const char* p = line + 10;
         uint64_t id = 0, pid = 0;
-        while (*p >= '0' && *p <= '9') id = id * 10 + (uint64_t)(*p++ - '0');
-        if (strncmp(p, " pid=", 5)) continue;
+        while (*p >= '0' && *p <= '9')
+        {
+            id = id * 10 + (uint64_t)(*p++ - '0');
+        }
+        if (strncmp(p, " pid=", 5))
+        {
+            continue;
+        }
         p += 5;
-        while (*p >= '0' && *p <= '9') pid = pid * 10 + (uint64_t)(*p++ - '0');
-        if (pid && getsid((pid_t)pid) == s->sid) { *client = id; break; }
+        while (*p >= '0' && *p <= '9')
+        {
+            pid = pid * 10 + (uint64_t)(*p++ - '0');
+        }
+        if (pid && getsid((pid_t)pid) == s->sid)
+        {
+            *client = id;
+            break;
+        }
     }
     close(fd);
-    if (!*client) { *code = "no-seat-client"; return -1; }
+    if (!*client)
+    {
+        *code = "no-seat-client";
+        return -1;
+    }
     fd = st_connect();
     request = (struct sp_message){.kind = SP_SWITCH, .id = *client};
-    if (fd < 0 || st_send_message(fd, &request, deadline) < 0) { *code = "seatd-unavailable"; if (fd >= 0) close(fd); return -1; }
+    if (fd < 0 || st_send_message(fd, &request, deadline) < 0)
+    {
+        *code = "seatd-unavailable";
+        if (fd >= 0)
+        {
+            close(fd);
+        }
+        return -1;
+    }
     used = 0;
     int length = st_read_line(fd, buffer, &used, line, deadline);
     close(fd);
     struct sp_message reply;
-    if (length <= 0 || sp_parse(line, (size_t)length, &reply) < 0) { *code = "seatd-unavailable"; return -1; }
-    if (reply.kind == SP_OK) return 0;
+    if (length <= 0 || sp_parse(line, (size_t)length, &reply) < 0)
+    {
+        *code = "seatd-unavailable";
+        return -1;
+    }
+    if (reply.kind == SP_OK)
+    {
+        return 0;
+    }
     *code = reply.kind == SP_ERROR && !strcmp(reply.code, "already-active") ? 0 : "seat-switch-refused";
     return *code ? -1 : 0;
 }
 
-static void request_create(struct client *c, const struct ok_ucred *peer, const char *tty)
+static void request_create(struct client* c, const struct ok_ucred* peer, const char* tty)
 {
     pid_t sid = getsid((pid_t)peer->pid);
-    const char *step = 0;
-    struct ss_session *s = 0;
+    const char* step = 0;
+    struct ss_session* s = 0;
     /* Only a session leader registers its own session. */
-    if (sid != (pid_t)peer->pid) {
+    if (sid != (pid_t)peer->pid)
+    {
         refused((pid_t)peer->pid, "not-session-leader", 0, sid < 0 ? errno : 0);
         refuse(c, "not-session-leader");
-    } else if (!(s = ss_create(&table, peer->uid, peer->gid, (int32_t)peer->pid, (int32_t)sid, tty))) {
-        const char *code = errno == EEXIST ? "exists" : errno == EBUSY ? "busy" : "invalid";
+    }
+    else if (!(s = ss_create(&table, peer->uid, peer->gid, (int32_t)peer->pid, (int32_t)sid, tty)))
+    {
+        const char* code = errno == EEXIST ? "exists" : errno == EBUSY ? "busy" : "invalid";
         refused((pid_t)peer->pid, code, 0, 0);
         refuse(c, code);
-    } else if (pr_runtime_make(s->uid, s->gid, &step) < 0) {
+    }
+    else if (pr_runtime_make(s->uid, s->gid, &step) < 0)
+    {
         refused((pid_t)peer->pid, "runtime-directory", step, errno);
         ss_remove(&table, s);
         refuse(c, "runtime-directory");
-    } else {
+    }
+    else
+    {
         created(s);
         answer(c, SS_CREATED, s->id, 0);
     }
 }
 
-static void request_list(struct client *c)
+static void request_list(struct client* c)
 {
     struct text_line t;
     text_reset(&t);
@@ -795,9 +1174,13 @@ static void request_list(struct client *c)
     text_kv(&t, "active", table.active);
     text_add(&t, "\n");
     int failed = send_line(c, t.bytes, t.size);
-    for (unsigned i = 0; !failed && i < SS_SESSIONS; ++i) {
-        const struct ss_session *s = &table.sessions[i];
-        if (!s->id) continue;
+    for (unsigned i = 0; !failed && i < SS_SESSIONS; ++i)
+    {
+        const struct ss_session* s = &table.sessions[i];
+        if (!s->id)
+        {
+            continue;
+        }
         text_reset(&t);
         text_add(&t, "SESSION");
         text_kv(&t, "id", s->id);
@@ -809,20 +1192,28 @@ static void request_list(struct client *c)
         text_add(&t, "\n");
         failed = send_line(c, t.bytes, t.size);
     }
-    if (!failed) (void)send_line(c, "END\n", 4);
+    if (!failed)
+    {
+        (void)send_line(c, "END\n", 4);
+    }
     drop(c);
 }
 
-static void request_state(struct client *c)
+static void request_state(struct client* c)
 {
     /* The console login may have enrolled meanwhile, so "unconfigured" is
      * looked up each time. */
-    if (!accounts_ready) {
+    if (!accounts_ready)
+    {
         int state = ac_state();
-        if (state < 0) { refuse(c, "accounts"); return; }
+        if (state < 0)
+        {
+            refuse(c, "accounts");
+            return;
+        }
         accounts_ready = state;
     }
-    const struct ss_session *s = ss_find_graphical(&table);
+    const struct ss_session* s = ss_find_graphical(&table);
     struct text_line t;
     text_reset(&t);
     text_add(&t, "OKSESS1 STATE accounts=");
@@ -834,7 +1225,7 @@ static void request_state(struct client *c)
     drop(c);
 }
 
-static void report_user(void *context, uint32_t uid, const char *name)
+static void report_user(void* context, uint32_t uid, const char* name)
 {
     struct text_line t;
     text_reset(&t);
@@ -845,148 +1236,247 @@ static void report_user(void *context, uint32_t uid, const char *name)
     (void)send_line(context, t.bytes, t.size);
 }
 
-static void request_power(struct client *c, enum nc_operation operation)
+static void request_power(struct client* c, enum nc_operation operation)
 {
-    struct ss_session *s = ss_find_graphical(&table);
-    if (!power.operation) {
+    struct ss_session* s = ss_find_graphical(&table);
+    if (!power.operation)
+    {
         power.operation = operation;
         power.tries = 0;
         power.next = now;
         announce("shutdown", 0);
-        if (s) end_session(s, "shutdown");
+        if (s)
+        {
+            end_session(s, "shutdown");
+        }
     }
     answer(c, SS_OK, 0, 0);
 }
 
-static void request(struct client *c, struct ss_message *m, const struct ok_ucred *peer)
+static void request(struct client* c, struct ss_message* m, const struct ok_ucred* peer)
 {
     const int root = !peer->uid, greeting = peer->uid == OK_SYSTEM_GREETER_UID;
-    struct ss_session *g = ss_find_graphical(&table);
-    struct ss_session *s = m->id ? ss_find(&table, (uint32_t)m->id) : 0;
+    struct ss_session* g = ss_find_graphical(&table);
+    struct ss_session* s = m->id ? ss_find(&table, (uint32_t)m->id) : 0;
     struct text_line t;
     int allowed = 1;
-    switch (m->kind) {
-    case SS_ACTIVATE: case SS_TERMINATE:
-        allowed = root;
-        break;
-    case SS_USERS: case SS_ENROLL: case SS_AUTHENTICATE: case SS_UNLOCK:
-        allowed = greeting;
-        break;
-    case SS_LOCK: case SS_LOGOUT:
-        allowed = root || (s && s->uid == peer->uid);
-        break;
-    case SS_SHUTDOWN: case SS_REBOOT:
-        allowed = root || greeting || (g && g->phase != SS_ENDING && g->uid == peer->uid);
-        break;
-    default:
-        break;
+    switch (m->kind)
+    {
+        case SS_ACTIVATE:
+        case SS_TERMINATE:
+            allowed = root;
+            break;
+        case SS_USERS:
+        case SS_ENROLL:
+        case SS_AUTHENTICATE:
+        case SS_UNLOCK:
+            allowed = greeting;
+            break;
+        case SS_LOCK:
+        case SS_LOGOUT:
+            allowed = root || (s && s->uid == peer->uid);
+            break;
+        case SS_SHUTDOWN:
+        case SS_REBOOT:
+            allowed = root || greeting || (g && g->phase != SS_ENDING && g->uid == peer->uid);
+            break;
+        default:
+            break;
     }
-    if (!allowed) { refuse(c, "permission"); return; }
+    if (!allowed)
+    {
+        refuse(c, "permission");
+        return;
+    }
     /* These name a session. LOCK, UNLOCK and LOGOUT are for the graphical one. */
-    if (m->id && (!s || ((m->kind == SS_LOCK || m->kind == SS_UNLOCK || m->kind == SS_LOGOUT) && s != g))) {
+    if (m->id && (!s || ((m->kind == SS_LOCK || m->kind == SS_UNLOCK || m->kind == SS_LOGOUT) && s != g)))
+    {
         refuse(c, "no-session");
         return;
     }
-    if (power.operation && m->kind != SS_LIST && m->kind != SS_STATE && m->kind != SS_WATCH &&
-        m->kind != SS_SHUTDOWN && m->kind != SS_REBOOT) { refuse(c, "shutdown"); return; }
-    switch (m->kind) {
-    case SS_CREATE:
-        request_create(c, peer, m->text);
-        return;
-    case SS_LIST:
-        request_list(c);
-        return;
-    case SS_STATE:
-        request_state(c);
-        return;
-    case SS_USERS:
-        if (ac_users(report_user, c) < 0) { refuse(c, "accounts"); return; }
-        (void)send_line(c, "END\n", 4);
-        drop(c);
-        return;
-    case SS_ENROLL:
-        if (accounts_ready) refuse(c, "configured");
-        else start_worker(c, m, m->text);
-        return;
-    case SS_AUTHENTICATE:
-        if (g) refuse(c, "busy");
-        else if (control.fd < 0) refuse(c, "display");
-        else start_worker(c, m, m->text);
-        return;
-    case SS_UNLOCK:
-        if (g->phase != SS_LOCKED) refuse(c, "not-locked");
-        else start_worker(c, m, g->name);
-        return;
-    case SS_LOCK:
-        lock_session(g);
-        if (g->phase == SS_LOCKED) answer(c, SS_OK, 0, 0);
-        else if (g->phase == SS_LOCKING) c->state = WAIT_LOCK;
-        else refuse(c, g->phase == SS_ENDING ? "no-session" : "busy");
-        return;
-    case SS_LOGOUT:
-        end_session(g, "logout");
-        answer(c, SS_OK, 0, 0);
-        return;
-    case SS_SHUTDOWN:
-        request_power(c, NC_POWEROFF);
-        return;
-    case SS_REBOOT:
-        request_power(c, NC_REBOOT);
-        return;
-    case SS_WATCH:
-        if (send_line(c, "OKSESS1 OK\n", 11) < 0) drop(c);
-        else c->state = WATCHING;
-        return;
-    case SS_ACTIVATE: {
-        uint64_t client = 0;
-        const char *code = 0;
-        int result = activate(s, &client, &code);
-        if (!result) table.active = s->id;
-        event_begin(&t, "activate");
-        text_kv(&t, "id", s->id);
-        text_kv(&t, "seat_client", client);
-        text_ks(&t, "result", result ? code : "ok");
-        emit(&t);
-        answer(c, result ? SS_ERROR : SS_OK, 0, result ? code : 0);
+    if (power.operation && m->kind != SS_LIST && m->kind != SS_STATE && m->kind != SS_WATCH && m->kind != SS_SHUTDOWN
+        && m->kind != SS_REBOOT)
+    {
+        refuse(c, "shutdown");
         return;
     }
-    case SS_TERMINATE: {
-        int result = 0;
-        if (s == g) end_session(s, "terminate");
-        else result = kill(-(pid_t)s->sid, SIGTERM);
-        event_begin(&t, "terminate");
-        text_kv(&t, "id", s->id);
-        if (result < 0) text_kv(&t, "errno", (uint64_t)errno);
-        else text_add(&t, " result=ok");
-        emit(&t);
-        answer(c, result ? SS_ERROR : SS_OK, 0, result ? "signal-failed" : 0);
-        return;
-    }
-    default:
-        refuse(c, "invalid"); /* a reply is no request */
-        return;
+    switch (m->kind)
+    {
+        case SS_CREATE:
+            request_create(c, peer, m->text);
+            return;
+        case SS_LIST:
+            request_list(c);
+            return;
+        case SS_STATE:
+            request_state(c);
+            return;
+        case SS_USERS:
+            if (ac_users(report_user, c) < 0)
+            {
+                refuse(c, "accounts");
+                return;
+            }
+            (void)send_line(c, "END\n", 4);
+            drop(c);
+            return;
+        case SS_ENROLL:
+            if (accounts_ready)
+            {
+                refuse(c, "configured");
+            }
+            else
+            {
+                start_worker(c, m, m->text);
+            }
+            return;
+        case SS_AUTHENTICATE:
+            if (g)
+            {
+                refuse(c, "busy");
+            }
+            else if (control.fd < 0)
+            {
+                refuse(c, "display");
+            }
+            else
+            {
+                start_worker(c, m, m->text);
+            }
+            return;
+        case SS_UNLOCK:
+            if (g->phase != SS_LOCKED)
+            {
+                refuse(c, "not-locked");
+            }
+            else
+            {
+                start_worker(c, m, g->name);
+            }
+            return;
+        case SS_LOCK:
+            lock_session(g);
+            if (g->phase == SS_LOCKED)
+            {
+                answer(c, SS_OK, 0, 0);
+            }
+            else if (g->phase == SS_LOCKING)
+            {
+                c->state = WAIT_LOCK;
+            }
+            else
+            {
+                refuse(c, g->phase == SS_ENDING ? "no-session" : "busy");
+            }
+            return;
+        case SS_LOGOUT:
+            end_session(g, "logout");
+            answer(c, SS_OK, 0, 0);
+            return;
+        case SS_SHUTDOWN:
+            request_power(c, NC_POWEROFF);
+            return;
+        case SS_REBOOT:
+            request_power(c, NC_REBOOT);
+            return;
+        case SS_WATCH:
+            if (send_line(c, "OKSESS1 OK\n", 11) < 0)
+            {
+                drop(c);
+            }
+            else
+            {
+                c->state = WATCHING;
+            }
+            return;
+        case SS_ACTIVATE:
+        {
+            uint64_t client = 0;
+            const char* code = 0;
+            int result = activate(s, &client, &code);
+            if (!result)
+            {
+                table.active = s->id;
+            }
+            event_begin(&t, "activate");
+            text_kv(&t, "id", s->id);
+            text_kv(&t, "seat_client", client);
+            text_ks(&t, "result", result ? code : "ok");
+            emit(&t);
+            answer(c, result ? SS_ERROR : SS_OK, 0, result ? code : 0);
+            return;
+        }
+        case SS_TERMINATE:
+        {
+            int result = 0;
+            if (s == g)
+            {
+                end_session(s, "terminate");
+            }
+            else
+            {
+                result = kill(-(pid_t)s->sid, SIGTERM);
+            }
+            event_begin(&t, "terminate");
+            text_kv(&t, "id", s->id);
+            if (result < 0)
+            {
+                text_kv(&t, "errno", (uint64_t)errno);
+            }
+            else
+            {
+                text_add(&t, " result=ok");
+            }
+            emit(&t);
+            answer(c, result ? SS_ERROR : SS_OK, 0, result ? "signal-failed" : 0);
+            return;
+        }
+        default:
+            refuse(c, "invalid"); /* a reply is no request */
+            return;
     }
 }
 
-static void client_readable(struct client *c)
+static void client_readable(struct client* c)
 {
     ssize_t count = st_receive(c->fd, c->buffer + c->used, sizeof(c->buffer) - c->used);
-    if (count < 0 && (errno == EAGAIN || errno == EINTR)) return;
-    if (count <= 0) { drop(c); return; }
-    if (c->state != READING) { drop(c); return; } /* one request per connection */
+    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    if (count <= 0)
+    {
+        drop(c);
+        return;
+    }
+    if (c->state != READING)
+    {
+        drop(c);
+        return;
+    } /* one request per connection */
     c->used += (size_t)count;
     int length = ss_line(c->buffer, c->used);
-    if (!length) return;
+    if (!length)
+    {
+        return;
+    }
     struct ss_message m;
     struct ok_ucred peer;
-    if (length < 0 || (size_t)length != c->used || ss_parse(c->buffer, (size_t)length, &m) < 0) {
+    if (length < 0 || (size_t)length != c->used || ss_parse(c->buffer, (size_t)length, &m) < 0)
+    {
         refuse(c, "invalid");
         return;
     }
     ok_password_clear(c->buffer, sizeof(c->buffer));
     c->used = 0;
-    if (st_peer(c->fd, &peer) < 0) drop(c);
-    else request(c, &m, &peer);
+    if (st_peer(c->fd, &peer) < 0)
+    {
+        drop(c);
+    }
+    else
+    {
+        request(c, &m, &peer);
+    }
     ok_password_clear(&m, sizeof(m));
 }
 
@@ -994,16 +1484,31 @@ static void accept_client(int listener)
 {
     struct ok_ucred peer;
     int fd = ok_accept4(listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
-    if (fd < 0) return;
-    if (st_peer(fd, &peer) < 0) { close(fd); return; }
-    struct client *slot = 0;
+    if (fd < 0)
+    {
+        return;
+    }
+    if (st_peer(fd, &peer) < 0)
+    {
+        close(fd);
+        return;
+    }
+    struct client* slot = 0;
     unsigned same = 0;
-    for (unsigned i = 0; i < CLIENTS; ++i) {
-        if (clients[i].fd < 0) slot = slot ? slot : &clients[i];
-        else same += clients[i].uid == peer.uid;
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        if (clients[i].fd < 0)
+        {
+            slot = slot ? slot : &clients[i];
+        }
+        else
+        {
+            same += clients[i].uid == peer.uid;
+        }
     }
     /* One user's connections never keep the greeter or root out. */
-    if (!slot || (peer.uid && same >= CLIENTS_PER_USER)) {
+    if (!slot || (peer.uid && same >= CLIENTS_PER_USER))
+    {
         static const char busy[] = "OKSESS1 ERROR code=busy\n";
         char ignored[SS_LINE];
         (void)st_receive(fd, ignored, sizeof(ignored)); /* unread data would reset the connection */
@@ -1023,16 +1528,29 @@ static void reap_children(void)
 {
     int status;
     pid_t pid;
-    while ((pid = waitpid(-1, &status, WNOHANG)) > 0) {
-        if (pid == greeter.pid) {
+    while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
+    {
+        if (pid == greeter.pid)
+        {
             greeter_exited(status);
-        } else if (pid == guard.pid) {
+        }
+        else if (pid == guard.pid)
+        {
             close(guard.fd);
             guard.fd = -1;
-            if (guard_start() < 0) { perror("sessiond: guard"); _Exit(1); }
-        } else {
-            struct ss_session *s = ss_find_graphical(&table);
-            if (!s || s->leader != pid) continue; /* an account worker: its pipe told the result */
+            if (guard_start() < 0)
+            {
+                perror("sessiond: guard");
+                _Exit(1);
+            }
+        }
+        else
+        {
+            struct ss_session* s = ss_find_graphical(&table);
+            if (!s || s->leader != pid)
+            {
+                continue; /* an account worker: its pipe told the result */
+            }
             graphical.leader_alive = 0;
             end_session(s, "leader-exit");
         }
@@ -1041,22 +1559,39 @@ static void reap_children(void)
 
 static void console_sessions(void)
 {
-    for (unsigned i = 0; i < SS_SESSIONS; ++i) {
-        struct ss_session *s = &table.sessions[i];
-        if (s->id && s->phase == SS_CONSOLE && kill(s->leader, 0) < 0 && errno == ESRCH) ended(s);
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        struct ss_session* s = &table.sessions[i];
+        if (s->id && s->phase == SS_CONSOLE && kill(s->leader, 0) < 0 && errno == ESRCH)
+        {
+            ended(s);
+        }
     }
 }
 
 static void graphical_step(void)
 {
-    struct ss_session *s = ss_find_graphical(&table);
+    struct ss_session* s = ss_find_graphical(&table);
     unsigned left;
-    if (!s || s->phase != SS_ENDING) return;
-    if (!graphical.closed && !control.pid) graphical.closed = 1;
-    if (!graphical.closed) return;
+    if (!s || s->phase != SS_ENDING)
+    {
+        return;
+    }
+    if (!graphical.closed && !control.pid)
+    {
+        graphical.closed = 1;
+    }
+    if (!graphical.closed)
+    {
+        return;
+    }
     begin_kill(s);
-    if (!pr_kill_step(&graphical.kill, now, &left)) return;
-    if (left || graphical.leader_alive) {
+    if (!pr_kill_step(&graphical.kill, now, &left))
+    {
+        return;
+    }
+    if (left || graphical.leader_alive)
+    {
         event_id("unkillable", s->id);
         return; /* keeps the session, and so the screen, closed */
     }
@@ -1068,104 +1603,204 @@ static void graphical_step(void)
  * off. A refusal puts the login screen back. */
 /* PID1 answers `ERROR code=unsupported` where the kernel cannot switch the
  * machine off (its reply is text without a terminator). */
-static int power_unsupported(const struct nc_buffer *reply)
+static int power_unsupported(const struct nc_buffer* reply)
 {
     static const char code[] = "code=unsupported\n";
     for (size_t at = 0; at + sizeof(code) - 1 <= reply->size && reply->size <= sizeof(reply->bytes); ++at)
-        if (!memcmp(reply->bytes + at, code, sizeof(code) - 1)) return 1;
+    {
+        if (!memcmp(reply->bytes + at, code, sizeof(code) - 1))
+        {
+            return 1;
+        }
+    }
     return 0;
 }
 
 static void power_step(void)
 {
-    if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid ||
-        worker.fd >= 0) return;
+    if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
+        || worker.fd >= 0)
+    {
+        return;
+    }
     static struct nc_buffer reply;
-    const char *request = power.operation == NC_REBOOT ? NC_PREFIX "REBOOT\n"
-                        : power.operation == NC_HALT   ? NC_PREFIX "HALT\n"
+    const char* request = power.operation == NC_REBOOT ? NC_PREFIX "REBOOT\n"
+                          : power.operation == NC_HALT ? NC_PREFIX "HALT\n"
                                                        : NC_PREFIX "POWEROFF\n";
     memset(&reply, 0, sizeof(reply));
     int result = nc_exchange(request, strlen(request), &reply);
     struct text_line t;
     event_begin(&t, "power");
-    text_ks(&t, "operation", power.operation == NC_REBOOT ? "reboot" : power.operation == NC_HALT ? "halt" : "poweroff");
+    text_ks(
+        &t,
+        "operation",
+        power.operation == NC_REBOOT ? "reboot"
+        : power.operation == NC_HALT ? "halt"
+                                     : "poweroff"
+    );
     text_ks(&t, "result", !result ? "accepted" : result > 0 ? "refused" : "failed");
-    if (result < 0) text_kv(&t, "errno", (uint64_t)errno);
+    if (result < 0)
+    {
+        text_kv(&t, "errno", (uint64_t)errno);
+    }
     emit(&t);
     power.next = now + 1000;
-    if (result > 0 && power.operation == NC_POWEROFF && power_unsupported(&reply)) {
+    if (result > 0 && power.operation == NC_POWEROFF && power_unsupported(&reply))
+    {
         /* The next best: everything stopped and the root sealed. */
         power.operation = NC_HALT;
         power.next = now;
-    } else if (result && ++power.tries == POWER_TRIES) power.operation = NC_INVALID;
-    else if (!result) power.next = UINT64_MAX;
+    }
+    else if (result && ++power.tries == POWER_TRIES)
+    {
+        power.operation = NC_INVALID;
+    }
+    else if (!result)
+    {
+        power.next = UINT64_MAX;
+    }
 }
 
-static int ready_descriptor(char **environment)
+static int ready_descriptor(char** environment)
 {
-    const char *value = 0;
+    const char* value = 0;
     for (; environment && *environment; ++environment)
-        if (!strncmp(*environment, "OK_SERVICE_READY_FD=", 20)) {
-            if (value) return -2;
+    {
+        if (!strncmp(*environment, "OK_SERVICE_READY_FD=", 20))
+        {
+            if (value)
+            {
+                return -2;
+            }
             value = *environment + 20;
         }
-    if (!value) return -1;
+    }
+    if (!value)
+    {
+        return -1;
+    }
     uint64_t descriptor;
-    if (sp_unsigned(value, strlen(value), 31, &descriptor) < 0 || descriptor < 3) return -2;
+    if (sp_unsigned(value, strlen(value), 31, &descriptor) < 0 || descriptor < 3)
+    {
+        return -2;
+    }
     return (int)descriptor;
 }
 
-int main(int argc, char **argv, char **environment)
+int main(int argc, char** argv, char** environment)
 {
     (void)argv;
     int ready = ready_descriptor(environment);
-    if (argc != 1 || geteuid() || getegid() || ready == -2) {
+    if (argc != 1 || geteuid() || getegid() || ready == -2)
+    {
         fputs("sessiond: invalid service launch\n", stderr);
         return 1;
     }
     signal(SIGPIPE, SIG_IGN); /* the guard's pipe; sockets use MSG_NOSIGNAL */
     ss_init(&table);
-    for (unsigned i = 0; i < CLIENTS; ++i) clients[i].fd = -1;
-    if (st_clock(&now) < 0) { perror("sessiond: clock"); return 1; }
-    if (pr_display_directory() < 0) { perror("sessiond: " CP_DIRECTORY); return 1; }
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        clients[i].fd = -1;
+    }
+    if (st_clock(&now) < 0)
+    {
+        perror("sessiond: clock");
+        return 1;
+    }
+    if (pr_display_directory() < 0)
+    {
+        perror("sessiond: " CP_DIRECTORY);
+        return 1;
+    }
     int listener = st_listen_at(SS_PATH);
-    if (listener < 0) { perror("sessiond: listen"); return 1; }
-    if (guard_start() < 0) { perror("sessiond: guard"); return 1; }
-    if (ready >= 0) {
+    if (listener < 0)
+    {
+        perror("sessiond: listen");
+        return 1;
+    }
+    if (guard_start() < 0)
+    {
+        perror("sessiond: guard");
+        return 1;
+    }
+    if (ready >= 0)
+    {
         ssize_t count;
-        do count = write(ready, "R", 1); while (count < 0 && errno == EINTR);
+        do
+        {
+            count = write(ready, "R", 1);
+        } while (count < 0 && errno == EINTR);
         close(ready);
-        if (count != 1) { perror("sessiond: ready"); return 1; }
+        if (count != 1)
+        {
+            perror("sessiond: ready");
+            return 1;
+        }
     }
     struct text_line t;
     text_reset(&t);
     text_add(&t, "OK_SESSIOND ready");
     text_kv(&t, "pid", (uint64_t)getpid());
     emit(&t);
-    for (;;) {
+    for (;;)
+    {
         struct pollfd wait[3 + CLIENTS];
-        struct client *owner[CLIENTS];
+        struct client* owner[CLIENTS];
         unsigned count = 0;
         wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
         /* Negative descriptors are left out: not every poll ignores them. */
         unsigned used = 1, control_at = 0, worker_at = 0;
-        if (control.fd >= 0) { control_at = used; wait[used++] = (struct pollfd){.fd = control.fd, .events = POLLIN}; }
-        if (worker.fd >= 0) { worker_at = used; wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN}; }
+        if (control.fd >= 0)
+        {
+            control_at = used;
+            wait[used++] = (struct pollfd){.fd = control.fd, .events = POLLIN};
+        }
+        if (worker.fd >= 0)
+        {
+            worker_at = used;
+            wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN};
+        }
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)
-            if (clients[i].fd >= 0) {
+        {
+            if (clients[i].fd >= 0)
+            {
                 owner[count++] = &clients[i];
                 wait[used++] = (struct pollfd){.fd = clients[i].fd, .events = POLLIN};
             }
+        }
         int events = poll(wait, used, TICK_MS);
-        if (events < 0 && errno != EINTR) { perror("sessiond: poll"); return 1; }
-        if (st_clock(&now) < 0) { perror("sessiond: clock"); return 1; }
-        if (events > 0) {
+        if (events < 0 && errno != EINTR)
+        {
+            perror("sessiond: poll");
+            return 1;
+        }
+        if (st_clock(&now) < 0)
+        {
+            perror("sessiond: clock");
+            return 1;
+        }
+        if (events > 0)
+        {
             for (unsigned i = 0; i < count; ++i)
-                if (wait[first + i].revents && owner[i]->fd == wait[first + i].fd) client_readable(owner[i]);
-            if (worker_at && wait[worker_at].revents && worker.fd >= 0) worker_readable();
-            if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd) compositor_readable();
-            if (wait[0].revents & POLLIN) accept_client(listener);
+            {
+                if (wait[first + i].revents && owner[i]->fd == wait[first + i].fd)
+                {
+                    client_readable(owner[i]);
+                }
+            }
+            if (worker_at && wait[worker_at].revents && worker.fd >= 0)
+            {
+                worker_readable();
+            }
+            if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd)
+            {
+                compositor_readable();
+            }
+            if (wait[0].revents & POLLIN)
+            {
+                accept_client(listener);
+            }
         }
         reap_children();
         console_sessions();
@@ -1174,6 +1809,11 @@ int main(int argc, char **argv, char **environment)
         greeter_step();
         power_step();
         for (unsigned i = 0; i < CLIENTS; ++i)
-            if (clients[i].fd >= 0 && clients[i].state == READING && now >= clients[i].deadline) refuse(&clients[i], "timeout");
+        {
+            if (clients[i].fd >= 0 && clients[i].state == READING && now >= clients[i].deadline)
+            {
+                refuse(&clients[i], "timeout");
+            }
+        }
     }
 }

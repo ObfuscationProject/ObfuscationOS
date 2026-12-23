@@ -17,27 +17,33 @@ typedef void (*function)(void);
 
 #ifdef CXX_CRT_BEGIN
 /* __cxa_atexit's key for the main program (zero in an executable). */
-void *__dso_handle __attribute__((visibility("hidden"))) = 0;
-static function ctor_list[1] __attribute__((section(".ctors"), used, aligned(sizeof(void *)))) = {(function)-1};
+void* __dso_handle __attribute__((visibility("hidden"))) = 0;
+static function ctor_list[1] __attribute__((section(".ctors"), used, aligned(sizeof(void*)))) = {(function)-1};
 static char eh_frame_begin[0] __attribute__((section(".eh_frame"), aligned(4), used));
-static void *frame_object[16];
+static void* frame_object[16];
 extern function __cxx_crt_ctor_end[] __attribute__((visibility("hidden")));
-extern void __register_frame_info(const void *, void *) __attribute__((weak));
+extern void __register_frame_info(const void*, void*) __attribute__((weak));
 
 static void cxx_crt_start(void)
 {
     if (__register_frame_info)
+    {
         __register_frame_info(eh_frame_begin, frame_object);
-    for (function *entry = __cxx_crt_ctor_end - 1; entry > ctor_list; --entry)
+    }
+    for (function* entry = __cxx_crt_ctor_end - 1; entry > ctor_list; --entry)
+    {
         if (*entry != (function)-1 && *entry)
+        {
             (*entry)();
+        }
+    }
 }
 
 static function cxx_crt_init __attribute__((section(".init_array"), used)) = cxx_crt_start;
 #endif
 
 #ifdef CXX_CRT_END
-__attribute__((visibility("hidden"), section(".ctors"), used, aligned(sizeof(void *))))
-function __cxx_crt_ctor_end[1] = {0};
+__attribute__((visibility("hidden"), section(".ctors"), used, aligned(sizeof(void*)))) function
+    __cxx_crt_ctor_end[1] = {0};
 static const int eh_frame_end[1] __attribute__((section(".eh_frame"), aligned(4), used)) = {0};
 #endif

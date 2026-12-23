@@ -8,9 +8,11 @@
 
 static unsigned checks;
 #define CHECK(condition)                                                                                               \
-    do {                                                                                                               \
+    do                                                                                                                 \
+    {                                                                                                                  \
         ++checks;                                                                                                      \
-        if (!(condition)) {                                                                                            \
+        if (!(condition))                                                                                              \
+        {                                                                                                              \
             fprintf(stderr, "%s:%d: %s\n", __FILE__, __LINE__, #condition);                                            \
             exit(1);                                                                                                   \
         }                                                                                                              \
@@ -26,20 +28,28 @@ int main(void)
 {
     const struct comp_abs_axis qemu = {0, 32767};
     static const uint32_t extents[] = {480, 640, 768, 1024, 1080, 1280, 1920};
-    for (unsigned index = 0; index < sizeof(extents) / sizeof(extents[0]); ++index) {
+    for (unsigned index = 0; index < sizeof(extents) / sizeof(extents[0]); ++index)
+    {
         uint32_t extent = extents[index];
         CHECK(comp_abs_scale(&qemu, 0, extent) == 0);
         CHECK(comp_abs_scale(&qemu, 32767, extent) / 256 == (int32_t)extent - 1);
         int32_t previous = -1;
-        for (int32_t value = 0; value <= 32767; ++value) {
+        for (int32_t value = 0; value <= 32767; ++value)
+        {
             int32_t at = comp_abs_scale(&qemu, value, extent);
             if (at < previous || at >= (int32_t)extent * 256)
+            {
                 CHECK(!"monotone and inside the output");
+            }
             previous = at;
         }
         for (int32_t pixel = 0; pixel < (int32_t)extent; ++pixel)
+        {
             if (comp_abs_scale(&qemu, value_for(pixel, extent, 32768), extent) / 256 != pixel)
+            {
                 CHECK(!"every pixel has an axis value");
+            }
+        }
         ++checks;
     }
     /* Other ranges: a signed axis, and one coarser than the output. */
@@ -57,7 +67,9 @@ int main(void)
 
     struct comp_pointer_frame frame = {0};
     for (unsigned index = 0; index < COMP_FRAME_BUTTONS; ++index)
+    {
         CHECK(comp_frame_button(&frame, 0x110u + index, 1));
+    }
     CHECK(!comp_frame_button(&frame, 0x110u, 0) && frame.buttons == COMP_FRAME_BUTTONS);
     CHECK(frame.button[7].code == 0x117u && frame.button[7].value == 1);
     printf("pointer frame: %u checks passed\n", checks);

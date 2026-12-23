@@ -1,22 +1,24 @@
+#include <ok/dirent.h>
+#include <ok/syscall.h>
+
 #include <errno.h>
 #include <fcntl.h>
-#include <ok/syscall.h>
-#include <ok/dirent.h>
+#include <poll.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <sys/mman.h>
-#include <sys/wait.h>
-#include <sys/uio.h>
-#include <unistd.h>
-#include <time.h>
-#include <poll.h>
 
 _Static_assert(offsetof(struct dirent, d_reclen) == 16, "getdents64 record offset");
 _Static_assert(offsetof(struct dirent, d_name) == 19, "getdents64 name offset");
 static volatile int private_value = 7;
 static const char readonly_value[] = "read only";
-int check_fat_media(const char *phase);
+int check_fat_media(const char* phase);
 #define CHECK(condition)                                                                                               \
     do                                                                                                                 \
     {                                                                                                                  \
@@ -26,11 +28,14 @@ int check_fat_media(const char *phase);
             return 1;                                                                                                  \
         }                                                                                                              \
     } while (0)
+
 static int child_status(pid_t pid)
 {
     int status = 0;
     if (waitpid(pid, &status, 0) != pid)
+    {
         return -1;
+    }
     return WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
 }
 
@@ -38,7 +43,9 @@ static int64_t monotonic_ns(void)
 {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0)
+    {
         return -1;
+    }
     return now.tv_sec * 1000000000 + now.tv_nsec;
 }
 
@@ -54,7 +61,8 @@ static int check_native_time(void)
     CHECK(ok_syscall2(OK_SYS_CLOCK_GETTIME, CLOCK_MONOTONIC, 1) == -EFAULT);
     CHECK(ok_syscall2(OK_SYS_NANOSLEEP, 1, 0) == -EFAULT);
     CHECK(nanosleep(&invalid, 0) == -1 && errno == EINVAL);
-    invalid.tv_sec = -1; invalid.tv_nsec = 0;
+    invalid.tv_sec = -1;
+    invalid.tv_nsec = 0;
     CHECK(nanosleep(&invalid, 0) == -1 && errno == EINVAL);
     invalid.tv_sec = INT64_MAX;
     CHECK(nanosleep(&invalid, 0) == -1 && errno == EOVERFLOW);
@@ -63,7 +71,9 @@ static int check_native_time(void)
     int64_t before = monotonic_ns();
     CHECK(before >= 0);
     for (int i = 0; i < 1000; ++i)
+    {
         CHECK(getpid() > 0);
+    }
     CHECK(monotonic_ns() > before);
     before = monotonic_ns();
     CHECK(nanosleep(&delay, &remainder) == 0);
@@ -75,24 +85,31 @@ static int check_native_time(void)
     CHECK(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &value, 0) == 0);
     CHECK(monotonic_ns() >= deadline);
     value.tv_sec = value.tv_nsec = 0;
-    CHECK(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &value, (void *)1) == 0);
+    CHECK(clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &value, (void*)1) == 0);
     int timestamps[2], acknowledgement[2];
     CHECK(pipe(timestamps) == 0 && pipe(acknowledgement) == 0);
     pid_t child = fork();
     CHECK(child >= 0);
     if (child == 0)
     {
-        close(timestamps[0]); close(acknowledgement[1]);
+        close(timestamps[0]);
+        close(acknowledgement[1]);
         delay.tv_nsec = 200000000;
         int64_t start = monotonic_ns();
         if (write(timestamps[1], &start, sizeof(start)) != sizeof(start))
+        {
             _Exit(1);
+        }
         if (nanosleep(&delay, 0) != 0 || monotonic_ns() - start < delay.tv_nsec)
+        {
             _Exit(1);
+        }
         int64_t progress;
-        if (read(acknowledgement[0], &progress, sizeof(progress)) != sizeof(progress) ||
-            progress < start || progress >= start + delay.tv_nsec)
+        if (read(acknowledgement[0], &progress, sizeof(progress)) != sizeof(progress) || progress < start
+            || progress >= start + delay.tv_nsec)
+        {
             _Exit(2);
+        }
         _Exit(0);
     }
     CHECK(close(timestamps[1]) == 0 && close(acknowledgement[0]) == 0);
@@ -100,7 +117,9 @@ static int check_native_time(void)
     CHECK(read(timestamps[0], &child_start, sizeof(child_start)) == sizeof(child_start));
     CHECK(nanosleep(&delay, 0) == 0);
     for (int i = 0; i < 100; ++i)
+    {
         CHECK(getpid() > 0);
+    }
     int64_t progress = monotonic_ns();
     CHECK(progress >= child_start && write(acknowledgement[1], &progress, sizeof(progress)) == sizeof(progress));
     CHECK(close(timestamps[0]) == 0 && close(acknowledgement[1]) == 0);
@@ -122,10 +141,11 @@ static int check_native_poll(void)
     CHECK(duplicate >= 0 && fcntl(duplicate, F_SETFL, 0) == 0);
     CHECK((fcntl(descriptors[0], F_GETFL) & O_NONBLOCK) == 0);
     CHECK(fcntl(duplicate, F_SETFL, O_NONBLOCK) == 0 && close(duplicate) == 0);
-    struct pollfd fds[4] = {{descriptors[0], POLLIN, -1}, {descriptors[1], POLLOUT, -1}, {-1, POLLIN, -1}, {1234, 0, -1}};
+    struct pollfd fds[4] =
+        {{descriptors[0], POLLIN, -1}, {descriptors[1], POLLOUT, -1}, {-1, POLLIN, -1}, {1234, 0, -1}};
     CHECK(poll(fds, 4, 0) == 2);
     CHECK(fds[0].revents == 0 && fds[1].revents == POLLOUT && fds[2].revents == 0 && fds[3].revents == POLLNVAL);
-    CHECK(poll((void *)1, 1, 0) == -1 && errno == EFAULT);
+    CHECK(poll((void*)1, 1, 0) == -1 && errno == EFAULT);
     /* A process has 64 descriptors; the count is refused before the array is read. */
     CHECK(poll(fds, 65, 0) == -1 && errno == EINVAL);
     CHECK(pipe2(descriptors, 0x40000000) == -1 && errno == EINVAL);
@@ -145,11 +165,14 @@ static int check_native_poll(void)
     CHECK(read(descriptors[0], bytes, 4096) == 4096);
     pid_t child = fork();
     CHECK(child >= 0);
-    if (child == 0) {
+    if (child == 0)
+    {
         close(descriptors[0]);
         struct timespec delay = {0, 20000000};
         if (nanosleep(&delay, 0) != 0 || write(descriptors[1], "r", 1) != 1)
+        {
             _Exit(1);
+        }
         _Exit(0);
     }
     CHECK(close(descriptors[1]) == 0);
@@ -159,7 +182,8 @@ static int check_native_poll(void)
     CHECK(poll(fds, 1, -1) == 1 && (fds[0].revents & POLLHUP) != 0);
     CHECK(read(descriptors[0], bytes, 1) == 0 && close(descriptors[0]) == 0);
     CHECK(pipe2(descriptors, O_NONBLOCK) == 0 && close(descriptors[0]) == 0);
-    fds[0].fd = descriptors[1]; fds[0].events = 0;
+    fds[0].fd = descriptors[1];
+    fds[0].events = 0;
     CHECK(poll(fds, 1, -1) == 1 && (fds[0].revents & POLLERR) != 0);
     CHECK(close(descriptors[1]) == 0);
     puts("OK_POLL_NATIVE scope=hardware nonblock=pass readiness=pass timeout=pass wake=pass peer_close=pass");
@@ -168,8 +192,8 @@ static int check_native_poll(void)
 
 static int check_file_names(void)
 {
-    const char *source = "/tmp/posix-names/left/source";
-    const char *target = "/tmp/posix-names/right/target";
+    const char* source = "/tmp/posix-names/left/source";
+    const char* target = "/tmp/posix-names/right/target";
     CHECK(mkdir("/tmp/posix-names", 0700) == 0);
     CHECK(mkdir("/tmp/posix-names/left", 0700) == 0);
     CHECK(mkdir("/tmp/posix-names/right", 0700) == 0);
@@ -250,8 +274,8 @@ static int check_file_names(void)
     CHECK(child >= 0);
     if (child == 0)
     {
-        char *args[] = {"hello", 0};
-        char *env[] = {0};
+        char* args[] = {"hello", 0};
+        char* env[] = {0};
         execve("./launch", args, env);
         _Exit(127);
     }
@@ -305,7 +329,7 @@ static int check_symbolic_links(void)
     CHECK(readlinkat(-1, "relative", bytes, sizeof(bytes)) == -1 && errno == EBADF);
     CHECK(symlinkat("target", -1, "bad") == -1 && errno == EBADF);
     CHECK(symlink("target", "relative") == -1 && errno == EEXIST);
-    char *boundary = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    char* boundary = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     CHECK(boundary != MAP_FAILED && munmap(boundary + 4096, 4096) == 0);
     memset(boundary + 4090, '!', 6);
     CHECK(readlink("relative", boundary + 4090, 16) == 6);
@@ -333,8 +357,8 @@ static int check_symbolic_links(void)
     CHECK(child >= 0);
     if (child == 0)
     {
-        char *args[] = {"hello", 0};
-        char *env[] = {0};
+        char* args[] = {"hello", 0};
+        char* env[] = {0};
         execve("launch", args, env);
         _Exit(127);
     }
@@ -350,15 +374,17 @@ static int check_symbolic_links(void)
 static int check_native_memory(void)
 {
     const size_t page = 4096;
-    volatile unsigned char *memory = mmap(0, 3 * page, PROT_READ | PROT_WRITE,
-                                          MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)memory != MAP_FAILED);
-    for (size_t i = 0; i < 3 * page; ++i) CHECK(memory[i] == 0);
+    volatile unsigned char* memory = mmap(0, 3 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)memory != MAP_FAILED);
+    for (size_t i = 0; i < 3 * page; ++i)
+    {
+        CHECK(memory[i] == 0);
+    }
     memory[0] = 11;
     memory[page] = 22;
     memory[2 * page] = 33;
-    CHECK(mprotect((void *)(memory + 1), page, PROT_READ) == -1 && errno == EINVAL);
-    CHECK(mprotect((void *)memory, page, PROT_READ) == 0);
+    CHECK(mprotect((void*)(memory + 1), page, PROT_READ) == -1 && errno == EINVAL);
+    CHECK(mprotect((void*)memory, page, PROT_READ) == 0);
     CHECK(memory[0] == 11);
     CHECK(ok_syscall3(OK_SYS_READ, 0, (long)memory, 1) == -EFAULT);
     pid_t child = fork();
@@ -369,7 +395,7 @@ static int check_native_memory(void)
         _Exit(1);
     }
     CHECK(child_status(child) == 139 && memory[0] == 11);
-    CHECK(mprotect((void *)memory, page, PROT_NONE) == 0);
+    CHECK(mprotect((void*)memory, page, PROT_NONE) == 0);
     CHECK(ok_syscall3(OK_SYS_WRITE, 1, (long)memory, 1) == -EFAULT);
     child = fork();
     CHECK(child >= 0);
@@ -378,7 +404,7 @@ static int check_native_memory(void)
         _Exit(memory[0]);
     }
     CHECK(child_status(child) == 139);
-    CHECK(mprotect((void *)memory, page, PROT_READ | PROT_WRITE) == 0 && memory[0] == 11);
+    CHECK(mprotect((void*)memory, page, PROT_READ | PROT_WRITE) == 0 && memory[0] == 11);
     child = fork();
     CHECK(child >= 0);
     if (child == 0)
@@ -387,7 +413,7 @@ static int check_native_memory(void)
         _Exit(memory[2 * page] == 77 ? 0 : 1);
     }
     CHECK(child_status(child) == 0 && memory[2 * page] == 33);
-    CHECK(munmap((void *)(memory + page), page) == 0);
+    CHECK(munmap((void*)(memory + page), page) == 0);
     CHECK(memory[0] == 11 && memory[2 * page] == 33);
     child = fork();
     CHECK(child >= 0);
@@ -397,9 +423,9 @@ static int check_native_memory(void)
     }
     CHECK(child_status(child) == 139);
     const size_t bulk_pages = 192;
-    volatile unsigned char *bulk = mmap(0, bulk_pages * page, PROT_READ | PROT_WRITE,
-                                        MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)bulk != MAP_FAILED);
+    volatile unsigned char* bulk =
+        mmap(0, bulk_pages * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)bulk != MAP_FAILED);
     for (size_t i = 0; i < bulk_pages; ++i)
     {
         CHECK(bulk[i * page] == 0 && bulk[i * page + page - 1] == 0);
@@ -410,43 +436,55 @@ static int check_native_memory(void)
     if (child == 0)
     {
         for (size_t i = 0; i < bulk_pages; ++i)
-            if (bulk[i * page] != (unsigned char)(i ^ 0x5a)) _Exit(1);
+        {
+            if (bulk[i * page] != (unsigned char)(i ^ 0x5a))
+            {
+                _Exit(1);
+            }
+        }
         bulk[0] = 99;
         bulk[(bulk_pages - 1) * page] = 77;
         _Exit(0);
     }
     CHECK(child_status(child) == 0);
     CHECK(bulk[0] == 0x5a && bulk[(bulk_pages - 1) * page] == (unsigned char)(191 ^ 0x5a));
-    CHECK(mprotect((void *)(bulk + 170 * page), page, PROT_NONE) == 0);
+    CHECK(mprotect((void*)(bulk + 170 * page), page, PROT_NONE) == 0);
     CHECK(ok_syscall3(OK_SYS_WRITE, 1, (long)(bulk + 170 * page), 1) == -EFAULT);
     child = fork();
     CHECK(child >= 0);
-    if (child == 0) _Exit(bulk[170 * page]);
+    if (child == 0)
+    {
+        _Exit(bulk[170 * page]);
+    }
     CHECK(child_status(child) == 139);
-    CHECK(mprotect((void *)(bulk + 170 * page), page, PROT_READ | PROT_WRITE) == 0);
+    CHECK(mprotect((void*)(bulk + 170 * page), page, PROT_READ | PROT_WRITE) == 0);
     CHECK(bulk[170 * page] == (unsigned char)(170 ^ 0x5a));
-    CHECK(munmap((void *)(bulk + 171 * page), page) == 0);
-    CHECK(bulk[170 * page] == (unsigned char)(170 ^ 0x5a) &&
-          bulk[172 * page] == (unsigned char)(172 ^ 0x5a));
-    CHECK(mmap((void *)(bulk + 171 * page), page, PROT_READ | PROT_WRITE,
-               MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (void *)(bulk + 171 * page));
+    CHECK(munmap((void*)(bulk + 171 * page), page) == 0);
+    CHECK(bulk[170 * page] == (unsigned char)(170 ^ 0x5a) && bulk[172 * page] == (unsigned char)(172 ^ 0x5a));
+    CHECK(
+        mmap((void*)(bulk + 171 * page), page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0)
+        == (void*)(bulk + 171 * page)
+    );
     CHECK(bulk[171 * page] == 0);
     // Mapping records are bounded by the user window, not by a fixed count:
     // 1024 more pages map, and only a request beyond the window is refused.
-    volatile unsigned char *large = mmap(0, 1024 * page, PROT_READ | PROT_WRITE,
-                                         MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)large != MAP_FAILED);
+    volatile unsigned char* large = mmap(0, 1024 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)large != MAP_FAILED);
     large[0] = 1;
     large[1023 * page] = 2;
-    CHECK(large[0] == 1 && large[1023 * page] == 2 && munmap((void *)large, 1024 * page) == 0);
-    CHECK(mmap(0, (size_t)1 << 31, PROT_READ | PROT_WRITE,
-               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == ENOMEM);
-    CHECK(bulk[0] == 0x5a && bulk[170 * page] == (unsigned char)(170 ^ 0x5a) &&
-          bulk[172 * page] == (unsigned char)(172 ^ 0x5a) && memory[0] == 11 && memory[2 * page] == 33);
-    CHECK(munmap((void *)bulk, bulk_pages * page) == 0);
-    CHECK(munmap((void *)memory, 3 * page) == 0);
+    CHECK(large[0] == 1 && large[1023 * page] == 2 && munmap((void*)large, 1024 * page) == 0);
+    CHECK(
+        mmap(0, (size_t)1 << 31, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED
+        && errno == ENOMEM
+    );
+    CHECK(
+        bulk[0] == 0x5a && bulk[170 * page] == (unsigned char)(170 ^ 0x5a)
+        && bulk[172 * page] == (unsigned char)(172 ^ 0x5a) && memory[0] == 11 && memory[2 * page] == 33
+    );
+    CHECK(munmap((void*)bulk, bulk_pages * page) == 0);
+    CHECK(munmap((void*)memory, 3 * page) == 0);
     memory = mmap(0, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)memory != MAP_FAILED && memory[0] == 0 && munmap((void *)memory, page) == 0);
+    CHECK((void*)memory != MAP_FAILED && memory[0] == 0 && munmap((void*)memory, page) == 0);
     puts("OK_VM_NATIVE scope=hardware map=pass zero=pass protect=pass unmap=pass fork=pass pressure=pass");
     puts("OK_VM_PAGED scope=hardware pages=192 fork=pass none=pass remap=pass rollback=pass cleanup=pass");
     return 0;
@@ -455,15 +493,12 @@ static int check_native_memory(void)
 static int check_shared_anonymous_memory(void)
 {
     const size_t page = 4096;
-    CHECK(mmap(0, page, PROT_READ, MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED &&
-          errno == EINVAL);
+    CHECK(mmap(0, page, PROT_READ, MAP_SHARED | MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL);
     CHECK(mmap(0, page, PROT_READ, MAP_ANONYMOUS, -1, 0) == MAP_FAILED && errno == EINVAL);
     CHECK(mmap(0, page, PROT_READ, MAP_SHARED | MAP_ANONYMOUS, -1, page) == MAP_FAILED && errno == EINVAL);
-    volatile unsigned char *shared = mmap(0, 3 * page, PROT_READ | PROT_WRITE,
-                                          MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    volatile unsigned char *private_pages = mmap(0, page, PROT_READ | PROT_WRITE,
-                                                 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)shared != MAP_FAILED && (void *)private_pages != MAP_FAILED);
+    volatile unsigned char* shared = mmap(0, 3 * page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    volatile unsigned char* private_pages = mmap(0, page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)shared != MAP_FAILED && (void*)private_pages != MAP_FAILED);
     CHECK(shared[0] == 0 && shared[page] == 0 && shared[2 * page] == 0);
     shared[0] = 10;
     shared[page] = 20;
@@ -474,31 +509,35 @@ static int check_shared_anonymous_memory(void)
     if (child == 0)
     {
         if (shared[0] != 10 || private_pages[0] != 7)
+        {
             _Exit(1);
+        }
         shared[0] = 41;
         private_pages[0] = 99;
-        if (mprotect((void *)shared, page, PROT_READ) != 0 || shared[0] != 41)
+        if (mprotect((void*)shared, page, PROT_READ) != 0 || shared[0] != 41)
+        {
             _Exit(2);
+        }
         _Exit(0);
     }
     CHECK(child_status(child) == 0 && shared[0] == 41 && private_pages[0] == 7);
     shared[0] = 42; // Child mprotect did not change the parent's translation.
 
-    CHECK(mprotect((void *)(shared + 2 * page), page, PROT_NONE) == 0);
+    CHECK(mprotect((void*)(shared + 2 * page), page, PROT_NONE) == 0);
     child = fork();
     CHECK(child >= 0);
     if (child == 0)
     {
-        if (mprotect((void *)(shared + 2 * page), page, PROT_READ | PROT_WRITE) != 0 ||
-            shared[2 * page] != 30)
+        if (mprotect((void*)(shared + 2 * page), page, PROT_READ | PROT_WRITE) != 0 || shared[2 * page] != 30)
+        {
             _Exit(3);
+        }
         shared[2 * page] = 31;
         _Exit(0);
     }
     CHECK(child_status(child) == 0);
     CHECK(ok_syscall3(OK_SYS_WRITE, 1, (long)(shared + 2 * page), 1) == -EFAULT);
-    CHECK(mprotect((void *)(shared + 2 * page), page, PROT_READ | PROT_WRITE) == 0 &&
-          shared[2 * page] == 31);
+    CHECK(mprotect((void*)(shared + 2 * page), page, PROT_READ | PROT_WRITE) == 0 && shared[2 * page] == 31);
 
     int go[2], answer[2];
     CHECK(pipe(go) == 0 && pipe(answer) == 0);
@@ -507,24 +546,32 @@ static int check_shared_anonymous_memory(void)
     if (child == 0)
     {
         char byte;
-        close(go[1]); close(answer[0]);
+        close(go[1]);
+        close(answer[0]);
         if (read(go[0], &byte, 1) != 1 || shared[page] != 20)
+        {
             _Exit(4);
+        }
         shared[page] = 77;
         byte = shared[page];
         if (write(answer[1], &byte, 1) != 1)
+        {
             _Exit(5);
+        }
         _Exit(0);
     }
-    close(go[0]); close(answer[1]);
-    CHECK(munmap((void *)(shared + page), page) == 0);
+    close(go[0]);
+    close(answer[1]);
+    CHECK(munmap((void*)(shared + page), page) == 0);
     CHECK(write(go[1], "x", 1) == 1);
     char value = 0;
     CHECK(read(answer[0], &value, 1) == 1 && value == 77);
     CHECK(child_status(child) == 0);
     CHECK(close(go[1]) == 0 && close(answer[0]) == 0);
-    CHECK(mmap((void *)(shared + page), page, PROT_READ | PROT_WRITE,
-               MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (void *)(shared + page));
+    CHECK(
+        mmap((void*)(shared + page), page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0)
+        == (void*)(shared + page)
+    );
     CHECK(shared[page] == 0 && shared[0] == 42 && shared[2 * page] == 31);
 
     CHECK(pipe(go) == 0 && pipe(answer) == 0);
@@ -533,18 +580,26 @@ static int check_shared_anonymous_memory(void)
     if (child == 0)
     {
         char byte;
-        close(go[1]); close(answer[0]);
+        close(go[1]);
+        close(answer[0]);
         if (read(go[0], &byte, 1) != 1 || shared[0] != 42)
+        {
             _Exit(6);
+        }
         shared[0] = 88;
         byte = shared[0];
         if (write(answer[1], &byte, 1) != 1)
+        {
             _Exit(7);
+        }
         _Exit(0);
     }
-    close(go[0]); close(answer[1]);
-    CHECK(mmap((void *)shared, page, PROT_READ | PROT_WRITE,
-               MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0) == (void *)shared);
+    close(go[0]);
+    close(answer[1]);
+    CHECK(
+        mmap((void*)shared, page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS | MAP_FIXED, -1, 0)
+        == (void*)shared
+    );
     CHECK(shared[0] == 0 && write(go[1], "x", 1) == 1);
     CHECK(read(answer[0], &value, 1) == 1 && value == 88);
     CHECK(child_status(child) == 0 && shared[0] == 0);
@@ -555,68 +610,85 @@ static int check_shared_anonymous_memory(void)
     CHECK(child >= 0);
     if (child == 0)
     {
-        char *args[] = {"hello", 0};
-        char *env[] = {0};
+        char* args[] = {"hello", 0};
+        char* env[] = {0};
         execve("/bin/hello", args, env);
         _Exit(127);
     }
     CHECK(child_status(child) == 0 && shared[2 * page] == 51);
+
     // Pressure runs against this process's own address-space quota. A 3 MiB
     // soft RLIMIT_AS (common UAPI resource 9) lies below both the user window
     // and the shared page pool, so the refusal is the quota.
-    enum { pressure_pages = 64, pressure_slots = 32, rlimit_as = 9 };
+    enum
+    {
+        pressure_pages = 64,
+        pressure_slots = 32,
+        rlimit_as = 9
+    };
     struct ok_rlimit saved_limit, quota;
     CHECK(ok_syscall4(OK_SYS_PRLIMIT64, 0, rlimit_as, 0, (long)&saved_limit) == 0);
     quota.current = 3 * 1024 * 1024;
     quota.maximum = saved_limit.maximum;
     CHECK(ok_syscall4(OK_SYS_PRLIMIT64, 0, rlimit_as, (long)&quota, 0) == 0);
-    volatile unsigned char *pressure[pressure_slots];
+    volatile unsigned char* pressure[pressure_slots];
     size_t pressure_count = 0;
     for (; pressure_count < pressure_slots; ++pressure_count)
     {
-        pressure[pressure_count] = mmap(0, pressure_pages * page, PROT_READ | PROT_WRITE,
-                                       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-        if ((void *)pressure[pressure_count] == MAP_FAILED)
+        pressure[pressure_count] =
+            mmap(0, pressure_pages * page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+        if ((void*)pressure[pressure_count] == MAP_FAILED)
         {
             CHECK(errno == ENOMEM);
             break;
         }
         for (size_t i = 0; i < pressure_pages; ++i)
         {
-            CHECK(pressure[pressure_count][i * page] == 0 &&
-                  pressure[pressure_count][(i + 1) * page - 1] == 0);
+            CHECK(pressure[pressure_count][i * page] == 0 && pressure[pressure_count][(i + 1) * page - 1] == 0);
             pressure[pressure_count][i * page] = (unsigned char)(pressure_count + 1);
             pressure[pressure_count][(i + 1) * page - 1] = (unsigned char)(i + 65);
         }
     }
     CHECK(pressure_count > 0 && pressure_count < pressure_slots);
     for (size_t allocation = 0; allocation < pressure_count; ++allocation)
+    {
         for (size_t i = 0; i < pressure_pages; ++i)
-            CHECK(pressure[allocation][i * page] == (unsigned char)(allocation + 1) &&
-                  pressure[allocation][(i + 1) * page - 1] == (unsigned char)(i + 65));
+        {
+            CHECK(
+                pressure[allocation][i * page] == (unsigned char)(allocation + 1)
+                && pressure[allocation][(i + 1) * page - 1] == (unsigned char)(i + 65)
+            );
+        }
+    }
     // Restoring the saved limit reads back the quota and admits the refused size.
     struct ok_rlimit current;
     CHECK(ok_syscall4(OK_SYS_PRLIMIT64, 0, rlimit_as, (long)&saved_limit, (long)&current) == 0);
     CHECK(current.current == quota.current && current.maximum == quota.maximum);
-    volatile unsigned char *admitted = mmap(0, pressure_pages * page, PROT_READ | PROT_WRITE,
-                                            MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)admitted != MAP_FAILED && admitted[0] == 0);
-    CHECK(munmap((void *)admitted, pressure_pages * page) == 0);
+    volatile unsigned char* admitted =
+        mmap(0, pressure_pages * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)admitted != MAP_FAILED && admitted[0] == 0);
+    CHECK(munmap((void*)admitted, pressure_pages * page) == 0);
     puts("OK_VM_QUOTA scope=hardware resource=address-space refused=enomem restored=pass");
     CHECK(shared[2 * page] == 51);
-    CHECK(munmap((void *)pressure[pressure_count - 1], pressure_pages * page) == 0);
-    pressure[pressure_count - 1] = mmap(0, pressure_pages * page, PROT_READ | PROT_WRITE,
-                                       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)pressure[pressure_count - 1] != MAP_FAILED);
+    CHECK(munmap((void*)pressure[pressure_count - 1], pressure_pages * page) == 0);
+    pressure[pressure_count - 1] =
+        mmap(0, pressure_pages * page, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)pressure[pressure_count - 1] != MAP_FAILED);
     for (size_t i = 0; i < pressure_pages * page; ++i)
+    {
         CHECK(pressure[pressure_count - 1][i] == 0);
+    }
     pressure[pressure_count - 1][0] = 63;
     CHECK(pressure[pressure_count - 1][0] == 63 && shared[2 * page] == 51);
     for (size_t allocation = 0; allocation < pressure_count; ++allocation)
-        CHECK(munmap((void *)pressure[allocation], pressure_pages * page) == 0);
-    CHECK(munmap((void *)shared, 3 * page) == 0 && munmap((void *)private_pages, page) == 0);
-    puts("OK_VM_SHARED scope=hardware fork=pass private_isolation=pass protect=pass none=pass "
-         "partial_unmap=pass fixed=pass exec_exit=pass pressure=pass cleanup=pass");
+    {
+        CHECK(munmap((void*)pressure[allocation], pressure_pages * page) == 0);
+    }
+    CHECK(munmap((void*)shared, 3 * page) == 0 && munmap((void*)private_pages, page) == 0);
+    puts(
+        "OK_VM_SHARED scope=hardware fork=pass private_isolation=pass protect=pass none=pass "
+        "partial_unmap=pass fixed=pass exec_exit=pass pressure=pass cleanup=pass"
+    );
     return 0;
 }
 
@@ -626,10 +698,12 @@ static int check_shared_anonymous_memory(void)
 static int check_fork_private_copies(void)
 {
     const size_t page = 4096;
-    volatile unsigned char *data = mmap(0, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-    CHECK((void *)data != MAP_FAILED);
+    volatile unsigned char* data = mmap(0, 4 * page, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    CHECK((void*)data != MAP_FAILED);
     for (size_t i = 0; i < 4; ++i)
+    {
         data[i * page] = (unsigned char)(i + 1);
+    }
     int go[2], answer[2], local[2];
     CHECK(pipe(go) == 0 && pipe(answer) == 0 && pipe(local) == 0);
     pid_t child = fork();
@@ -637,20 +711,28 @@ static int check_fork_private_copies(void)
     if (child == 0)
     {
         char byte;
-        close(go[1]); close(answer[0]);
+        close(go[1]);
+        close(answer[0]);
         if (read(go[0], &byte, 1) != 1 || data[0] != 1 || data[page] != 2)
+        {
             _Exit(1);
-        if (read(go[0], (void *)(data + 2 * page), 1) != 1 || data[2 * page] != 'k')
+        }
+        if (read(go[0], (void*)(data + 2 * page), 1) != 1 || data[2 * page] != 'k')
+        {
             _Exit(2);
+        }
         data[3 * page] = 44;
         byte = (char)data[3 * page];
         if (write(answer[1], &byte, 1) != 1)
+        {
             _Exit(3);
+        }
         _Exit(0);
     }
-    close(go[0]); close(answer[1]);
+    close(go[0]);
+    close(answer[1]);
     data[0] = 101;
-    CHECK(write(local[1], "p", 1) == 1 && read(local[0], (void *)(data + page), 1) == 1);
+    CHECK(write(local[1], "p", 1) == 1 && read(local[0], (void*)(data + page), 1) == 1);
     CHECK(write(go[1], "x", 1) == 1 && write(go[1], "k", 1) == 1);
     char value = 0;
     CHECK(read(answer[0], &value, 1) == 1 && value == 44 && child_status(child) == 0);
@@ -660,16 +742,18 @@ static int check_fork_private_copies(void)
     data[3 * page] = 104;
     CHECK(data[2 * page] == 103 && data[3 * page] == 104);
     CHECK(close(go[1]) == 0 && close(answer[0]) == 0 && close(local[0]) == 0 && close(local[1]) == 0);
-    CHECK(munmap((void *)data, 4 * page) == 0);
-    puts("OK_VM_FORK_COPY scope=hardware parent_store=pass parent_kernel_copy=pass child_kernel_copy=pass "
-         "child_store=pass");
+    CHECK(munmap((void*)data, 4 * page) == 0);
+    puts(
+        "OK_VM_FORK_COPY scope=hardware parent_store=pass parent_kernel_copy=pass child_kernel_copy=pass "
+        "child_store=pass"
+    );
     return 0;
 }
 
 static int check_private_file_mapping(void)
 {
     const size_t page = 4096;
-    const char *path = "/tmp/posix-file-map";
+    const char* path = "/tmp/posix-file-map";
     unsigned char source[4096];
     int file = open(path, O_CREAT | O_TRUNC | O_RDWR, 0600);
     CHECK(file >= 0);
@@ -693,26 +777,28 @@ static int check_private_file_mapping(void)
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, file, 1) == MAP_FAILED && errno == EINVAL);
     /* Pages wholly beyond EOF are mapped inaccessible (a dynamic loader
      * reserves a library's span this way); a mapping must start in the file. */
-    volatile unsigned char *beyond = mmap(0, 2 * page, PROT_READ, MAP_PRIVATE, file, 2 * page);
-    CHECK((void *)beyond != MAP_FAILED && beyond[0] == 0x72 && beyond[36] == 0x72 && beyond[37] == 0);
-    CHECK(munmap((void *)beyond, 2 * page) == 0);
+    volatile unsigned char* beyond = mmap(0, 2 * page, PROT_READ, MAP_PRIVATE, file, 2 * page);
+    CHECK((void*)beyond != MAP_FAILED && beyond[0] == 0x72 && beyond[36] == 0x72 && beyond[37] == 0);
+    CHECK(munmap((void*)beyond, 2 * page) == 0);
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, file, 3 * page) == MAP_FAILED);
     int write_only = open(path, O_WRONLY);
     CHECK(write_only >= 0);
     CHECK(mmap(0, page, PROT_READ, MAP_PRIVATE, write_only, 0) == MAP_FAILED && errno == EACCES);
     CHECK(close(write_only) == 0);
 
-    volatile unsigned char *short_map = mmap(0, 1, PROT_READ, MAP_PRIVATE, file, page);
-    CHECK((void *)short_map != MAP_FAILED);
+    volatile unsigned char* short_map = mmap(0, 1, PROT_READ, MAP_PRIVATE, file, page);
+    CHECK((void*)short_map != MAP_FAILED);
     CHECK(short_map[0] == 0x31 && short_map[1] == 0x31 && short_map[page - 1] == 0x31);
-    CHECK(munmap((void *)short_map, 1) == 0);
+    CHECK(munmap((void*)short_map, 1) == 0);
 
-    volatile unsigned char *mapped = mmap(0, page + 100, PROT_READ | PROT_WRITE,
-                                          MAP_PRIVATE, file, page);
-    CHECK((void *)mapped != MAP_FAILED);
+    volatile unsigned char* mapped = mmap(0, page + 100, PROT_READ | PROT_WRITE, MAP_PRIVATE, file, page);
+    CHECK((void*)mapped != MAP_FAILED);
     CHECK(mapped[0] == 0x31 && mapped[page - 1] == 0x31);
     CHECK(mapped[page] == 0x72 && mapped[page + 36] == 0x72);
-    for (size_t i = 37; i < page; ++i) CHECK(mapped[page + i] == 0);
+    for (size_t i = 37; i < page; ++i)
+    {
+        CHECK(mapped[page + i] == 0);
+    }
     mapped[0] = 0x91;
     CHECK(pwrite(file, "Z", 1, page) == 1);
     unsigned char disk = 0;
@@ -725,23 +811,31 @@ static int check_private_file_mapping(void)
     CHECK(child >= 0);
     if (child == 0)
     {
-        if (mapped[0] != 0x91 || mapped[page] != 0x72) _Exit(1);
+        if (mapped[0] != 0x91 || mapped[page] != 0x72)
+        {
+            _Exit(1);
+        }
         mapped[0] = 0x52;
         mapped[page] = 0x62;
         _Exit(0);
     }
     CHECK(child_status(child) == 0);
     CHECK(mapped[0] == 0x91 && mapped[page] == 0x72);
-    CHECK(munmap((void *)mapped, page + 100) == 0);
-    puts("OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass unlink=pass private_write=pass fork=pass");
+    CHECK(munmap((void*)mapped, page + 100) == 0);
+    puts(
+        "OK_VM_FILE_PRIVATE scope=hardware ext4=pass offset=pass short_length=pass tail_zero=pass errno=pass "
+        "unlink=pass private_write=pass fork=pass"
+    );
     return 0;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
-    if (argc == 2 && argv && (!strcmp(argv[1], "--fat-write") ||
-                             !strcmp(argv[1], "--fat-read") || !strcmp(argv[1], "--fat-delete")))
+    if (argc == 2 && argv
+        && (!strcmp(argv[1], "--fat-write") || !strcmp(argv[1], "--fat-read") || !strcmp(argv[1], "--fat-delete")))
+    {
         return check_fat_media(argv[1]);
+    }
     CHECK(argc == 1 && argv && strcmp(argv[0], "posix-check") == 0);
     CHECK(check_native_time() == 0);
     CHECK(check_native_poll() == 0);
@@ -758,14 +852,20 @@ int main(int argc, char **argv)
     {
         ssize_t size = getdents64(directory, dents, sizeof(dents));
         CHECK(size >= 0);
-        if (!size) break;
+        if (!size)
+        {
+            break;
+        }
         size_t position = 0;
         while (position < (size_t)size)
         {
-            struct dirent *entry = (struct dirent *)(dents + position);
+            struct dirent* entry = (struct dirent*)(dents + position);
             CHECK(entry->d_ino > 0 && entry->d_off > 0);
             CHECK(entry->d_reclen >= 24 && entry->d_reclen <= (size_t)size - position);
-            if (strcmp(entry->d_name, "posix-io") == 0) found_file = 1;
+            if (strcmp(entry->d_name, "posix-io") == 0)
+            {
+                found_file = 1;
+            }
             position += entry->d_reclen;
         }
     }
@@ -793,16 +893,19 @@ int main(int argc, char **argv)
     CHECK(ftruncate(file, 3) == 0 && ftruncate(file, 12) == 0);
     memset(io, 1, sizeof(io));
     CHECK(pread(file, io, sizeof(io), 3) == 9);
-    for (int i = 0; i < 9; ++i) CHECK(io[i] == 0);
+    for (int i = 0; i < 9; ++i)
+    {
+        CHECK(io[i] == 0);
+    }
     CHECK(pread(file, io, sizeof(io), 200) == 0);
     CHECK(pread(file, io, sizeof(io), -1) == -1 && errno == EINVAL);
     CHECK(lseek(file, 0, SEEK_SET) == 0);
-    struct iovec out[] = {{(void *)"vec", 3}, {(void *)"tor", 3}};
+    struct iovec out[] = {{(void*)"vec", 3}, {(void*)"tor", 3}};
     CHECK(writev(file, out, 2) == 6);
     struct iovec in[] = {{io, 2}, {io + 2, 4}};
     CHECK(lseek(file, 0, SEEK_SET) == 0 && readv(file, in, 2) == 6);
     CHECK(memcmp(io, "vector", 6) == 0);
-    struct iovec bad[] = {{(void *)1, 1}};
+    struct iovec bad[] = {{(void*)1, 1}};
     CHECK(writev(file, bad, 1) == -1 && errno == EFAULT);
     CHECK(lseek(file, 0, SEEK_CUR) == 6);
     CHECK(fsync(file) == 0 && fdatasync(file) == 0);
@@ -833,7 +936,9 @@ int main(int argc, char **argv)
         child = fork();
         CHECK(child >= 0);
         if (child == 0)
+        {
             _Exit(exit_codes[i]);
+        }
         int status = 0;
         CHECK(waitpid(child, &status, 0) == child);
         CHECK(WIFEXITED(status) && WEXITSTATUS(status) == expected_codes[i]);
@@ -852,17 +957,26 @@ int main(int argc, char **argv)
             close(done[0]);
             pid_t orphan = fork();
             if (orphan < 0)
+            {
                 _Exit(1);
+            }
             if (orphan > 0)
+            {
                 _Exit(0);
+            }
             int64_t deadline = monotonic_ns() + 2000000000LL;
-            while (ok_syscall0(OK_SYS_GETPPID) != 1) {
+            while (ok_syscall0(OK_SYS_GETPPID) != 1)
+            {
                 struct timespec pause = {0, 1000000};
                 if (monotonic_ns() >= deadline || nanosleep(&pause, 0) != 0)
+                {
                     _Exit(2);
+                }
             }
             if (write(done[1], "x", 1) != 1)
+            {
                 _Exit(1);
+            }
             _Exit(0);
         }
         close(done[1]);
@@ -881,7 +995,9 @@ int main(int argc, char **argv)
     {
         close(fds[0]);
         if (write(fds[1], "pipe-data", 9) != 9)
+        {
             _Exit(1);
+        }
         close(fds[1]);
         _Exit(0);
     }
@@ -901,8 +1017,8 @@ int main(int argc, char **argv)
     CHECK(child >= 0);
     if (child == 0)
     {
-        char *args[] = {"hello", 0};
-        char *env[] = {0};
+        char* args[] = {"hello", 0};
+        char* env[] = {0};
         execve("/bin/hello", args, env);
         _Exit(127);
     }
@@ -911,7 +1027,7 @@ int main(int argc, char **argv)
     CHECK(child >= 0);
     if (child == 0)
     {
-        *(volatile char *)readonly_value = 'X';
+        *(volatile char*)readonly_value = 'X';
         _Exit(1);
     }
     CHECK(child_status(child) == 139);
@@ -919,7 +1035,7 @@ int main(int argc, char **argv)
     CHECK(child >= 0);
     if (child == 0)
     {
-        *(volatile int *)0x100000 = 1;
+        *(volatile int*)0x100000 = 1;
         _Exit(1);
     }
     CHECK(child_status(child) == 139);
@@ -933,7 +1049,9 @@ int main(int argc, char **argv)
         _Exit(0);
     }
     CHECK(child_status(child) == 0);
-    puts("OK_POSIX scope=hardware fork=pass isolation=pass exec=pass wait=pass pipe=pass efault=pass readonly=pass "
-         "orphan=pass exit_status=pass file_io=pass vector_io=pass sync=pass rename=pass hardlink=pass");
+    puts(
+        "OK_POSIX scope=hardware fork=pass isolation=pass exec=pass wait=pass pipe=pass efault=pass readonly=pass "
+        "orphan=pass exit_status=pass file_io=pass vector_io=pass sync=pass rename=pass hardlink=pass"
+    );
     return 0;
 }

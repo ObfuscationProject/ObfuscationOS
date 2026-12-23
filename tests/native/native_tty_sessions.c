@@ -19,14 +19,15 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <signal.h>
+#include <sys/ioctl.h>
+#include <sys/wait.h>
+#include <time.h>
+#include <unistd.h>
+
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/ioctl.h>
-#include <sys/wait.h>
 #include <termios.h>
-#include <time.h>
-#include <unistd.h>
 
 #if defined(OK_USER_ARCH_I386)
 #define ARCH "i386"
@@ -56,7 +57,8 @@
 #define WAIT_MS 15000
 #define CASE_MS 60000
 
-struct record {
+struct record
+{
     int32_t line;
     int32_t error;
     int64_t value;
@@ -73,14 +75,17 @@ static void fail_at(int line, long value)
 {
     struct record record = {line, errno, value};
     if (report_fd >= 0)
+    {
         write(report_fd, &record, sizeof record);
+    }
     _Exit(1);
 }
 
-#define CHECK(condition, value)                                                                                      \
-    do {                                                                                                             \
-        if (!(condition))                                                                                            \
-            fail_at(__LINE__, (long)(value));                                                                        \
+#define CHECK(condition, value)                                                                                        \
+    do                                                                                                                 \
+    {                                                                                                                  \
+        if (!(condition))                                                                                              \
+            fail_at(__LINE__, (long)(value));                                                                          \
     } while (0)
 
 /* A witness that outlives the leader reports success with line 0. */
@@ -107,7 +112,9 @@ static void reset_signals(void)
 {
     static const int numbers[] = {SIGHUP, SIGINT, SIGQUIT, SIGTSTP, SIGTTIN, SIGTTOU, SIGCONT, SIGWINCH, SIGTERM};
     for (unsigned i = 0; i < sizeof numbers / sizeof numbers[0]; ++i)
+    {
         signal(numbers[i], SIG_DFL);
+    }
 }
 
 /* Blocks until a signal ends the process. */
@@ -116,7 +123,9 @@ static void park(void)
     int never[2];
     char byte;
     if (pipe(never) < 0)
+    {
         fail_at(__LINE__, 0);
+    }
     long got = read(never[0], &byte, 1);
     fail_at(__LINE__, got);
 }
@@ -124,14 +133,20 @@ static void park(void)
 static int wait_status(pid_t pid, int options, int line)
 {
     const int64_t end = now_ms() + WAIT_MS;
-    for (;;) {
+    for (;;)
+    {
         int status = 0;
         const pid_t got = waitpid(pid, &status, options | WNOHANG);
         if (got == pid)
+        {
             return status;
+        }
         if (got != 0)
+        {
             fail_at(line, got);
-        if (now_ms() > end) {
+        }
+        if (now_ms() > end)
+        {
             errno = 0;
             fail_at(line, -2);
         }
@@ -143,95 +158,123 @@ static void expect_exit0(pid_t pid, int line)
 {
     const int status = wait_status(pid, 0, line);
     if (!WIFEXITED(status) || WEXITSTATUS(status) != 0)
+    {
         fail_at(line, status);
+    }
 }
 
 static void expect_signal(pid_t pid, int number, int line)
 {
     int status;
     do
+    {
         status = wait_status(pid, WCONTINUED, line);
-    while (WIFCONTINUED(status));
+    } while (WIFCONTINUED(status));
     if (!WIFSIGNALED(status) || WTERMSIG(status) != number)
+    {
         fail_at(line, status);
+    }
 }
 
 static void expect_stop(pid_t pid, int number, int line)
 {
     const int status = wait_status(pid, WUNTRACED, line);
     if (!WIFSTOPPED(status) || WSTOPSIG(status) != number)
+    {
         fail_at(line, status);
+    }
 }
 
 static void expect_continued(pid_t pid, int line)
 {
     const int status = wait_status(pid, WCONTINUED, line);
     if (!WIFCONTINUED(status))
+    {
         fail_at(line, status);
+    }
 }
 
 static void kill_child(pid_t pid, int line)
 {
     if (kill(pid, SIGKILL) < 0)
+    {
         fail_at(line, pid);
+    }
     expect_signal(pid, SIGKILL, line);
 }
 
 /* Reads exactly `count` bytes, waiting at most WAIT_MS for them. */
-static void read_exact(int fd, char *buffer, size_t count, int line)
+static void read_exact(int fd, char* buffer, size_t count, int line)
 {
     const int64_t end = now_ms() + WAIT_MS;
     size_t have = 0;
-    while (have < count) {
+    while (have < count)
+    {
         struct pollfd ready = {fd, POLLIN, 0};
         const int64_t left = end - now_ms();
-        if (left <= 0) {
+        if (left <= 0)
+        {
             errno = 0;
             fail_at(line, (long)have);
         }
         const int polled = poll(&ready, 1, (int)(left > 200 ? 200 : left));
         if (polled < 0)
+        {
             fail_at(line, polled);
+        }
         if (polled == 0)
+        {
             continue;
+        }
         const long got = read(fd, buffer + have, count - have);
         if (got <= 0)
+        {
             fail_at(line, got);
+        }
         have += (size_t)got;
     }
 }
 
-static void expect_bytes(int fd, const char *text, int line)
+static void expect_bytes(int fd, const char* text, int line)
 {
     char buffer[64];
     const size_t count = strlen(text);
     read_exact(fd, buffer, count, line);
     for (size_t i = 0; i < count; ++i)
-        if (buffer[i] != text[i]) {
+    {
+        if (buffer[i] != text[i])
+        {
             errno = 0;
             fail_at(line, (long)(i << 8 | (unsigned char)buffer[i]));
         }
+    }
 }
 
-static void send_text(int fd, const char *text, int line)
+static void send_text(int fd, const char* text, int line)
 {
     const long count = (long)strlen(text);
     const long wrote = write(fd, text, (size_t)count);
     if (wrote != count)
+    {
         fail_at(line, wrote);
+    }
 }
 
 /* One canonical read on the slave must return exactly `text`. */
-static void expect_line(int fd, const char *text, int line)
+static void expect_line(int fd, const char* text, int line)
 {
     char buffer[64];
     struct pollfd ready = {fd, POLLIN, 0};
     const int polled = poll(&ready, 1, WAIT_MS);
     if (polled != 1)
+    {
         fail_at(line, polled);
+    }
     const long got = read(fd, buffer, sizeof buffer);
     if (got != (long)strlen(text) || memcmp(buffer, text, (size_t)got) != 0)
+    {
         fail_at(line, got);
+    }
 }
 
 static void wait_byte(int fd, int line)
@@ -240,7 +283,14 @@ static void wait_byte(int fd, int line)
     read_exact(fd, &byte, 1, line);
 }
 
-enum { SAME_GROUP, NEW_GROUP, NEW_SESSION, JOIN_GROUP };
+enum
+{
+    SAME_GROUP,
+    NEW_GROUP,
+    NEW_SESSION,
+    JOIN_GROUP
+};
+
 static pid_t join_group;
 
 /* Forks a child that runs `body` and exits 0. The child first enters its
@@ -250,21 +300,34 @@ static pid_t spawn(int placement, void (*body)(void), int line)
 {
     int sync[2];
     if (pipe(sync) < 0)
+    {
         fail_at(line, 0);
+    }
     const pid_t pid = fork();
     if (pid < 0)
+    {
         fail_at(line, pid);
-    if (pid == 0) {
+    }
+    if (pid == 0)
+    {
         close(sync[0]);
         reset_signals();
         if (placement == NEW_GROUP && setpgid(0, 0) < 0)
+        {
             fail_at(line, 0);
+        }
         if (placement == NEW_SESSION && setsid() != getpid())
+        {
             fail_at(line, 0);
+        }
         if (placement == JOIN_GROUP && setpgid(0, join_group) < 0)
+        {
             fail_at(line, join_group);
+        }
         if (write(sync[1], "s", 1) != 1)
+        {
             fail_at(line, 0);
+        }
         close(sync[1]);
         body();
         _Exit(0);
@@ -290,7 +353,9 @@ static int gate[2] = {-1, -1};
 static void open_gate(int line)
 {
     if (pipe(gate) < 0)
+    {
         fail_at(line, 0);
+    }
 }
 
 static void pass_gate(void)
@@ -301,7 +366,9 @@ static void pass_gate(void)
 static void release_gate(int line)
 {
     if (write(gate[1], "g", 1) != 1)
+    {
         fail_at(line, 0);
+    }
     close(gate[0]);
     close(gate[1]);
 }
@@ -318,16 +385,22 @@ static void acquire(void)
 static void reclaim(int line)
 {
     if (tcsetpgrp(tty, getpgrp()) != 0)
+    {
         fail_at(line, 0);
+    }
     if (tcgetpgrp(tty) != getpgrp())
+    {
         fail_at(line, tcgetpgrp(tty));
+    }
 }
 
-static int open_pair(char *path, size_t size)
+static int open_pair(char* path, size_t size)
 {
     const int fd = posix_openpt(O_RDWR | O_NOCTTY);
     if (fd < 0 || grantpt(fd) < 0 || unlockpt(fd) < 0 || ptsname_r(fd, path, size) != 0)
+    {
         return -1;
+    }
     return fd;
 }
 
@@ -592,9 +665,13 @@ static void set_tostop(int on)
     struct termios attributes;
     CHECK(tcgetattr(tty, &attributes) == 0, 0);
     if (on)
+    {
         attributes.c_lflag |= TOSTOP;
+    }
     else
+    {
         attributes.c_lflag &= ~(tcflag_t)TOSTOP;
+    }
     CHECK(tcsetattr(tty, TCSANOW, &attributes) == 0, 0);
 }
 
@@ -624,7 +701,8 @@ static void case_tostop(void)
 static void await_foreground(void)
 {
     const int64_t end = now_ms() + WAIT_MS;
-    while (tcgetpgrp(tty) != getpgrp()) {
+    while (tcgetpgrp(tty) != getpgrp())
+    {
         CHECK(now_ms() < end, tcgetpgrp(tty));
         nap(2);
     }
@@ -692,12 +770,16 @@ static void case_canonical(void)
     struct termios attributes;
     acquire();
     CHECK(tcgetattr(tty, &attributes) == 0, 0);
-    CHECK((attributes.c_lflag & (ISIG | ICANON | ECHO | ECHOE)) == (ISIG | ICANON | ECHO | ECHOE),
-          attributes.c_lflag);
+    CHECK((attributes.c_lflag & (ISIG | ICANON | ECHO | ECHOE)) == (ISIG | ICANON | ECHO | ECHOE), attributes.c_lflag);
     CHECK((attributes.c_oflag & (OPOST | ONLCR)) == (OPOST | ONLCR), attributes.c_oflag);
     CHECK((attributes.c_iflag & ICRNL) != 0, attributes.c_iflag);
     CHECK(attributes.c_cc[VINTR] == 3 && attributes.c_cc[VSUSP] == 26 && attributes.c_cc[VEOF] == 4, 0);
-    send_text(master, "ab\x7f" "c\n", __LINE__);
+    send_text(
+        master,
+        "ab\x7f"
+        "c\n",
+        __LINE__
+    );
     expect_bytes(master, "ab\b \bc\r\n", __LINE__);
     expect_line(tty, "ac\n", __LINE__);
     send_text(master, "pq", __LINE__);
@@ -742,11 +824,14 @@ static void hangup_witness(void)
     char byte;
     signal(SIGHUP, SIG_IGN);
     const int64_t end = now_ms() + WAIT_MS;
-    for (;;) {
+    for (;;)
+    {
         struct pollfd ready = {tty, POLLIN, 0};
         CHECK(poll(&ready, 1, 100) >= 0, 0);
         if (ready.revents & POLLHUP)
+        {
             break;
+        }
         CHECK(now_ms() < end, ready.revents);
     }
     CHECK(read(tty, &byte, 1) == 0, 0);
@@ -800,14 +885,17 @@ static void orphan_witness(void)
     signal(SIGHUP, SIG_IGN);
     const pid_t dies = fork();
     CHECK(dies >= 0, dies);
-    if (dies == 0) {
+    if (dies == 0)
+    {
         signal(SIGHUP, SIG_DFL);
         park();
     }
     const pid_t survives = fork();
     CHECK(survives >= 0, survives);
     if (survives == 0)
+    {
         park();
+    }
     CHECK(kill(dies, SIGSTOP) == 0, dies);
     expect_stop(dies, SIGSTOP, __LINE__);
     CHECK(kill(survives, SIGSTOP) == 0, survives);
@@ -840,7 +928,8 @@ static void orphan_reader(void)
 {
     char byte;
     const int64_t end = now_ms() + WAIT_MS;
-    while (getppid() == orphan_parent) {
+    while (getppid() == orphan_parent)
+    {
         CHECK(now_ms() < end, getppid());
         nap(2);
     }
@@ -909,9 +998,11 @@ static void case_pts_capacity(void)
     int masters[OK_PTS_CAPACITY];
     char path[32];
     unsigned count = 0;
-    for (;;) {
+    for (;;)
+    {
         const int fd = posix_openpt(O_RDWR | O_NOCTTY);
-        if (fd < 0) {
+        if (fd < 0)
+        {
             CHECK(errno == EAGAIN, count);
             break;
         }
@@ -920,77 +1011,78 @@ static void case_pts_capacity(void)
     }
     CHECK(count == OK_PTS_CAPACITY - 1, count);
     for (unsigned i = 0; i < count; ++i)
+    {
         close(masters[i]);
+    }
     const int again = open_pair(path, sizeof path);
     CHECK(again >= 0, again);
     close(again);
 }
 
-struct probe_case {
-    const char *name;
+struct probe_case
+{
+    const char* name;
     void (*body)(void);
     int witnesses;
     int master_close;
 };
 
 static const struct probe_case cases[] = {
-    {"acquire", case_acquire, 0, 0},
-    {"noctty", case_noctty, 0, 0},
-    {"sctty_eperm", case_sctty, 0, 0},
-    {"notty_member", case_notty_member, 0, 0},
-    {"notty_leader", case_notty_leader, 0, 0},
-    {"pgrp", case_pgrp, 0, 0},
-    {"ttin_stop", case_ttin_stop, 0, 0},
-    {"ttin_eio", case_ttin_eio, 0, 0},
-    {"ttou_stop", case_ttou_stop, 0, 0},
-    {"tostop", case_tostop, 0, 0},
-    {"isig_int", case_isig_int, 0, 0},
-    {"isig_tstp", case_isig_tstp, 0, 0},
-    {"canonical", case_canonical, 0, 0},
-    {"echo_off", case_echo_off, 0, 0},
-    {"master_close", case_master_close, 1, 1},
-    {"leader_exit", case_leader_exit, 1, 0},
-    {"orphan_stop", case_orphan_stop, 1, 0},
-    {"orphan_read", case_orphan_read, 1, 0},
-    {"winsize", case_winsize, 0, 0},
-    {"pts_capacity", case_pts_capacity, 0, 0},
+    {"acquire", case_acquire, 0, 0},           {"noctty", case_noctty, 0, 0},
+    {"sctty_eperm", case_sctty, 0, 0},         {"notty_member", case_notty_member, 0, 0},
+    {"notty_leader", case_notty_leader, 0, 0}, {"pgrp", case_pgrp, 0, 0},
+    {"ttin_stop", case_ttin_stop, 0, 0},       {"ttin_eio", case_ttin_eio, 0, 0},
+    {"ttou_stop", case_ttou_stop, 0, 0},       {"tostop", case_tostop, 0, 0},
+    {"isig_int", case_isig_int, 0, 0},         {"isig_tstp", case_isig_tstp, 0, 0},
+    {"canonical", case_canonical, 0, 0},       {"echo_off", case_echo_off, 0, 0},
+    {"master_close", case_master_close, 1, 1}, {"leader_exit", case_leader_exit, 1, 0},
+    {"orphan_stop", case_orphan_stop, 1, 0},   {"orphan_read", case_orphan_read, 1, 0},
+    {"winsize", case_winsize, 0, 0},           {"pts_capacity", case_pts_capacity, 0, 0},
 };
 #define CASE_COUNT ((int)(sizeof cases / sizeof cases[0]))
 
 /* Output is assembled per line and written once, so lines never interleave. */
-struct line {
+struct line
+{
     char text[192];
     size_t used;
 };
 
-static void put(struct line *line, const char *text)
+static void put(struct line* line, const char* text)
 {
     while (*text && line->used + 1 < sizeof line->text)
+    {
         line->text[line->used++] = *text++;
+    }
 }
 
-static void put_number(struct line *line, long value)
+static void put_number(struct line* line, long value)
 {
     char digits[24];
     int count = 0;
     unsigned long magnitude = value < 0 ? 0UL - (unsigned long)value : (unsigned long)value;
     if (value < 0)
+    {
         put(line, "-");
-    do {
+    }
+    do
+    {
         digits[count++] = (char)('0' + magnitude % 10);
         magnitude /= 10;
     } while (magnitude);
     while (count && line->used + 1 < sizeof line->text)
+    {
         line->text[line->used++] = digits[--count];
+    }
 }
 
-static void emit(struct line *line)
+static void emit(struct line* line)
 {
     put(line, "\n");
     write(1, line->text, line->used);
 }
 
-static int report_failure(int number, const struct record *record)
+static int report_failure(int number, const struct record* record)
 {
     struct line line = {{0}, 0};
     put(&line, "TTY_SESSIONS_PROBE stage=FAIL case=");
@@ -1008,15 +1100,20 @@ static int report_failure(int number, const struct record *record)
     return 1;
 }
 
-static int wait_leader(pid_t leader, int *status)
+static int wait_leader(pid_t leader, int* status)
 {
     const int64_t end = now_ms() + CASE_MS;
-    for (;;) {
+    for (;;)
+    {
         const pid_t got = waitpid(leader, status, WNOHANG);
         if (got == leader)
+        {
             return 0;
+        }
         if (got != 0 || now_ms() > end)
+        {
             return -1;
+        }
         nap(5);
     }
 }
@@ -1025,75 +1122,96 @@ static int wait_leader(pid_t leader, int *status)
  * holds the report pipe, so its end of file means all of them are gone. */
 static int run_case(int number)
 {
-    const struct probe_case *selected = &cases[number - 1];
+    const struct probe_case* selected = &cases[number - 1];
     struct record failure = {0, 0, 0};
     int report[2], ready[2], status = 0;
     master = open_pair(slave_path, sizeof slave_path);
-    if (master < 0) {
+    if (master < 0)
+    {
         failure.line = __LINE__;
         failure.error = errno;
         return report_failure(number, &failure);
     }
-    if (pipe(report) < 0 || pipe(ready) < 0) {
+    if (pipe(report) < 0 || pipe(ready) < 0)
+    {
         failure.line = __LINE__;
         failure.error = errno;
         return report_failure(number, &failure);
     }
     const pid_t leader = fork();
-    if (leader == 0) {
+    if (leader == 0)
+    {
         close(report[0]);
         close(ready[0]);
         report_fd = report[1];
         ready_fd = ready[1];
         if (setsid() != getpid())
+        {
             fail_at(__LINE__, 0);
+        }
         selected->body();
         _Exit(0);
     }
     close(report[1]);
     close(ready[1]);
-    if (leader < 0) {
+    if (leader < 0)
+    {
         failure.line = __LINE__;
         failure.error = errno;
         return report_failure(number, &failure);
     }
     int expected_ok = 1;
-    if (selected->master_close) {
+    if (selected->master_close)
+    {
         char byte;
         struct pollfd wait_ready = {ready[0], POLLIN, 0};
         if (poll(&wait_ready, 1, CASE_MS) != 1 || read(ready[0], &byte, 1) != 1)
+        {
             expected_ok = 0;
+        }
         close(master);
         master = -1;
     }
     const int waited = wait_leader(leader, &status);
-    if (waited < 0) {
+    if (waited < 0)
+    {
         kill(-leader, SIGKILL);
         kill(leader, SIGKILL);
         waitpid(leader, &status, 0);
         expected_ok = 0;
         status = -1;
-    } else if (selected->master_close) {
+    }
+    else if (selected->master_close)
+    {
         expected_ok = expected_ok && WIFSIGNALED(status) && WTERMSIG(status) == SIGHUP;
-    } else {
+    }
+    else
+    {
         expected_ok = WIFEXITED(status) && WEXITSTATUS(status) == 0;
     }
     int passes = 0, closed = 0;
     struct record found = {0, 0, 0};
     const int64_t end = now_ms() + CASE_MS;
-    while (now_ms() < end) {
+    while (now_ms() < end)
+    {
         struct pollfd readable = {report[0], POLLIN, 0};
         if (poll(&readable, 1, 200) <= 0)
+        {
             continue;
+        }
         struct record record;
         const long got = read(report[0], &record, sizeof record);
-        if (got == 0) {
+        if (got == 0)
+        {
             closed = 1;
             break;
         }
         if (got != (long)sizeof record)
+        {
             break;
-        if (record.line != 0) {
+        }
+        if (record.line != 0)
+        {
             found = record;
             break;
         }
@@ -1102,15 +1220,21 @@ static int run_case(int number)
     close(report[0]);
     close(ready[0]);
     if (master >= 0)
+    {
         close(master);
+    }
     master = -1;
     if (found.line != 0)
+    {
         return report_failure(number, &found);
-    if (!expected_ok) {
+    }
+    if (!expected_ok)
+    {
         failure.value = status;
         return report_failure(number, &failure);
     }
-    if (!closed || passes != selected->witnesses) {
+    if (!closed || passes != selected->witnesses)
+    {
         failure.line = -1;
         failure.value = passes;
         return report_failure(number, &failure);
@@ -1125,20 +1249,26 @@ static int run_case(int number)
     return 0;
 }
 
-int main(int argc, char **argv)
+int main(int argc, char** argv)
 {
     int first = 1, last = CASE_COUNT;
     reset_signals();
-    if (argc > 1) {
+    if (argc > 1)
+    {
         first = last = atoi(argv[1]);
-        if (first < 1 || first > CASE_COUNT) {
+        if (first < 1 || first > CASE_COUNT)
+        {
             struct record usage = {__LINE__, 0, first};
             return report_failure(0, &usage);
         }
     }
     for (int number = first; number <= last; ++number)
+    {
         if (run_case(number) != 0)
+        {
             return 1;
+        }
+    }
     struct line line = {{0}, 0};
     put(&line, "TTY_SESSIONS_PROBE stage=PASS cases=");
     put_number(&line, last - first + 1);

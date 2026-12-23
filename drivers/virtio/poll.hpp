@@ -2,6 +2,7 @@
 #include "ok/core/types.hpp"
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/kernel_work.hpp"
+
 #include <atomic>
 #include <concepts>
 #include <string_view>
@@ -32,46 +33,61 @@ inline constexpr bool polling_selected = false;
 // first reports a task blocked on I/O. Probe and reset handshakes poll
 // registers a live device updates at once and keep their own short deadlines.
 inline constexpr ok::u64 request_deadline_ns = 120'000'000'000;
+
 // What a failed wait reports, naming the device and the wait.
 struct WaitSubject
 {
     std::string_view regressed, timed_out;
 };
-inline constexpr WaitSubject block_request{"Virtio block monotonic clock regressed",
-                                           "Virtio block completion timed out"};
+
+inline constexpr WaitSubject block_request{
+    "Virtio block monotonic clock regressed",
+    "Virtio block completion timed out"
+};
 inline constexpr WaitSubject block_reset{"Virtio block monotonic clock regressed", "Virtio block reset timed out"};
-inline constexpr WaitSubject entropy_request{"Virtio RNG monotonic clock regressed",
-                                             "Virtio RNG completion timed out"};
+inline constexpr WaitSubject entropy_request{"Virtio RNG monotonic clock regressed", "Virtio RNG completion timed out"};
 inline constexpr WaitSubject entropy_reset{"Virtio RNG monotonic clock regressed", "Virtio RNG reset timed out"};
-inline constexpr WaitSubject network_transmit{"Virtio net monotonic clock regressed",
-                                              "Virtio net transmit completion timed out"};
+inline constexpr WaitSubject network_transmit{
+    "Virtio net monotonic clock regressed",
+    "Virtio net transmit completion timed out"
+};
 inline constexpr WaitSubject network_reset{"Virtio net monotonic clock regressed", "Virtio net reset timed out"};
+
 // Serialized boot-CPU polling. Completion wins a deadline tie; a clock error
 // is explicit. Iteration count and CPU speed are not elapsed-time measures.
 // Inside a free syscall (KERNEL_FREE: no kernel lock) every pass serves this
 // CPU's pending top halves, so a kernel-lock holder waiting for a line routed
 // here is not stalled behind the poll; elsewhere it is a no-op.
 template <typename Ready, typename Clock>
-    requires requires(Ready ready, Clock clock) {
-        { ready() } -> std::same_as<bool>;
-        { clock() } -> std::same_as<ok::Result<ok::u64>>;
-    }
-ok::Status poll_until(const WaitSubject &subject, Ready ready, Clock clock, ok::u64 start, ok::u64 timeout)
+requires requires(Ready ready, Clock clock) {
+    { ready() } -> std::same_as<bool>;
+    { clock() } -> std::same_as<ok::Result<ok::u64>>;
+}
+ok::Status poll_until(const WaitSubject& subject, Ready ready, Clock clock, ok::u64 start, ok::u64 timeout)
 {
     for (;;)
     {
         if (ready())
+        {
             return ok::Status::success();
+        }
         ok::smp::serve_while_polling();
         auto now = clock();
         if (!now)
+        {
             return now.status();
+        }
         if (now.value() < start)
+        {
             return ok::Status::fault(subject.regressed);
+        }
         if (now.value() - start >= timeout)
+        {
             return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
+        }
     }
 }
+
 // Interrupt-driven completion: ready() is checked once, then again only after
 // signalled() reports that the device's own line fired; other wakes (the tick,
 // other lines) only advance the deadline. wait() sleeps until an interrupt has
@@ -85,30 +101,48 @@ ok::Status poll_until(const WaitSubject &subject, Ready ready, Clock clock, ok::
 // one CPU at a time). Inside a kernel section (off since kernel WP6) wait()
 // refuses, and the rest of the deadline is polled.
 template <typename Ready, typename Signalled, typename Clock, typename Wait>
-    requires requires(Ready ready, Signalled signalled, Clock clock, Wait wait) {
-        { ready() } -> std::same_as<bool>;
-        { signalled() } -> std::same_as<bool>;
-        { clock() } -> std::same_as<ok::Result<ok::u64>>;
-        { wait() } -> std::same_as<bool>;
-    }
-ok::Status wait_until(const WaitSubject &subject, Ready ready, Signalled signalled, Clock clock, ok::u64 start,
-                      ok::u64 timeout, Wait wait)
+requires requires(Ready ready, Signalled signalled, Clock clock, Wait wait) {
+    { ready() } -> std::same_as<bool>;
+    { signalled() } -> std::same_as<bool>;
+    { clock() } -> std::same_as<ok::Result<ok::u64>>;
+    { wait() } -> std::same_as<bool>;
+}
+ok::Status wait_until(
+    const WaitSubject& subject,
+    Ready ready,
+    Signalled signalled,
+    Clock clock,
+    ok::u64 start,
+    ok::u64 timeout,
+    Wait wait
+)
 {
     for (bool check = true;; check = signalled())
     {
         if (check && ready())
+        {
             return ok::Status::success();
+        }
         auto now = clock();
         if (!now)
+        {
             return now.status();
+        }
         if (now.value() < start)
+        {
             return ok::Status::fault(subject.regressed);
+        }
         if (now.value() - start >= timeout)
+        {
             return ready() ? ok::Status::success() : ok::Status::fault(subject.timed_out);
+        }
         if (!wait())
+        {
             return poll_until(subject, ready, clock, start, timeout);
+        }
     }
 }
+
 // A bottom half's "the device's line fired" flag for a waiter. A bottom half
 // may run on another CPU than its waiter (kernel spec 4.13): on the profiles
 // that start secondary CPUs take() is one word exchange, so a raise() between
@@ -122,23 +156,28 @@ inline constexpr bool device_signal_exchange = false;
 #endif
 class DeviceSignal final
 {
-  public:
+public:
     void raise() noexcept
     {
         raised_.store(1, std::memory_order_release);
     }
+
     // Whether the line fired since the last take(); clears it.
     [[nodiscard]] bool take() noexcept
     {
         if constexpr (device_signal_exchange)
+        {
             return raised_.exchange(0, std::memory_order_acq_rel) != 0;
+        }
         if (!raised_.load(std::memory_order_acquire))
+        {
             return false;
+        }
         raised_.store(0, std::memory_order_relaxed);
         return true;
     }
 
-  private:
+private:
     std::atomic<ok::u32> raised_{0};
 };
 
@@ -148,16 +187,21 @@ class DeviceSignal final
 inline bool wait_for_device_interrupt()
 {
     if (!ok::interrupt::wait_for_interrupt())
+    {
         return false;
+    }
     static_cast<void>(ok::interrupt::drain_platform_irqs());
     return true;
 }
+
 // The same for a driver waiting on its own bound line: top halves of other
 // lines on other CPUs do not end the halt (the kernel's waiting_line).
 inline bool wait_for_device_line(ok::interrupt::IrqLine line)
 {
     if (!ok::interrupt::wait_for_line(line))
+    {
         return false;
+    }
     static_cast<void>(ok::interrupt::drain_platform_irqs());
     return true;
 }

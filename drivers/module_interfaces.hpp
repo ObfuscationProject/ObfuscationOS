@@ -38,36 +38,44 @@ inline constexpr std::string_view ramfb_device{"ramfb0"};
 inline constexpr std::string_view input_module{"virtio-input"};
 inline constexpr std::string_view ps2_module{"ps2"};
 inline constexpr std::array<std::string_view, 9> input_devices{
-    "virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3", "ps2-keyboard0",
-    "ps2-mouse0",    "usb-keyboard0", "usb-mouse0",    "usb-tablet0"};
+    "virtio-input0",
+    "virtio-input1",
+    "virtio-input2",
+    "virtio-input3",
+    "ps2-keyboard0",
+    "ps2-mouse0",
+    "usb-keyboard0",
+    "usb-mouse0",
+    "usb-tablet0"
+};
 
 class EntropyDriver
 {
-  public:
-    virtual ok::driver::EntropySource &source() = 0;
+public:
+    virtual ok::driver::EntropySource& source() = 0;
     // Read-only admission, then one serialized stop of the published source.
     virtual ok::Status preflight_shutdown() const = 0;
     virtual ok::Status stop_shutdown() = 0;
 
-  protected:
+protected:
     ~EntropyDriver() = default;
 };
 
 class BlockDriver
 {
-  public:
-    virtual ok::driver::BlockDevice &device() = 0;
+public:
+    virtual ok::driver::BlockDevice& device() = 0;
     virtual ok::Status preflight_shutdown() const = 0;
     virtual ok::Status stop_shutdown() = 0;
 
-  protected:
+protected:
     ~BlockDriver() = default;
 };
 
 // The serialized boot-CPU Ethernet link of drivers/virtio/net.hpp.
 class EthernetDriver
 {
-  public:
+public:
     virtual ok::Status start() = 0;
     virtual ok::Status stop() = 0;
     virtual ok::Status transmit(std::span<const std::byte> frame) = 0;
@@ -80,7 +88,7 @@ class EthernetDriver
     // Read-only shutdown admission; the consumer stops a started link once.
     [[nodiscard]] virtual ok::Status shutdown_preflight() const = 0;
 
-  protected:
+protected:
     ~EthernetDriver() = default;
 };
 

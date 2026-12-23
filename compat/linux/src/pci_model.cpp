@@ -3,7 +3,7 @@
 namespace obos::linux_compat
 {
 
-Status LinuxPciShim::register_driver(pci_driver &driver)
+Status LinuxPciShim::register_driver(pci_driver& driver)
 {
     if (driver.probe == nullptr || driver.remove == nullptr)
     {
@@ -13,16 +13,16 @@ Status LinuxPciShim::register_driver(pci_driver &driver)
     return Status::success();
 }
 
-Status LinuxPciShim::bind(OkDevice &device)
+Status LinuxPciShim::bind(OkDevice& device)
 {
     if (driver_ == nullptr)
     {
         return Status::not_initialized("Linux PCI shim has no registered driver");
     }
-    for (const auto &id : driver_->ids)
+    for (const auto& id : driver_->ids)
     {
-        if ((id.vendor == 0xffff'ffffu || id.vendor == device.id.vendor) &&
-            (id.device == 0xffff'ffffu || id.device == device.id.device))
+        if ((id.vendor == 0xffff'ffffu || id.vendor == device.id.vendor)
+            && (id.device == 0xffff'ffffu || id.device == device.id.device))
         {
             if (auto status = driver_->probe(device, id); !status.ok())
             {
@@ -36,7 +36,7 @@ Status LinuxPciShim::bind(OkDevice &device)
     return Status::not_found("Linux PCI shim driver did not match device");
 }
 
-Status LinuxPciShim::remove(OkDevice &device)
+Status LinuxPciShim::remove(OkDevice& device)
 {
     if (driver_ == nullptr)
     {
@@ -51,13 +51,13 @@ Status LinuxPciShim::remove(OkDevice &device)
     return Status::success();
 }
 
-OkMmioRegion *LinuxPciShim::ioremap(uptr, usize)
+OkMmioRegion* LinuxPciShim::ioremap(uptr, usize)
 {
     mmio_.mapped = true;
     return &mmio_;
 }
 
-Status LinuxPciShim::iounmap(OkMmioRegion *region)
+Status LinuxPciShim::iounmap(OkMmioRegion* region)
 {
     if (region == nullptr || region != &mmio_)
     {
@@ -67,7 +67,7 @@ Status LinuxPciShim::iounmap(OkMmioRegion *region)
     return Status::success();
 }
 
-void *LinuxPciShim::kmalloc(usize size)
+void* LinuxPciShim::kmalloc(usize size)
 {
     if (heap_used_ || size > heap_.size())
     {
@@ -77,7 +77,7 @@ void *LinuxPciShim::kmalloc(usize size)
     return heap_.data();
 }
 
-Status LinuxPciShim::kfree(void *pointer)
+Status LinuxPciShim::kfree(void* pointer)
 {
     if (pointer != heap_.data() || !heap_used_)
     {
@@ -87,12 +87,12 @@ Status LinuxPciShim::kfree(void *pointer)
     return Status::success();
 }
 
-Result<OkDmaMapping> LinuxPciShim::dma_map_single(OkDmaBuffer &buffer, usize size, OkDmaDirection direction)
+Result<OkDmaMapping> LinuxPciShim::dma_map_single(OkDmaBuffer& buffer, usize size, OkDmaDirection direction)
 {
     return dma_.map(buffer, size, direction);
 }
 
-Status LinuxPciShim::dma_unmap_single(OkDmaMapping &mapping)
+Status LinuxPciShim::dma_unmap_single(OkDmaMapping& mapping)
 {
     return dma_.unmap(mapping);
 }
@@ -107,7 +107,7 @@ Result<usize> LinuxPciShim::flush_work()
     return workqueue_.drain();
 }
 
-Status LinuxPciShim::request_irq(OkIrqHandle &handle, u32 vector)
+Status LinuxPciShim::request_irq(OkIrqHandle& handle, u32 vector)
 {
     if (handle.registered)
     {
@@ -117,7 +117,7 @@ Status LinuxPciShim::request_irq(OkIrqHandle &handle, u32 vector)
     return Status::success();
 }
 
-Status LinuxPciShim::free_irq(OkIrqHandle &handle)
+Status LinuxPciShim::free_irq(OkIrqHandle& handle)
 {
     if (!handle.registered)
     {
