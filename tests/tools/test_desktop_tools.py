@@ -121,7 +121,7 @@ class PinyinTests(unittest.TestCase):
         cjk = set(build_desktop.codepoint_sets()["noto-sans-mono-cjk"])
         self.assertEqual({ord(c) for c in pinyin_dict.gb2312()} - cjk, set())
         source = (ROOT / "apps/gui/ime/engine.c").read_text()
-        marks = source[source.index("static const char *punctuation"):source.index("static int type_letter")]
+        marks = source[source.index("punctuation(ime_engine"):source.index("static int type_letter")]
         written = "".join(bytes.fromhex(text.replace("\\x", "")).decode()
                           for text in re.findall(r'"((?:\\x[0-9a-f]{2})+)"', marks))
         self.assertGreaterEqual(len(written), 23)
