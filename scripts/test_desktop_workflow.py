@@ -296,16 +296,29 @@ def compose(g: Guest, text: str) -> None:
         g.tap(qcode, None, ("OK_EDIT ev=", 1))
 
 
+def window_picture(g: Guest, name: str, program: str) -> tuple[str, Path]:
+    """What the newest `program` reported and a picture of the same frame: one
+    drawn while the screen was read (a new window's first frame with the focus,
+    on a slow host) is another try."""
+    for _ in range(10):
+        g.quiet()
+        report = g.since(f"{program} ready")
+        dump = g.picture(name)
+        if g.since(f"{program} ready").count(f"{program} frame=") == report.count(f"{program} frame="):
+            return report, dump
+    raise RuntimeError(f"{name}: {program} never stopped drawing")
+
+
 def editor_window(g: Guest, name: str) -> dict:
     """The newest editor's frames again on the host, and its window's pixels."""
     g.move(g.mode[0] // 2, 5)  # onto the panel
-    g.quiet()
-    script, summary = ds.editor_script(g.since("OK_EDIT ready"))
+    report, dump = window_picture(g, name, "OK_EDIT")
+    script, summary = ds.editor_script(report)
     replay = ds.run_reference(g.reference / "stage/bin/reference", g.tools()["fonts"], script, g.out, name)
     if replay["status"] or replay["mismatched"] or not replay["frames"]:
         raise RuntimeError(f"{name}: reference replay: {replay['output'][-800:]}")
     x, y, _, _ = ds.window_of(g.text(), "editor")
-    differing = ds.compare_window(shell.read_ppm(g.picture(name)), shell.read_ppm(replay["ppm"]), x, y)
+    differing = ds.compare_window(shell.read_ppm(dump), shell.read_ppm(replay["ppm"]), x, y)
     if differing:
         raise RuntimeError(f"{name}: the window differs from the reference in {differing} pixels")
     return {"frames": replay["frames"], "last": summary["frames"][-1]}
