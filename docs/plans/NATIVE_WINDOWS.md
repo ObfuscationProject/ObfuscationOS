@@ -90,10 +90,12 @@ windows: a program draws its own controls.
 `POINTER`, `BUTTON`, `WHEEL`, `FRAME`, `BUFFER_RELEASED`, `CLIPBOARD`,
 `LIST_CHANGED`, `POPUP_DISMISSED`, `SYNC_LOST`.
 
-- A connection has a bounded queue. Pointer motion, `CONFIGURE` and `FRAME`
-  replace an unread one of the same window, so a slow program sees the latest
-  state, not a backlog.
-- Keys and buttons are never merged. When the queue is full they are dropped,
+- `CONFIGURE`, `CLOSE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept
+  as state in the window they concern, not in a queue. A slow program sees the
+  latest state, not a backlog, and none of these can be lost. (Built this way
+  in step 1.)
+- Keys and buttons need a bounded queue per connection, which comes with step 2.
+- They are never merged. When the queue is full they are dropped,
   and the program gets `SYNC_LOST` with the current modifiers, so no key stays
   pressed for it.
 - The kernel never waits for a program. One that leaves its queue unread for
@@ -156,11 +158,11 @@ First values, each with its own error, checked before anything is allocated:
 | | |
 | --- | --- |
 | Desktops | 8, plus the greeter's |
-| Connections per desktop | 64 |
+| Connections | 64 per desktop, 128 for one user other than root, 256 in the system |
 | Windows | 64 per connection, 256 per desktop |
 | Buffers | 3 per window |
-| Buffer memory | a share of RAM per desktop, with a reserve for the greeter |
-| Unread events | 256 per connection |
+| Buffer memory | half of RAM together, a quarter for one desktop, an eighth kept for the greeter |
+| Unread keys and buttons | 256 per connection (step 2) |
 | Title, application id | 255 bytes of UTF-8 |
 
 ## Kernel structure
@@ -168,11 +170,16 @@ First values, each with its own error, checked before anything is allocated:
 - `src/window/`, separate from the rescue GUI in `src/gui`. State, routing and
   hit testing are plain C++ without hardware, so the hosted model tests run the
   same code as the kernel.
-- One lock per desktop for windows and queues, one for the seat (shown desktop,
-  pointer, compositor), always taken in the order seat, desktop. Input arrives
-  through the existing input path, not in an interrupt handler.
-- Buffers use the shared-memory page pool of the display's dumb buffers.
-- Process exit ends its connections: windows, buffers, roles.
+- `/dev/windows` is a module file that belongs to the kernel itself, so poll,
+  fork, descriptor passing and process exit follow the paths that drivers'
+  files already use.
+- One lock for the whole service. A lock per desktop, below one for the seat,
+  follows only if a measurement asks for it. Input arrives through the existing
+  input path, not in an interrupt handler.
+- Buffers use the kernel's own account of the module memory, apart from every
+  driver's.
+- A connection ends when its last descriptor is closed and its buffers are
+  unmapped, which process exit does: windows, buffers, roles.
 
 ## Wayland and X11
 
