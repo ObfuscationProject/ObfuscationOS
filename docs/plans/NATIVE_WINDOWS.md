@@ -74,11 +74,11 @@ desktop is the only one with a lock layer.
 | Group | Requests |
 | --- | --- |
 | manager | `CREATE_DESKTOP`, `END_DESKTOP`, `SHOW_DESKTOP`, `LOCK`, `UNLOCK` |
-| program | `CONNECT`, `CREATE_WINDOW`, `DESTROY_WINDOW`, `SET_WINDOW` (title, limits, state, cursor shape), `CREATE_BUFFER`, `DESTROY_BUFFER`, `PRESENT`, `BEGIN_MOVE`, `BEGIN_RESIZE` |
+| program | `CONNECT`, `CREATE_WINDOW`, `DESTROY_WINDOW`, `SET_WINDOW` (title, limits, state, cursor shape), `CREATE_BUFFER`, `DESTROY_BUFFER`, `PRESENT`, `ACT` (activate, move, resize) |
 | shell | `SET_LAYER`, `ACTIVATE`, `MINIMIZE`, `CLOSE`; list changes arrive as events |
 | clipboard | `SET_CLIPBOARD`, `GET_CLIPBOARD` |
 | input method | `SET_TEXT_FIELD` (program), `RETURN_KEY` (input method) |
-| compositor | `GET_SCENE`, `MAP_WINDOW_BUFFER`, `SET_FRAME_METRICS`, `FRAME_DONE` |
+| compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `MAP_WINDOW_BUFFER`, `FRAME_DONE` |
 
 Window kinds: `toplevel`, `popup` (bound to a parent, closed by a click
 outside) and `layer` (background, panel, overlay, lock). There are no child
@@ -133,7 +133,7 @@ rescue console and Ctrl+Alt+Backspace stay in the kernel.
   compositor set (title height, border, button places). It moves and resizes by
   itself and sends `CONFIGURE`.
 - A program can raise itself, take the focus or set the clipboard only with the
-  serial of a recent input event it received.
+  serial of the newest press, which only its receiver knows.
 - Secrets: a password field is never offered to the input method, and the
   service writes no key, title or clipboard content to any log.
 
@@ -144,11 +144,12 @@ buffers can no longer be mapped by the compositor, and input goes to the
 greeter. The call returns after a frame composed later is on the screen, or at
 once when nobody holds the screen. A compositor that keeps an older mapping
 could still show old pixels until then; the kernel therefore blanks the scanout
-when no such frame arrives within 1 s.
+when no such frame arrives within 1 s. (Step 2 hides the desktop and moves the
+input; waiting for the frame and blanking come with the compositor in step 3.)
 
 ### Clipboard
 
-An item is one sealed memory file and its type, at most 1 MiB. It outlives the
+An item is a copy the kernel keeps, with its type, at most 1 MiB. It outlives the
 program that set it. Only the focused window may read it. Drag and drop waits.
 
 ### Limits
@@ -219,7 +220,8 @@ until step 5 passes; an image has one or the other, never both stacking orders.
 1. **Records and core.** `ok/uapi/window.h`; desktops, windows, buffers, events;
    hosted model tests and a guest probe.
 2. **Input and lock.** Routing, focus, move and resize, clipboard, lock.
-   Randomized request sequences run in the hosted tests with sanitizers.
+   Randomized request sequences run in the hosted tests with sanitizers. (Built:
+   module ABI 101, UAPI 0.21.0.)
 3. **Compositor.** The native scene, frames and damage; restart without losing
    windows.
 4. **lib/gui.** The native backend, chosen at build time; then the desktop, the
