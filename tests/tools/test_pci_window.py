@@ -1,0 +1,36 @@
+"""Runs the hosted model of the PCI window check. It is a model: the guest
+evidence is a boot with a 256 MiB VGA BAR (docs/VIRTIO_BLOCK.md)."""
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+SDK = os.environ.get('OK_TEST_KERNEL_SDK')
+
+
+@unittest.skipUnless(SDK, 'requires OK_TEST_KERNEL_SDK')
+class PciWindowTests(unittest.TestCase):
+    def test_a_window_covered_by_firmware_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            model = Path(directory) / 'model'
+            subprocess.run(['g++', '-std=c++23', '-O1', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', f'-I{SDK}/include',
+                            str(ROOT / 'tests/tools/pci_window_model.cpp'), '-o', str(model)], check=True)
+            result = subprocess.run([str(model)], capture_output=True, text=True, timeout=30,
+                                    env={**os.environ, 'ASAN_OPTIONS': 'detect_leaks=0'})
+        self.assertEqual((result.returncode, result.stdout), (0, 'OK_HOST pci_window=pass scope=model\n'))
+
+    def test_every_driver_that_places_bars_asks_first(self):
+        placing = [path for path in (ROOT / 'drivers').rglob('*.[ch]pp')
+                   if 'next = window.value();' in path.read_text()]
+        self.assertEqual(len(placing), 5)
+        for path in placing:
+            text = path.read_text()
+            self.assertLess(text.index('slot_window('), text.index('next = window.value();'), path)
+            self.assertNotIn('pci_driver_slot(slot_', text, path)
+
+
+if __name__ == '__main__':
+    unittest.main()

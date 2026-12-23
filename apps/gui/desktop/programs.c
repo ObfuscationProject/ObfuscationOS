@@ -83,20 +83,29 @@ int pg_reap(pg_table *table, pid_t *pid, int *entry, int *status, int *status_fd
     return 1;
 }
 
+static long long now_ms(void)
+{
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000LL + now.tv_nsec / 1000000L;
+}
+
 void pg_stop_all(pg_table *table, int grace_ms)
 {
+    /* By the clock: on a busy machine a step lasts far longer than its sleep. */
+    const long long deadline = now_ms() + grace_ms;
     const struct timespec step = {.tv_nsec = 20 * 1000000L};
     pid_t pid;
     int entry, status, fd;
     for (int index = 0; index < table->count; ++index)
         kill(table->children[index].pid, SIGTERM);
-    for (int waited = 0;; waited += 20) {
+    for (;;) {
         while (pg_reap(table, &pid, &entry, &status, &fd))
             if (fd >= 0)
                 close(fd);
         if (!table->count)
             return;
-        if (waited >= grace_ms)
+        if (now_ms() >= deadline)
             break;
         nanosleep(&step, NULL);
     }

@@ -69,6 +69,11 @@ The same ABI 97, with public UAPI 0.19.0 (ObfuscationKernel
 an absolute axis; the default refuses) and `OK_INPUT_IOC_GET_AXIS` for user
 space.
 
+Module ABI 98 (ObfuscationKernel `fix/ds-followups-2`) changes the layout of
+`SchedulerState` (the UNIX listen backlog grows to 16) and adds the second PCI
+driver window on i386 and x86_64, which the VirtIO drivers take when another
+device covers the first. Modules need only the rebuild.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each

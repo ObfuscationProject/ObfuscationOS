@@ -59,13 +59,13 @@ DEVD_CONFIG = (b'OK_DEVD_CONFIG 1\n'
 SMP = {'x86_64', 'aarch64', 'rv64'}
 
 
-def install(disk: Path, directory: Path, files: dict[str, bytes]) -> None:
+def install(disk: Path, directory: Path, files: dict[str, bytes], mode: str = '0644') -> None:
     lines = []
     for target, data in files.items():
         source = directory / Path(target).name
         source.write_bytes(data)
         lines += [f'rm {target}', f'write {source} {target}', f'sif {target} uid 0', f'sif {target} gid 0',
-                  f'sif {target} mode 0100644']
+                  f'sif {target} mode 010{mode}']
     script = directory / 'debugfs.cmd'
     script.write_text('\n'.join(lines) + '\n')
     subprocess.run(['debugfs', '-w', '-f', str(script), str(disk)], check=True, capture_output=True)

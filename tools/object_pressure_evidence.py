@@ -1,4 +1,4 @@
-"""Strict SDK97 admission and serial evidence for object-pressure guests."""
+"""Strict SDK98 admission and serial evidence for object-pressure guests."""
 from __future__ import annotations
 
 import hashlib
@@ -90,8 +90,8 @@ def admit_sdk(sdk, expected, arch, mode, compiler, compiler_hash):
     for name in manifest['files']:
         relative_file(sdk, name)
     manifest = validate_sdk(sdk, arch, mode, compiler)
-    if manifest['abi_version'] != 97 or manifest['compiler'].get('family') != 'gcc':
-        raise ValueError('object pressure requires SDK97 GCC ABI97')
+    if manifest['abi_version'] != 98 or manifest['compiler'].get('family') != 'gcc':
+        raise ValueError('object pressure requires SDK98 GCC ABI98')
     return manifest
 
 

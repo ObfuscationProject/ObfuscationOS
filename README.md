@@ -38,7 +38,7 @@ fallback or architecture globbing is used. The manifest content hash also enters
 the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
-The current consumer requires native module ABI97, UAPI0.19.0, manifest schema1,
+The current consumer requires native module ABI98, UAPI0.19.0, manifest schema1,
 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK

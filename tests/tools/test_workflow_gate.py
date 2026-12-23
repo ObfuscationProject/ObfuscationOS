@@ -53,6 +53,30 @@ class DesktopWorkflowTests(unittest.TestCase):
                 guest.pump = lambda seconds: (_ for _ in ()).throw(RuntimeError("still wrong"))
                 day.clock(guest, offset)
 
+    def test_a_frame_drawn_during_the_dump_is_another_try(self):
+        class Screen:
+            """The second frame, with the focus, comes while the first is read."""
+            text, dumps = "OK_EDIT ready\nOK_EDIT frame=1 focus=0\n", 0
+
+            def quiet(self):
+                pass
+
+            def since(self, marker):
+                return self.text[self.text.rfind(marker):]
+
+            def picture(self, name):
+                self.dumps += 1
+                if self.dumps == 1 or self.endless:
+                    self.text += f"OK_EDIT frame={self.dumps + 1} focus=1\n"
+                return self.text.count("OK_EDIT frame=")
+        screen = Screen()
+        screen.endless = False
+        report, shown = day.window_picture(screen, "editor", "OK_EDIT")
+        self.assertEqual((report.count("OK_EDIT frame="), shown, screen.dumps), (2, 2, 2))
+        screen.endless = True
+        with self.assertRaisesRegex(RuntimeError, "never stopped drawing"):
+            day.window_picture(screen, "editor", "OK_EDIT")
+
 
 if __name__ == "__main__":
     unittest.main()

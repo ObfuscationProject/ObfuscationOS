@@ -7,7 +7,7 @@
 
 #include "../virtio/transport.hpp"
 
-#include <ok/arch/pci_window.hpp>
+#include "window.hpp"
 #include <ok/interrupt/platform.hpp>
 
 namespace os::drivers::pci
@@ -61,8 +61,13 @@ class Function
     {
         bars_ = {};
         sizes_ = {};
+        const auto window = slot_window(
+            slot_, function_, [this](u16 offset) { return config32(offset); },
+            [this](u16 offset, u32 value) { config32(offset, value); });
+        if (!window)
+            return window.status();
         config16(4, static_cast<u16>(config32(4)) & ~u16(7));
-        uptr next = ok::arch::pci_driver_slot(slot_);
+        uptr next = window.value();
         const auto end = next + ok::arch::pci_driver_slot_size;
         for (u8 bar = 0; bar < 6; ++bar)
         {
