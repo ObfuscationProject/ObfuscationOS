@@ -86,6 +86,12 @@ of `ProcessResources` (stack and open-file limits, a main stack that grows).
 `native_module_user_range` now brings in pages the caller has not written yet,
 so a module must hold no spin lock across it. Modules need only the rebuild.
 
+Module ABI 101, with public UAPI 0.21.0 (ObfuscationKernel
+`feat/window-input`), hands the seat's input to the window service while a
+compositor is connected, and adds the focus, frame, clipboard and lock requests
+to `ok/uapi/window.h`. The layout of the display seat changes. Modules need only
+the rebuild.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
@@ -372,7 +378,7 @@ booted guest, in both personalities, before any DRM code exists.
   (ObfuscationKernel `src/user/runtime/entry.cpp` routes only an allow-list
   of generic numbers to the syscall table).
 - The gate requires the module loaded at boot, both probes' lines with
-  `result=pass` (`pio`, `anon_stat` and `windows` included), the native probe's
+  `result=pass` (`pio`, `anon_stat`, `windows` and `window_input` included), the native probe's
   `epoll=n/a threads=n/a`, and
   `mmap=pass` or `mmap=absent` (the kernel refuses `mmap` of a module file
   with `ENODEV`, as every kernel before row 15 does, or a profile that
