@@ -151,12 +151,18 @@ def quadrant_colours(path: Path) -> dict[str, tuple[int, int, int]]:
 # rejoined when the text after the diagnostic does not start a line itself.
 KERNEL_INTERJECTION = re.compile(rb"\r?\nOK_NATIVE scope=hardware (?:interrupt|timer)=[a-z_]+\r?\n")
 
+# The console's login and shell prompts end without a newline, so a line another
+# program writes next follows on the same row. It is still a line of its own.
+PROMPT_BEFORE_REPORT = re.compile(rb"^((?:Login|(?:New a|A)ccount name|(?:New p|Repeat new p|P)assword):|oksh>) "
+                                  rb"(?=OK_|NATIVE_PID1 |netd: )", re.M)
+
 
 def client_view(data: bytes) -> bytes:
     def rejoin(match: re.Match) -> bytes:
         rest = data[match.end():match.end() + 3]
         return b"\n" if rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
-    return KERNEL_INTERJECTION.sub(rejoin, data)
+    # As long as before: callers keep offsets into the view.
+    return PROMPT_BEFORE_REPORT.sub(rb"\1\n", KERNEL_INTERJECTION.sub(rejoin, data))
 
 
 def smp_checks(serial: bytes, cpus: int) -> dict:
