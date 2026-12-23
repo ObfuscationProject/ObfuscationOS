@@ -92,6 +92,13 @@ compositor is connected, and adds the focus, frame, clipboard and lock requests
 to `ok/uapi/window.h`. The layout of the display seat changes. Modules need only
 the rebuild.
 
+Module ABI 102, with public UAPI 0.22.0 (ObfuscationKernel
+`feat/window-compositor`), adds the compositor's scene, frame and title
+requests, pointer shapes and the LOCKED event to `ok/uapi/window.h`. A module
+file can refuse writable mappings (`ModuleMapping::read_only`), and the display
+seat asks its input taker whether to blank the screens; both layouts change.
+Modules need only the rebuild.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
