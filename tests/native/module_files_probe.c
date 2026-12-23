@@ -38,7 +38,8 @@
  * CPU signal_wait=n/a.
  *
  * Windows (window_steps.h): the kernel's window service on /dev/windows, a
- * module file of the kernel itself.
+ * module file of the kernel itself, then the seat's keyboard through it: the
+ * harness presses the key an OK_MODULE_FILES_INPUT line asks for.
  *
  * It prints one line:
  *   OK_MODULE_FILES_GATE probe=native|musl open=pass ioctl=pass ... result=pass|fail
@@ -99,6 +100,7 @@ enum field
     F_SIGNAL_WAIT,
     F_MMAP,
     F_WINDOWS,
+    F_WINDOW_INPUT,
     F_CLOSE,
     F_COUNT
 };
@@ -120,6 +122,7 @@ static const char* const field_names[F_COUNT] = {
     "signal_wait",
     "mmap",
     "windows",
+    "window_input",
     "close",
 };
 static const char* field_values[F_COUNT];
@@ -1385,6 +1388,7 @@ int main(int argc, char** argv)
 #endif
         step_mmap(fd);
         step_windows();
+        step_window_input();
         expect(F_CLOSE, nonblocking < 0 || close(nonblocking) == 0, "close-nonblocking", 0);
         expect(F_CLOSE, close(fd) == 0, "close", 0);
         /* Every file this probe opened or made was released exactly once.
