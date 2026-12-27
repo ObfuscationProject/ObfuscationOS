@@ -456,7 +456,7 @@ static void resume(void)
 
 static void connect_compositor(void)
 {
-    if (control.pid && kill(control.pid, 0) < 0 && errno == ESRCH)
+    if (control.pid && ((kill(control.pid, 0) < 0 && errno == ESRCH) || pr_zombie(control.pid)))
     {
         compositor_dead();
     }
@@ -471,7 +471,7 @@ static void connect_compositor(void)
     {
         return;
     }
-    /* A zombie still answers kill(): a new process at the socket is as certain. */
+    /* A new peer also settles an uncertain state lookup. */
     if (control.pid && control.pid != pid)
     {
         compositor_dead();
@@ -1613,7 +1613,7 @@ static void console_sessions(void)
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
         struct ss_session* s = &table.sessions[i];
-        if (s->id && s->phase == SS_CONSOLE && kill(s->leader, 0) < 0 && errno == ESRCH)
+        if (s->id && s->phase == SS_CONSOLE && ((kill(s->leader, 0) < 0 && errno == ESRCH) || pr_zombie(s->leader)))
         {
             ended(s);
         }

@@ -81,6 +81,8 @@ struct pr_kill
     int retry, reported;
 };
 
+/* A failed state lookup cannot prove death. */
+int pr_zombie(pid_t pid);
 void pr_kill_begin(struct pr_kill* kill, int32_t sid, uint64_t now);
 /* Only an empty session returns 1. Report survivors once via *left after
  * PR_KILL_MS and keep sending KILL until they disappear. */

@@ -351,6 +351,32 @@ int pr_runtime_remove(uint32_t uid)
 
 /* Ending a session */
 
+/* A departed process still answers both getsid and kill until reap. */
+int pr_zombie(pid_t pid)
+{
+    char path[sizeof("/proc/2147483647/stat")] = "/proc/";
+    number(path + 6, (uint32_t)pid);
+    size_t prefix = strlen(path + 6);
+    memcpy(path + 6 + prefix, "/stat", 6);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return 0;
+    }
+    char line[512];
+    ssize_t n = read(fd, line, sizeof(line) - 1);
+    close(fd);
+    if (n <= 0 || line[n - 1] != '\n' || (size_t)n < prefix + 8 || memcmp(line, path + 6, prefix)
+        || memcmp(line + prefix, " (", 2))
+    {
+        return 0;
+    }
+    line[n] = 0;
+    /* The name itself can contain spaces and parentheses. */
+    const char* end = strrchr(line, ')');
+    return end && !strncmp(end, ") Z ", 4);
+}
+
 /* PID cookies in /proc advance even when earlier processes disappear. */
 static int discover(struct pr_kill* k, int directory, int sig)
 {
@@ -405,7 +431,7 @@ static int discover(struct pr_kill* k, int directory, int sig)
             {
                 return -1;
             }
-            if (sid != k->sid)
+            if (sid != k->sid || pr_zombie((pid_t)pid))
             {
                 continue;
             }
@@ -432,7 +458,7 @@ static int scan(struct pr_kill* k, uint64_t now, int sig)
     unsigned kept = 0;
     for (unsigned i = 0; i < k->count; ++i)
     {
-        if (kill(k->member[i], sig) == 0 || errno != ESRCH)
+        if (!pr_zombie(k->member[i]) && (kill(k->member[i], sig) == 0 || errno != ESRCH))
         {
             k->member[kept++] = k->member[i];
         }

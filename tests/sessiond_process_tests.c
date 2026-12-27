@@ -3,9 +3,17 @@
 
 static jmp_buf done;
 static int reads, pauses, fault, result;
+static int state_fd = -1, no_state;
+static const char* status_line = "47 (app) R 1 47 42\n";
 
 static ssize_t guard_read(int fd, void* out, size_t size)
 {
+    if (fd == state_fd)
+    {
+        assert(size > strlen(status_line));
+        memcpy(out, status_line, strlen(status_line));
+        return strlen(status_line);
+    }
     assert(fd == 99 && size == 2 * sizeof(int32_t));
     int32_t record[] = {42, 1};
     if (!reads++)
@@ -43,6 +51,15 @@ static int fail_open, fail_read, member, sent, listed, forks;
 
 static int proc_open(const char* path, int flags, ...)
 {
+    if (!strcmp(path, "/proc/47/stat"))
+    {
+        if (no_state)
+        {
+            errno = ENFILE;
+            return -1;
+        }
+        return state_fd = host_open("/dev/null", flags);
+    }
     assert(!strcmp(path, "/proc"));
     listed = 0;
     if (fail_open)
@@ -142,6 +159,21 @@ int main(void)
     assert(!pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS + 75, &left) && sweep.sid == 42);
     fail_read = 0;
     assert(pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS + 100, &left) && !left && !sweep.sid);
+    member = 1;
+    sent = 0;
+    status_line = "47 (a ) S )) Z 1 47 42\n";
+    pr_kill_begin(&sweep, 42, 0);
+    assert(pr_kill_step(&sweep, 1, &left) && !sent);
+    status_line = "47 (a ) Z ) T 1 47 42\n";
+    pr_kill_begin(&sweep, 42, 0);
+    assert(sent == SIGTERM);
+    status_line = "47 (a ) Z ";
+    assert(!pr_kill_step(&sweep, 1, &left));
+    no_state = 1;
+    assert(!pr_kill_step(&sweep, PR_TERM_MS, &left) && sent == SIGKILL);
+    no_state = sent = 0;
+    status_line = "47 (app) Z 1 47 42\n";
+    assert(pr_kill_step(&sweep, PR_TERM_MS + 1, &left) && !sent);
     assert(!forks);
     return 0;
 }

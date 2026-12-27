@@ -210,7 +210,10 @@ in the child after use; no record or error contains one.
    Both sessiond and its guard enumerate `/proc` and check `getsid()` across
    process groups, even with no free process slot. A failed or incomplete
    scan keeps the session registered for another pass. Only a complete
-   empty scan allows cleanup.
+   empty scan allows cleanup. A zombie is no longer alive, even when its
+   parent never waits. Discovery and cached checks exclude a confirmed
+   `Z` in `/proc/PID/stat`. Unknown state keeps a matching PID eligible for
+   signals and retry. Sessiond still collects its own children with `waitpid`.
 6. `SHUTDOWN` and `REBOOT` cancel a pending login with `END` and answer
    the waiting client with `ERROR code=shutdown`. A late `START` reply cannot
    launch the desktop. They end any graphical session and then ask PID1
