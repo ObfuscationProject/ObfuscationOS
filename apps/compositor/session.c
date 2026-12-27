@@ -411,6 +411,15 @@ void comp_session_update_shown(struct comp_server* server)
     }
     comp_seat_focus_keyboard(server, NULL);
     comp_seat_release_pointer(server);
+    /* Discard both halves of a report split by the switch. */
+    for (unsigned i = 0; i < COMP_MAX_DEVICES; ++i)
+    {
+        struct comp_pointer_frame* frame = &server->seat.pending[i];
+        if (frame->started)
+        {
+            *frame = (struct comp_pointer_frame){.discard = 1};
+        }
+    }
     server->shown = next;
     server->last_input_ms = comp_now_ms();
     comp_damage_all(server);

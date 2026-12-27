@@ -933,6 +933,7 @@ def main() -> int:
         bin_dir = out / "build/stage/bin"
         global XKB_ROOT
         XKB_ROOT = out / "build/stage/share/X11/xkb"
+        run([str(bin_dir / "state_tests")], log)
         run([str(bin_dir / "render_tests")], log)
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")

@@ -24,6 +24,7 @@ struct comp_abs_axis
 
 struct comp_pointer_frame
 {
+    int started, discard;
     int32_t dx, dy, wheel;
     int has_abs[2];
     int32_t abs[2]; /* output coordinates in 24.8 fixed point */

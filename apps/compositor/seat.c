@@ -735,13 +735,26 @@ void comp_seat_input(
     }
     struct comp_pointer_frame* pending = &server->seat.pending[device];
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
+    if (type == COMP_EV_KEY && (code < COMP_BTN_MISC || code >= 0x160u))
+    {
+        comp_seat_key(server, time_ms, code, value);
+        return;
+    }
+    if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
+    {
+        pointer_frame(server, pending, time_ms);
+        return;
+    }
+    if (pending->discard)
+    {
+        return;
+    }
+    if (type == COMP_EV_KEY || type == COMP_EV_REL || type == COMP_EV_ABS)
+    {
+        pending->started = 1;
+    }
     if (type == COMP_EV_KEY)
     {
-        if (code < COMP_BTN_MISC || code >= 0x160u)
-        {
-            comp_seat_key(server, time_ms, code, value);
-            return;
-        }
         /* A digitizer's contact is the primary button; its tool codes (pen,
          * finger) say what is near and press nothing. */
         if (code == COMP_BTN_TOUCH)
@@ -755,6 +768,7 @@ void comp_seat_input(
         if (!comp_frame_button(pending, code, value))
         {
             pointer_frame(server, pending, time_ms);
+            pending->started = 1;
             comp_frame_button(pending, code, value);
         }
     }
@@ -782,10 +796,6 @@ void comp_seat_input(
         }
         pending->abs[code] = comp_abs_scale(axis, value, code == COMP_ABS_X ? server->width : server->height);
         pending->has_abs[code] = 1;
-    }
-    else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
-    {
-        pointer_frame(server, pending, time_ms);
     }
 }
 
