@@ -276,7 +276,10 @@ class ReadTests(unittest.TestCase):
             subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra",
                             "-Werror", "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections",
                             "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
-            subprocess.run([str(binary)], check=True, timeout=60)
+            subprocess.run([str(binary)], check=True, timeout=60, cwd=directory)
+
+    def test_whole_file(self):
+        self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")
 
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")

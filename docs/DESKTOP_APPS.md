@@ -197,7 +197,8 @@ menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
 erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
-- load: the whole file (at most 1 MiB); a missing file is a new document;
+- load: the whole file through exactly 1 MiB. Only an extra byte exceeds
+  the limit. A missing file is a new document.
 - save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
   interrupted save is removed first), written, `fsync`ed and closed, renamed
   over PATH, then the directory is opened and `fsync`ed. Success is reported

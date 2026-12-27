@@ -26,7 +26,14 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
         {
             if (capacity >= limit)
             {
-                error = EFBIG;
+                /* A full buffer may already be at EOF. */
+                char extra;
+                ssize_t got = read(fd, &extra, 1);
+                if (got < 0 && errno == EINTR)
+                {
+                    continue;
+                }
+                error = got < 0 ? errno : got ? EFBIG : 0;
                 break;
             }
             size_t grown = capacity ? capacity * 2 : 4096;
