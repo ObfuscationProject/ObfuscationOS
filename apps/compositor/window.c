@@ -236,8 +236,11 @@ void comp_session_layout(struct comp_session* session)
         reachable(surface, rect);
         if (surface->xdg->place_pending)
         {
-            surface->xdg->place[0] = rect[0];
-            surface->xdg->place[1] = rect[1];
+            struct comp_xdg_surface* xdg = surface->xdg;
+            int pending[4] = {xdg->place[0], xdg->place[1], xdg->configure_width, xdg->configure_height};
+            reachable(surface, pending);
+            xdg->place[0] = pending[0];
+            xdg->place[1] = pending[1];
         }
         comp_window_move(surface, rect[0], rect[1]);
     }

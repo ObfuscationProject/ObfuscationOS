@@ -211,6 +211,20 @@ static void restore_window(void)
     random_client_step(clients[1], paint_window, what, sizeof(what));
     exchange();
     assert(window->x == WIDTH - window->width && window->y == HEIGHT - window->height);
+
+    assert(!backend_mode(&server, 1));
+    comp_window_move(window, 350, 100);
+    comp_window_set_maximized(window, 1);
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    comp_window_set_maximized(window, 0);
+    assert(window->xdg->place_pending);
+    assert(!backend_mode(&server, 0));
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    assert(window->x == WIDTH - window->width && window->y == 100);
 }
 
 static void trials(void)
