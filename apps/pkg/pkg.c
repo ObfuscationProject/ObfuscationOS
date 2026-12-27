@@ -110,39 +110,44 @@ static int error(const char* format, ...)
 
 static int rpath(char* result, const char* format, ...);
 
-/* Make every completed operation durable. sync(2) commits the durable
- * root, but a volume mounted elsewhere (the recovery image's /target) is
- * committed only by an fsync on one of its own files; fsync of the state
- * directory covers both. */
-static void commit(void)
+/* fsync on the target volume commits the durable writer, including /target. */
+static int commit(void)
 {
-    sync();
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg"))
     {
-        return;
+        return -1;
     }
     int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0)
     {
-        return;
+        return error("open %s for sync: %s", path, strerror(errno));
     }
-    if (fsync(fd))
+    int status = fsync(fd);
+    int saved = errno;
+    if (close(fd))
     {
-        close(fd);
-        /* No directory fsync: a marker file in the same volume. */
+        return error("close %s after sync: %s", path, strerror(errno));
+    }
+    if (status && (saved == EINVAL || saved == EOPNOTSUPP || saved == ENOSYS))
+    {
         if (rpath(path, "/var/pkg/.commit"))
         {
-            return;
+            return -1;
         }
-        fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC, 0600);
+        fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
         if (fd < 0)
         {
-            return;
+            return error("open sync marker: %s", strerror(errno));
         }
-        (void)!fsync(fd);
+        status = fsync(fd);
+        saved = errno;
+        if (close(fd))
+        {
+            return error("close sync marker: %s", strerror(errno));
+        }
     }
-    close(fd);
+    return status ? error("durability uncertain: sync %s: %s", path, strerror(saved)) : 0;
 }
 
 static int fault(const char* step)
@@ -151,7 +156,10 @@ static int fault(const char* step)
     {
         return 0;
     }
-    commit();
+    if (commit())
+    {
+        _exit(1);
+    }
     out("OK_PKG_FAULT step=%s\n", step);
     _exit(99);
 }
@@ -201,6 +209,11 @@ static int write_all(int fd, const void* data, size_t size)
             {
                 continue;
             }
+            return -1;
+        }
+        if (!n)
+        {
+            errno = EIO;
             return -1;
         }
         p += n;
@@ -912,8 +925,7 @@ static int write_transaction(const struct transaction* t)
     {
         return -1;
     }
-    commit();
-    return 0;
+    return commit();
 }
 
 static int clear_transaction(void)
@@ -923,12 +935,11 @@ static int clear_transaction(void)
     {
         return -1;
     }
-    if (unlink(path) && errno != ENOENT)
+    if (commit() || clear_link(path))
     {
-        return error("unlink %s: %s", path, strerror(errno));
+        return -1;
     }
-    commit();
-    return 0;
+    return commit();
 }
 
 static int read_transaction(struct transaction* t, int* present)
@@ -1134,7 +1145,10 @@ static int run_switch(const struct transaction* t, const struct okpkg_manifest* 
     {
         return -1; /* the commit point */
     }
-    commit();
+    if (commit())
+    {
+        return -1;
+    }
     fault("flip");
     return finish_switch(t);
 }
@@ -1242,12 +1256,18 @@ static int unpack_store(
     {
         return -1;
     }
-    commit();
+    if (commit())
+    {
+        return -1;
+    }
     if (rename(staging, final))
     {
         return error("rename %s: %s", final, strerror(errno));
     }
-    commit();
+    if (commit())
+    {
+        return -1;
+    }
     fault("extracted");
     return 1;
 }
@@ -1764,7 +1784,10 @@ static int command_bootstrap(char** names, int count)
         {
             return -1;
         }
-        commit();
+        if (commit())
+        {
+            return -1;
+        }
         out("OK_PKG op=bootstrap name=%s version=%s entries=%zu\n",
             manifest_new.name,
             manifest_new.version,
@@ -1774,8 +1797,7 @@ static int command_bootstrap(char** names, int count)
     {
         return -1;
     }
-    commit();
-    return 0;
+    return commit();
 }
 
 /* The installer's first step on a blank disk: the guest mke2fs with the
@@ -1906,7 +1928,8 @@ static int command_format(const char* device)
     {
         return error("e2fsck -fn %s exited with %d after formatting", device, status);
     }
-    commit();
+    /* No package state on a raw disk. The recovery halt flushes it. */
+    sync();
     out("OK_PKG op=format device=%s fsck=clean clock=%s\n", device, clock_ok ? "realtime" : "provisional");
     return 0;
 }

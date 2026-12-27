@@ -102,6 +102,12 @@ state, including bootstrap and recovery. Readers share it and refuse pending
 transactions. Writers hold it exclusively through final sync. Retry a busy
 root after the other manager exits.
 
+Barriers check fsync on the target volume. Only unsupported directory fsync
+uses a checked marker file. Any failure stops the operation, including a
+failed final flush after transaction removal. Treat the result as uncertain
+and recover before retrying. Formatting a raw device uses the recovery halt
+for its device flush.
+
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.

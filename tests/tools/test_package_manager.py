@@ -158,7 +158,7 @@ class HostedPackages(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
-                        "-o", str(cls.pkg)], check=True)
+                        str(ROOT / "tests/packages/io_faults.c"), "-Wl,--wrap=fsync", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
         cls.keys = base / "keys"
@@ -181,11 +181,12 @@ class HostedPackages(unittest.TestCase):
         return subprocess.run([str(self.cli_path), *map(str, args)], capture_output=True, text=True,
                               check=True).stdout.strip()
 
-    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None):
+    def run_pkg(self, *args, repo: Path = None, ok: bool = True, keys: Path = None, **env):
         command = [str(self.pkg), "-R", str(self.root), "-K", str(keys or self.keys)]
         if repo:
             command += ["-r", str(repo)]
-        result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True)
+        result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True,
+                                env={**os.environ, **env}, timeout=20)
         if ok and result.returncode:
             self.fail(f"pkg {args} failed: {result.stdout}{result.stderr}")
         if not ok and result.returncode == 0:
@@ -336,6 +337,15 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("--fault", "journal", "install", "greet", repo=self.repo1, ok=False)
         self.assertIn("recover", self.run_pkg("list", ok=False).stderr)
         self.run_pkg("recover")
+
+    def test_sync_errors(self):
+        for mode in ("io", "marker"):
+            result = self.run_pkg("install", "greet", repo=self.repo1, ok=False, PKG_SYNC=mode)
+            self.assertIn("durability uncertain", result.stderr)
+            self.assertEqual((self.root / "var/pkg/.commit").exists(), mode == "marker")
+            self.run_pkg("recover")
+        self.run_pkg("install", "greet", repo=self.repo1, PKG_SYNC="unsupported")
+        self.assert_consistent()
 
     # apps/pkg ----------------------------------------------------------------------
 
