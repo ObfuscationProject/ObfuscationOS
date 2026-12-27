@@ -59,13 +59,15 @@ namespace
 u16 posted, acknowledged;
 bool stall, refuse, clock_failed, frozen;
 unsigned stationary;
+u32 reported_length;
 
 void complete(u32 type)
 {
     auto& used = memory_.control.used;
     const auto answer = header(type);
     std::memcpy(memory_.response.data(), &answer, sizeof(answer));
-    used.ring[acknowledged % queue_size] = {0, vio::little(u32{sizeof(answer)})};
+    const u32 length = type == response_ok_display_info ? sizeof(DisplayInfo) : sizeof(answer);
+    used.ring[acknowledged % queue_size] = {0, vio::little(reported_length ? reported_length : length)};
     used.index = vio::little(posted);
 }
 } // namespace
@@ -153,6 +155,8 @@ int main()
     enum class Failure
     {
         timeout,
+        short_info,
+        long_info,
         stationary_clock,
         stuck,
         clock,
@@ -162,6 +166,8 @@ int main()
     };
     for (auto scenario :
          {Failure::timeout,
+          Failure::short_info,
+          Failure::long_info,
           Failure::stationary_clock,
           Failure::stuck,
           Failure::clock,
@@ -174,6 +180,9 @@ int main()
         if (!child)
         {
             NativeModuleContext context{};
+            reported_length = scenario == Failure::short_info  ? sizeof(Header)
+                              : scenario == Failure::long_info ? sizeof(DisplayInfo) + 1
+                                                               : 0;
             frozen = scenario == Failure::stationary_clock;
             stall = frozen || scenario == Failure::timeout || scenario == Failure::stuck || scenario == Failure::clock;
             clock_failed = scenario == Failure::clock;
@@ -191,6 +200,10 @@ int main()
             else
             {
                 assert(!init(context));
+                if (reported_length)
+                {
+                    assert(posted == 1 && acknowledged == 1);
+                }
             }
             if (vio::no_memory)
             {

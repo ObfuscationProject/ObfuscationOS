@@ -391,7 +391,7 @@ private:
     }
 
     // The device owns both buffers until it returns chain 0.
-    bool reclaim()
+    bool reclaim(u32& written)
     {
         auto& used = memory_.control.used;
         if (vio::little(*reinterpret_cast<volatile u16*>(&used.index)) != available_)
@@ -399,10 +399,12 @@ private:
             return false;
         }
         vio::barrier();
-        if (vio::little(used.ring[used_ % queue_size].id) != 0)
+        const auto element = used.ring[used_ % queue_size];
+        if (vio::little(element.id) != 0)
         {
             return false;
         }
+        written = vio::little(element.length);
         ++used_;
         transport_.acknowledge();
         return true;
@@ -416,7 +418,8 @@ private:
             return Status::invalid_argument("virtio-gpu command exceeds its staging buffer");
         }
         // A timeout or clock failure leaves the old command in flight.
-        if (used_ != available_ && !reclaim())
+        u32 written{};
+        if (used_ != available_ && !reclaim(written))
         {
             return Status::io_error("virtio-gpu command still pending");
         }
@@ -454,7 +457,7 @@ private:
         }
         if (auto status = os::drivers::detail::poll_until(
                 {"virtio-gpu clock regressed", "virtio-gpu command timed out"},
-                [&] { return reclaim(); },
+                [&] { return reclaim(written); },
                 [] { return arch::monotonic_nanoseconds(); },
                 started.value(),
                 command_timeout_ns
@@ -462,6 +465,10 @@ private:
             !status)
         {
             return status;
+        }
+        if (written != response_bytes)
+        {
+            return Status::io_error("invalid virtio-gpu response length");
         }
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);

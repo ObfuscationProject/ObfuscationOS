@@ -193,6 +193,8 @@ The probe retries both with the bounded delays used by
   clock fails after submission, new commands fail until the device returns
   the descriptor chain. The driver consumes the late completion before
   reusing the command buffers. Each retry needs its own completion.
+  The driver checks the used index and chain ID, then requires the full
+  expected response length before reading a reply.
   During startup, any failure after discovery, including publication, resets
   the device. Exit also waits for status zero. A reset gets five seconds
   on the monotonic clock. Even with a broken clock the driver issues reset
