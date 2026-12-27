@@ -52,7 +52,7 @@ public:
     }
 
     [[nodiscard]] ok::Status shutdown_capability() const;
-    [[nodiscard]] ok::Status shutdown_transmit_idle() const;
+    [[nodiscard]] ok::Status shutdown_transmit_idle(ok::usize& pending);
     [[nodiscard]] ok::Status shutdown_preflight() const;
 
 private:
@@ -67,7 +67,7 @@ private:
     ok::Result<ok::usize> poll_receive_locked(ok::usize budget);
     ok::Result<ok::u16> submit_transmit_locked(std::span<const std::byte> frame);
     ok::Status capability_locked() const;
-    ok::Status check_transmit(bool final) const;
+    ok::Result<ok::usize> poll_transmit_locked(ok::usize budget);
     void attach_interrupt();
     static void serve_interrupt(void*, ok::interrupt::IrqLine);
     ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};

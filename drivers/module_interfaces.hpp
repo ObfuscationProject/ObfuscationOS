@@ -26,9 +26,9 @@ inline constexpr std::string_view block_device{"virtio-blk0"};
 inline constexpr std::string_view block_interface{"os.driver.block.v2"};
 inline constexpr std::string_view ethernet_module{"virtio-net"};
 inline constexpr std::string_view ethernet_device{"virtio-net0"};
-inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v3"};
+inline constexpr std::string_view ethernet_interface{"os.driver.ethernet.v4"};
 // Display and input modules publish the kernel's own interfaces
-// (ok/display/device.hpp: ok.display.scanout.v1, ok.input.device.v1); the boot
+// (ok/display/device.hpp: ok.display.scanout.v1, ok.input.device.v2); the boot
 // glue attaches their devices to seat0.
 inline constexpr std::string_view gpu_module{"virtio-gpu"};
 inline constexpr std::string_view gpu_device{"virtio-gpu0"};
@@ -87,7 +87,7 @@ public:
     [[nodiscard]] virtual std::array<ok::u8, 6> mac() const = 0;
     [[nodiscard]] virtual bool active() const = 0;
     [[nodiscard]] virtual ok::Status shutdown_capability() const = 0;
-    [[nodiscard]] virtual ok::Status shutdown_transmit_idle() const = 0;
+    [[nodiscard]] virtual ok::Status shutdown_transmit_idle(ok::usize& pending) = 0;
     [[nodiscard]] virtual ok::Status shutdown_preflight() const = 0;
 
 protected:

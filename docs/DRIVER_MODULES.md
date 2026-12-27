@@ -12,13 +12,13 @@ into `distro_image` or the fixture images.
 | --- | --- | --- | --- |
 | `virtio-blk` | `drivers/virtio/block.cpp`, `block_module.cpp` | `virtio-blk0` (block) | `os.driver.block.v2` |
 | `virtio-rng` | `drivers/virtio/rng.cpp`, `rng_module.cpp` | `virtio-rng0` (entropy) | `os.driver.entropy.v2` |
-| `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v3` |
+| `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v4` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
-| `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
-| `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
+| `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v2` |
+| `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v2` |
 | `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v2` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v2` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -453,12 +453,13 @@ stop prevents seal. The block module keeps the original disk available
 through the final storage operations and leaves its reset to storage.
 
 The network service gate covers the link on the calling CPU.
-`os.driver.ethernet.v3` admits a healthy started link during PREPARE even
-with outstanding TX. After native work drains, the module checks health
-again. For a configured link the kernel takes up to 65536 samples of the
-used index. Only `would_block` allows another sample. A stalled backend
-still owns its descriptors. A timeout or corrupt index fails shutdown
-before storage seal. Final preflight requires idle TX. The distribution
+`os.driver.ethernet.v4` admits a healthy started link during PREPARE even
+with outstanding TX. COMMIT on any CPU samples the used index up to
+65536 times. Each sample restores credits for validated completions and
+reports the remaining owners even on error. The kernel can submit queued
+frames between samples. The last sample accounts for outstanding DMA.
+A timeout or corrupt completion prevents a clean seal. CPU 0 checks
+for idle TX again during final module and distribution preflight. The distribution
 resets a started NIC once and the module verifies it stopped.
 
 Run `scripts/test_halt_after_udp.py` with `--nic virtio --expect clean`

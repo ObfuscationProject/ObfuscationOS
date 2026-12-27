@@ -1,6 +1,7 @@
 // Hosted tests of the Virtio input event queue bookkeeping
 // (drivers/input/virtio_input_queue.hpp), with a model device that takes a
 // posted buffer per event and drops events that find none, as QEMU does.
+#include "drivers/input/loss.hpp"
 #include "drivers/input/virtio_input_queue.hpp"
 
 #include <cstdio>
@@ -102,7 +103,7 @@ struct Device
     // The device and the harvester share this thread; the staging ring is
     // the cross-thread part (the last scenario), so a compiler barrier serves.
     template <usize Capacity>
-    Harvest harvest(Staging<Capacity>& staging)
+    Harvest harvest(Staging<Capacity>& staging, display::InputOrigin origin = display::InputOrigin::interrupt)
     {
         return os::drivers::input_detail::harvest<size>(
             ring,
@@ -110,6 +111,7 @@ struct Device
             driver_used,
             driver_available,
             staging,
+            origin,
             []
             {
                 asm volatile("" ::: "memory");
@@ -143,11 +145,12 @@ bool in_order(const std::vector<Staged>& events, u32 keys)
     u32 key = 0;
     for (const auto& event : events)
     {
-        if (event.type == 0)
+        if (event.record.type == 0)
         {
             continue;
         }
-        if (event.type != 1 || event.code != 2 + (key / 2) % 60 || event.value != static_cast<i32>((key + 1) % 2))
+        if (event.record.type != 1 || event.record.code != 2 + (key / 2) % 60
+            || event.record.value != static_cast<i32>((key + 1) % 2))
         {
             return false;
         }
@@ -176,6 +179,35 @@ int main()
         check_counts(2, 0);
         CHECK(staging.dropped() == 3);
     }
+    {
+        Device device;
+        Staging<2> staging;
+        device.send(1, 29, 1);
+        device.harvest(staging);
+        device.send(1, 29, 0);
+        device.harvest(staging, display::InputOrigin::poll);
+        Staged sample{};
+        CHECK(staging.pop(sample) && sample.record.value == 1 && sample.origin == display::InputOrigin::interrupt);
+        CHECK(staging.pop(sample) && !sample.record.value && sample.origin == display::InputOrigin::poll);
+    }
+    {
+        using enum display::InputOrigin;
+        Loss loss;
+        Staged samples[5]{};
+        loss.note(0, interrupt);
+        CHECK(loss.emit(1, {samples, 1}) == 1 && samples[0].origin == interrupt);
+        loss.note(1, poll);
+        CHECK(loss.emit(2, {samples, 4}) == 4);
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            CHECK(samples[i].origin == interrupt && samples[i].record.type == OK_INPUT_TYPE_KEY);
+        }
+        CHECK(loss.emit(2, samples) == 5 && samples[0].record.value == 2);
+        for (const auto& sample : samples)
+        {
+            CHECK(sample.origin == poll);
+        }
+    }
     // The device makes the completion visible first, then its payload.
     {
         Device device;
@@ -193,9 +225,17 @@ int main()
                 device.buffers[7] = {little(u16{1}), little(u16{30}), little(u32{1})};
             }
         };
-        harvest<size>(device.ring, device.buffers, device.driver_used, device.driver_available, staging, barrier);
+        harvest<size>(
+            device.ring,
+            device.buffers,
+            device.driver_used,
+            device.driver_available,
+            staging,
+            display::InputOrigin::poll,
+            barrier
+        );
         Staged event{};
-        CHECK(staging.pop(event) && event.type == 1 && event.code == 30 && event.value == 1);
+        CHECK(staging.pop(event) && event.record.type == 1 && event.record.code == 30 && event.record.value == 1);
         CHECK(little(device.ring.available.ring[0]) == 7);
     }
     // A burst of 100 key events (200 records with their SYN reports) with an

@@ -70,10 +70,54 @@ public:
 
 namespace os::boot
 {
+Status DistributionRuntime::shutdown_storage_capability(fs::VirtualFileSystem&, SystemPowerAction)
+{
+    std::abort();
+}
+
+Status DistributionRuntime::shutdown_storage_preflight(fs::VirtualFileSystem&, SystemPowerAction)
+{
+    std::abort();
+}
+
+Status DistributionRuntime::shutdown_storage_seal(fs::VirtualFileSystem&, const ShutdownStorageBarrier&)
+{
+    std::abort();
+}
+
+struct MissingStorage : KernelExtension
+{
+    Status shutdown_capability(Kernel&) override;
+    Status shutdown_preflight(Kernel&) override;
+    Status shutdown_stop_producers(Kernel&) override;
+    Status shutdown_transmit_idle(Kernel&, usize&) override;
+    Status shutdown_storage_capability(fs::VirtualFileSystem&, SystemPowerAction) override;
+    Status shutdown_storage_preflight(fs::VirtualFileSystem&, SystemPowerAction) override;
+};
+
+struct MissingDrain : KernelExtension
+{
+    Status shutdown_capability(Kernel&) override;
+    Status shutdown_preflight(Kernel&) override;
+    Status shutdown_stop_producers(Kernel&) override;
+    Status shutdown_storage_capability(fs::VirtualFileSystem&, SystemPowerAction) override;
+    Status shutdown_storage_preflight(fs::VirtualFileSystem&, SystemPowerAction) override;
+    Status shutdown_storage_seal(fs::VirtualFileSystem&, const ShutdownStorageBarrier&) override;
+};
+
+struct WrongDrain : MissingDrain
+{
+    using MissingDrain::shutdown_transmit_idle;
+    Status shutdown_transmit_idle(Kernel&, usize);
+};
+
+static_assert(!ShutdownExtension<MissingStorage> && !ShutdownExtension<MissingDrain> && !ShutdownExtension<WrongDrain>);
+static_assert(ShutdownExtension<DistributionRuntime>);
+
 struct Link final : drivers::EthernetDriver
 {
     bool live{};
-    mutable unsigned samples{};
+    unsigned samples{}, submissions{};
     unsigned stops{};
     Status health{}, drain{}, stop_result{};
 
@@ -100,8 +144,9 @@ struct Link final : drivers::EthernetDriver
         return health;
     }
 
-    Status shutdown_transmit_idle() const override
+    Status shutdown_transmit_idle(usize& pending) override
     {
+        pending = drain ? 0 : 3;
         ++samples;
         return drain;
     }
@@ -118,7 +163,8 @@ struct Link final : drivers::EthernetDriver
 
     Status try_transmit(std::span<const std::byte>) override
     {
-        std::abort();
+        ++submissions;
+        return {};
     }
 
     Result<usize> poll_transmit(usize) override
@@ -205,6 +251,7 @@ drivers::EntropyDriver* entropy_driver()
 int main()
 {
     using namespace os::boot;
+    usize pending{};
     Kernel kernel;
     DistributionRuntime runtime;
     assert(runtime.self_test(kernel));
@@ -213,7 +260,7 @@ int main()
     entropy = nullptr;
     assert(runtime.shutdown_capability(kernel) && runtime.shutdown_preflight(kernel));
     assert(!runtime.shutdown_capability(wrong) && !runtime.shutdown_preflight(wrong));
-    assert(!runtime.shutdown_transmit_idle(kernel) && !nic.samples);
+    assert(!runtime.shutdown_transmit_idle(kernel, pending) && !nic.samples);
     kernel.source = &stranger;
     assert(!runtime.shutdown_capability(kernel) && !runtime.shutdown_preflight(kernel));
     entropy = &rng;
@@ -226,13 +273,20 @@ int main()
     nic.drain = Status::would_block();
     rng.idle = Status::busy();
     assert(runtime.shutdown_capability(kernel) && !runtime.shutdown_preflight(kernel));
-    assert(runtime.shutdown_transmit_idle(kernel).code() == StatusCode::would_block && nic.samples == 1);
+    assert(
+        runtime.shutdown_transmit_idle(kernel, pending).code() == StatusCode::would_block && nic.samples == 1
+        && pending == 3
+    );
+    assert(runtime.network_try_transmit(kernel, {}) && nic.submissions == 1);
+    nic.drain = Status::fault();
+    assert(runtime.shutdown_transmit_idle(kernel, pending).code() == StatusCode::fault && pending == 3);
     current = &other;
     other.live = true;
-    assert(!runtime.shutdown_transmit_idle(kernel) && !runtime.shutdown_capability(kernel));
+    assert(!runtime.shutdown_transmit_idle(kernel, pending) && !runtime.shutdown_capability(kernel));
+    assert(!runtime.network_try_transmit(kernel, {}) && !other.submissions);
     current = &nic;
     nic.drain = {};
-    assert(runtime.shutdown_transmit_idle(kernel) && nic.samples == 2);
+    assert(runtime.shutdown_transmit_idle(kernel, pending) && nic.samples == 3 && !pending);
     assert(!runtime.shutdown_preflight(kernel));
     rng.idle = {};
     rng.health = Status::fault();

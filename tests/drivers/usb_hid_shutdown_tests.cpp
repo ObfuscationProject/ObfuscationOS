@@ -29,10 +29,18 @@ struct ModelHost final : usb::Host
         return {};
     }
 
-    Result<usize> interrupt(usize, std::span<u8>) override
+    Result<usize> interrupt(usize, std::span<u8> report) override
     {
         assert(!stopped);
-        ++polls;
+        if (!polls++)
+        {
+            for (auto& byte : report)
+            {
+                byte = 0;
+            }
+            report[2] = 4;
+            return usize{8};
+        }
         return usize{};
     }
 };
@@ -63,8 +71,13 @@ int main()
     assert(!registered_shutdown(capability));
     host.missing = false;
     assert(registered_shutdown(capability) && registered_shutdown(preflight));
-    display::InputRecord out[1]{};
-    assert(!devices[0].poll(out) && host.polls == 1);
+    display::InputSample out[1]{};
+    out[0].origin = display::InputOrigin::interrupt;
+    assert(devices[0].poll(out) == 1 && out[0].record.code == 30 && out[0].origin == display::InputOrigin::poll);
+    assert(
+        devices[0].poll(out) == 1 && out[0].record.type == OK_INPUT_TYPE_SYN
+        && out[0].origin == display::InputOrigin::poll
+    );
     host.stopped = true;
-    assert(registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 1 && !hid.bind(host));
+    assert(registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3 && !hid.bind(host));
 }

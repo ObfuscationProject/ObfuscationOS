@@ -32,12 +32,13 @@ caller polls. A refused sleep switches only that transmit completion to
 polling against its original deadline. The binding retains ISR ownership.
 A reset must acknowledge DMA quiescence before static queue storage is reused.
 
-PREPARE and module preflight check ownership and health even with TX in
-flight. For configured UDP the kernel then samples TX up to 65536 times.
-Each sample checks the used range and validates completions on a copy of
-the ledger without reaping frames. A stalled backend still owns its
-descriptors. Only `would_block` permits a retry. A bad completion or timeout
-prevents seal. Final distribution preflight requires idle TX before reset.
+PREPARE checks ownership and health with TX in flight. COMMIT reaps
+validated TX completions under the device lock, at most one ring per
+sample. Between samples the kernel can use the returned credits to
+submit previously accepted frames in order. The last of at most 65536
+samples is reserved for accounting. Dropped software frames count as
+abandoned. A fault or timeout leaves the unconfirmed descriptors owned
+and prevents seal. Final preflight checks the idle ledger without reaping.
 
 A synchronous `transmit()` waits up to 120 s (`detail::request_deadline_ns`)
 for its completion; resets keep a 2 s register poll. QEMU completes a transmit

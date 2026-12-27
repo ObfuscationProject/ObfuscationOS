@@ -229,7 +229,12 @@ Status DistributionRuntime::network_try_transmit(Kernel&, std::span<const std::b
     {
         return Status::not_initialized("native UDP link is inactive");
     }
-    return ethernet()->try_transmit(frame);
+    auto* link = ethernet();
+    if (!link || link != network_owner_)
+    {
+        return Status::unsupported("TX submission lost its started link");
+    }
+    return link->try_transmit(frame);
 }
 
 Result<net::NativeUdpTransmitState> DistributionRuntime::network_poll_transmit(Kernel&, usize budget)
@@ -256,15 +261,15 @@ Status DistributionRuntime::shutdown_capability(Kernel& kernel)
     return check_inventory(kernel, false);
 }
 
-Status DistributionRuntime::shutdown_transmit_idle(Kernel& kernel)
+Status DistributionRuntime::shutdown_transmit_idle(Kernel& kernel, usize& pending)
 {
     auto* link = ethernet();
-    if (shutdown_started_ || kernel_ != &kernel || !network_started_ || !link || link != network_owner_
-        || !link->active())
+    if (shutdown_started_ || kernel_ != &kernel || !network_started_ || !link || link != network_owner_)
     {
         return Status::unsupported("TX drain lost its started link");
     }
-    return link->shutdown_transmit_idle();
+    auto status = link->shutdown_transmit_idle(pending);
+    return status && !link->active() ? Status::unsupported("TX drain lost its started link") : status;
 }
 
 Status DistributionRuntime::shutdown_preflight(Kernel& kernel)

@@ -136,22 +136,23 @@ constexpr u8 output_full = 1, input_full = 2, aux_output = 1u << 5;
 struct Ring
 {
     static constexpr usize capacity = 64;
-    display::InputRecord records[capacity]{};
+    display::InputSample records[capacity]{};
     usize head{0}, count{0};
     u32 dropped{0};
     os::drivers::input_detail::Loss loss{};
 
-    void push(display::InputRecord record)
+    void push(display::InputRecord record, display::InputOrigin origin)
     {
         if (count == capacity)
         {
+            loss.note(dropped, origin);
             dropped += count;
             head = count = 0;
         }
-        records[(head + count++) % capacity] = record;
+        records[(head + count++) % capacity] = {record, origin};
     }
 
-    usize pop(std::span<display::InputRecord> out)
+    usize pop(std::span<display::InputSample> out)
     {
         usize moved = loss.emit(dropped, out);
         while (moved < out.size() && count)
@@ -209,9 +210,9 @@ public:
     }
 
     bool ready_{};
-    bool attempted_{}, bound_{};
+    bool bound_{};
     usize users_{};
-    usize packet_size_{3};
+    display::Ps2Framing framing_{3};
 
     void take(bool mouse)
     {
@@ -219,7 +220,7 @@ public:
         {
             if constexpr (lend_from_kernel)
             {
-                packet_size_ = display::lend_rescue_input(true);
+                display::lend_rescue_input(true, framing_);
             }
             keyboard.clear();
             pointer.clear();
@@ -243,12 +244,15 @@ public:
     {
         if (users_ && !--users_ && lend_from_kernel)
         {
-            ok::display::lend_rescue_input(false);
+            framing_.leave(packet_index_, extended_);
+            display::lend_rescue_input(false, framing_);
+            packet_index_ = 0;
+            extended_ = false;
         }
     }
 
     // Moves every pending byte to its device's ring.
-    Counts pump_locked()
+    Counts pump_locked([[maybe_unused]] display::InputOrigin origin)
     {
 #if !defined(OS_PS2_ABSENT)
         if (!users_)
@@ -267,11 +271,14 @@ public:
             const auto byte = data();
             if (flags & aux_output)
             {
-                mouse_byte(byte);
+                if (!framing_.discard_mouse())
+                {
+                    mouse_byte(byte, origin);
+                }
             }
-            else
+            else if (!framing_.discard_key(byte))
             {
-                keyboard_byte(byte);
+                keyboard_byte(byte, origin);
             }
         }
         // An overflow discarded everything staged before the last clear.
@@ -376,7 +383,7 @@ private:
         buttons_ = 0;
     }
 
-    void keyboard_byte(u8 byte)
+    void keyboard_byte(u8 byte, display::InputOrigin origin)
     {
         if (byte == 0xe0)
         {
@@ -395,11 +402,11 @@ private:
         {
             return;
         }
-        keyboard.push({OK_INPUT_TYPE_KEY, code, released ? OK_INPUT_KEY_RELEASED : OK_INPUT_KEY_PRESSED});
-        keyboard.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
+        keyboard.push({OK_INPUT_TYPE_KEY, code, released ? OK_INPUT_KEY_RELEASED : OK_INPUT_KEY_PRESSED}, origin);
+        keyboard.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0}, origin);
     }
 
-    void mouse_byte(u8 byte)
+    void mouse_byte(u8 byte, display::InputOrigin origin)
     {
         // A packet starts with bit 3 set; anything else resynchronizes.
         if (packet_index_ == 0 && (!(byte & 0x08) || byte == 0xfa || byte == 0xfe))
@@ -407,7 +414,7 @@ private:
             return;
         }
         packet_[packet_index_++] = byte;
-        if (packet_index_ < packet_size_)
+        if (packet_index_ < framing_.packet_size)
         {
             return;
         }
@@ -415,6 +422,7 @@ private:
         const u8 header = packet_[0];
         if (header & 0xc0)
         {
+            pointer.loss.note(pointer.dropped, origin);
             pointer.dropped += pointer.count + 1;
             pointer.head = pointer.count = 0;
             return; // Overflow.
@@ -423,11 +431,11 @@ private:
         const i32 dy = (header & 0x20) ? static_cast<i32>(packet_[2]) - 256 : packet_[2];
         if (dx)
         {
-            pointer.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_X, dx});
+            pointer.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_X, dx}, origin);
         }
         if (dy)
         {
-            pointer.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_Y, -dy}); // PS/2 counts up; evdev counts down.
+            pointer.push({OK_INPUT_TYPE_REL, OK_INPUT_REL_Y, -dy}, origin); // PS/2 counts up; evdev counts down.
         }
         const u8 buttons = header & 7;
         constexpr u16 codes[3]{OK_INPUT_BTN_LEFT, OK_INPUT_BTN_RIGHT, OK_INPUT_BTN_MIDDLE};
@@ -435,17 +443,17 @@ private:
         {
             if ((buttons ^ buttons_) & (1u << bit))
             {
-                pointer.push({OK_INPUT_TYPE_KEY, codes[bit], (buttons >> bit) & 1 ? 1 : 0});
+                pointer.push({OK_INPUT_TYPE_KEY, codes[bit], (buttons >> bit) & 1 ? 1 : 0}, origin);
             }
         }
         buttons_ = buttons;
-        pointer.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
+        pointer.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0}, origin);
     }
 
     u8 packet_[4]{};
-    usize packet_index_{0};
     u8 buttons_{0};
 #endif
+    usize packet_index_{};
     bool extended_{false};
 };
 
@@ -479,7 +487,7 @@ public:
             if (!active_)
             {
                 controller.take(mouse_);
-                if (controller.packet_size_ != 3 && controller.packet_size_ != 4)
+                if (controller.framing_.packet_size != 3 && controller.framing_.packet_size != 4)
                 {
                     controller.give_back();
                     return Status::unsupported("unknown i8042 packet format");
@@ -509,14 +517,20 @@ public:
         return Status::success();
     }
 
-    usize poll(std::span<display::InputRecord> out) override
+    usize poll(std::span<display::InputSample> out) override
     {
+#if defined(__x86_64__) || defined(__i386__)
+        if (active_ && controller.ready_ && !controller.bound_)
+        {
+            attach_lines();
+        }
+#endif
         const PumpLock::Guard guard(pump_lock);
         if (!active_ || !controller.ready_)
         {
             return 0;
         }
-        controller.pump_locked();
+        controller.pump_locked(display::InputOrigin::poll);
         return (mouse_ ? controller.pointer : controller.keyboard).pop(out);
     }
 
@@ -528,18 +542,18 @@ private:
 Ps2Device keyboard{false};
 Ps2Device mouse{true};
 #if defined(__x86_64__) || defined(__i386__)
-void serve_ps2(interrupt::InputIrq& binding)
+interrupt::InputCount serve_ps2(interrupt::InputIrq&)
 {
     Counts counts{};
     {
         const PumpLock::Guard guard(pump_lock);
         if (!controller.users_)
         {
-            return;
+            return {};
         }
-        counts = controller.pump_locked();
+        counts = controller.pump_locked(display::InputOrigin::interrupt);
     }
-    binding.post_records(counts.keys, counts.pointer);
+    return {counts.keys, counts.pointer};
 }
 
 interrupt::Ps2Irqs lines{keyboard, mouse, serve_ps2};
@@ -553,11 +567,10 @@ void attach_lines()
     }
     {
         const PumpLock::Guard guard(pump_lock);
-        if (controller.attempted_)
+        if (controller.bound_)
         {
             return;
         }
-        controller.attempted_ = true;
     }
     const auto status = interrupt::bind_ps2_irqs(lines);
     const PumpLock::Guard guard(pump_lock);
@@ -573,9 +586,10 @@ Status shutdown(ModuleShutdownPhase phase)
         {
             case ModuleShutdownPhase::capability:
             case ModuleShutdownPhase::preflight:
-                if (!controller.ready_ || (controller.bound_ && !controller.attempted_)
+                if (!controller.ready_
                     || controller.users_ != usize{keyboard.active_locked()} + usize{mouse.active_locked()}
-                    || (controller.users_ && controller.packet_size_ != 3 && controller.packet_size_ != 4))
+                    || (controller.users_ && controller.framing_.packet_size != 3
+                        && controller.framing_.packet_size != 4))
                 {
                     return Status::unsupported("i8042 loan or binding differs");
                 }
@@ -584,11 +598,8 @@ Status shutdown(ModuleShutdownPhase phase)
                 controller.ready_ = false;
                 if (controller.users_)
                 {
-                    controller.users_ = 0;
-                    if constexpr (lend_from_kernel)
-                    {
-                        display::lend_rescue_input(false);
-                    }
+                    controller.users_ = 1;
+                    controller.give_back();
                 }
                 if (!controller.bound_)
                 {

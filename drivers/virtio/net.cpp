@@ -694,29 +694,29 @@ Status VirtioNetDevice::shutdown_capability() const
     return capability_locked();
 }
 
-Status VirtioNetDevice::check_transmit(bool final) const
+Status VirtioNetDevice::shutdown_transmit_idle(usize& pending)
+{
+    const DeviceGuard guard(device_lock);
+    if (!active_ || owner != this)
+    {
+        return transmit_sample(tx.ownership, capability_locked(), pending);
+    }
+    const auto reaped = poll_transmit_locked(queue_size);
+    return transmit_sample(tx.ownership, reaped.status(), pending);
+}
+
+Status VirtioNetDevice::shutdown_preflight() const
 {
     const DeviceGuard guard(device_lock);
     if (auto status = capability_locked(); !status || !active_)
     {
         return status;
     }
-    return net_shutdown_transmit(
-        tx.ownership,
-        used_index(tx),
-        final,
-        [](u16 index) { return used_element(tx, index); }
-    );
-}
-
-Status VirtioNetDevice::shutdown_transmit_idle() const
-{
-    return check_transmit(false);
-}
-
-Status VirtioNetDevice::shutdown_preflight() const
-{
-    return check_transmit(true);
+    if (tx.ownership.count() || used_index(tx) != tx.ownership.consumed())
+    {
+        return Status::busy("Virtio net TX is not idle");
+    }
+    return {};
 }
 
 Status VirtioNetDevice::start()
@@ -913,6 +913,16 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         return Status::invalid_argument("Virtio net TX reap budget must be between one and eight");
     }
     const DeviceGuard guard(device_lock);
+    auto result = poll_transmit_locked(budget);
+    if (result && result.value() && !network_events.bound())
+    {
+        transport.acknowledge();
+    }
+    return result;
+}
+
+Result<usize> VirtioNetDevice::poll_transmit_locked(usize budget)
+{
     if (!active_ || owner != this)
     {
         return Status::not_initialized("Virtio net is not active");
@@ -923,26 +933,14 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
         retired_ = true;
         return Status::fault("Virtio net device needs reset");
     }
-    usize reaped{};
-    // Sample once: completions arriving during this turn wait for the next one.
-    const auto index = used_index(tx);
-    while (reaped < budget && index != tx.ownership.consumed())
+    auto result =
+        reap_transmit(tx.ownership, used_index(tx), budget, [](u16 index) { return used_element(tx, index); });
+    if (!result)
     {
-        const auto used = used_element(tx, tx.ownership.consumed());
-        const auto completed = tx.ownership.complete_transmit(index, used.id, used.length);
-        if (!completed)
-        {
-            active_ = false;
-            retired_ = true;
-            return completed.status();
-        }
-        ++reaped;
+        active_ = false;
+        retired_ = true;
     }
-    if (reaped && !network_events.bound())
-    {
-        transport.acknowledge(); // Bound: the bottom half reads the ISR.
-    }
-    return reaped;
+    return result;
 }
 
 void VirtioNetDevice::attach_interrupt()

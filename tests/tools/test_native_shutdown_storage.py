@@ -29,6 +29,13 @@ class NativeShutdownStorageTests(unittest.TestCase):
             driver = temporary / 'include/ok/driver'
             driver.mkdir()
             (driver / 'driver.hpp').write_text(f'#include "{seam}"\n')
+            core = temporary / 'include/ok/core'
+            core.mkdir()
+            (core / 'module.hpp').write_text('namespace ok { struct ModuleImageInfo; namespace sched { using ProcessId = u32; } }\n')
+            gui = temporary / 'include/ok/gui'
+            gui.mkdir()
+            (gui / 'gui.hpp').write_text('namespace ok::gui { using SurfaceId = u32; }\n')
+            (core / 'kernel.hpp').write_text('// No kernel services used by storage.\n')
             binary = temporary / 'storage-policy'
             subprocess.run(['c++', '-std=c++23', '-DOS_RECOVERY_TARGET', '-Wall', '-Wextra', '-Werror',
                             '-fsanitize=undefined', '-fno-sanitize-recover=all',

@@ -403,19 +403,19 @@ busy and cannot replace the reservation. A prior service-only QUIESCE cannot
 be upgraded to either action. After the graph stops, PID1 requires a fresh
 actual ECHILD, closes every original exec/ready channel and every control
 client/listener with checked results, and calls `ok_power_commit` with the
-exact PREPARE token. A queued COMMIT parks PID1; subsequent actor steps cannot
-restart services or repeat the call. Any failure after power admission enters
-a sticky OS fatal hold, even if the failed operation could later succeed.
-Ordinary QUIESCE retains its existing service-only behavior and open control
-endpoint. The kernel owns the final platform action and interrupt-disabled
-terminal fallback if a qualified reset fails.
+exact PREPARE token. A refused COMMIT queues nothing. PID1 holds on a
+local retirement or commit failure. A queued COMMIT parks PID1 and
+prevents another cleanup attempt. Ordinary QUIESCE keeps its control
+endpoint open.
 
 HALT, REBOOT and POWEROFF require a selected terminal backend and every
 owner's admission. PREPARE checks capabilities on PID 1's current CPU.
-Refusal leaves services running. A queued COMMIT confirms the ticket only.
-CPU 0 must drain work, check producers and storage, retire interrupts and
-stop producers before sealing. An outstanding NIC transmission can delay
-that final check. Exhausting the drain budget prevents seal.
+Refusal leaves services running. COMMIT drains accepted transmissions
+under the network gate on the committing CPU. CPU 0 checks the final
+inventory, retires interrupts and producers and seals storage. Failed
+stages and their dependents count as abandoned. On failure the kernel
+reports `OK_SHUTDOWN clean=0 failed=...` and dispatches the requested
+action once. Software frame losses alone can coexist with a clean seal.
 
 Storage qualifies the original durable root or recovery `/target`, the
 owned journalled root, or the published raw recovery disk. Seal detaches

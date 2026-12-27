@@ -11,6 +11,15 @@ struct Loss
 {
     ok::u32 reported{};
     unsigned next{};
+    ok::display::InputOrigin origin{}, pending{};
+
+    void note(ok::u32 dropped, ok::display::InputOrigin source)
+    {
+        if (reported == dropped)
+        {
+            pending = source;
+        }
+    }
 
     void clear(ok::u32 dropped)
     {
@@ -18,19 +27,28 @@ struct Loss
         next = 0;
     }
 
-    ok::usize emit(ok::u32 dropped, std::span<ok::display::InputRecord> out)
+    bool can_report(ok::usize capacity) const
+    {
+        return capacity > (next ? 5 - next : 0);
+    }
+
+    ok::usize emit(ok::u32 dropped, std::span<ok::display::InputSample> out)
     {
         ok::usize count = 0;
-        if (dropped != reported && !out.empty())
-        {
-            reported = dropped;
-            out[count++] = {OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<ok::i32>(dropped)};
-            next = 1;
-        }
         constexpr ok::u16 modifiers[]{29, 97, 56, 100};
-        while (next && count < out.size())
+        while (count < out.size() && (next || dropped != reported))
         {
-            out[count++] = {OK_INPUT_TYPE_KEY, modifiers[next - 1], OK_INPUT_KEY_RELEASED};
+            // Finish the previous releases even if another overflow intervened.
+            if (!next)
+            {
+                reported = dropped;
+                origin = pending;
+                out[count++] = {{OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<ok::i32>(dropped)}, origin};
+            }
+            else
+            {
+                out[count++] = {{OK_INPUT_TYPE_KEY, modifiers[next - 1], OK_INPUT_KEY_RELEASED}, origin};
+            }
             next = (next + 1) % 5;
         }
         return count;
