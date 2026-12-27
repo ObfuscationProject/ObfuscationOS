@@ -83,8 +83,9 @@ unsigned char* read_file(const char* directory, const char* name, std::size_t& s
 }
 
 // The character's glyph from the first face that has it, rendered into the
-// face's slot.
-FT_GlyphSlot render(std::uint32_t character)
+// face's slot; null when it has none. `short_of_memory` says that a later try
+// may succeed.
+FT_GlyphSlot render(std::uint32_t character, bool& short_of_memory)
 {
     FT_Face face = fonts.faces[0];
     FT_UInt glyph = 0;
@@ -96,13 +97,17 @@ FT_GlyphSlot render(std::uint32_t character)
             face = fonts.faces[index];
         }
     }
-    if (FT_Load_Glyph(face, glyph, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP)
-        || (face->glyph->format == FT_GLYPH_FORMAT_OUTLINE && FT_Outline_Embolden(&face->glyph->outline, emboldening))
-        || FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL))
+    auto error = FT_Load_Glyph(face, glyph, FT_LOAD_DEFAULT | FT_LOAD_NO_BITMAP);
+    if (!error && face->glyph->format == FT_GLYPH_FORMAT_OUTLINE)
     {
-        return nullptr;
+        error = FT_Outline_Embolden(&face->glyph->outline, emboldening);
     }
-    return face->glyph;
+    if (!error)
+    {
+        error = FT_Render_Glyph(face->glyph, FT_RENDER_MODE_NORMAL);
+    }
+    short_of_memory = error == FT_Err_Out_Of_Memory;
+    return error ? nullptr : face->glyph;
 }
 
 // Neighbours may overlap: the stronger coverage counts.
@@ -163,25 +168,38 @@ int Titles::open_fonts(const char* directory)
     return fonts.count;
 }
 
-TitleMask Titles::draw_title(const char* title, int widest)
+bool Titles::draw_title(const char* title, int widest, TitleMask& mask)
 {
     const int height = fonts.ascent + fonts.descent;
     if (!title[0] || !fonts.count || height <= 0 || widest <= 0)
     {
-        return {};
+        return true;
     }
     auto* const pixels =
         static_cast<std::uint8_t*>(calloc(static_cast<std::size_t>(widest), static_cast<std::size_t>(height)));
-    int x = 0;
-    while (pixels && *title && x < widest)
+    if (!pixels)
     {
-        if (const auto slot = render(next_character(title)))
+        return false;
+    }
+    int x = 0;
+    while (*title && x < widest)
+    {
+        bool short_of_memory = false;
+        const auto slot = render(next_character(title), short_of_memory);
+        if (short_of_memory)
         {
-            add_glyph(pixels, widest, height, x + slot->bitmap_left, fonts.ascent - slot->bitmap_top, slot->bitmap);
-            x += whole_pixels(slot->advance.x);
+            free(pixels);
+            return false;
         }
+        if (!slot)
+        {
+            continue; // A title without that character, not another try each second.
+        }
+        add_glyph(pixels, widest, height, x + slot->bitmap_left, fonts.ascent - slot->bitmap_top, slot->bitmap);
+        x += whole_pixels(slot->advance.x);
     }
     // The rows stay as far apart; what is right of the text is never read.
-    return pixels ? TitleMask{pixels, widest, x < widest ? x + 1 : widest, height} : TitleMask{};
+    mask = {pixels, widest, x < widest ? x + 1 : widest, height};
+    return true;
 }
 } // namespace ok::screen

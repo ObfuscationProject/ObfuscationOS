@@ -113,7 +113,7 @@ void draw_frame(const Canvas& canvas, const Item& item)
     fill(canvas, OK_THEME_AGED_LINE, {frame.x + border, frame.y + bar_height - 1, frame.width - 2 * border, 1});
     draw_buttons(canvas, item, frame);
     const int left = item.content.x + 12;
-    const int room = item.content.width - 3 * button_width - 12 - 8;
+    const int room = title_room(item);
     if (item.title.pixels && room > 0)
     {
         const Rect area{

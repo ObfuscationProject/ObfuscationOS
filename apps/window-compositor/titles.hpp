@@ -14,23 +14,29 @@ public:
     // Returns how many were opened.
     int open_fonts(const char* directory);
 
-    // A failed lookup is tried again in the next scene. The mask stays valid
-    // until the window's next title or drop_others().
+    // The mask stays valid until a resize, a new title or drop_others().
     TitleMask get(int windows, std::uint32_t window, std::uint32_t serial, int widest);
 
     // Forgets the titles of windows that the scene does not have.
     void drop_others(std::span<const ok_window_scene_window> scene);
+
+    [[nodiscard]] bool needs_retry() const
+    {
+        return retry_;
+    }
 
 private:
     struct Entry
     {
         std::uint32_t window{};
         std::uint32_t serial{};
+        int room{};
         TitleMask mask{};
     };
 
-    static TitleMask draw_title(const char* title, int widest);
+    static bool draw_title(const char* title, int widest, TitleMask& mask);
 
+    bool retry_{};
     std::array<Entry, OK_WINDOW_MAX_DESKTOP_WINDOWS> entries_{};
 };
 } // namespace ok::screen

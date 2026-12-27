@@ -2,8 +2,10 @@
 reading of the trace and of screenshots, and (with a kernel checkout) the
 drawing model. No guest or cross compiler is needed here."""
 import json
+import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 from types import SimpleNamespace
@@ -25,6 +27,57 @@ LINE = ("OK_WINDOW_COMPOSITOR frame=7 desktop=2 cursor=4 pointer=300,200 damage=
 
 
 class TraceTests(unittest.TestCase):
+    def setUp(self):
+        self.guest = gate.Guest(None, ROOT, 100)
+        self.guest.serial.extend(LINE.encode())
+        self.now = 0.0
+        clock = patch.object(gate.time, "monotonic", side_effect=lambda: self.now)
+        clock.start()
+        self.addCleanup(clock.stop)
+
+    def pump(self, seconds):
+        self.now += seconds
+        return False
+
+    def test_click_damage(self):
+        self.guest.pump = self.pump
+        self.guest.click = lambda: None
+        before = self.guest.frames()[0]
+        prefix = (LINE + "OK_WINDOW_PROBE program=B button=272 state=1 at=100,80\n"
+                  "OK_WINDOW_PROBE program=B presented=240x160 mark=1\n")
+        for damages in ([960], [0, 960, 0], [0], [960, 100], [961], [480, 480]):
+            with self.subTest(damages=damages):
+                self.now = 0.0
+                frames = "".join(LINE.replace("frame=7", f"frame={n}").replace("damage=960", f"damage={area}")
+                                 for n, area in enumerate(damages, 8))
+                self.guest.serial = bytearray((prefix + frames).encode())
+                if damages.count(960) != 1 or sum(damages) != 960:
+                    with self.assertRaises(RuntimeError):
+                        self.guest.click_redraw(before)
+                else:
+                    self.assertEqual(self.guest.click_redraw(before)["frame"], 7 + len(damages))
+
+    def test_settled_deadline(self):
+        def noisy(seconds):
+            self.assertLess(self.now, 61)
+            self.now += min(0.1, seconds)
+            return True
+
+        self.guest.pump = noisy
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            self.guest.settled(lambda _: True, "quiet")
+        self.assertEqual(self.now, 60)
+        self.guest.deadline = self.now + 0.25
+        self.guest.pump = self.pump
+        with self.assertRaisesRegex(RuntimeError, "timeout"):
+            self.guest.settled(lambda _: True, "quiet")
+        self.assertEqual(self.now, self.guest.deadline)
+
+    def test_ci_uploads_guest_receipts(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        upload = workflow.split("- name: Upload build manifests and guest receipts")[1].split("\n      - ")[0]
+        self.assertIn("build/desktop/gate-window-compositor", upload.split())
+
     def test_frame_line(self):
         frame = gate.parse_frame(gate.FRAME.search(LINE))
         self.assertEqual((frame["frame"], frame["desktop"], frame["cursor"], frame["pointer"], frame["damage"]),
@@ -88,7 +141,7 @@ class AdmissionTests(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
-        self.root = Path(self.directory.name)
+        self.root = Path(self.directory.name) / "build"
         files = {}
         for name in [f"stage/bin/{p}" for p in build.PROGRAMS] + [f"stage/share/fonts/okgui/{f}" for f in build.FONTS]:
             path = self.root / name
@@ -188,20 +241,20 @@ class AdmissionTests(unittest.TestCase):
 
     def test_fixture_requires_same_validated_sdk(self):
         fixture = self.sdk_fixture()
-        rescue = self.root / "rescue"
+        rescue = self.root.parent / "rescue"
         rescue.mkdir()
         (rescue / "init").write_bytes(b"init")
-        objcopy = self.root / "objcopy"
+        objcopy = self.root.parent / "objcopy"
         objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
         objcopy.chmod(0o755)
-        out = self.root / "package"
+        out = self.root.parent / "package"
 
-        def package_build():
+        def package_build(destination=out):
             self.admit()
             argv = ["package", "--arch", "x86_64", "--mode", "debug", "--kernel-sdk", str(fixture.sdk),
                     "--window-compositor-build", str(self.root), "--window-compositor-manifest-sha256",
                     wl.digest(self.root / "manifest.json"), "--objcopy", str(objcopy),
-                    "--rescue-root", str(rescue), "--out", str(out)]
+                    "--rescue-root", str(rescue), "--out", str(destination)]
             with patch.object(sys, "argv", argv):
                 return package.main()
 
@@ -213,6 +266,29 @@ class AdmissionTests(unittest.TestCase):
         record = json.loads((out / "manifest.json").read_text())
         self.assertEqual(record["kernel_sdk_manifest_sha256"], pin)
         self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
+        self.assertIn(f'.incbin "{out.resolve() / "boot.okar"}"', (out / "boot.okar.inc").read_text())
+        for overlap in (self.root / "out", rescue / "out", fixture.sdk / "out", self.root.parent):
+            with self.subTest(overlap=overlap), self.assertRaisesRegex(ValueError, "overlap"):
+                package_build(overlap)
+        (rescue / "init").write_bytes(b"changed")
+        with patch.object(package.subprocess, "run", side_effect=subprocess.CalledProcessError(1, "objcopy")), \
+                self.assertRaises(subprocess.CalledProcessError):
+            package_build()
+        self.assertEqual(record, json.loads((out / "manifest.json").read_text()))
+        rename = Path.rename
+
+        def fail_publish(source, target):
+            if source.name == "new" and target == out:
+                raise OSError("publish failed")
+            return rename(source, target)
+
+        with patch.object(Path, "rename", fail_publish), self.assertRaisesRegex(OSError, "publish failed"):
+            package_build()
+        self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
+        self.assertEqual((out / "root/init").read_bytes(), b"init")
+        self.assertEqual(package_build(), 0)
+        self.assertEqual((out / "root/init").read_bytes(), b"changed")
+        record = json.loads((out / "manifest.json").read_text())
         fixture.manifest["kernel_version"] = "another-build"
         fixture.save()
         with self.assertRaisesRegex(ValueError, "different kernel SDK"):
@@ -225,6 +301,17 @@ class AdmissionTests(unittest.TestCase):
 
     def test_sources_exist(self):
         self.assertIn("apps/window-compositor/main.cpp", build.source_hashes())
+
+
+@unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK") and shutil.which("gcc"), "needs SDK and host C compiler")
+class ProbeTests(unittest.TestCase):
+    def test_first_present_before_b(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "probe-tests"
+            include = Path(os.environ["OK_TEST_KERNEL_SDK"]) / "include"
+            subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(include),
+                            str(ROOT / "tests/window_compositor/probe_tests.c"), "-o", str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, timeout=10)
 
 
 @unittest.skipUnless(shutil.which("g++"), "needs a host C++ compiler")

@@ -12,12 +12,14 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from build_compositor import digest  # noqa: E402
 from build_window_compositor import admit  # noqa: E402
 import kernel_sdk  # noqa: E402
+import mkarchive  # noqa: E402
 
 
 def main() -> int:
@@ -40,10 +42,41 @@ def main() -> int:
         raise SystemExit(f"missing objcopy: {args.objcopy}")
     if not (args.rescue_root / "init").is_file():
         raise SystemExit(f"rescue root is not staged: {args.rescue_root}")
-    if args.out.exists():
-        shutil.rmtree(args.out)
-    root = args.out / "root"
+    out = args.out.resolve()
+    for source in (args.window_compositor_build, args.kernel_sdk, args.rescue_root, args.objcopy):
+        path = source.resolve()
+        if out.is_relative_to(path) or path.is_relative_to(out):
+            raise ValueError(f"fixture output overlaps input: {source}")
+    if args.out.is_symlink() or (out.exists() and not out.is_dir()):
+        raise ValueError(f"expected a package directory: {args.out}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    work = Path(tempfile.mkdtemp(prefix=f".{out.name}-", dir=out.parent))
+    staged, previous = work / "new", work / "previous"
+    try:
+        stage(args, build, sdk_digest, staged, out / "boot.okar")
+        if out.exists():
+            out.rename(previous)
+        try:
+            staged.rename(out)
+        except BaseException:
+            if previous.exists():
+                previous.rename(out)
+            raise
+    except BaseException:
+        # Keep the backup if even restoring its name failed.
+        if not previous.exists():
+            shutil.rmtree(work)
+        raise
+    shutil.rmtree(work)
+    print(f"[window-compositor] packaged {args.arch} programs into {out / 'boot.okar'}")
+    return 0
+
+
+def stage(args, build: dict, sdk_digest: str, directory: Path, final_archive: Path) -> None:
+    root = directory / "root"
     shutil.copytree(args.rescue_root, root, symlinks=True)
+    if any(path.is_symlink() for path in root.rglob("*")):
+        raise ValueError("boot archives cannot contain symlinks")
     staged = {}
     for name in sorted(build["files"]):
         relative = name.removeprefix("stage/")
@@ -61,17 +94,16 @@ def main() -> int:
             shutil.copyfile(source, target)
         target.chmod(0o755 if program else 0o644)
         staged["/" + str(target.relative_to(root))] = digest(target)
-    archive = args.out / "boot.okar"
-    subprocess.run([sys.executable, "-B", str(ROOT / "tools/mkarchive.py"), "--root", str(root), "--out", str(archive)],
-                   check=True)
+    archive = directory / "boot.okar"
+    archive.write_bytes(mkarchive.pack(root))
+    archive_digest = digest(archive)
+    (directory / "boot.okar.inc").write_text(f'// {archive_digest}\n.incbin "{final_archive}"\n')
     manifest = {"schema": 1, "fixture": "window-compositor", "architecture": args.arch, "mode": args.mode,
                 "kernel_sdk_manifest_sha256": sdk_digest,
                 "window_compositor_manifest_sha256": args.window_compositor_manifest_sha256,
                 "admitted_files": build["files"], "staged": staged, "objcopy_sha256": digest(args.objcopy),
-                "archive_sha256": digest(archive)}
-    (args.out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
-    print(f"[window-compositor] packaged {args.arch} programs into {archive}")
-    return 0
+                "archive_sha256": archive_digest}
+    (directory / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
 
 
 if __name__ == "__main__":

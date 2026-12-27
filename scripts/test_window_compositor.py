@@ -197,19 +197,33 @@ class Guest:
             return parse_frame(found) if found else None
 
         end = min(self.deadline, time.monotonic() + 60)
-        while True:
+        frame = None
+        while time.monotonic() < end:
             frame = newest(self.view())
-            if frame and predicate(frame):
-                quiet = time.monotonic() + 0.6
-                while time.monotonic() < quiet:
-                    if self.pump(0.1):
-                        break
-                else:
+            matches = frame and predicate(frame)
+            left = end - time.monotonic()
+            if left <= 0:
+                break
+            if matches:
+                if not self.pump(min(0.6, left)) and left >= 0.6:
                     return frame
-            elif time.monotonic() >= end:
-                raise RuntimeError(f"timeout waiting for {what}; the newest frame is {frame}")
             else:
-                self.pump(0.1)
+                self.pump(min(0.1, left))
+        raise RuntimeError(f"timeout waiting for {what}; the newest frame is {frame}")
+
+    def click_redraw(self, before: dict) -> dict:
+        """A release can give us another unchanged scene after B draws."""
+        self.click()
+        self.wait(lambda text: "program=B button=272 state=1 at=100,80\n" in text, "B's button")
+        self.wait(lambda text: re.search(r"program=B presented=\d+x\d+ mark=1\n", text), "B's first mark")
+        area = MARK[2] * MARK[3]
+        self.wait(lambda text: any(int(m[1]) > before["frame"] and int(m[6]) == area
+                                   for m in FRAME.finditer(text)), "B's mark damage")
+        clicked = self.settled(lambda f: f["frame"] > before["frame"], "B's redraw")
+        damage = [f["damage"] for f in self.frames() if f["frame"] > before["frame"] and f["damage"]]
+        if damage != [area]:
+            raise RuntimeError(f"a redraw of {area} pixels damaged {damage}")
+        return clicked
 
     def move_to(self, x: int, y: int) -> dict:
         at = self.settled(lambda _: True, "a frame")["pointer"]
@@ -282,12 +296,7 @@ def run_checks(guest: Guest) -> dict:
     frame = guest.move_to(b["x"] + 100, b["y"] + 80)
     if frame["cursor"] != CROSS:
         raise RuntimeError(f"cursor {frame['cursor']} over B's content")
-    guest.click()
-    guest.wait(lambda text: re.search(r"program=B button=272 state=1 at=100,80\n", text), "B's button")
-    clicked = guest.settled(lambda f: f["frame"] > frame["frame"], "B's redraw")
-    if clicked["damage"] != MARK[2] * MARK[3]:
-        raise RuntimeError(f"a redraw of {MARK[2] * MARK[3]} pixels damaged {clicked['damage']}")
-    check("click", clicked)
+    check("click", guest.click_redraw(frame))
 
     # Dragged by its title.
     guest.move_to(b["x"] + 60, b["y"] - 14)

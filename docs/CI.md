@@ -87,7 +87,8 @@ On x86_64 the `distro` job also boots the frozen renderer fixture
 (`system-gui-fixture-image`, [GUI](GUI.md)), whose model tests run at startup.
 `xmake toolchain-dir` gives the steps that need an explicit toolchain the
 configured one. Manifests, serial logs, screendumps and results are uploaded as
-`desktop-<arch>-debug`. The other eight profiles run locally; ppc cannot join
+`desktop-<arch>-debug`, including `build/desktop/gate-window-compositor`
+even on gate failure. The other eight profiles run locally; ppc cannot join
 for the reason `musl-userland` cannot.
 
 `distro-test` still builds ext4 images on MIPS/MIPS64/PPC but explicitly skips

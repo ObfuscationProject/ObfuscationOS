@@ -23,7 +23,7 @@ TitleMask Titles::get(int windows, std::uint32_t window, std::uint32_t serial, i
             free_entry = &each;
         }
     }
-    if (entry && entry->serial == serial)
+    if (entry && entry->serial == serial && entry->room == widest)
     {
         return entry->mask;
     }
@@ -34,6 +34,10 @@ TitleMask Titles::get(int windows, std::uint32_t window, std::uint32_t serial, i
     }
     free(const_cast<std::uint8_t*>(entry->mask.pixels));
     *entry = {};
+    if (widest <= 0)
+    {
+        return {};
+    }
     ok_window_title record{};
     record.size = sizeof(record);
     record.window = window;
@@ -41,13 +45,22 @@ TitleMask Titles::get(int windows, std::uint32_t window, std::uint32_t serial, i
     if (ioctl(windows, OK_WINDOW_IOC_GET_TITLE, &record) == 0)
     {
         record.title[OK_WINDOW_TEXT_CAPACITY - 1] = '\0';
-        *entry = {window, record.serial, draw_title(record.title, widest)};
+        TitleMask mask{};
+        if (draw_title(record.title, widest, mask))
+        {
+            *entry = {window, record.serial, widest, mask};
+        }
+        else
+        {
+            retry_ = true;
+        }
     }
     return entry->mask;
 }
 
 void Titles::drop_others(std::span<const ok_window_scene_window> scene)
 {
+    retry_ = false;
     for (auto& entry : entries_)
     {
         bool shown = false;

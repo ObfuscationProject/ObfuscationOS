@@ -230,7 +230,8 @@ static _Noreturn void run_program(
     uint32_t width,
     uint32_t height,
     uint32_t base,
-    const char* title
+    const char* title,
+    int ready
 )
 {
     need(uid == 0 || setuid(uid) == 0, "setuid");
@@ -251,6 +252,11 @@ static _Noreturn void run_program(
     snprintf(set.title, sizeof(set.title), "%s", title);
     need(ioctl(program.fd, OK_WINDOW_IOC_SET_WINDOW, &set) == 0, "set-window");
     show(1);
+    if (ready >= 0)
+    {
+        need(write(ready, &name, 1) == 1, "signal-present");
+        close(ready);
+    }
     printf("OK_WINDOW_PROBE program=%c window=%u base=%06x\n", name, record.window, base);
     for (;;)
     {
@@ -309,16 +315,22 @@ int main(void)
     pid_t programs[3];
     if ((programs[0] = fork()) == 0)
     {
-        run_program('G', 0, greeter, 200, 100, 0x303060, "Login");
+        run_program('G', 0, greeter, 200, 100, 0x303060, "Login", -1);
     }
+    int ready[2];
+    need(pipe(ready) == 0, "ready-pipe");
     if ((programs[1] = fork()) == 0)
     {
-        run_program('A', USER, desktop, 320, 200, 0xa04040, "Window A \xe7\xba\xa2\xe8\x89\xb2");
+        close(ready[0]);
+        run_program('A', USER, desktop, 320, 200, 0xa04040, "Window A \xe7\xba\xa2\xe8\x89\xb2", ready[1]);
     }
-    usleep(300000); /* A below B. */
+    close(ready[1]);
+    char first;
+    need(read(ready[0], &first, 1) == 1 && first == 'A', "wait-present");
+    close(ready[0]);
     if ((programs[2] = fork()) == 0)
     {
-        run_program('B', USER, desktop, 240, 160, 0x4040a0, "Window B");
+        run_program('B', USER, desktop, 240, 160, 0x4040a0, "Window B", -1);
     }
     need(programs[0] > 0 && programs[1] > 0 && programs[2] > 0, "fork-programs");
     pid_t compositor = start_compositor();

@@ -1,7 +1,9 @@
 // The window compositor (docs/WINDOW_COMPOSITOR.md): reads the scene of the
 // kernel's window service, composes it and presents it. It holds the seat lease
 // and nothing that a window needs, so another one can take over at any time.
-#define _GNU_SOURCE // clock_gettime() with -std=c++23.
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE 1 // clock_gettime() with -std=c++23.
+#endif
 
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
@@ -56,6 +58,32 @@ int request(int fd, unsigned long number, Record& record)
     record.size = sizeof(record);
     return ioctl(fd, number, &record);
 }
+
+struct Retry
+{
+    std::uint64_t due{};
+    int delay{};
+
+    void schedule(std::uint64_t now)
+    {
+        delay = delay ? 2 * delay : 25;
+        if (delay > 1000)
+        {
+            delay = 1000;
+        }
+        due = now + delay;
+    }
+
+    int timeout(std::uint64_t now, int other = -1) const
+    {
+        if (!due)
+        {
+            return other;
+        }
+        const int left = due > now ? static_cast<int>(due - now) : 0;
+        return other < 0 || left < other ? left : other;
+    }
+};
 
 class Compositor
 {
@@ -115,11 +143,18 @@ public:
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
             pollfd sources[] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
-            if (!presenting_)
+            int timeout = -1;
+            if (!presenting_ && scene_retry_.due)
+            {
+                // Neither a queued SCENE nor an overdue picture may defeat the backoff.
+                timeout = scene_retry_.timeout(milliseconds());
+            }
+            else if (!presenting_)
             {
                 sources[1].events = POLLIN;
+                const auto now = milliseconds();
+                timeout = title_retry_.timeout(now, pictures_.timeout(now));
             }
-            const int timeout = presenting_ ? -1 : pictures_.timeout(milliseconds());
             const int ready = poll(sources, 2, timeout);
             if (ready < 0)
             {
@@ -141,7 +176,7 @@ public:
             {
                 continue;
             }
-            bool changed = ready == 0;
+            bool changed = ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
             if (sources[1].revents & POLLIN)
             {
                 ok_window_event event{};
@@ -227,10 +262,31 @@ private:
     {
         static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
         ok_window_scene record{};
-        record.capacity = OK_WINDOW_MAX_DESKTOP_WINDOWS;
-        record.windows = reinterpret_cast<std::uintptr_t>(entries);
-        if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) != 0)
+        for (;;)
         {
+            record.capacity = capacity_;
+            record.windows = reinterpret_cast<std::uintptr_t>(entries);
+            if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) == 0)
+            {
+                scene_retry_ = {};
+                break;
+            }
+            if (errno == ENOSPC && capacity_ < OK_WINDOW_MAX_DESKTOP_WINDOWS)
+            {
+                capacity_ *= 2;
+                if (capacity_ > OK_WINDOW_MAX_DESKTOP_WINDOWS)
+                {
+                    capacity_ = OK_WINDOW_MAX_DESKTOP_WINDOWS;
+                }
+                continue;
+            }
+            if (errno == ENOMEM)
+            {
+                // The desktop may have shrunk by the next attempt.
+                capacity_ = initial_capacity;
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
             if (errno != ENXIO)
             {
                 fail("get-scene");
@@ -251,6 +307,14 @@ private:
         for (std::size_t i = 0; i < now.count; ++i)
         {
             now.items[i] = item_of(entries[i], now_ms);
+        }
+        if (titles_.needs_retry())
+        {
+            title_retry_.schedule(now_ms);
+        }
+        else
+        {
+            title_retry_ = {};
         }
         Damage damage(canvas_.clip);
         if (presents_)
@@ -299,7 +363,7 @@ private:
         if (item.framed)
         {
             item.title_serial = window.title;
-            item.title = titles_.get(windows_, window.window, window.title, canvas_.clip.width);
+            item.title = titles_.get(windows_, window.window, window.title, title_room(item));
         }
         for (; item.damage_count < window.damage_count && item.damage_count < OK_WINDOW_MAX_DAMAGE; ++item.damage_count)
         {
@@ -396,6 +460,9 @@ private:
     Canvas canvas_{};
     Pictures pictures_{};
     Titles titles_{};
+    static constexpr std::uint32_t initial_capacity = 8;
+    std::uint32_t capacity_{initial_capacity};
+    Retry scene_retry_{}, title_retry_{};
     std::array<Scene, 2> scenes_{};
     std::size_t newest_{};
     bool presenting_{};

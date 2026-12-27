@@ -21,9 +21,11 @@ constexpr int display = 10, windows = 11;
 constexpr int width = 240;
 constexpr off_t offset = 0x73000;
 // After recovery the picture stays for one more frame, then the client replaces it.
-constexpr unsigned recovered = 10, replaced = 12, locked = 13, empty = 15;
-std::uint32_t screen[width * 120], picture[200 * 40];
+constexpr unsigned recovered = 10, replaced = 12, locked = 13, narrow = 15, failed_title = 16, wide = 18, empty = 19;
+constexpr int waits[]{25, 50, 100, 200, 400, 800, 1000, 1000};
+std::uint32_t screen[width * 120], picture[500 * 40];
 unsigned scene, completed, lookups, attempts, reads;
+unsigned failures, backoffs, capacity = 8;
 int elapsed;
 bool mapped, pending;
 unsigned display_event;
@@ -89,6 +91,21 @@ int device_request(int, unsigned long number, void* record)
         {
             assert(scene == completed && !pending);
             auto& next = *static_cast<ok_window_scene*>(record);
+            assert(next.capacity == capacity);
+            if (!scene && capacity < OK_WINDOW_MAX_DESKTOP_WINDOWS)
+            {
+                capacity *= 2;
+                errno = ENOSPC;
+                return -1;
+            }
+            if ((scene == recovered && failures < 8) || scene == empty)
+            {
+                assert(failures == backoffs);
+                ++failures;
+                capacity = 8;
+                errno = ENOMEM;
+                return -1;
+            }
             next.serial = ++scene;
             next.desktop = scene >= locked ? 2 : 1;
             next.count = scene == empty ? 0 : 1;
@@ -100,16 +117,17 @@ int device_request(int, unsigned long number, void* record)
             item.offset = offset;
             item.length = sizeof(picture);
             item.kind = OK_WINDOW_KIND_TOPLEVEL;
-            item.x = 20;
+            item.x = scene == wide ? -300 : 20;
             item.y = 60;
-            item.width = 200;
+            item.width = scene == wide ? 500 : (scene == narrow ? 100 : 200);
             item.height = 40;
             item.format = OK_WINDOW_FORMAT_XRGB8888;
-            item.pitch = 800;
+            item.pitch = item.width * 4;
             item.title = 9;
             break;
         }
         case OK_WINDOW_IOC_GET_TITLE:
+            assert(scene != narrow);
             if (++lookups == 1)
             {
                 errno = ENXIO;
@@ -128,7 +146,19 @@ int device_request(int, unsigned long number, void* record)
                     screen[45 * width + 32] == (scene == 1 ? OK_THEME_TITLE_INACTIVE : OK_THEME_TITLE_INACTIVE_TEXT)
                 );
             }
-            assert(mapped == ((scene >= recovered && scene < replaced) || scene == locked + 1));
+            if (scene == failed_title || scene == failed_title + 1)
+            {
+                assert(
+                    screen[45 * width + 32]
+                    == (scene == failed_title ? OK_THEME_TITLE_INACTIVE : OK_THEME_TITLE_INACTIVE_TEXT)
+                );
+            }
+            if (scene == wide)
+            {
+                // The first screen width of the same title is now off screen.
+                assert(screen[45 * width + 10] == OK_THEME_TITLE_INACTIVE_TEXT);
+            }
+            assert(mapped == ((scene >= recovered && scene < replaced) || (scene > locked && scene < empty)));
             assert(screen[60 * width + 20] == (mapped ? picture[0] : OK_THEME_INK));
             break;
         case OK_WINDOW_IOC_FRAME_DONE:
@@ -148,11 +178,26 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     auto& output = sources[sources[0].fd == display ? 0 : 1];
     auto& input = sources[sources[0].fd == windows ? 0 : 1];
     assert(output.events & POLLIN);
-    if (pending || scene == empty)
+    if (failures > backoffs)
+    {
+        assert(!(input.events & POLLIN) && !pending);
+        if (scene == empty)
+        {
+            assert(timeout == 25);
+            display_event = OK_DISPLAY_EVENT_LEASE_REVOKED;
+            output.revents = POLLIN;
+            return 1;
+        }
+        assert(scene == recovered && mapped && screen[60 * width + 20] == picture[0]);
+        assert(timeout == waits[backoffs++]);
+        elapsed += timeout;
+        return 0;
+    }
+    if (pending)
     {
         assert(timeout == -1);
-        assert(!pending || !(input.events & POLLIN));
-        display_event = pending ? OK_DISPLAY_EVENT_VBLANK : OK_DISPLAY_EVENT_LEASE_REVOKED;
+        assert(!(input.events & POLLIN));
+        display_event = OK_DISPLAY_EVENT_VBLANK;
         output.revents = POLLIN;
         return 1;
     }
@@ -160,15 +205,15 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     if (scene >= 2 && scene < recovered)
     {
         // No further notifications while the mapping slots are exhausted.
-        constexpr int waits[]{24, 50, 100, 200, 400, 800, 1000, 1000};
-        assert(timeout == waits[scene - 2]);
+        constexpr int mapping_waits[]{24, 50, 100, 200, 400, 800, 1000, 1000};
+        assert(timeout == mapping_waits[scene - 2]);
         elapsed += timeout;
         return 0;
     }
-    if (scene == locked)
+    if (scene == locked || scene == failed_title)
     {
         // Even an empty greeter frame must complete before its retry.
-        assert(completed == locked && timeout == 25);
+        assert(completed == scene && timeout == 25);
         elapsed += timeout;
         return 0;
     }
@@ -232,19 +277,25 @@ int Titles::open_fonts(const char*)
     return 1;
 }
 
-TitleMask Titles::draw_title(const char*, int)
+bool Titles::draw_title(const char*, int widest, TitleMask& mask)
 {
-    auto* const mask = static_cast<std::uint8_t*>(std::malloc(10));
-    std::memset(mask, 255, 10);
-    return {mask, 1, 1, 10};
+    if (scene == failed_title)
+    {
+        return false;
+    }
+    auto* const pixels = static_cast<std::uint8_t*>(std::malloc(widest * 10));
+    std::memset(pixels, 255, widest * 10);
+    mask = {pixels, widest, widest, 10};
+    return true;
 }
 } // namespace ok::screen
 
 void service_tests()
 {
-    picture[0] = 0x123456;
+    picture[0] = picture[320] = 0x123456;
     char name[] = "window-compositor";
     char* args[]{name, nullptr};
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
+    assert(backoffs == 8 && failures == 9);
 }

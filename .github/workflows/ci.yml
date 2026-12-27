@@ -388,5 +388,6 @@ jobs:
             build/desktop/*/manifest.json
             build/desktop/*/build.log
             build/desktop/gate-compositor
+            build/desktop/gate-window-compositor
             build/desktop/gate-desktop
             build/desktop/gate-workflow

@@ -45,6 +45,11 @@ struct Item
     std::size_t damage_count{};
 };
 
+inline int title_room(const Item& item)
+{
+    return item.content.width - 3 * button_width - 12 - 8;
+}
+
 struct Scene
 {
     std::uint32_t desktop{};
