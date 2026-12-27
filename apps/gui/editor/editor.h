@@ -64,7 +64,7 @@ typedef struct editor
     int saved_at;                /* change_at of the saved document, -1: none */
     size_t history_bytes;
     int sealed; /* the next change starts a new entry */
-    int dirty, quit_armed, quit;
+    int dirty, quit_armed, quit, force_quit;
     char message[160];
 } editor;
 
@@ -72,6 +72,7 @@ int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor
 void editor_free(editor* ed);
 void editor_open(editor* ed, const char* path);
 void editor_save(editor* ed);
+int editor_saving(const editor* ed);
 void editor_request_quit(editor* ed);
 void editor_focus(editor* ed, int focused);
 void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage);

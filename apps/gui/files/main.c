@@ -443,7 +443,9 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 static void close_request(void* user)
 {
     struct app* app = user;
-    gui_window_quit(app->window, 0);
+    gui_report("OK_FILES ev=%u close\n", ++app->events);
+    files_request_quit(&app->files);
+    after_event(app);
 }
 
 int main(int argc, char** argv)
@@ -554,6 +556,10 @@ int main(int argc, char** argv)
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
+    if (app.files.force_quit)
+    {
+        _Exit(1);
+    }
     if (status)
     {
         fail("dispatch");

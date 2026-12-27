@@ -22,6 +22,13 @@ static void set_message(editor* ed, const char* message)
 {
     ed->quit_armed = 0;
     ed->open_armed[0] = 0;
+    if (ed->quit_after_save)
+    {
+        message = gui_text(
+            "Waiting for disk. Esc stays, Ctrl+Shift+Q forces quit",
+            "正在等待磁盘。Esc 取消退出，Ctrl+Shift+Q 强制退出"
+        );
+    }
     snprintf(ed->message, sizeof(ed->message), "%s", message);
 }
 
@@ -994,6 +1001,8 @@ static void saved(void* context, int start_error)
     }
     if (ed->queued.save)
     {
+        set_message(ed, gui_text("Saving...", "正在保存…"));
+        update_status(ed);
         start_save(ed);
         return;
     }
@@ -1072,12 +1081,17 @@ static void confirm_quit(editor* ed)
     update_status(ed);
 }
 
+int editor_saving(const editor* ed)
+{
+    return (ed->pending && ed->request.save) || ed->queued.save;
+}
+
 void editor_request_quit(editor* ed)
 {
-    if (ed->pending && ed->request.save && !ed->quit_after_save)
+    if (editor_saving(ed))
     {
         ed->quit_after_save = 1;
-        set_message(ed, gui_text("Closing after save", "保存后退出"));
+        set_message(ed, "");
         update_status(ed);
         return;
     }
@@ -1185,6 +1199,13 @@ void editor_key(editor* ed, const gui_key* key)
     {
         return;
     }
+    if (ed->quit_after_save && key->sym == GUI_KEY_ESCAPE && key->pressed == 1)
+    {
+        ed->quit_after_save = 0;
+        set_message(ed, gui_text("Saving...", "正在保存…"));
+        update_status(ed);
+        return;
+    }
     if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && ed->ui.menu_open < 0)
     {
         switch (key->utf8[0])
@@ -1195,6 +1216,11 @@ void editor_key(editor* ed, const gui_key* key)
                 return;
             case 'q':
             case 'Q':
+                if (ed->quit_after_save && (key->mods & GUI_MOD_SHIFT))
+                {
+                    ed->force_quit = ed->quit = 1;
+                    return;
+                }
                 editor_request_quit(ed);
                 return;
             case 'o':

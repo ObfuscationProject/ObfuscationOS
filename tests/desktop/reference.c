@@ -543,6 +543,7 @@ struct target
     void* state;
     gui_ui* ui;
     editor* ed;
+    files_app* files;
     struct replay* replay;
     void (*key)(void* state, const gui_key* key);
     void (*button)(void* state, int x, int y, unsigned button, int pressed);
@@ -671,6 +672,11 @@ static int replay_events(
             else if (target->ed && !strcmp(line, "blur"))
             {
                 editor_focus(target->ed, 0);
+                ++events;
+            }
+            else if (target->files && !strcmp(line, "close"))
+            {
+                files_request_quit(target->files);
                 ++events;
             }
             else if (target->ed && !strcmp(line, "close"))
@@ -953,6 +959,7 @@ static int run_files(const struct line_list* script, const char* font_dir)
         .state = &app,
         .ui = &app.ui,
         .key = fm_key,
+        .files = &app,
         .button = fm_button,
         .wheel = fm_wheel,
         .open = fm_open,

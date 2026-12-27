@@ -70,13 +70,15 @@ typedef struct files_app
     size_t count;
     int last_selected;
     int confirm_delete; /* index awaiting a second Delete, or -1 */
-    int quit;
+    int quit_after_write, quit, force_quit;
     char message[256];
 } files_app;
 
 int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const files_io* io, int width, int height);
 void files_free(files_app* app);
 void files_chdir(files_app* app, const char* path);
+int files_writing(const files_app* app);
+void files_request_quit(files_app* app);
 void files_key(files_app* app, const gui_key* key);
 void files_pointer_button(files_app* app, int x, int y, unsigned button, int pressed);
 /* The pointer while a field's text is being selected; pasted text. */

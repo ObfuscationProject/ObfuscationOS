@@ -436,6 +436,10 @@ int main(int argc, char** argv)
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
+    if (app.ed.force_quit)
+    {
+        _Exit(1);
+    }
     if (status)
     {
         fail("dispatch");

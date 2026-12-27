@@ -16,6 +16,13 @@
 
 static void set_message(files_app* app, const char* message)
 {
+    if (app->quit_after_write)
+    {
+        message = gui_text(
+            "Waiting for disk. Esc stays, Ctrl+Shift+Q forces quit",
+            "正在等待磁盘。Esc 取消退出，Ctrl+Shift+Q 强制退出"
+        );
+    }
     snprintf(app->message, sizeof(app->message), "%s", message);
     gui_set_text(app->status, app->message);
 }
@@ -91,6 +98,11 @@ static void listed(void* context, int start_error)
     files_app* app = context;
     files_request* r = &app->request;
     app->pending = 0;
+    if (app->quit_after_write && !start_error && !r->error)
+    {
+        app->quit = 1;
+    }
+    app->quit_after_write = 0;
     char message[FILES_PATH_MAX + 64];
     if (start_error)
     {
@@ -478,6 +490,22 @@ void files_free(files_app* app)
     app->entries = NULL;
 }
 
+int files_writing(const files_app* app)
+{
+    return app->pending && app->request.operation != FILES_LIST;
+}
+
+void files_request_quit(files_app* app)
+{
+    if (files_writing(app))
+    {
+        app->quit_after_write = 1;
+        set_message(app, "");
+        return;
+    }
+    app->quit = 1;
+}
+
 void files_key(files_app* app, const gui_key* key)
 {
     if (!key->pressed)
@@ -491,7 +519,15 @@ void files_key(files_app* app, const gui_key* key)
         {
             case 'q':
             case 'Q':
-                app->quit = 1;
+                if (key->pressed == 1)
+                {
+                    if (app->quit_after_write && (key->mods & GUI_MOD_SHIFT))
+                    {
+                        app->force_quit = app->quit = 1;
+                        return;
+                    }
+                    files_request_quit(app);
+                }
                 return;
             case 'l':
             case 'L':
@@ -522,6 +558,12 @@ void files_key(files_app* app, const gui_key* key)
             to_name(app, FILES_MKDIR);
             return;
         case GUI_KEY_ESCAPE:
+            if (app->quit_after_write)
+            {
+                app->quit_after_write = 0;
+                set_message(app, gui_text("Working...", "正在处理…"));
+                return;
+            }
             gui_focus(&app->ui, app->list);
             return;
         case GUI_KEY_DELETE:
@@ -553,7 +595,7 @@ void files_pointer_button(files_app* app, int x, int y, unsigned button, int pre
 {
     if (button == 0x110u && pressed && gui_chrome_hit(app->width, x, y) == GUI_CHROME_CLOSE)
     {
-        app->quit = 1;
+        files_request_quit(app);
         return;
     }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);

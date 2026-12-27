@@ -61,8 +61,12 @@ window thread installs a result or changes widgets. The first frame,
 input and close can proceed during a read, directory listing, copy or
 sync. If the pipe, watch or thread cannot be created, the window
 thread does the work immediately. It may block until the disk answers.
-Both paths report the same completion. Closing a window can interrupt
-outstanding work.
+Both paths report the same completion. Closing can interrupt reads
+and listings. During a save or a Files change the window stays open
+and shows that it is waiting for disk. Repeating Close keeps waiting.
+Esc cancels the close and leaves the work running. While waiting,
+Ctrl+Shift+Q forces termination, which can lose the pending change and
+leave a temporary file. A failed write keeps the window open.
 
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor

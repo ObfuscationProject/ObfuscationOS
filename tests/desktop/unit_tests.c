@@ -1750,6 +1750,161 @@ static void test_queued_save(gui_fontset* fonts)
     editor_free(&ed);
 }
 
+/* Each append is a separate undo step. Versions survive a redo branch. */
+static void test_save_model(gui_fontset* fonts)
+{
+    static editor ed;
+    uint32_t random = 1;
+    for (int run = 0; run < 500; ++run)
+    {
+        struct fake_fs fs = {0};
+        editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        editor_open(&ed, "note");
+        gui_io_work work = {0};
+        ed.io.queue = (gui_io_queue){.submit = hold_work, .context = &work};
+        char version[97][97] = {0};
+        int history[97] = {0}, at = 0, end = 0;
+        int disk = 0, clean = 0, writing = -1, waiting = -1, closing = 0;
+        for (int step = 1; step <= 96 || writing >= 0; ++step)
+        {
+            random = random * 1664525u + 1013904223u;
+            int action = step <= 96 ? (int)(random >> 28) : 15;
+            if (action < 5)
+            {
+                char letter[] = {(char)('a' + action), 0};
+                memmove(version[step], version[history[at]], (size_t)at);
+                version[step][at] = letter[0];
+                history[++at] = step;
+                end = at;
+                editor_press(&ed, 107, 0);
+                type(&ed, letter);
+            }
+            else if (action == 5 && at)
+            {
+                --at;
+                editor_undo(&ed);
+            }
+            else if (action == 6 && at < end)
+            {
+                ++at;
+                editor_redo(&ed);
+            }
+            else if (action >= 7 && action <= 10)
+            {
+                if (writing < 0)
+                {
+                    writing = history[at];
+                }
+                else
+                {
+                    waiting = history[at];
+                }
+                ctrl(&ed, 31);
+            }
+            else if (action == 11 && writing >= 0)
+            {
+                closing = 1;
+                editor_request_quit(&ed);
+            }
+            else if (action == 12 && closing)
+            {
+                closing = 0;
+                editor_press(&ed, 1, 0);
+            }
+            else if (action >= 13 && writing >= 0)
+            {
+                fs.fail_save = action == 13 ? ENOSPC : 0;
+                fs.fail_sync = action == 14 ? EIO : 0;
+                if (!fs.fail_save)
+                {
+                    disk = writing;
+                }
+                clean = fs.fail_save || fs.fail_sync ? -1 : writing;
+                writing = waiting;
+                waiting = -1;
+                complete_work(&work);
+                if (writing < 0)
+                {
+                    CHECK(ed.quit == (closing && clean == history[at]));
+                    closing = 0;
+                    if (clean < 0)
+                    {
+                        CHECK(strstr(ed.status->text, "Save failed"));
+                    }
+                }
+            }
+            int current = history[at];
+            CHECK(!strcmp(ed.data, version[current]));
+            CHECK(fs.length == strlen(version[disk]) && !memcmp(fs.data, version[disk], fs.length));
+            CHECK(ed.dirty == (current != clean) && !!strstr(ed.status->text, "[modified]") == ed.dirty);
+            CHECK(!strstr(ed.status->text, "Saved") || (current == clean && current == disk));
+            CHECK(!closing || strstr(ed.status->text, "Waiting"));
+            CHECK(!!work.run == (writing >= 0) && !(ed.quit && work.run));
+            if (ed.quit || !!work.run != (writing >= 0))
+            {
+                break;
+            }
+        }
+        editor_free(&ed);
+    }
+}
+
+static void test_close_during_write(gui_fontset* fonts)
+{
+    gui_io_work work = {0};
+    gui_io_queue queue = {.submit = hold_work, .context = &work};
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    ed.io.queue = queue;
+    type(&ed, "a");
+    editor_save(&ed);
+    editor_undo(&ed);
+    for (int i = 0; i < 4; ++i)
+    {
+        editor_request_quit(&ed);
+    }
+    CHECK(!ed.quit && strstr(ed.status->text, "Waiting") && strstr(ed.status->text, "Esc"));
+    editor_press(&ed, 1, 0);
+    editor_redo(&ed);
+    complete_work(&work);
+    CHECK(!ed.quit && !ed.dirty && fs.length == 1);
+    type(&ed, "b");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    fs.fail_save = EIO;
+    complete_work(&work);
+    CHECK(!ed.quit && ed.dirty && strstr(ed.status->text, "Save failed"));
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    editor_press(&ed, 16, GUI_MOD_CTRL | GUI_MOD_SHIFT);
+    CHECK(ed.quit && ed.force_quit && work.run);
+    complete_work(&work);
+    editor_free(&ed);
+
+    static struct fake_tree tree;
+    fake_add(&tree, "/root/note", 0);
+    files_io manager = {.list = fake_list, .copy = fake_copy, .context = &tree, .queue = queue};
+    static files_app app;
+    CHECK(!files_init(&app, fonts, NULL, &manager, 560, 432));
+    files_chdir(&app, "/root");
+    complete_work(&work);
+    gui_set_text(app.name_entry, "new");
+    press_mod(&app, 63, 0);
+    press_mod(&app, 16, GUI_MOD_CTRL);
+    CHECK(!app.quit && strstr(app.status->text, "Waiting") && strstr(app.status->text, "Ctrl+Shift+Q"));
+    press_mod(&app, 1, 0);
+    CHECK(!app.quit && !strstr(app.status->text, "Waiting"));
+    files_pointer_button(&app, app.width - 15, 15, 0x110, 1);
+    CHECK(!app.quit && strstr(app.status->text, "Waiting"));
+    complete_work(&work);
+    CHECK(app.quit && fake_index(&tree, "/root/new") >= 0);
+    files_free(&app);
+}
+
 static void test_pending_files(gui_fontset* fonts)
 {
     gui_io_work pending = {0};
@@ -2760,6 +2915,8 @@ int main(int argc, char** argv)
     test_files(ui);
     test_logs(ui);
     test_pending_files(ui);
+    test_close_during_write(ui);
+    test_save_model(ui);
     test_queued_save(ui);
     test_foreground(ui);
     test_missing_log(ui);
