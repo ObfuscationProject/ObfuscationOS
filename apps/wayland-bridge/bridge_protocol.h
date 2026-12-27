@@ -31,6 +31,7 @@ struct bridge_role
 
     int min_width, min_height, max_width, max_height;
     unsigned count;
+    int requested_maximum;
     int dismissed;
 };
 

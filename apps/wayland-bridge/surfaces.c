@@ -424,6 +424,17 @@ static int attributes(struct bridge_window* window, int fd)
         .maximum_height = xdg->max_height,
         .state = (xdg->minimized ? OK_WINDOW_STATE_MINIMIZED : 0) | (xdg->maximized ? OK_WINDOW_STATE_MAXIMIZED : 0)
     };
+    if (xdg->native.requested_maximum)
+    {
+        if (xdg->native.requested_maximum > 0)
+        {
+            set.state |= OK_WINDOW_STATE_MAXIMIZED;
+        }
+        else
+        {
+            set.state &= ~OK_WINDOW_STATE_MAXIMIZED;
+        }
+    }
     strcpy(set.title, xdg->title);
     strcpy(set.application, xdg->app_id);
     if (strcmp(old->title, set.title))
@@ -447,6 +458,7 @@ static int attributes(struct bridge_window* window, int fd)
     {
         return -1;
     }
+    xdg->native.requested_maximum = 0;
     *old = set;
     return 0;
 }
@@ -458,7 +470,16 @@ void comp_window_minimize(struct comp_surface* surface)
 
 void comp_window_set_maximized(struct comp_surface* surface, int maximized)
 {
-    surface->xdg->maximized = maximized;
+    struct comp_xdg_surface* xdg = surface->xdg;
+    xdg->native.requested_maximum = maximized ? 1 : -1;
+    if (!xdg->configured_once)
+    {
+        xdg->maximized = maximized;
+    }
+    else
+    {
+        comp_xdg_request_size(surface, xdg->configure_width, xdg->configure_height, 0);
+    }
 }
 
 void comp_title_changed(struct comp_xdg_surface* xdg)

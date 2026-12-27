@@ -354,6 +354,11 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     exchange();
     assert(frames == 3);
     unsigned before = presents;
+    unsigned prior = config;
+    xdg_toplevel_unset_maximized(top);
+    exchange();
+    assert(config != prior);
+    xdg_surface_ack_configure(xdg, config);
     xdg_toplevel_set_min_size(top, 5, 4);
     xdg_toplevel_set_max_size(top, 10000, 30);
     exchange();
