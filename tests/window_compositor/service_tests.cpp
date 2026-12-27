@@ -33,7 +33,7 @@ unsigned long end_at;
 int end_error;
 bool ended, retiring, refused;
 unsigned offered, retries;
-bool resizing;
+bool resizing, busy;
 unsigned switches, screens, drops, frames, mode;
 
 int device_request(int, unsigned long number, unsigned long arg)
@@ -226,9 +226,15 @@ int device_request(int, unsigned long number, void* record)
             assert(!pending);
             if (retiring)
             {
+                if (busy)
+                {
+                    assert(elapsed < 1000);
+                    errno = EBUSY;
+                    return -1;
+                }
                 if (++offered <= std::size(waits))
                 {
-                    errno = offered & 1 ? EAGAIN : EBUSY;
+                    errno = offered == 2 ? EBUSY : EAGAIN;
                     return -1;
                 }
                 assert(offered == retries + 1);
@@ -343,6 +349,12 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     }
     if (retiring && !pending)
     {
+        if (busy)
+        {
+            assert(!(input.events & POLLIN) && timeout > 0 && elapsed + timeout <= 1000);
+            elapsed += timeout;
+            return 0;
+        }
         assert(!(input.events & POLLIN) && retries < std::size(waits));
         assert(timeout == waits[retries++]);
         elapsed += timeout;
@@ -493,6 +505,10 @@ void service_tests()
     capacity = 8;
     end_at = 0;
     retiring = true;
+    busy = true;
+    elapsed = 0;
+    assert(!compositor_main(1, args) && elapsed == 1000 && !pending);
+    busy = false;
     char trace[] = "--trace";
     char* traced[]{name, trace, nullptr};
     assert(compositor_main(2, traced) == 0 && ended && retries == std::size(waits) && !pending);

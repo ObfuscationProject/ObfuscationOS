@@ -140,7 +140,7 @@ void comp_revoked(struct comp_server* server)
     comp_log("OK_COMPOSITOR revoked=pass\n");
     if (server->seatd_path)
     {
-        comp_seat_client_revoked(server); /* the sessions stay, the rescue console has the screen */
+        comp_seat_client_failed(server, EACCES); /* the sessions stay, the rescue console has the screen */
         return;
     }
     server->revoked = 1;
@@ -543,7 +543,7 @@ int main(int argc, char** argv)
     comp_seat_keymap_fini(&server);
     backend_close(&server);
     wl_display_destroy(server.display);
-    int exit_code = server.revoked ? 3 : client_exit > 0 ? client_exit : 0;
+    int exit_code = server.revoked ? 3 : server.present_failed ? 1 : client_exit > 0 ? client_exit : 0;
     comp_log("OK_COMPOSITOR exit=%d client_exit=%d frames=%u\n", exit_code, client_exit, server.frame_serial);
     return exit_code;
 }

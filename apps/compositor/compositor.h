@@ -36,6 +36,7 @@
 
 #include "../../lib/gui/theme.h"
 #include "../seat/display_size.h"
+#include "../seat/present.h"
 #include "backend.h"
 #include "frame_digest.h"
 #include "pointer_frame.h"
@@ -379,8 +380,9 @@ struct comp_server
     int32_t cursor_rect[4];
     int cursor_changed;
     int repaint_needed;
-    int present_pending;
+    int present_pending, present_failed;
     int retry_waiting, retry_ms;
+    struct activation activation;
     uint32_t frame_serial;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
@@ -471,7 +473,7 @@ void comp_seat_suspend(struct comp_server* server);
 int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
 /* The kernel revoked the lease (the rescue chord). */
-void comp_seat_client_revoked(struct comp_server* server);
+void comp_seat_client_failed(struct comp_server* server, int error);
 
 /* modes.c */
 int comp_modes_init(struct comp_server* server);

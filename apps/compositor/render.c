@@ -555,15 +555,21 @@ static uint32_t pending_damage_box[4], pending_damage_rects, pending_damage_dige
 static int32_t pending_pointer[2];
 static int pending_trace;
 
-static void retry_repaint(struct comp_server* server)
+static void retry_repaint(struct comp_server* server, int error)
 {
     server->retry_ms = present_delay(server->retry_ms);
+    server->retry_ms = display_retry_delay(&server->activation, error, comp_now_ms(), server->retry_ms);
     server->retry_waiting = 1;
     wl_event_source_timer_update(server->present_watchdog, server->retry_ms);
 }
 
 void comp_repaint(struct comp_server* server)
 {
+    if (server->activation.busy && activation_expired(&server->activation, comp_now_ms()))
+    {
+        comp_seat_client_failed(server, EBUSY);
+        return;
+    }
     struct comp_surface* surface;
     /* Those of a frame whose vblank never came go with this one. */
     int callbacks = !wl_list_empty(&server->presenting);
@@ -588,7 +594,7 @@ void comp_repaint(struct comp_server* server)
     if ((scene_damaged && !draw_scene(server)) || !draw_scanout(server))
     {
         comp_log("OK_COMPOSITOR fail=repaint-clip\n");
-        retry_repaint(server);
+        retry_repaint(server, 0);
         return;
     }
     /* Keep damage and callbacks until the display accepts the frame. */
@@ -596,15 +602,17 @@ void comp_repaint(struct comp_server* server)
     {
         if (present_retryable(errno))
         {
-            retry_repaint(server);
+            retry_repaint(server, errno);
         }
         else if (errno != EACCES) /* Revocation has its own display event. */
         {
             comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
+            server->present_failed = 1;
             server->quit = 1;
         }
         return;
     }
+    server->activation.busy = 0;
     server->retry_ms = 0;
     pending_pointer[0] = wl_fixed_to_int(server->seat.pointer_x);
     pending_pointer[1] = wl_fixed_to_int(server->seat.pointer_y);

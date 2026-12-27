@@ -359,6 +359,10 @@ private:
     // False when the service has ended this connection with the lease.
     bool show_scene()
     {
+        if (activation_.busy && activation_expired(&activation_, milliseconds()))
+        {
+            return false;
+        }
         static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
         ok_window_scene record{};
         for (;;)
@@ -424,9 +428,12 @@ private:
         present.flags = OK_DISPLAY_PRESENT_EVENT;
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
-            if (present_retryable(errno))
+            const int error = errno;
+            if (present_retryable(error))
             {
-                scene_retry_.schedule(milliseconds());
+                const auto now = milliseconds();
+                scene_retry_.schedule(now);
+                scene_retry_.due = now + display_retry_delay(&activation_, error, now, scene_retry_.delay);
                 return true;
             }
             if (errno != EACCES)
@@ -436,6 +443,7 @@ private:
             return false; // The display lease is gone.
         }
         scene_retry_ = {};
+        activation_ = {};
         newest_ ^= 1;
         presenting_ = true;
         sequence_ = present.sequence;
@@ -568,6 +576,7 @@ private:
     Titles titles_{};
     static constexpr std::uint32_t initial_capacity = 8;
     std::uint32_t capacity_{initial_capacity};
+    activation activation_{};
     Retry scene_retry_{}, title_retry_{};
     std::array<Scene, 2> scenes_{};
     std::size_t newest_{};

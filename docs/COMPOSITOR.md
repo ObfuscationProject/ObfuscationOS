@@ -187,6 +187,11 @@ doubling up to 1 s. The timer delays repaint while the event loop continues
 to serve clients and the seat. Only an accepted frame advances the serial,
 records content and starts the vblank watchdog. Suspension cancels the retry.
 
+One second of continuous busy activation returns the lease. A pending GPU
+completion (`EAGAIN`) has no such deadline. The compositor reports the
+expired grant to seatd and keeps the sessions for the next grant.
+Without a broker, activation expiry ends the compositor with status 1.
+
 What damage must cover is checked by comparison:
 `tests/compositor/repaint_tests.c` runs the compositor and random clients in
 one process and compares the output after a repaint of the damage with a

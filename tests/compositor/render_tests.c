@@ -62,6 +62,21 @@ static pixman_bool_t counted_fill(
 }
 
 int comp_tracing;
+static uint32_t clock_ms;
+static int expired;
+
+uint32_t comp_now_ms(void)
+{
+    return clock_ms;
+}
+
+void comp_seat_client_failed(struct comp_server* server, int error)
+{
+    assert(error == EBUSY);
+    server->activation.busy = 0;
+    ++expired;
+}
+
 static int reports, hashes, presents, acknowledgements;
 
 void comp_log(const char* format, ...)
@@ -369,6 +384,18 @@ int main(void)
         assert(!wl_list_empty(&base.frames) && pixman_region32_not_empty(&server.damage));
         assert(server.frame_serial == 3 && server.retry_ms <= 1000);
     }
+    present_error = EAGAIN;
+    repaint(&server);
+    clock_ms = UINT32_MAX - 500;
+    repaint(&server);
+    present_error = EBUSY;
+    repaint(&server);
+    clock_ms += 999;
+    repaint(&server);
+    assert(!expired && server.retry_waiting);
+    ++clock_ms;
+    repaint(&server);
+    assert(expired == 1 && !server.quit && !wl_list_empty(&base.frames));
     present_error = server.retry_waiting = 0;
     wl_list_remove(&callback);
     comp_repaint(&server);

@@ -75,6 +75,9 @@ no `FRAME_DONE`. Acceptance clears the accumulated damage and the delay.
 Revocation ends the wait, and `EACCES` on display present ends the lease
 immediately.
 
+One second of continuous busy activation returns the lease. A pending GPU
+completion (`EAGAIN`) has no such deadline.
+
 The kernel copies the buffer synchronously during `PRESENT`, so the compositor
 can reuse its one buffer as soon as the call returns. Tear-free scanout depends
 on the display backend. A software vblank alone cannot prevent tearing.

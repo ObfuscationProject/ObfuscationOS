@@ -49,6 +49,7 @@ void comp_seat_suspend(struct comp_server* server)
     comp_modes_cancel(server);
     comp_seat_reset_input(server);
     server->lease_held = 0;
+    server->activation.busy = 0;
     /* No vblank comes for the frame in flight; its callbacks go with the next one. */
     server->present_pending = 0;
     server->retry_waiting = server->retry_ms = 0;
@@ -149,17 +150,23 @@ static int retry_acquire(void* data)
     return 0;
 }
 
-void comp_seat_client_revoked(struct comp_server* server)
+void comp_seat_client_failed(struct comp_server* server, int error)
 {
     if (!server->lease_held)
     {
         return;
     }
     comp_seat_suspend(server);
-    backend_release(server); /* the devices leave the loop; there is no lease left to give back */
-    comp_log("OK_COMPOSITOR seat=released reason=rescue-chord\n");
-    struct sp_message report = {.kind = SP_ACQUIRE_FAILED, .grant = seat.grant, .error = EACCES};
-    if (seat.fd >= 0 && seat.grant)
+    backend_release(server);
+    comp_log("OK_COMPOSITOR seat=released reason=%s\n", error == EACCES ? "rescue-chord" : "activation-timeout");
+    if (!server->seatd_path)
+    {
+        server->present_failed = 1;
+        server->quit = 1;
+        return;
+    }
+    struct sp_message report = {.kind = SP_ACQUIRE_FAILED, .grant = seat.grant, .error = (uint64_t)error};
+    if (!server->quit && seat.fd >= 0 && seat.grant)
     {
         say(server, &report);
     }
