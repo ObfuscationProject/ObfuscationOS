@@ -295,6 +295,8 @@ struct comp_seat
     uint32_t buttons_down;
     int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
     uint32_t last_button_serial;
+    unsigned press_device; /* whose button that was, */
+    uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
     /* XKB: the keymap every keyboard gets, and the seat's state. */
@@ -310,6 +312,8 @@ struct comp_seat
     enum comp_grab grab;
     struct comp_surface* grab_surface;
     uint32_t grab_edges;
+    unsigned grab_device; /* the press that started it */
+    uint32_t grab_code;
     wl_fixed_t grab_pointer_x, grab_pointer_y;
     int grab_x, grab_y, grab_width, grab_height;
     /* Cursor image: a client surface (cursor role) or the built-in arrow. */
