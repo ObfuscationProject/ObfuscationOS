@@ -604,9 +604,24 @@ int gui_move_file(const char* from, const char* to)
     struct stat status;
     if (!error)
     {
-        error = fstatat(parent, from + prefix, &status, AT_SYMLINK_NOFOLLOW) ? errno
-                : S_ISREG(status.st_mode)                                    ? 0
-                                                                             : EOPNOTSUPP;
+        error = fstatat(parent, from + prefix, &status, AT_SYMLINK_NOFOLLOW) ? errno : 0;
+    }
+    if (!error && S_ISDIR(status.st_mode))
+    {
+        /* A directory has one name only. If a foreign program takes the new
+           name after this check, rename replaces nothing but an empty directory. */
+        struct stat occupied;
+        error = !fstatat(parent, to + prefix, &occupied, AT_SYMLINK_NOFOLLOW) ? EEXIST : errno == ENOENT ? 0 : errno;
+        if (!error && (renameat(parent, from + prefix, parent, to + prefix) || fsync(parent)))
+        {
+            error = errno;
+        }
+        close(parent);
+        return error;
+    }
+    if (!error && !S_ISREG(status.st_mode))
+    {
+        error = EOPNOTSUPP;
     }
     if (!error && linkat(parent, from + prefix, parent, to + prefix, 0))
     {

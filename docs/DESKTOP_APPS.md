@@ -356,8 +356,9 @@ Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
 The Linux personality on all ten profiles supports `linkat` with zero flags
 but rejects `renameat2` with `RENAME_NOREPLACE`. Rename links a regular file,
 syncs the directory, drops the old name and syncs again. Interruption can
-leave both names. Directory rename is unavailable. Files reports errors
-on filesystems without hard links. Delete and mkdir sync their directory. Each mutation reports its own result. Closing waits only for the mutation.
+leave both names. A directory is renamed after checking that the new name is
+free. If a foreign program takes it in between, only an empty directory can be
+replaced. Files reports errors for files on filesystems without hard links. Delete and mkdir sync their directory. Each mutation reports its own result. Closing waits only for the mutation.
 The follow-up listing runs separately when staying open. A failed refresh
 reports the error alongside the operation result. Failure to build any row
 clears the entire listing so commands cannot act on the wrong file.

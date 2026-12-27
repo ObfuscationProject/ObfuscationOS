@@ -146,6 +146,11 @@ int main(void)
     assert(gui_durable_create("link", "lost", 4) == EEXIST);
     assert(gui_move_file("note", "link") == EEXIST);
     assert(gui_move_file("link", "moved") == EOPNOTSUPP);
+    /* A directory moves with its contents and replaces nothing. */
+    assert(!mkdir("folder", 0755) && !mkdir("folder/inner", 0755) && !mkdir("vacant", 0755));
+    assert(gui_move_file("folder", "vacant") == EEXIST && gui_move_file("folder", "note") == EEXIST);
+    assert(!gui_move_file("folder", "renamed") && access("folder", F_OK) && !access("renamed/inner", F_OK));
+    assert(!rmdir("renamed/inner") && !rmdir("renamed") && !rmdir("vacant"));
     unlink("link");
     expect("note", "first");
     umask(mask);
