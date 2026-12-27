@@ -1,6 +1,8 @@
 // The window compositor (docs/WINDOW_COMPOSITOR.md): reads the scene of the
 // kernel's window service, composes it and presents it. It holds the seat lease
 // and nothing that a window needs, so another one can take over at any time.
+#define _GNU_SOURCE // clock_gettime() with -std=c++23.
+
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "pictures.hpp"
