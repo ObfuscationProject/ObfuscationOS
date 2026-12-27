@@ -779,7 +779,7 @@ struct fake_fs
     char path[64];
     char data[256];
     size_t length;
-    int exists, fail_load, fail_save, loads, saves;
+    int exists, fail_load, fail_save, fail_sync, loads, saves;
 };
 
 static int fake_load(void* context, const char* path, char** data, size_t* length)
@@ -812,7 +812,7 @@ static int fake_save(void* context, const char* path, const char* data, size_t l
     memcpy(fs->data, data, length);
     fs->length = length;
     fs->exists = 1;
-    return 0;
+    return fs->fail_sync;
 }
 
 static void type(editor* ed, const char* text)
@@ -1051,6 +1051,30 @@ static void test_failed_open(gui_fontset* fonts)
     fs.fail_load = ENOENT;
     editor_open(&ed, ed.path);
     CHECK(!strcmp(ed.data, "abcde"));
+    editor_free(&ed);
+}
+
+static void test_save_status(gui_fontset* fonts)
+{
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "a");
+    editor_save(&ed);
+    type(&ed, "b");
+    CHECK(!strstr(ed.status->text, "Saved"));
+    fs.fail_sync = EIO;
+    editor_save(&ed);
+    CHECK(fs.length == 2 && !memcmp(fs.data, "ab", 2) && strstr(ed.status->text, "Save failed"));
+    editor_undo(&ed);
+    CHECK(ed.dirty && strstr(ed.status->text, "[modified]") && !strcmp(ed.data, "a"));
+    editor_redo(&ed);
+    CHECK(ed.dirty);
+    fs.fail_sync = 0;
+    editor_save(&ed);
+    CHECK(!ed.dirty && strstr(ed.status->text, "Saved"));
     editor_free(&ed);
 }
 
@@ -2647,6 +2671,7 @@ int main(int argc, char** argv)
     test_terminal_select();
     test_damage(ui, mono, argv[1]);
     test_failed_open(ui);
+    test_save_status(ui);
     test_editor(ui);
     test_editor_selection(ui);
     test_editor_drag(ui);

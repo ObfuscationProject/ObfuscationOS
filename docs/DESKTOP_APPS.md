@@ -229,7 +229,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   It refuses to replace a symbolic link or other non-regular file.
   It syncs and closes the file, then uses `renameat` and syncs the
   same directory. Long names need no room for an appended suffix. A
-  failure keeps the document modified and shows the errno.
+  failure shows the errno and invalidates the clean undo position until
+  a successful save or open. The rename may already have succeeded.
+  Only the current, fully synced version gets a saved message.
   A write of zero bytes with data outstanding fails with `EIO` and
   leaves the destination intact.
   An interrupted save may leave a temporary file. Later writers skip

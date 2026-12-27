@@ -316,6 +316,10 @@ static void change(editor* ed, int kind, size_t from, size_t to, const char* tex
         set_message(ed, gui_text("Document too large", "文档太大"));
         return;
     }
+    if (!ed->dirty && !ed->pending)
+    {
+        set_message(ed, "");
+    }
     record(ed, kind, from, to, text, length);
     if (splice(ed, from, to, text, length))
     {
@@ -954,12 +958,16 @@ static void saved(void* context, int start_error)
         snprintf(
             message,
             sizeof(message),
-            gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
+            ed->dirty ? gui_text("Earlier version written. %lu bytes", "已写入较早的版本。%lu 字节")
+                      : gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
             (unsigned long)ed->request.length
         );
     }
     else
     {
+        /* The rename may have succeeded before a directory sync failed. */
+        ed->saved_at = -1;
+        ed->dirty = 1;
         snprintf(message, sizeof(message), gui_text("Save failed (errno %d)", "保存失败（错误 %d）"), error);
     }
     ed->quit_after_save = 0;
