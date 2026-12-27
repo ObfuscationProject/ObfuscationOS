@@ -252,6 +252,11 @@ can allow refill or DRAIN. The interface cannot infer speaker position or
 physical continuity. A late refill sees EPIPE before publication. If all old
 heads complete across publication the driver reports a missed refill. A
 new head returned ahead of an old one does not establish exhaustion.
+The v1 underrun count stays zero. Clients use missed refills, XRUN and
+EPIPE for recovery. A new lease has no timing sample until PREPARE.
+POLLERR with POLLHUP or ENXIO from GET_STATUS indicates device loss.
+GET_STATUS never polls hardware. Only exit-report builds format the
+per-STOP interrupt and watchdog sample.
 Without a bound line or with `virtio_polling` enabled, the kernel polls
 on each pass.
 Control and reset waits have a five-second deadline. They also stop on

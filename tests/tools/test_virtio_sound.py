@@ -26,6 +26,9 @@ class SoundTests(unittest.TestCase):
     def test_playback(self):
         self.model("sound")
 
+    def test_exit_reports(self):
+        self.model("sound", "-DOK_NATIVE_EXIT_REPORTS=1")
+
     def test_forced_polling(self):
         self.model("sound", "-DOS_VIRTIO_POLLING=1")
 

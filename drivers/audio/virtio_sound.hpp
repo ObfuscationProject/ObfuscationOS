@@ -255,9 +255,11 @@ public:
         {
             return Status::invalid_argument();
         }
+#if defined(OK_NATIVE_EXIT_REPORTS)
         // Exclude interrupts raised by the stop commands themselves.
         const auto end_irq = queue_irq_.load(std::memory_order_relaxed);
         const auto end_tick = ticks_.load(std::memory_order_relaxed);
+#endif
         if (state_ == State::running && !command(sound::stop))
         {
             return retire();
@@ -276,10 +278,12 @@ public:
         {
             return retire();
         }
+#if defined(OK_NATIVE_EXIT_REPORTS)
         if (irq_.bound() && state_ == State::running)
         {
             report_activity(end_irq, end_tick);
         }
+#endif
         state_ = State::idle;
         first_ = completed_ = 0;
         missed_ = false;
@@ -602,6 +606,7 @@ private:
         counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
     }
 
+#if defined(OK_NATIVE_EXIT_REPORTS)
     void report_activity(u32 irq, u32 tick) const
     {
         ok::FixedString<96> report;
@@ -626,7 +631,7 @@ private:
         number(recovered_);
         ok::native_module_log(owner_, report.view());
     }
-
+#endif
     void bind()
     {
         if (detail::polling_selected || !ok::interrupt::platform_irqs_started())

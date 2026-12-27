@@ -758,7 +758,11 @@ void playback(bool no_line)
     assert(device.position().completed == 2880 && device.position().latency_frames == 103);
     assert(device.submit({17, 7}, pcm));
     assert(device.stop(true));
+#if defined(OK_NATIVE_EXIT_REPORTS)
     assert(!model.bound || model.activity == "queue_irq=0:1 watchdog=0 recovered=0");
+#else
+    assert(model.activity.empty());
+#endif
     assert((model.commands == std::vector<u32>{0x100, 0x101, 0x102, 0x104, 0x105, 0x103}));
     assert(device.configure(audio::playback_format));
     assert(device.submit({20, 8}, pcm));
@@ -1048,7 +1052,11 @@ void watchdog_race()
     timer->callback(timer);
     model.race_tx = true;
     assert(device.reap(batch).value() == 1 && device.stop(true));
+#if defined(OK_NATIVE_EXIT_REPORTS)
     assert(model.activity == "queue_irq=0:1 watchdog=1 recovered=1");
+#else
+    assert(model.activity.empty());
+#endif
     assert(device.reset());
 }
 
@@ -1074,7 +1082,11 @@ void missing_interrupts()
         assert(device.reap(batch).value() == 1 && batch[0].token.serial == i + 1u);
     }
     assert(!model.timer && device.stop(false));
+#if defined(OK_NATIVE_EXIT_REPORTS)
     assert(!model.bound || model.activity == "queue_irq=0:0 watchdog=5 recovered=5");
+#else
+    assert(model.activity.empty());
+#endif
     assert(device.reset());
 }
 

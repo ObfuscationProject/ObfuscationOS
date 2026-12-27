@@ -84,7 +84,8 @@ without a waveform. The absent control requires the driver's
 node. A missing archive entry, claimed device or incompatible function fails.
 
 Use an SDK built with `--native_exit_reports=y` to require `--expect irq`
-or `--expect poll`. Rebuild with OS `--virtio_polling=y` for the forced
+or `--expect poll`. Only builds with `OK_NATIVE_EXIT_REPORTS` format the
+per-STOP activity report. Rebuild with OS `--virtio_polling=y` for the forced
 poll run. If boot omits audio counters, the harness runs `/bin/hello`
 before the probe to obtain an exit report after polling begins. A reported
 run needs a matching baseline and fresh counters. The IRQ gate requires fresh platform deliveries, audio posts
