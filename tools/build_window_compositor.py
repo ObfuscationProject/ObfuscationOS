@@ -48,7 +48,7 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 
 
 def source_hashes() -> dict[str, str]:
-    files = [*SOURCES, *HEADERS, *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+    files = [*SOURCES, *HEADERS, ROOT / "apps/seat/scanout.h", *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              Path(kernel_sdk.__file__).resolve(), *ports.tree_files(build_desktop.CXX_SHIM)]
     return ports.source_hashes(files, ("freetype",))

@@ -45,7 +45,7 @@ from qemu_distro import command_for
 from test_display_input import MMIO, Qmp, client_view, read_ppm, seat_devices
 
 FAILURES = (b"OK_TEST_FAIL ", b"OK_WINDOW_COMPOSITOR fail=", b"state=failed", b"KERNEL PANIC", b"ASSERTION FAILED")
-MODE = (640, 480)
+MODE = (1024, 768)
 THEME = {name: int(value, 16) for name, value in re.findall(
     r"#define OK_THEME_(\w+) 0x([0-9a-f]+)u",
     (Path(__file__).resolve().parents[1] / "lib/gui/theme.h").read_text())}
@@ -290,7 +290,7 @@ def run_checks(guest: Guest) -> dict:
 
     ready = guest.wait(lambda text: re.search(r"OK_WINDOW_COMPOSITOR ready display=(\S+) mode=(\d+)x(\d+) fonts=(\d)\n",
                                               text), "the compositor", 120)
-    if ready.group(1) != "virtio-gpu0" or ready.group(4) != "2":
+    if ready.group(1) != "virtio-gpu0" or ready.group(4) != "2" or tuple(map(int, ready.group(2, 3))) != MODE:
         raise RuntimeError(f"unexpected start: {ready.group(0)}")
     guest.wait(lambda text: text.count(" base=") == 3, "the programs")
     frame = guest.settled(lambda f: order(f) == "AB*", "A below B")

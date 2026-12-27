@@ -17,6 +17,18 @@ lease is taken away, including during startup. A refused compositor role
 `CONNECT`, `SET_SCREEN` or `GET_SCENE`) takes the same successful exit path.
 A later compositor finds every window where it was.
 
+## Mode changes
+
+At startup a failed buffer allocation or mapping steps down the mode list.
+Once a second on virtio-gpu0, even when idle, the compositor checks for a
+new host suggestion and tries it once. On a switch or a `MODE_CHANGED`
+event, it checks the actual active mode, maps a replacement before dropping
+the old buffer, and calls `SET_SCREEN` again. This lets the window service
+clamp the pointer, scale tablets, move windows back into reach and resize
+maximized windows across desktops. If mapping fails it requests the old
+mode again. The next scene repaints the entire new canvas. An interrupted
+present gets no frame acknowledgement from a stale vblank.
+
 ## A frame
 
 1. `SCENE` on `/dev/windows` says that something changed. The compositor
@@ -123,7 +135,9 @@ package and replaces it only after the archive and manifest are complete.
   whole scene anew. A scripted clock and devices exercise vblank, scene
   notifications, scene growth and allocation failures, startup lease loss,
   refused presents, title recovery, mapping retries, replacement and a switch
-  to the greeter.
+  to the greeter. Fifty mode switches interrupt pending presents, including
+  one mapping failure that must restore the previous mode. Another switch
+  must repaint even when the simultaneous scene notification goes stale.
 - `tests/tools/test_window_compositor_tools.py` checks SDK and build admission,
   fixture packaging, traces and screenshot comparisons. With
   `OK_TEST_KERNEL_SDK` it also exercises buffer reuse, retries, cancellation
@@ -144,7 +158,7 @@ package and replaces it only after the archive and manifest are complete.
 
 ## Limits
 
-- One display; the mode is the one that is active at the start.
+- One display, up to eight modes.
 - A process may have 128 windows and half of its desktop's picture memory. A
   desktop holds 256 windows, all of which this program can map at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel

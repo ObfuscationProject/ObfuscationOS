@@ -33,6 +33,23 @@ unsigned long end_at;
 int end_error;
 bool ended, retiring, refused;
 unsigned offered, retries;
+bool resizing;
+unsigned switches, screens, drops, frames, mode;
+
+int device_request(int, unsigned long number, unsigned long arg)
+{
+    if (number == OK_DISPLAY_IOC_DESTROY_BUFFER)
+    {
+        assert(arg);
+        ++drops;
+    }
+    else
+    {
+        assert(number == OK_DISPLAY_IOC_SET_MODE && switches == 1 && arg == 0);
+        mode = 0;
+    }
+    return 0;
+}
 
 int device_open(const char* path, int)
 {
@@ -50,6 +67,10 @@ void* device_map(void*, std::size_t length, int protection, int flags, int fd, o
 {
     if (fd == display)
     {
+        if (resizing && switches == 1)
+        {
+            return MAP_FAILED;
+        }
         return screen;
     }
     assert(!mapped && length == sizeof(picture) && protection == PROT_READ && flags == MAP_SHARED);
@@ -66,6 +87,10 @@ void* device_map(void*, std::size_t length, int protection, int flags, int fd, o
 
 int device_unmap(void* address, std::size_t length)
 {
+    if (address == screen)
+    {
+        return 0;
+    }
     assert(mapped && address == picture && length == sizeof(picture));
     mapped = false;
     return 0;
@@ -84,24 +109,40 @@ int device_request(int, unsigned long number, void* record)
     {
         case OK_SEAT_IOC_ACQUIRE:
         case OK_WINDOW_IOC_CONNECT:
+            break;
         case OK_WINDOW_IOC_SET_SCREEN:
+            if (resizing)
+            {
+                ++screens;
+                assert(static_cast<ok_window_screen*>(record)->height == 120 - mode * 40);
+            }
             break;
         case OK_DISPLAY_IOC_GET_INFO:
         {
             auto& info = *static_cast<ok_display_info*>(record);
             info.version = OK_DISPLAY_UAPI_VERSION;
-            info.mode_count = 1;
+            info.mode_count = 2;
+            info.active_mode = mode;
+            info.modes[1].width = width;
+            info.modes[1].height = 80;
             info.modes[0].width = width;
             info.modes[0].height = 120;
             break;
         }
         case OK_DISPLAY_IOC_CREATE_BUFFER:
+            static_cast<ok_display_buffer_request*>(record)->handle = 1 + mode;
             static_cast<ok_display_buffer_request*>(record)->pitch = width * 4;
             break;
         case OK_WINDOW_IOC_GET_SCENE:
         {
             assert(scene == completed && !pending);
             auto& next = *static_cast<ok_window_scene*>(record);
+            if (resizing)
+            {
+                next.serial = ++frames;
+                next.cursor = OK_WINDOW_CURSOR_HIDDEN;
+                break;
+            }
             if (retiring)
             {
                 next.serial = 100 + offered;
@@ -165,6 +206,15 @@ int device_request(int, unsigned long number, void* record)
             static_cast<ok_window_title*>(record)->serial = 9;
             break;
         case OK_DISPLAY_IOC_PRESENT:
+            if (resizing)
+            {
+                auto& present = *static_cast<ok_display_present*>(record);
+                assert(present.handle == mode + 1 && frames == switches + 1);
+                assert(screen[width * (120 - mode * 40) - 1] != 0xff999999);
+                present.sequence = frames;
+                pending = true;
+                break;
+            }
             assert(!pending);
             if (retiring)
             {
@@ -217,6 +267,19 @@ int device_request(int, unsigned long number, void* record)
             assert(screen[60 * width + 20] == (mapped ? picture[0] : OK_THEME_INK));
             break;
         case OK_WINDOW_IOC_FRAME_DONE:
+            if (resizing)
+            {
+                assert(switches >= 50 && static_cast<ok_window_frame*>(record)->serial == switches + 1);
+                if (switches == 50)
+                {
+                    pending = false;
+                    break;
+                }
+                ended = true;
+                pending = false;
+                errno = ENXIO;
+                return -1;
+            }
             if (retiring)
             {
                 assert(pending && static_cast<ok_window_frame*>(record)->serial == 99 + offered);
@@ -242,6 +305,34 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     auto& output = sources[sources[0].fd == display ? 0 : 1];
     auto& input = sources[sources[0].fd == windows ? 0 : 1];
     assert(output.events & POLLIN);
+    if (resizing)
+    {
+        if (!pending)
+        {
+            // SET_SCREEN drains the readable scene before we can read it.
+            assert(switches == 50 && (input.events & POLLIN));
+            ++switches;
+            mode ^= 1;
+            display_event = OK_DISPLAY_EVENT_MODE_CHANGED;
+            input.revents = output.revents = POLLIN;
+            return 2;
+        }
+        assert(pending);
+        if (switches < 50)
+        {
+            ++switches;
+            mode ^= 1;
+            pending = false;
+            std::fill_n(screen, width * 120, 0xff999999);
+            display_event = OK_DISPLAY_EVENT_MODE_CHANGED;
+        }
+        else
+        {
+            display_event = OK_DISPLAY_EVENT_VBLANK;
+        }
+        output.revents = POLLIN;
+        return 1;
+    }
     if (retiring && !pending)
     {
         assert(!(input.events & POLLIN) && retries < std::size(waits));
@@ -313,11 +404,17 @@ ssize_t device_read(int fd, void* data, std::size_t size)
         }
         auto& event = *static_cast<ok_display_event*>(data);
         event.type = display_event;
-        event.sequence = retiring ? 1 : scene;
+        event.sequence = resizing ? frames : retiring ? 1 : scene;
         display_event = 0;
     }
     else
     {
+        if (resizing)
+        {
+            assert(switches == 51);
+            errno = EAGAIN;
+            return -1;
+        }
         // Always another SCENE, even if the compositor reads again.
         assert(fd == windows && !pending && !display_event && reads != scene);
         reads = scene;
@@ -392,6 +489,11 @@ void service_tests()
     char* traced[]{name, trace, nullptr};
     assert(compositor_main(2, traced) == 0 && ended && retries == std::size(waits) && !pending);
     ended = false;
+    resizing = true;
+    assert(compositor_main(1, args) == 0 && ended && frames == 52 && screens == 51 && drops == 51);
+    resizing = false;
+    ended = false;
+    mode = 0;
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
     assert(refused && backoffs == 8 && failures == 9);
