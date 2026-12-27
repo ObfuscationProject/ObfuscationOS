@@ -15,7 +15,8 @@ Wrong current credentials retain the existing KDF cost and one-second monotonic
 retry delay. Mismatching, empty or oversized new passwords cause another prompt
 without starting a store transaction.
 
-The writer creates a private `.accounts.tmp` file, syncs and closes it, then
+The writer creates a private `.accounts.tmp` file, checks its final size and
+metadata, syncs and closes it, then
 renames it to `.accounts.next` and syncs `/etc`. Under the account lock, the next writer
 discards a protected leftover draft even if all its bytes reached disk.
 Only a rename from `.accounts.next` replaces `accounts.db`. An interrupted

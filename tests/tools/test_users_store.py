@@ -117,6 +117,19 @@ class UsersStoreTests(unittest.TestCase):
         self.assertGreater(size, 0)
         return output.raw[:size]
 
+    def test_short_draft_leaves_the_registry_readable(self):
+        self.reset(BASE)
+        store = self.open()
+        user = self.user(record(b'carol', 1001))
+        self.lib.account_test_options(0, 0, 0, 0, 0, 2)
+        result = self.lib.ok_users_store_stage_add(ctypes.byref(store), ctypes.byref(user))
+        self.close(store)
+        self.assertEqual(result, -2)
+        self.assertFalse(self.next.exists())
+        store = self.open()
+        self.assertEqual(self.wire(store.users), BASE)
+        self.close(store)
+
     def test_missing_both_is_empty_without_implicit_creation(self):
         store = self.open()
         self.assertEqual((store.ready, store.recovering, store.observed_present), (1, 0, 0))

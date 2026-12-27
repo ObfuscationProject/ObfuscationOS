@@ -60,7 +60,7 @@ its directory under lock. A visible rename alone cannot establish that the
 last publication completed its barriers. Mutation and recovery
 require persistent sync before changing either name and retain the file
 and directory barriers. Mutation checks the retained predecessor,
-creates `.users.tmp` exclusively, writes the full canonical successor, syncs
+creates `.users.tmp` exclusively, checks the completed draft length and metadata, syncs
 and closes the file, renames it to `.users.next` and syncs the directory.
 Publication rechecks staging and predecessor, renames staging, syncs the
 directory and verifies the database. A possible post-creation failure returns

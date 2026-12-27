@@ -171,6 +171,18 @@ class AccountStoreTests(unittest.TestCase):
         self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), -1)
         self.assertEqual(self.lib.account_test_trace(), b'')
 
+    def test_short_draft_never_becomes_an_activation(self):
+        self.reset(configured(b'pending'))
+        store = self.open()
+        self.lib.account_test_options(0, 0, 0, 0, 0, 2)
+        result = self.lib.ok_account_store_commit(ctypes.byref(store), ctypes.byref(self.account(b'active')))
+        self.close(store)
+        self.assertEqual(result, -2)
+        self.assertFalse(self.next.exists())
+        store = self.open()
+        self.assertEqual(store.account.state, 1)
+        self.close(store)
+
     def test_activation_restarts_from_pending_after_abandoned_write(self):
         for raw in (b'', configured()[:17], configured()):
             self.reset(configured(b'pending'))
