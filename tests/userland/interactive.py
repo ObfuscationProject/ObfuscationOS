@@ -4,7 +4,9 @@ import errno
 import fcntl
 import os
 from pathlib import Path
+import resource
 import select
+import signal
 import subprocess
 import sys
 import tempfile
@@ -17,17 +19,20 @@ PROMPT = b"\033[33m$ \033[0m"
 
 
 class Session:
-    def __init__(self, case, home, *argv, graphical=False):
+    def __init__(self, case, home, *argv, graphical=False, file_limit=None, cols=20):
         master, slave = os.openpty()
         self.master = master
         self.output = b""
         case.addCleanup(os.close, master)
-        termios.tcsetwinsize(slave, (12, 20))
+        termios.tcsetwinsize(slave, (12, cols))
         env = dict(HOME=str(home), PATH=str(case.bin), LANG="C.UTF-8", TERM="vt100", PS1="$ ")
         if graphical:
             env.update(TERM="xterm", PS1="\\[\033[33m\\]$ \\[\033[0m\\]")
 
         def acquire():
+            if file_limit is not None:
+                signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+                resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
@@ -178,6 +183,20 @@ class Interactive(unittest.TestCase):
         vi.expect(b"\033[1;19H")
         vi.exit("hx:wq\r")
         self.assertEqual(path.read_text(), "a" * 19 + "文\n")
+
+    def test_vi_short_write(self):
+        path = self.home / "note"
+        path.write_text("original\n")
+        vi = Session(self, self.home, "vi", "note", file_limit=4, cols=80)
+        vi.expect(b"original")
+        vi.send("A!\033")
+        vi.expect(b"- note [Modified]")
+        vi.send(":wq\r")
+        vi.expect(b"File too large")
+        self.assertEqual(path.read_text(), "original\n")
+        vi.send(":q\r")
+        vi.expect(b"No write")
+        vi.exit(":q!\r")
 
     def test_vi(self):
         path = self.home / "note"

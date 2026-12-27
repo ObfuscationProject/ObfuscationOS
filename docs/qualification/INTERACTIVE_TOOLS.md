@@ -43,3 +43,11 @@ BusyBox vi. Invalid bytes display as a question mark and keep their file
 bytes. This covers ordinary UTF-8 editing, not full grapheme segmentation
 or bidirectional layout. The PTY tests exercise multibyte insertion, motion,
 deletion and horizontal scrolling at a wide right margin.
+
+## vi write errors
+
+A hosted file-size limit forces a short write. Check that `:wq` reports the
+failure, the old tail remains and `:q` still warns. The port checks truncate,
+file sync and close, and defers Ctrl+C until the descriptor is closed.
+This is still an in-place save. A failed write can change a prefix. There
+is no rollback or guarantee against power loss.
