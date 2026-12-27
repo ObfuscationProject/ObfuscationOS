@@ -3,6 +3,8 @@
 #define gui_layer_redraw queue_redraw
 #include "../../apps/gui/desktop/main.c"
 #undef main
+#include <sys/wait.h>
+
 #include <assert.h>
 
 static struct desktop desktop;
@@ -20,32 +22,54 @@ static void write_settings(const char* text)
     assert(stream && fputs(text, stream) >= 0 && !fclose(stream));
 }
 
-static void startup_pipe(void)
+/* The desktop reports itself, then waits for the session it belongs to. */
+static void start_channel(const char* reply, int expected)
 {
     int channel[2];
-    assert(!pipe(channel));
-    int writer = fcntl(channel[1], F_DUPFD, 96);
-    assert(writer >= 96 && !close(channel[1]));
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, channel));
+    int own = fcntl(channel[1], F_DUPFD, 96);
+    assert(own >= 96 && !close(channel[1]));
     char number[32], byte;
-    snprintf(number, sizeof(number), "%d", writer);
+    snprintf(number, sizeof(number), "%d", own);
     assert(!setenv("OK_DESKTOP_START_FD", number, 1));
-    assert(!acknowledge_start() && !getenv("OK_DESKTOP_START_FD"));
-    assert(fcntl(writer, F_GETFD) < 0 && errno == EBADF);
-    assert(read(channel[0], &byte, 1) == 1 && byte == 'R');
-    assert(!read(channel[0], &byte, 1) && !close(channel[0]));
+    fflush(NULL);
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child)
+    {
+        close(channel[0]);
+        int result = start_allowed();
+        _exit(!getenv("OK_DESKTOP_START_FD") && fcntl(own, F_GETFD) < 0 && errno == EBADF ? result + 1 : 9);
+    }
+    assert(!close(own));
+    struct pollfd wait = {.fd = channel[0], .events = POLLIN};
+    assert(poll(&wait, 1, 5000) == 1 && read(channel[0], &byte, 1) == 1 && byte == 'R');
+    /* Still there: no answer is no permission. */
+    int status;
+    assert(!poll(&wait, 1, 50) && !waitpid(child, &status, WNOHANG));
+    assert(write(channel[0], reply, strlen(reply)) == (ssize_t)strlen(reply) && !close(channel[0]));
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == expected + 1);
+    assert(!unsetenv("OK_DESKTOP_START_FD"));
+}
+
+static void startup(void)
+{
+    start_channel("G", 0);
+    start_channel("", -1);
+    start_channel("X", -1);
     const char* invalid[] = {"", "2", "-1", "3!", "4294967299", "999999999999999999999999"};
     for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
     {
         assert(!setenv("OK_DESKTOP_START_FD", invalid[i], 1));
-        assert(acknowledge_start() < 0);
+        assert(start_allowed() < 0);
     }
-    assert(!unsetenv("OK_DESKTOP_START_FD") && !acknowledge_start());
+    assert(!unsetenv("OK_DESKTOP_START_FD") && !start_allowed());
 }
 
 int main(int argc, char** argv)
 {
     assert(argc == 2);
-    startup_pipe();
+    startup();
     setenv("OKGUI_TRACE", "0", 1);
     setenv("OKGUI_SETTINGS", "settings.conf", 1);
     write_settings("locale = en\n");

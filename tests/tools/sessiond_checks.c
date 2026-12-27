@@ -47,10 +47,9 @@ static void check_launch(const char* scenario)
     login.id = ss_reserve(&table);
     strcpy(login.name, "ada");
     clients[0] = (struct client){.fd = client[1], .state = WAIT_START};
-    login.enrolling = clients;
+    login.requester = clients;
     start_session("/run/wayland/session-1");
     assert(!ss_count(&table) && clients[0].state == WAIT_START);
-    assert(pr_runtime_remove(login.uid, now) < 0);
     struct pollfd wait = {.fd = login.exec_fd, .events = POLLIN};
     assert(poll(&wait, 1, 5000) == 1);
     struct stat runtime;
@@ -66,10 +65,6 @@ static void check_launch(const char* scenario)
             live = pr_count_live(PR_DESKTOP, now);
         }
         assert(live >= 1 && !pr_ending(PR_DESKTOP));
-        if (!strcmp(scenario, "success"))
-        {
-            compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
-        }
     }
     if (success || lost)
     {
@@ -139,6 +134,9 @@ static void check_launch(const char* scenario)
         }
         else
         {
+            /* The desktop maps nothing before it was allowed to start. */
+            assert(login.phase == LAUNCH_RUNNING);
+            compositor_line(&(struct cp_message){.kind = CP_READY, .id = s->id});
             assert(login.phase == LAUNCH_SHOWING);
         }
         assert(!kill(s->leader, SIGKILL));

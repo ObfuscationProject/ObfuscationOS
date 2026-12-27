@@ -68,8 +68,10 @@ enum pr_session
     PR_SESSIONS
 };
 
-/* Only 'R' on the optional nonblocking exec pipe confirms the new image. */
+/* On the optional nonblocking channel only 'R' confirms the new image. It then
+ * waits there for pr_permit() and shows nothing before; EOF ends it. */
 pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
+int pr_permit(int exec_fd);
 void pr_cancel_start(enum pr_session session);
 /* Start TERM for the whole session. Waiting escalates to KILL. */
 void pr_signal_all(enum pr_session session, uint64_t now);
@@ -90,8 +92,13 @@ int pr_exited(pid_t pid);
 
 /* The runtime directory /run/user/UID (0700, the user's). */
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step);
-/* Stop recursive cleanup at the shutdown drain deadline, if set. */
-int pr_runtime_remove(uint32_t uid, uint64_t deadline);
+/* Takes it away at once, the next session gets a new one. What was in it is
+ * deleted in small steps, the next one when it is due. */
+int pr_runtime_remove(uint32_t uid);
+/* Take up what an earlier sessiond left. */
+void pr_runtime_resume(void);
+void pr_runtime_step(uint64_t now);
+uint64_t pr_runtime_due(void);
 /* The compositor's directory (display, 0711). */
 int pr_display_directory(void);
 

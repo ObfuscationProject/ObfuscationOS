@@ -97,11 +97,13 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 
 For graphical login, `CREATED` requires an acknowledgment from the new
 desktop executable. Only the leader inherits `OK_DESKTOP_START_FD`. It
-writes `R`, closes the pipe and removes the variable. EOF alone or a late
-reply fails the launch. Setup or exec failure
+writes `R`, removes the variable and waits for `G`, which sessiond sends after
+the complete `CREATED` line. EOF alone or a late reply fails the launch, and a
+desktop that reads EOF instead of `G` exits. Setup or exec failure
 returns `ERROR code=failed`. The first surface is a separate compositor event.
-For `ENROLL_LOGIN` the server must also send the complete `CREATED` line
-before publishing the session. A failed send leaves the account in place.
+The server must send the complete `CREATED` line before publishing the session.
+When the requester is gone, no session starts. For `ENROLL_LOGIN` the account
+stays in place.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error

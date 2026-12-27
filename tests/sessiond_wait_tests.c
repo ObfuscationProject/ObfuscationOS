@@ -94,8 +94,6 @@ int main(void)
     login.phase = LAUNCH_STARTING;
     login.deadline = now + 300;
     assert(wait_timeout() == 300);
-    login.phase = LAUNCH_EARLY_MAP;
-    assert(wait_timeout() == 300);
     login.phase = LAUNCH_RUNNING;
     assert(wait_timeout() == 300);
     login.phase = LAUNCH_CHECKING;

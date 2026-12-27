@@ -172,12 +172,16 @@ A replacement greeter waits for the old greeter's session to disappear.
 | `apps/session/session.c` | the session table and the `OKSESS1` wire format (pure) |
 | `apps/session/compositor_protocol.c` | sessiond's side of `OKCOMP1` (pure) |
 | `apps/sessiond/accounts.c` | the account stores and password checks, in a child |
-| `apps/sessiond/process.c` | credentials, environment, runtime directories, ending a kernel session, the guard |
+| `apps/sessiond/process.c` | credentials, environment, ending a kernel session, the guard |
+| `apps/sessiond/runtime.c` | runtime directories and their deletion in small steps |
 | `apps/sessiond/main.c` | the event loop and the policy |
 
 The socket is `/run/sessiond.sock`. Authority comes from `SO_PEERCRED`, never
 from a request. A connection carries one request; an incomplete one is dropped
-after 5 s, and one user may hold five of the twelve connections.
+after 5 s, and one user may hold five of the twelve connections. Two are kept
+for the greeter, and at most six connections of others watch, because a watcher
+never leaves by itself. When no connection can be accepted, sessiond and seatd
+try again after 250 ms instead of at every turn of the loop.
 The deadline wins over input observed at or after expiry, including a
 final request byte or a queued compositor reply. Greeter restart delays
 start when sessiond collects the exit, even after a seat lookup.
@@ -186,8 +190,12 @@ Sessiond reads any signalled input once before disconnecting a valid
 descriptor and reconnects on loss of the compositor channel.
 
 A session is bound to a kernel session ID. It creates the user's runtime
-directory `/run/user/UID` (0700, owned by the user) and removes it, with its
-contents, when the user's last session ends. A launch holds a reference
+directory `/run/user/UID` (0700, owned by the user) and takes it away when the
+user's last session ends. An empty one is removed; any other is moved into
+`/run/sessiond-old` (0700, root), so the next session starts with a new one
+whatever the last left behind. The event loop deletes the content there in small
+steps, one directory each, moving deeper ones up first. A step that fails is
+tried again after 5 s; nothing is deleted during a shutdown. A launch holds a reference
 from runtime preparation until publication transfers it to the session.
 On failure the reference lasts through child and session cleanup. A shared
 console session can end in either interval without removing a live directory.
@@ -287,11 +295,14 @@ in the child after use; no record or error contains one.
 3. After `AUTHENTICATE` or `ENROLL_LOGIN` it asks for the session's socket (`START`) and starts
    `/bin/wldesktop` as the user: own kernel session and process group,
    standard input from `/dev/null`, umask 0077, in the user's home.
-   The startup pipe can use any available descriptor from 3 up.
-   The new image writes `R` on `OK_DESKTOP_START_FD`, closes the pipe and
-   removes that variable before starting programs. Sessiond checks the
-   launch deadline and the leader's exit status. Only then are the
-   session record, `created` event and `CREATED` reply issued. A setup or
+   The startup channel, a socket pair, can use any available descriptor from 3 up.
+   The new image writes `R` on `OK_DESKTOP_START_FD`, removes that variable
+   and waits. Sessiond checks the launch deadline, the leader's exit status
+   and that the requester still waits. Only then are the session record,
+   `created` event and `CREATED` reply issued. The reply is the point of no
+   return: once it was sent, sessiond answers `G` and the desktop opens its
+   first window and starts programs. End of file instead of `G` means that the
+   login was given up, and the desktop exits without having shown anything. A setup or
    exec error, early exit or 30 s launch timeout ends the compositor session
    and returns `failed`. The greeter goes
    when the session's first surface is shown (`EVENT ready`). After 30 s
@@ -428,7 +439,7 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 | Compositor, native client | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
 | sessiond | Control lost / pending | Retry every 250 ms. Keep the current operation deadline or allow 30 s for `STATUS` from a known compositor before killing it. |
 | sessiond | IDLE / REQUESTED | Login triggers `START`. Compositor replies within 30 s or sessiond cancels the request or kills the compositor. |
-| sessiond | STARTING / EARLY_MAP | Desktop writes `R` within 30 s or sessiond cancels, even if already mapped. |
+| sessiond | STARTING | Desktop writes `R` within 30 s or sessiond cancels. It maps nothing before sessiond answers `G`. |
 | sessiond | RUNNING / CHECKING / SHOWING | Desktop maps in 30 s or sessiond allows 30 s for confirmation before ending it. Lock, logout or exit changes a shown session. |
 | sessiond | LOCKING / LOCKED / UNLOCKING | Compositor confirms each change within 30 s. A lock waits for authenticated unlock or termination. |
 | sessiond | FAILED / ENDING | Compositor answers `END` in 30 s or sessiond kills it. sessiond reaps children and repeats collection as needed (3.5 s to KILL, 5 s to recheck). |

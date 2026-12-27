@@ -1183,7 +1183,36 @@ static void report_skip(const char* file)
     gui_report("OK_DESKTOP skip=%s\n", file);
 }
 
-static int acknowledge_start(void)
+/* sessiond opens the session once the program runs, and answers whoever asked
+ * for it. Nothing may show on the screen before; EOF is its refusal. */
+static int await_session(int fd)
+{
+    char byte;
+    ssize_t count;
+    do
+    {
+        count = write(fd, "R", 1);
+    } while (count < 0 && errno == EINTR);
+    if (count != 1)
+    {
+        return -1;
+    }
+    for (;;)
+    {
+        count = read(fd, &byte, 1);
+        if (count >= 0)
+        {
+            return count == 1 && byte == 'G' ? 0 : -1;
+        }
+        struct pollfd wait = {.fd = fd, .events = POLLIN};
+        if ((errno != EAGAIN && errno != EINTR) || (poll(&wait, 1, -1) < 0 && errno != EINTR))
+        {
+            return -1;
+        }
+    }
+}
+
+static int start_allowed(void)
 {
     const char* value = getenv("OK_DESKTOP_START_FD");
     if (!value)
@@ -1197,12 +1226,8 @@ static int acknowledge_start(void)
     {
         return -1;
     }
-    ssize_t count;
-    do
-    {
-        count = write((int)fd, "R", 1);
-    } while (count < 0 && errno == EINTR);
-    return close((int)fd) || count != 1 ? -1 : 0;
+    int result = await_session((int)fd);
+    return close((int)fd) ? -1 : result;
 }
 
 int main(int argc, char** argv)
@@ -1244,9 +1269,9 @@ int main(int argc, char** argv)
     sigaction(SIGCHLD, &action, NULL);
     signal(SIGPIPE, SIG_IGN);
 
-    if (acknowledge_start() < 0)
+    if (start_allowed() < 0)
     {
-        return fail("startup-pipe");
+        return fail("start");
     }
     gui_font_data* fonts = gui_font_data_load(font_dir);
     if (!fonts || dk_fonts_open(&d.fonts, fonts))

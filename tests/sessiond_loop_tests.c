@@ -339,11 +339,30 @@ pid_t pr_spawn(const struct pr_launch* launch, int fd, int* exec_fd)
     return DESKTOP;
 }
 
-int pr_runtime_remove(uint32_t uid, uint64_t deadline)
+void pr_runtime_resume(void)
 {
-    (void)deadline;
+}
+
+void pr_runtime_step(uint64_t time)
+{
+    (void)time;
+}
+
+uint64_t pr_runtime_due(void)
+{
+    return UINT64_MAX;
+}
+
+int pr_runtime_remove(uint32_t uid)
+{
     assert(!uid);
     ++removed;
+    return 0;
+}
+
+int pr_permit(int exec_fd)
+{
+    assert(exec_fd == STARTUP && ss_find_graphical(&table));
     return 0;
 }
 
@@ -574,7 +593,7 @@ static void enrollment(unsigned turn)
         deliver(DISPLAY, "OKCOMP1 OK\n");
         return;
     }
-    assert(removed == 1 && !login.id && !control.ending);
+    assert(removed == launches && !login.id && !control.ending);
     exit(0);
 }
 
@@ -670,6 +689,7 @@ static int script_poll(struct pollfd* fds, nfds_t count, int timeout)
                 deliver(LISTENER, NULL);
                 break;
             case 3:
+                gone = 0;
                 deliver(
                     CLIENT,
                     failed_send ? "OKSESS1 AUTHENTICATE user=alice secret=6869\n"
@@ -678,9 +698,17 @@ static int script_poll(struct pollfd* fds, nfds_t count, int timeout)
                 break;
             case 4:
                 fail_start = failed_send;
+                gone = !strcmp(scenario, "gone-while-checked");
                 deliver(RESULT, NULL);
                 break;
             case 5:
+                if (!strcmp(scenario, "gone-while-checked"))
+                {
+                    /* The right password opens nothing for nobody. */
+                    assert(login.phase == LAUNCH_IDLE && !login.id && !control.count && !replies && accounts_ready);
+                    assert(clients[0].fd == -1);
+                    exit(0);
+                }
                 gone = !strcmp(scenario, "enroll-before-fork");
                 ack = enrolling || (timing && strcmp(scenario, "timeout-launch"));
                 assert(login.phase == LAUNCH_REQUESTED);
@@ -764,6 +792,11 @@ static void check_session(void)
     }
 }
 
+static void model_requester(void)
+{
+    clients[0] = (struct client){.fd = CLIENT, .state = WAIT_WORKER};
+}
+
 static void session_event(enum model_event event, int frame)
 {
     struct ss_session* s = ss_find_graphical(&table);
@@ -784,7 +817,8 @@ static void session_event(enum model_event event, int frame)
     if ((event == LOGIN || event == SEND_FAILURE) && control.fd >= 0 && !s && !login.id && !control.ending)
     {
         fail_start = event == SEND_FAILURE;
-        worker_done(&(struct account_worker){.kind = SS_AUTHENTICATE}, &granted);
+        model_requester();
+        worker_done(&(struct account_worker){.kind = SS_AUTHENTICATE, .client = clients}, &granted);
         fail_start = 0;
     }
     if (event == REPLY && control.count)
@@ -795,7 +829,7 @@ static void session_event(enum model_event event, int frame)
         {
             reply.kind = CP_STATUS_REPLY;
             reply.active = s ? s->id : starting() ? login.id : 0;
-            reply.ready = login.phase == LAUNCH_SHOWING || login.phase == LAUNCH_EARLY_MAP;
+            reply.ready = login.phase == LAUNCH_SHOWING;
         }
         if (request == CP_START)
         {
@@ -815,7 +849,8 @@ static void session_event(enum model_event event, int frame)
     {
         if (s->phase == SS_LOCKED)
         {
-            worker_done(&(struct account_worker){.kind = SS_UNLOCK, .id = s->id}, &granted);
+            model_requester();
+            worker_done(&(struct account_worker){.kind = SS_UNLOCK, .id = s->id, .client = clients}, &granted);
         }
         else
         {
@@ -929,6 +964,7 @@ int main(int argc, char** argv)
     }
     control.fd = 100;
     control.pid = COMPOSITOR;
+    login.requester = clients;
     clients[0] = (struct client){.fd = 101, .state = WAIT_START};
     clients[1].fd = 102;
     login.phase = LAUNCH_REQUESTED;

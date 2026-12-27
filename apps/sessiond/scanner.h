@@ -4,8 +4,16 @@
 /* Private to the procfs implementation. */
 #include "sessiond.h"
 
+/* "/run/user/UID" */
+enum
+{
+    PR_RUNTIME_PATH = 24
+};
+
+void pr_runtime_path(char out[PR_RUNTIME_PATH], uint32_t uid);
+
 /* A new kernel session led by program as uid, registered with the guard.
- * Optional exec_fd receives a nonblocking pipe: only 'R' from the new image succeeds. */
+ * Optional exec_fd receives a nonblocking channel, see pr_start(). */
 pid_t pr_spawn(const struct pr_launch* launch, int guard, int* exec_fd);
 
 /* Ending every process of a kernel session: SIGTERM, then SIGKILL after

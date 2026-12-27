@@ -20,52 +20,54 @@ int worker_clock(uint64_t* milliseconds)
 static char replies[1024];
 static const char* seat_reply;
 
+/* The broker's answer arrives in two pieces, cut inside a line. */
+static unsigned status_part, status_requests, switch_requests, confirmed = 7;
+
 ssize_t __wrap_st_receive(int fd, void* bytes, size_t size)
 {
-    assert(fd == 103);
-    if (!seat_reply)
+    char status[256];
+    const char* reply = seat_reply;
+    size_t length = 0;
+    if (fd == 101)
+    {
+        errno = EAGAIN; /* the client waits in silence */
+        return -1;
+    }
+    assert(fd == 103 || fd == 105);
+    if (fd == 105)
+    {
+        reply = status;
+        snprintf(
+            status,
+            sizeof(status),
+            "OKSEAT1 STATUS active=%u enables=2 switches=1 revocations=0 forced=0\n"
+            "CLIENT id=7 pid=%d uid=0 state=active grant=1 generation=2 error=0\nEND\n",
+            confirmed,
+            (int)getpid()
+        );
+        length = status_part++ ? strlen(status) - 80 : 80;
+        reply += status_part == 1 ? 0 : 80;
+    }
+    if (!reply || status_part > 2)
     {
         errno = EAGAIN;
         return -1;
     }
-    size_t length = strlen(seat_reply);
+    length = length ? length : strlen(reply);
     assert(length <= size);
-    memcpy(bytes, seat_reply, length);
+    memcpy(bytes, reply, length);
     return (ssize_t)length;
 }
 
-static unsigned status_line, confirmed = 7;
-
 int __wrap_st_connect(void)
 {
-    return 104;
+    return 105;
 }
 
-int __wrap_st_send_message(int fd, const struct sp_message* m, uint64_t deadline)
+static struct client* ask_list(unsigned slot)
 {
-    assert(fd == 104 && m->kind == SP_STATUS && deadline > now);
-    status_line = 0;
-    return 0;
-}
-
-int __wrap_st_read_line(int fd, char* buffer, size_t* used, char* line, uint64_t deadline)
-{
-    (void)buffer;
-    (void)used;
-    assert(fd == 104 && deadline > now);
-    if (!status_line++)
-    {
-        snprintf(line, SP_LINE, "OKSEAT1 STATUS active=%u enables=2 switches=1 revocations=0 forced=0\n", confirmed);
-    }
-    else if (status_line == 2)
-    {
-        snprintf(line, SP_LINE, "CLIENT id=7 pid=%d uid=0 state=active grant=1 generation=2 error=0\n", (int)getpid());
-    }
-    else
-    {
-        strcpy(line, "END\n");
-    }
-    return (int)strlen(line);
+    clients[slot] = (struct client){.fd = 102, .state = WAIT_LIST};
+    return &clients[slot];
 }
 
 static void check_owner(uint32_t id)
@@ -73,9 +75,85 @@ static void check_owner(uint32_t id)
     char expected[32];
     snprintf(expected, sizeof(expected), " active=%u\n", id);
     replies[0] = 0;
-    struct client listing = {.fd = 102};
-    request_list(&listing);
-    assert(strstr(replies, expected));
+    const struct client* c = ask_list(1);
+    list_step();
+    assert(c->state == WAIT_LIST_SENT && listing.fd == 105);
+    list_step();
+    assert(c->fd < 0 && listing.fd < 0 && strstr(replies, expected));
+    replies[0] = 0;
+}
+
+/* Who asks while a status is on its way gets the next one. */
+static void share_status(void)
+{
+    status_requests = 0;
+    const struct client *first = ask_list(1), *second = ask_list(2);
+    list_step();
+    const struct client* late = ask_list(3);
+    list_step();
+    assert(first->fd < 0 && second->fd < 0 && late->state == WAIT_LIST_SENT && status_requests == 2);
+    list_step();
+    assert(late->fd < 0 && listing.fd < 0);
+    /* A silent broker costs only those who asked. */
+    const struct client* unlucky = ask_list(1);
+    list_step();
+    status_part = 3;
+    list_step();
+    assert(unlucky->fd == 102 && wait_timeout() <= SEAT_MS);
+    now += SEAT_MS;
+    replies[0] = 0;
+    list_step();
+    assert(unlucky->fd < 0 && listing.fd < 0 && strstr(replies, " active=0\n"));
+    replies[0] = 0;
+}
+
+static void activate_session(const struct ss_session* own)
+{
+    struct ss_message m = {.kind = SS_ACTIVATE, .id = own->id};
+    const struct ok_ucred root = {.pid = getpid()};
+    for (int found = 1; found >= 0; --found)
+    {
+        switch_requests = 0;
+        seat_reply = NULL;
+        clients[1] = (struct client){.fd = 102};
+        m.id = found ? own->id : 1;
+        request(&clients[1], &m, &root);
+        assert(clients[1].state == WAIT_SEAT && activating() && activation.fd < 0);
+        clients[2] = (struct client){.fd = 102};
+        request(&clients[2], &m, &root);
+        assert(clients[2].fd < 0 && strstr(replies, "code=busy"));
+        replies[0] = 0;
+        activation_step();
+        assert(switch_requests == (unsigned)found && activating() == found);
+        if (found)
+        {
+            assert(activation.fd == 105 && activation.client == 7);
+            activation.fd = 103;
+            seat_reply = "OKSEAT1 OK\n";
+            activation_step();
+        }
+        assert(clients[1].fd < 0 && !activating() && strstr(replies, found ? "OKSESS1 OK" : "code=no-seat-client"));
+        replies[0] = 0;
+    }
+}
+
+static void limit_watchers(void)
+{
+    const struct ok_ucred root = {.pid = 1}, greeting = {.pid = 2, .uid = OK_SYSTEM_GREETER_UID};
+    struct ss_message m = {.kind = SS_WATCH};
+    for (unsigned i = 0; i <= WATCHERS; ++i)
+    {
+        clients[i] = (struct client){.fd = 102};
+        request(&clients[i], &m, &root);
+        assert(i < WATCHERS ? clients[i].state == WATCHING : clients[i].fd < 0);
+    }
+    clients[WATCHERS] = (struct client){.fd = 102, .uid = greeting.uid};
+    request(&clients[WATCHERS], &m, &greeting);
+    assert(clients[WATCHERS].state == WATCHING);
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        clients[i] = (struct client){.fd = -1};
+    }
     replies[0] = 0;
 }
 
@@ -98,6 +176,9 @@ static void switch_seat(void)
     struct ss_session* old = ss_create(&table, 0, 0, getsid(0), getsid(0), "tty1");
     assert(old);
     check_owner(old->id);
+    share_status();
+    activate_session(old);
+    limit_watchers();
     for (int rejected = 1; rejected >= 0; --rejected)
     {
         activation.used = 0;
@@ -118,7 +199,13 @@ static void switch_seat(void)
 
 ssize_t __wrap_st_send(int fd, const void* bytes, size_t size)
 {
-    (void)fd;
+    if (fd == 105)
+    {
+        status_part = 0;
+        status_requests += size == 15 && !memcmp(bytes, "OKSEAT1 STATUS\n", size);
+        switch_requests += size == 20 && !memcmp(bytes, "OKSEAT1 SWITCH id=7\n", size);
+        return (ssize_t)size;
+    }
     assert(strlen(replies) + size < sizeof(replies));
     strncat(replies, bytes, size);
     return (ssize_t)size;
@@ -135,9 +222,22 @@ void pr_close_from(int keep, int other)
     }
 }
 
-int pr_runtime_remove(uint32_t uid, uint64_t deadline)
+void pr_runtime_resume(void)
 {
-    (void)deadline;
+}
+
+void pr_runtime_step(uint64_t time)
+{
+    (void)time;
+}
+
+uint64_t pr_runtime_due(void)
+{
+    return UINT64_MAX;
+}
+
+int pr_runtime_remove(uint32_t uid)
+{
     (void)uid;
     abort();
 }
@@ -330,8 +430,8 @@ int main(void)
     unlink("waiting");
     ask(SS_USERS);
     assert(clients[0].state == WAIT_QUERY);
-    clients[1].fd = 102;
-    request_list(&clients[1]);
+    ask_list(1);
+    list_step();
     assert(strstr(replies, "LIST sessions=0"));
     pid = query.pid;
     for (int i = 0; i < 1000 && access("waiting", F_OK); ++i)

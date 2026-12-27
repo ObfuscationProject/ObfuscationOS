@@ -3,12 +3,13 @@
 #include "../apps/lib/child_events.h"
 #include "../apps/seat/seat_transport.h"
 #include "../apps/sessiond/scanner.h"
+#include "../apps/sessiond/sessiond.h"
 
 #include <assert.h>
 #include <setjmp.h>
 
 static jmp_buf finished;
-static int scenario, polls, accepted, batch;
+static int scenario, polls, accepted, batch, full;
 static int display[2], account[2], client[2];
 
 static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
@@ -43,13 +44,13 @@ static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
 static int model_accept(void)
 {
     ++accepted;
-    errno = EAGAIN;
+    errno = full ? EMFILE : EAGAIN;
     return -1;
 }
 
 static int model_guard(pid_t* pid);
 static uint64_t ticks = 1000, elapsed;
-static int timed_out, killed, cancelled, shutdown_reply;
+static int timed_out, killed, cancelled, resumed, shutdown_reply;
 static int attempts, refusal, refuse_send;
 static uint64_t first_request;
 
@@ -139,8 +140,8 @@ static int model_kill(pid_t pid, int sig)
 {
     if (pid == 110)
     {
-        assert(sig == SIGKILL);
-        ++cancelled;
+        assert(sig == SIGKILL || sig == SIGCONT);
+        ++*(sig == SIGKILL ? &cancelled : &resumed);
         return 0;
     }
     if (pid == 103 && sig == SIGKILL)
@@ -162,6 +163,11 @@ static ssize_t model_receive(int fd, void* bytes, size_t size)
         memcpy(bytes, "OKSESS1 STATE\n", 14);
         return 14;
     }
+    if (fd == 111)
+    {
+        errno = EAGAIN; /* still connected, nothing sent */
+        return -1;
+    }
     return read(fd, bytes, size);
 }
 
@@ -179,6 +185,7 @@ static ssize_t model_receive(int fd, void* bytes, size_t size)
 #define pr_guard_start model_guard
 #define child_events_open() 101
 #define pr_display_directory() 0
+#define pr_runtime_resume() ((void)0)
 #define st_listen_at(path) 100
 #include "../apps/sessiond/members.c"
 #define main sessiond_main
@@ -253,6 +260,18 @@ static void run(int error)
     close(display[1]);
     close(account[1]);
     close(client[1]);
+}
+
+/* Out of descriptors: the queued connection must not keep the loop awake. */
+static void full_table(void)
+{
+    full = 1;
+    now = ticks;
+    accept_client(100);
+    full = 0;
+    assert(accept_after == ticks + ACCEPT_RETRY_MS);
+    assert(wait_timeout() <= ACCEPT_RETRY_MS);
+    accept_after = 0;
 }
 
 static void deadlines(void)
@@ -475,6 +494,7 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
         /* Authentication succeeded but START has no answer yet. */
         sessions[PR_GREETER].sid = greeter.pid = 104;
         clients[0] = (struct client){.fd = 111, .state = WAIT_WORKER};
+        worker.client = clients;
         worker.kind = SS_AUTHENTICATE;
         worker_done(&worker, &(struct ac_result){.verdict = AC_GRANTED});
         assert(login.id && clients[0].state == WAIT_START);
@@ -494,6 +514,8 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
             sessions[PR_GREETER].sid = greeter.pid = 104;
             if (phase == SS_UNLOCKING)
             {
+                clients[0] = (struct client){.fd = 111, .state = WAIT_WORKER};
+                worker.client = clients;
                 worker.kind = SS_UNLOCK;
                 worker.id = s->id;
                 worker_done(&worker, &(struct ac_result){.verdict = AC_GRANTED});
@@ -540,8 +562,14 @@ static void power_trial(enum ss_phase phase, enum display_fault fault, int start
         assert(!login.id && (starting ? !s->id && shutdown_reply == 1 : s->phase == SS_ENDING));
         if (!step)
         {
+            /* Repeating it is fine, asking for something else is not. */
+            int refused = busy;
+            c.fd = 112;
+            request_power(&c, NC_POWEROFF);
+            assert(busy == refused);
             c.fd = 112;
             request_power(&c, NC_REBOOT);
+            assert(busy == refused + 1 && c.fd < 0);
         }
         if (power.operation && power.next != UINT64_MAX)
         {
@@ -581,9 +609,11 @@ static void power_budget(void)
     for (unsigned i = 0; i < sizeof(kinds) / sizeof(*kinds); ++i)
     {
         assert(!pipe2(account, O_NONBLOCK));
-        worker = (struct account_worker){.kind = kinds[i], .fd = account[0], .permit = -1, .committing = 1};
+        worker = (struct account_worker){.kind = kinds[i], .fd = account[0], .permit = -1, .committing = 1, .pid = 110};
         struct client c = {.fd = 112};
+        resumed = cancelled = 0;
         request_power(&c, NC_REBOOT);
+        assert(resumed == 1 && !cancelled);
         assert(wait_timeout() == POWER_DRAIN_MS && worker.detached);
         ticks += POWER_DRAIN_MS;
         power_step();
@@ -627,6 +657,7 @@ int main(void)
     run(-POLLNVAL);
     run(-(POLLIN | POLLERR));
     deadlines();
+    full_table();
     lost_display();
     power_during_check();
     guard_recovery();

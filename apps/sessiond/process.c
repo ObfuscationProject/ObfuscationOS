@@ -4,7 +4,6 @@
 #include "../login/system_users.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
-#include "../session/compositor_protocol.h"
 #include "scanner.h"
 
 #include <errno.h>
@@ -20,13 +19,9 @@
 #ifndef SIGPIPE
 #define SIGPIPE 13
 #endif
-#ifndef AT_REMOVEDIR
-#define AT_REMOVEDIR 0x200
-#endif
 
 enum
 {
-    TREE_DEPTH = 8,
     SESSIONS = 4
 };
 
@@ -136,10 +131,17 @@ static void number(char out[11], uint32_t value)
     out[at] = 0;
 }
 
-static void runtime_path(char out[24], uint32_t uid)
+int pr_permit(int exec_fd)
 {
-    memcpy(out, "/run/user/", 10);
-    number(out + 10, uid);
+    if (st_send(exec_fd, "G", 1) == 1)
+    {
+        return 0;
+    }
+    if (errno == EAGAIN)
+    {
+        errno = EIO;
+    }
+    return -1;
 }
 
 pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
@@ -148,7 +150,7 @@ pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
         {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE};
     static struct environment e;
     int channel[2];
-    if (exec_fd && pipe2(channel, O_CLOEXEC | O_NONBLOCK) < 0)
+    if (exec_fd && ok_socketpair(OK_AF_UNIX, OK_SOCK_STREAM | OK_SOCK_CLOEXEC | OK_SOCK_NONBLOCK, 0, channel) < 0)
     {
         return -1;
     }
@@ -221,8 +223,8 @@ pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
             child_failed(l->program, "umask");
         }
     }
-    char digits[11], runtime[24];
-    runtime_path(runtime, l->uid);
+    char digits[11], runtime[PR_RUNTIME_PATH];
+    pr_runtime_path(runtime, l->uid);
     e.count = 0;
     set(&e, "HOME", l->home);
     set(&e, "USER", l->name);
@@ -259,158 +261,6 @@ pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
     execve(l->program, arguments, e.list);
     child_failed(l->program, "exec");
     return -1;
-}
-
-/* Directories */
-
-int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
-{
-    struct stat st;
-    char path[24];
-    runtime_path(path, uid);
-    *step = "mkdir-run-user";
-    if (mkdir("/run/user", 0755) < 0 && errno != EEXIST)
-    {
-        return -1;
-    }
-    *step = "mkdir";
-    if (mkdir(path, 0700) < 0 && errno != EEXIST)
-    {
-        return -1;
-    }
-    *step = "lstat";
-    if (lstat(path, &st) < 0)
-    {
-        return -1;
-    }
-    if (!S_ISDIR(st.st_mode))
-    {
-        errno = ENOTDIR;
-        return -1;
-    }
-    *step = "chown";
-    if ((st.st_uid != uid || st.st_gid != gid) && chown(path, uid, gid) < 0)
-    {
-        return -1;
-    }
-    *step = "chmod";
-    if ((st.st_mode & 07777) != 0700 && chmod(path, 0700) < 0)
-    {
-        return -1;
-    }
-    return 0;
-}
-
-int pr_display_directory(void)
-{
-    struct stat st;
-    if (mkdir(CP_DIRECTORY, 0700) < 0 && errno != EEXIST)
-    {
-        return -1;
-    }
-    if (lstat(CP_DIRECTORY, &st) < 0)
-    {
-        return -1;
-    }
-    if (!S_ISDIR(st.st_mode))
-    {
-        errno = ENOTDIR;
-        return -1;
-    }
-    if ((st.st_uid != OK_SYSTEM_DISPLAY_UID || st.st_gid != OK_SYSTEM_DISPLAY_UID)
-        && chown(CP_DIRECTORY, OK_SYSTEM_DISPLAY_UID, OK_SYSTEM_DISPLAY_UID) < 0)
-    {
-        return -1;
-    }
-    return (st.st_mode & 07777) == 0711 ? 0 : chmod(CP_DIRECTORY, 0711);
-}
-
-static int cleanup_expired(uint64_t deadline)
-{
-    uint64_t now;
-    return deadline && (st_clock(&now) < 0 || now >= deadline);
-}
-
-/* Empty an open directory. The user owned it, so every step is relative to a
- * descriptor and never follows a link; the listing restarts after each pass
- * because removals move its entries. */
-static int empty(int directory, unsigned depth, uint64_t deadline)
-{
-    char buffer[1024];
-    for (unsigned pass = 0; pass < 64; ++pass)
-    {
-        if (cleanup_expired(deadline))
-        {
-            return -1;
-        }
-        int fd = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-        if (fd < 0)
-        {
-            return -1;
-        }
-        ssize_t count = getdents64(fd, buffer, sizeof(buffer));
-        close(fd);
-        if (count < 0)
-        {
-            return -1;
-        }
-        unsigned removed = 0, seen = 0;
-        for (ssize_t at = 0; at < count;)
-        {
-            const struct dirent* entry = (const struct dirent*)(const void*)(buffer + at);
-            if (!entry->d_reclen)
-            {
-                return -1;
-            }
-            at += entry->d_reclen;
-            if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
-            {
-                continue;
-            }
-            if (cleanup_expired(deadline))
-            {
-                return -1;
-            }
-            ++seen;
-            int child = depth ? openat(directory, entry->d_name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC) : -1;
-            if (child >= 0)
-            {
-                int inner = empty(child, depth - 1, deadline);
-                close(child);
-                if (!inner && unlinkat(directory, entry->d_name, AT_REMOVEDIR) == 0)
-                {
-                    ++removed;
-                }
-            }
-            else if (unlinkat(directory, entry->d_name, 0) == 0)
-            {
-                ++removed;
-            }
-        }
-        if (!seen)
-        {
-            return 0;
-        }
-        if (!removed)
-        {
-            return -1;
-        }
-    }
-    return -1;
-}
-
-int pr_runtime_remove(uint32_t uid, uint64_t deadline)
-{
-    char path[24];
-    runtime_path(path, uid);
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return errno == ENOENT ? 0 : -1;
-    }
-    int result = empty(fd, TREE_DEPTH, deadline);
-    close(fd);
-    return result < 0 ? -1 : rmdir(path);
 }
 
 /* Ending a session */

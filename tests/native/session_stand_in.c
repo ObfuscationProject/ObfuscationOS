@@ -235,9 +235,18 @@ static int desktop(char** environment)
 {
     const char* startup = variable(environment, "OK_DESKTOP_START_FD");
     uint64_t fd;
-    if (sp_unsigned(startup, strlen(startup), 63, &fd) < 0 || fd < 3 || write((int)fd, "R", 1) != 1 || close((int)fd))
+    if (sp_unsigned(startup, strlen(startup), 63, &fd) < 0 || fd < 3 || write((int)fd, "R", 1) != 1)
     {
-        return fail("startup-pipe");
+        return fail("startup-channel");
+    }
+    char go = 0;
+    struct pollfd permitted = {.fd = (int)fd, .events = POLLIN};
+    while (poll(&permitted, 1, -1) < 0 && errno == EINTR)
+    {
+    }
+    if (read((int)fd, &go, 1) != 1 || go != 'G' || close((int)fd))
+    {
+        return fail("start-refused");
     }
     char last[SS_LINE + 1];
     struct text_line t;

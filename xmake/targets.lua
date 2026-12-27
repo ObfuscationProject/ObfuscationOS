@@ -142,6 +142,7 @@ local function define_app(name, login)
             add_files(path.join(project, "apps", "session", "compositor_protocol.c"),
                       path.join(project, "apps", "sessiond", "accounts.c"),
                       path.join(project, "apps", "sessiond", "process.c"),
+                      path.join(project, "apps", "sessiond", "runtime.c"),
                       path.join(project, "apps", "sessiond", "members.c"),
                       path.join(project, "apps", "init", "native_control_client.c"))
             for _, source in ipairs({"accounts", "home", "lock", "password", "store", "system_users", "users", "users_store"}) do

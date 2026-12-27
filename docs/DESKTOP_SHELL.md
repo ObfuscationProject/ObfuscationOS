@@ -94,9 +94,10 @@ frames presented after a session switch.
 `wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH] [--input-method PATH]`
 
 When launched by sessiond, the shell acknowledges startup with `R` on
-`OK_DESKTOP_START_FD`. The inherited pipe writer can be any valid descriptor
-above standard error. The shell closes it and clears the variable before
-starting applications.
+`OK_DESKTOP_START_FD`, an inherited socket that can be any valid descriptor
+above standard error, and clears the variable. It waits there for `G` before it
+opens a window or starts an application, and closes the descriptor. End of file
+means that the login was given up; the shell then exits (failure code `start`).
 
 Sessiond owns the graphical session. Today it ends the session when
 the shell leader exits. The planned job-based design keeps applications

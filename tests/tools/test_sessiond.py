@@ -22,7 +22,8 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SDK = os.environ.get('OK_TEST_KERNEL_SDK')
 
-SOURCES = ('tests/tools/sessiond_checks.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/session/session.c',
+SOURCES = ('tests/tools/sessiond_checks.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/sessiond/runtime.c',
+           'apps/session/session.c',
            'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c',
            'apps/login/system_users.c')
 
@@ -84,14 +85,18 @@ while True:
 
 # Greeter and session leader: record how they were started, then wait.
 PROGRAM = r'''#!/usr/bin/python3
-import json, os, signal, subprocess, sys, time
+import json, os, select, signal, subprocess, sys, time
 base = sys.argv[0].rsplit('/root/', 1)[0]
 name = os.path.basename(sys.argv[0])
 uid = open('%s/uid/%d' % (base, os.getpid())).read()
 if name == 'wldesktop':
     startup = int(os.environ.pop('OK_DESKTOP_START_FD'))
     os.write(startup, b'R')
+    select.select([startup], [], [])
+    go = os.read(startup, 1)
     os.close(startup)
+    if go != b'G':
+        sys.exit(4)
 fds = [int(fd) for fd in os.listdir('/proc/self/fd') if int(fd) >= 3 and os.path.exists('/proc/self/fd/' + fd)]
 stubborn = 0
 if name == 'wldesktop':
@@ -362,7 +367,7 @@ class SessiondTests(unittest.TestCase):
                 elif case == 'success':
                     desktop.write_text('#!/usr/bin/python3\nimport os, time\n'
                                        'fd = int(os.environ["OK_DESKTOP_START_FD"])\n'
-                                       'os.write(fd, b"R")\nos.close(fd)\ntime.sleep(10)\n')
+                                       'os.write(fd, b"R")\ntime.sleep(10)\n')
                 result = subprocess.run([self.program, 'launch', case],
                                         env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'},
                                         capture_output=True, timeout=12)
@@ -712,6 +717,36 @@ class SessiondTests(unittest.TestCase):
         leader.wait(timeout=5)
         self.until(lambda: self.ask('LIST')[0].endswith('sessions=0 active=0'), 'the end of the session')
         self.assertFalse((self.base / 'root/run/user/0').exists())
+
+    def test_deep_runtime_directory(self):
+        """Nothing a session left behind reaches the next one, however deep it lies."""
+        old = self.base / 'root/run/sessiond-old'
+        old.mkdir(0o700)
+        (old / '7/left').mkdir(parents=True)  # by an earlier sessiond
+        self.start(compositor=False)
+        runtime = self.base / 'root/run/user/0'
+        for session in (1, 2):
+            leader = subprocess.Popen([sys.executable, '-c', 'import socket, sys, time\n'
+                                       's = socket.socket(socket.AF_UNIX)\ns.connect(sys.argv[1])\n'
+                                       's.sendall(b"OKSESS1 CREATE tty=console\\n")\nprint(s.recv(64), flush=True)\ntime.sleep(60)',
+                                       str(self.base / 'root/run/sessiond.sock')], start_new_session=True, stdout=subprocess.PIPE)
+            self.children.append(leader)
+            self.assertIn(b'CREATED id=%d' % session, leader.stdout.readline())
+            leader.stdout.close()
+            self.assertEqual(list(runtime.iterdir()), [])
+            deep = runtime
+            for level in range(30):
+                deep /= f'level{level}'
+                deep.mkdir()
+                (deep / 'file').write_text('old')
+            (runtime / 'link').symlink_to(self.base / 'root/home')
+            for number in range(200):
+                (runtime / f'file{number}').write_text('old')
+            leader.kill()
+            leader.wait()
+            self.until(lambda: not runtime.exists(), 'the end of the session')
+        self.until(lambda: not list(old.iterdir()), 'the end of the cleanup')
+        self.assertTrue((self.base / 'root/home/bob').is_dir())
 
 
 if __name__ == '__main__':

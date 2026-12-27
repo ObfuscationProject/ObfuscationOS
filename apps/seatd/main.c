@@ -36,7 +36,8 @@ enum
     CONNECTIONS = SB_CLIENTS + 2,
     OUTPUT = 1024,
     INPUT_PASS = 65536, /* more than the kernel queues for a socket */
-    CONTROL_MS = 1000
+    CONTROL_MS = 1000,
+    ACCEPT_RETRY_MS = 250
 };
 
 struct connection
@@ -483,11 +484,18 @@ static void settle(struct connection* c, uint64_t now)
     }
 }
 
+static uint64_t accept_after;
+
 static void accept_one(int listener, uint64_t now)
 {
     int fd = ok_accept4(listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
     if (fd < 0)
     {
+        if (errno != EAGAIN && errno != EINTR)
+        {
+            /* Without descriptors the queued connection keeps the listener readable. */
+            accept_after = now + ACCEPT_RETRY_MS;
+        }
         return;
     }
     for (int i = 0; i < CONNECTIONS; ++i)
@@ -513,6 +521,10 @@ static void accept_one(int listener, uint64_t now)
 static int wait_timeout(uint64_t now)
 {
     int timeout = sb_timeout(&broker, now);
+    if (accept_after > now)
+    {
+        timeout = poll_until(timeout, now, accept_after);
+    }
     for (int i = 0; i < CONNECTIONS; ++i)
     {
         const struct connection* c = &connections[i];
@@ -587,6 +599,10 @@ int main(int argc, char** argv, char** environment)
         {
             perror("seatd: clock");
             return 1;
+        }
+        if (now < accept_after)
+        {
+            wait[0].events = 0;
         }
         if (poll(wait, 1 + CONNECTIONS, wait_timeout(now)) < 0)
         {
