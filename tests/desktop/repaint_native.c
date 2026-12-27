@@ -120,7 +120,13 @@ ssize_t repaint_read(void* data, size_t size)
                 .type = OK_WINDOW_EVENT_CONFIGURE,
                 .window = s->id,
                 .serial = s->serial,
-                .values = {s->width, s->height, s->serial > 1 ? OK_WINDOW_STATE_MAXIMIZED : 0}
+                .values = {
+                    s->width,
+                    s->height,
+                    i               ? 603
+                    : s->serial > 1 ? OK_WINDOW_STATE_MAXIMIZED
+                                    : 0
+                }
             };
             return sizeof(*out);
         }
@@ -362,6 +368,14 @@ static int request(unsigned long command, void* data)
     if (command == OK_WINDOW_IOC_PRESENT)
     {
         struct ok_window_present* r = data;
+        if (editor && r->window != 1 && repaint_step == 3 && r->serial == 1)
+        {
+            struct surface* popup = lookup(r->window);
+            ++popup->serial;
+            popup->configure = 1;
+            errno = EINVAL;
+            return -1;
+        }
         if (editor && r->window != 1 && repaint_step == 5)
         {
             /* Dismissal between drawing and presentation. */
@@ -611,6 +625,12 @@ static void input(void)
 int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     assert(root && count && fds[0].fd == REPAINT_FD);
+    if (editor && repaint_step == 3 && root->menu && root->menu->stale)
+    {
+        assert(!timeout && lookup(root->menu->client.window)->configure);
+        fds[0].revents = POLLIN;
+        return 1;
+    }
     for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
     {
         struct surface* s = &surfaces[i];

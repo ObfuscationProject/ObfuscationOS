@@ -21,6 +21,7 @@ struct gui_window
     int fd;
     gui_window *parent, *popups, *sibling, *menu;
     uint32_t dismissed, cursor;
+    int popup_x, popup_y, stale;
     int closing, transparent, lost, inline_menu;
     void (*dismiss)(void* user);
     int (*secret)(void* user);

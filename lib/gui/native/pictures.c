@@ -132,6 +132,10 @@ int native_draw(gui_window* window)
     }
     window->digest = gui_frame_digest(&picture->canvas, window->secret && window->secret(window->user));
     int result = gui_native_present(client, window->fd, slot, picture->number, gui_now_ms());
+    if (result < 0 && errno == EINVAL && window->parent)
+    {
+        window->stale = 1;
+    }
     gui_window_damage(window, &window->next);
     window->next.count = 0;
     return result;

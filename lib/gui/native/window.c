@@ -65,6 +65,13 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         }
     }
     gui_native_configure(&window->client, width, height, event->serial);
+    if (window->parent)
+    {
+        window->popup_x = event->values[2];
+        window->popup_y = event->values[3];
+        window->stale = 0;
+        return 0;
+    }
     window->state = event->values[2];
     if (window->state & OK_WINDOW_STATE_MINIMIZED)
     {
@@ -535,6 +542,13 @@ void gui_window_set_timer(gui_window* window, int interval_ms)
 
 static int timeout(gui_window* window)
 {
+    for (gui_window* popup = window->popups; popup; popup = popup->sibling)
+    {
+        if (popup->stale)
+        {
+            return 0;
+        }
+    }
     if (window->paste_pending || window->close_pending)
     {
         return 0;
@@ -578,9 +592,13 @@ static int run(gui_window* window)
         }
         for (gui_window* child = window->popups; child && !window->quit; child = child->sibling)
         {
-            if (!child->closing && native_draw(child) < 0)
+            if (!child->closing && child->client.serial && !child->stale && native_draw(child) < 0)
             {
                 /* A dismissal may race the last paint. Its event carries the serial. */
+                if (errno == EINVAL && child->stale)
+                {
+                    continue;
+                }
                 if (errno != ENXIO)
                 {
                     return 1;
@@ -643,6 +661,15 @@ static int run(gui_window* window)
         }
         if (!window->quit && received < (int)OK_WINDOW_MAX_QUEUED)
         {
+            for (gui_window* child = window->popups; child; child = child->sibling)
+            {
+                if (child->stale && !child->closing)
+                {
+                    /* EINVAL without a superseding configure is a protocol error. */
+                    errno = EINVAL;
+                    return 1;
+                }
+            }
             gui_key key;
             if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key))
             {
