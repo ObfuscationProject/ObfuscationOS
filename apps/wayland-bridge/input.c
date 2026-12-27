@@ -9,13 +9,69 @@
 struct comp_surface* comp_surface_at(struct comp_server* server, int x, int y, int* sx, int* sy)
 {
     struct comp_surface* root = peer_of(server)->pointer_root;
-    struct comp_surface* hit = root ? comp_tree_at(root, x, y) : NULL;
-    if (hit)
+    if (!root || !root->xdg || !root->xdg->native.window)
     {
-        *sx = x - hit->x;
-        *sy = y - hit->y;
+        return NULL;
     }
-    return hit;
+    struct bridge_window* window = root->xdg->native.window;
+    int px = x - window->accepted_x, py = y - window->accepted_y;
+    if (px < 0 || py < 0 || px >= window->picture.native.displayed_width
+        || py >= window->picture.native.displayed_height)
+    {
+        return NULL;
+    }
+    struct comp_surface* hit;
+    wl_list_for_each_reverse(hit, &window->hits, hit_link)
+    {
+        *sx = x - hit->hit_x;
+        *sy = y - hit->hit_y;
+        if (*sx >= 0 && *sy >= 0 && *sx < hit->hit_width && *sy < hit->hit_height
+            && pixman_region32_contains_point(&hit->hit_input, *sx, *sy, NULL))
+        {
+            return hit;
+        }
+    }
+    return NULL;
+}
+
+static void capture(struct bridge_window* window, struct comp_surface* surface)
+{
+    struct comp_subsurface* sub;
+    wl_list_for_each(sub, &surface->children, link) if (!sub->above && sub->surface->mapped)
+        capture(window, sub->surface);
+    surface->hit_x = surface->x;
+    surface->hit_y = surface->y;
+    surface->hit_width = surface->width;
+    surface->hit_height = surface->height;
+    if (!pixman_region32_copy(&surface->hit_input, &surface->input))
+    {
+        wl_resource_post_no_memory(surface->resource);
+    }
+    wl_list_insert(window->hits.prev, &surface->hit_link);
+    wl_list_for_each(sub, &surface->children, link) if (sub->above && sub->surface->mapped)
+        capture(window, sub->surface);
+}
+
+void bridge_accepted(struct bridge_window* window, uint32_t now)
+{
+    struct comp_surface* root = window->root;
+    struct bridge_peer* peer = peer_of(root->server);
+    while (!wl_list_empty(&window->hits))
+    {
+        struct wl_list* link = window->hits.next;
+        wl_list_remove(link);
+        wl_list_init(link);
+    }
+    capture(window, root);
+    int dx = window->picture.x - window->accepted_x, dy = window->picture.y - window->accepted_y;
+    window->accepted_x = window->picture.x;
+    window->accepted_y = window->picture.y;
+    if (peer->pointer_root == root)
+    {
+        peer->server.seat.pointer_x += wl_fixed_from_int(dx);
+        peer->server.seat.pointer_y += wl_fixed_from_int(dy);
+        comp_seat_pointer_update(&peer->server, now);
+    }
 }
 
 void comp_cursor_changed(struct comp_server* server)
@@ -48,6 +104,8 @@ static void release_pointer(struct bridge_peer* peer)
 
 void bridge_forget(struct comp_surface* surface)
 {
+    wl_list_remove(&surface->hit_link);
+    wl_list_init(&surface->hit_link);
     struct bridge_peer* peer = peer_of(surface->server);
     struct comp_seat* seat = &peer->server.seat;
     if (peer->pointer_root == surface || seat->pointer_focus == surface)
@@ -155,10 +213,10 @@ static void point(struct bridge_peer* peer, struct comp_surface* root, int x, in
         }
         peer->pointer_root = root;
     }
-    struct picture* picture = &root->xdg->native.window->picture;
+    struct bridge_window* window = root->xdg->native.window;
     struct comp_seat* seat = &peer->server.seat;
-    seat->pointer_x = wl_fixed_from_int(x + picture->x);
-    seat->pointer_y = wl_fixed_from_int(y + picture->y);
+    seat->pointer_x = wl_fixed_from_int(x + window->accepted_x);
+    seat->pointer_y = wl_fixed_from_int(y + window->accepted_y);
     comp_seat_pointer_update(&peer->server, ms);
 }
 

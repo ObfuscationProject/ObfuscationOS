@@ -955,6 +955,8 @@ static void input_test(struct wl_buffer* buffer)
     commit(pointer_child, buffer, 0, 0);
     wl_surface_commit(root);
     exchange();
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+    exchange();
     unsigned before = buttons;
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 1, 2, 2);
     exchange();
@@ -1263,6 +1265,18 @@ int main(int argc, char** argv)
     random_commits(pool, buffer, memory);
     input_test(buffer);
     popup_test(buffer);
+    struct comp_surface* accepted = wl_container_of(peer->session.stack.next, accepted, stack_link);
+    struct bridge_window* window = accepted->xdg->native.window;
+    window->picture.native.waiting = 1;
+    xdg_surface_set_window_geometry(xdg, 2, 1, 6, 5);
+    wl_surface_commit(root);
+    exchange();
+    event(OK_WINDOW_EVENT_POINTER, 1, 0, 2, 2, 1, 0);
+    assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 3 && window->picture.x == 2);
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, 1, 0, window->picture.native.busy[0], 0, 0, 0);
+    exchange();
+    assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 4);
     xdg_surface_set_window_geometry(xdg, 0, 0, 12, 10);
     wl_surface_commit(root);
     exchange();

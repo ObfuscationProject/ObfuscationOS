@@ -58,7 +58,8 @@ struct bridge_window
 {
     struct picture picture;
     struct comp_surface* root;
-    struct wl_list presenting;
+    struct wl_list presenting, hits;
+    int accepted_x, accepted_y;
     struct ok_window_set attributes;
 };
 
@@ -73,6 +74,7 @@ void bridge_refund(struct bridge_peer* peer, size_t size);
 int clipboard_timeout(struct bridge_peer* peer, uint32_t now);
 void clipboard_refresh(struct bridge_peer* peer);
 void clipboard_finish(struct bridge_peer* peer);
+void bridge_accepted(struct bridge_window* window, uint32_t now);
 void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event);
 int bridge_init(struct bridge* bridge, const char* xkb_root);
 void bridge_finish(struct bridge* bridge);

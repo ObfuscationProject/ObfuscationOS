@@ -300,6 +300,7 @@ static void open_role(struct comp_surface* root)
     role->window = window;
     window->root = root;
     wl_list_init(&window->presenting);
+    wl_list_init(&window->hits);
     wl_list_insert(peer->session.stack.prev, &root->stack_link);
 }
 
@@ -400,6 +401,12 @@ void comp_surface_unmap(struct comp_surface* surface)
     comp_seat_surface_gone(surface->server, surface);
     wl_list_remove(&surface->stack_link);
     wl_list_init(&surface->stack_link);
+    while (!wl_list_empty(&window->hits))
+    {
+        struct wl_list* link = window->hits.next;
+        wl_list_remove(link);
+        wl_list_init(link);
+    }
     finish_callbacks(&window->presenting, 0, 0);
     picture_finish(&window->picture);
     if (window->picture.native.window)
@@ -719,6 +726,7 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         if (result)
         {
             callbacks(root, &window->presenting);
+            bridge_accepted(window, now);
         }
         int delay = gui_native_timeout(&picture->native, now);
         if (delay >= 0 && (timeout < 0 || delay < timeout))

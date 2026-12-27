@@ -1115,6 +1115,8 @@ static void surface_resource_destroyed(struct wl_resource* resource)
     comp_seat_surface_gone(server, surface);
     set_pending_buffer(surface, NULL);
 #ifdef OK_WAYLAND_BRIDGE
+    wl_list_remove(&surface->hit_link);
+    pixman_region32_fini(&surface->hit_input);
     apply_through(surface, UINT64_MAX, 1);
 #endif
     destroy_callbacks(&surface->pending_frames);
@@ -1168,6 +1170,8 @@ static void compositor_create_surface(struct wl_client* client, struct wl_resour
     wl_list_init(&surface->frames);
     wl_list_init(&surface->children);
 #ifdef OK_WAYLAND_BRIDGE
+    wl_list_init(&surface->hit_link);
+    pixman_region32_init(&surface->hit_input);
     wl_list_init(&surface->commits);
     wl_list_init(&surface->pending_order);
     wl_list_insert(&surface->pending_order, &surface->parent_plane);
