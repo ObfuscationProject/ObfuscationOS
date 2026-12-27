@@ -7,10 +7,14 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import qemu_desktop as desktop
+import test_desktop_workflow as workflow
+import test_input_burst as burst
 from test_display_input import MMIO, RAMFB
 
 ARCHES = ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc")
@@ -35,6 +39,46 @@ class QemuDesktopTests(unittest.TestCase):
                 if arch in MMIO:  # the kernel's console takes the lowest-addressed keyboard, the last one here
                     self.assertLess(command.index(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"),
                                     command.index("virtio-keyboard-device"))
+
+    def test_cpu_count(self):
+        for arch in ARCHES:
+            default = self.command(arch)
+            self.assertEqual(default, self.command(arch, cpus=1))
+            self.assertEqual(default.count("-smp"), int(arch == "ppc"))
+        for arch in ("x86_64", "aarch64", "rv64"):
+            for cpus in (2, 4):
+                args = SimpleNamespace(arch=arch, qemu=Path("/q"), kernel=Path("/k.bin"),
+                                       size="640x480", smp=cpus, memory=None)
+                guest = workflow.Guest.__new__(workflow.Guest)
+                guest.mouse, guest.offset = arch != "rv64", workflow.timedelta()
+                with patch.object(workflow.socket, "socketpair", return_value=(Mock(), Mock())):
+                    machine, _ = guest.machine(args, Path("/d"), Path("/qmp"))
+                for command in (self.command(arch, cpus=cpus), machine):
+                    self.assertEqual(command.count("-smp"), 1)
+                    self.assertEqual(command[command.index("-smp") + 1], str(cpus))
+        for count in (0, 17, True):
+            with self.assertRaises(ValueError):
+                self.command("x86_64", cpus=count)
+
+    def test_burst_passes_the_cpu_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "disk").touch()
+            args = ["test_input_burst", "--arch", "rv64", "--qemu", "/q", "--kernel", "/k",
+                    "--rootfs", str(root / "disk"), "--out", str(root / "run"), "--smp", "4"]
+            with patch.object(sys, "argv", args), patch.object(burst.subprocess, "Popen", side_effect=OSError) as launch:
+                with self.assertRaises(OSError):
+                    burst.main()
+            command = launch.call_args.args[0]
+            self.assertEqual(command[command.index("-smp") + 1], "4")
+
+    def test_smp_requires_a_matching_boot_report(self):
+        report = b"OK_SMP scope=hardware cpus=4 online=4 ap_start=sipi ipi=pass\r\n"
+        self.assertEqual(desktop.check_smp(report, "x86_64", 4)["online"], "4")
+        for serial in (b"", report.replace(b"online=4", b"online=1"), report.replace(b"pass", b"fail"),
+                       b"OK_SMP scope=hardware cpus=4 online=1 ap_start=unsupported ipi=none reason=up"):
+            with self.assertRaises(RuntimeError):
+                desktop.check_smp(serial, "x86_64", 4)
 
     def test_options(self):
         for arch in ARCHES:
@@ -70,7 +114,8 @@ class QemuDesktopTests(unittest.TestCase):
                 return subprocess.run([sys.executable, "-B", str(ROOT / "scripts/qemu_desktop.py"), "--arch", "x86_64",
                                        "--qemu", str(work / qemu), "--kernel", str(work / "kernel.bin"), "--rootfs",
                                        str(work / "image"), "--disk", str(disk), *extra], capture_output=True, text=True)
-            printed = run("--print")
+            printed = run("--print", "--smp", "2")
+            self.assertIn("-smp 2", printed.stdout)
             self.assertEqual((printed.returncode, disk.exists()), (0, False), printed.stderr)
             first = run()
             self.assertEqual(first.returncode, 0, first.stderr)

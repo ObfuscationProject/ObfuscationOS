@@ -32,6 +32,7 @@ import subprocess
 import tempfile
 import time
 
+from qemu_desktop import check_smp
 from test_display_input import Qmp, client_view, guest_command
 
 LETTERS = "abcdefghijklmnopqrstuvwxyz"
@@ -49,6 +50,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
                                                           "loongarch64", "mips", "mips64", "ppc"))
+    parser.add_argument("--smp", type=int, default=1, help="Number of guest CPUs (default 1)")
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
     parser.add_argument("--rootfs", required=True, type=Path)
@@ -62,14 +64,14 @@ def main() -> int:
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
     serial = bytearray()
-    result: dict = {"architecture": args.arch, "scope": "hardware (QEMU emulated devices)", "status": "running",
+    result: dict = {"architecture": args.arch, "cpus": args.smp, "scope": "hardware (QEMU emulated devices)", "status": "running",
                     "events": args.events, "busy_us": args.busy_us, "read_events": args.read_events}
     with tempfile.TemporaryDirectory(prefix="ok-burst-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
         qmp_path = Path(directory) / "qmp.sock"
         command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
-                                args.native_profile)
+                                args.native_profile, cpus=args.smp)
         result["command"] = command
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         deadline = time.monotonic() + args.timeout
@@ -94,6 +96,8 @@ def main() -> int:
         try:
             qmp = Qmp(qmp_path, deadline)
             until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial, "the shell")
+            if args.smp > 1:
+                result["smp"] = check_smp(serial, args.arch, args.smp)
             start = len(serial)
             process.stdin.write(f"seatprobe --input-burst={args.events} --input-busy-us={args.busy_us} "
                                 f"--input-read-events={args.read_events} --input-wait-ms=60000 --no-revoke\n".encode())
