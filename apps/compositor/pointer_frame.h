@@ -16,6 +16,24 @@
 
 #define COMP_FRAME_BUTTONS 8
 
+/* Only the first device down and the last one up change the merged seat. */
+struct comp_pressed
+{
+    uint8_t owners[768]; /* one bit per input device, indexed by evdev code */
+};
+
+static inline int comp_pressed_change(struct comp_pressed* pressed, unsigned device, uint32_t code, int32_t value)
+{
+    if (device >= 8 || code >= sizeof(pressed->owners) || value == 2)
+    {
+        return 0;
+    }
+    uint8_t bit = (uint8_t)(1u << device);
+    uint8_t before = pressed->owners[code];
+    pressed->owners[code] = (uint8_t)(value ? before | bit : before & ~bit);
+    return (before == 0) != (pressed->owners[code] == 0);
+}
+
 /* An absolute axis (OK_INPUT_IOC_GET_AXIS); minimum >= maximum: none. */
 struct comp_abs_axis
 {

@@ -405,6 +405,7 @@ void comp_seat_reset_input(struct comp_server* server)
     memset(seat->keys_down, 0, sizeof(seat->keys_down));
     memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
     update_modifiers(seat);
+    memset(&seat->pressed, 0, sizeof(seat->pressed));
     seat->buttons_down = 0;
     seat->button_grab = 0;
     memset(seat->pending, 0, sizeof(seat->pending));
@@ -691,8 +692,9 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
 }
 
 /* Applies a device's frame: position, relative motion, buttons, wheel. */
-static void pointer_frame(struct comp_server* server, struct comp_pointer_frame* pending, uint32_t time_ms)
+static void pointer_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
 {
+    struct comp_pointer_frame* pending = &server->seat.pending[device];
     struct comp_seat* seat = &server->seat;
     const struct comp_pointer_frame frame = *pending;
     memset(pending, 0, sizeof(*pending));
@@ -707,7 +709,10 @@ static void pointer_frame(struct comp_server* server, struct comp_pointer_frame*
     }
     for (unsigned index = 0; index < frame.buttons; ++index)
     {
-        pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+        if (comp_pressed_change(&seat->pressed, device, frame.button[index].code, frame.button[index].value))
+        {
+            pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+        }
     }
     if (frame.wheel)
     {
@@ -738,7 +743,10 @@ void comp_seat_input(
     {
         if (code < COMP_BTN_MISC || code >= 0x160u)
         {
-            comp_seat_key(server, time_ms, code, value);
+            if (comp_pressed_change(&server->seat.pressed, device, code, value))
+            {
+                comp_seat_key(server, time_ms, code, value);
+            }
             return;
         }
         /* A digitizer's contact is the primary button; its tool codes (pen,
@@ -753,7 +761,7 @@ void comp_seat_input(
         }
         if (!comp_frame_button(pending, code, value))
         {
-            pointer_frame(server, pending, time_ms);
+            pointer_frame(server, device, time_ms);
             comp_frame_button(pending, code, value);
         }
     }
@@ -784,7 +792,7 @@ void comp_seat_input(
     }
     else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
     {
-        pointer_frame(server, pending, time_ms);
+        pointer_frame(server, device, time_ms);
     }
 }
 

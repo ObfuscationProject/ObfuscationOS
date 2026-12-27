@@ -16,10 +16,10 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v3"};
+inline constexpr std::string_view host_interface{"os.usb.host.v4"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v2"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v3"};
 
 constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 inline constexpr ok::usize max_devices = 4;
@@ -61,13 +61,15 @@ class Host
 {
 public:
     // Only service replaces devices. Indices are sparse in [0, max_devices).
-    virtual void service() = 0;
+    // would_block while busy. Otherwise returns the last class request's
+    // result (success if idle) and allows one new submission.
+    virtual ok::Status service() = 0;
     // Retire a device whose class setup failed.
     virtual void discard(ok::usize index) = 0;
     [[nodiscard]] virtual ok::usize device_count() const = 0;
     [[nodiscard]] virtual const DeviceInfo* device(ok::usize index) const = 0;
-    // A control transfer on the device's default endpoint; `data` is the data
-    // stage (direction from request_type bit 7), empty for none.
+    // Both submissions complete through service(). The class driver keeps
+    // the control data span valid until then (bit 7 selects IN).
     virtual ok::Status control(ok::usize index, const Setup& setup, std::span<ok::u8> data) = 0;
     // Configures the selected interrupt IN endpoint and keeps transfers queued.
     virtual ok::Status start_interrupt(ok::usize index) = 0;

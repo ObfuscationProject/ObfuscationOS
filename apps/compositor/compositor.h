@@ -291,6 +291,7 @@ struct comp_seat
     struct comp_surface* pointer_focus;
     wl_fixed_t pointer_x, pointer_y;                     /* output coordinates */
     struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
+    struct comp_pressed pressed;
     uint32_t buttons_down;
     int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
     uint32_t last_button_serial;

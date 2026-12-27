@@ -1,6 +1,7 @@
 // Exercise the driver's real rings through a hosted MMIO model. The HID
 // module is linked separately, so give the host descriptor its own name.
 #include <ok/display/seat.hpp>
+#include "apps/compositor/pointer_frame.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -11,6 +12,8 @@
 #undef ok_native_module_descriptor
 
 extern "C" ok::NativeModuleDescriptor ok_native_module_descriptor;
+
+extern "C" int run_seatprobe(const ok_input_device_info*, const ok_input_event*, int);
 
 namespace
 {
@@ -75,12 +78,14 @@ struct Controller
 {
     static constexpr uptr base = 0x1000, op = base + 0x40, first_port = op + 0x400, bells = 0x3000;
     static constexpr u32 power = 1u << 9;
-    static inline u32 state[6]{}, running{}, event_index{}, cycle{1};
-    static inline Peripheral kind[6]{};
+    static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
+    static inline Peripheral kind[256]{};
     static inline Consumer commands{memory_.command.trbs};
     static inline Slot slots[5]{};
     static inline u32 allocated{}, disabled{}, cancelled{}, posted{}, fail{}, delay{};
     static inline Trb deferred{};
+    static inline u32 accesses{}, submissions{}, descriptors{}, dequeue{};
+    static inline bool hold_reset{}, hold_control{}, hold_descriptor{}, unsupported{}, refuse_descriptor{};
     static inline bool unplug_control{}, change_during_reset{}, bad_length{}, bad_packet{};
 
     static void event(u64 parameter, u32 status, u32 control)
@@ -111,14 +116,15 @@ struct Controller
 
     static u32 read32(uptr address)
     {
+        ++accesses;
         switch (address)
         {
             case base + 4:
-                return (5u << 24) | 4;
+                return (ports << 24) | 4;
             case base + 0x14:
                 return bells - base;
             case base + 0x18:
-                return 0x1000;
+                return 0x3000;
             case op:
                 return running;
             case op + 4:
@@ -130,17 +136,27 @@ struct Controller
 
     static void write32(uptr address, u32 value)
     {
-        if (address == op)
+        ++accesses;
+        if (address == 0x4038)
+        {
+            dequeue = (value - static_cast<u32>(dma(memory_.events))) / sizeof(Trb);
+        }
+        else if (address == op)
         {
             running = value & 1;
         }
-        else if (address >= first_port && address < first_port + 80)
+        else if (address >= first_port && address < first_port + 16 * ports)
         {
             const auto port = static_cast<u8>(1 + (address - first_port) / 16);
             CHECK((value & (power | enabled)) == power);
             state[port] &= ~(value & changes);
             if (value & reset)
             {
+                ++submissions;
+                if (hold_reset)
+                {
+                    return;
+                }
                 CHECK(!(state[port] & (reset_change | connection_change)));
                 if (change_during_reset)
                 {
@@ -154,14 +170,16 @@ struct Controller
         }
         else if (address == bells)
         {
+            ++submissions;
             command();
         }
-        else if (address > bells)
+        else if (address > bells && address <= bells + 16)
         {
             const auto slot = static_cast<u8>((address - bells) / 4);
             CHECK(slot && slot <= 4 && slots[slot].active);
             if (value == 1)
             {
+                ++submissions;
                 transfer(slot);
             }
             else
@@ -251,7 +269,8 @@ struct Controller
     {
         auto& slot = slots[id];
         const auto device = kind[slot.port];
-        const auto setup = little(slot.control.take(trb_setup)->parameter);
+        const auto* request = slot.control.take(trb_setup);
+        const auto setup = little(request->parameter);
         const auto length = setup >> 48;
         if (length)
         {
@@ -283,7 +302,12 @@ struct Controller
                     break;
                 default:
                     CHECK(device == tablet && length == sizeof(pointer_descriptor));
+                    ++descriptors;
                     std::memcpy(bytes, pointer_descriptor, length);
+                    if (unsupported)
+                    {
+                        bytes[3] = 0;
+                    }
             }
         }
         auto* status = slot.control.take(trb_status);
@@ -293,7 +317,21 @@ struct Controller
             change(slot.port, empty);
             return;
         }
-        event(dma(status), 1u << 24, (id << 24) | (1u << 16) | (trb_transfer_event << 10));
+        const bool descriptor = (setup & 0xffffffff) == 0x22000681;
+        const u32 control = (id << 24) | (1u << 16) | (trb_transfer_event << 10);
+        if (hold_control || (descriptor && hold_descriptor))
+        {
+            CHECK(!deferred.parameter);
+            deferred = {dma(status), 1u << 24, control};
+            hold_control = hold_descriptor = false;
+            return;
+        }
+        if (descriptor && refuse_descriptor)
+        {
+            event(dma(request), 6u << 24, control);
+            return;
+        }
+        event(dma(status), 1u << 24, control);
     }
 
     static void report(u8 port, std::initializer_list<u8> bytes)
@@ -323,9 +361,30 @@ using Model = Controller;
 Xhci<Model> controller;
 display::InputRecord records[32]{};
 
+usize once(usize index = 0, usize limit = 32)
+{
+    const auto start = ticks;
+    Model::accesses = Model::submissions = 0;
+    const auto count = inputs[index]->poll({records, limit});
+    CHECK(Model::submissions <= 1);
+    CHECK(ticks - start <= 2'000'000);
+    CHECK(Model::accesses <= 56 + 13 + 4); // Service, report reads and resumed transfers.
+    return count;
+}
+
+void settle(usize index = 0)
+{
+    // Four devices can each need reset, six host requests and three HID requests.
+    for (usize pass = 0; pass < 64; ++pass)
+    {
+        CHECK(!once(index, 0));
+    }
+}
+
 usize poll(usize index = 0, usize limit = 32)
 {
-    return inputs[index]->poll({records, limit});
+    settle(index);
+    return once(index, limit);
 }
 
 void expect(usize index, u16 type, u16 code, i32 value)
@@ -420,6 +479,7 @@ void open_reader()
     }
     CHECK(seat.acquire(1, [](auto) { return false; }));
     Model::change(3, keyboard);
+    settle();
     CHECK(!seat.service(ticks));
     ok_input_event batch[8]{};
     Model::report(3, {5, 0, 4, 0, 0, 0, 0, 0});
@@ -431,6 +491,7 @@ void open_reader()
     CHECK(seat.read_input(1, 0, ticks, batch).status().code() == StatusCode::would_block);
     Model::change(5, keyboard, false);
     ticks += 20'000'000;
+    settle();
     CHECK(!seat.service(ticks));
     Model::report(5, {0, 0, 42, 0, 0, 0, 0, 0});
     CHECK(!seat.service(ticks));
@@ -439,6 +500,7 @@ void open_reader()
     Model::change(5, empty);
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 2);
     CHECK(seat.input_count() == 3 && seat.release(1));
+    settle();
     check_empty();
 }
 
@@ -451,7 +513,8 @@ void failures()
     check_empty();
     Model::change_during_reset = true;
     Model::change(1, keyboard);
-    CHECK(!poll());
+    CHECK(!once());
+    CHECK(!once());
     check_empty();
     CHECK(!poll(1) && controller.device(0)->product == mouse);
     Model::change(1, empty);
@@ -480,12 +543,15 @@ void failures()
     Model::delay = trb_enable_slot;
     Model::change(1, keyboard);
     CHECK(!poll() && !controller.device_count());
+    ticks += timeout_ns;
+    CHECK(!once() && !controller.device_count());
     Model::resume();
     ticks += timeout_ns;
     CHECK(!poll() && controller.device_count() == 1);
     Model::delay = trb_disable_slot;
     Model::change(1, mouse);
     CHECK(!poll() && !controller.device_count() && memory_.dcbaa[1]);
+    ticks += timeout_ns;
     CHECK(!poll() && memory_.dcbaa[1]);
     Model::resume();
     CHECK(!poll() && controller.device(0)->product == mouse);
@@ -494,6 +560,191 @@ void failures()
     CHECK(!poll() && memory_.dcbaa[1]);
     ticks += timeout_ns;
     CHECK(!poll());
+    check_empty();
+}
+
+void tablet_retry()
+{
+    for (bool timeout : {true, false})
+    {
+        const auto reads = Model::descriptors;
+        Model::hold_descriptor = timeout;
+        Model::refuse_descriptor = !timeout;
+        Model::change(1, tablet);
+        settle();
+        CHECK(Model::descriptors == reads + 1);
+        if (timeout)
+        {
+            CHECK(Model::deferred.parameter && controller.device_count() == 1);
+            ticks += timeout_ns;
+            CHECK(!once() && !controller.device_count() && memory_.dcbaa[1]);
+            Model::resume(); // A late status cannot make the failed device live again.
+            settle();
+        }
+        check_empty();
+        Model::refuse_descriptor = false;
+        ticks += timeout_ns;
+        settle();
+        CHECK(Model::descriptors == reads + 2);
+        Model::report(1, {100, 0});
+        CHECK(once(2) == 3);
+        expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, 32767);
+        Model::change(1, empty);
+        settle();
+        check_empty();
+    }
+
+    Model::unsupported = true;
+    const auto reads = Model::descriptors;
+    Model::change(1, tablet);
+    settle();
+    ticks += 2 * timeout_ns;
+    settle();
+    CHECK(controller.device_count() == 1 && Model::descriptors == reads + 1);
+    Model::unsupported = false;
+    Model::change(1, empty);
+    settle();
+    check_empty();
+}
+
+void nonblocking()
+{
+    const auto start = Model::dequeue;
+    for (usize i = 0; i < 40; ++i)
+    {
+        Model::event(0, 1u << 24, trb_port_change << 10);
+    }
+    CHECK(!once() && Model::dequeue == (start + 16) % event_ring_size);
+    settle();
+    CHECK(Model::dequeue == Model::event_index);
+
+    Model::change(2, mouse);
+    settle();
+    Model::hold_reset = true;
+    Model::change(1, keyboard);
+    CHECK(!once() && Model::submissions == 1);
+    CHECK(!once() && !Model::submissions);
+    Model::report(2, {0, 3, 0});
+    CHECK(once(1) == 2 && !Model::submissions);
+    ticks += timeout_ns;
+    CHECK(!once() && controller.device_count() == 1);
+    Model::hold_reset = false;
+    Model::hold_control = true;
+    ticks += timeout_ns;
+    settle();
+    CHECK(Model::deferred.parameter && controller.device_count() == 1);
+    Model::report(2, {0, 4, 0});
+    CHECK(once(1) == 2 && !Model::submissions);
+    Model::resume();
+    settle();
+    CHECK(controller.device_count() == 2);
+
+    Model::delay = trb_disable_slot;
+    Model::change(1, empty);
+    CHECK(!once() && Model::deferred.parameter);
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        Model::report(2, {0, 5, 0});
+        CHECK(once(1) == 2 && !Model::submissions);
+        ticks += timeout_ns;
+    }
+    Model::resume();
+    Model::change(2, empty);
+    settle();
+    check_empty();
+}
+
+void full_queues()
+{
+    Model::change(1, mouse);
+    Model::change(2, keyboard);
+    settle(2);
+    Model::report(1, {1, 0, 0});
+    Model::report(2, {2, 0, 4, 0, 0, 0, 0, 0});
+    CHECK(once(1) == 2 && once() == 3);
+    // Only the tablet polls. Neither source sends anything after release.
+    const auto posted = Model::posted;
+    for (int i = 0; i < 11; ++i)
+    {
+        Model::report(1, {1, static_cast<u8>(i + 1), 0});
+        Model::report(2, {2, 0, 4, 0, 0, 0, 0, 0});
+        CHECK(!once(2));
+    }
+    Model::report(1, {0, 0, 0});
+    Model::report(2, {0, 0, 5, 0, 0, 0, 0, 0});
+    CHECK(!once(2));
+    CHECK(Model::posted == posted + 16);
+    const auto count = once(1);
+    CHECK(count == 24);
+    for (usize i = 0; i < 11; ++i)
+    {
+        expect(2 * i, OK_INPUT_TYPE_REL, OK_INPUT_REL_X, static_cast<i32>(i + 1));
+    }
+    expect(count - 2, OK_INPUT_TYPE_KEY, OK_INPUT_BTN_LEFT, 0);
+    CHECK(once() == 4);
+    expect(0, OK_INPUT_TYPE_KEY, 42, 0);
+    expect(1, OK_INPUT_TYPE_KEY, 30, 0);
+    expect(2, OK_INPUT_TYPE_KEY, 48, 1);
+    CHECK(Model::posted == posted + 24);
+    Model::report(1, {0, 7, 0});
+    CHECK(once(1) == 2);
+    expect(0, OK_INPUT_TYPE_REL, OK_INPUT_REL_X, 7);
+    Model::change(1, empty);
+    Model::change(2, empty);
+    CHECK(poll() == 2);
+    check_empty();
+}
+
+void lease_change()
+{
+    Model::change(1, mouse);
+    Model::change(2, keyboard);
+    settle();
+    Model::report(1, {1, 0, 0});
+    Model::report(2, {0, 0, 4, 0, 0, 0, 0, 0});
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    CHECK(!seat.input_readable(1, 0) && !seat.input_readable(1, 1));
+    comp_pressed pressed{};
+    CHECK(comp_pressed_change(&pressed, 3, OK_INPUT_BTN_LEFT, 1));
+    CHECK(comp_pressed_change(&pressed, 4, OK_INPUT_KEY_A, 1));
+    Model::change(1, empty);
+    Model::change(2, empty);
+    CHECK(!seat.service(ticks));
+    for (u32 index : {0u, 1u})
+    {
+        ok_input_event batch[4]{};
+        CHECK(seat.read_input(1, index, ticks, batch).value() == 2);
+        const auto code = index ? OK_INPUT_BTN_LEFT : OK_INPUT_KEY_A;
+        CHECK(batch[0].code == code && batch[0].value == 0);
+        CHECK(!comp_pressed_change(&pressed, index, code, batch[0].value));
+        CHECK(!comp_pressed_change(&pressed, index, code, 1));
+        CHECK(!comp_pressed_change(&pressed, index, code, 0));
+        CHECK(comp_pressed_change(&pressed, index ? 3 : 4, code, 0));
+    }
+    CHECK(seat.release(1));
+    settle();
+    check_empty();
+}
+
+void reserved_nodes()
+{
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    ok_input_device_info info[3]{};
+    for (u32 index = 0; index < 3; ++index)
+    {
+        info[index] = seat.input_info(index).value();
+    }
+    CHECK(run_seatprobe(info, nullptr, 0));
+    Model::change(1, mouse);
+    settle();
+    Model::report(1, {0, 8, 0});
+    ok_input_event batch[4]{};
+    CHECK(seat.read_input(1, 1, ticks, batch).value() == 2);
+    CHECK(run_seatprobe(info, batch, 0));
+    CHECK(run_seatprobe(info, batch, 1));
+    Model::change(1, empty);
+    settle();
+    CHECK(seat.release(1));
     check_empty();
 }
 
@@ -583,6 +834,7 @@ int main(int argc, char**)
     CHECK(ok_native_module_descriptor.init(context));
     if (argc > 1)
     {
+        Model::ports = 255;
         Model::change(1, tablet);
         Model::change(2, mouse);
     }
@@ -592,6 +844,14 @@ int main(int argc, char**)
     {
         CHECK(!inputs[0] && inputs[1] && inputs[2]);
         CHECK(inputs[2]->axis(0).value().maximum == 100);
+        for (usize i = 3; i <= Model::ports; ++i)
+        {
+            Model::state[i] = Model::power | connection_change;
+        }
+        CHECK(!once(1) && Model::accesses <= 2 + 16 + 1);
+        CHECK(!(Model::state[8] & connection_change) && (Model::state[9] & connection_change));
+        settle(1);
+        CHECK(!(Model::state[255] & connection_change));
         const auto posted = Model::posted;
         Model::change(2, keyboard);
         CHECK(!poll(1) && Model::posted == posted);
@@ -608,6 +868,11 @@ int main(int argc, char**)
         reconnect();
         open_reader();
         failures();
+        tablet_retry();
+        nonblocking();
+        full_queues();
+        lease_change();
+        reserved_nodes();
         reuse();
     }
     std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);

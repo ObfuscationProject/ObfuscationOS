@@ -17,8 +17,8 @@ into `distro_image` or the fixture images.
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v3` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v2`; `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v4` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v3`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -217,7 +217,7 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v3` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v4` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
@@ -233,10 +233,34 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 Polling any USB input node services the shared xHCI host, including when
 all its ports were empty at boot. Seat0 polls on lease acquisition, during
 service while a lease is held and on reads. With no lease, changes wait for
-the next poll. The host drains Port Status Change events even during command
-and control waits and scans PORTSC outside the event loop. A periodic scan
-(10 ms while polled) covers missed notifications. A latched connection
-change retires the old attachment even if the port already reads connected.
+the next poll. Boot alone drives setup synchronously. At runtime the host
+and HID share one outstanding setup or retirement request. Each service
+call submits at most one port reset, command or EP0 transfer and returns
+without waiting. A later call checks for completion or the one-second
+deadline. A port event requests a scan, as does the 10 ms timer. Scans
+resume at the next port. A latched connection change retires the old
+attachment even if the port already reads connected.
+
+One runtime HID service call, including the host, has the following upper
+bounds. They count work under the kernel lock, independent of device latency.
+
+- At most 56 32-bit xHCI register accesses. Up to 16 events cost at most
+  one port read and one interrupt doorbell each, plus two writes for the
+  event dequeue pointer. Four live ports can be checked. A scan reads and
+  acknowledges at most eight ports, with at most one recheck and one
+  submission. A class submission after a scan uses the same two-access
+  allowance. Advancing an outstanding request skips the scan. There are
+  at most two monotonic clock samples.
+- Interrupt completions queue buffer indices without copying payloads.
+  Class setup copies at most one 256-byte descriptor or eight slot words.
+  A descriptor request clears at most 256 bytes before DMA.
+  Addressing can clear two 2,112-byte contexts and one 512-byte ring.
+  A setup step writes at most four new TRBs in addition to interrupt
+  replenishment and ring links.
+- The enclosing input poll can then make 13 more port reads and four
+  replenishment writes (73 accesses total), copy up to twelve 64-byte
+  reports and return at most 128 eight-byte input records, limited by the
+  caller's span. A kernel seat pass can call several input polls.
 
 The host supports four configured root devices, one interrupt IN endpoint
 per device and no downstream hubs. Its indices are sparse. Each successful
@@ -246,7 +270,16 @@ completion on the single event ring fences outstanding transfers before the
 host clears the context pointer and reuses the slot, address and DMA memory.
 A failed disable keeps the storage reserved for retry. A timed-out command
 blocks new commands until its completion arrives. A controller that never
-completes it needs recovery outside this driver.
+completes it needs recovery outside this driver. A timed-out control
+transfer retires its device before EP0 can be used again. A failed tablet
+report descriptor read triggers retirement and retry even without another
+port change. A successfully read but unsupported layout stays unbound.
+
+Each active interrupt endpoint has four posted buffers and eight spares.
+As reports arrive the driver posts spares and keeps the completed buffers
+in order. When the spares run out, reposting waits for HID to drain reports.
+All four outstanding transfers still have space, including releases. This
+preserves completed reports but cannot prevent loss inside a peripheral.
 
 HID serves the first keyboard, mouse and absolute pointer, one of each.
 Another device of the same kind can take over. Each published logical node
@@ -258,14 +291,22 @@ followed by SYN_REPORT. Already queued seat events remain readable. An open
 descriptor stays valid and can read a replacement of the same kind. An empty
 node behaves like an idle input device. Tablet axes retain their boot ranges
 (0..32767 if initially absent), with new reports scaled to those ranges
-because the compositor caches them at open. The keyboard and relative motion
-probe skips absolute devices. The tablet guest test exercises absolute input.
+because the compositor caches them at open. The compositor tracks presses
+per input node and ignores unmatched releases after a lease change.
+
+`seatprobe` skips absolute devices and polls all keyboards and relative
+pointers together under `--input-wait-ms`, including the first event. Only
+`--blocking-virtio-keyboard` requests a preliminary blocking read on the
+harness-driven `virtio-input0` keyboard. The tablet guest test exercises
+absolute input.
 
 `xmake -b usb-hotplug-test` or `tests/tools/test_usb_hotplug.py` with
 `OK_TEST_KERNEL_SDK` runs the hosted MMIO, ring and seat model. It checks
 transfer cancellation, connection changes during setup, rapid replacement,
-sparse slot reuse, delayed and failed commands, an ongoing seat lease and
-1,024 cycles beside a live mouse. It does not exercise guest file descriptors.
+sparse slot reuse, delayed resets, commands and control transfers, descriptor
+retry, service budgets, full queues, lease transitions, the compositor's
+press tracking and 1,024 cycles beside a live mouse. It drives the real
+`seatprobe` input loop with simulated file operations.
 
 #### Kernel contract needed for physical node removal
 
@@ -321,10 +362,10 @@ ECAM or memory window on those boards (aarch64 maps only the low 256 MiB of
 platform MMIO) and the distribution's drivers there use virtio-mmio; that
 needs a kernel mapping change first.
 
-`scripts/test_display_input.py` runs `seatprobe` on the serial shell and
-requires, per profile: the client presenting on every expected display with
-`present=pass vblank=pass event=pass blocking_read=pass poll=pass`, the
-switch of virtio-gpu0 to 800x600 (`mode_set=pass`), the isolation line (a
+`scripts/test_display_input.py` runs `seatprobe --blocking-virtio-keyboard` on
+the serial shell. For each profile it checks presentation on every expected
+display with `present=pass vblank=pass event=pass blocking_read=pass poll=pass`,
+the switch of virtio-gpu0 to 800x600 (`mode_set=pass`), the isolation line (a
 child without the lease is refused the lease, presenting and the parent's
 buffer, and sees POLLERR), a QMP screendump of each display showing the
 pattern's four quadrant colours at the expected size, KEY_A (30) read with a

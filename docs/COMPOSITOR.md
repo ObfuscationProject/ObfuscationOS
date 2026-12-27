@@ -143,6 +143,11 @@ Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at
 install, and they are not staged) and sent to every keyboard as a memfd.
+The seat records which devices hold each key or button. The first press
+and last release reach the merged seat. Suspension clears ownership, so a
+release from a device whose press was discarded during lease acquisition
+cannot release another keyboard's modifier or end another pointer's drag.
+
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
 ABS_X and ABS_Y axes, read with `OK_INPUT_IOC_GET_AXIS` when the device is

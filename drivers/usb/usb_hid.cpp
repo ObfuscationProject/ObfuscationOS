@@ -1,4 +1,4 @@
-// Native module "usb-hid". The boot glue binds os.usb.class-driver.v2 to
+// Native module "usb-hid". The boot glue binds os.usb.class-driver.v3 to
 // the xHCI host. Seat nodes persist so polling can find the next device
 // even when the last one is gone. Each attachment selects boot protocol
 // for keyboards and mice or reads the absolute pointer report layout.
@@ -28,7 +28,7 @@ constexpr u16 modifier_keys[8] = {29, 42, 56, 125, 97, 54, 100, 126};
 
 struct Queue
 {
-    static constexpr usize capacity = 128; // Eight reports of a tablet at most 9 records each fit.
+    static constexpr usize capacity = 128; // Twelve tablet reports fit at nine records each.
     display::InputRecord records[capacity]{};
     usize head{0}, count{0};
 
@@ -378,7 +378,22 @@ public:
             return Status::busy("usb-hid is already bound");
         }
         host_ = &host;
-        discover(available_inputs);
+        auto remaining = available_inputs;
+        for (usize index = 0; index < usb::max_devices && remaining; ++index)
+        {
+            if (!discover(index, true))
+            {
+                continue;
+            }
+            while (step_ != Step::idle)
+            {
+                const auto status = host_->service();
+                if (status.code() != StatusCode::would_block && advance(status))
+                {
+                    --remaining;
+                }
+            }
+        }
         // Reserve spare nodes only after the devices present at boot.
         for (bool attached : {true, false})
         {
@@ -410,13 +425,24 @@ public:
 
     void service()
     {
-        host_->service();
+        const auto status = host_->service();
+        for (auto& device : devices)
+        {
+            device.check_connection();
+        }
+        if (status.code() == StatusCode::would_block)
+        {
+            return;
+        }
+        if (step_ != Step::idle)
+        {
+            advance(status);
+            return;
+        }
         for (usize index = 0; index < usb::max_devices; ++index)
         {
-            const auto* info = host_->device(index);
-            if (seen_[index] != (info ? info->generation : 0))
+            if (discover(index, false))
             {
-                discover();
                 break;
             }
         }
@@ -425,92 +451,119 @@ public:
     NativeModuleContext* context_{nullptr};
 
 private:
-    void discover(usize boot_slots = 0)
+    enum class Step : u8
     {
-        for (auto& device : devices)
-        {
-            device.check_connection();
-        }
-        for (usize index = 0; index < usb::max_devices; ++index)
-        {
-            const auto* info = host_->device(index);
-            seen_[index] = info ? info->generation : 0;
-            if (!info || info->interface_class != 3 || !info->endpoint)
-            {
-                continue;
-            }
-            Kind kind;
-            usb::hid::PointerReport layout{};
-            if (info->interface_subclass == 1 && info->interface_protocol == 1)
-            {
-                kind = Kind::keyboard;
-            }
-            else if (info->interface_subclass == 1 && info->interface_protocol == 2)
-            {
-                kind = Kind::mouse;
-            }
-            else if (
-                info->interface_subclass != 1 && !devices[static_cast<usize>(Kind::tablet)].attached()
-                && absolute_pointer(*host_, index, *info, layout)
-            )
-            {
-                kind = Kind::tablet;
-            }
-            else
-            {
-                continue;
-            }
-            const auto slot = static_cast<usize>(kind);
-            auto& device = devices[slot];
-            if (device.attached() || (!published_[slot] && !boot_slots))
-            {
-                continue;
-            }
-            // SET_PROTOCOL(boot), then optional SET_IDLE(0) for non-mice.
-            if (kind != Kind::tablet && !host_->control(index, {0x21, 0x0b, 0, info->interface_number}, {}))
-            {
-                host_->discard(index);
-                continue;
-            }
-            if (kind != Kind::mouse)
-            {
-                static_cast<void>(host_->control(index, {0x21, 0x0a, 0, info->interface_number}, {}));
-            }
-            if (!host_->start_interrupt(index))
-            {
-                host_->discard(index);
-                continue;
-            }
-            device.attach(*host_, index, layout);
-            if (boot_slots)
-            {
-                --boot_slots;
-            }
-        }
-    }
+        idle,
+        protocol,
+        descriptor,
+        set_idle,
+        interrupt
+    };
 
-    // Reads the interface's report descriptor. A device that refuses it or
-    // describes no absolute pointer is left alone.
-    static bool absolute_pointer(
-        usb::Host& host,
-        usize index,
-        const usb::DeviceInfo& info,
-        usb::hid::PointerReport& layout
-    )
+    bool discover(usize index, bool boot)
     {
-        u8 bytes[256]; // The host's control buffer size.
-        if (!info.report_descriptor_length || info.report_descriptor_length > sizeof(bytes))
+        const auto* info = host_->device(index);
+        if (!info || info->generation == seen_[index] || info->interface_class != 3 || !info->endpoint)
         {
             return false;
         }
-        const std::span<u8> descriptor{bytes, info.report_descriptor_length};
-        if (!host.control(index, {0x81, 6, 0x2200, info.interface_number}, descriptor))
+        if (info->interface_subclass == 1 && info->interface_protocol == 1)
+        {
+            kind_ = Kind::keyboard;
+        }
+        else if (info->interface_subclass == 1 && info->interface_protocol == 2)
+        {
+            kind_ = Kind::mouse;
+        }
+        else if (
+            info->interface_subclass != 1 && info->report_descriptor_length
+            && info->report_descriptor_length <= sizeof(bytes_)
+        )
+        {
+            kind_ = Kind::tablet;
+        }
+        else
         {
             return false;
         }
-        return usb::hid::parse_pointer(descriptor, layout);
+        const auto slot = static_cast<usize>(kind_);
+        if (devices[slot].attached() || (!boot && !published_[slot]))
+        {
+            return false;
+        }
+        // Leave duplicates eligible for takeover when their node is free.
+        seen_[index] = info->generation;
+        index_ = index;
+        layout_ = {};
+        if (kind_ == Kind::tablet)
+        {
+            submit(
+                Step::descriptor,
+                host_->control(
+                    index,
+                    {0x81, 6, 0x2200, info->interface_number},
+                    {bytes_, info->report_descriptor_length}
+                )
+            );
+        }
+        else
+        {
+            submit(Step::protocol, host_->control(index, {0x21, 0x0b, 0, info->interface_number}, {}));
+        }
+        return true;
     }
 
+    void submit(Step step, Status status)
+    {
+        if (!status)
+        {
+            host_->discard(index_);
+            step_ = Step::idle;
+            return;
+        }
+        step_ = step;
+    }
+
+    bool advance(Status status)
+    {
+        const auto step = step_;
+        step_ = Step::idle;
+        const auto* info = host_->device(index_);
+        if (!info || info->generation != seen_[index_])
+        {
+            return false;
+        }
+        // SET_IDLE is optional. A timed-out EP0 has already been retired.
+        if (!status && step != Step::set_idle)
+        {
+            host_->discard(index_);
+            return false;
+        }
+        if (step == Step::interrupt)
+        {
+            devices[static_cast<usize>(kind_)].attach(*host_, index_, layout_);
+            return true;
+        }
+        if (step == Step::descriptor && !usb::hid::parse_pointer({bytes_, info->report_descriptor_length}, layout_))
+        {
+            return false;
+        }
+        if (step != Step::set_idle && kind_ != Kind::mouse)
+        {
+            submit(Step::set_idle, host_->control(index_, {0x21, 0x0a, 0, info->interface_number}, {}));
+        }
+        else
+        {
+            submit(Step::interrupt, host_->start_interrupt(index_));
+        }
+        return false;
+    }
+
+    Step step_{Step::idle};
+    Kind kind_{Kind::keyboard};
+    usize index_{0};
+    u8 bytes_[256]{};
+    usb::hid::PointerReport layout_{};
     usb::Host* host_{nullptr};
     u64 seen_[usb::max_devices]{};
     bool published_[kinds]{};
