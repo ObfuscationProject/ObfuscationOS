@@ -19,7 +19,7 @@
 #include <ok/uapi/input.h>
 #include "../virtio/dma_queue.hpp"
 #include "../virtio/transport.hpp"
-#include "loss.h"
+#include "loss.hpp"
 #include "virtio_input_queue.hpp"
 
 namespace
@@ -148,7 +148,7 @@ public:
         staging_.discard();
         static_cast<void>(harvest());
         staging_.discard();
-        reported_ = staging_.dropped();
+        loss_.clear(staging_.dropped());
         return Status::success();
     }
 
@@ -174,17 +174,17 @@ public:
             attach_interrupt();
         }
         const QueueLock::Guard guard(lock_);
-        usize count = 0;
+        if (loss_.reported != staging_.dropped())
+        {
+            // A full staging ring contains only records from before the loss.
+            staging_.count_drop(staging_.size());
+            staging_.discard();
+        }
+        usize count = loss_.emit(staging_.dropped(), out);
         os::drivers::input_detail::Staged event{};
         while (count < out.size() && staging_.pop(event))
         {
             out[count++] = {event.type, event.code, event.value};
-            if (reported_ != staging_.dropped())
-            {
-                // The first free slot follows the last event before the loss.
-                reported_ = staging_.dropped();
-                staging_.push({OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<i32>(reported_)});
-            }
         }
         return count;
     }
@@ -304,7 +304,8 @@ private:
     vio::DmaQueue<Queue> queue_{};
     u16 available_{0}, used_{0};
     os::drivers::input_detail::Staging<staging_capacity> staging_{};
-    u32 capabilities_{0}, reported_{0};
+    u32 capabilities_{0};
+    os::drivers::input_detail::Loss loss_{};
     display::InputAxis axes_[max_axes]{};
     interrupt::PlatformLine line_{};
     bool interrupt_attempted_{false}, interrupt_bound_{false};

@@ -156,12 +156,13 @@ int main()
         vio::TestInput::send(30);
         interrupt::handler(interrupt::device, {});
     }
-    for (unsigned n = 0; n < 4; ++n)
+    assert(input.poll(records) == 5);
+    assert(records[0].type == OK_INPUT_TYPE_SYN && records[0].code == 3 && records[0].value == 260);
+    assert(records[1].code == 29 && records[2].code == 97 && records[3].code == 56 && records[4].code == 100);
+    for (unsigned i = 1; i <= 4; ++i)
     {
-        assert(input.poll(records) == 64 && records[63].code == 30);
+        assert(records[i].type == OK_INPUT_TYPE_KEY && !records[i].value);
     }
-    assert(input.poll(records) == 1);
-    assert(records[0].type == OK_INPUT_TYPE_SYN && records[0].code == 3 && records[0].value == 4);
     assert(!input.poll(records));
     assert(input.reset() && !charges);
     assert(input.initialize(context, 0) && input.activate());

@@ -112,9 +112,9 @@ public:
         return dropped_.load(std::memory_order_relaxed);
     }
 
-    void count_drop()
+    void count_drop(u32 count = 1)
     {
-        dropped_.store(dropped_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        dropped_.store(dropped_.load(std::memory_order_relaxed) + count, std::memory_order_relaxed);
     }
 
 private:

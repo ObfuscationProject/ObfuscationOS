@@ -21,7 +21,7 @@
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
-#include "loss.h"
+#include "loss.hpp"
 
 namespace
 {
@@ -140,27 +140,22 @@ struct Ring
     static constexpr usize capacity = 64;
     display::InputRecord records[capacity]{};
     usize head{0}, count{0};
-    u32 dropped{0}, reported{0};
+    u32 dropped{0};
+    os::drivers::input_detail::Loss loss{};
 
     void push(display::InputRecord record)
     {
         if (count == capacity)
         {
-            head = (head + 1) % capacity;
-            --count;
-            ++dropped;
+            dropped += count;
+            head = count = 0;
         }
         records[(head + count++) % capacity] = record;
     }
 
     usize pop(std::span<display::InputRecord> out)
     {
-        usize moved = 0;
-        if (!out.empty() && reported != dropped)
-        {
-            reported = dropped;
-            out[moved++] = {OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<i32>(reported)};
-        }
+        usize moved = loss.emit(dropped, out);
         while (moved < out.size() && count)
         {
             out[moved++] = records[head];
@@ -173,7 +168,7 @@ struct Ring
     void clear()
     {
         head = count = 0;
-        reported = dropped;
+        loss.clear(dropped);
     }
 };
 
@@ -399,6 +394,8 @@ private:
         const u8 header = packet_[0];
         if (header & 0xc0)
         {
+            pointer.dropped += pointer.count + 1;
+            pointer.head = pointer.count = 0;
             return; // Overflow.
         }
         const i32 dx = (header & 0x10) ? static_cast<i32>(packet_[1]) - 256 : packet_[1];

@@ -195,8 +195,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   ring through poll(). The driver rechecks completions after enabling
   notifications. The same device lock excludes the interrupt handler while
   acquisition discards old completions and staged input. An event that finds
-  the staging ring full is dropped and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
-  test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
+  the staging ring full is dropped and counted; the buffer is still reposted
+  (`virtio_input_queue.hpp`, hosted test
+  `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration
   space (`VIRTIO_INPUT_CFG_ABS_INFO`), which user space reads with
   `OK_INPUT_IOC_GET_AXIS`.
@@ -215,10 +216,12 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 
   Both PS/2 and virtio-input report staging loss in the input stream as
   SYN_DROPPED (type 0, code 3). Its value is the cumulative driver drop
-  count for the device. PS/2 reports before the retained suffix and virtio
-  after the retained prefix. The burst probe reports the last observed
-  `driver_dropped` alongside seat0's `dropped`. A seat overflow can itself
-  discard a marker. Neither counter measures events lost inside hardware.
+  count for the device, including discarded backlog. Both discard staged
+  records preceding the loss and follow the marker with releases of both
+  Ctrl and Alt keys so the kernel rescue chord forgets its modifiers.
+  The burst probe reports the last observed `driver_dropped` alongside
+  seat0's `dropped`. A seat overflow can discard a marker. Neither counter
+  measures events lost inside hardware.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
