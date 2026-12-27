@@ -377,8 +377,17 @@ Status stop()
     return result;
 }
 
+Status virtio_input_shutdown(ModuleShutdownPhase phase)
+{
+    return phase == ModuleShutdownPhase::stop ? stop() : Status{};
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, virtio_input_shutdown); !status)
+    {
+        return status;
+    }
     return vio::start_module(context, [&] { return start(context); }, stop);
 }
 

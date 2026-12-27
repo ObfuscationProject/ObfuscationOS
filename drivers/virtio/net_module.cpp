@@ -72,8 +72,21 @@ private:
 
 Ethernet ethernet;
 
+Status net_shutdown(ModuleShutdownPhase phase)
+{
+    if (phase == ModuleShutdownPhase::stop && ethernet.active())
+    {
+        return Status::busy("Virtio network still active");
+    }
+    return ethernet.shutdown_preflight();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, net_shutdown); !status)
+    {
+        return status;
+    }
     return native_module_publish_device(
         context,
         ModuleDeviceClass::network,

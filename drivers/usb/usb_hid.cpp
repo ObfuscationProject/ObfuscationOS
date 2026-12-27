@@ -52,6 +52,7 @@ enum class Kind : u8
     tablet
 };
 
+bool hid_stopped{};
 void service_host();
 u64 host_generation();
 
@@ -176,6 +177,10 @@ public:
 
     usize poll(std::span<display::InputRecord> out) override
     {
+        if (hid_stopped)
+        {
+            return 0;
+        }
         service_host();
         // Leave room for eight modifier changes, six releases, six presses and SYN.
         constexpr usize max_records = 8 + 6 + 6 + 1;
@@ -795,8 +800,21 @@ void service_host()
 
 NativeModuleContext module_context{};
 
+Status usb_hid_shutdown(ModuleShutdownPhase phase)
+{
+    if (phase == ModuleShutdownPhase::stop)
+    {
+        hid_stopped = true;
+    }
+    return {};
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, usb_hid_shutdown); !status)
+    {
+        return status;
+    }
     module_context = context;
     hid.context_ = &module_context;
     return native_module_publish_device(

@@ -506,8 +506,17 @@ Status start(NativeModuleContext& context)
     );
 }
 
+Status virtio_gpu_shutdown(ModuleShutdownPhase phase)
+{
+    return phase == ModuleShutdownPhase::stop ? gpu.reset() : Status{};
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, virtio_gpu_shutdown); !status)
+    {
+        return status;
+    }
     return vio::start_module(context, [&] { return start(context); }, [] { return gpu.reset(); });
 }
 

@@ -4,6 +4,7 @@
 #include "apps/compositor/pointer_frame.h"
 #include "drivers/input/loss.h"
 #include "inactive_pci.hpp"
+#include "module_shutdown_model.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -122,6 +123,7 @@ struct Controller
 {
     static constexpr uptr base = 0x1000, op = base + 0x40, first_port = op + 0x400, bells = 0x3000;
     static constexpr u32 power = 1u << 9;
+    static inline bool ignore_halt{};
     static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
     static inline Peripheral kind[256]{};
     // As QEMU's, a keyboard or tablet keeps reports that found no transfer, or
@@ -207,7 +209,10 @@ struct Controller
         }
         else if (address == op)
         {
-            running = value & 1;
+            if (!ignore_halt)
+            {
+                running = value & 1;
+            }
             if (value & 2)
             {
                 event_index = dequeue = 0;
@@ -1789,7 +1794,7 @@ Status native_module_publish_device(
 int main(int argc, char** argv)
 {
     NativeModuleContext context{};
-    CHECK(ok_native_module_descriptor.init(context));
+    CHECK(ok_native_module_descriptor.init(context) && shutdown_callback);
     if (argc > 1 && std::string_view(argv[1]) != "limited")
     {
         boot(argv[1]);
@@ -1859,5 +1864,13 @@ int main(int argc, char** argv)
         native_loss();
 #endif
     }
+    CHECK(shutdown_callback(ModuleShutdownPhase::capability));
+    CHECK(shutdown_callback(ModuleShutdownPhase::preflight) && Model::running);
+    CHECK(shutdown_callback(ModuleShutdownPhase::stop));
+    CHECK(!once(1) && !Model::accesses);
+    Model::ignore_halt = true;
+    CHECK(!controller.shutdown() && Model::running);
+    Model::ignore_halt = false;
+    CHECK(controller.shutdown() && !Model::running);
     std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);
 }

@@ -481,8 +481,22 @@ Ps2Device mouse{true};
 constexpr std::string_view keyboard_name{"ps2-keyboard0"};
 constexpr std::string_view mouse_name{"ps2-mouse0"};
 
+Status ps2_shutdown(ModuleShutdownPhase phase)
+{
+    if (phase == ModuleShutdownPhase::stop)
+    {
+        mouse.deactivate();
+        return keyboard.deactivate();
+    }
+    return {};
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, ps2_shutdown); !status)
+    {
+        return status;
+    }
     if (auto status = controller.probe(); !status)
     {
         return status;

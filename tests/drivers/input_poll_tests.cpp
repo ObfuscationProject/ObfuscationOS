@@ -1,5 +1,7 @@
+#include "inactive_pci.hpp"
 // A zero poll lets seat0 stop discarding input from before acquisition.
 #include "../../drivers/input/virtio_input.cpp"
+#include "module_shutdown_model.hpp"
 
 #include <cassert>
 
@@ -7,6 +9,14 @@
 #define exit ps2_exit
 #define ok_native_module_descriptor ps2_descriptor
 #include "../../drivers/input/ps2.cpp"
+#undef ok_native_module_descriptor
+#undef exit
+#undef init
+
+#define init ramfb_init
+#define exit ramfb_exit
+#define ok_native_module_descriptor ramfb_descriptor
+#include "../../drivers/display/ramfb.cpp"
 #undef ok_native_module_descriptor
 #undef exit
 #undef init
@@ -114,6 +124,15 @@ int main()
         [&]() -> u8 { return bytes++ == 129 ? 30 : 8; }
     );
     assert(controller.keyboard.pop(records) == 2 && records[0].code == 30);
+    assert(ps2_shutdown(ModuleShutdownPhase::preflight) && controller.users_ == 1);
+    assert(ps2_shutdown(ModuleShutdownPhase::stop) && !controller.users_);
     assert(keyboard.deactivate() && keyboard.deactivate());
+#endif
+#if !defined(OS_RAMFB_ABSENT)
+    ramfb.dma_.control = bswap32(dma_write);
+    assert(!ramfb_shutdown(ModuleShutdownPhase::preflight));
+    assert(!ramfb.activate() && ramfb.dma_.control == bswap32(dma_write));
+    ramfb.dma_.control = 0;
+    assert(ramfb_shutdown(ModuleShutdownPhase::stop));
 #endif
 }

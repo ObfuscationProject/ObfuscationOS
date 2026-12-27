@@ -3,6 +3,7 @@
 #include "drivers/virtio/net.cpp"
 #include "drivers/virtio/net_module.cpp"
 #include "inactive_pci.hpp"
+#include "module_shutdown_model.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -141,7 +142,12 @@ int main()
     }
     // A reset failure leaves the inactive link owning both rings.
     ok::NativeModuleContext context{};
+    check(init(context).ok() && ok::shutdown_callback);
+    check(ok::shutdown_callback(ok::ModuleShutdownPhase::capability).ok());
+    check(ok::shutdown_callback(ok::ModuleShutdownPhase::preflight).ok());
+    check(ok::shutdown_callback(ok::ModuleShutdownPhase::stop).ok());
     os::drivers::owner = &device;
+    check(!ok::shutdown_callback(ok::ModuleShutdownPhase::preflight));
     check(!exit(context) && !ok::withdrawals);
     os::drivers::owner = nullptr;
     check(exit(context) && ok::withdrawals == 1);

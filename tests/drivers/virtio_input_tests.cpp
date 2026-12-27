@@ -2,6 +2,7 @@
 #include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../../drivers/virtio/transport.hpp"
+#include "module_shutdown_model.hpp"
 
 #include <cassert>
 
@@ -207,7 +208,7 @@ int main()
     vio::claimed = 0;
 
     NativeModuleContext context{};
-    assert(!init(context));
+    assert(!init(context) && shutdown_callback);
     assert(vio::kicks == 3 && vio::pinned);
     assert(vio::resets[0] == 3 && vio::resets[1] > 3 && vio::resets[2] == 3 && !vio::resets[3]);
 }

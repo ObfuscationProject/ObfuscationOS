@@ -1,5 +1,6 @@
 // Run both module entry points against a failing publication and probe.
 #include <ok/core/module_services.hpp>
+#include "module_shutdown_model.hpp"
 
 #include <cassert>
 #undef OK_NATIVE_MODULE
@@ -132,6 +133,10 @@ int main()
     NativeModuleContext context{};
     for (auto load : {block_init, rng_init})
     {
+        refuse_registration = true;
+        stopped = 0;
+        assert(load(context).code() == StatusCode::busy && !stopped);
+        refuse_registration = false;
         for (bool fail : {false, true})
         {
             broken_probe = fail;
@@ -139,7 +144,8 @@ int main()
             {
                 stuck = timeout;
                 stopped = 0;
-                assert(!load(context));
+                shutdown_callback = nullptr;
+                assert(!load(context) && shutdown_callback);
                 assert(stopped == 1 && pinned == stuck);
             }
         }

@@ -3,6 +3,7 @@
 #include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../../drivers/virtio/transport.hpp"
+#include "module_shutdown_model.hpp"
 
 #include <cassert>
 #include <cstring>
@@ -165,9 +166,11 @@ int main()
             vio::no_memory = scenario == Failure::allocation;
             if (scenario == Failure::unload)
             {
-                assert(init(context) && !vio::pinned);
+                assert(init(context) && !vio::pinned && shutdown_callback);
+                assert(shutdown_callback(ModuleShutdownPhase::capability));
+                assert(shutdown_callback(ModuleShutdownPhase::preflight) && !vio::resetting);
                 vio::delay = 100;
-                assert(!exit(context) && !vio::withdrawn);
+                assert(!shutdown_callback(ModuleShutdownPhase::stop) && !vio::withdrawn);
                 vio::delay = vio::reset_reads + 2;
                 assert(exit(context) && vio::withdrawn == 1);
             }

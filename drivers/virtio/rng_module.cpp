@@ -35,8 +35,21 @@ public:
 
 Entropy entropy;
 
+Status rng_shutdown(ModuleShutdownPhase phase)
+{
+    if (!entropy.source_)
+    {
+        return Status::unsupported("missing Virtio entropy owner");
+    }
+    return phase == ModuleShutdownPhase::stop ? entropy.stop_shutdown() : entropy.preflight_shutdown();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, rng_shutdown); !status)
+    {
+        return status;
+    }
     return os::drivers::virtio::start_module(
         context,
         [&]() -> Status

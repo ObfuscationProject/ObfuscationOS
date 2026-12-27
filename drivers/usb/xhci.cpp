@@ -230,6 +230,26 @@ public:
         }
     }
 
+    Status shutdown()
+    {
+        if (!base_)
+        {
+            return {};
+        }
+        halt();
+        if (!wait(
+                [&]
+                {
+                    const u32 status = read32(operational_ + 4);
+                    return status != ~u32{} && (status & 1) != 0;
+                }
+            ))
+        {
+            return Status::io_error("xHCI halt was not acknowledged");
+        }
+        return {};
+    }
+
     Status service() override
     {
         process_events();
@@ -472,18 +492,14 @@ private:
         {
             return false;
         }
-        for (;;)
-        {
-            if (predicate())
-            {
-                return true;
-            }
-            auto now = arch::monotonic_nanoseconds();
-            if (!now || now.value() - start.value() > timeout_ns)
-            {
-                return predicate();
-            }
-        }
+        return os::drivers::detail::poll_until(
+                   {"xHCI clock regressed", "xHCI command timed out"},
+                   predicate,
+                   [] { return arch::monotonic_nanoseconds(); },
+                   start.value(),
+                   timeout_ns
+        )
+            .ok();
     }
 
     // --- Rings ---
@@ -1218,8 +1234,17 @@ Status start(const NativeModuleContext& context, Xhci<Io>& host, Pci& pci)
 
 Xhci<Registers> host;
 
+Status xhci_shutdown(ModuleShutdownPhase phase)
+{
+    return phase == ModuleShutdownPhase::stop ? host.shutdown() : Status{};
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, xhci_shutdown); !status)
+    {
+        return status;
+    }
     os::drivers::pci::Function pci{};
     if (auto status = pci.find_class(0x0c, 0x03, 0x30, 0); !status)
     {

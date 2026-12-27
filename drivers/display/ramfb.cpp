@@ -192,11 +192,27 @@ public:
         return framebuffer_;
     }
 
+    Status check_dma() const
+    {
+#if !defined(OS_RAMFB_ABSENT)
+        const u32 control = bswap32(dma_.control);
+        if (control && !(control & dma_error))
+        {
+            return Status::busy("fw_cfg DMA still pending");
+        }
+#endif
+        return {};
+    }
+
     Status activate() override
     {
 #if defined(OS_RAMFB_ABSENT)
         return Status::no_device("no ramfb");
 #else
+        if (auto status = check_dma(); !status)
+        {
+            return status;
+        }
         dma_.control = bswap32((u32{selector_} << 16) | dma_select | dma_write);
         dma_.length = bswap32(config_bytes);
         dma_.address = bswap64(reinterpret_cast<uptr>(&config_));
@@ -240,8 +256,17 @@ private:
 RamFb ramfb;
 constexpr std::string_view device_name{"ramfb0"};
 
+Status ramfb_shutdown(ModuleShutdownPhase)
+{
+    return ramfb.check_dma();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, ramfb_shutdown); !status)
+    {
+        return status;
+    }
     if (auto status = ramfb.initialize(); !status)
     {
         return status;

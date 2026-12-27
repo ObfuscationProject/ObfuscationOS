@@ -711,11 +711,18 @@ python3 scripts/test_module_files.py --arch x86_64 --qemu $TC/bin/qemu-system-x8
 
 ## Shutdown
 
-The clean-shutdown paths ask the published drivers: the storage owner checks
-that the journalled root's device is the published `virtio-blk0` before its
-preflight and reset; the entropy preflight and stop go through the published
-`EntropyDriver` and require it to own the source POSIX holds; the network
-preflight runs only when `virtio-net` was acquired.
+Every ordinary boot driver registers a shutdown callback during init.
+The loader refuses a defunct owner or a live module without a callback.
+Capability checks and preflight leave running devices alone. After commit
+the kernel stops playback and the distribution stops network and entropy
+producers before the loader stops modules in reverse order. HID stops
+polling before xHCI waits for a confirmed halt. PS/2 returns its loan,
+Virtio input and GPU reset, and ramfb refuses outstanding firmware DMA.
+
+The storage owner checks that the journalled root uses the published
+`virtio-blk0`. The module leaves the disk available until storage seals
+the root and resets the device. The entropy preflight and stop require
+the published `EntropyDriver` to own the source POSIX holds.
 
 A link a socket started (`SystemGuiRuntime::network_link`) no longer refuses
 a halt. `EthernetDriver::shutdown_preflight` (`os.driver.ethernet.v2`;

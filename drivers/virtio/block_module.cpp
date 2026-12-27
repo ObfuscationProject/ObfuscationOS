@@ -34,8 +34,18 @@ public:
 
 Block block;
 
+Status block_shutdown(ModuleShutdownPhase)
+{
+    // Storage still needs the disk until the final flush.
+    return block.device_ ? block.preflight_shutdown() : Status::unsupported("missing Virtio disk");
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, block_shutdown); !status)
+    {
+        return status;
+    }
     return os::drivers::virtio::start_module(
         context,
         [&]() -> Status
