@@ -213,6 +213,12 @@ or disappear only if that path is absent in the other generation. Rename
 private helpers before changing the public command set. The same rule
 applies to rollback, since shells can run during the switch.
 
+From the selected root through usr/pkg/bin and the generation's files
+directory, every enclosing directory must be real, searchable by all and
+free of group and other write bits. Installation, verification and forward
+recovery check these chains. Verify also follows each public link to an
+executable regular file.
+
 On the product login image, native PID 1 waits for `pkg recover` before
 starting normal services. A missing or inaccessible `/bin/pkg` is reported.
 If the image carries package configuration (`/etc/pkg`) or state (`/var/pkg`),

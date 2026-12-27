@@ -389,17 +389,6 @@ static int clear_link(const char* path)
     return 0;
 }
 
-static int is_directory(const char* path)
-{
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0)
-    {
-        return 0;
-    }
-    close(fd);
-    return 1;
-}
-
 static int exists(const char* path)
 {
     char target[PATH_CAPACITY];
@@ -416,45 +405,54 @@ static int exists(const char* path)
     return 1;
 }
 
-static int make_directory(const char* path, unsigned mode)
+enum directory_action
 {
-    /* The full mode, sticky bit included, goes to mkdir: the kernel's
-     * Linux personality has no chmod on this path (EOPNOTSUPP). */
-    if (!mkdir(path, mode & 07777))
-    {
-        return 0;
-    }
-    if (errno == EEXIST && is_directory(path))
-    {
-        return 0;
-    }
-    return error("mkdir %s: %s", path, strerror(errno));
-}
+    REQUIRE,
+    ALLOW_MISSING,
+    CREATE
+};
 
-/* mkdir -p of ROOT + `relative` (absolute, no trailing slash). */
-static int make_directories(const char* relative)
+/* Check each parent before using it to resolve the next component. */
+static int directories(char* path, enum directory_action action)
 {
-    char path[PATH_CAPACITY];
-    if (rpath(path, "%s", relative))
+    for (size_t i = strlen(root);; ++i)
     {
-        return -1;
-    }
-    size_t start = strlen(root) + 1;
-    for (size_t i = start; path[i]; ++i)
-    {
-        if (path[i] != '/')
+        if (path[i] && path[i] != '/')
         {
             continue;
         }
-        path[i] = '\0';
-        int status = make_directory(path, 0755);
-        path[i] = '/';
-        if (status)
+        char end = path[i];
+        path[i] = 0;
+        const char* part = *path ? path : "/";
+        struct stat st;
+        if (lstat(part, &st))
         {
-            return -1;
+            if (errno == ENOENT && action == ALLOW_MISSING)
+            {
+                path[i] = end;
+                return 0;
+            }
+            if (errno != ENOENT || action != CREATE || mkdir(part, 0755))
+            {
+                return error("directory %s: %s", part, strerror(errno));
+            }
+        }
+        else if (!S_ISDIR(st.st_mode) || (st.st_mode & 0133) != 0111)
+        {
+            return error("invalid package directory %s", part);
+        }
+        path[i] = end;
+        if (!end)
+        {
+            return 0;
         }
     }
-    return make_directory(path, 0755);
+}
+
+static int make_directories(const char* relative)
+{
+    char path[PATH_CAPACITY];
+    return rpath(path, "%s", relative) || directories(path, CREATE);
 }
 
 /* Reserve the fallback flush inode before leaving any work for recovery. */
@@ -1225,7 +1223,8 @@ static int fetch(
 static int current_link(const char* name, const char* which, char* version, size_t capacity)
 {
     char path[PATH_CAPACITY];
-    if (rpath(path, "/var/pkg/store/%s/%s", name, which))
+    if (rpath(path, "/var/pkg/store/%s", name) || directories(path, ALLOW_MISSING)
+        || rpath(path, "/var/pkg/store/%s/%s", name, which))
     {
         return -1;
     }
@@ -1336,18 +1335,8 @@ static int check_command(const char* command)
 static int check_export_directory(void)
 {
     char path[PATH_CAPACITY];
-    /* Relative export links depend on this directory depth. */
-    static const char* const parents[] = {"/usr", "/usr/pkg", "/usr/pkg/bin"};
-    for (size_t i = 0; i < sizeof(parents) / sizeof(parents[0]); ++i)
-    {
-        struct stat st;
-        if (rpath(path, "%s", parents[i]) || (lstat(path, &st) ? errno != ENOENT : !S_ISDIR(st.st_mode)))
-        {
-            return error("invalid export directory %s", parents[i]);
-        }
-    }
     struct names entries;
-    if (snapshot(path, &entries))
+    if (rpath(path, "/usr/pkg/bin") || directories(path, ALLOW_MISSING) || snapshot(path, &entries))
     {
         return -1;
     }
@@ -1430,7 +1419,7 @@ static int add_exports(const struct okpkg_manifest* manifest)
 static int prune_exports(const char* name, const struct okpkg_manifest* keep)
 {
     char directory_path[PATH_CAPACITY];
-    if (rpath(directory_path, "/usr/pkg/bin"))
+    if (rpath(directory_path, "/usr/pkg/bin") || directories(directory_path, ALLOW_MISSING))
     {
         return -1;
     }
@@ -1521,15 +1510,14 @@ static int collect_garbage(const char* name)
     return status;
 }
 
-static int verify_tree(const struct okpkg_manifest* manifest, const char* base, size_t* checked);
+static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t* checked);
 
 static int verify_generation(const struct okpkg_manifest* manifest)
 {
-    char path[PATH_CAPACITY], base[PATH_CAPACITY];
-    struct stat st;
+    char base[PATH_CAPACITY];
     size_t checked = 0;
-    if (rpath(path, "/var/pkg/store/%s/%s", manifest->name, manifest->version) || lstat(path, &st)
-        || !S_ISDIR(st.st_mode) || join(base, path, "files") || verify_tree(manifest, base, &checked))
+    if (rpath(base, "/var/pkg/store/%s/%s/files", manifest->name, manifest->version)
+        || verify_tree(manifest, base, &checked))
     {
         return error("damaged generation %s %s", manifest->name, manifest->version);
     }
@@ -1731,8 +1719,8 @@ static int publish_previous(const struct transaction* t)
 static int finish_switch(const struct transaction* t)
 {
     if (load_installed(t->name, t->to, &manifest_old) || (!t->legacy && check_activation(&manifest_old))
-        || verify_generation(&manifest_old) || add_exports(&manifest_old) || publish_previous(t)
-        || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+        || verify_generation(&manifest_old) || check_export_conflicts(&manifest_old) || add_exports(&manifest_old)
+        || publish_previous(t) || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
     {
         return -1;
     }
@@ -2464,11 +2452,10 @@ static int check_children(const struct okpkg_manifest* manifest, const char* pat
 }
 
 /* Re-hash every installed entry against the stored manifest. */
-static int verify_tree(const struct okpkg_manifest* manifest, const char* base, size_t* checked)
+static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t* checked)
 {
     int bad = 0;
-    struct stat directory;
-    if (lstat(base, &directory) || !S_ISDIR(directory.st_mode) || check_children(manifest, base, ""))
+    if (directories(base, REQUIRE) || check_children(manifest, base, ""))
     {
         return 1;
     }
@@ -2540,8 +2527,9 @@ static int verify_one(const char* name, void* context)
         return -1;
     }
     size_t checked = 0;
-    int problems = check_activation(&manifest_old) || verify_tree(&manifest_old, base, &checked);
-    for (size_t i = 0; i < manifest_old.count; ++i)
+    int problems =
+        check_activation(&manifest_old) || check_export_directory() || verify_tree(&manifest_old, base, &checked);
+    for (size_t i = 0; !problems && i < manifest_old.count; ++i)
     {
         if (!manifest_old.entries[i].exported)
         {
@@ -2553,8 +2541,9 @@ static int verify_one(const char* name, void* context)
             return -1;
         }
         export_target(target, sizeof(target), name, manifest_old.entries[i].path + 4);
+        struct stat st;
         if (check_command(manifest_old.entries[i].path + 4) || read_link(path, link, sizeof(link))
-            || strcmp(link, target))
+            || strcmp(link, target) || stat(path, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & 0001))
         {
             error("export %s is wrong", path);
             ++problems;

@@ -480,6 +480,26 @@ class HostedPackages(unittest.TestCase):
         path.write_bytes(blob)
         self.assertIn("error", self.cli("package", path))
 
+    def test_searchable_command_chain(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        for relative in ("usr", "usr/pkg", "usr/pkg/bin", "var", "var/pkg", "var/pkg/store",
+                         "var/pkg/store/greet", "var/pkg/store/greet/1.0", "var/pkg/store/greet/1.0/files"):
+            directory = self.root / relative
+            for mode in (0o700, 0o777, 0o1777):
+                directory.chmod(mode)
+                self.run_pkg("verify", "greet", ok=False)
+                self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+                directory.chmod(0o755)
+        self.run_pkg("--fault", "flip", "upgrade", repo=self.repo2, ok=False)
+        directory = self.root / "usr/pkg/bin"
+        directory.rename(self.root / "redirected")
+        directory.symlink_to("../../redirected")
+        self.run_pkg("recover", ok=False)
+        directory.unlink()
+        (self.root / "redirected").rename(directory)
+        self.run_pkg("recover")
+        self.assert_consistent()
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 
