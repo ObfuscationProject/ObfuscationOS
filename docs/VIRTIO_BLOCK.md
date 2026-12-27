@@ -79,7 +79,8 @@ format a disk.
 
 One typed block IRQ binding owns the request gate. Requests on any CPU
 serialize the shared queue and bounce buffer with the shutdown health
-snapshot. PREPARE checks the original writable disk, FLUSH support, status,
+snapshot. PREPARE returns busy immediately if a block or entropy request
+owns its gate. Otherwise it checks the original writable disk, FLUSH support, status,
 capacity and errors. Only drained preflight requires idle queue indices.
 
 Block and RNG requests use a fresh completion per descriptor. The bottom

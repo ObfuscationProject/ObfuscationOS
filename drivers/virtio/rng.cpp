@@ -774,8 +774,7 @@ public:
 
     Status capability_shutdown()
     {
-        const RequestGate::Guard gate(irq_.request_gate());
-        return gate.status() ? capability_locked() : gate.status();
+        return detail::request_capability(irq_.request_gate(), [&] { return capability_locked(); });
     }
 
     Status preflight_shutdown()

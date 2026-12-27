@@ -60,6 +60,7 @@ ok::driver::BlockDevice* journal_device{};
 ok::driver::BlockGeometry journal_geometry{};
 std::optional<JournalRoot::Registry::Registration> journal_registration;
 bool journal_boot_complete{};
+bool journal_borrowed_children{};
 // The durable root and its device, for the clean seal. The root stays a
 // borrowed mount: the kernel's /dev beneath it is borrowed too, so the root
 // cannot be detached; the seal freezes it in place (later writes fail).
@@ -138,13 +139,14 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
     {
         return ok::Status::unsupported("clean shutdown requires the durable root and runtime mount");
     }
-    const auto state = root_filesystem.durable_report();
-    if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
-    {
-        return ok::Status::unsupported("durable root is not open for a clean seal");
-    }
+    // The boot snapshot identifies the writer. Its live report waits on the filesystem gate.
     if (final)
     {
+        const auto state = root_filesystem.durable_report();
+        if (state.profile != ok::fs::Ext4WriterProfile::durable || state.frozen)
+        {
+            return ok::Status::unsupported("durable root is not open for a clean seal");
+        }
         const auto geometry = durable_device->geometry();
         if (!geometry.writable || geometry.block_size != 512 || geometry.block_count != durable_geometry.block_count)
         {
@@ -161,6 +163,10 @@ ok::Status admit_durable_shutdown(ok::fs::VirtualFileSystem& vfs, bool final)
 
 ok::Status journal_owner(ok::fs::VirtualFileSystem& vfs)
 {
+    if (journal_borrowed_children)
+    {
+        return ok::Status::unsupported("borrowed children prevent journalled root detachment");
+    }
     if (!journal_constructed || !journal_registration || !qualified_geometry(journal_geometry) || !journal_boot_complete
         || journal_vfs != &vfs || !journal_device || !journal_attachment.valid() || !run_attachment.valid()
         || vfs.mode() != ok::fs::FileSystemMode::ext4_journaled)
@@ -373,6 +379,8 @@ ok::Status mount_runtime_directory(ok::fs::VirtualFileSystem& vfs)
         report("\n");
         return status;
     }
+    // Borrowed provider nodes cannot be released by owned-mount retirement.
+    journal_borrowed_children = journal_attachment.valid();
     report("OK_DEV source=kernel devices=null,zero,full,tty,console,ptmx,pts\n");
     // The kernel's CPU attributes (/sys/devices/system/cpu): cpuN/online
     // writes reach the CPU hotplug service; root only.

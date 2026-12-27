@@ -40,6 +40,21 @@ void count_device_wait(DeviceCompletion& completion)
 
 int main()
 {
+    {
+        interrupt::DeviceBinding::RequestGate gate;
+        const auto probe = [&]
+        {
+            assert(gate.owned_by_current_cpu());
+            return Status::fault();
+        };
+        assert(gate.enter());
+        {
+            smp::ScopedHostedCpu other(1);
+            assert(request_capability(gate, probe).code() == StatusCode::busy);
+        }
+        gate.leave();
+        assert(request_capability(gate, probe).code() == StatusCode::fault && !gate.held());
+    }
     u64 count = 0;
     auto healthy = [&]() -> Result<u64> { return ++count; };
     assert(poll_until(block_request, [] { return true; }, healthy, 0, 10));

@@ -88,11 +88,13 @@ void reset()
     journal_registration.emplace();
     raw_disk_published = false;
     storage_seam::capabilities = storage_seam::geometry_reads = storage_seam::inspections = 0;
+    journal_borrowed_children = false;
     journal_constructed = journal_boot_complete = true;
     durable_root = false;
     durable_vfs = nullptr;
     durable_device = nullptr;
     durable_boot_complete = false;
+    root_filesystem.reports = 0;
     root_filesystem.durable = root_filesystem.frozen = false;
     auto* common = ::new (journal_common_storage.data()) JournalRoot::CommonStorage{};
     ::new (journal_storage.data()) JournalRoot{*common};
@@ -612,6 +614,7 @@ void durable_controls(ok::SystemPowerAction action)
     assert(!storage_capability(vfs, action));
     transport_status = {};
     assert(storage_capability(vfs, action) && !storage_seam::geometry_reads && !transport_preflights);
+    assert(!root_filesystem.reports);
     durable_device = &other_disk;
     assert(!storage_capability(vfs, action));
     durable_device = &disk;
@@ -678,6 +681,12 @@ void durable_controls(ok::SystemPowerAction action)
 
 void live_controls(ok::SystemPowerAction action)
 {
+    reset();
+    run_attachment = {};
+    assert(mount_runtime_directory(vfs) && vfs.borrowed == 3);
+    assert(storage_capability(vfs, action).code() == ok::StatusCode::unsupported);
+    assert(!storage_preflight(vfs, action) && !storage_seam::capabilities && !storage_seam::preflights);
+    untouched();
     reset();
     storage_seam::active_reader = true;
     journal_registry.owner.in_flight = 1;

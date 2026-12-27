@@ -34,6 +34,19 @@ inline constexpr bool polling_selected = false;
 // registers a live device updates at once and keep their own short deadlines.
 inline constexpr ok::u64 request_deadline_ns = 120'000'000'000;
 
+// PREPARE shares PID 1's retirement deadline with service teardown.
+template <class Probe>
+ok::Status request_capability(ok::interrupt::DeviceBinding::RequestGate& gate, Probe probe)
+{
+    if (!gate.try_enter())
+    {
+        return ok::Status::busy("Virtio request in progress");
+    }
+    const auto result = probe();
+    gate.leave();
+    return result;
+}
+
 // What a failed wait reports, naming the device and the wait.
 struct WaitSubject
 {

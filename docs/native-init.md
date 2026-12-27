@@ -339,7 +339,7 @@ is presently x86_64. All thirteen complete M0-M12 milestone gates remain open.
 ## Native service quiescence
 
 `service-ctl state` reports the lifecycle phase independently of service status.
-`service-ctl quiesce` requires peer effective UID 0 and starts a fixed 18,000 ms
+`service-ctl quiesce` requires peer effective UID 0 and starts a fixed 34,000 ms
 retirement deadline. Repeated requests return the original start and deadline;
 activity and EINTR never extend it. New launches and restarts are rejected.
 PID1 withdraws readiness and uses dependency-first TERM/KILL and exact reap.
@@ -396,7 +396,7 @@ reply acknowledges the selected request only; it does not establish a clean
 halt or an observed reset. The private positive token never enters a reply.
 
 Both actions use one lifecycle. After PREPARE succeeds, PID1 uses the existing
-reverse dependency retirement and retains one original 18,000 ms deadline,
+reverse dependency retirement and retains one original 34,000 ms deadline,
 including child collection and descriptor closure. Same-action repeats retain
 the selected action, token, start and deadline. A different power request is
 busy and cannot replace the reservation. A prior service-only QUIESCE cannot
@@ -417,10 +417,11 @@ stages and their dependents count as abandoned. On failure the kernel
 reports `OK_SHUTDOWN clean=0 failed=...` and dispatches the requested
 action once. Software frame losses alone can coexist with a clean seal.
 
-Storage qualifies the original durable root or recovery `/target`, the
-owned journalled root, or the published raw recovery disk. Seal detaches
-`/run`, freezes the durable writer in place or detaches and freezes the
-journalled provider, and resets the original disk. Raw recovery requires
+Storage qualifies the original durable root or recovery `/target`, or the
+published raw recovery disk. PREPARE refuses the mounted-metadata root
+because borrowed children prevent detachment. A busy block or entropy gate
+also refuses admission without waiting. Seal detaches `/run`, freezes the
+durable writer in place and resets the original disk. Raw recovery requires
 a checked flush of dirty data before IRQ closure and refuses new dirt at
 seal. An archive root alone cannot qualify.
 

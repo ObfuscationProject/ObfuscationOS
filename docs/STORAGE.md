@@ -40,9 +40,9 @@ with debugfs so libext2fs rewrites the inode checksums, then `e2fsck -fn`
 checks the image. No Linux kernel is involved.
 
 The Linux-activated 1 KiB journalled image (`rootfs-ext4-journalled`, pinned
-Linux image) and its bounded mounted-metadata provider with the clean-seal
-shutdown remain a separate retained lane: build the distribution with
-`--journal_root=mounted-metadata` to route journalled disks to it.
+Linux image) uses the separate `--journal_root=mounted-metadata` lane.
+PREPARE refuses this layout because the borrowed `/dev`, `/sys` and
+`/proc` children prevent clean retirement of the owned root.
 
 Real Virtio disk transports cover all ten profiles: i386, x86_64, ARM32,
 AArch64, RV32, RV64, LoongArch, MIPS, MIPS64 and PPC. Malta uses its PCI host
@@ -93,7 +93,8 @@ clean.
 
 For `service-ctl halt`, `reboot` and `poweroff`, PREPARE checks the selected
 action, original mount and device identity, saved geometry and gated
-transport health. It permits active I/O and performs no flush or detach.
+transport health. It returns busy if the request gate is held and performs
+no flush or detach. The live durable writer report waits until preflight.
 Drained preflight checks live geometry, ownership and queue idleness.
 A dirty raw recovery disk must complete FLUSH here, before IRQ closure.
 Seal rejects subsequent dirt. For a durable writer, seal detaches `/run`,

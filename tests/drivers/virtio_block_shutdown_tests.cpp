@@ -125,6 +125,11 @@ Status bind_device_irq(DeviceBinding& irq, IrqLine line, IrqTrigger)
         return Status::denied();
     }
     binding = &irq;
+    {
+        smp::ScopedHostedCpu other(1);
+        using Disk = os::drivers::VirtioBlock<os::drivers::DiskModel>;
+        assert(static_cast<Disk*>(irq.device_)->capability_shutdown().code() == StatusCode::busy);
+    }
     irq.handler_(irq.device_, line);
     irq.line_ = line;
     irq.bound_ = true;
