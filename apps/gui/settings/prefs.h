@@ -20,7 +20,7 @@ enum
 
 typedef struct prefs_io
 {
-    /* 0 or an errno value. */
+    /* Zero on success, errno before replacement, negative errno after it. */
     int (*save)(void* context, const char* key, const char* value);
     void* context;
 } prefs_io;

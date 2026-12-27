@@ -14,22 +14,17 @@ static const char* text(const prefs_app* app, const char* en, const char* zh)
     return app->chinese ? zh : en;
 }
 
-static void save(prefs_app* app, const char* key, const char* value)
+static int save(prefs_app* app, const char* key, const char* value)
 {
     int error = app->io.save(app->io.context, key, value);
     char line[160];
     if (error)
     {
-        snprintf(
-            line,
-            sizeof(line),
-            text(
-                app,
-                "Not saved (errno %d). Nothing changed, as far as we know.",
-                "没有保存（错误 %d）。据我们所知，什么都没变。"
-            ),
-            error
-        );
+        const char* format =
+            error < 0
+                ? text(app, "Changed, but directory sync failed (errno %d).", "已更改，但目录同步失败（错误 %d）。")
+                : text(app, "Not saved (errno %d).", "没有保存（错误 %d）。");
+        snprintf(line, sizeof(line), format, error < 0 ? -error : error);
     }
     else
     {
@@ -45,6 +40,7 @@ static void save(prefs_app* app, const char* key, const char* value)
         );
     }
     gui_set_text(app->status, line);
+    return error <= 0;
 }
 
 static void show_title(prefs_app* app)
@@ -60,27 +56,36 @@ static void show_title(prefs_app* app)
 
 static void names_action(gui_widget* widget, int index, void* user)
 {
-    (void)widget;
     prefs_app* app = user;
+    if (!save(app, "names", index == 1 ? "plain" : "fun"))
+    {
+        widget->selected = app->plain;
+        return;
+    }
     app->plain = index == 1;
     show_title(app);
-    save(app, "names", app->plain ? "plain" : "fun");
 }
 
 static void language_action(gui_widget* widget, int index, void* user)
 {
-    (void)widget;
     prefs_app* app = user;
+    if (!save(app, "locale", index == PREFS_LOCALE_AUTO ? NULL : index == PREFS_LOCALE_ZH ? "zh" : "en"))
+    {
+        widget->selected = app->locale_mode;
+        return;
+    }
     app->locale_mode = index;
-    save(app, "locale", index == PREFS_LOCALE_AUTO ? NULL : index == PREFS_LOCALE_ZH ? "zh" : "en");
 }
 
 static void wallpaper_action(gui_widget* widget, int index, void* user)
 {
-    (void)widget;
     prefs_app* app = user;
+    if (!save(app, "wallpaper", gui_wallpaper_name(index)))
+    {
+        widget->selected = app->wallpaper_choice;
+        return;
+    }
     app->wallpaper_choice = index;
-    save(app, "wallpaper", gui_wallpaper_name(index));
 }
 
 static void done_action(gui_widget* widget, int index, void* user)

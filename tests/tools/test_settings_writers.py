@@ -17,7 +17,7 @@ class SettingsWriters(unittest.TestCase):
         cls.addClassCleanup(build.cleanup)
         cls.writer = Path(build.name) / "writer"
         subprocess.run(["cc", "-std=gnu11", "-O1", "-ffunction-sections", "-fdata-sections",
-                        "-Wl,--gc-sections,--wrap=rename,--wrap=write,--wrap=flock", "-Ilib/gui",
+                        "-Wl,--gc-sections,--wrap=fsync,--wrap=rename,--wrap=write,--wrap=flock", "-Ilib/gui",
                         "tests/desktop/settings_writers.c", "lib/gui/names.c", "lib/gui/fileio.c",
                         "lib/gui/report.c", "lib/gui/wallpaper.c", "-o", cls.writer], cwd=ROOT, check=True)
 
@@ -73,6 +73,11 @@ class SettingsWriters(unittest.TestCase):
         cli = self.pause("locking", "names", "fun")
         self.resume(window)
         self.resume(cli)
+        self.assertEqual(set(self.path.read_text().splitlines()),
+                         {"# keep", "names = fun", "locale = zh", "wallpaper = paper"})
+
+    def test_window_save_errors(self):
+        subprocess.run([self.writer, "recover"], env=self.env, check=True, timeout=15)
         self.assertEqual(set(self.path.read_text().splitlines()),
                          {"# keep", "names = fun", "locale = zh", "wallpaper = paper"})
 

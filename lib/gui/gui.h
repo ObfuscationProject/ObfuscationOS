@@ -740,6 +740,8 @@ extern "C"
      * directory, written, fsync'ed and closed, renamed over PATH, then the
      * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
     int gui_durable_write(const char* path, const void* data, size_t length);
+    /* Also reports whether rename succeeded, even on a later sync error. */
+    int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */
     int gui_sync_parent(const char* path);
 
@@ -809,6 +811,8 @@ extern "C"
     int gui_settings_get(const char* key, char* value, size_t capacity);
     /* Set (or with a NULL value remove) keys, under a stable file lock, keeping every other line. */
     int gui_settings_set(const char* const* keys, const char* const* values, int count);
+    /* Also reports whether rename succeeded, even on a later sync error. */
+    int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced);
 
     /* ---- wallpapers (wallpaper.c) ----------------------------------------------- */
 

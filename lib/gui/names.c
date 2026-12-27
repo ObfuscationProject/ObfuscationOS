@@ -446,7 +446,13 @@ static int make_parents(const char* path)
     }
 }
 
-static int update_settings(const char* path, const char* const* keys, const char* const* values, int count)
+static int update_settings(
+    const char* path,
+    const char* const* keys,
+    const char* const* values,
+    int count,
+    int* replaced
+)
 {
     char *old = NULL, text[4096];
     size_t length = 0, used = 0;
@@ -505,11 +511,18 @@ static int update_settings(const char* path, const char* const* keys, const char
     {
         return EINVAL;
     }
-    return gui_durable_write(path, text, used);
+    return gui_durable_write_result(path, text, used, replaced);
 }
 
 int gui_settings_set(const char* const* keys, const char* const* values, int count)
 {
+    int replaced;
+    return gui_settings_set_result(keys, values, count, &replaced);
+}
+
+int gui_settings_set_result(const char* const* keys, const char* const* values, int count, int* replaced)
+{
+    *replaced = 0;
     const char* path = gui_settings_path();
     char lock[600];
     if (snprintf(lock, sizeof(lock), "%s.lock", path) >= (int)sizeof(lock))
@@ -540,7 +553,7 @@ int gui_settings_set(const char* const* keys, const char* const* values, int cou
             }
             if (!error)
             {
-                error = update_settings(path, keys, values, count);
+                error = update_settings(path, keys, values, count, replaced);
             }
             close(fd);
         }

@@ -354,9 +354,13 @@ the desktop is plain only: 桌面 / Desktop (decision 0010).
 `wlsettings [--size WxH] [--font-size PX] [--font-dir DIR]`, 440x420: the
 display names, the language and the wallpaper as segmented toggles (Left/Right
 or a click chooses and saves; the desktop follows at once), a primary Done button, the save result in the status
-bar. The window's title follows the names toggle at once: "Settings" with
-plain names, "Upsettings" with fun names (en); the chrome redraws it and the
-xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
+bar. A failure before replacement restores the previous selection and
+title. If directory sync fails after replacement, the window keeps the
+visible choice and warns that sync failed. The save marker uses a positive
+errno before replacement and its negative after replacement for replay.
+The title changes to "Settings" for plain names or "Upsettings" for fun
+names in English. The window updates its chrome and xdg toplevel title.
+The core (`prefs.c`) is pure. The replay markers include
 `OK_PREFS ready ... style=N title=HEX titles=FUNHEX,PLAINHEX` (the reference
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.

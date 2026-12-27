@@ -60,10 +60,15 @@ static void report_hex(char* out, size_t capacity, const char* text)
 static int real_save(void* context, const char* key, const char* value)
 {
     (void)context;
-    int error = gui_settings_set(&key, &value, 1);
+    int replaced;
+    int error = gui_settings_set_result(&key, &value, 1, &replaced);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
     gui_operation_error("OK_PREFS", "save", error);
+    if (replaced)
+    {
+        error = -error;
+    }
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
     return error;
 }

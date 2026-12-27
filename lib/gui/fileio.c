@@ -123,6 +123,13 @@ int gui_sync_parent(const char* path)
 
 int gui_durable_write(const char* path, const void* data, size_t length)
 {
+    int replaced;
+    return gui_durable_write_result(path, data, length, &replaced);
+}
+
+int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced)
+{
+    *replaced = 0;
     char temporary[600];
     int fd = -1;
     for (unsigned attempt = 0; attempt < 128; ++attempt)
@@ -160,5 +167,6 @@ int gui_durable_write(const char* path, const void* data, size_t length)
         unlink(temporary);
         return error;
     }
+    *replaced = 1;
     return gui_sync_parent(path);
 }
