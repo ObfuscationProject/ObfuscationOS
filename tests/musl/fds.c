@@ -1,4 +1,6 @@
 #define _GNU_SOURCE
+#include "../../apps/lib/pipe_probe.h"
+
 #include <errno.h>
 #include <time.h>
 #include <unistd.h>
@@ -630,15 +632,13 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     );
     errno = 0;
     REQUIRE(read(fd[0], &byte, 1) == -1 && errno == EAGAIN, 196);
-    static char capacity[4096];
-    memset(capacity, 'p', sizeof capacity);
-    REQUIRE(write(fd[1], capacity, sizeof capacity) == sizeof capacity, 197);
+    static char block[4096];
+    memset(block, 'p', sizeof block);
+    size_t capacity = probe_fill_pipe(fd[1], block);
+    REQUIRE(capacity >= sizeof block, 197);
     errno = 0;
     REQUIRE(write(fd[1], "x", 1) == -1 && errno == EAGAIN, 198);
-    REQUIRE(
-        read(fd[0], capacity, sizeof capacity) == sizeof capacity && capacity[0] == 'p' && capacity[4095] == 'p',
-        199
-    );
+    REQUIRE(probe_drain_pipe(fd[0], block, capacity) == 0, 199);
     int writer = dup(fd[1]);
     REQUIRE(writer == 5 && fcntl(writer, F_GETFD) == 0 && close(fd[1]) == 0, 200);
     errno = 0;

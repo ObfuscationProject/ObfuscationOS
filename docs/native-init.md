@@ -249,6 +249,11 @@ select it for their Debug native gates. An external image must contain the
 acceptance itself. `test_persistent_ext4.py --require-native` requires it from
 an explicitly selected image, independently of its compiler mode.
 
+The native poll and cumulative musl descriptor probes fill a nonblocking
+pipe in 4 KiB atomic writes until `EAGAIN`, up to 64 KiB, then drain the
+measured capacity. The native check frees 100 bytes at a time to compare
+atomic refusal with partial scalar and vector writes.
+
 Run hosted controls with `xmake native-init-model-test --out=NEW_DIRECTORY
 --host-cc=/usr/bin/cc`. Hosted controls do not execute native processes.
 Native acceptance must boot the packaged ELF, exit a shell, observe its matched
