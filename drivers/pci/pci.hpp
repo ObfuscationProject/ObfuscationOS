@@ -146,8 +146,8 @@ public:
             }
             next += size;
         }
-        // Memory decoding, bus mastering, INTx masked (polled until a line is bound).
-        config16(4, static_cast<u16>(config32(4)) | 6 | 0x400);
+        // Decode registers first. The host enables DMA after charging the rings.
+        config16(4, static_cast<u16>(config32(4)) | 2 | 0x400);
         return ok::Status::success();
     }
 

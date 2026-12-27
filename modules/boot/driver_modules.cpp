@@ -68,6 +68,20 @@ DriverSlot<drivers::EthernetDriver> ethernet_slot;
 DriverSlot<drivers::usb::Host> usb_host_slot;
 DriverSlot<drivers::usb::ClassDriver> usb_hid_slot;
 
+void remember_host_probe(std::string_view module, ok::Status status)
+{
+    if (module == drivers::usb::host_module && !status)
+    {
+        // A retry can skip a PCI function already marked as claimed.
+        usb_host_slot.remember_absence(status);
+    }
+}
+
+ok::Status check_usb_host(const ok::Result<ok::NativeModuleInfo>& info)
+{
+    return usb_host_slot.check(drivers::usb::host_module, info, true);
+}
+
 template <typename Interface>
 ok::Result<Interface*> acquire(
     DriverSlot<Interface>& slot,
@@ -286,6 +300,7 @@ ok::Status attach_seat_devices()
           drivers::usb::hid_module})
     {
         const auto status = load_driver_module(module);
+        remember_host_probe(module, status);
         report("OK_DRIVER_MODULE name=");
         report(module);
         report_load(status);
@@ -390,15 +405,13 @@ ok::Status shutdown_driver_inventory()
     {
         return status;
     }
-    if (auto host = loader.info(drivers::usb::host_module); host || usb_host_slot.loaded)
+    if (auto status = check_usb_host(loader.info(drivers::usb::host_module)); !status)
     {
-        if (auto status = usb_host_slot.check(drivers::usb::host_module, host, false); !status)
-        {
-            return status;
-        }
-        return usb_hid_slot.check(drivers::usb::hid_module, loader.info(drivers::usb::hid_module), true);
+        return status;
     }
-    return {};
+    return usb_host_slot.loaded
+               ? usb_hid_slot.check(drivers::usb::hid_module, loader.info(drivers::usb::hid_module), true)
+               : ok::Status{};
 }
 
 drivers::BlockDriver* block_driver()

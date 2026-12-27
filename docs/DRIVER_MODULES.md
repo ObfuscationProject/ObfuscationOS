@@ -246,7 +246,11 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
   `os.usb.host.v2` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
-  helper.
+  helper. Bus mastering starts only after the module charges coherent
+  memory for the controller rings and contexts. Startup and publication
+  failures require halt and reset before release. An unconfirmed reset
+  retains the allocation and pins the image. Boot remembers the first
+  failed probe and only a missing device qualifies as absence.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
