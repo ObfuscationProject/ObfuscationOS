@@ -300,12 +300,23 @@ static void surface_closed(void* user)
     }
 }
 
+static void surface_cancel(void* user)
+{
+    struct surface* s = user;
+    if (s->kind == SURFACE_CONFIRM && s->layer)
+    {
+        gui_ui_pointer_cancel(&s->desktop->confirm.ui);
+        gui_layer_redraw(s->layer);
+    }
+}
+
 static int open_surface(struct desktop* d, int kind, const gui_layer_options* options)
 {
     static const gui_layer_handlers handlers = {
         .draw = draw,
         .key = surface_key,
         .pointer_button = surface_button,
+        .pointer_cancel = surface_cancel,
         .pointer_motion = surface_motion,
         .wheel = surface_wheel,
         .presented = presented,

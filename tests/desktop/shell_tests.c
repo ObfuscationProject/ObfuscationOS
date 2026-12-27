@@ -273,6 +273,16 @@ static int wiped(const gr_app* app)
     return !left && !app->secret.length && !app->again.length;
 }
 
+int test_window_leave(gui_ui* ui);
+int test_layer_leave(gui_ui* ui);
+
+static void clicked(gui_widget* widget, int index, void* user)
+{
+    (void)widget;
+    (void)index;
+    ++*(int*)user;
+}
+
 static void test_greeter(const gui_font_data* fonts)
 {
     static gr_app app;
@@ -280,6 +290,17 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
     gr_begin(&app, 0, 0, NULL);
     CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call) && !call.secret && !gr_take(&app, &call));
+    gui_ui test;
+    gui_ui_init(&test, NULL);
+    int clicks = 0;
+    gui_widget* button = gui_button(&test, 0, 0, 80, 30, "Done", clicked, &clicks);
+    CHECK(button && gui_ui_pointer_button(&test, 10, 10, 0x110, 1) && button->pressed);
+    test.dirty = 0;
+    CHECK(test_window_leave(&test) && !button->pressed && test.dirty && !clicks);
+    CHECK(gui_ui_pointer_button(&test, 10, 10, 0x110, 1) && button->pressed);
+    test.drag = 0;
+    test.dirty = 0;
+    CHECK(test_layer_leave(&test) && !button->pressed && test.drag < 0 && test.dirty && !clicks);
     /* No sessiond yet: said, and asked again with the clock. */
     gr_sent(&app, ECONNREFUSED);
     CHECK(app.message == GR_NO_SERVICE);

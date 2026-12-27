@@ -473,7 +473,13 @@ static void pointer_enter(
 static void pointer_leave(void* data, struct wl_pointer* pointer, uint32_t serial, struct wl_surface* surface)
 {
     (void)pointer, (void)serial, (void)surface;
-    ((gui_shell*)data)->pointer_focus = NULL;
+    gui_shell* shell = data;
+    gui_layer* layer = shell->pointer_focus;
+    shell->pointer_focus = NULL;
+    if (layer && layer->handlers.pointer_cancel)
+    {
+        layer->handlers.pointer_cancel(layer->user);
+    }
 }
 
 static void pointer_motion(void* data, struct wl_pointer* pointer, uint32_t time, wl_fixed_t x, wl_fixed_t y)

@@ -625,6 +625,7 @@ extern "C"
      * `pressed` is 0 for a release, else the click count (1, 2 for a double
      * click, 3 for a triple one). Motion matters only while a button that began
      * in a text selects: gui_ui_pointer_motion then returns 1. */
+    void gui_ui_pointer_cancel(gui_ui* ui);
     int gui_ui_pointer_motion(gui_ui* ui, int x, int y);
     int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed);
     int gui_ui_wheel(gui_ui* ui, int x, int y, int steps);
@@ -793,6 +794,7 @@ extern "C"
         void (*key)(void* user, const gui_key* key);
         /* `pressed`: 0 for a release, else the click count (1 to 3). */
         void (*pointer_button)(void* user, int x, int y, uint32_t button, int pressed);
+        void (*pointer_cancel)(void* user);
         /* Until the last release after a press the coordinates may lie outside
          * the window (the compositor's implicit grab). */
         void (*pointer_motion)(void* user, int x, int y);

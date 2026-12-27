@@ -287,6 +287,13 @@ static void focus(void* user, int focused)
     gui_window_redraw(app->window);
 }
 
+static void pointer_cancel(void* user)
+{
+    struct app* app = user;
+    gui_ui_pointer_cancel(&app->tasks.ui);
+    gui_window_redraw(app->window);
+}
+
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct app* app = user;
@@ -447,6 +454,7 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
+        .pointer_cancel = pointer_cancel,
         .wheel = wheel,
         .pointer_motion = pointer_motion,
         .presented = presented,

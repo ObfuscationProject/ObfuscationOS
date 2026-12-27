@@ -52,7 +52,8 @@ C11, one header (`gui.h`), no global state:
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank. Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
+most one frame per compositor vblank. On pointer leave, windows and shell
+layers cancel presses and drags without invoking a release action. Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
 
