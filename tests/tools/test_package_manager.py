@@ -158,7 +158,9 @@ class HostedPackages(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, *LIBRARY, str(ROOT / "tests/packages/okpkg_cli.c"), "-o", str(cls.cli_path)],
                        check=True)
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *LIBRARY, str(ROOT / "apps/pkg/pkg.c"),
-                        str(ROOT / "tests/packages/io_faults.c"), "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
+                        str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
+                        "-Wl,--wrap=flock,--wrap=open,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
+                        "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
         cls.keys = base / "keys"
@@ -480,6 +482,10 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("verify")
         directory.chmod(0o777)
         self.run_pkg("verify", ok=False)
+
+    def test_cut_and_contention_model(self):
+        from package_cuts import explore
+        explore(self)
 
     # apps/pkg ----------------------------------------------------------------------
 

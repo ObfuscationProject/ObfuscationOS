@@ -190,3 +190,16 @@ the 80 boots. Hosted: 19/19. Receipts: ObfuscationEvidence
 - No dependencies, configuration files outside the store, network
   repositories or key rotation. Physical hardware, SMP guests and release
   mode are not claimed.
+
+### Ordered cut and contention model
+
+`test_cut_and_contention_model` pauses the hosted manager at lock acquisition,
+creation, each short write, rename, symlink, unlink, mkdir, rmdir and flush.
+It checks both competing lock modes at every boundary. The first manager
+can be either writer. Nonblocking losers have no effect, shared readers can
+overlap, and nonoverlapping commands run in sequence. Each distinct ordered
+filesystem prefix becomes a recovery input. The test also interrupts recovery
+until no new states appear, injects errors at every operation flush and checks
+the serial, links, tree, exports and a second recovery before retry. This models
+the durable writer's ordered operations. Device persistence and journal replay
+still require guest cuts and offline filesystem checks.

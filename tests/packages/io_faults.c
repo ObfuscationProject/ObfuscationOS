@@ -6,10 +6,18 @@
 #include <stdlib.h>
 #include <string.h>
 
+void checkpoint(char event);
 int __real_fsync(int fd);
 
 int __wrap_fsync(int fd)
 {
+    static int flush;
+    checkpoint('F');
+    if (getenv("PKG_FAIL_AT") && ++flush == atoi(getenv("PKG_FAIL_AT")))
+    {
+        errno = EIO;
+        return -1;
+    }
     const char* fail = getenv("PKG_SYNC");
     if (fail)
     {
@@ -103,6 +111,16 @@ ssize_t __wrap_write(int fd, const void* data, size_t size)
         }
         errno = ENOSPC;
         return -1;
+    }
+    const char* pipe = getenv("PKG_EVENTS");
+    if (pipe && fd > 2 && fd != atoi(pipe))
+    {
+        ssize_t result = __real_write(fd, data, size > 1 ? size / 2 : size);
+        if (result > 0)
+        {
+            checkpoint('W');
+        }
+        return result;
     }
     return __real_write(fd, data, size);
 }

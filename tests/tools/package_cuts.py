@@ -1,0 +1,131 @@
+"""Explore all durable prefixes of the real manager and its recovery to a fixed point."""
+import fcntl
+import os
+import shutil
+import subprocess
+
+
+
+def image(root):
+    return tuple((p.relative_to(root), p.lstat().st_mode & 0o7777,
+                  os.readlink(p) if p.is_symlink() else None if p.is_dir() else p.read_bytes())
+                 for p in sorted(root.rglob("*")))
+
+
+def restore(root, state):
+    shutil.rmtree(root)
+    root.mkdir()
+    for name, mode, data in state:
+        p = root / name
+        if isinstance(data, str):
+            p.symlink_to(data)
+            continue
+        if data is None:
+            p.mkdir()
+        else:
+            p.write_bytes(data)
+        p.chmod(mode)
+
+
+def trace(case, args, repo, submit, *, contend=False):
+    """An overlap has just two observable orders. Either process can win the lock.
+    Probe both lock classes at every step and real contenders at acquisition."""
+    reader, writer = os.pipe()
+    command = [case.pkg, "-R", case.root, "-K", case.keys, "-r", repo, *args]
+    env = dict(os.environ, PKG_EVENTS=str(writer), PKG_MODEL_FAST="1")
+    flushes = 0
+    fd = os.open(case.root, os.O_RDONLY)
+    with os.fdopen(reader, "rb") as events, subprocess.Popen(
+            command, env=env, pass_fds=(writer,), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE) as child:
+        os.close(writer)
+        try:
+            while event := events.read(1):
+                for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
+                    with case.assertRaises(BlockingIOError):
+                        fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                if event == b"L" and contend:
+                    for other in (("install", "greet"), ("recover",), ("list",), ("verify",)):
+                        result = case.run_pkg(*other, repo=repo, ok=False)
+                        case.assertIn("lock root", result.stderr)
+                if event == b"F":
+                    flushes += 1
+                submit(image(case.root))
+                child.stdin.write(b"+")
+                child.stdin.flush()
+            out, err = child.communicate(timeout=10)
+            case.assertEqual(child.returncode, 0, (args, out, err))
+        finally:
+            os.close(fd)
+            if child.poll() is None:
+                child.kill()
+    return flushes
+
+
+def explore(case):
+    # A failed first activation cannot reclaim an already unpacked destination.
+    case.run_pkg("install", "greet", repo=case.repo1)
+    store = case.root / "var/pkg/store/greet"
+    (store / "cur").unlink()
+    (case.root / "usr/pkg/bin/greet").unlink()
+    before = image(case.root)
+    result = case.run_pkg("--fault", "journal", "install", "greet", repo=case.repo1, ok=False)
+    case.assertEqual(result.returncode, 99)
+    case.run_pkg("recover")
+    case.assertEqual(image(case.root), before)
+    restore(case.root, ())
+
+    pending = {}
+    seen = {}
+
+    def submit(state, expected):
+        if state in seen:
+            case.assertEqual(expected, seen[state])
+        else:
+            seen[state] = expected
+            pending[state] = expected
+
+    for args, repo in [(("install", "greet"), case.repo1), (("upgrade",), case.repo2),
+                       (("rollback", "greet"), case.repo2), (("upgrade",), case.repo2),
+                       (("upgrade",), case.repo3), (("remove", "greet"), case.repo3)]:
+        start = image(case.root)
+        old = case.state()[:2]
+        cuts = []
+        flushes = trace(case, args, repo, cuts.append, contend=True)
+        new = case.state()[:2]
+        final = image(case.root)
+
+        def cut(state):
+            files = {p.as_posix(): data for p, _, data in state}
+            committed = (args[0] == "remove" and "var/pkg/txn" in files or
+                         files.get("var/pkg/store/greet/cur") == new[0])
+            serial = int(files.get("var/pkg/serial", b"0"))
+            if committed:
+                case.assertEqual(serial, int(dict((p.as_posix(), data) for p, _, data in final)["var/pkg/serial"]))
+            submit(state, (new if committed else old, serial))
+
+        for state in cuts:
+            cut(state)
+        for n in range(1, flushes + 1):
+            restore(case.root, start)
+            result = case.run_pkg(*args, repo=repo, ok=False, PKG_FAIL_AT=str(n), PKG_MODEL_FAST="1")
+            case.assertEqual(result.returncode, 1, result)
+            cut(image(case.root))
+        restore(case.root, final)
+
+    # Crashing recovery produces more starting states. Equal images have equal successors.
+    while pending:
+        state, expected = pending.popitem()
+        restore(case.root, state)
+        trace(case, ("recover",), case.repo1, lambda prefix: submit(prefix, expected))
+        case.assert_consistent()
+        case.assertEqual(case.state()[:2], expected[0])
+        serial = case.root / "var/pkg/serial"
+        case.assertEqual(int(serial.read_bytes()) if serial.exists() else 0, expected[1])
+        case.assertFalse(list(case.root.rglob("*.tmp")))
+        if not expected[0][0]:
+            case.assertEqual(case.state()[2:], ([], []))
+        clean = image(case.root)
+        case.run_pkg("recover")
+        case.assertEqual(image(case.root), clean)
+    case.assertGreater(len(seen), 100)

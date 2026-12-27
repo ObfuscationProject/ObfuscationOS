@@ -1203,7 +1203,7 @@ static int undo_switch(const struct transaction* t)
     {
         return -1;
     }
-    if (!had_package && !strcmp(t->prev_before, "-"))
+    if (!had_package && !strcmp(t->prev_before, "-") && t->fresh)
     {
         if (rpath(path, "/var/pkg/store/%s", t->name) || remove_tree(path))
         {
