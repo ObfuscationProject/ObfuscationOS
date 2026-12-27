@@ -19,6 +19,7 @@
  *   OKSESS1 STATE                  whether an account exists, what is shown
  *   OKSESS1 USERS                  account names (greeter), then END
  *   OKSESS1 ENROLL user=NAME secret=HEX         first administrator (greeter)
+ *   OKSESS1 ENROLL_LOGIN user=NAME secret=HEX  first administrator and session (greeter)
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
@@ -64,6 +65,7 @@ enum ss_kind
     SS_STATE,
     SS_USERS,
     SS_ENROLL,
+    SS_ENROLL_LOGIN,
     SS_AUTHENTICATE,
     SS_LOCK,
     SS_UNLOCK,

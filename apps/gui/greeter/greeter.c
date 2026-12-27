@@ -71,7 +71,7 @@ int gr_take(gr_app* app, gr_call* call)
     }
     memset(call, 0, sizeof(*call));
     call->request = (enum sc_request)app->wanted;
-    if (call->request == SC_ENROLL)
+    if (call->request == SC_ENROLL_LOGIN)
     {
         call->user = app->name;
     }
@@ -113,12 +113,11 @@ static void failed(gr_app* app, enum gr_message message)
 
 void gr_sent(gr_app* app, int error)
 {
-    /* ENROLL keeps the password for the login that follows it. */
     if (error)
     {
         failed(app, GR_NO_SERVICE);
     }
-    else if (app->running == SC_AUTHENTICATE || app->running == SC_UNLOCK)
+    else if (app->running == SC_ENROLL_LOGIN || app->running == SC_AUTHENTICATE || app->running == SC_UNLOCK)
     {
         clear_secrets(app);
     }
@@ -133,9 +132,9 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
     }
     if (reply->kind == SC_ERROR)
     {
-        if (app->running == SC_ENROLL && !strcmp(reply->text, "configured"))
+        if (app->running == SC_ENROLL_LOGIN && strcmp(reply->text, "name"))
         {
-            gr_begin(app, 0, 0, NULL); /* an account came from elsewhere: log in */
+            gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
             return;
         }
         failed(
@@ -185,24 +184,12 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
                 }
             }
             break;
-        case SC_ENROLL:
-            if (reply->kind == SC_OK)
-            {
-                /* Log the new account in with the password just set. */
-                memcpy(app->users[0], app->name, SC_NAME);
-                app->users[0][SC_NAME - 1] = 0;
-                app->user_count = 1;
-                app->user = 0;
-                app->mode = GR_LOGIN; /* not enter(): the password is still needed */
-                gui_secret_clear(&app->again);
-                check(app, SC_AUTHENTICATE);
-            }
-            break;
+        case SC_ENROLL_LOGIN:
         case SC_AUTHENTICATE:
             if (reply->kind == SC_CREATED)
             {
                 app->session = reply->id;
-                memcpy(app->lock_user, app->users[app->user], SC_NAME);
+                memcpy(app->lock_user, app->running == SC_ENROLL_LOGIN ? app->name : app->users[app->user], SC_NAME);
                 enter(app, GR_OPENING, GR_NOTHING);
             }
             break;
@@ -314,7 +301,7 @@ static void submit(gui_widget* widget, int index, void* user)
         }
         else
         {
-            check(app, SC_ENROLL);
+            check(app, SC_ENROLL_LOGIN);
         }
         return;
     }
@@ -881,7 +868,7 @@ static void waiting_text(const gr_app* app, char* out, size_t capacity)
     {
         what = gui_text("Waiting for the session service", "正在等待会话服务");
     }
-    else if (app->running == SC_ENROLL)
+    else if (app->running == SC_ENROLL_LOGIN)
     {
         what = gui_text("Creating the account", "正在创建账户");
     }

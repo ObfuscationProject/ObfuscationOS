@@ -202,7 +202,7 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
     return verdict;
 }
 
-static int enroll(const char* name, const unsigned char* secret, size_t size)
+static int enroll(const char* name, const unsigned char* secret, size_t size, struct ac_result* login)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
     struct ok_account next = {.state = OK_ACCOUNT_PENDING};
@@ -245,6 +245,20 @@ static int enroll(const char* name, const unsigned char* secret, size_t size)
             if (ok_account_store_commit(&store, &next) == 0)
             {
                 verdict = AC_GRANTED;
+                if (login)
+                {
+                    /* A staged addition still needs normal authenticated recovery. */
+                    if (ok_users_store_open(&users, next.name) < 0
+                        || (users.recovering && users.recovery_kind == OK_USERS_ADD))
+                    {
+                        verdict = AC_CONFIGURED;
+                    }
+                    else
+                    {
+                        login->uid = login->gid = 0;
+                        memcpy(login->name, next.name, sizeof(login->name));
+                    }
+                }
             }
         }
     }
@@ -284,7 +298,14 @@ pid_t ac_start(enum ss_kind kind, const char* name, const unsigned char* secret,
     struct ac_result result = {0};
     memcpy(copy, secret, size);
     memcpy(account, name, strlen(name));
-    result.verdict = kind == SS_ENROLL ? enroll(account, copy, size) : authenticate(account, copy, size, &result);
+    if (kind == SS_ENROLL || kind == SS_ENROLL_LOGIN)
+    {
+        result.verdict = enroll(account, copy, size, kind == SS_ENROLL_LOGIN ? &result : 0);
+    }
+    else
+    {
+        result.verdict = authenticate(account, copy, size, &result);
+    }
     ok_password_clear(copy, sizeof(copy));
     if (result.verdict == AC_DENIED)
     {

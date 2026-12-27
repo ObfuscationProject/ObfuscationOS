@@ -33,7 +33,7 @@
  *   OK_SESSIOND event=greeter pid=P mode=login|lock
  *   OK_SESSIOND event=greeter-exit pid=P status=S next_ms=MS
  *   OK_SESSIOND event=compositor pid=P | event=compositor-lost pid=P | event=compositor-hung pid=P request=NAME
- *   OK_SESSIOND event=authenticate|unlock|enroll result=NAME
+ *   OK_SESSIOND event=authenticate|unlock|enroll|enroll-login result=NAME
  *   OK_SESSIOND event=power operation=NAME result=NAME
  */
 #include "../init/native_control_client.h"
@@ -117,6 +117,7 @@ static struct
 {
     int fd; /* -1: idle */
     enum ss_kind kind;
+    struct client* client;
     uint32_t id; /* UNLOCK: the session */
 } worker = {.fd = -1};
 
@@ -143,6 +144,7 @@ static struct
 {
     uint32_t id, uid, gid;
     char name[SS_NAME];
+    struct client* enrolling;
 } login;
 
 static struct
@@ -569,7 +571,11 @@ static void start_session(const char* display)
         memcpy(home, "/home/", 6);
         memcpy(home + 6, login.name, strlen(login.name) + 1);
     }
-    if (ss_count(&table) == SS_SESSIONS)
+    if (login.enrolling && (login.enrolling->state != WAIT_START || power.operation))
+    {
+        code = "cancelled";
+    }
+    else if (ss_count(&table) == SS_SESSIONS)
     {
         code = "busy";
     }
@@ -955,7 +961,13 @@ static void worker_done(const struct ac_result* r)
     const char* code = r->verdict >= AC_FAILED && r->verdict <= AC_NAME ? names[r->verdict + 1] : "failed";
     struct ss_session* s = ss_find_graphical(&table);
     struct text_line t;
-    event_begin(&t, kind == SS_ENROLL ? "enroll" : kind == SS_UNLOCK ? "unlock" : "authenticate");
+    event_begin(
+        &t,
+        kind == SS_ENROLL_LOGIN ? "enroll-login"
+        : kind == SS_ENROLL     ? "enroll"
+        : kind == SS_UNLOCK     ? "unlock"
+                                : "authenticate"
+    );
     text_ks(&t, "result", code);
     emit(&t);
     if (r->verdict == AC_GRANTED || r->verdict == AC_CONFIGURED)
@@ -989,6 +1001,12 @@ static void worker_done(const struct ac_result* r)
     }
     else
     {
+        /* A disconnected greeter may leave an account, never an open session. */
+        if (kind == SS_ENROLL_LOGIN && worker.client->state != WAIT_WORKER)
+        {
+            return;
+        }
+        login.enrolling = kind == SS_ENROLL_LOGIN ? worker.client : 0;
         login.id = s || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
@@ -1039,6 +1057,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
         refuse(c, "failed");
         return;
     }
+    worker.client = c;
     worker.kind = m->kind;
     worker.id = (uint32_t)m->id;
     c->state = WAIT_WORKER;
@@ -1268,6 +1287,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             break;
         case SS_USERS:
         case SS_ENROLL:
+        case SS_ENROLL_LOGIN:
         case SS_AUTHENTICATE:
         case SS_UNLOCK:
             allowed = greeting;
@@ -1330,8 +1350,13 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
                 start_worker(c, m, m->text);
             }
             return;
+        case SS_ENROLL_LOGIN:
         case SS_AUTHENTICATE:
-            if (g)
+            if (m->kind == SS_ENROLL_LOGIN && accounts_ready)
+            {
+                refuse(c, "configured");
+            }
+            else if (g)
             {
                 refuse(c, "busy");
             }

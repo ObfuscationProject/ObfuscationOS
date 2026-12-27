@@ -17,7 +17,7 @@ enum sc_request
 {
     SC_STATE,
     SC_USERS,
-    SC_ENROLL,
+    SC_ENROLL_LOGIN,
     SC_AUTHENTICATE,
     SC_LOCK,
     SC_UNLOCK,

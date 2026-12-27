@@ -32,7 +32,7 @@ struct ac_result
 int ac_state(void);
 /* Calls report for the administrator and each ordinary user. */
 int ac_users(void (*report)(void* context, uint32_t uid, const char* name), void* context);
-/* AUTHENTICATE, UNLOCK (name is the session's account) or ENROLL in a child,
+/* AUTHENTICATE, UNLOCK (name is the session's account) or enrollment in a child,
  * because PBKDF2 takes seconds on an emulated CPU. The child writes one
  * ac_result into the returned pipe; an end without one is a failure. A denial
  * is reported a second after the check. */

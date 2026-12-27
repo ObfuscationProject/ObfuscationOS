@@ -278,9 +278,8 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
     return atoi(answer);
 }
 
-/* Account stand-ins: ada (administrator, "hi"), bob (uid 1000, "yo"). The
- * verifier is the password itself; test_account_store.py covers the stores
- * and test_native_accounts.py PBKDF2. */
+/* Account stand-ins use distinct tags for the two test credentials.
+ * test_account_store.py covers the stores and test_native_accounts.py PBKDF2. */
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
     (void)timeout_ms;
@@ -321,6 +320,11 @@ int ok_account_store_commit(struct ok_account_store* store, const struct ok_acco
     {
         return -1; /* unconfigured, pending, active */
     }
+    snprintf(path, sizeof(path), "%s/fail-active", base());
+    if (next->state == OK_ACCOUNT_ACTIVE && !access(path, F_OK))
+    {
+        return -1;
+    }
     snprintf(path, sizeof(path), "%s/account", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || write(fd, next, sizeof(*next)) != (ssize_t)sizeof(*next))
@@ -351,7 +355,7 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
     store->users.count = 1;
     strcpy(store->users.entries[0].name, "bob");
     store->users.entries[0].uid = store->users.entries[0].gid = 1000;
-    keep(store->users.entries[0].verifier, "yo");
+    keep(store->users.entries[0].verifier, "ordinary");
     store->observed = store->users;
     return 0;
 }
@@ -414,13 +418,35 @@ int ok_password_derive(
 )
 {
     (void)salt;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/derivations", base());
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0 || write(fd, "+", 1) != 1 || close(fd))
+    {
+        return -1;
+    }
     usleep(300000);
+    /* A console commit between the early check and the writer lock. */
+    snprintf(path, sizeof(path), "%s/concurrent", base());
+    if (!access(path, F_OK))
+    {
+        char account[256];
+        snprintf(account, sizeof(account), "%s/account", base());
+        if (rename(path, account))
+        {
+            return -1;
+        }
+    }
     if (size == 5 && !memcmp(password, "crash", 5))
     {
         kill(getpid(), SIGKILL);
     }
-    memset(result, 0, OK_PASSWORD_VERIFIER_BYTES);
-    memcpy(result, password, size < OK_PASSWORD_VERIFIER_BYTES ? size : OK_PASSWORD_VERIFIER_BYTES);
+    keep(
+        result,
+        size == 2 && !memcmp(password, "hi", 2)   ? "admin"
+        : size == 2 && !memcmp(password, "yo", 2) ? "ordinary"
+                                                  : "other"
+    );
     return 0;
 }
 
@@ -432,7 +458,10 @@ int ok_password_verify(
 )
 {
     unsigned char derived[OK_PASSWORD_VERIFIER_BYTES];
-    ok_password_derive(password, size, salt, derived);
+    if (ok_password_derive(password, size, salt, derived))
+    {
+        return -1;
+    }
     return !memcmp(derived, expected, sizeof(derived));
 }
 

@@ -93,6 +93,9 @@ static void secrets(void)
             assert(!((const unsigned char*)&m)[at]); /* nothing kept */
         }
     }
+    int first = sprintf(line, "OKSESS1 ENROLL_LOGIN user=ada secret=00\n");
+    assert(!ss_parse(line, (size_t)first, &m) && m.kind == SS_ENROLL_LOGIN && m.secret_size == 1);
+    assert(!ss_encode(&m, out, sizeof(out)));
     /* The longest secret is SS_SECRET bytes; a line is complete or too long. */
     int head = sprintf(line, "OKSESS1 AUTHENTICATE user=a secret=");
     memset(line + head, 'a', 2 * SS_SECRET + 2);

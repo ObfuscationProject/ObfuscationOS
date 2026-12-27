@@ -34,8 +34,8 @@ size_t sc_encode(
 )
 {
     static const char* const verbs[] =
-        {"STATE", "USERS", "ENROLL", "AUTHENTICATE", "LOCK", "UNLOCK", "LOGOUT", "SHUTDOWN", "REBOOT", "WATCH"};
-    const int named = request == SC_ENROLL || request == SC_AUTHENTICATE;
+        {"STATE", "USERS", "ENROLL_LOGIN", "AUTHENTICATE", "LOCK", "UNLOCK", "LOGOUT", "SHUTDOWN", "REBOOT", "WATCH"};
+    const int named = request == SC_ENROLL_LOGIN || request == SC_AUTHENTICATE;
     const int numbered = request == SC_LOCK || request == SC_UNLOCK || request == SC_LOGOUT;
     const int secretive = named || request == SC_UNLOCK;
     if ((named && !sc_name_valid(user)) || (numbered && !id) || (secretive && !secret_length))
@@ -195,6 +195,7 @@ int sc_start(
     size_t size = sc_encode(request, user, id, secret, secret_length, line, sizeof(line));
     if (!size || strlen(path) >= sizeof(address.sun_path))
     {
+        gui_wipe(line, sizeof(line));
         return EINVAL;
     }
     memcpy(address.sun_path, path, strlen(path) + 1);

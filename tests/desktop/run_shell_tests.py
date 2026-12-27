@@ -171,13 +171,12 @@ class Sessiond(threading.Thread):
                      f"active={max(self.sessions, default=0)}")
         elif verb == "USERS":
             reply = "".join(f"USER uid={1000 + i} name={n}\n" for i, n in enumerate(self.accounts)) + "END"
-        elif verb == "ENROLL":
-            self.accounts[fields["user"]] = bytes.fromhex(fields["secret"]).decode()
-            reply = "OKSESS1 OK"
-        elif verb in ("AUTHENTICATE", "UNLOCK"):
+        elif verb in ("ENROLL_LOGIN", "AUTHENTICATE", "UNLOCK"):
             time.sleep(self.delay)
             number = int(fields.get("id", 0))
             user = fields.get("user") or self.sessions[number]["user"]
+            if verb == "ENROLL_LOGIN" and not self.accounts:
+                self.accounts[user] = bytes.fromhex(fields["secret"]).decode()
             good = self.accounts.get(user) == bytes.fromhex(fields["secret"]).decode()
             reply = "OKSESS1 ERROR code=denied"
             if good and verb == "UNLOCK":
@@ -432,8 +431,10 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.screen("first-account", {"greeter": (0, 0)}, ["users -", "name ann", f"dots {len(PASSWORD)} 0"])
     s.type(PASSWORD)
     s.tap("ret")
-    s.until("greeter", r"busy=1 running=3 elapsed=1", "the waiting state")
+    s.until("greeter", r"mode=enroll .*busy=1 running=2 elapsed=1", "the waiting state")
     s.until("desktop", r"OK_DESKTOP ready output=%dx%d entries=7 skipped=1 session=1" % mode, "the desktop")
+    if d.requests.count("ENROLL_LOGIN") != 1 or "AUTHENTICATE" in d.requests:
+        raise AssertionError(f"expected one first login: {d.requests}")
     s.until("desktop", r"frame=1 surface=panel", "the panel")
     s.until("compositor", r"shown=user id=1", "the session on the screen")
     s.until("desktop", r"start=input-method pid=\d+ result=0", "the input method's engine")

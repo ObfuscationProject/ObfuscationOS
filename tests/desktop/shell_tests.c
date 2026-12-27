@@ -75,9 +75,11 @@ static void test_client(void)
     char longest[GUI_SECRET_MAX];
     memset(longest, 'x', sizeof(longest));
     CHECK(
-        sc_encode(SC_ENROLL, "abcdefghijabcdefghijabcdefghija", 0, longest, sizeof(longest), line, sizeof(line)) > 300
+        sc_encode(SC_ENROLL_LOGIN, "abcdefghijabcdefghijabcdefghija", 0, longest, sizeof(longest), line, sizeof(line))
+        > 300
     );
-    CHECK(!sc_encode(SC_ENROLL, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
+    CHECK(!strncmp(line, "OKSESS1 ENROLL_LOGIN ", 21));
+    CHECK(!sc_encode(SC_ENROLL_LOGIN, "ann", 0, longest, sizeof(longest), small, sizeof(small)));
     CHECK(!sc_encode(SC_LOCK, NULL, 0, NULL, 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
@@ -307,7 +309,7 @@ static void test_greeter(const gui_font_data* fonts)
     type(&app, "secret");
     CHECK(app.message == GR_NOTHING);
     tap(&app, K_ENTER);
-    CHECK(app.busy && asks(&app, SC_ENROLL, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
+    CHECK(app.busy && asks(&app, SC_ENROLL_LOGIN, &call) && !strcmp(call.user, "ann") && call.secret->length == 6);
     gr_sent(&app, 0);
     /* The service refuses the name: both passwords go, the name stays. */
     reply(&app, "OKSESS1 ERROR code=name");
@@ -320,20 +322,14 @@ static void test_greeter(const gui_font_data* fonts)
     tap(&app, K_ENTER);
     type(&app, "secret");
     tap(&app, K_ENTER);
-    CHECK(asks(&app, SC_ENROLL, &call));
+    CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
     gr_sent(&app, 0);
-    reply(&app, "OKSESS1 OK");
-    CHECK(
-        app.busy && asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "ann") && call.secret->length == 6
-        && !memcmp(call.secret->bytes, "secret", 6)
-    );
-    gr_sent(&app, 0);
-    CHECK(wiped(&app));
+    CHECK(wiped(&app) && !app.again.length && !gr_take(&app, &call));
     /* Keys and clicks do nothing while the check runs; the seconds count. */
     type(&app, "x");
     CHECK(wiped(&app) && gr_tick(&app, &now, 5) == 1 && app.elapsed == 5);
-    reply(&app, "OKSESS1 ERROR code=denied");
-    CHECK(app.mode == GR_LOGIN && app.message == GR_DENIED && !app.busy);
+    reply(&app, "OKSESS1 CREATED id=5");
+    CHECK(app.mode == GR_OPENING && app.session == 5 && !strcmp(app.lock_user, "ann") && !gr_take(&app, &call));
 
     /* An account made elsewhere, on the console: the form gives way to the login. */
     gr_begin(&app, 0, 0, NULL);
@@ -344,7 +340,7 @@ static void test_greeter(const gui_font_data* fonts)
     tap(&app, K_ENTER);
     type(&app, "pw");
     tap(&app, K_ENTER);
-    CHECK(asks(&app, SC_ENROLL, &call));
+    CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
     gr_sent(&app, 0);
     reply(&app, "OKSESS1 ERROR code=configured");
     CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_STATE, &call));
@@ -368,6 +364,12 @@ static void test_greeter(const gui_font_data* fonts)
     type(&app, "right");
     tap(&app, K_ENTER);
     CHECK(asks(&app, SC_AUTHENTICATE, &call) && !strcmp(call.user, "bob"));
+    gr_sent(&app, 0);
+    reply(&app, "OKSESS1 ERROR code=denied");
+    CHECK(app.mode == GR_LOGIN && app.message == GR_DENIED && !app.busy && wiped(&app));
+    type(&app, "right");
+    tap(&app, K_ENTER);
+    CHECK(asks(&app, SC_AUTHENTICATE, &call));
     gr_sent(&app, 0);
     struct sc_reply event = parsed("EVENT created id=4"); /* it may overtake the reply */
     CHECK(!gr_event(&app, &event) && app.busy);

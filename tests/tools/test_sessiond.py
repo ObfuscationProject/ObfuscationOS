@@ -127,7 +127,13 @@ class SessiondTests(unittest.TestCase):
         cls.build.cleanup()
 
     def setUp(self):
-        self.base = Path(tempfile.mkdtemp(prefix='sd-', dir='/tmp'))  # short: socket paths are bounded
+        self.base = Path(tempfile.mkdtemp(prefix='sd-'))
+        self.addCleanup(shutil.rmtree, self.base)
+        if len(os.fsencode(self.base / 'root/run/wayland/control')) >= 108:
+            # Unix socket paths are bounded even on a host with a long TMPDIR.
+            parent = os.open(self.base, os.O_DIRECTORY)
+            self.addCleanup(os.close, parent)
+            self.base = Path(f'/proc/{os.getpid()}/fd/{parent}')
         root = self.base / 'root'
         for directory in ('uid', 'gid', 'owner', 'root/run', 'root/bin', 'root/root', 'root/home/bob'):
             (self.base / directory).mkdir(parents=True)
@@ -153,7 +159,6 @@ class SessiondTests(unittest.TestCase):
         for pid in left:
             os.kill(pid, signal.SIGKILL)
         output = (self.base / 'out').read_text() if (self.base / 'out').exists() else ''
-        shutil.rmtree(self.base)
         self.assertEqual(left, [], output)
         self.assertNotIn('runtime error', output)
         self.assertNotIn('AddressSanitizer', output)
@@ -263,6 +268,47 @@ class SessiondTests(unittest.TestCase):
         return self.ask('STATE')[0]
 
     # Cases
+
+    def test_first_login_derives_once(self):
+        self.start(administrator=False)
+        self.greeter()
+        request = 'ENROLL_LOGIN user=ada secret=6869'
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 CREATED id=1'])
+        leader = self.until(lambda: self.log('wldesktop'), 'session leader')[0]
+        self.assertEqual((leader['uid'], leader['env']['USER']), (0, 'ada'))
+        self.assertEqual(self.ask(request, 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual((self.base / 'derivations').read_bytes(), b'+')
+
+    def test_console_wins_during_derivation(self):
+        self.enrolled()
+        (self.base / 'account').rename(self.base / 'concurrent')
+        self.start(administrator=False)
+        self.greeter()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual(self.ask('USERS', 72)[0], 'USER uid=0 name=ada')
+        self.assertFalse(any(line.startswith('START ') for line in self.commands()))
+
+    def test_failed_activation_needs_authenticated_recovery(self):
+        self.start(administrator=False)
+        self.greeter()
+        fault = self.base / 'fail-active'
+        fault.touch()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=ada secret=6869', 72), ['OKSESS1 ERROR code=failed'])
+        fault.unlink()
+        self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertEqual(self.ask('AUTHENTICATE user=ada secret=00', 72), ['OKSESS1 ERROR code=denied'])
+        self.assertFalse(any(line.startswith('START ') for line in self.commands()))
+        self.login()
+
+    def test_disconnected_enrollment_cannot_open_a_session(self):
+        self.start(administrator=False)
+        self.greeter()
+        connection = self.connect('ENROLL_LOGIN user=ada secret=6869', 72)
+        self.until(lambda: (self.base / 'derivations').exists(), 'worker')
+        connection.close()
+        self.until(lambda: 'event=enroll-login result=ok' in self.output(), 'enrollment')
+        self.assertEqual(self.ask('ENROLL_LOGIN user=ada secret=6869', 72), ['OKSESS1 ERROR code=configured'])
+        self.assertFalse(any(line.startswith('START ') for line in self.commands()))
 
     def test_first_account_then_login_logout_and_a_second_user(self):
         self.start(administrator=False)
@@ -380,7 +426,7 @@ class SessiondTests(unittest.TestCase):
     def test_requests_need_their_peer(self):
         self.start()
         self.greeter()
-        for request in ('USERS', 'ENROLL user=eve secret=00', 'AUTHENTICATE user=ada secret=6869'):
+        for request in ('USERS', 'ENROLL_LOGIN user=eve secret=00', 'ENROLL user=eve secret=00', 'AUTHENTICATE user=ada secret=6869'):
             for uid in (0, 71, 1000):
                 self.assertEqual(self.ask(request, uid), ['OKSESS1 ERROR code=permission'])
         for request in ('SHUTDOWN', 'REBOOT', 'LOCK id=1', 'LOGOUT id=1', 'ACTIVATE id=1', 'TERMINATE id=1'):
@@ -412,7 +458,7 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(check.recv(64), b'OKSESS1 ERROR code=denied\n')
 
     def test_an_answered_check_is_over_before_its_process_is(self):
-        # The greeter logs a new account in as soon as it exists.
+        # Legacy clients may still submit separate requests.
         self.start(administrator=False)
         self.greeter()
         (self.base / 'linger').touch()

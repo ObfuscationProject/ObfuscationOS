@@ -122,6 +122,7 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `STATE` | any | `STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
 | `ENROLL user= secret=` | greeter | `OK`, `ERROR code=configured\|name\|failed` |
+| `ENROLL_LOGIN user= secret=` | greeter | `CREATED id=N` or an enrollment or session error |
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
@@ -143,7 +144,11 @@ writes one result into a pipe. A check that ends without a result is
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
-the lock, requires that no administrator exists. A console enrollment that
+the lock, requires that no administrator exists. `ENROLL_LOGIN` does the same
+work once. Only the worker that committed both pending and active under that
+lock can return the administrator for this connection. It checks the ordinary
+registry too. A staged addition requires a separate login for recovery. Losing
+the connection before launch leaves no reusable grant. A console enrollment that
 was waiting at the same time looks again after each answer, says that the
 account exists and goes back to the login prompt. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
@@ -155,7 +160,7 @@ in the child after use; no record or error contains one.
    only if directory, socket and peer belong to `display`.
 2. While nobody uses the screen it asks for the greeter's socket and starts
    `/bin/wlgreeter` as 72.
-3. After `AUTHENTICATE` it asks for the session's socket (`START`) and starts
+3. After `AUTHENTICATE` or `ENROLL_LOGIN` it asks for the session's socket (`START`) and starts
    `/bin/wldesktop` as the user: own kernel session and process group,
    standard input from `/dev/null`, no other descriptor, umask 0077, in the
    user's home, with exactly the environment of the contract. The greeter goes

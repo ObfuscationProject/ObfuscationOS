@@ -43,7 +43,7 @@ greeter's own socket, with exclusive keyboard focus.
 | Mode | Screen |
 | --- | --- |
 | starting | "waiting for the login service"; asks again every second |
-| enroll | no account yet: name, password, password again; then logs that account in |
+| enroll | no account yet: name, password, password again; one `ENROLL_LOGIN` opens the session and both fields are wiped at send |
 | login | the accounts (more than one: a list), the password field |
 | lock | the account that locked the session and its password field |
 | opening | after a success, until the compositor shows the session |
