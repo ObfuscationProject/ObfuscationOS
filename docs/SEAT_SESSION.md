@@ -134,6 +134,9 @@ the listener, clients, account pipe and compositor before timer work.
 The socket is `/run/sessiond.sock`. Authority comes from `SO_PEERCRED`, never
 from a request. A connection carries one request; an incomplete one is dropped
 after 5 s, and one user may hold five of the twelve connections.
+Terminal socket errors close even a watcher or a half-closed connection.
+Sessiond reads any signalled input once before disconnecting a valid
+descriptor and reconnects on loss of the compositor channel.
 
 A session is bound to a kernel session ID. It creates the user's runtime
 directory `/run/user/UID` (0700, owned by the user) and removes it, with its

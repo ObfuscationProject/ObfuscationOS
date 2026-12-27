@@ -1867,11 +1867,21 @@ int main(int argc, char** argv, char** environment)
                 fputs("sessiond: lost child events\n", stderr);
                 return 1;
             }
+            const short terminal = POLLERR | POLLNVAL | POLLHUP;
             for (unsigned i = 0; i < count; ++i)
             {
-                if (wait[first + i].revents && owner[i]->fd == wait[first + i].fd)
+                const struct pollfd* fd = &wait[first + i];
+                if (owner[i]->fd != fd->fd)
+                {
+                    continue;
+                }
+                if ((fd->revents & POLLIN) && !(fd->revents & POLLNVAL))
                 {
                     client_readable(owner[i]);
+                }
+                if ((fd->revents & terminal) && owner[i]->fd == fd->fd)
+                {
+                    drop(owner[i]);
                 }
             }
             if (worker_at && wait[worker_at].revents && worker.fd == wait[worker_at].fd)
@@ -1880,7 +1890,15 @@ int main(int argc, char** argv, char** environment)
             }
             if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd)
             {
-                compositor_readable();
+                short flags = wait[control_at].revents;
+                if ((flags & POLLIN) && !(flags & POLLNVAL))
+                {
+                    compositor_readable();
+                }
+                if ((flags & terminal) && control.fd == wait[control_at].fd)
+                {
+                    control_close();
+                }
             }
             if (wait[0].revents & POLLIN)
             {

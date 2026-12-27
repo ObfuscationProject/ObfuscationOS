@@ -19,6 +19,12 @@ static int model_poll(struct pollfd* fds, nfds_t count, int timeout)
     }
     assert(count == 5);
     assert(fds[2].fd == display[0] && fds[3].fd == account[0] && fds[4].fd == client[0]);
+    if (scenario < 0)
+    {
+        fds[2].revents = fds[4].revents = (short)-scenario;
+        fds[3].revents = POLLIN;
+        return 3;
+    }
     fds[1].revents = POLLERR; /* Failed poll leaves no usable events. */
     errno = scenario;
     return -1;
@@ -71,15 +77,19 @@ static void run(int error)
     assert(!pipe2(display, O_NONBLOCK) && !pipe2(account, O_NONBLOCK) && !pipe2(client, O_NONBLOCK));
     struct ac_result result = {.verdict = AC_GRANTED};
     assert(write(account[1], &result, sizeof(result)) == sizeof(result));
-    assert(write(display[1], "OKCOMP1 OK\n", 11) == 11);
-    assert(write(client[1], "x", 1) == 1);
+    if (scenario > 0)
+    {
+        assert(write(display[1], "OKCOMP1 OK\n", 11) == 11);
+        assert(write(client[1], "x", 1) == 1);
+    }
     if (!setjmp(finished))
     {
         sessiond_main(1, 0, 0);
         abort();
     }
-    assert(worker.fd < 0 && accounts_ready && !control.count && control.fd == display[0]);
-    assert(clients[0].fd < 0 && accepted == 1);
+    assert(worker.fd < 0 && accounts_ready);
+    assert(clients[0].fd < 0 && accepted == (scenario > 0));
+    assert(!control.count && control.fd == (scenario > 0 ? display[0] : -1));
     control_close();
     close(display[1]);
     close(account[1]);
@@ -90,5 +100,8 @@ int main(void)
 {
     run(ENOMEM);
     run(EAGAIN);
+    run(-POLLERR);
+    run(-POLLNVAL);
+    run(-(POLLIN | POLLERR));
     return 0;
 }
