@@ -303,7 +303,7 @@ static int request(unsigned long command, void* argument)
                 ++model.failures;
                 return fail(ENOSPC);
             }
-            if (model.test == PRESSURE && r->width == 800)
+            if (model.test == PRESSURE && r->width == 1024 && r->height == 768)
             {
                 CHECK(model.allocated == 1 && picture(71)->busy && picture(71)->digest == digest(picture(71)));
                 return fail(++model.failures % 2 ? ENOSPC : ENOMEM);
@@ -605,7 +605,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     {
         if (!model.step++)
         {
-            send_event(OK_WINDOW_EVENT_CONFIGURE, 800, 600, 0, 0)->serial = 18;
+            send_event(OK_WINDOW_EVENT_CONFIGURE, 1276, 990, 0, 0)->serial = 18;
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
         }
         else if (model.step == 2)
@@ -1080,6 +1080,7 @@ int main(void)
         CHECK(!open_window() && errno == EINVAL && !model.opened);
     }
     setenv("OK_DESKTOP", "4294967295", 1);
+    CHECK(!gui_window_open("Huge", "test", 2048, 1024, &handlers, &model) && errno == E2BIG && !model.opened);
     for (enum test test = SESSION; test <= DEFAULT_CLOSE; ++test)
     {
         memset(&model, 0, sizeof(model));

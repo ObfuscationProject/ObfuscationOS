@@ -39,7 +39,32 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     {
         return protocol_error();
     }
-    gui_native_event(&window->client, event);
+    /* Two 3 MiB pictures leave room for tables and menus at 64 MiB. */
+    if (!window->parent && width * height > 1024 * 768)
+    {
+        width = width > 1024 ? 1024 : width;
+        height = height > 768 ? 768 : height;
+        if (width < window->minimum_width)
+        {
+            width = window->minimum_width;
+        }
+        if (height < window->minimum_height)
+        {
+            height = window->minimum_height;
+        }
+        if (width * height > 1024 * 768)
+        {
+            if (width > window->minimum_width)
+            {
+                width = 1024 * 768 / height;
+            }
+            else
+            {
+                height = 1024 * 768 / width;
+            }
+        }
+    }
+    gui_native_configure(&window->client, width, height, event->serial);
     window->state = event->values[2];
     if (window->state & OK_WINDOW_STATE_MINIMIZED)
     {
@@ -255,8 +280,8 @@ static int create(gui_window* window, uint32_t desktop, const char* title, const
     {
         /* These clients lay out their controls once at startup. */
         set.fields |= OK_WINDOW_SET_LIMITS;
-        set.minimum_width = width;
-        set.minimum_height = height;
+        set.minimum_width = window->minimum_width = width;
+        set.minimum_height = window->minimum_height = height;
     }
     if (window->handlers.text_cursor)
     {
@@ -300,6 +325,11 @@ gui_window* gui_window_open(
         || width < 16 || height < 16 || width > 4096 || height > 4096)
     {
         errno = EINVAL;
+        return NULL;
+    }
+    if (width * height > 1024 * 768)
+    {
+        errno = E2BIG;
         return NULL;
     }
     errno = 0;

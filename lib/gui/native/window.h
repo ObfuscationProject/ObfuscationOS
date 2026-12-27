@@ -26,6 +26,7 @@ struct gui_window
     int (*secret)(void* user);
     struct gui_native client;
     uint32_t state;
+    int minimum_width, minimum_height;
     char title[OK_WINDOW_TEXT_CAPACITY];
     struct picture pictures[OK_WINDOW_MAX_BUFFERS];
     gui_damage next;
