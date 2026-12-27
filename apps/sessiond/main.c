@@ -411,17 +411,22 @@ static void compositor_dead(void)
     }
 }
 
+static void cancel_login(const char* code)
+{
+    if (login.id)
+    {
+        /* START may already have opened the display. */
+        control_send(CP_END, login.id, 0);
+        ok_password_clear(&login, sizeof(login));
+        answer_waiting(WAIT_START, SS_ERROR, 0, code);
+    }
+}
+
 /* The same compositor again: repeat what it did not answer. */
 static void resume(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
-    if (login.id)
-    {
-        /* Whether START was carried out is unknown: take it back. */
-        control_send(CP_END, login.id, 0);
-        ok_password_clear(&login, sizeof(login));
-        answer_waiting(WAIT_START, SS_ERROR, 0, "display");
-    }
+    cancel_login("display");
     if (!s)
     {
         return;
@@ -830,7 +835,7 @@ static void compositor_line(const struct cp_message* m)
             }
             break;
         case CP_START:
-            if (login.id != id)
+            if (power.operation || login.id != id)
             {
                 break;
             }
@@ -1246,6 +1251,7 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.operation = operation;
         power.tries = 0;
         power.next = now;
+        cancel_login("shutdown");
         announce("shutdown", 0);
         if (s)
         {

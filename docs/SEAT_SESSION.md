@@ -201,7 +201,9 @@ in the child after use; no record or error contains one.
    The kernel lists no processes; sessiond asks `getsid()` for each process ID
    issued since the leader's (IDs only grow within a boot), again after each
    step, so programs in other process groups are found too.
-6. `SHUTDOWN` and `REBOOT` end the graphical session first and then ask PID1
+6. `SHUTDOWN` and `REBOOT` cancel a pending login with `END` and answer
+   the waiting client with `ERROR code=shutdown`. A late `START` reply cannot
+   launch the desktop. They end any graphical session and then ask PID1
    (`/run/init.sock`), which stops the services and seals the root. If PID1
    refuses five times the login screen comes back. Where the kernel cannot switch
    the machine off, `SHUTDOWN` halts it instead.

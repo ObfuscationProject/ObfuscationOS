@@ -1,8 +1,41 @@
+#include "../apps/seat/seat_transport.h"
+
+static ssize_t model_send(int fd, const void* data, size_t size)
+{
+    return write(fd, data, size);
+}
+
+#define st_send model_send
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
 
 #include <assert.h>
+
+static void shutdown_during_start(void)
+{
+    int display[2], pending[2], requester[2];
+    assert(!pipe(display));
+    assert(!pipe(pending));
+    assert(!pipe(requester));
+    control.fd = display[1];
+    login.id = 7;
+    clients[0] = (struct client){.fd = pending[1], .state = WAIT_START};
+    clients[1].fd = requester[1];
+    assert(!control_send(CP_START, login.id, 1000));
+    request_power(&clients[1], NC_REBOOT);
+    assert(!login.id && clients[0].fd == -1);
+    assert(control.count == 2 && control.queue[1].request == CP_END && control.queue[1].id == 7);
+    char reply[64] = {0};
+    assert(read(pending[0], reply, sizeof(reply)) > 0 && strstr(reply, "code=shutdown"));
+    compositor_line(&(struct cp_message){.kind = CP_OK, .display = "/run/wayland/session-7"});
+    assert(control.count == 1 && !ss_find_graphical(&table));
+    control_close();
+    close(display[0]);
+    close(pending[0]);
+    close(requester[0]);
+    power.operation = NC_INVALID;
+}
 
 int main(void)
 {
@@ -17,6 +50,7 @@ int main(void)
     {
         clients[i].fd = -1;
     }
+    shutdown_during_start();
     now = 1000;
     control.retry = now + 50;
     assert(wait_timeout() == 50);
