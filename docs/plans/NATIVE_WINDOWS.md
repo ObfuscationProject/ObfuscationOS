@@ -81,7 +81,10 @@ desktop is the only one with a lock layer.
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
 A program creates a `toplevel` or a `popup` bound to its parent and
-draws its own controls. A click outside dismisses the popup. A `layer`
+draws its own controls. With v2 a popup waits for resolved parent-relative
+coordinates before drawing or repositioning again. Only toplevels interpret
+the third value as state. A v1 program uses its requested position and
+omits grabs and reposition requests. A click outside dismisses the popup. A `layer`
 can provide the background, panel, overlay or lock screen. Only the
 engine creates a `candidate` window.
 

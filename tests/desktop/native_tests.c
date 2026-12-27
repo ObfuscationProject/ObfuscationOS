@@ -1,6 +1,7 @@
 /* A program and a scripted /dev/windows. Only the system calls are wrapped. */
 #include <ok/uapi/window.h>
 #include "gui.h"
+#include "native/window.h"
 #include "shell.h"
 #include "textinput_protocol.h"
 
@@ -52,7 +53,7 @@ enum test
     DEFAULT_CLOSE
 };
 
-struct picture
+struct test_picture
 {
     struct ok_window_buffer record;
     void* pixels;
@@ -66,7 +67,7 @@ static struct
     gui_window* window;
     ti_event queue[32];
     unsigned head, tail;
-    struct picture buffers[4];
+    struct test_picture buffers[4];
     unsigned allocated, unmapped, destroyed, opened, connected, created, closed;
     unsigned draws, presents, frames, step, clock, fraction, timer, ready;
     unsigned presses, repeats, releases, clicks, ups, motion, wheel, focus_changes;
@@ -131,13 +132,13 @@ ssize_t __wrap_read(int fd, void* out, size_t size)
     return bytes;
 }
 
-static struct picture* picture(uint32_t number)
+static struct test_picture* picture(uint32_t number)
 {
     CHECK(number >= 71 && number < 71 + model.allocated);
     return &model.buffers[number - 71];
 }
 
-static uint32_t digest(struct picture* p)
+static uint32_t digest(struct test_picture* p)
 {
     gui_canvas canvas;
     gui_canvas_init(&canvas, p->pixels, p->record.width, p->record.height, p->record.pitch / 4);
@@ -146,7 +147,7 @@ static uint32_t digest(struct picture* p)
 
 void* __wrap_mmap(void* start, size_t length, int prot, int flags, int fd, off_t offset)
 {
-    struct picture* p = &model.buffers[model.allocated - 1];
+    struct test_picture* p = &model.buffers[model.allocated - 1];
     CHECK(!start && fd == FD && flags == MAP_SHARED && prot == (PROT_READ | PROT_WRITE));
     CHECK((uint64_t)offset == p->record.offset && length == p->record.length && !p->pixels);
     if (model.test == MAP_FAILED_TEST && model.allocated == 1)
@@ -163,7 +164,7 @@ int __wrap_munmap(void* data, size_t length)
 {
     for (unsigned i = 0; i < model.allocated; ++i)
     {
-        struct picture* p = &model.buffers[i];
+        struct test_picture* p = &model.buffers[i];
         if (p->pixels == data)
         {
             CHECK(data && length == p->record.length);
@@ -326,7 +327,7 @@ static int request(unsigned long command, void* argument)
         case OK_WINDOW_IOC_PRESENT:
         {
             struct ok_window_present* r = argument;
-            struct picture* p = picture(r->buffer);
+            struct test_picture* p = picture(r->buffer);
             CHECK(model.created && p->pixels && !p->busy && model.presents == model.frames);
             CHECK(r->size == sizeof(*r) && r->window == WINDOW);
             if (model.test == DAMAGE)
@@ -1049,6 +1050,20 @@ int main(void)
         else
         {
             CHECK(model.window && model.head == model.tail);
+            if (test == SESSION || test == DIRECT_INPUT)
+            {
+                gui_window child = {.parent = model.window, .requested = {7, 9, 30, 40}};
+                child.client.window = WINDOW + 1;
+                model.window->popups = &child;
+                int extended = TI_ENABLED && test != DIRECT_INPUT;
+                ti_event* cfg = send_event(OK_WINDOW_EVENT_CONFIGURE, 27, 38, extended ? 603 : 0, extended ? -4 : 0);
+                cfg->window = child.client.window;
+                cfg->serial = 21;
+                CHECK(native_read_events(model.window) > 0);
+                CHECK(child.popup_x == (extended ? 603 : 7) && child.popup_y == (extended ? -4 : 9));
+                CHECK(child.client.serial == 21 && child.client.width == 27 && child.state == 0 && !model.restores);
+                model.window->popups = NULL;
+            }
             if (test == SESSION)
             {
                 char title[260];

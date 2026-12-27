@@ -23,8 +23,11 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
         .height = rect.height
     };
 #ifdef OK_WINDOW_CREATE_GRABBED
-    create.flags = OK_WINDOW_CREATE_GRABBED;
-    create.serial = parent->press;
+    if (!parent->basic_events)
+    {
+        create.flags = OK_WINDOW_CREATE_GRABBED;
+        create.serial = parent->press;
+    }
 #endif
     if (native_request(parent, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
     {
@@ -32,6 +35,7 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
         return NULL;
     }
     popup->requested = rect;
+    popup->positioning = 1;
     popup->parent = parent;
     popup->fd = parent->fd;
     popup->client.window = create.window;
@@ -129,7 +133,7 @@ void native_menu(gui_window* window)
     gui_widget* menu = &ui->widgets[ui->menu_open];
     gui_rect area = {menu->x, menu->y, menu->width + OK_THEME_SHADOW_BUTTON, menu->height + OK_THEME_SHADOW_BUTTON};
 #ifdef OK_WINDOW_IOC_REPOSITION
-    if (window->menu && !window->menu->dismiss_pending)
+    if (!window->basic_events && window->menu && !window->menu->positioning && !window->menu->dismiss_pending)
     {
         gui_window* popup = window->menu;
         gui_rect old = popup->requested;
@@ -146,6 +150,7 @@ void native_menu(gui_window* window)
             if (native_request(popup, OK_WINDOW_IOC_REPOSITION, &move) == 0)
             {
                 popup->requested = area;
+                popup->positioning = 1;
             }
             else if (errno != ENXIO)
             {

@@ -67,14 +67,14 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     gui_native_configure(&window->client, width, height, event->serial);
     if (window->parent)
     {
-        window->popup_x = event->values[2];
-        window->popup_y = event->values[3];
+        window->popup_x = window->parent->basic_events ? window->requested.x : event->values[2];
+        window->popup_y = window->parent->basic_events ? window->requested.y : event->values[3];
+        window->positioning = 0;
         window->stale = 0;
         return 0;
     }
     window->state = event->values[2];
-#ifndef OK_WINDOW_ROLE_SHELL
-    if (window->state & OK_WINDOW_STATE_MINIMIZED)
+    if (window->basic_events && (window->state & OK_WINDOW_STATE_MINIMIZED))
     {
         /* No task list yet. Wait for the service's restored configure. */
         struct ok_window_set set = {
@@ -85,7 +85,6 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         };
         return native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
     }
-#endif
     return 0;
 }
 
@@ -353,6 +352,7 @@ gui_window* native_connect(uint32_t role)
     {
         return NULL;
     }
+    window->basic_events = GUI_NATIVE_VERSION == OK_WINDOW_UAPI_VERSION;
     window->fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     struct ok_window_connect connect =
         {.size = sizeof(connect), .version = GUI_NATIVE_VERSION, .role = role, .desktop = (uint32_t)desktop};
