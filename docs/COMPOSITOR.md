@@ -202,8 +202,9 @@ It discards that node's partial frame and gives up its codes that have no other
 owner: a key is released, and a button's press is cancelled. The client gets
 `wl_pointer.leave` and then an enter without a button, never a release, so that
 a lost release cannot act as a click; a window drag ends where it is. A drag
-also ends when the device whose press started it is lost and another device
-holds the same button. The remaining release does nothing, and the old
+also ends on loss of the device whose press started it, even if it has
+already released the button and another device still holds it.
+The remaining release does nothing, and the old
 serial cannot start a new drag. Losing a different device holding another
 button leaves the initiating device's drag alone.
 A batch read while the counter changed is discarded, because the loss could have

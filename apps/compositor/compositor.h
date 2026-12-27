@@ -314,8 +314,7 @@ struct comp_seat
     enum comp_grab grab;
     struct comp_surface* grab_surface;
     uint32_t grab_edges;
-    unsigned grab_device; /* the press that started it */
-    uint32_t grab_code;
+    unsigned grab_device; /* whose press started it */
     wl_fixed_t grab_pointer_x, grab_pointer_y;
     int grab_x, grab_y, grab_width, grab_height;
     /* Cursor image: a client surface (cursor role) or the built-in arrow. */
