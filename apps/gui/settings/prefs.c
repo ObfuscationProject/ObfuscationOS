@@ -116,7 +116,7 @@ static void page_action(gui_widget* widget, int index, void* user)
     }
     else if (output->status == GUI_DISPLAY_TRIAL)
     {
-        if (widget != app->sizes)
+        if (widget == app->back || (widget == app->apply && !widget->disabled))
         {
             output->finish(output->context, widget == app->apply);
         }
@@ -163,9 +163,14 @@ void prefs_display(prefs_app* app, const gui_display* output)
         }
     }
     app->sizes->selected = selected;
+    if (trial && (!was_trial || app->output.active != output->active))
+    {
+        ++app->trial;
+        app->visible_trial = app->trial - 1;
+    }
     app->output = *output;
     app->sizes->disabled = trial || busy || !output->count;
-    app->apply->disabled = busy || !output->count;
+    app->apply->disabled = busy || !output->count || (trial && app->visible_trial != app->trial);
     gui_set_text(app->apply, trial ? text(app, "Keep", "保留") : text(app, "Try size", "试用"));
     gui_set_text(app->back, trial ? text(app, "Revert", "还原") : text(app, "Back", "返回"));
     if (!app->display_page)
@@ -189,7 +194,7 @@ static const char* display_status(prefs_app* app)
     switch (app->output.status)
     {
         case GUI_DISPLAY_BUSY:
-            return text(app, "Another window is trying a size.", "另一个窗口正在试用。");
+            return text(app, "Display change in progress.", "正在调整显示器。");
         case GUI_DISPLAY_FAILED:
             return text(app, "Could not switch. Try a smaller size.", "切换失败。请尝试较小的尺寸。");
         case GUI_DISPLAY_SAVED:
@@ -334,14 +339,30 @@ static void heading(prefs_app* app, gui_canvas* canvas, int y, const char* title
     }
 }
 
+/* okgui allows one submitted frame awaiting presentation. */
+int prefs_presented(prefs_app* app)
+{
+    if (app->output.status != GUI_DISPLAY_TRIAL || !app->display_page || app->drawn_trial != app->trial
+        || !app->apply->disabled)
+    {
+        return 0;
+    }
+    app->visible_trial = app->trial;
+    app->apply->disabled = 0;
+    app->ui.dirty = 1;
+    return 1;
+}
+
 void prefs_draw(prefs_app* app, gui_canvas* canvas)
 {
+    app->drawn_trial = app->trial - 1;
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
     if (app->display_page)
     {
         char note[128];
         if (app->output.status == GUI_DISPLAY_TRIAL)
         {
+            app->drawn_trial = app->trial;
             snprintf(
                 note,
                 sizeof(note),

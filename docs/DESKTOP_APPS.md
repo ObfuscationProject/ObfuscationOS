@@ -374,7 +374,8 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 **Display** lists the sizes advertised by the compositor, with the current
 size and the host suggestion marked. Select with the pointer or arrow keys
 and press Enter or **Try size**. The status bar reports a refused size or a
-failed save. **Keep** saves the choice for the machine. **Revert**, Escape,
+failed save. **Keep** becomes available only when the frame containing
+the current trial's question has been presented. It saves the choice for the machine. **Revert**, Escape,
 closing Settings or leaving the trial unanswered for 15 seconds restores
 the previous size. The countdown and the result come from the lease
 holder through `ok_display_v1` on Wayland or the [native display

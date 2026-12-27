@@ -36,6 +36,7 @@ typedef struct prefs_app
     gui_widget *display, *sizes, *apply, *back;
     gui_display output;
     int display_page;
+    unsigned trial, drawn_trial, visible_trial;
     int plain, locale_mode, wallpaper_choice, quit; /* wallpaper_choice: GUI_WALLPAPER_* */
     int chinese;                                    /* the window's own language, fixed when it opens */
     /* The window title in each style (fun, plain); empty: no retitle. */
@@ -45,6 +46,7 @@ typedef struct prefs_app
 
 int prefs_init(prefs_app* app, gui_fontset* fonts, gui_chrome* chrome, const prefs_io* io, int width, int height);
 void prefs_display(prefs_app* app, const gui_display* output);
+int prefs_presented(prefs_app* app);
 void prefs_free(prefs_app* app);
 /* The stored choice, shown without saving. */
 void prefs_set(prefs_app* app, int plain, int locale_mode, int wallpaper);

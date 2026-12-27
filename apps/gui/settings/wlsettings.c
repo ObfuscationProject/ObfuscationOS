@@ -197,6 +197,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    if (prefs_presented(&app->prefs))
+    {
+        gui_window_redraw(app->window);
+    }
     gui_report(
         "OK_PREFS frame=%u events=%u names=%s locale=%d wallpaper=%d focus=%d digest=0x%08x\n",
         frame,
