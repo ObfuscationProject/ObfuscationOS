@@ -19,6 +19,17 @@ Status unbind_device_irq(DeviceBinding&)
 
 namespace ok::arch
 {
+// This transport is already attached. Stop must not roll back its BARs.
+void pci_config_update(PciFunction, u16, u32, u32)
+{
+    assert(false);
+}
+
+void pci_config_write(PciFunction, u16, u32)
+{
+    assert(false);
+}
+
 bool clock_ready{};
 void (*at_reset)(){};
 

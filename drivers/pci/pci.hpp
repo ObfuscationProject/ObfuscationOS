@@ -75,6 +75,7 @@ public:
                 return probe();
             }
         );
+        commit_window();
         if (!result)
         {
             bars_ = {};

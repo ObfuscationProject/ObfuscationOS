@@ -37,8 +37,12 @@ a usable window appear occupied.
 Before disabling decoding, each driver saves the command and all six BAR
 dwords. If placement or Virtio capability validation fails, it restores
 both halves of wide BARs with decoding disabled, restores the changed
-command bits last and discards tentative mappings. xHCI keeps this
-rollback available through controller preparation, before enabling DMA.
+command bits last and discards tentative mappings. Virtio keeps the
+snapshot through queue setup until DRIVER_OK. A failed probe after device
+access must confirm reset before restoring PCI configuration. An
+unconfirmed reset leaves the claim and any queue memory quarantined.
+xHCI keeps rollback available through controller preparation, before
+enabling DMA.
 Once attached, device reset and DMA retirement govern teardown.
 
 `tests/tools/test_pci_window.py` runs the check on a model of a bus.

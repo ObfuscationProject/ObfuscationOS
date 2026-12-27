@@ -1,4 +1,4 @@
-// Model the function's sizing masks and command register, without touching MMIO.
+// Model the function's sizing masks and command register, with RAM for MMIO.
 #include "drivers/pci/pci.hpp"
 #if defined(TEST_NET)
 #include "drivers/virtio/net.cpp"
@@ -7,10 +7,104 @@
 #elif defined(TEST_RNG)
 #include "drivers/virtio/rng.cpp"
 #elif defined(TEST_DISPLAY)
-#include "drivers/virtio/transport.hpp"
+#include "drivers/display/virtio_gpu.cpp"
+#elif defined(TEST_INPUT)
+#include "drivers/input/virtio_input.cpp"
 #endif
 
 #include <cassert>
+#include <cstdlib>
+
+#include <sys/mman.h>
+
+namespace ok::arch
+{
+Status initialize_clock()
+{
+    return {};
+}
+
+unsigned fail_tick{};
+
+Result<u64> monotonic_nanoseconds()
+{
+    if (fail_tick && !--fail_tick)
+    {
+        return Status::fault();
+    }
+    static u64 now;
+    return ++now;
+}
+} // namespace ok::arch
+
+namespace ok::interrupt
+{
+bool platform_irqs_started()
+{
+    return false;
+}
+
+Status bind_device_irq(DeviceBinding&, IrqLine, IrqTrigger)
+{
+    std::abort();
+}
+
+Status unbind_device_irq(DeviceBinding&)
+{
+    std::abort();
+}
+
+void count_device_wait(DeviceCompletion&)
+{
+    std::abort();
+}
+
+bool wait_for_line(IrqLine)
+{
+    std::abort();
+}
+
+usize drain_platform_irqs()
+{
+    std::abort();
+}
+
+Result<PlatformLine> pci_intx_line(u8, u8, u8)
+{
+    std::abort();
+}
+
+void post_event(EventSource)
+{
+    std::abort();
+}
+#if defined(TEST_INPUT)
+Status bind_input_irq(InputIrq&, IrqLine, IrqTrigger, InputArm)
+{
+    std::abort();
+}
+
+Status unbind_input_irq(InputIrq&)
+{
+    std::abort();
+}
+#endif
+} // namespace ok::interrupt
+
+#if defined(TEST_DISPLAY) || defined(TEST_INPUT)
+namespace ok
+{
+Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModuleContext&, usize, u64)
+{
+    return Status::busy("no queue memory");
+}
+
+Status native_module_dma_free_coherent(const DmaCoherentBuffer&)
+{
+    std::abort();
+}
+} // namespace ok
+#endif
 
 namespace ok::arch
 {
@@ -62,6 +156,8 @@ int main()
     constexpr u32 id = 0x1044;
 #elif defined(TEST_DISPLAY)
     constexpr u32 id = 0x1050;
+#elif defined(TEST_INPUT)
+    constexpr u32 id = 0x1052;
 #else
     constexpr u32 id = 0x000d;
 #endif
@@ -77,7 +173,7 @@ int main()
     regs[0x40 / 4] = 0x01100009;
     regs[0x4c / 4] = 64;
 
-#if defined(TEST_DISPLAY)
+#if defined(TEST_DISPLAY) || defined(TEST_INPUT)
     os::drivers::virtio::PciTransport device;
     auto attach = [&] { return device.discover(id, 0); };
 #elif defined(TEST_NET) || defined(TEST_BLOCK) || defined(TEST_RNG)
@@ -95,7 +191,7 @@ int main()
     assert(!attach() && writes);
     assert(last == 4 && regs == original);
     masks[2] = 0xffffe000;
-#if defined(TEST_NET) || defined(TEST_BLOCK) || defined(TEST_RNG) || defined(TEST_DISPLAY)
+#if defined(TEST_NET) || defined(TEST_BLOCK) || defined(TEST_RNG) || defined(TEST_DISPLAY) || defined(TEST_INPUT)
     // Common config is valid, but notification and ISR capabilities are missing.
     writes = 0;
     assert(!attach() && writes && last == 4 && regs == original);
@@ -110,6 +206,41 @@ int main()
     regs[0x74 / 4] = 0x04100009;
     regs[0x7c / 4] = 72;
     regs[0x80 / 4] = 8;
+    // A real probe sees no features or fails to allocate its first queue.
+    const auto before = regs;
+    auto* page = reinterpret_cast<void*>(pci_driver_slot(2) + pci_driver_slot_size - 4096);
+    assert(mmap(page, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == page);
+#if defined(TEST_DISPLAY) || defined(TEST_INPUT)
+    NativeModuleContext context{};
+#if defined(TEST_DISPLAY)
+    auto& driver = gpu;
+    assert(driver.initialize(context).code() == StatusCode::busy);
+#else
+    auto& driver = devices[0];
+    assert(driver.initialize(context, 0).code() == StatusCode::busy);
+#endif
+    assert(driver.reset());
+    assert(!driver.discovered_ && !driver.transport_.common_);
+#elif defined(TEST_NET)
+    assert(os::drivers::virtio_net_device().start().code() == StatusCode::unsupported);
+    assert(!os::drivers::owner && !os::drivers::transport.common_);
+#elif defined(TEST_BLOCK)
+    os::drivers::NativeDisk disk(os::drivers::native_queue);
+    assert(!disk.initialize() && !disk.transport_.common_);
+#else
+    os::drivers::VirtioRng rng(os::drivers::native_queue);
+    assert(!rng.initialize() && !rng.transport_.common_);
+#endif
+    assert(regs == before && last == 4 && !static_cast<u8*>(page)[20]);
+#if defined(TEST_NET)
+    // Lose the reset clock after negotiation fails. Only a later reset can release ownership.
+    auto& nic = os::drivers::virtio_net_device();
+    fail_tick = 2;
+    assert(!nic.start() && os::drivers::owner == &nic && !nic.start());
+    assert((regs[1] & 0x407) == 0x406 && os::drivers::transport.common_);
+    assert(nic.stop() && regs == before && !os::drivers::transport.common_);
+#endif
+    assert(!munmap(page, 4096));
     assert(attach() && (regs[1] & 0x407) == 0x406);
     assert(device.common_ == (regs[4] & ~15u));
 #else

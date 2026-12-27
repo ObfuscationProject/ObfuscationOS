@@ -1,10 +1,9 @@
 #include "block.hpp"
 
-#include "../pci/config.hpp"
 #include "ok/arch/clock.hpp"
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
-#include "poll.hpp"
+#include "probe.hpp"
 
 #include <array>
 #include <new>
@@ -276,6 +275,9 @@ private:
 class PciTransport : private pci::Configuration
 {
 public:
+    using Configuration::commit_window;
+    using Configuration::restore_window;
+
     Status discover()
     {
         *this = {};
@@ -517,31 +519,12 @@ public:
         {
             return Status::would_block("Virtio block shutdown closed admission");
         }
-        if (auto result = transport_.discover(); !result)
-        {
-            return result;
-        }
-        if (auto status = arch::initialize_clock(); !status)
-        {
-            return status;
-        }
-        auto started = arch::monotonic_nanoseconds();
-        if (!started)
-        {
-            return started.status();
-        }
-        transport_.status(0);
-        if (auto status = detail::poll_until(
-                detail::block_reset,
-                [&] { return transport_.status() == 0; },
-                [] { return arch::monotonic_nanoseconds(); },
-                started.value(),
-                io_timeout_ns
-            );
-            !status)
-        {
-            return status;
-        }
+        return detail::probe_device(transport_, detail::block_reset, io_timeout_ns, [this] { return start(); });
+    }
+
+private:
+    Status start()
+    {
         transport_.status(3);
         const auto offered = transport_.features(0);
         flush_ = offered & feature_flush;
@@ -571,11 +554,13 @@ public:
             transport_.status(transport_.status() | 128);
             return result;
         }
+        pci::commit_probe(transport_);
         transport_.status(transport_.status() | 4);
         ready_ = true;
         return Status::success();
     }
 
+public:
     driver::BlockGeometry geometry() const override
     {
         return {capacity_, 512, writable_ && ready_};
@@ -742,22 +727,7 @@ public:
         }
         shutdown_started_ = true;
         ready_ = false;
-        auto started = arch::monotonic_nanoseconds();
-        if (!started)
-        {
-            shutdown_status_ = started.status();
-        }
-        else
-        {
-            transport_.status(0);
-            shutdown_status_ = detail::poll_until(
-                detail::block_reset,
-                [&] { return transport_.status() == 0; },
-                [] { return arch::monotonic_nanoseconds(); },
-                started.value(),
-                io_timeout_ns
-            );
-        }
+        shutdown_status_ = detail::reset_device(transport_, detail::block_reset, io_timeout_ns);
         // A failed or uncertain reset is terminal. Static queue memory cannot
         // be reused even when the device has not acknowledged the reset.
         shutdown_finished_ = true;

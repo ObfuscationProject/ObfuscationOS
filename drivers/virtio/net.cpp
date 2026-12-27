@@ -3,12 +3,11 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
-#include "../pci/config.hpp"
 #include "net_events.hpp"
 #include "net_queue.hpp"
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
-#include "poll.hpp"
+#include "probe.hpp"
 
 #include <utility>
 
@@ -188,6 +187,9 @@ private:
 class PciTransport : private pci::Configuration
 {
 public:
+    using Configuration::commit_window;
+    using Configuration::restore_window;
+
     Status discover()
     {
         *this = {};
@@ -546,23 +548,6 @@ Status publish(Queue& queue, u16 id, bool writable)
     barrier();
     return Status::success();
 }
-
-Status reset()
-{
-    const auto started = arch::monotonic_nanoseconds();
-    if (!started)
-    {
-        return started.status();
-    }
-    transport.status(0);
-    return detail::poll_until(
-        detail::network_reset,
-        [] { return transport.status() == 0; },
-        [] { return arch::monotonic_nanoseconds(); },
-        started.value(),
-        reset_timeout_ns
-    );
-}
 } // namespace
 
 void VirtioNetDevice::serve_interrupt(void*, interrupt::IrqLine)
@@ -620,8 +605,14 @@ Status VirtioNetDevice::start()
     {
         return status;
     }
+    const auto started = arch::monotonic_nanoseconds();
+    if (!started)
+    {
+        pci::rollback_probe(transport);
+        return started.status();
+    }
     owner = this;
-    if (auto status = reset(); !status)
+    if (auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns, started); !status)
     {
         retired_ = true;
         return status;
@@ -696,6 +687,7 @@ Status VirtioNetDevice::start()
         (void)stop();
         return Status::fault("Virtio net failed DRIVER_OK");
     }
+    pci::commit_probe(transport);
     active_ = true;
     transport.notify(0);
     attach_interrupt();
@@ -714,7 +706,7 @@ Status VirtioNetDevice::stop()
     }
     network_events.clear();
     active_ = false;
-    const auto status = reset();
+    const auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns);
     if (!status)
     {
         retired_ = true;
@@ -722,6 +714,10 @@ Status VirtioNetDevice::stop()
     }
     // The ordered reset acknowledgement closes the last DMA race with preflight.
     const auto completion = inspect_transmit();
+    if (pci::rollback_probe(transport))
+    {
+        mac_ = {};
+    }
     rx = {};
     tx = {};
     received.reset();

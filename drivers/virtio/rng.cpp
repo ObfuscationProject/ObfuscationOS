@@ -3,8 +3,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/gate.hpp>
-#include "../pci/config.hpp"
-#include "poll.hpp"
+#include "probe.hpp"
 
 #include <array>
 #include <cstddef>
@@ -236,6 +235,9 @@ private:
 class PciTransport : private pci::Configuration
 {
 public:
+    using Configuration::commit_window;
+    using Configuration::restore_window;
+
     Status discover()
     {
         *this = {};
@@ -514,15 +516,12 @@ public:
 
     Status initialize()
     {
-        if (auto status = transport_.discover(); !status)
-        {
-            return status;
-        }
-        if (auto status = arch::initialize_clock(); !status)
-        {
-            return status;
-        }
-        transport_.status(0);
+        return detail::probe_device(transport_, detail::entropy_reset, io_timeout_ns, [this] { return start(); });
+    }
+
+private:
+    Status start()
+    {
         transport_.status(3);
         transport_.features(0, 0);
         if (!(transport_.features(1) & 1))
@@ -540,11 +539,13 @@ public:
         {
             return fail(status.message());
         }
+        pci::commit_probe(transport_);
         transport_.status(transport_.status() | 4);
         ready_ = true;
         return Status::success();
     }
 
+public:
     Status fill(std::span<std::byte> out) override
     {
         // One request in flight (kernel rank block_request, a serving gate):
@@ -727,22 +728,7 @@ public:
             return status;
         }
         shutdown_started_ = true;
-        auto started = arch::monotonic_nanoseconds();
-        if (!started)
-        {
-            shutdown_status_ = started.status();
-        }
-        else
-        {
-            transport_.status(0);
-            shutdown_status_ = detail::poll_until(
-                detail::entropy_reset,
-                [&] { return transport_.status() == 0; },
-                [] { return arch::monotonic_nanoseconds(); },
-                started.value(),
-                io_timeout_ns
-            );
-        }
+        shutdown_status_ = detail::reset_device(transport_, detail::entropy_reset, io_timeout_ns);
         ready_ = false;
         shutdown_finished_ = true;
         return shutdown_status_;

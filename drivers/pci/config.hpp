@@ -4,6 +4,7 @@
 #include "window.hpp"
 
 #include <array>
+#include <type_traits>
 
 namespace os::drivers::pci
 {
@@ -51,25 +52,70 @@ protected:
         {
             return window.status();
         }
-        const auto command = static_cast<u16>(config32(4));
-        std::array<u32, 6> saved{};
-        for (u16 index = 0; index < saved.size(); ++index)
+        command_ = static_cast<u16>(config32(4));
+        for (u16 index = 0; index < saved_.size(); ++index)
         {
-            saved[index] = config32(16 + index * 4);
+            saved_[index] = config32(16 + index * 4);
         }
+        pending_ = true;
         update_command(7, 0);
         const auto status = attach(BarWindow{window.value()});
         if (!status)
         {
-            // Never decode a partially restored 64-bit address.
-            update_command(7, 0);
-            for (u16 index = 0; index < saved.size(); ++index)
-            {
-                config32(16 + index * 4, saved[index]);
-            }
-            update_command(0x407, command & 0x407);
+            restore_window();
         }
         return status;
     }
+
+    void commit_window()
+    {
+        pending_ = false;
+    }
+
+    bool restore_window()
+    {
+        if (!pending_)
+        {
+            return false;
+        }
+        // Never decode a partially restored 64-bit address.
+        update_command(7, 0);
+        for (u16 index = 0; index < saved_.size(); ++index)
+        {
+            config32(16 + index * 4, saved_[index]);
+        }
+        update_command(0x407, command_ & 0x407);
+        pending_ = false;
+        return true;
+    }
+
+private:
+    std::array<u32, 6> saved_{};
+    u16 command_{};
+    bool pending_{};
 };
+
+template <class Transport>
+void commit_probe(Transport& transport)
+{
+    if constexpr (std::is_base_of_v<Configuration, Transport>)
+    {
+        transport.commit_window();
+    }
+}
+
+// Once the device was touched, only a confirmed reset permits rollback.
+template <class Transport>
+bool rollback_probe(Transport& transport)
+{
+    if constexpr (std::is_base_of_v<Configuration, Transport>)
+    {
+        if (transport.restore_window())
+        {
+            transport = {};
+            return true;
+        }
+    }
+    return false;
+}
 } // namespace os::drivers::pci

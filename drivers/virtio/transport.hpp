@@ -215,6 +215,9 @@ private:
 class PciTransport : private pci::Configuration
 {
 public:
+    using Configuration::commit_window;
+    using Configuration::restore_window;
+
     // The `instance`-th unclaimed function with this modern Virtio PCI device
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)

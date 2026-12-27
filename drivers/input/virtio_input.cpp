@@ -117,6 +117,7 @@ public:
         vio::barrier();
         queue_->ring.available.index = vio::little(available_);
         vio::barrier();
+        os::drivers::pci::commit_probe(transport_);
         transport_.status(transport_.status() | vio::status_driver_ok);
         transport_.notify(0);
         ready_ = true;
@@ -228,6 +229,10 @@ public:
         if (auto status = stop(); !status)
         {
             return status;
+        }
+        if (os::drivers::pci::rollback_probe(transport_))
+        {
+            discovered_ = false;
         }
         return queue_.release();
     }

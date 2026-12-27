@@ -199,6 +199,7 @@ private:
         {
             return fail(status);
         }
+        os::drivers::pci::commit_probe(transport_);
         transport_.status(transport_.status() | vio::status_driver_ok);
         ready_ = true;
 
@@ -406,6 +407,10 @@ public:
         }
         rebuilding_ = false;
         claimed_ = false;
+        if (os::drivers::pci::rollback_probe(transport_))
+        {
+            discovered_ = false;
+        }
         return memory_.release();
     }
 

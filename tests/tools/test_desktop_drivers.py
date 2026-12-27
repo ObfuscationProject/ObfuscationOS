@@ -24,7 +24,7 @@ class DesktopDrivers(unittest.TestCase):
             subprocess.run([binary], check=True, timeout=10)
 
     def test_pci_attach(self):
-        for driver in ("NET", "BLOCK", "RNG", "DISPLAY", "XHCI"):
+        for driver in ("NET", "BLOCK", "RNG", "DISPLAY", "INPUT", "XHCI"):
             with self.subTest(driver=driver):
                 self.run_driver("pci_attach", "-fno-access-control", "-DTEST_" + driver)
 
