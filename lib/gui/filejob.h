@@ -11,6 +11,8 @@
 #include <signal.h>
 #include <unistd.h>
 
+#include <stdatomic.h>
+
 typedef struct gui_file_job
 {
     gui_window* window;
@@ -95,7 +97,6 @@ static void gui_file_force_quit(int number)
 /* With no display left, finish even the save queued behind the running job. */
 static inline void gui_file_drain(gui_file_job* job, gui_io_queue queue, const char* marker)
 {
-    signal(SIGQUIT, gui_file_force_quit);
     gui_message("%s waiting for disk, send SIGQUIT to PID %ld to force quit\n", marker, (long)getpid());
     while (job->work.run)
     {
@@ -117,7 +118,8 @@ static void gui_file_stop(gui_file_job* job)
 
 /* Wake the window for logout even when the signal reaches a worker. */
 static int gui_exit_pipe[2] = {-1, -1};
-static volatile sig_atomic_t gui_exit_pending;
+/* atomic_flag is lock-free on every C11 target. A signal clears the flag. */
+static atomic_flag gui_exit_idle = ATOMIC_FLAG_INIT;
 
 static void gui_file_signal(int number)
 {
@@ -125,16 +127,18 @@ static void gui_file_signal(int number)
     char byte = (char)number;
     if (gui_exit_pipe[1] < 0)
     {
-        gui_exit_pending = 1;
+        atomic_flag_clear_explicit(&gui_exit_idle, memory_order_relaxed);
     }
     else
     {
-        (void)!write(gui_exit_pipe[1], &byte, 1);
+        while (write(gui_exit_pipe[1], &byte, 1) < 0 && errno == EINTR)
+        {
+        }
     }
     errno = saved;
 }
 
-static inline void gui_file_watch_exit(gui_window* window)
+static inline int gui_file_watch_exit(gui_window* window)
 {
     if (pipe2(gui_exit_pipe, O_CLOEXEC | O_NONBLOCK) || gui_window_watch(window, gui_exit_pipe[0], POLLIN))
     {
@@ -144,12 +148,16 @@ static inline void gui_file_watch_exit(gui_window* window)
             close(gui_exit_pipe[1]);
             gui_exit_pipe[0] = gui_exit_pipe[1] = -1;
         }
+        atomic_flag_test_and_set_explicit(&gui_exit_idle, memory_order_relaxed);
         gui_window_set_timer(window, 100);
     }
     struct sigaction action = {.sa_handler = gui_file_signal, .sa_flags = SA_RESTART};
-    sigaction(SIGTERM, &action, NULL);
-    sigaction(SIGHUP, &action, NULL);
-    sigaction(SIGINT, &action, NULL);
+    if (sigaction(SIGTERM, &action, NULL) || sigaction(SIGHUP, &action, NULL) || sigaction(SIGINT, &action, NULL))
+    {
+        return -1;
+    }
+    action.sa_handler = gui_file_force_quit;
+    return sigaction(SIGQUIT, &action, NULL);
 }
 
 static inline int gui_file_exit_requested(int fd)
@@ -163,11 +171,6 @@ static inline int gui_file_exit_requested(int fd)
         char bytes[32];
         return read(fd, bytes, sizeof(bytes)) > 0;
     }
-    if (!gui_exit_pending)
-    {
-        return 0;
-    }
-    gui_exit_pending = 0;
-    return 1;
+    return !atomic_flag_test_and_set_explicit(&gui_exit_idle, memory_order_relaxed);
 }
 #endif

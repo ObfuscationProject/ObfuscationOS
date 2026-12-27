@@ -283,7 +283,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
             programs[name] = builder.link(name, [test] + core + ime_core, headless, ["-lm"])
         edit_test = builder.objects("edit-client", [ROOT / "tests/desktop/editor_client_tests.c"], app_flags)
         programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit,
-                                                       [*system, "-Wl,--wrap=malloc"])
+                                                       [*system, "-Wl,--wrap=malloc", "-Wl,--wrap=sigaction"])
         files_test = builder.objects("files-client", [ROOT / "tests/desktop/files_client_tests.c"], app_flags)
         programs["files_client_tests"] = builder.link("files_client_tests", files_test + files_core, toolkit,
                                                       [*system, "-Wl,--wrap=gui_list_add"])

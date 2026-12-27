@@ -1,6 +1,7 @@
 /* The compositor need not deliver Enter's release after a focus change. */
 #define main editor_main
 #define gui_window_watch watch_completion
+#define gui_window_set_timer set_timer
 #define gui_window_unwatch unwatch_completion
 #define gui_window_damage queue_damage
 #define gui_window_redraw queue_redraw
@@ -16,7 +17,24 @@
 
 #include <assert.h>
 
-static int exits, draws, no_snapshot;
+static int exits, draws, no_snapshot, deny_handler, interval;
+
+void set_timer(gui_window* window, int ms)
+{
+    interval = ms;
+}
+
+int __real_sigaction(int sig, const struct sigaction* action, struct sigaction* old);
+
+int __wrap_sigaction(int sig, const struct sigaction* action, struct sigaction* old)
+{
+    if (deny_handler == sig)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    return __real_sigaction(sig, action, old);
+}
 
 void* __real_malloc(size_t size);
 
@@ -81,6 +99,34 @@ void unwatch_completion(gui_window* window, int fd)
     }
     assert(watched == fd);
     watched = -1;
+}
+
+static void* signal_worker(void* arg)
+{
+    raise(SIGTERM);
+    return NULL;
+}
+
+static void test_signal_fallback(void)
+{
+    refuse_watch = 1;
+    deny_handler = SIGHUP;
+    assert(gui_file_watch_exit(NULL) && errno == EINVAL);
+    deny_handler = 0;
+    assert(!gui_file_watch_exit(NULL) && interval == 100 && gui_exit_pipe[0] == -1);
+    assert(!gui_file_exit_requested(-1));
+    pthread_t worker;
+    assert(!pthread_create(&worker, NULL, signal_worker, NULL));
+    alarm(5);
+    while (!gui_file_exit_requested(-1))
+    {
+        sched_yield();
+    }
+    alarm(0);
+    assert(!pthread_join(worker, NULL) && !gui_file_exit_requested(-1));
+    raise(SIGINT);
+    assert(gui_file_exit_requested(-1) && !gui_file_exit_requested(-1));
+    refuse_watch = 0;
 }
 
 static int slow_load(void* context, const char* path, char** data, size_t* length)
@@ -349,6 +395,7 @@ int main(int argc, char** argv)
     editor_free(&app.ed);
     test_slow_io(fonts);
     test_shutdown(argv[1]);
+    test_signal_fallback();
     gui_fontset_close(fonts);
     return 0;
 }

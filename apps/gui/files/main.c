@@ -560,7 +560,10 @@ int main(int argc, char** argv)
     free(path_hex);
     free(title_hex);
     gui_report("OK_FILES async\n");
-    gui_file_watch_exit(app.window);
+    if (gui_file_watch_exit(app.window))
+    {
+        return fail("signals");
+    }
     app.files.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);

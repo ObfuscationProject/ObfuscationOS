@@ -448,7 +448,10 @@ int main(int argc, char** argv)
         );
     }
     gui_report("OK_EDIT async\n");
-    gui_file_watch_exit(app.window);
+    if (gui_file_watch_exit(app.window))
+    {
+        return fail("signals");
+    }
     app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
