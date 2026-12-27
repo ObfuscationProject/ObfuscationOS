@@ -409,6 +409,7 @@ enum directory_action
 {
     REQUIRE,
     ALLOW_MISSING,
+    CLEANUP,
     CREATE
 };
 
@@ -425,9 +426,20 @@ static int directories(char* path, enum directory_action action)
         path[i] = 0;
         const char* part = *path ? path : "/";
         struct stat st;
-        if (lstat(part, &st))
+        int found;
+        if (action == CLEANUP)
         {
-            if (errno == ENOENT && action == ALLOW_MISSING)
+            /* Any real directory will do. Stat fails on some layouts of older kernels. */
+            int fd = open(part, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            found = fd >= 0 && !close(fd);
+        }
+        else
+        {
+            found = !lstat(part, &st);
+        }
+        if (!found)
+        {
+            if (errno == ENOENT && (action == ALLOW_MISSING || action == CLEANUP))
             {
                 path[i] = end;
                 return 0;
@@ -437,7 +449,7 @@ static int directories(char* path, enum directory_action action)
                 return error("directory %s: %s", part, strerror(errno));
             }
         }
-        else if (!S_ISDIR(st.st_mode) || (st.st_mode & 0133) != 0111)
+        else if (action != CLEANUP && (!S_ISDIR(st.st_mode) || (st.st_mode & 0133) != 0111))
         {
             return error("invalid package directory %s", part);
         }
@@ -1229,7 +1241,7 @@ static int fetch(
 static int current_link(const char* name, const char* which, char* version, size_t capacity)
 {
     char path[PATH_CAPACITY];
-    if (rpath(path, "/var/pkg/store/%s", name) || directories(path, ALLOW_MISSING)
+    if (rpath(path, "/var/pkg/store/%s", name) || directories(path, CLEANUP)
         || rpath(path, "/var/pkg/store/%s/%s", name, which))
     {
         return -1;
@@ -1338,11 +1350,11 @@ static int check_command(const char* command)
     return 0;
 }
 
-static int check_export_directory(void)
+static int check_export_directory(enum directory_action action)
 {
     char path[PATH_CAPACITY];
     struct names entries;
-    if (rpath(path, "/usr/pkg/bin") || directories(path, ALLOW_MISSING) || snapshot(path, &entries))
+    if (rpath(path, "/usr/pkg/bin") || directories(path, action) || snapshot(path, &entries))
     {
         return -1;
     }
@@ -1352,7 +1364,7 @@ static int check_export_directory(void)
 
 static int check_export_conflicts(const struct okpkg_manifest* manifest)
 {
-    if (check_export_directory())
+    if (check_export_directory(ALLOW_MISSING))
     {
         return -1;
     }
@@ -1425,7 +1437,7 @@ static int add_exports(const struct okpkg_manifest* manifest)
 static int prune_exports(const char* name, const struct okpkg_manifest* keep)
 {
     char directory_path[PATH_CAPACITY];
-    if (rpath(directory_path, "/usr/pkg/bin") || directories(directory_path, ALLOW_MISSING))
+    if (rpath(directory_path, "/usr/pkg/bin") || directories(directory_path, CLEANUP))
     {
         return -1;
     }
@@ -1450,7 +1462,8 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
         }
         if (read_link(path, link, sizeof(link)))
         {
-            if (errno != EINVAL && errno != ENOENT)
+            /* Neither a file nor an overlong link is an export. */
+            if (errno != EINVAL && errno != ENOENT && errno != ENAMETOOLONG)
             {
                 status = error("readlink %s: %s", path, strerror(errno));
             }
@@ -2390,7 +2403,7 @@ static int command_remove(const char* name)
     okpkg_format(t.to, sizeof(t.to), "-");
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "-");
-    if (check_export_directory() || write_transaction(&t))
+    if (check_export_directory(CLEANUP) || write_transaction(&t))
     {
         return -1;
     }
@@ -2595,8 +2608,8 @@ static int verify_one(const char* name, void* context)
         return -1;
     }
     size_t checked = 0;
-    int problems =
-        check_activation(&manifest_old) || check_export_directory() || verify_tree(&manifest_old, base, &checked);
+    int problems = check_activation(&manifest_old) || check_export_directory(ALLOW_MISSING)
+                   || verify_tree(&manifest_old, base, &checked);
     for (size_t i = 0; !problems && i < manifest_old.count; ++i)
     {
         if (!manifest_old.entries[i].exported)

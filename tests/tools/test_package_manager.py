@@ -545,6 +545,19 @@ class HostedPackages(unittest.TestCase):
             self.assertFalse(self.pending())
             self.assertEqual(self.state(), (None, None, [], []))
 
+    def test_export_cleanup_without_stat(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        directory = self.root / "usr/pkg/bin"
+        (directory / "other").symlink_to("x" * 600)
+        self.run_pkg("remove", "greet", PKG_NO_BLOCKS="/usr/pkg/bin")
+        self.assertEqual([p.name for p in directory.iterdir()], ["other"])
+        self.run_pkg("install", "greet", repo=self.repo2)
+        for path in (directory, self.root / "var/pkg/store"):
+            path.chmod(0o777)
+        self.run_pkg("verify", ok=False)
+        self.run_pkg("remove", "greet")
+        self.assertEqual([p.name for p in directory.iterdir()], ["other"])
+
     def test_users_can_read_package_state(self):
         self.run_pkg("install", "greet", repo=self.repo1)
         self.run_pkg("upgrade", repo=self.repo2)
