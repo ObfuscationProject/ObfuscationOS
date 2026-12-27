@@ -17,6 +17,8 @@ rule("os.audio")
             target:data_set("playback", true)
             if target:name() == "driver-modules" then
                 target:add("deps", "module-virtio-snd")
+            elseif target:name() == "rootfs-stage" then
+                target:add("deps", "app-audio-probe")
             elseif target:kind() == "binary" then
                 target:add("defines", "OS_AUDIO_PLAYBACK=1")
             end
@@ -207,6 +209,7 @@ end
 for _, name in ipairs(app_names) do
     define_app(name, false)
 end
+define_app("audio-probe", false)
 if login_product or not startup_acceptance then
     define_app("init", true)
 end
@@ -629,6 +632,9 @@ local function stage_rootfs(batchcmds, profile, out, login, session, playback)
         run_python(batchcmds, "stage_rootfs.py", args)
         return
     end
+    if profile == "full" and playback and not login_everywhere then
+        table.insert(args, "--audio-probe")
+    end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if session then table.insert(args, "--desktop-session") end
     if session == false then table.insert(args, "--no-desktop") end
@@ -744,12 +750,13 @@ local function stage_rootfs(batchcmds, profile, out, login, session, playback)
 end
 
 target("rootfs-stage")
+    add_rules("os.audio")
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
     add_deps("apps")
     on_buildcmd(function (target, batchcmds)
-        stage_rootfs(batchcmds, "full", "rootfs")
+        stage_rootfs(batchcmds, "full", "rootfs", nil, nil, target:data("playback"))
     end)
 target_end()
 

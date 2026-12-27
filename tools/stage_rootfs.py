@@ -331,6 +331,7 @@ def main() -> int:
     parser.add_argument("--packages-build", type=Path,
                         help="Explicit package manager build (tools/build_packages.py)")
     parser.add_argument("--packages-manifest-sha256")
+    parser.add_argument("--audio-probe", action="store_true", help="Stage the native playback acceptance probe")
     parser.add_argument("--acceptance", action="store_true", help="The image boots native startup acceptance")
     parser.add_argument("--driver-module", type=Path, action="append", default=[],
                         help="boot archive: a native driver module (NAME.okmod) staged as /lib/modules/NAME.okmod")
@@ -338,6 +339,8 @@ def main() -> int:
 
     if bool(args.userland_build) != bool(args.userland_manifest_sha256):
         raise SystemExit("userland build and exact manifest hash must be supplied together")
+    if args.audio_probe and (args.profile != "full" or args.console_login or args.desktop_session or args.no_desktop):
+        raise SystemExit("the audio probe requires a full maintenance tree")
     if args.driver_module and args.profile not in ("rescue", "product-boot"):
         raise SystemExit("driver modules require the rescue or product-boot tree")
     for module in args.driver_module:
@@ -419,6 +422,8 @@ def main() -> int:
     # getty and login on the console, under the PID1 that falls back to them.
     login_console = args.console_login or args.desktop_session or args.no_desktop
     apps = APPS + ("getty", "login") if login_console else APPS
+    if args.audio_probe:
+        apps += ("audio-probe",)
     if args.profile == "release":
         apps = tuple(app for app in apps if app not in ACCEPTANCE_APPS)
     mode = "release" if args.profile == "release" else None
