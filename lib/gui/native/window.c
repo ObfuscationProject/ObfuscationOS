@@ -100,11 +100,32 @@ static void sync_input(gui_window* window)
     }
 }
 
+static void dismiss_pending(gui_window* root, uint32_t serial)
+{
+    for (gui_window* child = root->popups; child; child = child->sibling)
+    {
+        if (!child->closing && child->dismiss_pending && (!serial || child->dismissed == serial))
+        {
+            child->closing = 1;
+            if (child->dismiss)
+            {
+                child->dismiss(child->user);
+            }
+        }
+    }
+    native_menu(root);
+    sync_input(root);
+}
+
 static int dispatch(gui_window* root, const struct ok_window_event* event)
 {
     if (event->size != sizeof(*event))
     {
         return protocol_error();
+    }
+    if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
+    {
+        dismiss_pending(root, event->serial);
     }
     if (root->paste_pending
         && (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON
@@ -170,11 +191,8 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
                 if (window->parent)
                 {
                     root->dismissed = event->serial;
-                    window->closing = 1;
-                    if (window->dismiss)
-                    {
-                        window->dismiss(window->user);
-                    }
+                    window->dismissed = event->serial;
+                    window->dismiss_pending = 1;
                 }
                 break;
             case OK_WINDOW_EVENT_CLOSE:
@@ -188,7 +206,10 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
                 native_input(window, event, action);
                 if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
                 {
-                    root->dismissed = 0;
+                    if (event->serial == root->dismissed)
+                    {
+                        root->dismissed = 0;
+                    }
                 }
                 break;
         }
@@ -592,7 +613,8 @@ static int run(gui_window* window)
         }
         for (gui_window* child = window->popups; child && !window->quit; child = child->sibling)
         {
-            if (!child->closing && child->client.serial && !child->stale && native_draw(child) < 0)
+            if (!child->closing && !child->dismiss_pending && child->client.serial && !child->stale
+                && native_draw(child) < 0)
             {
                 /* A dismissal may race the last paint. Its event carries the serial. */
                 if (errno == EINVAL && child->stale)
@@ -661,6 +683,8 @@ static int run(gui_window* window)
         }
         if (!window->quit && received < (int)OK_WINDOW_MAX_QUEUED)
         {
+            dismiss_pending(window, 0);
+            native_collect(window);
             for (gui_window* child = window->popups; child; child = child->sibling)
             {
                 if (child->stale && !child->closing)

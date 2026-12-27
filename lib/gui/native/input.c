@@ -101,17 +101,11 @@ static void button(gui_window* window, const struct ok_window_event* event)
     if (pressed)
     {
         window->press = event->serial;
-        if (event->serial == window->dismissed && window->handlers.widgets && code == OK_INPUT_BTN_LEFT)
+        if (event->serial && event->serial == window->dismissed && window->handlers.widgets)
         {
-            gui_ui* ui = window->handlers.widgets;
-            for (int i = 0; i < ui->count; ++i)
-            {
-                gui_widget* menu = &ui->widgets[i];
-                if (menu->kind == GUI_MENU && contains(menu->anchor, window->x, window->y))
-                {
-                    return; /* This press closed the anchor's popup. */
-                }
-            }
+            window->client.left_down = 0;
+            cancel_buttons(window);
+            return;
         }
         window->buttons |= bit;
         int again = window->clicks && window->clicks < 3 && code == window->click_button

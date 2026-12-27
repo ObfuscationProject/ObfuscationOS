@@ -134,6 +134,17 @@ ssize_t repaint_read(void* data, size_t size)
     while (head < tail)
     {
         *out = queue[head++];
+        if (editor && repaint_step == 4 && out->type == OK_WINDOW_EVENT_BUTTON)
+        {
+            if (out->values[1])
+            {
+                assert(root->handlers.widgets->menu_open >= 0);
+            }
+            else
+            {
+                assert(!root->buttons && !root->repeat.held);
+            }
+        }
         if (lookup(out->window))
         {
             return sizeof(*out);
@@ -513,8 +524,9 @@ static void input(void)
                 assert(s != surfaces && ui->menu_popup);
                 send_event(OK_WINDOW_EVENT_DISMISSED, s->id, 0, 0, 0, 0)->serial = ++press;
                 s->dismissed = 1;
-                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 1, 14, 12)->serial = press;
-                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 0, 14, 12)->serial = press;
+                send_event(OK_WINDOW_EVENT_KEY, 1, 14, 1, 0, 0)->serial = press - 1;
+                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 1, 510, 12)->serial = press;
+                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 0, 510, 12)->serial = press;
                 return;
             case 5:
                 assert(!root->popups && ui->menu_open < 0);
