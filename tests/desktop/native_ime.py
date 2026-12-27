@@ -97,6 +97,8 @@ def main():
                 print("Direct input only. Supply --window-include for hosted v1 checks.")
                 return
             result.check_returncode()
+        run(build("manager", ["tests/desktop/native_ime_manager.c", *field], "-DTI_START_MS=800",
+                  "-Wl,--wrap=open,--wrap=ioctl,--wrap=setgroups"))
         engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]
         engine += ["lib/gui/keymap.c", "lib/gui/edit.c", *protocol]
         run(build("candidate", ["tests/desktop/native_ime_candidate.c", "lib/gui/textinput_popup.c",

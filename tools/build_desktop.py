@@ -67,7 +67,7 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 DICTIONARY_PORTS = ("unihan", "jieba")
 COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop")
 PROGRAMS = COMMON_PROGRAMS + ("wlime",)
-NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin",)
+NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin", "native-session")
 # What the hosted repaint comparison stands in for (tests/desktop/repaint_driver.h).
 REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill", "fork", "execv", "read", "__read_chk", "write",
                  "time", "sc_start", "sc_read", "sc_stop")
@@ -101,6 +101,7 @@ TASKS_CORE = [ROOT / "apps/gui/taskmgr/tasks.c"]
 TASKS_MAIN = ROOT / "apps/gui/taskmgr/main.c"
 # The greeter and the desktop shell (docs/DESKTOP_SHELL.md).
 SESSION_CLIENT = [ROOT / "apps/gui/session/client.c"]
+NATIVE_SESSION = ROOT / "apps/gui/session/native.c"
 GREETER_CORE = [ROOT / "apps/gui/greeter/greeter.c"]
 GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
 SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c")]
@@ -299,6 +300,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     else:
         engine = builder.objects("native-ime", native_ime.ENGINE, app_flags)
         programs["pinyin"] = builder.link("pinyin", engine, toolkit, system)
+        manager = builder.objects("native-session", [NATIVE_SESSION], app_flags)
+        programs["native-session"] = builder.link("native-session", manager, toolkit, system)
         if host:
             test = builder.objects("native-tests", [NATIVE_TEST], app_flags)
             wraps = ("open", "close", "read", "ioctl", "mmap", "munmap", "poll", "clock_gettime",
@@ -370,7 +373,7 @@ def source_hashes(native: bool = False) -> dict:
                  *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
-                 *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
+                 *SESSION_CLIENT, NATIVE_SESSION, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
                  *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h", "clipboard.h")],
                  NAMES, *ports.tree_files(SAMPLES), *ports.tree_files(ENTRIES), *ports.tree_files(CXX_SHIM),
                  *[path for paths in RUNTIME.values() for path in paths],

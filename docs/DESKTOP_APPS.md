@@ -426,7 +426,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
+`wldesktop`, `wlgreeter`, the `pinyin` engine, `native-session` and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The default build and image use Wayland.
 
 ```sh
@@ -452,7 +452,8 @@ The target stages the programs in `stage/bin` and fonts, licences, launchers,
 samples and the names registry in `stage/share`. Keep this build separate from the
 Wayland image's `--desktop_build`. For a native guest, install those trees as
 `/bin` and `/usr/share`, start the [window compositor](WINDOW_COMPOSITOR.md)
-and have a manager create and show a desktop. Run each program as that
+and use the [native supervisor](NATIVE_IME.md#interface-and-session-startup)
+on a capable SDK to launch an authenticated desktop. Run each program as that
 desktop's user with `OK_DESKTOP` set to its nonzero decimal number. Each
 toplevel opens a nonblocking, close-on-exec connection to `/dev/windows`.
 Its popups use that connection and its poll loop.
@@ -461,11 +462,10 @@ Its popups use that connection and its poll loop.
   button hits. The native application build sets `OK_GUI_SERVER_FRAME` so content starts at
   y = 0 and the client skips its own title drawing and hit tests. Editor,
   Files and Logs send the display name with the current filename, directory
-  or source when the title changes. Only ABI 102 clears minimization
-  on configure. Shell-capable builds use task activation for restore.
-  Program windows budget two pictures of at most 786,432 pixels each.
-  Larger startup requests fail with `E2BIG`. Resizes fit that budget
-  while respecting the initial minimum. The draw callback gets the
+  or source when the title changes. V1 clears minimization on configure. V2 uses task activation for restore.
+  Startup requests above 786,432 pixels fail with `E2BIG`. V1 resizes
+  retain that cap. V2 fits drawable sizes to GET_BUDGET and reduces them
+  again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
   The six application windows set minimum dimensions for their initial
   layouts. Larger canvases show extra background. There is no terminal reflow.
@@ -502,7 +502,11 @@ Its popups use that connection and its poll loop.
   A compositor restart alone leaves the connection open.
 - [Native text input](NATIVE_IME.md) handles the editor, Files and ordinary
   widget entries. The kernel authenticates each socket peer before text
-  exchange. Passwords, the greeter desktop and native PTYs stay direct.
+  exchange. Passwords, the greeter desktop and PTYs stay direct.
+  A rejected conversion keeps the selection and spelling. Neither a
+  rejected choice nor a cancelled proposal teaches the engine a word.
+  The supervisor starts a replacement only after reaping the old engine.
+  An inherited file lock covers any surviving learning snapshot.
   ABI 102 uses direct typing throughout.
 
 The native hosted test runs the program and shell units, client tests

@@ -16,11 +16,25 @@ without it builds direct input and an unavailable engine. Both endpoints
 request CONNECT version 2 for 56-byte events. A program can retry version
 1 for direct input on EINVAL. The engine requires version 2.
 
-The session manager still needs to launch the engine. The hosted stand-in
-is `tests/desktop/native_ime_admission.c`. On an ordinary desktop only,
-use this sequence.
+The native desktop build stages `/bin/native-session`. After authentication,
+a root launcher runs `native-session UID GID USER HOME [DESKTOP]` for one
+ordinary user. With no desktop argument the manager creates a desktop,
+starts its shell and engine, shows the desktop when the shell is present
+and READY, and ends it on shutdown. Supplying an existing desktop number
+requires a matching owner. Adoption never shows, unlocks or ends that
+desktop. A greeter is ineligible. This supervisor does not implement login
+or change the default Wayland image. ABI 102 reports it unavailable.
 
-1. Make a private blocking `socketpair(AF_UNIX, SOCK_STREAM, 0, pair)`.
+The manager reads whole v2 records, drains through EAGAIN and refreshes
+GET_DESKTOPS after changes and on a supervision timer. It uses the observed
+64-bit generation for RETIRE_SHELL when a shell is unresponsive. A stale
+retirement triggers a fresh query. It reaps exited children before replacement
+and revokes failed grants. A child that ignores SIGTERM receives SIGKILL
+after a two-second grace period. Both children drop supplementary groups,
+GID and UID before exec. Shell programs inherit the desktop number and
+`/run/ok-desktop-UID-DESKTOP` as their private runtime directory.
+
+1. Make a private nonblocking close-on-exec Unix stream socket pair.
    Fork a child, close the unused ends and keep just the child's end
    across exec as descriptor N, N >= 3. Keep the manager connection out
    of the child. Run `pinyin [--dict PATH]` as the desktop user with
@@ -182,7 +196,9 @@ xmake native-ime-host-test --kernel-sdk=SDK --window-include=KERNEL/include --sa
 
 Use an exported debug x86_64 SDK and writable TMPDIR. The second command
 adds hosted tests against the new contract until its SDK is available.
-Only these tests accept a header override. The model substitutes restricted
+Only these tests accept a header override. The admission and manager
+tests exercise real fork and exec, withheld grants, interrupted ioctls,
+startup failure, reaping, replacement and stale shell retirement. The model substitutes restricted
 socket operations and tests both peer checks, stale bindings, partial
 records, recovery, ordered dispatch, candidate pictures and persistence.
 

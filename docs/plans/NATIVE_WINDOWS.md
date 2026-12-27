@@ -105,10 +105,11 @@ KEY_CONSUMED and REPEAT_STOP coordinate the two endpoints.
 `LIST_CHANGED`, `POPUP_DISMISSED`, `SYNC_LOST`; `SCENE` for the compositor and
 `LOCKED` for the manager.
 
-- `CONFIGURE`, `CLOSE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept
-  as state in the window they concern, not in a queue. A slow program sees the
-  latest state, not a backlog, and none of these can be lost. (Built this way
-  in step 1.)
+- `CONFIGURE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept
+  as state in the window they concern. An ordinary `CLOSE` preserves
+  its first input boundary. Process earlier decisions and pending paste
+  before asking the application to close. An outside overlay close
+  identifies the press that dismissed it.
 - Keys and buttons need a bounded queue per connection, which comes with step 2.
 - They are never merged. When the queue is full they are dropped,
   and the program gets `SYNC_LOST` with the current modifiers, so no key stays
@@ -277,7 +278,7 @@ the consumers to qualify against the final shell SDK export.
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
 | Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
 | Bridged fields | Wayland clients receive direct keyboard events on both SDKs. The bridge has no engine exchange. |
-| Session policy | The manager must authorize the engine, isolate the greeter and supply the bridge listener at step 5. No step 4 build changes the image default. |
+| Session policy | `apps/gui/session/native.c` supervises shell and engine on one authenticated desktop. Login, greeter policy and bridge listener integration remain at step 5. No step 4 build changes the image default. |
 
 See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)
 for program, engine and bridge coverage before that switch.
