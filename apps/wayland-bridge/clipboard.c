@@ -122,6 +122,11 @@ static int send_bytes(int fd, uint32_t mask, void* data)
 {
     struct bridge_peer* peer = data;
     struct transfer* t = &peer->clipboard.write;
+    if (comp_now_ms() - t->started >= TRANSFER_MS)
+    {
+        stop(t);
+        return 0;
+    }
     unsigned left = t->length - t->used;
     ssize_t n = write(fd, t->data + t->used, left < CHUNK ? left : CHUNK);
     if (n > 0)
@@ -161,7 +166,8 @@ static void publish(struct bridge_peer* peer)
     struct clipboard* clip = &peer->clipboard;
     clip->put.length = clip->read.used;
     clip->put.data = clip->put.length ? (uintptr_t)clip->read.data : 0;
-    if (!peer->press || peer->press != clip->put.serial || ioctl(peer->fd, OK_WINDOW_IOC_SET_CLIPBOARD, &clip->put))
+    if ((clip->read.watch && comp_now_ms() - clip->read.started >= TRANSFER_MS) || !peer->press
+        || peer->press != clip->put.serial || ioctl(peer->fd, OK_WINDOW_IOC_SET_CLIPBOARD, &clip->put))
     {
         cancel(clip);
         return;
@@ -175,6 +181,11 @@ static int collect(int fd, uint32_t mask, void* data)
     struct bridge_peer* peer = data;
     struct clipboard* clip = &peer->clipboard;
     struct transfer* t = &clip->read;
+    if (comp_now_ms() - t->started >= TRANSFER_MS)
+    {
+        cancel(clip);
+        return 0;
+    }
     unsigned room = OK_WINDOW_MAX_CLIPBOARD + 1 - t->used;
     ssize_t n = read(fd, t->data + t->used, room < CHUNK ? room : CHUNK);
     if (n > 0)

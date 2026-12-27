@@ -725,6 +725,15 @@ static void clipboard_test(void)
     exchange();
     assert(cancelled == 3 && item_length == 6);
     wl_data_source_destroy(source);
+    source = select_item(device, button_serial);
+    assert(write(writer, "late", 4) == 4);
+    exchange();
+    peer->clipboard.read.started = comp_now_ms() - 5000;
+    close(writer);
+    writer = -1;
+    exchange();
+    assert(cancelled == 4 && item_length == 6);
+    wl_data_source_destroy(source);
     event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0, 0, 0);
     exchange();
     reader = receive();

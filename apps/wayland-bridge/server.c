@@ -221,11 +221,6 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
         peer->copied = 0;
         uint32_t now = comp_now_ms();
         int delay = peer->failed ? -1 : bridge_paint(peer, now);
-        int clip = clipboard_timeout(peer, now);
-        if (clip >= 0 && (wait < 0 || clip < wait))
-        {
-            wait = clip;
-        }
         if (peer->failed)
         {
             wl_client_destroy(peer->client);
@@ -236,5 +231,13 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
         }
     }
     wl_display_flush_clients(globals->display);
+    wl_list_for_each(peer, &bridge->peers, link)
+    {
+        int clip = clipboard_timeout(peer, comp_now_ms());
+        if (clip >= 0 && (wait < 0 || clip < wait))
+        {
+            wait = clip;
+        }
+    }
     return wait;
 }
