@@ -177,7 +177,11 @@ HTTP offers no privacy or availability guarantee. Use only public packages.
 ```
 
 oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
-installed package's commands run by name (`greet`).
+installed package's commands run by name (`greet`). Installation refuses
+names shadowed by oksh builtins or entries in `/bin`. An export can appear
+or disappear only if that path is absent in the other generation. Rename
+private helpers before changing the public command set. The same rule
+applies to rollback, since shells can run during the switch.
 
 On the product login image, native PID 1 waits for `pkg recover` before
 starting normal services. Failure selects the authenticated getty fallback.

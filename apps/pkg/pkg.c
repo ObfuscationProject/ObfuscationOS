@@ -1174,6 +1174,26 @@ static void export_owner(const char* link, char* owner, size_t capacity)
     owner[length] = '\0';
 }
 
+/* Bare names in oksh resolve builtins and /bin before package commands. */
+static int check_command(const char* command)
+{
+    static const char* const builtins[] = {"cd", "exit", "echo", "help", "jobs", "fg", "bg"};
+    for (size_t i = 0; i < sizeof(builtins) / sizeof(builtins[0]); ++i)
+    {
+        if (!strcmp(command, builtins[i]))
+        {
+            return error("%s is an oksh builtin", command);
+        }
+    }
+    char path[PATH_CAPACITY];
+    struct stat st;
+    if (rpath(path, "/bin/%s", command) || !lstat(path, &st) || errno != ENOENT)
+    {
+        return error("cannot export %s over a system command", command);
+    }
+    return 0;
+}
+
 static int check_export_conflicts(const struct okpkg_manifest* manifest)
 {
     /* Relative export links depend on this directory depth. */
@@ -1195,7 +1215,7 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest)
             continue;
         }
         char path[PATH_CAPACITY], link[PATH_CAPACITY], owner[OKPKG_NAME_MAX + 1];
-        if (rpath(path, "/usr/pkg/%s", entry->path))
+        if (check_command(entry->path + 4) || rpath(path, "/usr/pkg/%s", entry->path))
         {
             return -1;
         }
@@ -1679,8 +1699,47 @@ static int recover(int verbose)
     return 0;
 }
 
+/* An export spans the cur rename. It may be absent on one side, never private. */
+static int check_public_paths(const struct okpkg_manifest* source, const struct okpkg_manifest* other)
+{
+    for (size_t i = 0; i < source->count; ++i)
+    {
+        const struct okpkg_entry* entry = &source->entries[i];
+        if (!entry->exported)
+        {
+            continue;
+        }
+        size_t j = 0;
+        while (j < other->count && strcmp(entry->path, other->entries[j].path))
+        {
+            ++j;
+        }
+        if (j < other->count && other->entries[j].exported)
+        {
+            continue;
+        }
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "/var/pkg/store/%s/%s/files/%s", other->name, other->version, entry->path) || !lstat(path, &st)
+            || errno != ENOENT)
+        {
+            return error("%s is private in %s %s", entry->path, other->name, other->version);
+        }
+    }
+    return 0;
+}
+
 static int run_switch(const struct transaction* t, const struct okpkg_manifest* target, uint32_t serial)
 {
+    if (strcmp(t->from, "-")
+        && (check_public_paths(target, &manifest_old) || check_public_paths(&manifest_old, target)))
+    {
+        if (undo_switch(t))
+        {
+            error("incomplete cleanup, run pkg recover");
+        }
+        return -1;
+    }
     if (add_exports(target))
     {
         return -1;
@@ -2306,7 +2365,8 @@ static int verify_one(const char* name, void* context)
             return -1;
         }
         export_target(target, sizeof(target), name, manifest_old.entries[i].path + 4);
-        if (read_link(path, link, sizeof(link)) || strcmp(link, target))
+        if (check_command(manifest_old.entries[i].path + 4) || read_link(path, link, sizeof(link))
+            || strcmp(link, target))
         {
             error("export %s is wrong", path);
             ++problems;

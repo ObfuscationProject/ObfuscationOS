@@ -404,6 +404,34 @@ class HostedPackages(unittest.TestCase):
         serial.symlink_to("missing")
         self.run_pkg("install", "greet", repo=self.repo2, ok=False)
 
+    def test_private_command_transitions(self):
+        for public in ("1", "2"):
+            self.root = self.work / public
+            self.root.mkdir()
+            versions = {v: {"files": {"bin/helper": f"#!/bin/sh\necho {v}\n"},
+                            "exports": ["bin/helper"] if v == public else []} for v in ("1", "2")}
+            repo = build_repo(self.work / ("transition" + public), self.secret, 1, versions)
+            self.run_pkg("install", "greet=1", repo=repo)
+            result = self.run_pkg("--fault", "exports", "upgrade", repo=repo, ok=False)
+            self.assertIn("private", result.stderr)
+            self.assertEqual(self.state()[:2], ("1", None))
+            self.assertFalse((self.root / "var/pkg/txn").exists())
+            helper = self.root / "usr/pkg/bin/helper"
+            if public == "1":
+                self.assertEqual(subprocess.check_output([helper]), b"1\n")
+            else:
+                self.assertFalse(helper.is_symlink())
+            self.run_pkg("verify")
+
+    def test_shadowed_command(self):
+        (self.root / "bin").mkdir()
+        (self.root / "bin/greet").write_text("system")
+        self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+        spec = {"files": {"bin/cd": "builtin"}, "exports": ["bin/cd"]}
+        repo = build_repo(self.work / "builtin", self.secret, 1, {"1": spec})
+        self.run_pkg("install", "greet", repo=repo, ok=False)
+        self.assertEqual(self.state()[2], [])
+
     def test_export_names_do_not_collide(self):
         spec = {"files": {"bin/greet.tmp": "mine", "bin/.hidden": "also mine"},
                 "exports": ["bin/greet.tmp", "bin/.hidden"]}
