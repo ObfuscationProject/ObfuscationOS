@@ -28,6 +28,13 @@ its own non-root account and no engine. This launcher supervises one
 selected desktop. It does not implement authentication, switch the
 default Wayland image or provide concurrent login sessions.
 
+The root parent owns applications and forks a separate manager. That
+worker opens the manager connection itself. On worker loss the parent
+keeps its application children and restarts the manager with the bound
+desktop number. A new service after parent loss can recover windows
+but cannot adopt unrelated PIDs as children. The process job check
+remains unavailable.
+
 The manager reads whole v3 records, drains through EAGAIN and refreshes
 GET_DESKTOPS after changes and on a supervision timer. It uses the observed
 64-bit generation for RETIRE_SHELL when a shell is unresponsive. A stale

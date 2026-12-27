@@ -158,7 +158,11 @@ The optional musl [native session service](NATIVE_IME.md#interface-and-session-s
 is a separate entry point in `apps/sessiond`. It discovers existing desktops
 before creating one, preserves locked and pending states and replaces shells
 by generation. It has no Wayland guard. Losing a manager, shell, compositor
-or lock request cannot authorize logout.
+or lock request cannot authorize logout. The root parent keeps its application
+children across manager replacement. Only a completed explicit logout
+starts termination of those children. An interrupted owner cannot recover
+parentage from a desktop list. Descendants and complete membership await
+the process job interface.
 
 ### Wayland lifecycle
 

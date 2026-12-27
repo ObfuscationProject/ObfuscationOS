@@ -1,15 +1,15 @@
 /*
- * wldesktop: the desktop shell and leader of a graphical session
+ * wldesktop: the desktop shell
  * (docs/DESKTOP_SHELL.md): the wallpaper, the panel with the launcher, the
  * task list, the input-method slot, the network state, the clock and the
- * power menu. It starts programs, reaps them, and ends them with itself.
+ * power menu. The native session service owns launched programs.
  *
  *   wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH]
  *             [--input-method PATH]
  *
  * It starts the input method's engine once, when the image has one.
  *
- * SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
+ * On Wayland SIGTERM ends the session in order: every program gets SIGTERM, two seconds,
  * then SIGKILL; exit status 0. A program that fails or dies becomes a notice.
  *
  * Markers (tests/desktop/shell_reference.c redraws a frame from its STATE):
@@ -24,7 +24,11 @@
 #define _GNU_SOURCE
 #include "client.h"
 #include "desktop.h"
+#ifdef OK_GUI_NATIVE
+#include "../session/native.h"
+#else
 #include "programs.h"
+#endif
 #include "shell.h"
 
 #include <errno.h>
@@ -109,7 +113,11 @@ struct desktop
     const char *sessiond, *net_path;
     unsigned session;
     struct sc_call call;
+#ifdef OK_GUI_NATIVE
+    int control, pending, entry;
+#else
     pg_table programs;
+#endif
     const char* input_method;
     int im_listen, im_fd;
     char im_path[108], im_line[96];
@@ -458,8 +466,43 @@ static void program_failed(struct desktop* d, int entry, const char* en, const c
 
 static int ending(const struct desktop* d)
 {
+#ifdef OK_GUI_NATIVE
+    return d->waiting || d->leaving || d->pending;
+#else
     return d->waiting || d->leaving || (d->call.fd >= 0 && d->call.request != SC_LOCK);
+#endif
 }
+
+#ifdef OK_GUI_NATIVE
+static int submit(struct desktop* d, unsigned action, int entry)
+{
+    struct native_command command = {.action = action};
+    if (action == NATIVE_RUN)
+    {
+        if (entry < 0 || entry >= d->entry_count)
+        {
+            return EINVAL;
+        }
+        strcpy(command.exec, d->entries[entry].exec);
+    }
+    if (d->control < 0)
+    {
+        return ENOTCONN;
+    }
+    ssize_t n = write(d->control, &command, sizeof(command));
+    if (n != sizeof(command))
+    {
+        if (n > 0)
+        {
+            shutdown(d->control, SHUT_RDWR);
+        }
+        return n < 0 ? errno : EIO;
+    }
+    d->pending = action;
+    d->entry = entry;
+    return 0;
+}
+#endif
 
 static void start_program(struct desktop* d, int entry)
 {
@@ -467,6 +510,13 @@ static void start_program(struct desktop* d, int entry)
     {
         return;
     }
+#ifdef OK_GUI_NATIVE
+    int error = submit(d, NATIVE_RUN, entry);
+    if (error)
+    {
+        program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
+    }
+#else
     char buffer[256], *argv[16] = {(char*)d->input_method};
     pg_child* child = NULL;
     errno = EINVAL;
@@ -483,8 +533,10 @@ static void start_program(struct desktop* d, int entry)
             program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
         }
     }
+#endif
 }
 
+#ifndef OK_GUI_NATIVE
 /* The exec pipe of a program: 1 when it runs. */
 static int started(struct desktop* d, int fd, int entry, pid_t pid)
 {
@@ -551,6 +603,8 @@ static void reap(struct desktop* d)
     }
 }
 
+#endif
+
 /* ---- session requests ------------------------------------------------------------------- */
 
 static const char* request_name(enum sc_request request)
@@ -564,6 +618,50 @@ static void request_failed(struct desktop* d, enum sc_request request, const cha
     notify(d, gui_text("Session", "会话"), gui_text("The session service refused this.", "会话服务拒绝了这个请求。"));
 }
 
+#ifdef OK_GUI_NATIVE
+static void ask_session(struct desktop* d, enum sc_request request)
+{
+    if ((request != SC_LOGOUT && request != SC_LOCK)
+        || submit(d, request == SC_LOGOUT ? NATIVE_LOGOUT : NATIVE_LOCK, -1))
+    {
+        request_failed(d, request, "unavailable");
+    }
+}
+
+static void session_reply(struct desktop* d)
+{
+    char reply;
+    ssize_t n = read(d->control, &reply, 1);
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+    {
+        return;
+    }
+    if (n != 1 || !d->pending)
+    {
+        gui_shell_quit(d->shell, 1);
+        return;
+    }
+    int action = d->pending;
+    d->pending = 0;
+    if (action == NATIVE_RUN)
+    {
+        if (reply != '+')
+        {
+            program_failed(d, d->entry, "It did not start (error %d).", "没有启动（错误 %d）。", EIO);
+        }
+        gui_report("OK_DESKTOP start=%s result=%d\n", program_id(d, d->entry), reply == '+' ? 0 : EIO);
+        return;
+    }
+    enum sc_request request = action == NATIVE_LOGOUT ? SC_LOGOUT : SC_LOCK;
+    if (reply != '+')
+    {
+        request_failed(d, request, "refused");
+        return;
+    }
+    gui_report("OK_DESKTOP request=%s result=ok\n", request_name(request));
+    d->leaving = request == SC_LOGOUT;
+}
+#else
 static void drop_call(struct desktop* d)
 {
     if (d->call.fd >= 0)
@@ -613,6 +711,8 @@ static void session_reply(struct desktop* d)
     }
 }
 
+#endif
+
 static int open_windows(struct desktop* d)
 {
     return d->listed && !d->overflow ? d->panel.task_count : -1;
@@ -639,6 +739,14 @@ static void choose_power(struct desktop* d, int what)
     {
         return;
     }
+#ifdef OK_GUI_NATIVE
+    if (what == DK_RESTART || what == DK_SHUTDOWN)
+    {
+        close_popups(d);
+        request_failed(d, what == DK_RESTART ? SC_REBOOT : SC_SHUTDOWN, "unavailable");
+        return;
+    }
+#endif
     if (what == DK_LOCK)
     {
         close_popups(d);
@@ -1271,9 +1379,15 @@ static void ready(void* user, int fd, short revents)
                 gui_shell_quit(d->shell, 0);
             }
         }
+#ifndef OK_GUI_NATIVE
         reap(d);
+#endif
     }
+#ifdef OK_GUI_NATIVE
+    else if (fd == d->control)
+#else
     else if (fd == d->call.fd)
+#endif
     {
         session_reply(d);
     }
@@ -1285,7 +1399,11 @@ static void ready(void* user, int fd, short revents)
     {
         im_read(d);
     }
+#ifdef OK_GUI_NATIVE
+    else
+#else
     else if (!exec_result(d, fd))
+#endif
     {
         gui_shell_unwatch(d->shell, fd);
     }
@@ -1357,6 +1475,13 @@ int main(int argc, char** argv)
         gui_font_data_free(fonts);
         return status;
     }
+#ifdef OK_GUI_NATIVE
+    d.control = gui_shell_control(d.shell);
+    if (d.control >= 0 && gui_shell_watch(d.shell, d.control, POLLIN))
+    {
+        return fail("session");
+    }
+#endif
     int width, height, skipped;
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;
@@ -1396,6 +1521,7 @@ int main(int argc, char** argv)
         start_program(&d, INPUT_METHOD_ENTRY);
     }
     int status = gui_shell_run(d.shell);
+#ifndef OK_GUI_NATIVE
     /* sessiond has the compositor close the session before it signals the
      * leader: after a granted request, a lost connection is that end. The
      * answer may still wait beside it. */
@@ -1403,13 +1529,16 @@ int main(int argc, char** argv)
     {
         session_reply(&d);
     }
+    int programs = d.programs.count;
+    pg_stop_all(&d.programs, STOP_GRACE_MS);
+    drop_call(&d);
+#else
+    int programs = 0;
+#endif
     if (d.leaving)
     {
         status = 0;
     }
-    int programs = d.programs.count;
-    pg_stop_all(&d.programs, STOP_GRACE_MS);
-    drop_call(&d);
     im_drop(&d);
     if (d.im_listen >= 0)
     {

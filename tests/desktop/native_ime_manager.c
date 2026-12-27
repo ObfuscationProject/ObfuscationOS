@@ -9,6 +9,7 @@
 
 static uint32_t designated, flags, shell_pid;
 static int ambiguous, malformed;
+static volatile int ends;
 static uint64_t generation;
 static int denied, retired, interrupt, revoked;
 
@@ -63,6 +64,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         else
         {
             designated = r->pid;
+        }
+    }
+    else if (op == OK_WINDOW_IOC_END_DESKTOP || op == OK_WINDOW_IOC_LOCK)
+    {
+        assert(va_arg(args, unsigned long) == 42);
+        if (op == OK_WINDOW_IOC_LOCK || !ends++)
+        {
+            errno = op == OK_WINDOW_IOC_LOCK ? ENXIO : EBUSY;
+            result = -1;
         }
     }
     else if (op == OK_WINDOW_IOC_CONNECT)
@@ -152,6 +162,56 @@ static int child(int engine)
     return 0;
 }
 
+static void lifetime(struct session s, const char* path)
+{
+    struct programs programs = {0};
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair));
+    pid_t manager = fork();
+    assert(manager >= 0);
+    if (!manager)
+    {
+        close(pair[0]);
+        s.owner = pair[1];
+        flags = OK_WINDOW_DESKTOP_SHOWN;
+        assert(!start_service(&s, path, 0));
+        struct native_command run = {.action = NATIVE_RUN, .exec = "/bin/sleep 60"};
+        assert(command(&s, run) == 1);
+        flags |= OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE;
+        struct ok_window_desktop_info info;
+        assert(!observe(&s, &info) && !supervise_shell(&s, &info, 1, path));
+        assert(!s.shell && !s.generation && !s.ending);
+        _exit(1);
+    }
+    close(pair[1]);
+    assert(!serve_manager(&s, &programs, manager, pair[0]));
+    close(pair[0]);
+    assert(collect(&programs, 0) == 1);
+    pid_t editor = programs.children[0];
+    assert(editor > 0 && !kill(editor, 0));
+    flags = OK_WINDOW_DESKTOP_SHOWN;
+    s.desktop = 0;
+    assert(!select_desktop(&s) && s.desktop == 42);
+    assert(!start_service(&s, path, 0));
+    struct native_command logout = {.action = NATIVE_LOGOUT};
+    generation += UINT64_C(0x100000000);
+    assert(!command(&s, logout) && !s.ending);
+    generation = s.generation;
+    flags |= OK_WINDOW_DESKTOP_LOCK_PENDING;
+    assert(!command(&s, logout) && !s.ending);
+    flags = OK_WINDOW_DESKTOP_SHOWN;
+    assert(!command(&s, (struct native_command){.action = NATIVE_LOCK}) && !s.ending);
+    assert(!finish_desktop(&s) && !ends && !kill(editor, 0));
+    assert(command(&s, logout) && s.ending);
+    assert(!finish_desktop(&s) && ends == 1 && !kill(editor, 0));
+    assert(finish_desktop(&s) == 1 && ends == 2);
+    detach_shell(&s);
+    terminate(&s.shell);
+    end_programs(&programs);
+    assert(!collect(&programs, 0) && waitpid(editor, NULL, WNOHANG) < 0 && errno == ECHILD);
+    puts("native program survived shell retirement and manager loss until explicit logout");
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 1);
@@ -237,6 +297,7 @@ int main(int argc, char** argv)
     assert(!stop_engine(&s) && !designated && !s.engine);
     assert(!start_service(&s, argv[0], 1) && s.engine != first);
     assert(!stop_engine(&s) && !designated && !s.engine);
+    lifetime(s, argv[0]);
     close(s.manager);
     puts("native manager exec, replacement and retirement passed");
 }

@@ -1,5 +1,7 @@
 /* Root supervisor for one authenticated native desktop. */
 #define _GNU_SOURCE
+#include "../gui/session/native.h"
+
 #include <ok/uapi/window.h>
 #include "textinput_start.h"
 
@@ -12,8 +14,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define LOGGED_OUT 20
+
 struct session
 {
+    int owner, ending;
+    char directory[80];
+    struct native_command message;
+    size_t used;
     int manager, shell_fd, greeter;
     uint32_t desktop, uid, gid;
     const char *name, *home, *runtime;
@@ -148,6 +156,38 @@ static void terminate(pid_t* pid)
     reap(pid, 0);
 }
 
+static int enter(struct session* s)
+{
+    signal(SIGPIPE, SIG_DFL);
+    signal(SIGTERM, SIG_DFL);
+    signal(SIGINT, SIG_DFL);
+    signal(SIGHUP, SIG_DFL);
+    umask(077);
+    if (setsid() < 0 || setgroups(0, NULL) || setgid(s->gid) || setuid(s->uid) || chdir(s->home))
+    {
+        return -1;
+    }
+    char number[16];
+    snprintf(number, sizeof(number), "%u", s->desktop);
+    if (clearenv() || setenv("HOME", s->home, 1) || setenv("USER", s->name, 1) || setenv("LOGNAME", s->name, 1)
+        || setenv("SHELL", "/bin/sh", 1) || setenv("PATH", "/bin:/usr/pkg/bin", 1) || setenv("LANG", "C.UTF-8", 1)
+        || setenv("XDG_RUNTIME_DIR", s->runtime, 1) || setenv("OK_DESKTOP", number, 1)
+        || setenv("OK_SESSION_ID", number, 1))
+    {
+        return -1;
+    }
+    int input = open("/dev/null", O_RDONLY);
+    if (input < 0 || dup2(input, STDIN_FILENO) < 0)
+    {
+        return -1;
+    }
+    if (input != STDIN_FILENO)
+    {
+        close(input);
+    }
+    return 0;
+}
+
 static pid_t launch(struct session* s, const char* path, int channel, int engine)
 {
     pid_t pid = fork();
@@ -156,30 +196,15 @@ static pid_t launch(struct session* s, const char* path, int channel, int engine
         return pid;
     }
     close(s->manager);
-    signal(SIGTERM, SIG_DFL);
-    signal(SIGINT, SIG_DFL);
-    signal(SIGHUP, SIG_DFL);
-    umask(077);
-    if (setsid() < 0 || setgroups(0, NULL) || setgid(s->gid) || setuid(s->uid) || chdir(s->home))
+    if (enter(s))
     {
         _exit(126);
     }
-    char number[16], fd[16];
-    snprintf(number, sizeof(number), "%u", s->desktop);
-    if (clearenv() || setenv("HOME", s->home, 1) || setenv("USER", s->name, 1) || setenv("LOGNAME", s->name, 1)
-        || setenv("SHELL", "/bin/sh", 1) || setenv("PATH", "/bin:/usr/pkg/bin", 1) || setenv("LANG", "C.UTF-8", 1)
-        || setenv("XDG_RUNTIME_DIR", s->runtime, 1) || setenv("OK_DESKTOP", number, 1)
-        || setenv("OK_SESSION_ID", number, 1))
+    char fd[16];
+    snprintf(fd, sizeof(fd), "%d", channel);
+    if (fcntl(channel, F_SETFD, 0) || setenv(engine ? "OK_IME_START_FD" : "OK_SHELL_START_FD", fd, 1))
     {
         _exit(126);
-    }
-    if (channel >= 0)
-    {
-        snprintf(fd, sizeof(fd), "%d", channel);
-        if (fcntl(channel, F_SETFD, 0) || setenv(engine ? "OK_IME_START_FD" : "OK_SHELL_START_FD", fd, 1))
-        {
-            _exit(126);
-        }
     }
     execl(path, engine ? "pinyin" : s->greeter ? "wlgreeter" : "wldesktop", (char*)NULL);
     _exit(127);
@@ -237,6 +262,7 @@ static void detach_shell(struct session* s)
     {
         close(s->shell_fd);
         s->shell_fd = -1;
+        s->used = 0;
         s->generation = 0;
     }
 }
@@ -308,10 +334,87 @@ static int changes(int fd)
     }
 }
 
+/* Only one command is outstanding on each private stream. */
+static int receive(int fd, struct native_command* command, size_t* used)
+{
+    ssize_t n = read(fd, (char*)command + *used, sizeof(*command) - *used);
+    if (n <= 0)
+    {
+        return n < 0 && (errno == EINTR || errno == EAGAIN) ? 0 : -1;
+    }
+    *used += (size_t)n;
+    if (*used < sizeof(*command))
+    {
+        return 0;
+    }
+    *used = 0;
+    return 1;
+}
+
+static int forward(struct session* s, struct native_command command)
+{
+    command.desktop = s->desktop;
+    if (write(s->owner, &command, sizeof(command)) != sizeof(command))
+    {
+        return -1;
+    }
+    struct pollfd p = {.fd = s->owner, .events = POLLIN};
+    char answer;
+    return poll(&p, 1, TI_START_MS) > 0 && read(p.fd, &answer, 1) == 1 ? answer == '+' : -1;
+}
+
+static int command(struct session* s, struct native_command message)
+{
+    struct ok_window_desktop_info info;
+    if (!s->generation || s->greeter || observe(s, &info) || info.shell != s->generation
+        || info.shell_pid != (uint32_t)s->shell || !(info.flags & OK_WINDOW_DESKTOP_SHOWN)
+        || (info.flags
+            & (OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING | OK_WINDOW_DESKTOP_BLANKED
+               | OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE)))
+    {
+        return 0;
+    }
+    switch (message.action)
+    {
+        case NATIVE_RUN:
+            return forward(s, message);
+        case NATIVE_LOCK:
+            return !ioctl(s->manager, OK_WINDOW_IOC_LOCK, (unsigned long)s->desktop);
+        case NATIVE_LOGOUT:
+            s->ending = 1;
+            return 1;
+        default:
+            return 0;
+    }
+}
+
+static int finish_desktop(struct session* s)
+{
+    if (!s->ending)
+    {
+        return 0;
+    }
+    if (!ioctl(s->manager, OK_WINDOW_IOC_END_DESKTOP, (unsigned long)s->desktop))
+    {
+        return 1;
+    }
+    return errno == EBUSY || errno == EINTR ? 0 : -1;
+}
+
 static int supervise(struct session* s, int show)
 {
     while (!stopping)
     {
+        if (s->ending)
+        {
+            int ended = finish_desktop(s);
+            if (ended)
+            {
+                return ended > 0 ? LOGGED_OUT : 1;
+            }
+            poll(NULL, 0, 50);
+            continue;
+        }
         struct ok_window_desktop_info info;
         int64_t now = ti_start_time();
         if (now < 0 || observe(s, &info))
@@ -353,15 +456,41 @@ static int supervise(struct session* s, int show)
                 }
             }
         }
-        struct pollfd p = {.fd = s->manager, .events = POLLIN};
-        int result = poll(&p, 1, 500);
+        struct pollfd p[] = {
+            {.fd = s->manager, .events = POLLIN},
+            {.fd = s->shell_fd, .events = POLLIN},
+            {.fd = s->owner, .events = 0}
+        };
+        int result = poll(p, 3, 500);
         if (result < 0 && errno == EINTR)
         {
             continue;
         }
-        if (result < 0 || (result && ((p.revents & (POLLERR | POLLHUP | POLLNVAL)) || changes(s->manager))))
+        if (result < 0 || p[2].revents || (p[0].revents & (POLLERR | POLLHUP | POLLNVAL))
+            || (p[0].revents && changes(s->manager)))
         {
             return 1;
+        }
+        if (p[1].revents)
+        {
+            int got = receive(s->shell_fd, &s->message, &s->used);
+            if (got > 0)
+            {
+                int result = command(s, s->message);
+                if (result < 0)
+                {
+                    return 1;
+                }
+                if (write(s->shell_fd, result ? "+" : "-", 1) != 1)
+                {
+                    got = -1;
+                }
+            }
+            if (got < 0)
+            {
+                detach_shell(s);
+                terminate(&s->shell);
+            }
         }
     }
     return 0;
@@ -389,6 +518,229 @@ static int runtime_dir(struct session* s)
         || st.st_uid != s->uid)
     {
         return -1;
+    }
+    return 0;
+}
+
+static int manage(struct session s)
+{
+    s.manager = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+    struct ok_window_connect connect =
+        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = OK_WINDOW_ROLE_MANAGER};
+    if (s.manager < 0 || request(s.manager, OK_WINDOW_IOC_CONNECT, &connect))
+    {
+        return 1;
+    }
+    int created = select_desktop(&s);
+    if (created < 0)
+    {
+        close(s.manager);
+        return 1;
+    }
+    char path[80];
+    snprintf(path, sizeof(path), "/run/ok-desktop-%u-%u", s.uid, s.desktop);
+    s.runtime = path;
+    struct ok_window_desktop_info info;
+    int result = 1;
+    if (!observe(&s, &info) && !runtime_dir(&s) && forward(&s, (struct native_command){0}) == 1)
+    {
+        result = supervise(&s, created);
+        detach_shell(&s);
+    }
+    /* Service loss conveys no authority to end the desktop. */
+    close(s.manager);
+    return result;
+}
+
+#define PROGRAMS 64
+
+struct programs
+{
+    pid_t children[PROGRAMS];
+};
+
+static unsigned collect(struct programs* programs, int sig)
+{
+    unsigned live = 0;
+    for (int i = 0; i < PROGRAMS; ++i)
+    {
+        pid_t* child = &programs->children[i];
+        if (!reap(child, WNOHANG))
+        {
+            if (sig)
+            {
+                kill(*child, sig);
+            }
+            ++live;
+        }
+    }
+    return live;
+}
+
+static void end_programs(struct programs* programs)
+{
+    collect(programs, SIGTERM);
+    for (int i = 0; i < 100 && collect(programs, 0); ++i)
+    {
+        poll(NULL, 0, 20);
+    }
+    collect(programs, SIGKILL);
+    for (int i = 0; i < PROGRAMS; ++i)
+    {
+        reap(&programs->children[i], 0);
+    }
+}
+
+/* The owner holds only its own children. Never infer membership from a PID list. */
+static int run_program(struct session* s, struct programs* programs, char* exec)
+{
+    if (!s->desktop || s->greeter || exec[0] != '/' || !memchr(exec, 0, sizeof(((struct native_command*)0)->exec)))
+    {
+        return 0;
+    }
+    char* argv[16];
+    unsigned count = 0;
+    for (char* word = exec; word;)
+    {
+        if (!*word || count == 15)
+        {
+            return 0;
+        }
+        argv[count++] = word;
+        word = strchr(word, ' ');
+        if (word)
+        {
+            *word++ = 0;
+        }
+    }
+    argv[count] = NULL;
+    for (int i = 0; i < PROGRAMS; ++i)
+    {
+        if (!programs->children[i])
+        {
+            int pipefd[2];
+            if (pipe2(pipefd, O_CLOEXEC))
+            {
+                return 0;
+            }
+            pid_t pid = fork();
+            if (!pid)
+            {
+                close(pipefd[0]);
+                if (!enter(s))
+                {
+                    execv(argv[0], argv);
+                }
+                (void)!write(pipefd[1], "-", 1);
+                _exit(127);
+            }
+            close(pipefd[1]);
+            if (pid > 0)
+            {
+                programs->children[i] = pid;
+            }
+            char byte;
+            struct pollfd p = {.fd = pipefd[0], .events = POLLIN};
+            int ok = pid > 0 && poll(&p, 1, TI_START_MS / 2) > 0 && !read(p.fd, &byte, 1);
+            close(p.fd);
+            return ok;
+        }
+    }
+    return 0;
+}
+
+static int serve_manager(struct session* s, struct programs* programs, pid_t manager, int fd)
+{
+    size_t used = 0;
+    struct native_command message;
+    int status;
+    while (!stopping)
+    {
+        collect(programs, 0);
+        pid_t done = waitpid(manager, &status, WNOHANG);
+        if (done == manager)
+        {
+            return WIFEXITED(status) && WEXITSTATUS(status) == LOGGED_OUT;
+        }
+        if (done < 0 && errno != EINTR)
+        {
+            return -1;
+        }
+        struct pollfd p = {.fd = fd, .events = POLLIN};
+        if (poll(&p, 1, 250) <= 0)
+        {
+            continue;
+        }
+        int got = receive(fd, &message, &used);
+        if (got < 0)
+        {
+            break;
+        }
+        if (got)
+        {
+            int accepted = 0;
+            if (!message.action && message.desktop && (!s->desktop || s->desktop == message.desktop))
+            {
+                s->desktop = message.desktop;
+                snprintf(s->directory, sizeof(s->directory), "/run/ok-desktop-%u-%u", s->uid, s->desktop);
+                s->runtime = s->directory;
+                accepted = 1;
+            }
+            else if (message.action == NATIVE_RUN && message.desktop == s->desktop)
+            {
+                accepted = run_program(s, programs, message.exec);
+            }
+            if (write(fd, accepted ? "+" : "-", 1) != 1)
+            {
+                break;
+            }
+        }
+    }
+    if (stopping)
+    {
+        terminate(&manager);
+        return 0;
+    }
+    while (waitpid(manager, &status, 0) < 0)
+    {
+        if (errno != EINTR)
+        {
+            return -1;
+        }
+    }
+    return WIFEXITED(status) && WEXITSTATUS(status) == LOGGED_OUT;
+}
+
+static int own(struct session* s)
+{
+    struct programs programs = {0};
+    while (!stopping)
+    {
+        int pair[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair))
+        {
+            return 1;
+        }
+        pid_t pid = fork();
+        if (!pid)
+        {
+            close(pair[0]);
+            s->owner = pair[1];
+            _exit(manage(*s));
+        }
+        close(pair[1]);
+        int ended = pid < 0 ? -1 : serve_manager(s, &programs, pid, pair[0]);
+        close(pair[0]);
+        if (ended > 0)
+        {
+            end_programs(&programs);
+            return 0;
+        }
+        if (ended < 0 || !s->runtime)
+        {
+            return 1;
+        }
+        poll(NULL, 0, 1000);
     }
     return 0;
 }
@@ -421,30 +773,6 @@ int main(int argc, char** argv)
     {
         close((int)fd);
     }
-    s.manager = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
-    struct ok_window_connect connect =
-        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = OK_WINDOW_ROLE_MANAGER};
-    if (s.manager < 0 || request(s.manager, OK_WINDOW_IOC_CONNECT, &connect))
-    {
-        return 1;
-    }
-    int created = select_desktop(&s);
-    if (created < 0)
-    {
-        close(s.manager);
-        return 1;
-    }
-    char path[80];
-    snprintf(path, sizeof(path), "/run/ok-desktop-%u-%u", s.uid, s.desktop);
-    s.runtime = path;
-    struct ok_window_desktop_info info;
-    int result = 1;
-    if (!observe(&s, &info) && !runtime_dir(&s))
-    {
-        result = supervise(&s, created);
-        detach_shell(&s);
-    }
-    /* Service loss conveys no authority to end the desktop. */
-    close(s.manager);
-    return result;
+    signal(SIGPIPE, SIG_IGN);
+    return own(&s);
 }

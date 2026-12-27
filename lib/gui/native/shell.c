@@ -162,6 +162,11 @@ failed:
 }
 }
 
+int gui_shell_control(const gui_shell* shell)
+{
+    return shell->channel;
+}
+
 void gui_shell_output(const gui_shell* shell, int* width, int* height)
 {
     *width = shell->width;

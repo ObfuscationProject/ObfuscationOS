@@ -97,6 +97,9 @@ typedef struct gui_layer_handlers
 gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user);
 /* Disconnects; the layers go with it. */
 void gui_shell_close(gui_shell* shell);
+#ifdef OK_GUI_NATIVE
+int gui_shell_control(const gui_shell* shell);
+#endif
 void gui_shell_output(const gui_shell* shell, int* width, int* height);
 #ifdef OK_GUI_SERVER_FRAME
 int gui_shell_dismissed_press(const gui_shell* shell);

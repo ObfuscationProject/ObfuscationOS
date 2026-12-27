@@ -277,7 +277,7 @@ the consumers to qualify against the final shell SDK export.
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
 | Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
 | Bridged fields | Wayland clients receive direct keyboard events on both SDKs. The bridge has no engine exchange. |
-| Session policy | `apps/sessiond/native.c` supervises shell and engine on one authenticated desktop. Login, greeter policy and bridge listener integration remain at step 5. No step 4 build changes the image default. |
+| Session policy | `apps/sessiond/native.c` owns applications and supervises the manager, shell and engine on one authenticated desktop. Login, greeter policy and bridge listener integration remain at step 5. No step 4 build changes the image default. |
 
 See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)
 for program, engine and bridge coverage before that switch.

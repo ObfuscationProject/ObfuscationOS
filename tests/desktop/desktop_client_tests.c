@@ -52,7 +52,7 @@ int test_start(
     size_t n
 )
 {
-    assert(request == SC_REBOOT);
+    assert(request == SC_LOGOUT);
     call->fd = 10;
     call->request = request;
     ++calls;
@@ -98,13 +98,27 @@ static void leave(struct desktop* d)
 {
     memset(d->surfaces, 0, sizeof(d->surfaces));
     d->call.fd = -1;
+#ifdef OK_GUI_NATIVE
+    int control[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, control));
+    d->control = control[0];
+    struct native_command command;
+    d->entry_count = 1;
+    strcpy(d->entries[0].exec, "/bin/wledit");
+    start_program(d, 0);
+    assert(read(control[1], &command, sizeof(command)) == sizeof(command));
+    assert(command.action == NATIVE_RUN && !strcmp(command.exec, "/bin/wledit"));
+    assert(write(control[1], "+", 1) == 1);
+    ready(d, d->control, POLLIN);
+    d->entry_count = 0;
+#endif
     assert(open_windows(d) == -1);
     toplevel_done(d);
     assert(!open_windows(d));
     toplevel(d, 513, 123, 0, "app", "dirty");
     assert(open_windows(d) == -1);
     toplevel_done(d);
-    choose_power(d, DK_RESTART);
+    choose_power(d, DK_LOGOUT);
     assert(d->confirm.windows == 1);
     d->confirm.answer = 1;
     confirm_answered(d);
@@ -119,7 +133,7 @@ static void leave(struct desktop* d)
     d->confirm.answer = -1;
     confirm_answered(d);
     assert(!calls && d->panel.task_count == 1);
-    choose_power(d, DK_RESTART);
+    choose_power(d, DK_LOGOUT);
     d->confirm.answer = 1;
     confirm_answered(d);
     assert(closes == 2 && !calls);
@@ -131,6 +145,13 @@ static void leave(struct desktop* d)
     assert(!calls && d->confirm.windows == -2);
     d->confirm.answer = 1;
     confirm_answered(d);
+#ifdef OK_GUI_NATIVE
+    assert(!calls && read(control[1], &command, sizeof(command)) == sizeof(command));
+    assert(command.action == NATIVE_LOGOUT);
+    ++calls;
+    close(control[1]);
+    close(control[0]);
+#endif
     assert(calls == 1 && !d->waiting && ending(d));
     choose_power(d, DK_LOCK);
     assert(calls == 1);

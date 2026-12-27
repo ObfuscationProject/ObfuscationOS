@@ -63,12 +63,22 @@ This also keeps older Ctrl+Q presses from confirming an editor or
 terminal warning.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work.
-Sessiond accepts ordinary logout and power requests for a graphical
+On native desktops the root session service owns the programs. A shell
+requests launches, lock and explicit logout on its private stream.
+The manager checks the observed desktop, shell PID and generation
+before forwarding a launch or accepting a session action. Programs
+start with the account's credentials and environment. Retiring the
+shell or losing its stream leaves them running. After explicit logout
+the manager retries END_DESKTOP while display retirement is pending,
+then the owner stops and reaps its application children. A failed lock
+leaves the session alive. Native power control is unavailable.
+
+On Wayland sessiond accepts ordinary logout and power requests for a graphical
 session only from its leader. A lock greeter must unlock first.
 An administrator ending a session, service loss or a fatal signal can
 still terminate programs without this exchange.
 
-## Processes
+## Wayland processes
 
 ```
  sessiond (root) --- OKCOMP1 --- compositor (ok_shell_v1)
