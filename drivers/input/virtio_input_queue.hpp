@@ -9,8 +9,8 @@
 // to the device at once. With an interrupt line the interrupt handler
 // refills buffers on arrival. poll() also harvests before reporting empty,
 // in case the device completed a buffer before its interrupt was served.
-// seat0 consumes the staging ring through poll(). The staging ring has one
-// producer (the harvester) and one consumer (poll), so it needs no lock.
+// seat0 consumes the staging ring through poll(). The harvester and poll
+// share a lock so a loss can invalidate the entire unread backlog.
 
 #include <ok/core/types.hpp>
 
@@ -95,7 +95,7 @@ public:
         return head_.load(std::memory_order_acquire) - tail_.load(std::memory_order_acquire);
     }
 
-    // Deepest backlog seen, and events dropped because the ring was full.
+    // Deepest backlog seen, and records invalidated by loss.
     [[nodiscard]] u32 peak() const
     {
         return peak_.load(std::memory_order_relaxed);
@@ -106,12 +106,23 @@ public:
         return dropped_.load(std::memory_order_relaxed);
     }
 
-    void count_drop()
+    // Both sides are excluded while the gap replaces the unread backlog.
+    void lose_event()
     {
-        dropped_.store(dropped_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+        dropped_.store(dropped() + size() + 1, std::memory_order_relaxed);
+        tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+        lost_ = true;
+    }
+
+    bool take_loss()
+    {
+        const bool lost = lost_;
+        lost_ = false;
+        return lost;
     }
 
 private:
+    bool lost_{};
     Staged events_[Capacity]{};
     std::atomic<u32> head_{0}, tail_{0}, peak_{0}, dropped_{0};
 };
@@ -119,8 +130,8 @@ private:
 // Moves completed events from the used ring into `staging` and reposts their
 // buffers to the available ring until the used ring is empty. A buffer is
 // always reposted, so the device never runs out; an event that finds the
-// staging ring full is dropped and counted (seat0 itself drops beyond its
-// own queue). `used` and `available` are the driver's running indices. Returns the
+// staging ring full invalidates the backlog and latches loss.
+// `used` and `available` are the driver's running indices. Returns the
 // number moved; the caller notifies the device when it is not zero. `Ring` is
 // a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
 // orders the ring accesses as the transport's barrier does.
@@ -148,7 +159,7 @@ usize harvest(
         const auto& event = buffers[id];
         if (staging.full())
         {
-            staging.count_drop();
+            staging.lose_event();
         }
         else
         {

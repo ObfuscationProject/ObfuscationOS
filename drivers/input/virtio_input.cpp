@@ -17,6 +17,7 @@
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
 #include "../virtio/transport.hpp"
+#include "loss.h"
 #include "virtio_input_queue.hpp"
 
 namespace
@@ -135,20 +136,34 @@ public:
         {
             attach_interrupt();
         }
+        lock_queue();
         // An empty staging ring may precede a pending interrupt.
         if (!interrupt_bound_ || !staging_.size())
         {
-            if (harvest() && !interrupt_bound_)
+            if (harvest_locked() && !interrupt_bound_)
             {
                 static_cast<void>(transport_.acknowledge());
             }
         }
+        if (staging_.take_loss())
+        {
+            marker_ = true;
+            unlock_queue();
+            report_loss();
+            return 0;
+        }
         usize count = 0;
+        if (marker_ && !out.empty())
+        {
+            out[count++] = {OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<i32>(staging_.dropped())};
+            marker_ = false;
+        }
         os::drivers::input_detail::Staged event{};
         while (count < out.size() && staging_.pop(event))
         {
             out[count++] = {event.type, event.code, event.value};
         }
+        unlock_queue();
         return count;
     }
 
@@ -230,16 +245,27 @@ private:
         static_cast<void>(device.transport_.acknowledge());
         if (device.ready_)
         {
-            static_cast<void>(device.harvest());
+            device.lock_queue();
+            static_cast<void>(device.harvest_locked());
+            device.unlock_queue();
         }
     }
 
-    usize harvest()
+    void lock_queue()
     {
         // The top half can run on another CPU. Both callers have local IRQs masked.
         while (harvesting_.exchange(1, std::memory_order_acquire))
         {
         }
+    }
+
+    void unlock_queue()
+    {
+        harvesting_.store(0, std::memory_order_release);
+    }
+
+    usize harvest_locked()
+    {
         const auto moved = os::drivers::input_detail::harvest<queue_size>(
             ring_,
             events_,
@@ -253,7 +279,6 @@ private:
             vio::barrier();
             transport_.notify(0);
         }
-        harvesting_.store(0, std::memory_order_release);
         return moved;
     }
 
@@ -273,6 +298,7 @@ private:
     display::InputAxis axes_[max_axes]{};
     interrupt::PlatformLine line_{};
     bool interrupt_attempted_{false}, interrupt_bound_{false};
+    bool marker_{};
     bool claimed_{false};
     bool ready_{false};
 };

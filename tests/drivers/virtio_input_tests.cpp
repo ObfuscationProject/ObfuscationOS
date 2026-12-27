@@ -59,7 +59,7 @@ struct TestTransport
 
     ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
     {
-        return ok::Status::unsupported();
+        return ok::interrupt::PlatformLine{};
     }
 };
 
@@ -75,9 +75,24 @@ ok::Status negotiate(TestTransport&)
 }
 } // namespace os::drivers::virtio
 
+namespace ok::display
+{
+struct TestInput : InputDevice
+{
+    unsigned losses{};
+
+    void report_loss()
+    {
+        ++losses;
+    }
+};
+} // namespace ok::display
+
+#define InputDevice TestInput
 #define Transport TestTransport
 #include "../../drivers/input/virtio_input.cpp"
 #undef Transport
+#undef InputDevice
 
 namespace ok
 {
@@ -122,14 +137,19 @@ Status native_module_withdraw_device(const NativeModuleContext&, std::string_vie
 
 namespace interrupt
 {
+IrqHandler handler;
+void* keyboard_context;
+
 bool platform_irqs_started()
 {
-    return false;
+    return true;
 }
 
-Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler, void*)
+Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler serve, void* context)
 {
-    return Status::unsupported();
+    handler = serve;
+    keyboard_context = context;
+    return {};
 }
 
 Status unbind_platform_irq(IrqLine, IrqHandler, void*)
@@ -141,6 +161,43 @@ Status unbind_platform_irq(IrqLine, IrqHandler, void*)
 
 int main()
 {
+    Queue queue{};
+    VirtioInput keyboard(queue);
+    assert(keyboard.initialize(0));
+    u16 used = 0;
+    auto send = [&](u16 code, u32 value)
+    {
+        auto id = static_cast<u16>(used % queue_size);
+        queue.events[id] = {vio::little(u16{1}), vio::little(code), vio::little(value)};
+        queue.ring.used.ring[id] = {vio::little(u32{id}), vio::little(u32{sizeof(Event)})};
+        queue.ring.used.index = vio::little(++used);
+    };
+    display::InputRecord records[4]{};
+    send(29, 1); // Ctrl
+    send(56, 1); // Alt
+    assert(keyboard.poll(records) == 2);
+    assert(interrupt::handler);
+    auto interrupt_keyboard = [] { interrupt::handler(interrupt::keyboard_context, 0); };
+    for (usize index = 0; index < staging_capacity; ++index)
+    {
+        send(30, 1);
+        if (!(used % queue_size))
+        {
+            interrupt_keyboard();
+        }
+    }
+    send(29, 0);
+    send(31, 1);
+    send(14, 1); // Backspace must not complete a rescue chord.
+    interrupt_keyboard();
+    assert(!keyboard.losses);
+    assert(!keyboard.poll(records) && keyboard.losses == 1);
+    assert(keyboard.poll({records, 1}) == 1);
+    assert(records[0].type == 0 && records[0].code == 3 && records[0].value == 257);
+    assert(keyboard.poll(records) == 2 && records[0].code == 31 && records[1].code == 14);
+    assert(!keyboard.poll(records) && keyboard.losses == 1);
+    vio::claimed = vio::kicks = 0;
+
     NativeModuleContext context{};
     assert(!init(context));
     assert(vio::kicks == 3 && vio::pinned);

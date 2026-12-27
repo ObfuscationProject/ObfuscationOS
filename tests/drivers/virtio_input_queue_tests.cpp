@@ -214,7 +214,7 @@ int main()
         }
         CHECK(device.dropped == 0 && staging.dropped() == 0 && in_order(read, 1000));
     }
-    // A full staging ring drops (and counts) new events but still reposts
+    // An overflow invalidates the unread backlog but still reposts
     // every buffer, so the device is never left without one.
     {
         Device device;
@@ -224,8 +224,9 @@ int main()
             send_key(device, n);
             device.harvest(staging);
         }
-        CHECK(device.dropped == 0 && staging.size() == 256 && staging.dropped() == 300 - 256);
-        CHECK(in_order(drain(staging), 128));
+        CHECK(device.dropped == 0 && staging.size() == 43 && staging.dropped() == 257);
+        CHECK(staging.take_loss() && !staging.take_loss());
+        CHECK(drain(staging).size() == 43);
         send_key(device, 0);
         device.harvest(staging);
         CHECK(device.dropped == 0 && staging.size() == 2);

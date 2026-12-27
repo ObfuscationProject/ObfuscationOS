@@ -214,9 +214,12 @@ The probe retries both with the bounded delays used by
   (without a line, poll() does), and seat0's service pass reads the staging
   ring through poll(). Before returning zero, poll() also checks for completed
   buffers whose interrupt has yet to run. It serializes that harvest with
-  the interrupt handler. An event that finds the staging ring full is dropped
-  and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
-  test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
+  the interrupt handler and drains under the same lock. Overflow discards
+  the unread backlog and the lost record, then continues reposting. The
+  next poll reports loss to seat0 and returns zero so the seat clears its
+  queue and rescue modifiers. On the following poll, SYN_DROPPED carries
+  the driver's cumulative discarded record count ahead of later events.
+  The seat's own drop count covers records it discards itself. A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration
   space (`VIRTIO_INPUT_CFG_ABS_INFO`), which user space reads with
   `OK_INPUT_IOC_GET_AXIS`.
