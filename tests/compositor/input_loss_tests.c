@@ -42,6 +42,12 @@ static void record_key(struct comp_server* server, uint32_t time, uint32_t code,
     ++forwarded;
 }
 
+#include "input-method-unstable-v2-server-protocol.h"
+static uint32_t grab_mask;
+static unsigned grab_updates;
+
+#define zwp_input_method_keyboard_grab_v2_send_modifiers(grab, serial, depressed, latched, locked, group)              \
+    ((void)(serial), ++grab_updates, grab_mask = (depressed))
 #define wl_resource_get_user_data(r) ((void*)(r))
 #define wl_resource_get_client(r) ((struct wl_client*)(r))
 #define comp_seat_virtual_key record_key
@@ -89,7 +95,14 @@ static void late_key(struct comp_server* server)
     method.active = 1;
     keyboard_key(client, keyboard, 0, 30, 1);
     assert(forwarded == 1);
+    comp_seat_key(server, 0, 0, 42, 1);
+    assert(server->seat.depressed && !grab_updates);
+    method_commit(client, method.resource, 3);
+    assert(!grab_updates);
     method_commit(client, method.resource, 4);
+    assert(grab_updates == 1 && grab_mask == server->seat.depressed);
+    method.grab = NULL;
+    comp_seat_key(server, 0, 0, 42, 0);
     keyboard_key(client, keyboard, 0, 30, 1);
     assert(forwarded == 2);
     wl_event_source_remove(method.hold_timer);

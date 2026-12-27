@@ -502,6 +502,11 @@ static void method_commit(struct wl_client* client, struct wl_resource* resource
     {
         /* Virtual keys have no serial. The deactivation ack fences old replies. */
         method->resetting = method->unacknowledged;
+        if (!method->resetting && method->active && method->grab && method->session->server->shown == method->session)
+        {
+            /* The seat may have changed modifiers behind the fence. */
+            grab_send_modifiers(method);
+        }
         comp_trace("OK_COMPOSITOR input_method=stale serial=%u\n", serial);
         edit_clear(&method->pending);
         return;

@@ -397,6 +397,7 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   keyboard's held transitions. Handover cancels the entire hold.
   While waiting for the deactivation acknowledgement the compositor routes
   fresh keys directly and ignores virtual keys, modifiers and edits.
+  The acknowledgement refreshes the modifiers of a reactivated grab.
   An engine that hangs without exiting keeps the keys of
   active text fields until it is killed.
 - An edit is dropped when its serial is older than the current activation, so
