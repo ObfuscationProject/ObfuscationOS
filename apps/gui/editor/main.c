@@ -133,7 +133,14 @@ static void after_event(struct app* app)
     {
         gui_window_quit(app->window, 0);
     }
-    gui_window_redraw(app->window);
+    else if (app->ed.ui.dirty)
+    {
+        gui_window_redraw(app->window);
+    }
+    else
+    {
+        gui_report("OK_EDIT unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -153,6 +160,10 @@ static void key(void* user, const gui_key* key_event)
 static void focus(void* user, int focused)
 {
     struct app* app = user;
+    if (focused == app->chrome.focused)
+    {
+        return;
+    }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }

@@ -325,6 +325,14 @@ EVENT = re.compile(EVENT_BODY + "$")
 APP_KINDS = {"OK_FILES": "files", "OK_LOGS": "logs", "OK_PREFS": "settings", "OK_TASKS": "tasks"}
 
 
+def caught_up(text: str, marker: str, shown: int, event: int) -> bool:
+    """An unchanged event can still be waiting for the preceding picture."""
+    if shown >= event:
+        return True
+    matches = re.findall(rf"^{marker} unchanged={event} drawn=(\d+)\n", text, re.M)
+    return bool(matches) and shown >= int(matches[-1])
+
+
 def app_script(text: str, marker: str) -> tuple[list[str], dict]:
     """The reference script of a wlfiles (marker OK_FILES) or wllogs (OK_LOGS)
     session: io results in order, events, frames. Only complete lines count:

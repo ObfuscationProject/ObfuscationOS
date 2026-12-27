@@ -344,6 +344,11 @@ guest gate and the hosted session test compare: client digest = reference
 digest for every frame, the compositor's digest of each window it drew
 is a client digest, and the window in the QMP screendump (or the hosted
 compositor's frame dump) equals the reference's frame pixel for pixel.
+An event can leave the current picture unchanged. The widget clients
+report `unchanged=N drawn=M` when event N needs no redraw. A checkpoint
+still waits for the frame through M. Releases and modifiers stay in the
+replay stream. Terminal selection releases finish the selection without a
+frame and PTY output only sends a title when it changes.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
 columns of wide cells), which the gates read for the screen contents.
 `scripts/desktop_session.py` holds the parsing shared by both harnesses.

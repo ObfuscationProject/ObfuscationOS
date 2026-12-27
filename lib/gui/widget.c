@@ -1109,7 +1109,7 @@ static void keep_visible(gui_widget* widget, int rows)
 
 static int rows_key(gui_widget* widget, const gui_key* key, int rows)
 {
-    int before = widget->selected;
+    int before = widget->selected, top = widget->top;
     switch (key->sym)
     {
         case GUI_KEY_UP:
@@ -1148,7 +1148,7 @@ static int rows_key(gui_widget* widget, const gui_key* key, int rows)
         widget->selected = 0;
     }
     keep_visible(widget, rows);
-    (void)before;
+    widget->ui->dirty |= before != widget->selected || top != widget->top;
     return 1;
 }
 
@@ -1166,9 +1166,8 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             close_menu(ui);
             return 1;
         }
-        int used = rows_key(menu, key, menu->item_count);
-        ui->dirty = 1;
-        return used || 1; /* an open menu takes every key */
+        rows_key(menu, key, menu->item_count);
+        return 1; /* an open menu takes every key */
     }
     if (key->sym == GUI_KEY_TAB)
     {
@@ -1250,7 +1249,7 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
         default:
             break;
     }
-    if (used)
+    if (used && widget->kind != GUI_LIST && widget->kind != GUI_SEGMENTED && widget->kind != GUI_SCROLL)
     {
         ui->dirty = 1;
     }
@@ -1278,13 +1277,14 @@ int gui_ui_pointer_motion(gui_ui* ui, int x, int y)
         {
             return 1; /* a double click's word stays selected */
         }
-        widget->caret = entry_offset(widget, x);
+        size_t caret = entry_offset(widget, x);
+        ui->dirty |= caret != widget->caret;
+        widget->caret = caret;
     }
     else if (widget->content_drag)
     {
         widget->content_drag(widget, x - widget->x - 2, y - widget->y - 2 + widget->offset, widget->user);
     }
-    ui->dirty = 1;
     return 1;
 }
 
@@ -1304,7 +1304,6 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         {
             widget->marked = 0;
         }
-        ui->dirty = 1;
         if (!pressed)
         {
             return 1;
@@ -1339,6 +1338,10 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         if (widget->kind == GUI_MENU || widget->disabled || !inside(widget, x, y))
         {
             continue;
+        }
+        if (!pressed && (widget->kind != GUI_BUTTON || !widget->pressed))
+        {
+            return 1;
         }
         if (widget->focusable && pressed)
         {
@@ -1406,6 +1409,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
     /* A release outside the pressed button cancels it. */
     for (int index = 0; index < ui->count; ++index)
     {
+        ui->dirty |= ui->widgets[index].pressed;
         ui->widgets[index].pressed = 0;
     }
     return 0;
@@ -1428,6 +1432,7 @@ int gui_ui_wheel(gui_ui* ui, int x, int y, int steps)
         if (widget->kind == GUI_LIST)
         {
             int limit = widget->item_count - visible_rows(widget);
+            int top = widget->top;
             widget->top += steps * 3;
             if (widget->top > limit)
             {
@@ -1437,7 +1442,7 @@ int gui_ui_wheel(gui_ui* ui, int x, int y, int steps)
             {
                 widget->top = 0;
             }
-            ui->dirty = 1;
+            ui->dirty |= top != widget->top;
             return 1;
         }
     }

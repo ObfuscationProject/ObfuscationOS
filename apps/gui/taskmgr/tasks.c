@@ -963,8 +963,10 @@ void tasks_key(tasks_app* app, const gui_key* key)
         update(app);
         return;
     }
-    gui_ui_key(&app->ui, key);
-    update(app);
+    if (gui_ui_key(&app->ui, key))
+    {
+        update(app);
+    }
 }
 
 void tasks_pointer_button(tasks_app* app, int x, int y, unsigned button, int pressed)
@@ -988,7 +990,10 @@ void tasks_pointer_button(tasks_app* app, int x, int y, unsigned button, int pre
         return;
     }
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
-    update(app);
+    if (app->ui.dirty)
+    {
+        update(app);
+    }
 }
 
 void tasks_pointer_motion(tasks_app* app, int x, int y)

@@ -206,6 +206,13 @@ TERMINAL = (
 
 
 class MarkerTests(unittest.TestCase):
+    def test_unchanged_event_waits_for_its_picture(self):
+        text = "OK_EDIT unchanged=8 drawn=7\n"
+        self.assertFalse(ds.caught_up(text, "OK_EDIT", 6, 8))
+        self.assertTrue(ds.caught_up(text, "OK_EDIT", 7, 8))
+        self.assertFalse(ds.caught_up(text, "OK_EDIT", 7, 9))
+        self.assertFalse(ds.caught_up(text, "OK_TERM", 7, 8))
+
     def test_terminal_script(self):
         script, summary = ds.terminal_script(TERMINAL)
         self.assertEqual(summary["title"], "Poser")  # a fixture; any title decodes

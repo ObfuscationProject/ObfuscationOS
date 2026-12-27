@@ -370,6 +370,7 @@ static int text_state(void* user, gui_text_state* out)
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* terminal = user;
+    gui_preedit before = terminal->preedit;
     memset(&terminal->preedit, 0, sizeof(terminal->preedit)); /* compared as bytes */
     gui_preedit_set(&terminal->preedit, edit);
     if (edit->commit_length)
@@ -383,7 +384,10 @@ static void text_edit(void* user, const gui_text_edit* edit)
         }
         free(bytes);
     }
-    gui_window_redraw(terminal->window);
+    if (memcmp(&before, &terminal->preedit, sizeof(before)))
+    {
+        gui_window_redraw(terminal->window);
+    }
 }
 
 /* Ctrl+Shift+C and V (Ctrl+C belongs to the program), Ctrl+Insert, Shift+Insert. */
@@ -471,6 +475,8 @@ static void ready(void* user, int fd, short revents)
                 gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
             }
             unsigned long long scrolled = terminal->term.history_total;
+            char title[sizeof(terminal->term.title)];
+            strcpy(title, terminal->term.title);
             vt_write(&terminal->term, data, (size_t)got);
             term_select_check(&terminal->select, &terminal->term);
             /* A view into the scrollback stays on its lines. */
@@ -484,7 +490,10 @@ static void ready(void* user, int fd, short revents)
             {
                 send_bytes(terminal, reply, length);
             }
-            gui_window_set_title(terminal->window, title_of(terminal));
+            if (strcmp(title, terminal->term.title))
+            {
+                gui_window_set_title(terminal->window, title_of(terminal));
+            }
             gui_window_redraw(terminal->window);
             return;
         }
@@ -505,6 +514,10 @@ static void ready(void* user, int fd, short revents)
 static void focus(void* user, int focused)
 {
     struct terminal* terminal = user;
+    if (terminal->chrome.focused == focused)
+    {
+        return;
+    }
     terminal->chrome.focused = focused;
     gui_window_redraw(terminal->window);
 }
@@ -513,6 +526,17 @@ static void close_request(void* user);
 
 /* The title bar's squares: close asks the shell to hang up, minimise asks
  * the compositor. On the text, a press starts a selection. */
+static void selection_changed(struct terminal* terminal, term_select before)
+{
+    const term_select* now = &terminal->select;
+    if ((!term_select_empty(now) || !term_select_empty(&before))
+        && (now->from.line != before.from.line || now->from.col != before.from.col || now->to.line != before.to.line
+            || now->to.col != before.to.col))
+    {
+        gui_window_redraw(terminal->window);
+    }
+}
+
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
     struct terminal* terminal = user;
@@ -525,7 +549,6 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
         if (terminal->select.dragging)
         {
             term_select_release(&terminal->select, &terminal->term);
-            gui_window_redraw(terminal->window);
         }
         return;
     }
@@ -544,8 +567,9 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     }
     int row, cell, edge;
     term_view_cell(&terminal->view, x, y, &row, &cell, &edge);
+    term_select before = terminal->select;
     term_select_press(&terminal->select, &terminal->term, terminal->scrollback, row, cell, edge, pressed);
-    gui_window_redraw(terminal->window);
+    selection_changed(terminal, before);
 }
 
 static void pointer_motion(void* user, int x, int y)
@@ -566,8 +590,9 @@ static void pointer_motion(void* user, int x, int y)
     {
         scroll_view(terminal, terminal->scrollback - 1);
     }
+    term_select before = terminal->select;
     term_select_drag(&terminal->select, &terminal->term, terminal->scrollback, row, cell, edge);
-    gui_window_redraw(terminal->window);
+    selection_changed(terminal, before);
 }
 
 static void wheel(void* user, int x, int y, int steps)

@@ -269,7 +269,14 @@ static void after_event(struct app* app)
     {
         sample(app);
     }
-    gui_window_redraw(app->window);
+    else if (app->tasks.ui.dirty)
+    {
+        gui_window_redraw(app->window);
+    }
+    else
+    {
+        gui_report("OK_TASKS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -289,6 +296,10 @@ static void key(void* user, const gui_key* key_event)
 static void focus(void* user, int focused)
 {
     struct app* app = user;
+    if (focused == app->chrome.focused)
+    {
+        return;
+    }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }
@@ -314,7 +325,7 @@ static void pointer_motion(void* user, int x, int y)
     }
     gui_report("OK_TASKS ev=%u motion x=%d y=%d\n", ++app->events, x, y);
     tasks_pointer_motion(&app->tasks, x, y);
-    gui_window_redraw(app->window);
+    after_event(app);
 }
 
 static void wheel(void* user, int x, int y, int steps)

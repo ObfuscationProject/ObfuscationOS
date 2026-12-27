@@ -623,6 +623,7 @@ static int text_key(gui_widget* scroll, const gui_key* key, void* user)
 {
     editor* ed = user;
     int command = gui_edit_command(key);
+    size_t old_caret = ed->caret, old_length = ed->length;
     if (command)
     {
         return text_command(ed, command);
@@ -693,6 +694,12 @@ static int text_key(gui_widget* scroll, const gui_key* key, void* user)
         default:
             return 0;
     }
+    if (old_caret == ed->caret && !selected && key->sym != GUI_KEY_CHAR && key->sym != GUI_KEY_ENTER
+        && old_length == ed->length)
+    {
+        keep_caret_visible(ed);
+        return 1;
+    }
     after_change(ed);
     return 1;
 }
@@ -754,6 +761,7 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
 {
     editor* ed = user;
     size_t from, to;
+    size_t mark = ed->mark, caret = ed->caret;
     unit_at(ed, scroll->clicks, offset_under(ed, x, y), &from, &to);
     if (from < ed->press_from)
     {
@@ -765,6 +773,7 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
         ed->mark = ed->press_from;
         ed->caret = to > ed->press_to ? to : ed->press_to;
     }
+    ed->ui.dirty |= mark != ed->mark || caret != ed->caret;
     keep_caret_visible(ed);
 }
 

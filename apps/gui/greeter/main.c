@@ -236,7 +236,10 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     struct greeter* g = user;
     gr_pointer_button(&g->app, x, y, button, pressed);
     pump(g);
-    refresh(g);
+    if (g->app.ui.dirty)
+    {
+        gui_layer_redraw(g->layer);
+    }
 }
 
 static void wheel(void* user, int x, int y, int steps)

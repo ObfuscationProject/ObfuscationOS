@@ -286,6 +286,13 @@ def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: P
     session = Session(work, compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]), str(path)],
                       env)
     session.until(lambda t: "OK_EDIT ready" in t and "OK_EDIT frame=" in t, "the editor's first frame")
+    session.settle()
+    frames = session.text().count("OK_EDIT frame=")
+    session.tap("ctrl")
+    session.until(lambda t: "OK_EDIT unchanged=2 " in t, "ignored modifier and release")
+    session.settle()
+    if frames != session.text().count("OK_EDIT frame="):
+        raise AssertionError("ignored editor input redrew the window")
     checkpoints = steps(session)
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")

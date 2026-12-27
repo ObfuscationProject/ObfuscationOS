@@ -641,7 +641,7 @@ static void surface_key(void* user, const gui_key* key)
     else if (s->kind == SURFACE_CONFIRM)
     {
         dk_confirm_key(&d->confirm, key);
-        if (key->pressed)
+        if (d->confirm.ui.dirty)
         {
             gui_layer_redraw(s->layer);
         }
@@ -777,7 +777,10 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             break;
         case SURFACE_CONFIRM:
             dk_confirm_button(&d->confirm, x, y, button, pressed);
-            gui_layer_redraw(s->layer);
+            if (d->confirm.ui.dirty)
+            {
+                gui_layer_redraw(s->layer);
+            }
             confirm_answered(d);
             break;
         case SURFACE_NOTICE:
@@ -820,8 +823,12 @@ static void surface_wheel(void* user, int x, int y, int steps)
     struct desktop* d = s->desktop;
     if (s->kind == SURFACE_PANEL)
     {
+        int first = d->panel.first;
         dk_panel_scroll(&d->panel, &d->fonts, steps);
-        panel_changed(d);
+        if (first != d->panel.first)
+        {
+            panel_changed(d);
+        }
     }
 }
 

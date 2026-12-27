@@ -487,6 +487,8 @@ static void test_entry_selection(gui_fontset* fonts)
     CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 0);
     gui_ui_pointer_button(&ui, x10, 10, 0x110, 1);
     CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 1);
+    ui.dirty = 0;
+    CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 1 && !ui.dirty);
     gui_ui_pointer_button(&ui, x4, 10, 0x110, 0);
     gui_entry_selection(entry, &from, &to);
     CHECK(from == 4 && to == 10 && entry->caret == 4 && ui.drag == -1);
@@ -774,6 +776,14 @@ static void test_editor(gui_fontset* fonts)
     CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
     editor_open(&ed, "/root/note.txt");
     CHECK(fs.loads == 1 && !strcmp(ed.message, "New file") && ed.length == 0 && !ed.dirty);
+    ed.ui.dirty = 0;
+    gui_key ignored;
+    gui_key_translate(14, 0, 1, &ignored);
+    editor_key(&ed, &ignored);
+    CHECK(!ed.ui.dirty);
+    gui_key_translate(111, 0, 1, &ignored);
+    editor_key(&ed, &ignored);
+    CHECK(!ed.ui.dirty);
     type(&ed, "hello\nworld");
     CHECK(ed.length == 11 && ed.dirty && !memcmp(ed.data, "hello\nworld", 11));
     gui_key key;

@@ -265,7 +265,7 @@ def checkpoint(guest: Guest, kind: str, name: str, reference: dict, title: str |
             return summary["frames"][-1]["consumed"] == summary["pty_bytes"]
         if kind == "logs":
             return True  # follow ticks are events that draw nothing; the callers wait for their frames
-        return summary["frames"][-1]["events"] == summary["events"]
+        return ds.caught_up(guest.view(), marker or "OK_EDIT", summary["frames"][-1]["events"], summary["events"])
 
     guest.park()
     guest.settle(marker=marker + " frame=" if marker else None)
