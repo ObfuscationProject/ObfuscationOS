@@ -187,6 +187,14 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   descriptor stays unavailable until the firmware releases it. A module
   timer checks abandoned writes and restores the boot firmware record
   after a late success, blocking activation until restoration completes.
+  This requires a running monotonic clock. If it fails after submission,
+  the kernel timer clock stays at zero and a positive deadline never fires.
+  The paired Kernel SDK needs a scanout service callback even with no lease
+  and no clock. Run one bounded poll per service pass under the device
+  lifetime lock, serialize it with activation and withdrawal, and retire
+  the timer path when switching to that hook. Keep both DMA buffers pinned
+  until a late write and any rescue write have completed. The hosted ramfb
+  model supplies those passes explicitly. It cannot establish liveness.
 - `virtio-input`: up to four Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered
