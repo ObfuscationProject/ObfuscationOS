@@ -789,6 +789,15 @@ static void input_test(struct wl_buffer* buffer)
     commit(bitmap, buffer, 0, 0);
     exchange();
     assert(cursor == OK_WINDOW_CURSOR_ARROW);
+    wl_pointer_set_cursor(pointer, enter_serial, NULL, 0, 0);
+    frame(bitmap);
+    wl_surface_commit(bitmap);
+    exchange();
+    struct comp_surface* cursor_surface;
+    int pending = 0;
+    wl_list_for_each(cursor_surface, &peer->server.surfaces, link) if (cursor_surface->role == COMP_ROLE_CURSOR)
+        pending = !wl_list_empty(&cursor_surface->frames);
+    assert(pending);
     wl_surface_destroy(bitmap);
     bridge_event(
         peer,

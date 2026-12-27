@@ -46,6 +46,8 @@ struct bridge_peer
     struct clipboard clipboard;
     struct comp_surface* pointer_root;
     uint32_t press, serial;
+    uint32_t cursor_frame;
+    int cursor_started;
     int button;
     uint8_t buttons[96];
 };

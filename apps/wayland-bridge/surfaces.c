@@ -462,9 +462,20 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
     struct comp_surface* root;
     wl_list_for_each(root, &peer->server.surfaces, link)
     {
-        if (root->role == COMP_ROLE_CURSOR)
+        if (root == peer->server.seat.cursor_surface && peer->server.seat.pointer_focus
+            && !wl_list_empty(&root->frames))
         {
-            finish_callbacks(&root->frames, 1, now);
+            uint32_t elapsed = now - peer->cursor_frame;
+            if (peer->cursor_started && elapsed < 17)
+            {
+                timeout = 17 - (int)elapsed;
+            }
+            else
+            {
+                peer->cursor_frame = now;
+                peer->cursor_started = 1;
+                finish_callbacks(&root->frames, 1, now);
+            }
         }
     }
     wl_list_for_each(root, &peer->session.stack, stack_link)
