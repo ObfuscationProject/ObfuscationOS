@@ -150,12 +150,17 @@ refuses foreign exports and restores missing links with a checked flush.
 Downloads use the OS resolver and HTTP parser, enforce
 the indexed size and SHA-256 and pass through the same package parser and
 transaction as offline installs. Matching seed files and cached archives
-work offline, even after removal. An update matching the seed serial must match its index bytes
-and records the origin for later refreshes. At an unchanged serial, the
+work offline, even after removal. Before switching snapshots, update
+copies cached payloads matching the new rows by name, size and SHA-256.
+It needs space for both copies until publication. A copy error leaves the
+old snapshot selected.
+
+A snapshot at the seed serial must match the seed index. The manager
+saves the origin for later refreshes. At an unchanged serial, the
 manager replaces each metadata file by rename, with the verified signature
-before the new origin, then flushes. Either signature covers the same index. A damaged cache entry can be
-replaced only by a verified download. Rollback needs no index. Bootstrap
-accepts only local directories.
+before the new origin, then flushes. Either signature covers the same index.
+A damaged cache entry can be replaced only by a verified download. Rollback
+needs no index. Bootstrap accepts only local directories.
 
 Before advancing the serial, the manager saves the verified index SHA-256
 in `/var/pkg/accepted/SERIAL`. This also covers local media, so the identical

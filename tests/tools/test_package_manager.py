@@ -708,6 +708,27 @@ class HostedPackages(unittest.TestCase):
         from package_cuts import explore_download
         explore_download(self)
 
+    def test_update_preserves_matching_archives(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for repo in (self.repo1, self.repo2):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+            if repo == self.repo1:
+                self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+                self.run_pkg("remove", "greet")
+        self.run_pkg("install", "greet=1.0")
+        self.assertEqual(self.greet(), "1.0")
+        cache = self.root / "var/pkg/cache"
+        self.assertFalse((cache / "1").exists())
+        archive = cache / "2/greet-1.0.okpkg"
+        archive.write_bytes(b"x" * archive.stat().st_size)
+        for path in self.repo3.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        self.assertFalse((cache / "3" / archive.name).exists())
+
     def test_equal_serial_changes_mirror_and_signer(self):
         peer = self.work / "peer"
         peer.mkdir()

@@ -211,6 +211,9 @@ def explore_update(case):
         for file in repo.iterdir():
             (peer / file.name).write_bytes(response(file.read_bytes()))
         trace(case, ("update",), URL, pending.add, HTTP_PEER=str(peer), contend=True, exhaust=True)
+        if repo == case.repo1:
+            case.run_pkg("install", "greet", HTTP_PEER=str(peer))
+            case.run_pkg("remove", "greet")
     while pending:
         state = pending.pop()
         if state in seen:
@@ -223,6 +226,9 @@ def explore_update(case):
         expected = {serial.read_text().strip()} if serial.exists() else set()
         cache = directory / "cache"
         case.assertEqual({p.name for p in cache.iterdir()} if cache.exists() else set(), expected)
+        if expected == {"2"}:
+            archive = "greet-1.0.okpkg"
+            case.assertEqual((cache / "2" / archive).read_bytes(), (case.repo1 / archive).read_bytes())
         if expected:
             case.assertIn("serial=" + expected.pop(), case.run_pkg("search").stdout)
     case.assertGreater(len(seen), 20)

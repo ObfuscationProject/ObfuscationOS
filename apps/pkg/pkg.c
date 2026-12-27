@@ -902,6 +902,53 @@ static int compare_accepted(uint32_t serial)
     return memcmp(digest, index_hash, sizeof(digest)) ? error("different index at accepted serial") : 0;
 }
 
+/* Stage verified copies while the old serial still selects a complete cache. */
+static int carry_archives(uint32_t seen)
+{
+    char source[PATH_CAPACITY], target[PATH_CAPACITY], temporary[PATH_CAPACITY];
+    if (join(temporary, location, "carry"))
+    {
+        return -1;
+    }
+    for (size_t i = 0; i < index_loaded.count; ++i)
+    {
+        const struct okpkg_index_row* row = &index_loaded.rows[i];
+        if (rpath(source, "/var/pkg/cache/%u/%s", seen, row->file) || join(target, location, row->file))
+        {
+            return -1;
+        }
+        struct stat st;
+        if (lstat(source, &st))
+        {
+            if (errno == ENOENT)
+            {
+                continue;
+            }
+            return error("stat %s: %s", source, strerror(errno));
+        }
+        if (!S_ISREG(st.st_mode) || (uint64_t)st.st_size != row->size)
+        {
+            continue;
+        }
+        size_t size;
+        uint8_t* data = read_file(source, (size_t)row->size, &size);
+        if (!data)
+        {
+            return error("read %s: %s", source, strerror(errno));
+        }
+        uint8_t digest[32];
+        sha256(data, size, digest);
+        int match = size == row->size && !memcmp(row->sha256, digest, sizeof(digest));
+        int status = match && write_atomic(temporary, data, size, 0600);
+        free(data);
+        if (status || (match && rename(temporary, target)))
+        {
+            return error("cannot retain %s", row->file);
+        }
+    }
+    return 0;
+}
+
 static int load_index(int refresh)
 {
     if (select_repo(refresh))
@@ -1001,6 +1048,10 @@ static int load_index(int refresh)
             {
                 return error("remote system package");
             }
+        }
+        if (staged && seen && seen < index_loaded.serial && carry_archives(seen))
+        {
+            return -1;
         }
         if (staged && seen == index_loaded.serial)
         {
