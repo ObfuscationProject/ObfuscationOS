@@ -86,3 +86,29 @@ streams, peer credentials (also injected mismatches), bounded UTF-8,
 framing, timeout and ABI 102 refusal. In restricted sandboxes add
 `--model-sockets` to omit pathname binding and model SO_PEERCRED and send
 over a socket pair. Run without it to qualify those system calls.
+
+## Engine
+
+Start `pinyin [--dict PATH]` in the session with OK_DESKTOP (decimal),
+XDG_RUNTIME_DIR and HOME. It takes the exclusive role before opening user
+files or touching the socket. Exit 3 means the role is taken. The default
+dictionary and learned words use the same paths and formats as
+[wlime](DESKTOP_APPS.md#wlime-appsguiime). No text or key tracing.
+The session starts in English. Ctrl+Space switches the engine, committing
+the current spelling as letters. A new field keeps the mode and learned
+words but resets the spelling, selection and punctuation state. The
+preceding digit in surrounding text keeps periods and colons literal.
+Native v1 uses press and repeat requests only. The Wayland panel and
+Shift-release shortcut are separate.
+
+At most eight nonblocking streams are open. The engine buffers one fixed
+request per stream, checks its credentials and generation before changing
+composition, and closes on a short response write. An incomplete first
+request expires. A second stream cannot resume an existing composition.
+A client that loses a completed reply may still have taught the dictionary
+a choice or toggled the session mode. Only the client applies edits.
+
+The hosted engine test drives the production ranker with a two-word
+dictionary, fragmented requests, replay, a second stream, a lying peer,
+a locked desktop and a change of field. It also builds and starts the
+native executable without an authorized role.

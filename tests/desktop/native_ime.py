@@ -46,6 +46,14 @@ def main():
         field = ["lib/gui/textinput_field.c"]
         run(build("protocol", ["tests/desktop/native_ime_protocol.c", *protocol, *field], "-Wl,--wrap=getsockopt"))
 
+        engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]
+        engine += ["lib/gui/keymap.c", "lib/gui/edit.c", *protocol]
+        run(build("engine", ["tests/desktop/native_ime_engine.c", *engine]))
+        binary = build("pinyin", ["apps/gui/ime/native_main.c", "lib/gui/fileio.c", *engine, *field])
+        result = subprocess.run([binary], capture_output=True, env={"HOME": tmp}, timeout=5)
+        if result.returncode != 1 or b"unavailable" not in result.stderr:
+            raise AssertionError("an engine without a window role must fail closed")
+
 
 if __name__ == "__main__":
     main()
