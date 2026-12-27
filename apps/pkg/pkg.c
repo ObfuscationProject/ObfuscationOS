@@ -1364,6 +1364,11 @@ struct transaction
 static int write_transaction(const struct transaction* t)
 {
     char path[PATH_CAPACITY], text[512];
+    /* Backward recovery needs the export set of the live generation. */
+    if (!strcmp(t->op, "switch") && strcmp(t->from, "-") && load_installed(t->name, t->from, &manifest_old))
+    {
+        return -1;
+    }
     if (prepare_state() || rpath(path, "/var/pkg/txn"))
     {
         return -1;

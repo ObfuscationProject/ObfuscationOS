@@ -206,6 +206,8 @@ Install or upgrade of NAME to V (from cur C, prev P):
 1. Recover any pending transaction; verify the index and the package.
 2. Refuse an export that a foreign file or another package owns.
 3. Check free blocks and inodes for the new tree, exports and overhead.
+   Read and validate the live manifest before any switch, including
+   rollback. If it is unreadable, removal still works without it.
    Record the switch in `/var/pkg/txn` before extraction, including whether
    the destination exists. Sync the record before creating staging.
 4. Unpack into `NAME/V.new`, write `info`, sync, rename to `NAME/V`, sync.

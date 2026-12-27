@@ -493,6 +493,27 @@ class HostedPackages(unittest.TestCase):
             self.run_pkg("recover")
             self.assert_consistent()
 
+    def test_unreadable_current_before_journal(self):
+        for damage in ("missing", "short", "wrong"):
+            self.root = self.work / damage
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            self.run_pkg("upgrade", repo=self.repo2)
+            info = self.root / "var/pkg/store/greet/2.0/info"
+            if damage == "missing":
+                info.unlink()
+            elif damage == "short":
+                info.write_bytes(info.read_bytes()[:-4])
+            else:
+                info.write_bytes((info.parents[1] / "1.0/info").read_bytes())
+            for cmd in (("upgrade",), ("rollback", "greet")):
+                refused = self.run_pkg("--fault", "journal", *cmd, repo=self.repo3, ok=False)
+                self.assertEqual(refused.returncode, 1)
+                self.assertFalse((self.root / "var/pkg/txn").exists())
+                self.assertEqual(self.state()[:2], ("2.0", "1.0"))
+            self.run_pkg("remove", "greet")
+            self.assert_consistent()
+
     def test_retained_damage(self):
         self.run_pkg("install", "greet", repo=self.repo1)
         self.run_pkg("upgrade", repo=self.repo2)
