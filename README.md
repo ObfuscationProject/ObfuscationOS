@@ -76,8 +76,10 @@ digests and rechecks them after packaging. Rebuild both for the same export.
 For multi-mode qualification, place probes under `ARCH/MODE` in the
 `--musl-probes` tree.
 Each probe runs heap pressure in a child with a soft `RLIMIT_AS` of the
-current mapping size plus 128 KiB. It checks `ENOMEM`, data integrity and
-reuse under that quota before continuing with the parent's unchanged limits.
+current mapping size plus 128 KiB. It reads the limit back, requires a
+132 KiB mapping to fail with `ENOMEM` and retries the same mapping successfully
+after restoring the original limit. A separate allocator check verifies
+integrity and reuse under the quota. The parent's limits remain unchanged.
 The process gate accepts a positive count below that capacity on either
 `EAGAIN` or early `ENOMEM`.
 The descriptor probe checks local `EMFILE` with duplicates. It then uses

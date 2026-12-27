@@ -3,6 +3,7 @@
 
 #include "pressure_wait.h"
 
+#include <sys/mman.h>
 #include <sys/resource.h>
 
 static int limited_heap(void)
@@ -15,9 +16,25 @@ static int limited_heap(void)
     REQUIRE(!close(fd) && size > 0, 82);
     line[size] = 0;
     unsigned long pages = strtoul(line, &end, 10);
-    struct rlimit limit;
-    REQUIRE(pages && *end == ' ' && !getrlimit(RLIMIT_AS, &limit), 82);
+    struct rlimit saved, observed;
+    REQUIRE(pages && *end == ' ' && !getrlimit(RLIMIT_AS, &saved), 82);
+    REQUIRE(pages <= (rlim_t)-1 / 4096 - 33, 82);
+    struct rlimit limit = saved;
     limit.rlim_cur = ((rlim_t)pages + 32) * 4096;
+    REQUIRE(limit.rlim_cur < saved.rlim_cur && !setrlimit(RLIMIT_AS, &limit), 82);
+    REQUIRE(
+        !getrlimit(RLIMIT_AS, &observed) && observed.rlim_cur == limit.rlim_cur && observed.rlim_max == saved.rlim_max,
+        82
+    );
+
+    /* Change only the quota between the two mapping attempts. */
+    const size_t bytes = 33 * 4096;
+    const int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    errno = 0;
+    REQUIRE(mmap(0, bytes, PROT_READ | PROT_WRITE, flags, -1, 0) == MAP_FAILED && errno == ENOMEM, 82);
+    REQUIRE(!setrlimit(RLIMIT_AS, &saved), 82);
+    void* mapping = mmap(0, bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+    REQUIRE(mapping != MAP_FAILED && !munmap(mapping, bytes), 82);
     REQUIRE(!setrlimit(RLIMIT_AS, &limit), 82);
 
     void* allocations[64];

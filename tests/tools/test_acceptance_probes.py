@@ -216,6 +216,71 @@ int main(void)
 }
 ''')
 
+    def test_heap_pressure_requires_limit_enforcement(self):
+        self.run_model(r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+static int fault, allocations;
+static struct rlimit reported = {RLIM_INFINITY, RLIM_INFINITY};
+
+static int model_get(int resource, struct rlimit *out)
+{
+    assert(resource == RLIMIT_AS);
+    *out = reported;
+    return 0;
+}
+
+static int model_set(int resource, const struct rlimit *value)
+{
+    assert(resource == RLIMIT_AS);
+    if (fault != 1)
+        reported = *value;
+    return 0;
+}
+
+static void *model_alloc(size_t size)
+{
+    if (++allocations == 4)
+    {
+        errno = ENOMEM;
+        return NULL;
+    }
+    return malloc(size);
+}
+
+static inline void *model_map(void *base, size_t size, int prot, int flags, int fd, off_t offset)
+{
+    if (fault == 3 || (fault != 2 && reported.rlim_cur != RLIM_INFINITY))
+    {
+        errno = ENOMEM;
+        return MAP_FAILED;
+    }
+    return mmap(base, size, prot, flags, fd, offset);
+}
+
+#define REQUIRE(check, code) do { if (!(check)) return code; } while (0)
+#define failure(code, n) (code)
+#define malloc model_alloc
+#define getrlimit model_get
+#define setrlimit model_set
+#define mmap model_map
+#include "tests/musl/heap_pressure.h"
+int main(void)
+{
+    /* Refuse a no-op, a reported but unenforced quota and unrelated exhaustion. */
+    for (fault = 0; fault <= 3; ++fault)
+        assert(heap_pressure() == (fault ? 82 : 0));
+}
+''')
+
     def test_heap_pressure_before_descriptor_checks(self):
         for probe in ('fds', 'paths', 'process', 'bootstrap'):
             with self.subTest(probe=probe):
