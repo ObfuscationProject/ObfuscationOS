@@ -1,0 +1,744 @@
+// Drive the actual device callbacks and the kernel's serialized playback service.
+#include <ok/audio/service.hpp>
+#include "drivers/audio/virtio_sound.hpp"
+
+#include <cassert>
+#include <cstring>
+#include <vector>
+
+namespace
+{
+namespace snd = os::drivers::sound;
+using namespace snd;
+namespace irq = ok::interrupt;
+
+constexpr u64 bus_address = 0x987654321000ull;
+alignas(Buffers) std::byte storage[sizeof(Buffers)];
+Buffers* dma;
+u64 now;
+
+enum class Fault
+{
+    none,
+    absent,
+    version,
+    negotiation,
+    truncated,
+    memory,
+    no_output,
+    format,
+    rate,
+    channels,
+    publish,
+    no_bind,
+    no_unbind,
+    no_clock,
+    short_reply,
+    wrong_head,
+    error,
+    timeout,
+    late,
+    incomplete,
+    notify
+};
+
+struct Model
+{
+    Fault fault{};
+    u32 streams{3}, features{16};
+    u16 queue_failure{4};
+    u8 status{};
+    unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
+    u16 submitted{}, controls{};
+    u32 delay{}, command{}, fail_at{};
+    bool stuck{}, charged{}, bound{}, driven{}, published{}, pending{}, arm_race{};
+    bool outstanding[6]{};
+    std::vector<u32> commands;
+    irq::IrqHandler handler{};
+    void* context{};
+    ok::KernelTimer* timer{};
+    u64 deadline{};
+
+    void clear()
+    {
+        assert(!charged && !bound && !timer);
+        *this = {};
+        dma = nullptr;
+        now = 100;
+    }
+
+    void complete(u16 queue, u32 head, u32 bytes)
+    {
+        assert(charged);
+        auto& used = dma->rings[queue].used;
+        const u16 index = little(used.index);
+        used.ring[index % 64] = {little(head), little(bytes)};
+        used.index = little(static_cast<u16>(index + 1));
+    }
+
+    void finish(u16 slot, u32 bytes = 8, u32 status = 0x8000)
+    {
+        assert(outstanding[slot]);
+        outstanding[slot] = false;
+        dma->periods[slot].result = {little(status), little(u32{412})};
+        complete(2, 3 * slot, bytes);
+    }
+
+    void event(u16 head, u32 code, u32 data, u32 bytes = 8)
+    {
+        dma->event[head] = {little(code), little(data)};
+        complete(1, head, bytes);
+    }
+
+    void fire()
+    {
+        assert(handler && bound);
+        pending = true;
+        handler(context, 7);
+    }
+
+    void reply()
+    {
+        assert(charged && command);
+        u32 bytes = 4;
+        if (command == 0x100)
+        {
+            for (u32 i = 0; i < streams; ++i)
+            {
+                auto& s = dma->streams[i];
+                s.direction = (i != 2 || fault == Fault::no_output);
+                s.features = little(features);
+                s.rates = little(u64{1} << (fault == Fault::rate ? 6 : 7));
+                s.formats = little(u64{1} << (fault == Fault::format ? 6 : 5));
+                s.minimum = 1;
+                s.maximum = fault == Fault::channels ? 1 : 2;
+            }
+            bytes += 32 * streams;
+        }
+        if (command == 0x103 && fault != Fault::incomplete)
+        {
+            for (unsigned i = 0; i < 6; ++i)
+            {
+                if (outstanding[i])
+                {
+                    finish(i);
+                }
+            }
+        }
+        const bool inject = !fail_at || fail_at == command;
+        dma->status = little(u32(inject && fault == Fault::error ? 0x8001 : 0x8000));
+        complete(0, inject && fault == Fault::wrong_head ? 1 : 0, bytes - (inject && fault == Fault::short_reply));
+        command = 0;
+    }
+} model;
+
+u64 address(const void* pointer)
+{
+    return bus_address + (reinterpret_cast<ok::uptr>(pointer) - reinterpret_cast<ok::uptr>(storage));
+}
+
+void check(u16 q, u16 index, const void* buffer, u32 bytes, u16 flags)
+{
+    const auto& descriptor = dma->rings[q].descriptors[index];
+    assert(little(descriptor.address) == address(buffer));
+    assert(little(descriptor.length) == bytes);
+    assert(little(descriptor.flags) == flags);
+    if (flags & 1)
+    {
+        assert(little(descriptor.next) == index + 1);
+    }
+}
+
+struct Bus
+{
+    u8 status()
+    {
+        if (model.resets > 1 && model.status && !model.stuck)
+        {
+            if (model.reset_delay)
+            {
+                --model.reset_delay;
+            }
+            else
+            {
+                model.status = 0;
+            }
+        }
+        return model.status;
+    }
+
+    void status(u8 value)
+    {
+        if (!value)
+        {
+            assert(!model.bound);
+            ++model.resets;
+            if (model.fault == Fault::late && model.command)
+            {
+                model.reply();
+            }
+            return;
+        }
+        assert(
+            (model.status == 0 && value == 1) || (model.status == 1 && value == 3) || (model.status == 3 && value == 11)
+            || (model.status == 11 && value == 15)
+        );
+        if (value == 15)
+        {
+            assert(model.setups == 4 && little(dma->rings[1].available.index) == 64);
+        }
+        if (value != 11 || model.fault != Fault::negotiation)
+        {
+            model.status = value;
+        }
+    }
+
+    u32 features(u32 bank)
+    {
+        assert(bank == 1);
+        return model.fault == Fault::version ? 0 : 1;
+    }
+
+    void features(u32 bank, u32 value)
+    {
+        assert(bank < 2 && value == bank);
+    }
+
+    Bus& configuration()
+    {
+        return *this;
+    }
+
+    bool load(u32 offset, std::array<u32, 3>& config)
+    {
+        assert(!offset && model.status == 11);
+        config[1] = model.streams;
+        return model.fault != Fault::truncated;
+    }
+
+    Status setup_dma(u16 q, u16 size, u64 desc, u64 avail, u64 used)
+    {
+        assert(q == model.setups++ && size == 64);
+        auto& ring = dma->rings[q];
+        assert(address(ring.descriptors) == desc && address(&ring.available) == avail && address(&ring.used) == used);
+        assert(little(ring.available.flags) == 1);
+        return q == model.queue_failure ? Status::fault("missing queue") : Status{};
+    }
+
+    bool notify(u16 q)
+    {
+        assert(model.status == 15 && q != 3 && dma->rings[3].available.index == 0);
+        const auto& avail = dma->rings[q].available;
+        if (q == 1)
+        {
+            const u16 end = little(avail.index);
+            while (static_cast<u16>(model.events_posted) != end)
+            {
+                const u16 head = little(avail.ring[model.events_posted++ % 64]);
+                assert(head < 64);
+                check(1, head, &dma->event[head], 8, 2);
+            }
+            return true;
+        }
+        if (q == 2)
+        {
+            const u16 head = little(avail.ring[model.submitted++ % 64]);
+            assert(head < 18 && head % 3 == 0 && model.submitted == little(avail.index));
+            const auto& period = dma->periods[head / 3];
+            check(2, head, &period.stream, 4, 1);
+            check(2, head + 1, period.pcm, 3840, 1);
+            check(2, head + 2, &period.result, 8, 2);
+            assert(little(period.stream) == 2 && period.result.status == 0 && !model.outstanding[head / 3]);
+            model.outstanding[head / 3] = true;
+            return model.fault != Fault::notify;
+        }
+        assert(q == 0 && !model.command && ++model.controls == little(avail.index) && !dma->status);
+        if (model.controls == 1)
+        {
+            const auto& query = dma->query;
+            assert(
+                little(query.code) == 0x100 && !query.first && little(query.count) == model.streams
+                && little(query.size) == 32
+            );
+            check(0, 0, &query, 16, 1);
+            check(0, 1, &dma->status, 4, 3);
+            check(0, 2, dma->streams, 32 * model.streams, 2);
+            model.command = 0x100;
+        }
+        else
+        {
+            const auto& request = dma->request;
+            model.command = little(request.code);
+            assert(little(request.stream) == 2);
+            check(0, 0, &request, model.command == 0x101 ? 24 : 8, 1);
+            check(0, 1, &dma->status, 4, 2);
+            if (model.command == 0x101)
+            {
+                assert(little(request.buffer) == 23040 && little(request.period) == 3840);
+                assert(little(request.features) == (model.features & 16));
+                assert(request.channels == 2 && request.format == 5 && request.rate == 7 && !request.padding);
+            }
+        }
+        model.commands.push_back(model.command);
+        if ((!model.fail_at || model.command == model.fail_at)
+            && (model.fault == Fault::timeout || model.fault == Fault::late))
+        {
+            return true;
+        }
+        if (!model.delay)
+        {
+            model.reply();
+        }
+        return true;
+    }
+
+    ok::Result<irq::PlatformLine> interrupt_line()
+    {
+        return irq::PlatformLine{7};
+    }
+
+    void enable_interrupts()
+    {
+        assert(model.bound);
+        if (model.arm_race)
+        {
+            model.event(63, 0x1000, 0);
+        }
+    }
+
+    bool acknowledge()
+    {
+        ++model.acks;
+        return std::exchange(model.pending, false);
+    }
+};
+
+Status discover(Bus&, u32 id, usize instance)
+{
+    assert(id == 25 && instance == 0);
+    return model.fault == Fault::absent ? Status::not_found("absent") : Status{};
+}
+} // namespace
+
+namespace ok
+{
+Status arch::initialize_clock()
+{
+    return {};
+}
+
+Result<u64> arch::monotonic_nanoseconds()
+{
+    if (model.fault == Fault::no_clock)
+    {
+        return Status::io_error();
+    }
+    if (model.delay && model.command && !--model.delay)
+    {
+        model.reply();
+    }
+    now += 100'000'000;
+    return now;
+}
+
+Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModuleContext&, usize size, u64 mask)
+{
+    assert(!model.charged && size == sizeof(storage) && mask == ~u64{});
+    if (model.fault == Fault::memory)
+    {
+        return Status::no_memory();
+    }
+    std::memset(storage, 0, sizeof(storage));
+    dma = reinterpret_cast<Buffers*>(storage);
+    model.charged = true;
+    return DmaCoherentBuffer{storage, bus_address, {}, size};
+}
+
+Status native_module_dma_free_coherent(const DmaCoherentBuffer& buffer)
+{
+    assert(model.charged && !model.bound && !model.status && model.resets == 2 && !model.timer);
+    assert(buffer.cpu == storage && buffer.bus == bus_address);
+    model.charged = false;
+    return {};
+}
+
+Status native_module_publish_device(
+    const NativeModuleContext&,
+    ModuleDeviceClass type,
+    std::string_view name,
+    std::string_view profile,
+    void* object
+)
+{
+    assert(type == ModuleDeviceClass::audio && name == "virtio-snd0" && profile == "ok.audio.playback.v1" && object);
+    assert(model.charged && !model.command);
+    if (model.fault == Fault::publish)
+    {
+        return Status::fault("publication");
+    }
+    model.published = true;
+    return {};
+}
+
+Status native_module_withdraw_device(const NativeModuleContext&, std::string_view name)
+{
+    assert(name == "virtio-snd0" && model.published && !model.charged);
+    model.published = false;
+    return {};
+}
+
+bool native_module_timer_arm(const NativeModuleContext&, KernelTimer& timer, u64 deadline)
+{
+    model.deadline = deadline;
+    return std::exchange(model.timer, &timer) != nullptr;
+}
+
+bool native_module_timer_cancel(KernelTimer& timer)
+{
+    assert(!model.timer || model.timer == &timer);
+    return std::exchange(model.timer, nullptr) != nullptr;
+}
+
+namespace interrupt
+{
+bool platform_irqs_started()
+{
+    return true;
+}
+
+Status bind_platform_irq(IrqLine line, IrqTrigger, IrqHandler handler, void* context)
+{
+    assert(line == 7 && model.published);
+    if (model.fault == Fault::no_bind)
+    {
+        return Status::io_error();
+    }
+    model.bound = true;
+    model.handler = handler;
+    model.context = context;
+    return {};
+}
+
+Status unbind_platform_irq(IrqLine line, IrqHandler handler, void* context)
+{
+    assert(line == 7 && model.handler == handler && model.context == context && model.bound);
+    if (model.fault == Fault::no_unbind)
+    {
+        return Status::io_error();
+    }
+    model.fire();
+    model.bound = false;
+    return {};
+}
+
+void drive_events(EventSource source)
+{
+    assert(model.bound && source == EventSource::audio);
+    model.driven = true;
+}
+
+void post_event(EventSource source)
+{
+    assert(source == EventSource::audio);
+    ++model.posts;
+}
+} // namespace interrupt
+} // namespace ok
+
+namespace
+{
+using Device = Playback<Bus>;
+constexpr bool polling = os::drivers::detail::polling_selected;
+std::array<std::byte, 3840> pcm{};
+std::array<audio::Completion, 6> batch{};
+
+void prefill(Device& device, u32 count = 5)
+{
+    for (u32 i = 1; i <= count; ++i)
+    {
+        pcm[0] = std::byte(i);
+        pcm.back() = std::byte(255 - i);
+        assert(device.submit({17, i}, pcm));
+    }
+}
+
+void failures()
+{
+    for (auto fault :
+         {Fault::absent,
+          Fault::version,
+          Fault::negotiation,
+          Fault::truncated,
+          Fault::memory,
+          Fault::format,
+          Fault::rate,
+          Fault::channels,
+          Fault::no_output,
+          Fault::publish,
+          Fault::short_reply,
+          Fault::wrong_head,
+          Fault::error,
+          Fault::timeout,
+          Fault::late,
+          Fault::no_clock})
+    {
+        model.clear();
+        model.fault = fault;
+        Device device;
+        assert(!device.load({}));
+        assert(!model.charged && !model.published && !model.bound);
+        assert(model.resets == (fault == Fault::absent ? 0 : 2));
+        if (fault == Fault::late)
+        {
+            assert(!model.command);
+        }
+    }
+    for (u32 count : {0u, 65u, ~0u})
+    {
+        model.clear();
+        model.streams = count;
+        Device device;
+        assert(!device.load({}) && !model.setups);
+    }
+    for (u16 q = 0; q < 4; ++q)
+    {
+        model.clear();
+        model.queue_failure = q;
+        Device device;
+        assert(!device.load({}) && !model.charged);
+    }
+    for (u32 code = 0x101; code <= 0x105; ++code)
+    {
+        model.clear();
+        model.fail_at = code;
+        model.fault = Fault::error;
+        Device device;
+        assert(device.load({}));
+        assert(device.configure(audio::playback_format).ok() == (code > 0x102));
+        if (code > 0x102)
+        {
+            prefill(device);
+            assert(device.start().ok() == (code != 0x104));
+            if (code != 0x104)
+            {
+                assert(!device.stop(true));
+            }
+        }
+        assert(!device.configure(audio::playback_format) && !device.submit({18, 2}, pcm));
+        assert(device.reset() && !model.charged);
+    }
+}
+
+void playback(bool no_line)
+{
+    model.clear();
+    model.delay = 3;
+    model.arm_race = true;
+    model.features = 0xffffffff;
+    if (no_line)
+    {
+        model.fault = Fault::no_bind;
+    }
+    Device device;
+    assert(device.load({}) && !model.delay && model.events_posted == 64);
+    assert(model.driven == (!polling && !no_line));
+    assert(model.posts == model.bound);
+    assert(little(dma->rings[2].available.flags) == !model.bound);
+    assert(device.reap(batch).value() == 0);
+    assert(model.events_posted == 64 + unsigned(model.bound));
+    assert(device.configure(audio::playback_format));
+    prefill(device, 6);
+    assert(device.submit({17, 7}, pcm).code() == ok::StatusCode::would_block);
+    assert(!device.submit({18, 7}, pcm));
+    assert(!device.submit({17, 7}, std::span(pcm).first(3839)));
+    pcm[0] = std::byte{9};
+    assert(dma->periods[0].pcm[0] == std::byte{1} && dma->periods[0].pcm[3839] == std::byte{254});
+    assert(device.start());
+    assert(!device.stop(false));
+    model.finish(4);
+    model.finish(3);
+    model.finish(1);
+    if (model.bound)
+    {
+        const auto posts = model.posts;
+        model.handler(model.context, 7);
+        assert(model.posts == posts);
+        model.fire();
+        assert(model.posts == posts + 1);
+    }
+    const auto before = model.posts;
+    assert(device.reap(std::span(batch).first(1)).value() == 1 && batch[0].token.serial == 5);
+    assert(model.posts == before + 1 && device.position().available == 1);
+    assert(device.reap(batch).value() == 2 && batch[0].token.serial == 4 && batch[1].token.serial == 2);
+    assert(batch[1].token.epoch == 17 && batch[1].frames == 960);
+    assert(device.position().completed == 2880 && device.position().latency_frames == 103);
+    assert(device.submit({17, 7}, pcm));
+    assert(device.stop(true));
+    assert((model.commands == std::vector<u32>{0x100, 0x101, 0x102, 0x104, 0x105, 0x103}));
+    assert(device.configure(audio::playback_format));
+    assert(device.submit({20, 8}, pcm));
+    assert(device.stop(true) && model.commands.back() == 0x103);
+    assert(device.unload() && !model.published && !model.charged);
+}
+
+void service()
+{
+    model.clear();
+    Device device;
+    audio::Service service;
+    assert(device.load({}) && service.attach(device, "virtio-snd0"));
+    assert(service.change_session(1, true));
+    const auto owner = service.offer(&device, 7, 1).value();
+    assert(service.acquire(owner, 1) && service.configure(owner, audio::playback_format));
+    for (unsigned round = 0; round < 3; ++round)
+    {
+        assert(service.prepare(owner));
+        auto epoch = service.epoch();
+        for (int i = 0; i < 5; ++i)
+        {
+            assert(service.write(owner, epoch, pcm));
+        }
+        assert(service.start(owner));
+        if (!round)
+        {
+            for (unsigned i = 0; i < 64; ++i)
+            {
+                model.event(i, i % 2 ? 0x1101 : 0x1001, 1);
+            }
+            assert(service.service() && service.queued() == 5 && model.events_posted == 128);
+            model.event(2, 0x1101, 2);
+            assert(service.service() && service.state() == audio::State::xrun && service.progress().underruns == 1);
+            assert(service.write(owner, service.epoch(), pcm).code() == ok::StatusCode::broken_pipe);
+            continue;
+        }
+        model.finish(4);
+        model.finish(0);
+        assert(service.service() && service.queued() == 3 && service.writable());
+        if (round == 2)
+        {
+            assert(service.drain(owner));
+        }
+        for (auto slot : {1, 3, 2})
+        {
+            model.finish(slot);
+        }
+        assert(service.service());
+        assert(service.state() == (round == 2 ? audio::State::configured : audio::State::xrun));
+    }
+    assert(service.progress().missed_refills == 1 && service.progress().completed == 9600);
+    assert(service.release(owner) && service.shutdown());
+}
+
+void invalid_completions()
+{
+    for (unsigned i = 0; i < 13; ++i)
+    {
+        model.clear();
+        Device device;
+        assert(device.load({}) && device.configure(audio::playback_format));
+        prefill(device);
+        if (i != 9)
+        {
+            assert(device.start());
+        }
+        switch (i)
+        {
+            case 0:
+                model.finish(0, 7);
+                break;
+            case 1:
+                model.finish(0, 9);
+                break;
+            case 2:
+                model.finish(0, 8, 0x8003);
+                break;
+            case 3:
+                model.complete(2, 0x10003, 8);
+                break;
+            case 4:
+                model.finish(0);
+                model.complete(2, 0, 8);
+                break;
+            case 5:
+                model.event(0, 0x1101, 2, 4);
+                break;
+            case 6:
+                model.event(2, 0x1101, 2);
+                model.event(2, 0x1101, 2);
+                break;
+            case 7:
+                model.complete(3, 0, 8);
+                break;
+            case 8:
+                model.status |= 64;
+                break;
+            case 9:
+                model.finish(0);
+                break;
+            case 10:
+                model.complete(0, 0, 4);
+                break;
+            case 11:
+                model.complete(2, 15, 8);
+                break;
+            case 12:
+                assert(device.reap(batch).value() == 0);
+                if (model.bound)
+                {
+                    assert(model.timer && model.deadline > now);
+                    const auto posts = model.posts;
+                    model.timer->callback(model.timer);
+                    assert(model.posts == posts + 1);
+                }
+                now += 5'000'000'000;
+                break;
+        }
+        assert(!device.reap(batch) && !device.submit({17, 6}, pcm));
+        assert(device.reset() && !model.charged);
+    }
+}
+
+void teardown()
+{
+    model.clear();
+    Device missing;
+    assert(missing.load({}) && missing.configure(audio::playback_format));
+    prefill(missing);
+    model.fault = Fault::incomplete;
+    assert(!missing.stop(true) && model.charged && missing.reset());
+
+    model.clear();
+    Device delayed;
+    assert(delayed.load({}) && delayed.configure(audio::playback_format));
+    prefill(delayed);
+    assert(delayed.start());
+    model.reset_delay = 4;
+    assert(delayed.reset() && !model.reset_delay && !model.charged);
+
+    model.clear();
+    Device stuck;
+    assert(stuck.load({}) && stuck.configure(audio::playback_format));
+    model.fault = Fault::notify;
+    assert(!stuck.submit({17, 1}, pcm));
+    if (!polling)
+    {
+        model.fault = Fault::no_unbind;
+        assert(!stuck.reset() && model.bound && model.resets == 1 && model.charged);
+    }
+    model.fault = Fault::none;
+    model.stuck = true;
+    assert(!stuck.reset() && model.charged && !model.bound);
+    model.finish(0);
+    assert(!stuck.reap(batch) && !stuck.configure(audio::playback_format));
+}
+} // namespace
+
+int main()
+{
+    failures();
+    playback(false);
+    playback(true);
+    service();
+    invalid_completions();
+    teardown();
+}

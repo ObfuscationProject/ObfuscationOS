@@ -20,6 +20,15 @@ class SoundTests(unittest.TestCase):
                             ROOT / f"tests/drivers/virtio_{name}_tests.cpp", "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=30)
 
+    def test_playback(self):
+        self.model("sound")
+
+    def test_forced_polling(self):
+        self.model("sound", "-DOS_VIRTIO_POLLING=1")
+
+    def test_byte_swaps(self):
+        self.model("sound", "-U__BYTE_ORDER__", "-D__BYTE_ORDER__=__ORDER_BIG_ENDIAN__")
+
     def test_split_queue(self):
         self.model("sound_queue")
 

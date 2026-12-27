@@ -160,6 +160,38 @@ requires `virtio-blk` and `virtio-net` loaded, `virtio-rng` loaded or absent,
 and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
 
+## Virtio sound
+
+The playback module implements the split queue and message transport in
+[OASIS Virtio 1.2, sections 2.7, 4 and 5.14](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
+Device 25 uses modern MMIO on Arm and RISC-V and PCI 1af4:1059 elsewhere.
+One charged coherent allocation holds four 64-entry queues and all device
+buffers. Both transports take bus addresses directly, including when the
+CPU writes through an uncached alias. RX is configured and stays empty.
+
+A single bounded PCM_INFO query covers up to 64 streams. The first compatible
+output gets stereo S16LE at 48 kHz and XRUN notifications if offered.
+Configuration and prepare happen on the owner's PREPARE. Each of six TX
+chains carries a stream number, 3,840 unmodified PCM bytes and a status.
+The driver tracks tokens outside DMA memory and checks returned heads,
+lengths and status after observing the used index and ordering reads.
+Five periods suffice for START. Latency describes buffering downstream.
+
+Only the kernel playback service consumes used entries. The line handler
+acknowledges and posts an audio event, and the service checks one batch,
+reposts event buffers and reports completions by token. An explicit XRUN
+and a running queue that went empty have distinct kernel counters. Without
+a bound line or with virtio_polling enabled, the kernel polls on each pass.
+The five-second control deadline is independent of user dispatch. A one-shot
+timer posts if a running TX head stops making progress on a bound device.
+Like other module timers, it runs at the next servicing opportunity.
+
+STOP applies only to a running stream. RELEASE must return all outstanding
+periods before a new prepare. An uncertain response retires the device and
+the kernel requests reset. Probe and publication failures also reset.
+Unbinding synchronizes the line before reset. If reset cannot be confirmed,
+the module retains the DMA charge and storage.
+
 ## Display and input (WT2.6)
 
 After the three Virtio drivers, `preload_driver_modules` loads `virtio-gpu`,
