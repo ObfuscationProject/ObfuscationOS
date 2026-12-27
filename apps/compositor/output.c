@@ -63,7 +63,15 @@ static int present_watchdog(void* data)
     {
         comp_log("OK_COMPOSITOR present=watchdog frame=%u\n", server->frame_serial);
         server->present_pending = 0;
-        comp_schedule_repaint(server);
+        if (!server->lease_presented)
+        {
+            /* A background-only frame left no damage or callbacks. */
+            comp_damage_all(server);
+        }
+        else
+        {
+            comp_schedule_repaint(server);
+        }
     }
     return 0;
 }

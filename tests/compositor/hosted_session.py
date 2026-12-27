@@ -335,6 +335,24 @@ def lock_waits_for_the_vblank(peer: Hosted) -> str:
 def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
     """OKSEAT1 against a scripted seatd."""
     work.mkdir(parents=True)
+    # No surfaces or callbacks to drive another repaint after a lost vblank.
+    path = work / "hold.sock"
+    peer = Hosted(work / "held", bin_dir, xkb_root, ["--seatd", str(path)], defer_ready=True)
+    try:
+        seatd = Seatd(path, peer)
+        seatd.accept()
+        expect(seatd.line(), "OKSEAT1 OPEN", "the registration")
+        seatd.say("OKSEAT1 OPENED id=1")
+        peer.input("lose")
+        expect(bool(select.select([peer.ready], [], [], 10)[0]), True, "waiting for SWITCH")
+        expect(os.read(peer.ready, 1), b"W", "waiting without readiness")
+        seatd.say("OKSEAT1 ENABLE grant=1")
+        peer.wait_ready()
+        peer.wait(r"present=watchdog", "lost background")
+        expect(peer.frame().name, "frame-2.ppm", "replacement background")
+        seatd.stop()
+    finally:
+        peer.close()
     path, busy = work / "seatd.sock", work / "busy"
     peer = Hosted(work / "c", bin_dir, xkb_root, ["--seatd", str(path)], env_extra={"COMPOSITOR_FAKE_BUSY": str(busy)}, defer_ready=True)
     try:

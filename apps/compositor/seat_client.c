@@ -61,7 +61,7 @@ static struct
 {
     int fd;
     struct wl_event_source* source;
-    struct wl_event_source *reconnect, *retry;
+    struct wl_event_source *reconnect, *retry, *waiting;
     char input[2 * SP_LINE];
     size_t used;
     uint64_t grant; /* the ENABLE in force, 0: none */
@@ -98,6 +98,7 @@ static void lose(struct comp_server* server, const char* why)
         seat.fd = -1;
         comp_log("OK_COMPOSITOR seatd=disconnected reason=%s\n", why);
     }
+    wl_event_source_timer_update(seat.waiting, 0);
     seat.used = 0;
     schedule_connect();
 }
@@ -163,11 +164,27 @@ void comp_seat_client_revoked(struct comp_server* server)
     }
 }
 
+static int waiting_for_grant(void* data)
+{
+    struct comp_server* server = data;
+    if (server->ready_fd >= 0 && seat.fd >= 0 && !seat.grant)
+    {
+        if (write(server->ready_fd, "W", 1) != 1)
+        {
+            server->quit = 1;
+            return 0;
+        }
+        wl_event_source_timer_update(seat.waiting, 5000);
+    }
+    return 0;
+}
+
 static void handle(struct comp_server* server, const struct sp_message* message)
 {
     switch (message->kind)
     {
         case SP_OPENED:
+            wl_event_source_timer_update(seat.waiting, 5000);
             comp_log("OK_COMPOSITOR seatd=opened id=%llu\n", (unsigned long long)message->id);
             return;
         case SP_ENABLE:
@@ -176,6 +193,7 @@ static void handle(struct comp_server* server, const struct sp_message* message)
                 lose(server, "enabled-twice");
                 return;
             }
+            wl_event_source_timer_update(seat.waiting, 0);
             seat.grant = message->grant;
             acquire(server);
             return;
@@ -183,7 +201,10 @@ static void handle(struct comp_server* server, const struct sp_message* message)
         {
             give_back(server, "disable");
             struct sp_message acknowledge = {.kind = SP_DISABLED, .grant = message->grant};
-            say(server, &acknowledge);
+            if (!say(server, &acknowledge))
+            {
+                wl_event_source_timer_update(seat.waiting, 5000);
+            }
             return;
         }
         default:
@@ -300,7 +321,8 @@ int comp_seat_client_init(struct comp_server* server)
     }
     seat.reconnect = wl_event_loop_add_timer(server->loop, try_connect, server);
     seat.retry = wl_event_loop_add_timer(server->loop, retry_acquire, server);
-    if (!seat.reconnect || !seat.retry)
+    seat.waiting = wl_event_loop_add_timer(server->loop, waiting_for_grant, server);
+    if (!seat.waiting || !seat.reconnect || !seat.retry)
     {
         return -1;
     }
@@ -324,6 +346,10 @@ void comp_seat_client_fini(struct comp_server* server)
     if (seat.reconnect)
     {
         wl_event_source_remove(seat.reconnect);
+    }
+    if (seat.waiting)
+    {
+        wl_event_source_remove(seat.waiting);
     }
     if (seat.retry)
     {

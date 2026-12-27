@@ -77,9 +77,12 @@ keymap, opens the devices (no lease yet), makes sure that `/run/wayland` is
 its own (by `fchmod`, which only the owner may do: the kernel does not `stat`
 RAM filesystem nodes for Linux programs), listens on `/run/wayland/control`,
 and connects to `seatd`. The control socket can serve sessiond while the seat
-is pending. The compositor announces readiness and writes one byte to
+is pending. The compositor announces readiness and writes `R` to
 `OK_SERVICE_READY_FD` only after a nonzero lease generation and its first
-completed presentation. The first frame may be the background. Tests that
+completed presentation. The first frame may be the background.
+A lost first vblank forces full damage for a replacement presentation.
+While registered without a grant it sends `W` every five seconds to extend
+startup without declaring readiness. Tests that
 type into the greeter must also wait for its focus. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
 (seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;

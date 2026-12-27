@@ -362,6 +362,7 @@ struct comp_server
     struct wl_list presenting; /* callbacks of the frame in flight */
     struct wl_event_source* present_watchdog;
     /* The seat: composing and input need the lease (seat_client.c). */
+    int ready_fd;
     int lease_held, lease_presented;
     /* The graphical session's options (main.c). */
     const char* session_dir; /* the sockets' directory */

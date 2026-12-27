@@ -365,6 +365,7 @@ int main(int argc, char** argv)
     signal(SIGPIPE, SIG_IGN);
     static struct comp_server server;
     comp_tracing = options.local || options.trace;
+    server.ready_fd = ready;
     server.background = options.background;
     server.exit_with_client = options.exit_with_client;
     server.requested_display = options.display;
@@ -478,6 +479,7 @@ int main(int argc, char** argv)
             {
                 return fail("ready-notify", errno);
             }
+            server.ready_fd = -1;
             announced = 1;
             comp_log(
                 "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",

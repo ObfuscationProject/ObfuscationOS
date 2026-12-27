@@ -192,10 +192,12 @@ the `direct-child-v1` event profile; other graphs use `dependency-graph-v1`.
 
 The shared graph admits `simple`, `notify` and `oneshot` services. A notify
 service writes one `R` byte to `OK_SERVICE_READY_FD`; a oneshot becomes ready
-only after a successful exit. Dependents launch after their dependencies are
-ready. Losing a dependency retires the affected generation with native TERM,
-then KILL if its deadline expires, and waits for reap before replacement. The
-same retirement mechanism handles startup failure and timeout. Independent
+only after a successful exit. While registered and waiting for a seat grant,
+the compositor sends periodic `W` bytes to renew its startup deadline. Only
+`R` after a completed presentation releases its dependents. Losing a
+dependency retires the affected generation with native TERM, then KILL if
+its deadline expires, and waits for reap before replacement. The same
+retirement mechanism handles startup failure and timeout. Independent
 services retain their own restart state. This requires an SDK with
 `native_termination_profile=bootcpu-positive-pid-probe-term-kill-deferred-v1`;
 the module ABI number alone does not establish this service.
