@@ -81,6 +81,11 @@ The module file and module memory tables gain one slot for the kernel, which
 changes their layout. No module may register character device 10:243. Modules
 need only the rebuild.
 
+Module ABI 100 (ObfuscationKernel `fix/linux-write-and-net`) changes the layout
+of `ProcessResources` (stack and open-file limits, a main stack that grows).
+`native_module_user_range` now brings in pages the caller has not written yet,
+so a module must hold no spin lock across it. Modules need only the rebuild.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
