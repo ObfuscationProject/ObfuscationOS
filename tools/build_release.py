@@ -135,10 +135,15 @@ def machine(arch: str, network: bool) -> list[str]:
     return command
 
 
+# QEMU before 9.1 starts a LoongArch kernel without the EFI system table that holds the
+# memory map; the ppc machine needs what 10.2 fixed.
+QEMU_NEEDED = {"loongarch64": ("9", "1"), "ppc": ("10", "2")}
+
+
 def render(name: str, arch: str, **values: str) -> str:
     command = machine(arch, True)
     ram = command[command.index("-m") + 1]
-    major, minor = ("10", "2") if arch == "ppc" else ("8", "2")
+    major, minor = QEMU_NEEDED.get(arch, ("8", "2"))
     values.update(VERSION=VERSION, ARCH=arch, QEMU=command[0], RAM=ram[:-1] + " " + ram[-1] + "iB",
                   MIN=f"{major}.{minor}", MAJOR=major, MINOR=minor)
     text = (ROOT / "config" / name).read_text(encoding="utf-8")
