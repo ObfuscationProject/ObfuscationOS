@@ -12,7 +12,10 @@ The test uses real controlling PTYs, two temporary homes, a narrow window
 and both prompt styles. Seeded edits compare vi's saved bytes and ash's
 echoed arguments with a list of characters and their combining suffixes.
 Invalid file bytes survive vi edits. The shell ignores invalid input bytes.
-This covers the programs on the host kernel.
+A host C compiler builds the key encoder for Alt+Backspace. Its output
+drives ash through the PTY. Two simultaneous shells exercise serialized
+history trimming. A blocked temporary name checks that the last append
+survives a failed trim. This covers the programs on the host kernel.
 
 ## Guest checks still required
 
@@ -27,7 +30,10 @@ as in [the Linux personality gate](LINUX_PERSONALITY_GATE.md).
   break, insert, delete, backspace, complete with Tab and recall with Up.
 - Exit ash and log out. Check recall and private history permissions on
   return and after a clean reboot. Repeat with another ordinary account
-  and check that neither can see the other's entries.
+  and check that neither can see the other's entries. Open two terminals
+  with the same 512-line history. Append in both and check that the last
+  128 entries include both commands. Repeat with just enough free space
+  for the append. A failed trim must preserve the extended history.
 - Interrupt a pipeline, stop a foreground sleep, inspect `jobs`, resume
   with `bg` and `fg`, then interrupt. Check echo, terminal ownership,
   logout with background jobs and a fresh login.

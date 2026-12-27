@@ -28,7 +28,8 @@
       "patches/0003-runtest-link-only-the-applets-under-test.patch",
       "patches/0004-vi-utf8.patch",
       "patches/0005-vi-write-errors.patch",
-      "patches/0006-ash-cell-boundaries.patch"
+      "patches/0006-ash-cell-boundaries.patch",
+      "patches/0007-ash-history.patch"
     ],
     "program": "busybox",
     "testsuite": "testsuite",

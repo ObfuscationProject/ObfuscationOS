@@ -108,6 +108,45 @@ class Interactive(unittest.TestCase):
             self.assertIn(user + ".txt", history)
             self.assertNotIn(other + ".txt", history)
 
+    def test_history_trim(self):
+        history = self.home / ".ash_history"
+        history.write_text("".join(f"echo {n}\n" for n in range(512)))
+        first = Session(self, self.home, "sh", "-i")
+        second = Session(self, self.home, "sh", "-i")
+        for sh in (first, second):
+            sh.expect(b"$ ")
+        with (self.home / ".ash_history.lock").open("w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            first.send("echo red\r")
+            second.send("echo blue\r")
+            first.expect(b"echo red")
+            second.expect(b"echo blue")
+            # Both writers must wait before opening the replaceable file.
+            time.sleep(.15)
+            self.assertEqual(len(history.read_text().splitlines()), 512)
+        for sh in (first, second):
+            sh.expect(b"$ ")
+        lines = history.read_text().splitlines()
+        self.assertEqual(len(lines), 128)
+        self.assertCountEqual(lines[-2:], ["echo red", "echo blue"])
+        for sh in (first, second):
+            sh.exit("exit\r")
+
+    def test_history_trim_conflict(self):
+        history = self.home / ".ash_history"
+        seed = "".join(f"echo {n}\n" for n in range(512))
+        history.write_text(seed)
+        sh = Session(self, self.home, "sh", "-i")
+        sh.expect(b"$ ")
+        # A failed temporary creation must preserve the successful append.
+        tmp = self.home / f".ash_history.{sh.child.pid}.new"
+        tmp.write_text("reserved")
+        sh.send("echo final\r")
+        sh.expect(b"$ ")
+        self.assertEqual(history.read_text(), seed + "echo final\n")
+        self.assertEqual(tmp.read_text(), "reserved")
+        sh.exit("exit\r")
+
     def test_edit_and_recall(self):
         for graphical in (False, True):
             with self.subTest(graphical=graphical):

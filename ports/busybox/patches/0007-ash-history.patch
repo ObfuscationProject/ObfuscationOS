@@ -1,0 +1,73 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+Serialize immediate appends and the entire trim on one stable lock file.
+Only replace the history after a complete read, write and close.
+
+--- a/libbb/lineedit.c
++++ b/libbb/lineedit.c
+@@ -43,0 +44 @@
++#include <sys/file.h>
+@@ -1534 +1535 @@
+-static void load_history(line_input_t *st_parm)
++static int load_history(line_input_t *st_parm)
+@@ -1539,0 +1541 @@
++	int ok = 0;
+@@ -1568 +1570,3 @@
+-		fclose(fp);
++		ok = feof(fp) && !ferror(fp);
++		if (fclose(fp))
++			ok = 0;
+@@ -1595,0 +1600 @@
++	return ok;
+@@ -1641 +1646 @@
+-static void save_history(char *str)
++static void append_history(char *str)
+@@ -1645,3 +1649,0 @@
+-
+-	if (!state->hist_file)
+-		return;
+@@ -1657,2 +1659 @@
+-	close(fd);
+-	if (len2 != len + 1)
++	if (close(fd) || len2 != len + 1)
+@@ -1672 +1673,4 @@
+-		load_history(st_temp);
++		if (!load_history(st_temp) || !st_temp->cnt_history) {
++			free_line_input_t(st_temp);
++			return;
++		}
+@@ -1676 +1680 @@
+-		fd = open(new_name, O_WRONLY | O_CREAT | O_TRUNC, 0600);
++		fd = open(new_name, O_WRONLY | O_CREAT | O_EXCL, 0600);
+@@ -1683,3 +1687,6 @@
+-				fprintf(fp, "%s\n", st_temp->history[i]);
+-			fclose(fp);
+-			if (rename(new_name, state->hist_file) == 0)
++				if (fprintf(fp, "%s\n", st_temp->history[i]) < 0)
++					break;
++			if (fflush(fp) || ferror(fp) || fsync(fd))
++				i = -1;
++			if (fclose(fp) == 0 && i == st_temp->cnt_history
++			 && rename(new_name, state->hist_file) == 0)
+@@ -1686,0 +1694,2 @@
++			else
++				unlink(new_name);
+@@ -1690,0 +1700,18 @@
++}
++
++static void save_history(char *str)
++{
++	char *path;
++	int lock;
++
++	if (!state->hist_file)
++		return;
++	/* The history inode changes on trim. Keep the lock inode stable. */
++	path = xasprintf("%s.lock", state->hist_file);
++	lock = open(path, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
++	free(path);
++	if (lock < 0)
++		return;
++	if (flock(lock, LOCK_EX) == 0)
++		append_history(str);
++	close(lock);

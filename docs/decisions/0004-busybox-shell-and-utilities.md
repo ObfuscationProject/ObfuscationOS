@@ -37,15 +37,15 @@ ELF per profile instead of two.
 
 - `ports/busybox/port.json` pins the archive SHA-256; its `state` advances to
   `builds` only from a real build and to `executes` only from guest receipts.
-- Applets that need `link`, `symlink`, `utimensat`, `uname`, `sysinfo`,
-  `statfs`, `mknodat`, `fchownat` or `/proc` wait for the kernel to route them;
-  each kernel addition moves the corresponding applet from okcrt to BusyBox.
-- `bc`, `dc` and the `bzip2` compressor are held back on every profile while
-  ppc ELF admission reads only a 512 KiB file prefix, so `/bin` stays the same
-  on all ten profiles.
+- The config records remaining syscall gaps, including `statfs` for `df`
+  and `mknodat` for `mkfifo` and `mknod`.
+- All ten profiles include `bc`, `dc` and the `bzip2` compressor. The PPC
+  loader starts with a 512 KiB prefix and can grow its ELF metadata
+  buffer up to 16 MiB (see the [Linux personality gate](../qualification/LINUX_PERSONALITY_GATE.md)).
 - The port selects ash job control, line editing, completion, reverse
   search and 128 history entries. Interactive ash appends to
-  `$HOME/.ash_history` unless the user sets `HISTFILE`. Use a private,
+  `$HOME/.ash_history` unless the user sets `HISTFILE`. A persistent sibling
+  `.lock` file serializes appends and trimming. Use a private,
   persistent home. Both login paths set `LANG=C.UTF-8` for musl cell widths.
 - `wlterm` runs `/bin/sh`. On the serial pts, enter `sh -i` at the
   `oksh>` prompt. Keep the native login shell until ash signal delivery,
