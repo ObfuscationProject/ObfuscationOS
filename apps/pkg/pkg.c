@@ -138,7 +138,11 @@ static int sync_volume(void)
         {
             return -1;
         }
-        fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+        fd = open(path, O_WRONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0 && errno == ENOENT && !rpath(path, "/var/pkg/serial"))
+        {
+            fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        }
         if (fd < 0)
         {
             return error("open sync marker: %s", strerror(errno));
@@ -450,6 +454,18 @@ static int make_directories(const char* relative)
         }
     }
     return make_directory(path, 0755);
+}
+
+/* Reserve the fallback flush inode before leaving any work for recovery. */
+static int prepare_state(void)
+{
+    char path[PATH_CAPACITY];
+    if (make_directories("/var/pkg") || rpath(path, "/var/pkg/.commit"))
+    {
+        return -1;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_CLOEXEC | O_NOFOLLOW, 0600);
+    return fd < 0 || close(fd) ? error("prepare sync marker: %s", strerror(errno)) : 0;
 }
 
 struct names
@@ -767,10 +783,10 @@ static int select_repo(int refresh)
         return 0;
     }
     char path[PATH_CAPACITY];
-    if (set_origin(repository) || check_space(OKPKG_INDEX_MAX * 2, 8) || make_directories("/var/pkg/cache/new")
-        || rpath(location, "/var/pkg/cache/new") || stage_metadata("INDEX", OKPKG_INDEX_MAX)
-        || stage_metadata("INDEX.sig", 512) || join(path, location, "origin")
-        || write_atomic(path, origin, strlen(origin), 0644))
+    if (set_origin(repository) || check_space(OKPKG_INDEX_MAX * 2, 8) || prepare_state()
+        || make_directories("/var/pkg/cache/new") || rpath(location, "/var/pkg/cache/new")
+        || stage_metadata("INDEX", OKPKG_INDEX_MAX) || stage_metadata("INDEX.sig", 512)
+        || join(path, location, "origin") || write_atomic(path, origin, strlen(origin), 0644))
     {
         return -1;
     }
@@ -1193,10 +1209,7 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest)
 
 static int add_exports(const struct okpkg_manifest* manifest)
 {
-    if (manifest->exports && make_directories("/usr/pkg/bin"))
-    {
-        return -1;
-    }
+    int ready = 0;
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
@@ -1214,6 +1227,11 @@ static int add_exports(const struct okpkg_manifest* manifest)
         {
             continue;
         }
+        if (!ready && make_directories("/usr/pkg/bin"))
+        {
+            return -1;
+        }
+        ready = 1;
         /* Every sibling name, including CMD.tmp, may be another export. */
         if (symlink(target, path))
         {
@@ -1346,7 +1364,7 @@ struct transaction
 static int write_transaction(const struct transaction* t)
 {
     char path[PATH_CAPACITY], text[512];
-    if (make_directories("/var/pkg") || rpath(path, "/var/pkg/txn"))
+    if (prepare_state() || rpath(path, "/var/pkg/txn"))
     {
         return -1;
     }
@@ -1469,11 +1487,45 @@ static int point(const char* name, const char* which, const char* version)
     return strcmp(version, "-") ? set_link(path, version) : clear_link(path);
 }
 
+/* Reserve the replacement without losing the only link to the old prev. */
+static int prepare_previous(const struct transaction* t)
+{
+    if (!strcmp(t->prev_before, "-"))
+    {
+        return point(t->name, "prev", t->prev_after);
+    }
+    char path[PATH_CAPACITY];
+    if (rpath(path, "/var/pkg/store/%s/prev.tmp", t->name) || clear_link(path))
+    {
+        return -1;
+    }
+    return symlink(t->prev_after, path) ? error("prepare prev: %s", strerror(errno)) : 0;
+}
+
+static int publish_previous(const struct transaction* t)
+{
+    char previous[32], prepared[32], path[PATH_CAPACITY], temporary[PATH_CAPACITY];
+    if (current_link(t->name, "prev", previous, sizeof(previous)))
+    {
+        return -1;
+    }
+    if (!strcmp(previous, t->prev_after))
+    {
+        return 0;
+    }
+    if (current_link(t->name, "prev.tmp", prepared, sizeof(prepared)) || strcmp(prepared, t->prev_after)
+        || rpath(path, "/var/pkg/store/%s/prev", t->name) || rpath(temporary, "/var/pkg/store/%s/prev.tmp", t->name))
+    {
+        return error("invalid prepared prev for %s", t->name);
+    }
+    return rename(temporary, path) ? error("publish prev: %s", strerror(errno)) : 0;
+}
+
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
     if (load_installed(t->name, t->to, &manifest_old) || verify_generation(&manifest_old) || add_exports(&manifest_old)
-        || point(t->name, "prev", t->prev_after) || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+        || publish_previous(t) || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
     {
         return -1;
     }
@@ -1555,7 +1607,7 @@ static int recover(int verbose)
         if (verbose)
         {
             struct stat st;
-            if (rpath(path, "/var/pkg"))
+            if (rpath(path, seen ? "/var/pkg/serial" : "/var/pkg/.commit"))
             {
                 return -1;
             }
@@ -1618,7 +1670,7 @@ static int run_switch(const struct transaction* t, const struct okpkg_manifest* 
         return -1;
     }
     fault("exports");
-    if (point(t->name, "prev", t->prev_after))
+    if (prepare_previous(t))
     {
         return -1;
     }
@@ -2337,7 +2389,7 @@ static int command_bootstrap(char** names, int count)
         int status = lay_down(&manifest_new, payload, root, 1);
         if (!status)
         {
-            status = make_directories("/var/pkg/system");
+            status = prepare_state() || make_directories("/var/pkg/system");
         }
         if (!status)
         {

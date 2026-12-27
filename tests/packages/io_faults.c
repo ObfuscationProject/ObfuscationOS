@@ -6,6 +6,7 @@
 #include <stdlib.h>
 #include <string.h>
 
+int deny_space(char resource);
 void checkpoint(char event);
 int __real_fsync(int fd);
 
@@ -115,10 +116,14 @@ ssize_t __wrap_write(int fd, const void* data, size_t size)
     const char* pipe = getenv("PKG_EVENTS");
     if (pipe && fd > 2 && fd != atoi(pipe))
     {
+        if (deny_space('B'))
+        {
+            return -1;
+        }
         ssize_t result = __real_write(fd, data, size > 1 ? size / 2 : size);
         if (result > 0)
         {
-            checkpoint('W');
+            checkpoint('B');
         }
         return result;
     }

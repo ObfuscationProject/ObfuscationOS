@@ -26,9 +26,12 @@ def restore(root, state):
         p.chmod(mode)
 
 
-def trace(case, args, repo, submit, *, contend=False, shared=False, **extra):
+def trace(case, args, repo, submit, *, contend=False, shared=False, exhaust=False, fail=False, **extra):
     """An overlap has just two observable orders. Either process can win the lock.
     Probe both lock classes at every step and real contenders at acquisition."""
+    start = image(case.root) if exhaust else None
+    allocations = []
+    denied = False
     reader, writer = os.pipe()
     command = [case.pkg, "-R", case.root, "-K", case.keys]
     if repo:
@@ -58,16 +61,41 @@ def trace(case, args, repo, submit, *, contend=False, shared=False, **extra):
                             case.assertIn("lock root", result.stderr)
                 if event == b"F":
                     flushes += 1
-                submit(image(case.root))
+                if event in (b"I", b"B"):
+                    allocations.append(event)
+                if event == b"E":
+                    denied = True
+                if not fail or denied:
+                    submit(image(case.root))
                 child.stdin.write(b"+")
                 child.stdin.flush()
             out, err = child.communicate(timeout=10)
-            case.assertEqual(child.returncode, 0, (args, out, err))
+            case.assertEqual(child.returncode, int(fail), (args, extra, out, err))
+            if fail:
+                case.assertTrue(denied)
         finally:
             os.close(fd)
             if child.poll() is None:
                 child.kill()
+    if exhaust:
+        final = image(case.root)
+        # Replay each allocation boundary and cut the error path too.
+        for resource, count in (("I", allocations.count(b"I")), ("B", len(allocations))):
+            for n in range(1, count + 1):
+                restore(case.root, start)
+                trace(case, args, repo, submit, fail=True, PKG_DENY=f"{resource}{n}", **extra)
+        restore(case.root, final)
     return flushes
+
+
+def recover_full(case, repo, submit):
+    # A zero-block budget also refuses all creates and directory growth.
+    start = image(case.root)
+    trace(case, ("recover",), repo, submit, PKG_DENY="I1")
+    clean = image(case.root)
+    restore(case.root, start)
+    trace(case, ("recover",), repo, submit, PKG_DENY="B1", PKG_SYNC="unsupported")
+    case.assertEqual(image(case.root), clean)
 
 
 def explore(case):
@@ -99,7 +127,7 @@ def explore(case):
         start = image(case.root)
         old = case.state()[:2]
         cuts = []
-        flushes = trace(case, args, repo, cuts.append, contend=True)
+        flushes = trace(case, args, repo, cuts.append, contend=True, exhaust=True)
         new = case.state()[:2]
         final = image(case.root)
 
@@ -125,7 +153,7 @@ def explore(case):
     while pending:
         state, expected = pending.popitem()
         restore(case.root, state)
-        trace(case, ("recover",), case.repo1, lambda prefix: submit(prefix, expected))
+        recover_full(case, case.repo1, lambda prefix: submit(prefix, expected))
         case.assert_consistent()
         case.assertEqual(case.state()[:2], expected[0])
         serial = case.root / "var/pkg/serial"
@@ -134,7 +162,7 @@ def explore(case):
         if not expected[0][0]:
             case.assertEqual(case.state()[2:], ([], []))
         clean = image(case.root)
-        case.run_pkg("recover")
+        case.run_pkg("recover", PKG_DENY="B1")
         case.assertEqual(image(case.root), clean)
     case.assertGreater(len(seen), 100)
 
@@ -182,14 +210,14 @@ def explore_update(case):
     for repo in (case.repo1, case.repo2):
         for file in repo.iterdir():
             (peer / file.name).write_bytes(response(file.read_bytes()))
-        trace(case, ("update",), URL, pending.add, HTTP_PEER=str(peer), contend=True)
+        trace(case, ("update",), URL, pending.add, HTTP_PEER=str(peer), contend=True, exhaust=True)
     while pending:
         state = pending.pop()
         if state in seen:
             continue
         seen.add(state)
         restore(case.root, state)
-        trace(case, ("recover",), case.repo1, pending.add)
+        recover_full(case, case.repo1, pending.add)
         directory = case.root / "var/pkg"
         serial = directory / "serial"
         expected = {serial.read_text().strip()} if serial.exists() else set()
@@ -213,7 +241,7 @@ def explore_download(case):
         restore(case.root, start)
         if not repo:
             case.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
-        flushes = trace(case, ("upgrade",), repo, pending.add, contend=True, HTTP_PEER=str(peer))
+        flushes = trace(case, ("upgrade",), repo, pending.add, contend=True, exhaust=True, HTTP_PEER=str(peer))
         case.assertEqual(case.greet(), "2.0")
         case.assertGreater(flushes, 0)
 
@@ -227,7 +255,7 @@ def explore_download(case):
         directory = case.root / "var/pkg"
         serial = (directory / "serial").read_text()
         live = case.state()[0]
-        trace(case, ("recover",), None, pending.add)
+        recover_full(case, None, pending.add)
         case.assertEqual((directory / "serial").read_text(), serial)
         case.assertEqual(case.state()[:2], (live, "1.0" if live == "2.0" else None))
         case.assert_consistent()

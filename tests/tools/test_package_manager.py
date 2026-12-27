@@ -373,7 +373,7 @@ class HostedPackages(unittest.TestCase):
         for mode in ("io", "marker"):
             result = self.run_pkg("install", "greet", repo=self.repo1, ok=False, PKG_SYNC=mode)
             self.assertIn("durability uncertain", result.stderr)
-            self.assertEqual((self.root / "var/pkg/.commit").exists(), mode == "marker")
+            self.assertTrue((self.root / "var/pkg/.commit").is_file())
             self.run_pkg("recover")
         self.run_pkg("install", "greet", repo=self.repo1, PKG_SYNC="unsupported")
         self.assert_consistent()
@@ -459,6 +459,30 @@ class HostedPackages(unittest.TestCase):
         (directory / "cur").touch()
         self.run_pkg("list", ok=False)
         self.run_pkg("remove", "greet", ok=False)
+
+    def test_full_disk_rollback_cuts(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet")
+        store = self.root / "var/pkg/store/greet"
+        for step in ("prev", "flip"):
+            cut = self.run_pkg("--fault", step, "rollback", "greet", ok=False)
+            self.assertEqual(cut.returncode, 99)
+            self.assertEqual(self.state()[:2], ("1.0" if step == "prev" else "2.0", "2.0"))
+            self.assertEqual(os.readlink(store / "prev.tmp"), "1.0")
+            self.run_pkg("recover", PKG_DENY="B1", PKG_SYNC="unsupported")
+            self.assertEqual(self.state()[:2], ("1.0", "2.0") if step == "prev" else ("2.0", "1.0"))
+            self.assert_consistent()
+
+    def test_full_disk_switch(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        for step in ("prev", "flip"):
+            cut = self.run_pkg("--fault", step, "upgrade", repo=self.repo3, ok=False)
+            self.assertEqual(cut.returncode, 99)
+            self.run_pkg("recover", PKG_DENY="B1")
+            self.assertEqual(self.state()[:2], ("2.0", "1.0") if step == "prev" else ("3.0", "2.0"))
+            self.assert_consistent()
 
     def test_preflight_and_short_write(self):
         for limit in ("PKG_BLOCKS", "PKG_INODES", "PKG_FULL"):

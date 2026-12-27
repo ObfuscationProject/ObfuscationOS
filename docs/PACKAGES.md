@@ -187,7 +187,8 @@ transactions. Writers hold it exclusively through final sync. Retry a busy
 root after the other manager exits.
 
 Barriers check fsync on the target volume. Only unsupported directory fsync
-uses a checked marker file. Any failure stops the operation, including a
+uses a checked marker file reserved before any transaction or download
+(or the existing serial on a seed volume). Any failure stops the operation, including a
 failed final flush after transaction removal. An uncertain extraction
 leaves its transaction for explicit recovery. Forward recovery validates
 the published tree and repairs missing exports before cleanup. Broken
@@ -218,14 +219,16 @@ Install or upgrade of NAME to V (from cur C, prev P):
 5. Create missing exports directly with symlink. Keep exact matches and
    refuse collisions. No command name is scratch space, including names
    ending in `.tmp` and names beginning with a dot.
-6. Point `prev` at C (temporary symlink + rename).
+6. If there is a previous generation, prepare `prev.tmp` pointing at C
+   and retain `prev`. Otherwise create the first `prev` directly if needed.
 7. Persist the accepted index serial before publishing (rollback skips this).
    A cut after acceptance can advance the floor even if the switch rolls
    back. Only an absent serial means zero. Otherwise require a regular file
    with a positive decimal uint32, no leading zeros and one trailing newline.
    Point `cur` at V (temporary symlink + rename) — **the commit point** — and
    sync.
-8. Remove exports V does not have, drop unpacked versions other than `cur`
+8. Rename the prepared link over `prev` if needed.
+   Remove exports V does not have, drop unpacked versions other than `cur`
    and `prev`, remove `/var/pkg/txn`, sync.
 
 Rollback is the same switch with V = P and the new prev = C; nothing is
@@ -238,7 +241,9 @@ forward); otherwise it restores `cur` and `prev`, removes exports `from`
 does not have, removes `to` if the transaction created it, and clears the
 record (roll back). Only ENOENT denotes an absent link. Recovery validates
 recorded versions and requires both links to match recorded alternatives
-before cleanup.
+before cleanup. A pre-commit cut discards the prepared link, or removes
+the first `prev`. Neither direction needs a new inode or data block after
+an ordered cut, even when recovery itself is interrupted.
 A recorded removal then always completes. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`

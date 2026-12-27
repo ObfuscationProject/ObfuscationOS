@@ -200,9 +200,19 @@ can be either writer. Nonblocking losers have no effect, shared readers can
 overlap, and nonoverlapping commands run in sequence. Each distinct ordered
 filesystem prefix becomes a recovery input. The test also interrupts recovery
 until no new states appear, injects errors at every operation flush and checks
-the serial, links, tree, exports and a second recovery before retry. This models
+the serial, links, tree, exports and a second recovery before retry.
+The switch, removal and HTTP models exhaust inodes and blocks at each
+allocation, cut the failure paths and recover every distinct prefix with
+each budget still zero. Creating a name can require a directory block.
+Overwriting an existing name and removing entries can still proceed. This models
 the durable writer's ordered operations. Device persistence and journal replay
 still require guest cuts and offline filesystem checks.
+
+The current guest gate needs a fresh run after the change to `prev`.
+Before the rollback commit in boot 4, `cur` is 1.0 and `prev` is 2.0.
+After publication in boot 5, both links are 2.0. The prepared `prev.tmp`
+points to 1.0 at both cuts. Boot 6 should finish with `cur` at 2.0 and
+`prev` at 1.0. The hosted rollback test checks these intermediate states.
 
 `test_two_managers_in_both_orders` runs a second installer after every
 distinct prefix of the first, including normal completion. Both repository

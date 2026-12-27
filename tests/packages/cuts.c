@@ -1,4 +1,5 @@
 /* Pause at each possible persistent prefix, including short writes. */
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/stat.h>
@@ -29,14 +30,38 @@ int __wrap_flock(int fd, int mode)
     return result;
 }
 
+/* Once full, even space released during cleanup is unavailable. */
+int deny_space(char resource)
+{
+    static int allocations;
+    const char* limit = getenv("PKG_DENY");
+    if (limit && (*limit == resource || *limit == 'B') && ++allocations >= atoi(limit + 1))
+    {
+        checkpoint('E');
+        errno = ENOSPC;
+        return 1;
+    }
+    return 0;
+}
+
+static int missing(const char* path)
+{
+    struct stat st;
+    return lstat(path, &st) && errno == ENOENT;
+}
+
 int __real_mkstemp(char* path);
 
 int __wrap_mkstemp(char* path)
 {
+    if (deny_space('I'))
+    {
+        return -1;
+    }
     int fd = __real_mkstemp(path);
     if (fd >= 0)
     {
-        checkpoint('C');
+        checkpoint('I');
     }
     return fd;
 }
@@ -49,31 +74,41 @@ int __wrap_open(const char* path, int flags, ...)
     {
         return __real_open(path, flags);
     }
+    int create = missing(path);
+    if (create && deny_space('I'))
+    {
+        return -1;
+    }
     va_list args;
     va_start(args, flags);
     int fd = __real_open(path, flags, va_arg(args, unsigned));
     va_end(args);
-    if (fd >= 0)
+    if (fd >= 0 && create)
     {
-        checkpoint('C');
+        checkpoint('I');
     }
     return fd;
 }
 
-#define MUTATION(name, args, call)                                                                                     \
+#define MUTATION(name, args, call, space)                                                                              \
     int __real_##name args;                                                                                            \
     int __wrap_##name args                                                                                             \
     {                                                                                                                  \
+        char resource = (space);                                                                                       \
+        if (resource && deny_space(resource))                                                                          \
+        {                                                                                                              \
+            return -1;                                                                                                 \
+        }                                                                                                              \
         int result = __real_##name call;                                                                               \
         if (!result)                                                                                                   \
         {                                                                                                              \
-            checkpoint('M');                                                                                           \
+            checkpoint(resource ? resource : 'M');                                                                     \
         }                                                                                                              \
         return result;                                                                                                 \
     }
 
-MUTATION(mkdir, (const char* path, mode_t mode), (path, mode))
-MUTATION(unlink, (const char* path), (path))
-MUTATION(rmdir, (const char* path), (path))
-MUTATION(symlink, (const char* target, const char* path), (target, path))
-MUTATION(rename, (const char* from, const char* to), (from, to))
+MUTATION(mkdir, (const char* path, mode_t mode), (path, mode), missing(path) ? 'I' : 0)
+MUTATION(unlink, (const char* path), (path), 0)
+MUTATION(rmdir, (const char* path), (path), 0)
+MUTATION(symlink, (const char* target, const char* path), (target, path), 'I')
+MUTATION(rename, (const char* from, const char* to), (from, to), missing(to) ? 'B' : 0)
