@@ -2701,6 +2701,12 @@ static int command_format(const char* device)
     {
         return error("format needs an absolute device path");
     }
+    /* Keep the device locked across exec even if the manager dies. */
+    int lock = open(device, O_RDWR | O_NOFOLLOW);
+    if (lock < 0 || flock(lock, LOCK_EX | LOCK_NB))
+    {
+        return error("cannot lock device %s: %s", device, strerror(errno));
+    }
     /* The volume UUID and directory hash seed come from getrandom: without
      * /dev/random libuuid would make time-based UUIDs, looking up a MAC
      * address through a UDP socket, and a used UDP socket leaves the
@@ -2801,6 +2807,7 @@ static int parse_spec(char* spec, char** name, char** version)
 
 int main(int argc, char** argv)
 {
+    int root_option = 0;
     int i = 1;
     for (; i < argc && argv[i][0] == '-'; ++i)
     {
@@ -2810,6 +2817,7 @@ int main(int argc, char** argv)
         }
         if (!strcmp(argv[i], "-R"))
         {
+            root_option = 1;
             root = argv[++i];
         }
         else if (!strcmp(argv[i], "-r"))
@@ -2891,7 +2899,7 @@ int main(int argc, char** argv)
     }
     else if (!strcmp(command, "format") && rest == 1)
     {
-        status = command_format(args[0]);
+        status = root_option ? error("format does not accept -R") : command_format(args[0]);
     }
     else if (recover(0))
     {

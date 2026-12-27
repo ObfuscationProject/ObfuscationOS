@@ -308,7 +308,9 @@ exact binary and notice inventory and hashes the copies again.
   size; fixed timestamps so Linux `stat` answers) and reported as
   `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
   expose a disk.
-- `pkg format /disk/vda` runs the guest `mke2fs` (ports/e2fsprogs, staged in
+- `pkg format /disk/vda` rejects `-R` and locks the actual device exclusively.
+  The formatter and checker inherit that lock so it survives a manager exit.
+  The command runs the guest `mke2fs` (ports/e2fsprogs, staged in
   the recovery tree with `--guest_e2fsprogs_build`) with the product root's
   features (`tools/mkext4.py --format journalled`: 4 KiB blocks, 256-byte
   inodes, has_journal with 4 MiB, extent, filetype, sparse_super,

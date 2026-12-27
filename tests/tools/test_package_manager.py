@@ -188,7 +188,7 @@ class HostedPackages(unittest.TestCase):
         import build_packages
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
-                        "-Wl,--wrap=flock,--wrap=open,--wrap=mkstemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
+                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkstemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
                         "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
@@ -380,6 +380,32 @@ class HostedPackages(unittest.TestCase):
 
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
+
+    def test_format_lock_survives_manager(self):
+        import fcntl
+        import select
+        device = self.work / "disk"
+        device.touch()
+        self.assertIn("does not accept -R", self.run_pkg("format", device, ok=False).stderr)
+        command = [self.pkg, "format", device]
+        with device.open() as fd:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            held = subprocess.run(command, capture_output=True, text=True)
+            self.assertIn("lock device", held.stderr)
+        for program in ("/bin/mke2fs", "/bin/e2fsck"):
+            with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                  env=dict(os.environ, PKG_FORMAT_CHILD=program)) as manager:
+                try:
+                    self.assertTrue(select.select([manager.stdout], [], [], 10)[0])
+                    self.assertEqual(manager.stdout.readline(), b"ready\n")
+                    manager.kill()
+                    manager.wait(timeout=10)
+                    other = subprocess.run(command, capture_output=True, text=True)
+                    self.assertIn("lock device", other.stderr)
+                finally:
+                    manager.stdin.close()
+                    self.assertTrue(select.select([manager.stdout], [], [], 10)[0])
+                    self.assertEqual(manager.stdout.read(), b"")
 
     def test_root_lock(self):
         import fcntl

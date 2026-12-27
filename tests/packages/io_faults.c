@@ -129,3 +129,20 @@ ssize_t __wrap_write(int fd, const void* data, size_t size)
     }
     return __real_write(fd, data, size);
 }
+
+/* Never run disk tools on the host. Pause the chosen child after exec. */
+int __wrap_execve(const char* path, char* const argv[], char* const env[])
+{
+    (void)argv;
+    (void)env;
+    const char* pause = getenv("PKG_FORMAT_CHILD");
+    if (!pause || (strcmp(path, "/bin/mke2fs") && strcmp(path, "/bin/e2fsck")))
+    {
+        _exit(127);
+    }
+    if (strcmp(path, pause))
+    {
+        _exit(0);
+    }
+    return execl("/bin/sh", "sh", "-c", "echo ready; read answer", (char*)NULL);
+}
