@@ -137,6 +137,7 @@ int ime_event(struct ime_service* s, const ti_event* e)
     if (choice && s->owner && s->ready && !s->key.serial && s->popup.page.tag.field == s->active
         && authorized(s, s->owner))
     {
+        ime_engine* trial = prepare(s);
         struct ti_reply* r = &s->proposal;
         *r = (struct ti_reply){.tag = s->context.tag, .taken = 1};
         r->tag.kind = TI_POINTER;
@@ -145,13 +146,13 @@ int ime_event(struct ime_service* s, const ti_event* e)
         if (choice > 0)
         {
             int first = s->engine.selected / IME_PAGE * IME_PAGE;
-            ime_engine_choose(&s->engine, first + choice - 1, r->commit);
+            ime_engine_choose(trial, first + choice - 1, r->commit);
         }
         else
         {
-            ime_engine_turn(&s->engine, choice == -1 ? -1 : 1);
+            ime_engine_turn(trial, choice == -1 ? -1 : 1);
         }
-        fill_page(&s->engine, r);
+        fill_page(trial, r);
         s->ready = 0;
         if (!authorized(s, s->owner) || !ti_send(s->owner->fd, r, sizeof(*r)))
         {
@@ -280,7 +281,19 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
         s->key.serial = 0;
         return ti_return(s->windows, tag.field, tag.serial, action);
     }
-    if (s->ready || tag.kind != TI_CONTEXT_READY)
+    if (s->proposal.tag.kind == TI_POINTER && !s->ready)
+    {
+        if (tag.kind == TI_POINTER_REJECTED)
+        {
+            s->tentative = 0;
+            fill_page(&s->engine, &s->proposal);
+        }
+        else if (tag.kind != TI_POINTER_ACCEPTED)
+        {
+            return 0;
+        }
+    }
+    else if (s->ready || tag.kind != TI_CONTEXT_READY)
     {
         return 0;
     }

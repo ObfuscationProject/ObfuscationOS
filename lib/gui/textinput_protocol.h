@@ -32,7 +32,9 @@ enum ti_kind
     TI_STAGED,
     TI_REJECTED,
     TI_PROPOSAL,
-    TI_POINTER
+    TI_POINTER,
+    TI_POINTER_ACCEPTED,
+    TI_POINTER_REJECTED
 };
 
 struct ti_tag

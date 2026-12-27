@@ -73,7 +73,7 @@ int ti_request_valid(const struct ti_request* request)
 {
     const struct ti_tag* tag = &request->tag;
     return tag->size == sizeof(*request) && tag->version == TI_VERSION && tag->field && tag->window && tag->sequence
-           && (tag->kind == TI_CONTEXT_READY
+           && (tag->kind == TI_CONTEXT_READY || tag->kind == TI_POINTER_ACCEPTED || tag->kind == TI_POINTER_REJECTED
                || ((tag->kind == TI_STAGED || tag->kind == TI_REJECTED) && tag->serial && !request->length
                    && !request->terminal))
            && request->terminal <= 1 && !(request->terminal && request->length) && request->length <= TI_CONTEXT

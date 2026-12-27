@@ -143,7 +143,9 @@ Only the desktop engine opens candidate fonts. It creates KIND_CANDIDATE
 for the current field and waits for CONFIGURE. Use the resolved width
 and height for the picture and full-row hit testing. Ignore obsolete
 windows. Clicks and wheel pages return POINTER edits on the current
-stream. They generate no key decision. Dismissal commits nothing.
+stream. The program replies with POINTER_ACCEPTED or POINTER_REJECTED
+and current context. Acceptance publishes pending effects. Rejection keeps
+the old spelling and page. Pointer actions generate no key decision. Dismissal commits nothing.
 Destroy a replaced page directly. Track withdrawn pictures until
 BUFFER_RELEASED, then destroy the buffer and retired window.
 

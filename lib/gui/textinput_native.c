@@ -188,7 +188,7 @@ static int send_packet(struct gui_text_input* input, uint32_t kind, uint32_t ser
         return 0;
     }
     struct ti_request packet = {0};
-    if (kind == TI_CONTEXT_READY)
+    if (kind == TI_CONTEXT_READY || kind == TI_POINTER_ACCEPTED || kind == TI_POINTER_REJECTED)
     {
         gui_text_state state = {0};
         if (!geometry(input, &state))
@@ -278,15 +278,12 @@ static int receive(struct gui_text_input* input)
     input->rejected = !gui_ui_text_reserve(input->ui, &edit);
     if (r->tag.kind == TI_POINTER)
     {
-        if (input->rejected || !current(input))
+        if (!current(input))
         {
             return 0;
         }
-        if (!apply(input))
-        {
-            return 0;
-        }
-        return send_packet(input, TI_CONTEXT_READY, r->tag.serial);
+        int accepted = !input->rejected && apply(input);
+        return send_packet(input, accepted ? TI_POINTER_ACCEPTED : TI_POINTER_REJECTED, r->tag.serial);
     }
     if (!send_packet(input, input->rejected ? TI_REJECTED : TI_STAGED, r->tag.serial))
     {
