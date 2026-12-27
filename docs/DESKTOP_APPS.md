@@ -173,7 +173,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field, Ctrl+Q quits (asks once more with unsaved changes), F10
-opens the menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes: a run of
+opens the menu. Enter on Quit takes effect on the press, even if focus
+changes before release. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes: a run of
 typing or erasing is one step, at most 512 steps or 4 MiB are kept, and going
 back to the saved text clears the modified mark. The core (`editor.c`) is pure; file access goes through
 `editor_io`:

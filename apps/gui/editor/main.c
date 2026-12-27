@@ -157,11 +157,15 @@ static void key(void* user, const gui_key* key_event)
     );
     gui_damage damage = {0};
     editor_key_damage(&app->ed, key_event, &damage);
-    if (damage.count)
+    if (app->ed.quit)
+    {
+        gui_window_quit(app->window, 0);
+    }
+    else if (damage.count)
     {
         gui_window_damage(app->window, &damage);
     }
-    else if (!app->ed.ui.dirty || app->ed.quit)
+    else if (!app->ed.ui.dirty)
     {
         after_event(app);
     }
