@@ -20,7 +20,8 @@ python3 -B tests/tools/test_kernel_sdk.py KernelSdkTests.test_playback_is_option
 The model substitutes a device and module services under the playback driver.
 It checks a delayed response, permanent silence, short or invalid returns,
 duplicate and reordered heads, rollover, IRQ posts and polling, restart, XRUN,
-stop and failed reset with a late DMA write. Byte swaps use the host ABI.
+a refill racing the last completion, STOP accounting and failed reset
+with a late DMA write. Byte swaps use the host ABI.
 The node model captures the C probe's PCM bytes. These tests exercise no
 emulated hardware.
 
@@ -81,8 +82,9 @@ report and a missing node.
 
 Use an SDK built with `--native_exit_reports=y` to require `--expect irq`
 or `--expect poll`. Rebuild with OS `--virtio_polling=y` for the forced
-poll run. Check actual line routing and delivery separately from the
-coalesced audio post counters. Without exit reports the default gate
+poll run. The IRQ gate checks for new deliveries on the bound line
+between boot and probe exit, audio posts and service passes. A shared
+line may also carry other devices. Without exit reports the default gate
 reports `events=unreported`. Repeat on x86_64, aarch64 and rv64 with
 `--smp 2` and lock diagnostics. Check code publication, controller errors
 and clean shutdown. Verify the ordinary networked desktop still boots

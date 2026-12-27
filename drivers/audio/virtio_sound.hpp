@@ -525,6 +525,14 @@ private:
         }
         line_ = line.value().line;
         bound_ = true;
+        // Correlate service posts with the controller's per-line counters.
+        char report[] = "irq=00000";
+        usize end = sizeof(report) - 1;
+        for (u32 id = line_; id; id /= 10)
+        {
+            report[--end] = static_cast<char>('0' + id % 10);
+        }
+        ok::native_module_log(owner_, report);
         ok::interrupt::drive_events(ok::interrupt::EventSource::audio);
         bus_.enable_interrupts();
         queue_[events].enable_interrupts();

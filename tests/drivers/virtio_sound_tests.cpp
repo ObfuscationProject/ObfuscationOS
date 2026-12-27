@@ -51,7 +51,8 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
-    bool stuck{}, charged{}, bound{}, driven{}, published{}, pending{}, arm_race{}, stop_race{}, refill_race{};
+    bool stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
+        refill_race{};
     bool outstanding[6]{};
     std::vector<u32> commands;
     irq::IrqHandler handler{};
@@ -388,6 +389,12 @@ Status native_module_publish_device(
     return {};
 }
 
+void native_module_log(const NativeModuleContext&, std::string_view message)
+{
+    assert(model.bound && message == "irq=00007" && !model.logged);
+    model.logged = true;
+}
+
 Status native_module_withdraw_device(const NativeModuleContext&, std::string_view name)
 {
     assert(name == "virtio-snd0" && model.published && !model.charged);
@@ -550,6 +557,7 @@ void playback(bool no_line)
     Device device;
     assert(device.load({}) && !model.delay && model.events_posted == 64);
     assert(model.driven == (!polling && !no_line));
+    assert(model.logged == model.driven);
     assert(model.posts == model.bound);
     assert(little(dma->rings[2].available.flags) == !model.bound);
     assert(device.reap(batch).value() == 0);

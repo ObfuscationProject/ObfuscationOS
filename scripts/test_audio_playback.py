@@ -20,6 +20,8 @@ PLAYED = b"OK_AUDIO_PROBE device=virtio-snd0 frames=24000 drain=pass release=pas
 ABSENT = b"OK_AUDIO_PROBE absent=pass"
 ATTACHED = b"OK_AUDIO device=virtio-snd0 attached=pass"
 EVENTS = re.compile(rb"OK_IRQ_EVENTS scope=hardware [^\r\n]*\baudio=(\d+):(\d+):(\d+):(\d+)\b")
+BINDING = re.compile(rb"OK_MODULE_LOG module=virtio-snd irq=(\d+)\b")
+PLATFORM = re.compile(rb"OK_IRQ_PLATFORM scope=hardware [^\r\n]*\bcontroller_errors=(\d+) lines=([0-9:,]*)")
 TONE_FRAMES = 20 * 960
 
 
@@ -70,6 +72,13 @@ def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, backend: str,
     return command
 
 
+def delivered(report: bytes, line: int) -> int:
+    counts = {int(key): int(value) for key, value in re.findall(rb"(\d+):(\d+)", report)}
+    if line not in counts:
+        raise RuntimeError(f"missing delivery count for IRQ {line}")
+    return counts[line]
+
+
 def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> str:
     boot, probe = serial[:start], client_view(serial[start:]).replace(b"\r", b"")
     absent = backend == "absent"
@@ -89,15 +98,26 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
         smp_checks(serial, cpus)
     if absent:
         return "absent"
-    events = EVENTS.findall(probe.split(marker, 1)[1])
+    after = probe.split(marker, 1)[1]
+    platform = PLATFORM.findall(after)
+    if any(int(errors) for errors, _ in platform):
+        raise RuntimeError("platform interrupt controller errors")
+    events = EVENTS.findall(after)
     if not events:
         if expect != "auto":
             raise RuntimeError("require an SDK with native_exit_reports=y for IRQ accounting")
         return "unreported"
     driven, posted, served, polled = map(int, events[-1])
+    binding = BINDING.findall(boot)
     if driven == 1 and posted and served and not polled:
+        before = PLATFORM.findall(boot)
+        if len(binding) != 1 or not before or not platform:
+            raise RuntimeError("missing sound IRQ binding or platform reports")
+        line = int(binding[0])
+        if delivered(platform[-1][1], line) <= delivered(before[-1][1], line):
+            raise RuntimeError(f"no new deliveries on IRQ {line}")
         actual = "irq"
-    elif driven == 0 and polled and not posted and not served:
+    elif driven == 0 and polled and not posted and not served and not binding:
         actual = "poll"
     else:
         raise RuntimeError(f"inconsistent audio event counters: {events[-1]}")
