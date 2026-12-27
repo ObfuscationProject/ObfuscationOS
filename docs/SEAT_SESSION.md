@@ -192,8 +192,9 @@ work once. Only the worker that committed both pending and active under that
 lock can return the administrator for this connection. It checks the ordinary
 registry too. A staged addition requires a separate login for recovery. Losing
 the connection before launch leaves no reusable grant. A console enrollment that
-was waiting at the same time looks again after each answer, says that the
-account exists and goes back to the login prompt. Secrets are cleared in the parent once the child has them and
+was waiting at the same time checks after each answer, including empty
+passwords and mismatched confirmations. If the account exists, it clears
+the form and returns to the login prompt without deriving another password. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
 ### Lifecycle

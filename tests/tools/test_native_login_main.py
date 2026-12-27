@@ -680,14 +680,19 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertTrue(events.endswith(b'FX'))
 
     def test_an_account_made_on_the_display_ends_the_form(self):
-        # Seen after the name, however it reads, or after the passwords; then the console starts over.
+        # Observe a competing enrollment before validating each answer or deriving.
         for name, reading, lines in (('name', 1, [b'chosen_admin']), ('invalid', 1, [b'']),
                                      ('second-name', 2, [b'', b'chosen_admin']),
-                                     ('passwords', 2, [b'chosen_admin', b'secret', b'secret'])):
+                                     ('empty', 2, [b'chosen_admin', b'']),
+                                     ('password', 2, [b'chosen_admin', b'secret']),
+                                     ('mismatch', 3, [b'chosen_admin', b'secret', b'other']),
+                                     ('matching', 3, [b'chosen_admin', b'secret', b'secret']),
+                                     ('derived', 4, [b'chosen_admin', b'secret', b'secret'])):
             with self.subTest(name=name):
                 result, events = self.run_login(state=0, lines=lines, enrolled_at=reading)
                 self.assertEqual(result, 0)
                 self.assertEqual(events.count(b'I'), len(lines))
+                self.assertEqual(self.lib.login_main_derives(), int(name == 'derived'))
                 self.assertEqual(self.lib.login_main_commits(), 0)
                 self.assertNotIn(b'X', events)
                 self.assertIn(b'The first account exists already. Log in with it.', self.lib.login_main_output())
@@ -705,7 +710,7 @@ class NativeLoginMainTests(unittest.TestCase):
         useradd = [b':useradd', b'chosen_admin', b'secret', b'carol', b'new-secret', b'new-secret']
         user_rotation = [b':passwd', b'alice', b'secret', b'new-secret', b'new-secret']
         for name, count, forbidden, arguments in (
-                ('login', 2, b'X', {}), ('enroll', 5, b'paX', dict(state=0)),
+                ('login', 2, b'X', {}), ('enroll', 7, b'paX', dict(state=0)),
                 ('activate', 2, b'aX', dict(state=1)), ('recover', 2, b'rX', dict(recovering=True)),
                 ('rotate', 3, b'RX', dict(lines=self.rotation_lines())),
                 ('useradd', 3, b'TBYX', dict(user_mode=1, lines=useradd)),

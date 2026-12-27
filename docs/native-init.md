@@ -535,6 +535,9 @@ from native account authentication.
 The internal store validates root-owned directory descriptors, a single-link
 0600 database and a 0700 `/root`, refusing symlinks. Inspection, including
 console enrollment checks and staged reads, does no persistent sync.
+Console enrollment checks for a competing first account after the name
+and each password answer, before validating the input. It checks again
+after derivation and revalidates the predecessor under the commit lock.
 After authentication, a login using a published administrator record
 rechecks it under lock and syncs the database and its directory. This
 completes the barriers even if an earlier rename returned an uncertain result.

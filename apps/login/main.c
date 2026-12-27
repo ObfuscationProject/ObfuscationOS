@@ -222,6 +222,11 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
         {
             goto done;
         }
+        if ((result = login_enrolled_elsewhere()) != 0)
+        {
+            goto done;
+        }
+        result = -1;
         if (status != OK_LOGIN_INPUT_OK || !password_size)
         {
             ok_password_clear(password, sizeof(password));
@@ -236,6 +241,11 @@ static int login_enroll(struct ok_account_store* store, uint32_t epoch)
         {
             goto done;
         }
+        if ((result = login_enrolled_elsewhere()) != 0)
+        {
+            goto done;
+        }
+        result = -1;
         if (status == OK_LOGIN_INPUT_OK && password_size == repeated_size && !memcmp(password, repeated, password_size))
         {
             break;
