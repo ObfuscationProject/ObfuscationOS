@@ -88,6 +88,34 @@ static int windows = -1, listener[2], control[2], streams[STREAMS][2], decisions
 static gui_window* root;
 static int answer, session_pending;
 static unsigned serial, next_window, next_buffer, buffers[BUFFERS];
+static uint32_t reserved[BUFFERS]; /* pixels taken from this process's share */
+
+#define SHARE 800000u
+
+/* The share holds two pictures of any size that fit together. */
+static uint32_t share_left(void)
+{
+    uint32_t left = SHARE;
+    int held = 0;
+    for (unsigned i = 0; i < BUFFERS; ++i)
+    {
+        held += reserved[i] != 0;
+        left -= reserved[i];
+    }
+    return held < 2 ? left : 0;
+}
+
+static void give_back(unsigned window, unsigned buffer)
+{
+    for (unsigned i = 0; i < BUFFERS; ++i)
+    {
+        if (i == buffer || (window && buffers[i] == window))
+        {
+            reserved[i] = 0;
+        }
+    }
+}
+
 static off_t end;
 static char* fonts;
 
@@ -293,7 +321,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
             assert(b->size == sizeof(*b));
             b->pair_pixels = b->available_pixels = b->max_pixels = 800000;
-            b->service_pixels = c->front ? 0 : 800000;
+            b->service_pixels = share_left();
             break;
         }
         case OK_WINDOW_IOC_CONNECT:
@@ -402,12 +430,13 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
             assert(b->window && (b->window == c->root || b->window == c->popup || b->window == c->panel));
-            if ((self == DESKTOP || self == GREETER) && b->window == c->root && !c->front)
-            {
-                assert(b->flags == OK_WINDOW_BUFFER_SERVICE);
-            }
+            /* The desktop's first layer is its background, which waits for ordinary memory. */
+            int essential = self == GREETER || self == ENGINE || (self == DESKTOP && b->window == c->panel);
+            uint32_t area = b->width * b->height;
+            assert(b->flags == (essential && share_left() >= area ? OK_WINDOW_BUFFER_SERVICE : 0));
             b->buffer = ++next_buffer;
             assert(b->buffer < BUFFERS);
+            reserved[b->buffer] = b->flags ? area : 0;
             buffers[b->buffer] = b->window;
             b->pitch = b->width * 4;
             b->length = (b->pitch * b->height + 4095u) & ~4095u;
@@ -439,10 +468,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         }
         case OK_WINDOW_IOC_DESTROY_BUFFER:
+            give_back(0, va_arg(args, unsigned long));
             break;
         case OK_WINDOW_IOC_DESTROY_WINDOW:
         {
             unsigned id = va_arg(args, unsigned long);
+            give_back(id, 0);
             if (id == c->panel)
             {
                 c->panel = 0;

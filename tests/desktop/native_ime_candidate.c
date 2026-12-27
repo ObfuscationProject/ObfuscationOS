@@ -18,6 +18,17 @@ static int wide, high, opened, presented, returned, destroyed;
 static uint32_t configure;
 static FILE* file;
 
+/* The engine's share holds two pictures that fit together. */
+static uint32_t share_left(void)
+{
+    int held = 0;
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        held += service.popup.live.buffers[i] != 0;
+    }
+    return held < 2 ? 32768 : 0;
+}
+
 int __wrap_ioctl(int fd, unsigned long op, ...)
 {
     assert(fd == fileno(file));
@@ -30,7 +41,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
             assert(b->size == sizeof(*b));
             b->available_pixels = b->pair_pixels = b->max_pixels = 65536;
-            b->service_pixels = !service.popup.live.buffers[0] ? 65536 : 0;
+            b->service_pixels = share_left();
             break;
         }
         case OK_WINDOW_IOC_CREATE_WINDOW:
@@ -48,7 +59,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
             assert(b->window == id && (int)b->width == wide && (int)b->height == high);
-            assert(b->flags == (service.popup.live.buffers[0] ? 0 : OK_WINDOW_BUFFER_SERVICE));
+            assert(b->flags == (share_left() ? OK_WINDOW_BUFFER_SERVICE : 0));
             if (pressure)
             {
                 va_end(args);
