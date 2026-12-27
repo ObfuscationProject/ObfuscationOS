@@ -222,7 +222,8 @@ class AdmissionTests(unittest.TestCase):
         for name in build.INTERFACES:
             relative = f"include/ok/uapi/{name}"
             header = fixture.sdk / relative
-            header.write_text(name)
+            if not header.exists():
+                header.write_text(name)
             fixture.manifest["files"][relative] = wl.digest(header)
         fixture.save()
         return fixture

@@ -561,7 +561,7 @@ void check_empty()
     {
         if (inputs[index])
         {
-            once(index, 0); // With ABI 102 the first poll after a loss returns nothing.
+            once(index, 0); // The first poll after a loss returns nothing.
             const auto before = losses;
             const auto count = once(index);
             CHECK(count == losses - before);
@@ -694,10 +694,7 @@ void open_reader()
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 4);
     Model::change(3, empty);
     CHECK(!seat.service(ticks));
-    if constexpr (kernel_module_abi_version == 102)
-    {
-        CHECK(!seat.input_readable(1, 0) && !seat.service(ticks));
-    }
+    CHECK(!seat.input_readable(1, 0) && !seat.service(ticks));
     CHECK(seat.input_readable(1, 0));
     // The marker first, then the releases and their SYN.
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 5);

@@ -64,7 +64,7 @@ NATIVE_MOUNT_INFO_DEFINES = {
 }
 
 
-def validate_native_mount_info_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_mount_info_profile(headers: Path, abi: int = 103) -> None:
     """Admit the exact bounded, pointer-free, observational native inventory."""
     for name in NATIVE_MOUNT_INFO_HEADERS:
         if not (headers / name).is_file():
@@ -122,7 +122,7 @@ NATIVE_SESSIONS_DEFINES = {
 }
 
 
-def validate_native_sessions_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_sessions_profile(headers: Path, abi: int = 103) -> None:
     """Admit bounded process membership with a derived console or PTY controlling terminal."""
     for name in NATIVE_SESSIONS_HEADERS:
         if not (headers / name).is_file():
@@ -178,7 +178,7 @@ NATIVE_GROUP_SIGNAL_HEADERS = (
 )
 
 
-def validate_native_group_signal_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_group_signal_profile(headers: Path, abi: int = 103) -> None:
     """Admit serialized group signals with stop/continue and orphaned-group hangups."""
     for name in NATIVE_GROUP_SIGNAL_HEADERS:
         if not (headers / name).is_file():
@@ -246,7 +246,7 @@ NATIVE_CONSOLE_CONTROL_DEFINES = {
 }
 
 
-def validate_native_console_control_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_console_control_profile(headers: Path, abi: int = 103) -> None:
     """Admit console and PTY foreground control with SIGTTIN/SIGTTOU job control."""
     for name in NATIVE_CONSOLE_CONTROL_HEADERS:
         if not (headers / name).is_file():
@@ -323,7 +323,7 @@ NATIVE_PTY_DEFINES = {
 }
 
 
-def validate_native_pty_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_pty_profile(headers: Path, abi: int = 103) -> None:
     """Admit the eight shared PTY pairs: raw native pairs and /dev/ptmx terminals."""
     for name in NATIVE_PTY_HEADERS:
         if not (headers / name).is_file():
@@ -483,7 +483,7 @@ def require_uapi_records(code: str, records: dict[str, str], label: str) -> None
             raise ValueError(f"kernel SDK {label} UAPI record mismatch: " + name)
 
 
-def validate_native_tty_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_tty_profile(headers: Path, abi: int = 103) -> None:
     """Admit the bounded N_TTY terminal set: the console and eight PTY slaves."""
     for name in NATIVE_TTY_HEADERS:
         if not (headers / name).is_file():
@@ -585,7 +585,7 @@ NATIVE_JOB_CONTROL_DEFINES = {
 NATIVE_JOB_CONTROL_RECORDS = {"ok_sigaction": "{ uint64_t handler; uint64_t flags; uint64_t mask; }"}
 
 
-def validate_native_job_control_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_job_control_profile(headers: Path, abi: int = 103) -> None:
     """Admit serialized stop/continue, stop and continue waits and SIG_DFL/SIG_IGN native dispositions."""
     for name in NATIVE_JOB_CONTROL_HEADERS:
         if not (headers / name).is_file():
@@ -662,7 +662,7 @@ NATIVE_METADATA_DEFINES = {
 }
 
 
-def validate_native_metadata_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_metadata_profile(headers: Path, abi: int = 103) -> None:
     """Require the checked provider-result boundary, not a hardware claim."""
     for name in NATIVE_METADATA_HEADERS:
         if not (headers / name).is_file():
@@ -702,7 +702,7 @@ NATIVE_POWER_DEFINES = {
 }
 
 
-def validate_native_power_profile(headers: Path, abi: int = 102) -> None:
+def validate_native_power_profile(headers: Path, abi: int = 103) -> None:
     """Require scalar selectors and queued commit; this is not backend support."""
     for name in NATIVE_POWER_HEADERS:
         if not (headers / name).is_file():
@@ -895,22 +895,22 @@ DIRECTORY_CREATE_PROFILE_HEADERS = (
 )
 
 
-def validate_directory_create_profile(headers: Path, abi: int = 102) -> None:
+def validate_directory_create_profile(headers: Path, abi: int = 103) -> None:
     """Require the explicit bounded directory producer/consumer contract."""
     for name in DIRECTORY_CREATE_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 directory-create contract header is missing: " + name)
+            raise ValueError("SDK103 directory-create contract header is missing: " + name)
     source = shared_file_contract_code((headers / DIRECTORY_CREATE_PROFILE_HEADER).read_text())
     name = "ext4_directory_create_profile"
     pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
     if contract_declaration_values(source, name, pattern) != [DIRECTORY_CREATE_PROFILE]:
-        raise ValueError("SDK102 directory-create profile mismatch")
+        raise ValueError("SDK103 directory-create profile mismatch")
     for name, kind, expected in (("ext4_directory_create_module_abi", "u32", str(abi)),
                                  ("ext4_directory_create_home_capacity", "usize", "8"),
                                  ("ext4_directory_create_owner_buffers", "usize", "9")):
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 directory-create contract mismatch: " + name)
+            raise ValueError("SDK103 directory-create contract mismatch: " + name)
 
 
 UNIX_PATHNAME_PROFILE_HEADER = "ok/sched/unix_pathname_sdk_profile.hpp"
@@ -922,15 +922,15 @@ UNIX_PATHNAME_PROFILE_HEADERS = (
 )
 
 
-def validate_unix_pathname_profile(headers: Path, abi: int = 102) -> None:
+def validate_unix_pathname_profile(headers: Path, abi: int = 103) -> None:
     for name in UNIX_PATHNAME_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 UNIX pathname contract header is missing: " + name)
+            raise ValueError("SDK103 UNIX pathname contract header is missing: " + name)
     source = shared_file_contract_code((headers / UNIX_PATHNAME_PROFILE_HEADER).read_text())
     for name in ("native_unix_pathname_profile", "linux_unix_pathname_profile"):
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [UNIX_PATHNAME_PROFILE]:
-            raise ValueError("SDK102 UNIX pathname profile mismatch: " + name)
+            raise ValueError("SDK103 UNIX pathname profile mismatch: " + name)
     for name, kind, expected in (("unix_pathname_module_abi", "u32", str(abi)),
             ("unix_pathname_endpoint_capacity", "usize", "128"),
             ("unix_pathname_backlog_capacity", "usize", "16"),
@@ -939,7 +939,7 @@ def validate_unix_pathname_profile(headers: Path, abi: int = 102) -> None:
             ("unix_pathname_peer_credentials_bytes", "usize", "12")):
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 UNIX pathname contract mismatch: " + name)
+            raise ValueError("SDK103 UNIX pathname contract mismatch: " + name)
 
 
 UDP_PROFILE_HEADER = "ok/net/native_udp_sdk_profile.hpp"
@@ -974,16 +974,16 @@ FUTEX_WAKE_OPERATION_PROFILE_HEADERS = (
 )
 
 
-def validate_futex_wake_operation_profile(headers: Path, abi: int = 102) -> None:
+def validate_futex_wake_operation_profile(headers: Path, abi: int = 103) -> None:
     """Require the explicit atomic-word two-key contract, without claiming execution."""
     for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 futex wake-operation contract header is missing: " + name)
+            raise ValueError("SDK103 futex wake-operation contract header is missing: " + name)
     source = shared_file_contract_code((headers / FUTEX_WAKE_OPERATION_PROFILE_HEADER).read_text())
     for name in ("native_futex_wake_operation_profile", "linux_futex_wake_operation_profile"):
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [FUTEX_WAKE_OPERATION_PROFILE]:
-            raise ValueError("SDK102 futex wake-operation profile mismatch: " + name)
+            raise ValueError("SDK103 futex wake-operation profile mismatch: " + name)
     for name, kind, expected in (
             ("native_futex_wake_operation_module_abi", "u32", str(abi)),
             ("native_futex_wake_operation_word_bits", "usize", "32"),
@@ -999,7 +999,7 @@ def validate_futex_wake_operation_profile(headers: Path, abi: int = 102) -> None
             ("native_futex_wake_operation_cross_process_clone_vm", "u32", "0")):
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 futex wake-operation contract mismatch: " + name)
+            raise ValueError("SDK103 futex wake-operation contract mismatch: " + name)
 
 
 FUTEX_REQUEUE_PROFILE_HEADER = "ok/user/native_futex_requeue_sdk_profile.hpp"
@@ -1011,16 +1011,16 @@ FUTEX_REQUEUE_PROFILE_HEADERS = (
 )
 
 
-def validate_futex_requeue_profile(headers: Path, abi: int = 102) -> None:
+def validate_futex_requeue_profile(headers: Path, abi: int = 103) -> None:
     """Require the exact implemented source slice; metadata is not execution."""
     for name in FUTEX_REQUEUE_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 futex requeue contract header is missing: " + name)
+            raise ValueError("SDK103 futex requeue contract header is missing: " + name)
     source = shared_file_contract_code((headers / FUTEX_REQUEUE_PROFILE_HEADER).read_text())
     for name in ("native_futex_requeue_profile", "linux_futex_requeue_profile"):
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [FUTEX_REQUEUE_PROFILE]:
-            raise ValueError("SDK102 futex requeue profile mismatch: " + name)
+            raise ValueError("SDK103 futex requeue profile mismatch: " + name)
     for name, kind, expected in (
             ("native_futex_requeue_module_abi", "u32", str(abi)),
             ("native_futex_requeue_word_bits", "usize", "32"),
@@ -1044,7 +1044,7 @@ def validate_futex_requeue_profile(headers: Path, abi: int = 102) -> None:
     ):
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 futex requeue contract mismatch: " + name)
+            raise ValueError("SDK103 futex requeue contract mismatch: " + name)
 
 
 def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str:
@@ -1056,7 +1056,7 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
     approximating C++ raw-string restoration of preprocessing transformations.
     """
     if re.search(r"\\[ \t]*\r?\n", source):
-        raise ValueError("SDK102 contract markers cannot use physical line continuations")
+        raise ValueError("SDK103 contract markers cannot use physical line continuations")
     output: list[str] = []
     index = 0
     raw_start = re.compile(r'(?:u8|[uUL])?R"([^ ()\\\t\v\f\r\n]{0,16})\(')
@@ -1074,7 +1074,7 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
         if source.startswith("/*", index):
             end = source.find("*/", index + 2)
             if end < 0:
-                raise ValueError("SDK102 contract has an unterminated comment")
+                raise ValueError("SDK103 contract has an unterminated comment")
             end += 2
             output.append(mask(source[index:end]))
             index = end
@@ -1085,7 +1085,7 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
             end_token = ")" + raw[1] + '"'
             end = source.find(end_token, raw.end())
             if end < 0:
-                raise ValueError("SDK102 contract has an unterminated raw string")
+                raise ValueError("SDK103 contract has an unterminated raw string")
             end += len(end_token)
             output.append(mask(source[index:end]))
             index = end
@@ -1095,10 +1095,10 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
             end = index + 1
             while end < len(source) and source[end] != quote:
                 if source[end] == "\n":
-                    raise ValueError("SDK102 contract has an invalid multiline quoted literal")
+                    raise ValueError("SDK103 contract has an invalid multiline quoted literal")
                 end += 2 if source[end] == "\\" else 1
             if end >= len(source):
-                raise ValueError("SDK102 contract has an unterminated quoted literal")
+                raise ValueError("SDK103 contract has an unterminated quoted literal")
             end += 1
             value = source[index:end]
             output.append(value if preserve_strings and quote == '"' else mask(value))
@@ -1108,7 +1108,7 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
         index += 1
     code = "".join(output)
     if re.search(r"^[ \t\v\f]*(?:#|%:)[ \t\v\f]*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", code, re.MULTILINE):
-        raise ValueError("SDK102 contract markers must be unconditional and free of local macros")
+        raise ValueError("SDK103 contract markers must be unconditional and free of local macros")
     return code
 
 
@@ -1148,24 +1148,24 @@ def contract_declaration_values(source: str, name: str, pattern: str) -> list[st
     return [canonical[1]]
 
 
-def validate_shared_file_profile(headers: Path, abi: int = 102) -> None:
+def validate_shared_file_profile(headers: Path, abi: int = 103) -> None:
     """Require exact typed declarations in the named bounded contract header."""
     for name in SHARED_FILE_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 shared-file contract header is missing: " + name)
+            raise ValueError("SDK103 shared-file contract header is missing: " + name)
     source = shared_file_contract_code((headers / SHARED_FILE_PROFILE_HEADER).read_text())
     for name, expected in (("native_shared_file_profile", NATIVE_SHARED_FILE_PROFILE),
                            ("linux_shared_file_profile", LINUX_SHARED_FILE_PROFILE)):
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 shared-file profile mismatch: " + name)
+            raise ValueError("SDK103 shared-file profile mismatch: " + name)
     # Profile v3 has no fixed file or page-count bound; the pool's quotas apply.
     for name, kind, expected in (("native_shared_file_module_abi", "u32", str(abi)),
                                  ("native_shared_file_page_size", "usize", "4096"),
                                  ("native_shared_file_supported_seals", "u32", "15")):
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 shared-file contract marker mismatch: " + name)
+            raise ValueError("SDK103 shared-file contract marker mismatch: " + name)
 
 
 TCP_PROFILE_HEADER = "ok/net/native_tcp_sdk_profile.hpp"
@@ -1181,11 +1181,11 @@ TCP_PROFILE_HEADERS = (
     "ok/net/tcp_prepared_accept.hpp", "ok/net/tcp_accept_copied.hpp",
 )
 
-def validate_tcp_profile(headers: Path, abi: int = 102) -> None:
+def validate_tcp_profile(headers: Path, abi: int = 103) -> None:
     """Require real typed declarations for bounded client and prepared accept profiles."""
     for name in TCP_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 TCP contract header is missing: " + name)
+            raise ValueError("SDK103 TCP contract header is missing: " + name)
     source = shared_file_contract_code((headers / TCP_PROFILE_HEADER).read_text())
     for name, expected in (("native_tcp_profile", NATIVE_TCP_PROFILE),
                            ("linux_tcp_profile", LINUX_TCP_PROFILE),
@@ -1193,7 +1193,7 @@ def validate_tcp_profile(headers: Path, abi: int = 102) -> None:
                            ("linux_tcp_accept_profile", LINUX_TCP_ACCEPT_PROFILE)):
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 TCP profile mismatch: " + name)
+            raise ValueError("SDK103 TCP profile mismatch: " + name)
     for name, expected in (("native_tcp_module_abi", str(abi)), ("native_tcp_stream_capacity", "16"),
                            ("native_tcp_connection_capacity", "8"), ("native_tcp_listener_capacity", "4"),
                            ("native_tcp_backlog_capacity", "4"), ("native_tcp_send_capacity", "1024"),
@@ -1202,43 +1202,43 @@ def validate_tcp_profile(headers: Path, abi: int = 102) -> None:
         kind = "u32" if name == "native_tcp_module_abi" else "usize"
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 TCP contract marker mismatch: " + name)
+            raise ValueError("SDK103 TCP contract marker mismatch: " + name)
 
 
-def validate_udp_profile(headers: Path, abi: int = 102) -> None:
+def validate_udp_profile(headers: Path, abi: int = 103) -> None:
     """Require the existing bounded UDP values as actual typed declarations."""
     for name in UDP_PROFILE_HEADERS:
         if not (headers / name).is_file():
-            raise ValueError("SDK102 UDP contract header is missing: " + name)
+            raise ValueError("SDK103 UDP contract header is missing: " + name)
     source = shared_file_contract_code((headers / UDP_PROFILE_HEADER).read_text())
     for name, expected in (("native_udp_profile", NATIVE_UDP_PROFILE),
                            ("linux_udp_profile", LINUX_UDP_PROFILE),
                            ("native_udp_connected_profile", CONNECTED_UDP_PROFILE)):
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 UDP profile mismatch: " + name)
+            raise ValueError("SDK103 UDP profile mismatch: " + name)
     for name, expected in (("native_udp_module_abi", str(abi)), ("native_udp_socket_capacity", "16"),
                            ("native_udp_queue_capacity", "2"), ("native_udp_datagram_capacity", "1472"),
                            ("native_udp_frame_capacity", "1514")):
         kind = "u32" if name == "native_udp_module_abi" else "usize"
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 UDP contract marker mismatch: " + name)
+            raise ValueError("SDK103 UDP contract marker mismatch: " + name)
 
 
-def validate_common_profile(sdk: Path, abi: int = 102) -> None:
+def validate_common_profile(sdk: Path, abi: int = 103) -> None:
     """Require actual typed declarations for the preserved ext4 common profile."""
     for name in COMMON_HEADERS:
         if not (sdk / name).is_file():
-            raise ValueError("SDK102 common-opening header is missing: " + name)
+            raise ValueError("SDK103 common-opening header is missing: " + name)
     source = shared_file_contract_code((sdk / COMMON_HEADERS[0]).read_text())
     pattern = r'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+ext4_common_opening_profile[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
     if contract_declaration_values(source, "ext4_common_opening_profile", pattern) != [COMMON_PROFILE]:
-        raise ValueError("SDK102 common-opening profile declaration mismatch")
+        raise ValueError("SDK103 common-opening profile declaration mismatch")
     for name, expected in (("ext4_common_module_abi", str(abi)), ("ext4_common_session_counter_bits", "64")):
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+u32[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
         if contract_declaration_values(source, name, pattern) != [expected]:
-            raise ValueError("SDK102 common-opening contract mismatch: " + name)
+            raise ValueError("SDK103 common-opening contract mismatch: " + name)
 
 
 def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
@@ -1260,7 +1260,7 @@ def bios_payload_capacity(manifest: dict, boot_sector: bytes) -> int:
     return capacity
 
 
-def validate_uapi_version(header: Path, abi: int = 102) -> None:
+def validate_uapi_version(header: Path, abi: int = 103) -> None:
     """Check real unconditional version directives, excluding comment decoys."""
     source = header.read_text()
     if any(token in source for token in ('\\', '??', '%:')):
@@ -1270,14 +1270,14 @@ def validate_uapi_version(header: Path, abi: int = 102) -> None:
     if any(token in source for token in ('/*', '*/', '"', "'")):
         raise ValueError("kernel SDK UAPI version has unsupported syntax")
     directives = [" ".join(line.split()) for line in source.split("\n") if line.lstrip().startswith("#")]
-    for component, expected in (("MAJOR", "0"), ("MINOR", "23" if abi == 103 else "22"), ("PATCH", "0")):
+    for component, expected in (("MAJOR", "0"), ("MINOR", "23"), ("PATCH", "0")):
         name = "OK_UAPI_VERSION_" + component
         definitions = [line for line in directives if re.match(r"#define " + name + r"(?:\s|\(|$)", line)]
         if definitions != ["#define " + name + " " + expected]:
-            raise ValueError(f"kernel SDK UAPI version requires UAPI 0.{23 if abi == 103 else 22}.0: invalid {component.lower()} version")
+            raise ValueError(f"kernel SDK UAPI version requires UAPI 0.23.0: invalid {component.lower()} version")
 
 
-def validate_module_abi(header: Path, abi: int = 102) -> None:
+def validate_module_abi(header: Path, abi: int = 103) -> None:
     """Check one actual typed native ABI declaration in the hashed SDK header."""
     source = shared_file_contract_code(header.read_text())
     pattern = r"^[ \t]*inline[ \t]+constexpr[ \t]+u32[ \t]+kernel_module_abi_version[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
@@ -1383,64 +1383,207 @@ def validate_arm32_image(payload: bytes) -> None:
         raise ValueError("ARM image entry branch must land after the header inside the emitted image")
 
 
+WINDOW_DEFINES = {
+    "OK_WINDOW_UAPI_VERSION": "3U",
+    "OK_WINDOW_MAX_RECORD": "4096U",
+    "OK_WINDOW_MAX_DESKTOPS": "9U",
+    "OK_WINDOW_MAX_CONNECTIONS": "212U",
+    "OK_WINDOW_MAX_WINDOWS": "64U",
+    "OK_WINDOW_MAX_DESKTOP_WINDOWS": "256U",
+    "OK_WINDOW_MAX_BUFFERS": "3U",
+    "OK_WINDOW_MAX_DAMAGE": "16U",
+    "OK_WINDOW_MAX_EDGE": "8192U",
+    "OK_WINDOW_MAX_QUEUED": "256U",
+    "OK_WINDOW_TEXT_CAPACITY": "256U",
+    "OK_WINDOW_TYPE_CAPACITY": "64U",
+    "OK_WINDOW_MAX_CLIPBOARD": "(1U << 20)",
+    "OK_WINDOW_ROLE_MANAGER": "1U",
+    "OK_WINDOW_ROLE_PROGRAM": "2U",
+    "OK_WINDOW_ROLE_COMPOSITOR": "3U",
+    "OK_WINDOW_ROLE_SHELL": "4U",
+    "OK_WINDOW_ROLE_INPUT_METHOD": "5U",
+    "OK_WINDOW_DESKTOP_GREETER": "1U",
+    "OK_WINDOW_DESIGNATE_NEXT_OPEN": "1U",
+    "OK_WINDOW_DESKTOP_SHOWN": "2U",
+    "OK_WINDOW_DESKTOP_LOCKED": "4U",
+    "OK_WINDOW_DESKTOP_LOCK_PENDING": "8U",
+    "OK_WINDOW_DESKTOP_READY": "16U",
+    "OK_WINDOW_DESKTOP_BLANKED": "32U",
+    "OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE": "64U",
+    "OK_WINDOW_DESKTOP_INPUT_METHOD": "128U",
+    "OK_WINDOW_KIND_TOPLEVEL": "1U",
+    "OK_WINDOW_KIND_POPUP": "2U",
+    "OK_WINDOW_KIND_LAYER": "3U",
+    "OK_WINDOW_KIND_CANDIDATE": "4U",
+    "OK_WINDOW_CREATE_UNDECORATED": "1U",
+    "OK_WINDOW_CREATE_GRABBED": "2U",
+    "OK_WINDOW_CREATE_PASSIVE": "4U",
+    "OK_WINDOW_SET_TITLE": "1U",
+    "OK_WINDOW_SET_APPLICATION": "2U",
+    "OK_WINDOW_SET_LIMITS": "4U",
+    "OK_WINDOW_SET_STATE": "8U",
+    "OK_WINDOW_SET_CURSOR": "16U",
+    "OK_WINDOW_STATE_MINIMIZED": "1U",
+    "OK_WINDOW_STATE_MAXIMIZED": "2U",
+    "OK_WINDOW_CURSOR_ARROW": "0U",
+    "OK_WINDOW_CURSOR_TEXT": "1U",
+    "OK_WINDOW_CURSOR_HAND": "2U",
+    "OK_WINDOW_CURSOR_WAIT": "3U",
+    "OK_WINDOW_CURSOR_CROSS": "4U",
+    "OK_WINDOW_CURSOR_MOVE": "5U",
+    "OK_WINDOW_CURSOR_HORIZONTAL": "6U",
+    "OK_WINDOW_CURSOR_VERTICAL": "7U",
+    "OK_WINDOW_CURSOR_DIAGONAL": "8U",
+    "OK_WINDOW_CURSOR_ANTIDIAGONAL": "9U",
+    "OK_WINDOW_CURSOR_HIDDEN": "10U",
+    "OK_WINDOW_FORMAT_XRGB8888": "1U",
+    "OK_WINDOW_FORMAT_ARGB8888": "2U",
+    "OK_WINDOW_BUFFER_SERVICE": "1U",
+    "OK_WINDOW_EVENT_CONFIGURE": "1U",
+    "OK_WINDOW_EVENT_CLOSE": "2U",
+    "OK_WINDOW_EVENT_BUFFER_RELEASED": "3U",
+    "OK_WINDOW_EVENT_DISMISSED": "4U",
+    "OK_WINDOW_EVENT_DESKTOP_ENDED": "5U",
+    "OK_WINDOW_EVENT_FOCUS": "6U",
+    "OK_WINDOW_EVENT_KEY": "7U",
+    "OK_WINDOW_EVENT_BUTTON": "8U",
+    "OK_WINDOW_EVENT_POINTER": "9U",
+    "OK_WINDOW_EVENT_WHEEL": "10U",
+    "OK_WINDOW_EVENT_SYNC_LOST": "11U",
+    "OK_WINDOW_EVENT_CLIPBOARD": "12U",
+    "OK_WINDOW_EVENT_FRAME": "13U",
+    "OK_WINDOW_EVENT_SCENE": "14U",
+    "OK_WINDOW_EVENT_LOCKED": "15U",
+    "OK_WINDOW_EVENT_DESKTOPS_CHANGED": "16U",
+    "OK_WINDOW_EVENT_OUTPUT_CHANGED": "17U",
+    "OK_WINDOW_EVENT_LIST_CHANGED": "18U",
+    "OK_WINDOW_EVENT_TEXT_FIELD": "19U",
+    "OK_WINDOW_EVENT_KEY_CONSUMED": "20U",
+    "OK_WINDOW_EVENT_REPEAT_STOP": "21U",
+    "OK_WINDOW_FIELD_BEGIN": "1U",
+    "OK_WINDOW_FIELD_UPDATE": "2U",
+    "OK_WINDOW_FIELD_END": "3U",
+    "OK_WINDOW_FIELD_CHECK": "4U",
+    "OK_WINDOW_KEY_FORWARD": "1U",
+    "OK_WINDOW_KEY_CONSUME": "2U",
+    "OK_WINDOW_KEY_DISPATCHED": "3U",
+    "OK_WINDOW_MAX_INTERCEPTED": "64U",
+    "OK_WINDOW_RELEASE_CANCELLED": "1U",
+    "OK_WINDOW_MODIFIER_SHIFT": "1U",
+    "OK_WINDOW_MODIFIER_CONTROL": "2U",
+    "OK_WINDOW_MODIFIER_ALT": "4U",
+    "OK_WINDOW_MODIFIER_SUPER": "8U",
+    "OK_WINDOW_MODIFIER_CAPS_LOCK": "16U",
+    "OK_WINDOW_MODIFIER_NUM_LOCK": "32U",
+    "OK_WINDOW_MODIFIER_ALT_GR": "64U",
+    "OK_WINDOW_ACTION_ACTIVATE": "1U",
+    "OK_WINDOW_ACTION_MOVE": "2U",
+    "OK_WINDOW_ACTION_RESIZE": "3U",
+    "OK_WINDOW_EDGE_LEFT": "1U",
+    "OK_WINDOW_EDGE_RIGHT": "2U",
+    "OK_WINDOW_EDGE_TOP": "4U",
+    "OK_WINDOW_EDGE_BOTTOM": "8U",
+    "OK_WINDOW_TASK_ACTIVATE": "1U",
+    "OK_WINDOW_TASK_MINIMIZE": "2U",
+    "OK_WINDOW_TASK_CLOSE": "3U",
+    "OK_WINDOW_MAX_LAYERS": "8U",
+    "OK_WINDOW_MAX_PROGRAM_WINDOWS": "(OK_WINDOW_MAX_DESKTOP_WINDOWS - OK_WINDOW_MAX_LAYERS - 1U)",
+    "OK_WINDOW_LAYER_BACKGROUND": "1U",
+    "OK_WINDOW_LAYER_PANEL": "2U",
+    "OK_WINDOW_LAYER_OVERLAY": "3U",
+    "OK_WINDOW_LAYER_LOCK": "4U",
+    "OK_WINDOW_KEYBOARD_NONE": "0U",
+    "OK_WINDOW_KEYBOARD_ON_DEMAND": "1U",
+    "OK_WINDOW_KEYBOARD_EXCLUSIVE": "2U",
+    "OK_WINDOW_SCENE_FOCUSED": "1U",
+    "OK_WINDOW_SCENE_UNDECORATED": "2U",
+    "OK_WINDOW_SCENE_UNRESPONSIVE": "4U",
+    "OK_WINDOW_IOC_CONNECT": "0x6f570001U",
+    "OK_WINDOW_IOC_CREATE_DESKTOP": "0x6f570002U",
+    "OK_WINDOW_IOC_END_DESKTOP": "0x6f570003U",
+    "OK_WINDOW_IOC_SHOW_DESKTOP": "0x6f570004U",
+    "OK_WINDOW_IOC_CREATE_WINDOW": "0x6f570005U",
+    "OK_WINDOW_IOC_DESTROY_WINDOW": "0x6f570006U",
+    "OK_WINDOW_IOC_SET_WINDOW": "0x6f570007U",
+    "OK_WINDOW_IOC_CREATE_BUFFER": "0x6f570008U",
+    "OK_WINDOW_IOC_DESTROY_BUFFER": "0x6f570009U",
+    "OK_WINDOW_IOC_PRESENT": "0x6f57000aU",
+    "OK_WINDOW_IOC_ACT": "0x6f57000bU",
+    "OK_WINDOW_IOC_SET_SCREEN": "0x6f57000cU",
+    "OK_WINDOW_IOC_LOCK": "0x6f57000dU",
+    "OK_WINDOW_IOC_UNLOCK": "0x6f57000eU",
+    "OK_WINDOW_IOC_SET_CLIPBOARD": "0x6f57000fU",
+    "OK_WINDOW_IOC_GET_CLIPBOARD": "0x6f570010U",
+    "OK_WINDOW_IOC_GET_SCENE": "0x6f570011U",
+    "OK_WINDOW_IOC_FRAME_DONE": "0x6f570012U",
+    "OK_WINDOW_IOC_GET_TITLE": "0x6f570013U",
+    "OK_WINDOW_IOC_GET_DESKTOPS": "0x6f570014U",
+    "OK_WINDOW_IOC_GET_OUTPUT": "0x6f570015U",
+    "OK_WINDOW_IOC_SET_LAYER": "0x6f570016U",
+    "OK_WINDOW_IOC_GET_TOPLEVEL": "0x6f570017U",
+    "OK_WINDOW_IOC_TASK": "0x6f570018U",
+    "OK_WINDOW_IOC_REPOSITION": "0x6f570019U",
+    "OK_WINDOW_IOC_SET_TEXT_FIELD": "0x6f57001aU",
+    "OK_WINDOW_IOC_RETURN_KEY": "0x6f57001bU",
+    "OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD": "0x6f57001cU",
+    "OK_WINDOW_IOC_RETIRE_SHELL": "0x6f57001dU",
+    "OK_WINDOW_IOC_GET_BUDGET": "0x6f57001eU",
+    "OK_WINDOW_IOC_DESIGNATE_SHELL": "0x6f570021U",
+}
+
+WINDOW_RECORDS = {
+    "ok_window_connect": "{ uint32_t size; uint32_t version; uint32_t role; uint32_t desktop; uint32_t reserved[4]; }",
+    "ok_window_desktop": "{ uint32_t size; uint32_t uid; uint32_t flags; uint32_t desktop; }",
+    "ok_window_designate": "{ uint32_t size; uint32_t desktop; uint32_t pid; uint32_t flags; }",
+    "ok_window_retire_shell": "{ uint32_t size; uint32_t desktop; uint64_t shell; }",
+    "ok_window_desktop_info": "{ uint32_t size; uint32_t desktop; uint32_t uid; uint32_t flags; uint32_t shell_pid; uint32_t reserved; uint64_t activity_ns; uint64_t shell; }",
+    "ok_window_desktops": "{ uint32_t size; uint32_t count; struct ok_window_desktop_info entries[OK_WINDOW_MAX_DESKTOPS]; }",
+    "ok_window_reposition": "{ uint32_t size; uint32_t window; int32_t x, y; uint32_t width, height; uint32_t token; }",
+    "ok_window_create": "{ uint32_t size; uint32_t kind; uint32_t parent; uint32_t width; uint32_t height; int32_t x; int32_t y; uint32_t window; uint32_t flags; uint32_t serial; uint64_t field; }",
+    "ok_window_set": "{ uint32_t size; uint32_t window; uint32_t fields; uint32_t state; uint32_t minimum_width; uint32_t minimum_height; uint32_t maximum_width; uint32_t maximum_height; uint32_t cursor; uint32_t reserved[3]; char title[OK_WINDOW_TEXT_CAPACITY]; char application[OK_WINDOW_TEXT_CAPACITY]; }",
+    "ok_window_budget": "{ uint32_t size; uint32_t max_pixels; uint32_t available_pixels; uint32_t pair_pixels; uint32_t service_pixels; }",
+    "ok_window_buffer": "{ uint32_t size; uint32_t window; uint32_t width; uint32_t height; uint32_t format; uint32_t flags; uint32_t buffer; uint32_t pitch; uint64_t length; uint64_t offset; }",
+    "ok_window_rectangle": "{ uint32_t x; uint32_t y; uint32_t width; uint32_t height; }",
+    "ok_window_present": "{ uint32_t size; uint32_t window; uint32_t buffer; uint32_t serial; uint32_t damage_count; uint32_t reserved[3]; struct ok_window_rectangle damage[OK_WINDOW_MAX_DAMAGE]; }",
+    "ok_window_text_field": "{ uint32_t size; uint32_t window; uint64_t field; uint32_t action; uint32_t peer_pid; struct ok_window_rectangle caret; }",
+    "ok_window_return_key": "{ uint32_t size; uint32_t serial; uint64_t field; uint32_t action; uint32_t reserved; }",
+    "ok_window_event": "{ uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t token; uint64_t field; }",
+    "ok_window_screen": "{ uint32_t size; uint32_t width; uint32_t height; uint32_t title; uint32_t button; uint32_t border; uint32_t grip; uint32_t reserved; }",
+    "ok_window_toplevel": "{ uint32_t size; uint32_t cursor; uint32_t window; uint32_t pid; uint32_t state; uint32_t flags; char application[OK_WINDOW_TEXT_CAPACITY]; char title[OK_WINDOW_TEXT_CAPACITY]; }",
+    "ok_window_task": "{ uint32_t size; uint32_t window; uint32_t action; uint32_t reserved; }",
+    "ok_window_layer": "{ uint32_t size; uint32_t window; uint32_t layer; uint32_t anchors; uint32_t width; uint32_t height; uint32_t left, right, top, bottom; uint32_t exclusive; uint32_t keyboard; uint32_t output, scale; }",
+    "ok_window_output": "{ uint32_t size; uint32_t output; uint32_t scale; uint32_t width; uint32_t height; struct ok_window_rectangle work; uint32_t reserved; }",
+    "ok_window_action": "{ uint32_t size; uint32_t window; uint32_t action; uint32_t serial; uint32_t edges; uint32_t reserved[3]; }",
+    "ok_window_clipboard": "{ uint32_t size; uint32_t serial; uint32_t length; uint32_t item; uint64_t data; uint32_t reserved[2]; char type[OK_WINDOW_TYPE_CAPACITY]; }",
+    "ok_window_scene_window": "{ uint32_t size; uint32_t window; uint32_t kind; uint32_t state; uint32_t flags; int32_t x; int32_t y; uint32_t width; uint32_t height; uint32_t format; uint32_t pitch; uint32_t picture; uint32_t title; uint32_t reserved; uint64_t length; uint64_t offset; uint32_t damage_count; uint32_t padding; struct ok_window_rectangle damage[OK_WINDOW_MAX_DAMAGE]; }",
+    "ok_window_scene": "{ uint32_t size; uint32_t capacity; uint64_t windows; uint32_t serial; uint32_t desktop; uint32_t count; uint32_t cursor; int32_t pointer_x; int32_t pointer_y; uint32_t reserved[2]; }",
+    "ok_window_frame": "{ uint32_t size; uint32_t serial; uint32_t milliseconds; uint32_t reserved; }",
+    "ok_window_title": "{ uint32_t size; uint32_t window; uint32_t serial; uint32_t reserved; char title[OK_WINDOW_TEXT_CAPACITY]; }",
+}
+
+DISPLAY_DEFINES = {
+    "OK_DISPLAY_UAPI_VERSION": "2",
+    "OK_DISPLAY_PRESENT_EVENT": "2U",
+    "OK_DISPLAY_EVENT_MODE_CHANGED": "3U",
+    "OK_DISPLAY_IOC_PRESENT": "0x6f440004U",
+}
+
+DISPLAY_RECORDS = {
+    "ok_display_present": "{ uint32_t size; uint32_t handle; uint32_t flags; uint32_t scene; uint64_t sequence; }",
+}
+
+
 def validate_window_profile(headers: Path) -> None:
-    code, directives = uapi_contract_directives(headers / "window.h", "OK_UAPI_WINDOW_H",
-                                              ["#ifndef OK_UAPI_WINDOW_H", "#endif"], "window")
-    require_uapi_defines(directives, {
-        "OK_WINDOW_UAPI_VERSION_2": "2", "OK_WINDOW_RELEASE_CANCELLED": "1U",
-        "OK_WINDOW_ROLE_SHELL": "4U", "OK_WINDOW_KIND_LAYER": "3U",
-        "OK_WINDOW_CREATE_GRABBED": "2U", "OK_WINDOW_CREATE_PASSIVE": "4U",
-        "OK_WINDOW_CREATE_UNDECORATED": "1U", "OK_WINDOW_SCENE_UNDECORATED": "2U",
-        "OK_WINDOW_IOC_GET_OUTPUT": "0x6f570015U", "OK_WINDOW_IOC_SET_LAYER": "0x6f570016U",
-        "OK_WINDOW_IOC_GET_TOPLEVEL": "0x6f570017U", "OK_WINDOW_IOC_TASK": "0x6f570018U",
-        "OK_WINDOW_IOC_REPOSITION": "0x6f570019U",
-        "OK_WINDOW_UAPI_VERSION": "1",
-        "OK_WINDOW_INPUT_METHOD_VERSION": "1",
-        "OK_WINDOW_ROLE_INPUT_METHOD": "5U",
-        "OK_WINDOW_ROLE_PROGRAM": "2U",
-        "OK_WINDOW_ROLE_MANAGER": "1U",
-        "OK_WINDOW_KIND_CANDIDATE": "4U",
-        "OK_WINDOW_EVENT_TEXT_FIELD": "19U",
-        "OK_WINDOW_EVENT_KEY_CONSUMED": "20U",
-        "OK_WINDOW_EVENT_REPEAT_STOP": "21U",
-        "OK_WINDOW_EVENT_DESKTOPS_CHANGED": "16U",
-        "OK_WINDOW_FIELD_BEGIN": "1U",
-        "OK_WINDOW_FIELD_UPDATE": "2U",
-        "OK_WINDOW_FIELD_END": "3U",
-        "OK_WINDOW_FIELD_CHECK": "4U",
-        "OK_WINDOW_KEY_FORWARD": "1U",
-        "OK_WINDOW_KEY_CONSUME": "2U",
-        "OK_WINDOW_KEY_DISPATCHED": "3U",
-        "OK_WINDOW_MAX_DESKTOPS": "9U",
-        "OK_WINDOW_DESKTOP_INPUT_METHOD": "128U",
-        "OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE": "64U",
-        "OK_WINDOW_DESKTOP_READY": "16U",
-        "OK_WINDOW_DESKTOP_GREETER": "1U",
-        "OK_WINDOW_IOC_GET_DESKTOPS": "0x6f570014U",
-        "OK_WINDOW_IOC_SET_TEXT_FIELD": "0x6f57001aU",
-        "OK_WINDOW_IOC_RETURN_KEY": "0x6f57001bU",
-        "OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD": "0x6f57001cU",
-        "OK_WINDOW_IOC_RETIRE_SHELL": "0x6f57001dU",
-        "OK_WINDOW_IOC_GET_BUDGET": "0x6f57001eU",
-    }, "shell")
-    require_uapi_records(code, {
-        "ok_window_event": "{ uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t reserved; }",
-        "ok_window_event_v2": "{ uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t reserved; uint64_t field; }",
-        "ok_window_rectangle": "{ uint32_t x; uint32_t y; uint32_t width; uint32_t height; }",
-        "ok_window_create": "{ uint32_t size; uint32_t kind; uint32_t parent; uint32_t width; uint32_t height; int32_t x; int32_t y; uint32_t window; uint32_t flags; uint32_t serial; uint64_t field; }",
-        "ok_window_text_field": "{ uint32_t size; uint32_t window; uint64_t field; uint32_t action; uint32_t peer_pid; struct ok_window_rectangle caret; }",
-        "ok_window_input_method": "{ uint32_t size; uint32_t desktop; uint32_t pid; uint32_t reserved; }",
-        "ok_window_return_key": "{ uint32_t size; uint32_t serial; uint64_t field; uint32_t action; uint32_t reserved; }",
-        "ok_window_budget": "{ uint32_t size; uint32_t max_pixels; uint32_t available_pixels; uint32_t pair_pixels; }",
-        "ok_window_desktop_info": "{ uint32_t desktop; uint32_t uid; uint32_t flags; uint32_t shell_pid; uint64_t activity_ns; uint64_t shell; }",
-        "ok_window_desktops": "{ uint32_t size; uint32_t count; struct ok_window_desktop_info entries[OK_WINDOW_MAX_DESKTOPS]; }",
-        "ok_window_retire_shell": "{ uint32_t size; uint32_t desktop; uint64_t shell; }",
-    }, "window")
-    code, _ = uapi_contract_directives(headers / "display.h", "OK_UAPI_DISPLAY_H",
-                                       ["#ifndef OK_UAPI_DISPLAY_H", "#endif"], "display")
-    require_uapi_records(code, {
-        "ok_display_present": "{ uint32_t size; uint32_t handle; uint32_t flags; uint32_t scene; uint64_t sequence; }",
-    }, "display")
+    for name, defines, records in (("window", WINDOW_DEFINES, WINDOW_RECORDS),
+                                   ("display", DISPLAY_DEFINES, DISPLAY_RECORDS)):
+        guard = "OK_UAPI_" + name.upper() + "_H"
+        code, directives = uapi_contract_directives(headers / (name + ".h"), guard,
+                                                   ["#ifndef " + guard, "#endif"], name)
+        if any(line.startswith("#pragma") or (line.startswith("#include") and line != "#include <stdint.h>")
+               for line in directives):
+            raise ValueError(f"kernel SDK {name} UAPI has unsupported layout directives")
+        require_uapi_defines(directives, defines, name)
+        require_uapi_records(code, records, name)
 
 
 def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) -> dict:
@@ -1456,8 +1599,8 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
             raise ValueError(f"kernel SDK {field} must be an integer")
     abi = manifest["abi_version"]
     window = "include/ok/uapi/window.h"
-    if abi not in (102, 103) or (abi == 103 and window not in manifest.get("files", {})):
-        raise ValueError("kernel SDK abi_version mismatch: expected ABI 102 or the shell SDK 103")
+    if abi != 103:
+        raise ValueError("kernel SDK abi_version mismatch: expected ABI 103")
     expected = {"schema": 1, "abi_version": abi, "arch": arch, "mode": mode, "triple": ARCH_TRIPLES.get(arch)}
     for key, value in expected.items():
         if value is None or manifest.get(key) != value:
@@ -1628,10 +1771,10 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         bios_payload_capacity(manifest, (sdk / "boot/boot16.bin").read_bytes())
     validate_uapi_version(sdk / "include/ok/uapi/syscall.h", abi)
     validate_module_abi(sdk / "include/ok/core/module.hpp", abi)
-    if abi == 103:
-        if "include/ok/uapi/display.h" not in manifest["files"]:
-            raise ValueError("kernel SDK display UAPI missing from manifest")
-        validate_window_profile(sdk / "include/ok/uapi")
+    for name in (window, "include/ok/uapi/display.h"):
+        if name not in manifest["files"]:
+            raise ValueError(f"kernel SDK UAPI missing from manifest: {name}")
+    validate_window_profile(sdk / "include/ok/uapi")
     validate_module_profile(manifest)
     module_exports(sdk)
     validate_common_profile(sdk, abi)

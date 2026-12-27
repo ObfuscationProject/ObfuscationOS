@@ -225,12 +225,13 @@ class BackendTests(unittest.TestCase):
         fixture.setUp()
         self.addCleanup(fixture.doCleanups)
         args = SimpleNamespace(backend="native", kernel_sdk=fixture.sdk, arch="x86_64", mode="debug")
-        with self.assertRaisesRegex(ValueError, "hashed window"):
-            build_desktop.backend_inputs(args)
         name = build_desktop.WINDOW_HEADER
         header = fixture.sdk / name
-        header.write_text("window")
-        fixture.manifest["files"][name] = build_desktop.wl.digest(header)
+        digest = fixture.manifest["files"].pop(name)
+        fixture.save()
+        with self.assertRaisesRegex(ValueError, "window.h"):
+            build_desktop.backend_inputs(args)
+        fixture.manifest["files"][name] = digest
         input_name = "include/ok/uapi/input.h"
         if input_name not in fixture.manifest["files"]:
             fixture.save()
@@ -273,7 +274,7 @@ class AdmissionTests(unittest.TestCase):
             files["stage/share/okgui/pinyin.dat"] = build_desktop.wl.digest(dictionary)
             changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
             changes.setdefault("window_header_sha256", "e" * 64)
-            changes.setdefault("kernel_sdk_abi", 102)
+            changes.setdefault("kernel_sdk_abi", 103)
         manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}

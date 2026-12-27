@@ -82,7 +82,7 @@ public:
         usize count = 0;
         for (const auto& process : kernel.scheduler().processes())
         {
-            if (!process.threads().empty() && process.threads()[0].native_active)
+            if (const auto* main = process.main_thread(); main && main->native_active)
             {
                 ++count;
                 pid_ = process.pid();
@@ -123,7 +123,7 @@ public:
         before_ = current.value();
         for (const auto& process : kernel_->scheduler().processes())
         {
-            for (const auto& thread : process.threads())
+            for (const auto& thread : process.live_threads())
             {
                 if (thread.native_active && thread.state == sched::ProcessState::blocked
                     && (thread.wait_reason == sched::ThreadWaitReason::deadline
@@ -189,7 +189,7 @@ public:
                 {
                     continue;
                 }
-                for (const auto& thread : process->threads())
+                for (const auto& thread : process->live_threads())
                 {
                     if (thread.tid == wait.tid && thread.native_active && thread.state == sched::ProcessState::blocked
                         && thread.wait_reason == wait.reason)

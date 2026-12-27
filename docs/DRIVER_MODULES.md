@@ -99,6 +99,9 @@ file can refuse writable mappings (`ModuleMapping::read_only`), and the display
 seat asks its input taker whether to blank the screens; both layouts change.
 Modules need only the rebuild.
 
+The current build requires module ABI 103, public UAPI 0.23.0 and window
+interface version 3. Rebuild the modules with this SDK.
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
@@ -357,7 +360,7 @@ buttons already sent to seat0, and SYN_REPORT. The marker tells the reader that
 what it has of this device is void: the releases after it end no press, so an
 unplugged pointer cancels a drag or a click and never completes it. ABI 100
 keeps already queued seat events readable.
-With the native window SDK (ABI 102), the first poll on loss calls
+With the native window SDK, the first poll on loss calls
 `report_loss()` and returns zero. For native windows the seat clears the old
 queue and cancels grabs without activating a frame button. The marker, the
 releases and the SYN_REPORT follow on the next poll, ahead of replacement input.
@@ -387,7 +390,7 @@ during disable retries, service budgets, full queues, a full event ring,
 a halted endpoint, DMA after a failed start, input a keyboard or tablet kept
 from before the lease, acquisition during setup, places kept during an input
 reset and the kind that returns to them, stationary tablet clicks and 1,024
-cycles beside a live mouse. With ABI 102 it also checks native loss ordering.
+cycles beside a live mouse. It also checks native loss ordering.
 It drives the real `seatprobe` input loop and the compositor's reader
 (`apps/compositor/input_dispatch.h`) with simulated file operations.
 `tests/compositor/input_marker_tests.c` covers a loss between the reader's calls.

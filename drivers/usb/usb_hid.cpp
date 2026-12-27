@@ -218,17 +218,13 @@ public:
                 draining_ = ++drained_ < stale_reports;
             }
         }
-        if constexpr (requires { this->report_loss(); })
+        if (lost_)
         {
-            if (lost_)
-            {
-                // Cancel native grabs before raw releases or replacement input.
-                lost_ = false;
-                this->report_loss();
-                return 0;
-            }
+            // Cancel native grabs before raw releases or replacement input.
+            lost_ = false;
+            this->report_loss();
+            return 0;
         }
-        lost_ = false;
         usize moved = 0;
         while (queue_.count && moved < out.size())
         {
