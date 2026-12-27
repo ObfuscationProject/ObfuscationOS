@@ -321,6 +321,7 @@ static void test_greeter(const gui_font_data* fonts)
     test.drag = 0;
     test.dirty = 0;
     CHECK(test_layer_leave(&test) && !button->pressed && test.drag < 0 && test.dirty && !clicks);
+    gui_ui_free(&test);
     /* No sessiond yet: said, and asked again with the clock. */
     gr_sent(&app, ECONNREFUSED);
     CHECK(app.message == GR_NO_SERVICE);
@@ -527,7 +528,8 @@ static void test_greeter(const gui_font_data* fonts)
     app.ui.dirty = 0;
     reply(&app, "USER uid=0 name=ann");
     reply(&app, "END");
-    CHECK(app.mode == GR_STARTING && app.confirm == SC_SHUTDOWN && !app.user_count && !app.loading);
+    CHECK(app.mode == GR_STARTING && app.confirm == SC_SHUTDOWN && !app.loading);
+    CHECK(app.user_count == 1 && !strcmp(app.users[0], "ada")); /* as before the question */
     gr_tick(&app, &now, 0);
     CHECK(app.confirm == SC_SHUTDOWN && !gr_take(&app, &call));
     app.confirm = 0;
