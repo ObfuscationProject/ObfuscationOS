@@ -59,9 +59,9 @@ int pr_runtime_remove(uint32_t uid);
 int pr_display_directory(void);
 
 /* Ending every process of a kernel session: SIGTERM, then SIGKILL after
- * PR_TERM_MS. Processes are found by their session ID, since the kernel lists
- * none; process IDs only grow within a boot, so a look every PR_PROBE_MS covers
- * the ones issued since the last. The leader (wldesktop) gives its programs 2 s of
+ * PR_TERM_MS. While members remain, check /proc for new ones every
+ * PR_PROBE_MS. Only a complete scan can establish emptiness.
+ * The leader (wldesktop) gives its programs 2 s of
  * their own before it exits: this is longer, or both would end at once and the
  * leader be killed on its way out. */
 enum
@@ -77,9 +77,8 @@ struct pr_kill
     int32_t sid; /* 0: idle */
     int32_t member[PR_MEMBERS];
     unsigned count;
-    int32_t scanned;
     uint64_t started, probed;
-    int termed;
+    int retry;
 };
 
 void pr_kill_begin(struct pr_kill* kill, int32_t sid, uint64_t now);

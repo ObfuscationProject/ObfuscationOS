@@ -198,9 +198,10 @@ in the child after use; no record or error contains one.
 5. The end: `END` at the compositor, which closes the windows and allows 5 s,
    then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
    (the desktop gives its programs 2 s and then exits by itself).
-   The kernel lists no processes; sessiond asks `getsid()` for each process ID
-   issued since the leader's (IDs only grow within a boot), again after each
-   step, so programs in other process groups are found too.
+   Both sessiond and its guard enumerate `/proc` and check `getsid()` across
+   process groups, even with no free process slot. A failed or incomplete
+   scan keeps the session registered for another pass. Only a complete
+   empty scan allows cleanup.
 6. `SHUTDOWN` and `REBOOT` cancel a pending login with `END` and answer
    the waiting client with `ERROR code=shutdown`. A late `START` reply cannot
    launch the desktop. They end any graphical session and then ask PID1

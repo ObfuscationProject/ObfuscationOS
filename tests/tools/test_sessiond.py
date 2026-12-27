@@ -115,9 +115,11 @@ class SessiondTests(unittest.TestCase):
         (include / 'dirent.h').write_text('')
         cls.program = out / 'sessiond'
         cls.wait_model = out / 'wait-model'
+        # The hosted sweep sees every PID on the shared test machine.
+        capacity = max(96, 2 * sum(name.isdecimal() for name in os.listdir('/proc')))
         flags = ['-std=c11', '-O1', '-g', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
                  '-fno-sanitize-recover=all', '-DSESSIOND_COMPOSITOR_MS=1500',
-                 '-DOK_SDK_MAX_PROCESSES=96', '-DOK_SDK_MAX_PROCESS_FDS=128', '-I', str(ROOT / 'tests/tools'),
+                 f'-DOK_SDK_MAX_PROCESSES={capacity}', '-DOK_SDK_MAX_PROCESS_FDS=128', '-I', str(ROOT / 'tests/tools'),
                  '-I', str(out / 'include'), '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(Path(SDK) / 'include')]
         host = ROOT / 'tests/tools/sessiond_host'
         subprocess.run(['cc', *flags, '-c', f'{host}.c', '-o', str(out / 'host.o')], check=True)
@@ -127,6 +129,14 @@ class SessiondTests(unittest.TestCase):
         subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_wait_tests.c'),
                         *(str(ROOT / source) for source in SOURCES[1:]), str(out / 'host.o'),
                         '-o', str(cls.wait_model)], check=True)
+
+        cls.process_model = out / 'process-model'
+        subprocess.run(['cc', *flags, '-include', f'{host}.h', str(ROOT / 'tests/sessiond_process_tests.c'),
+                        *(str(ROOT / source) for source in SOURCES[5:]), str(out / 'host.o'),
+                        '-o', str(cls.process_model)], check=True)
+
+    def test_process_model(self):
+        subprocess.run([str(self.process_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))
 
     def test_wait_model(self):
         subprocess.run([str(self.wait_model)], check=True, timeout=10, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'))

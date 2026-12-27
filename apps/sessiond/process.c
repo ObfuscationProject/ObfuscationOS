@@ -351,68 +351,110 @@ int pr_runtime_remove(uint32_t uid)
 
 /* Ending a session */
 
-/* The newest process ID: a child's. */
-static int32_t newest(void)
+/* PID cookies in /proc advance even when earlier processes disappear. */
+static int discover(struct pr_kill* k, int directory, int sig)
 {
-    pid_t pid = fork();
-    if (!pid)
+    char entries[4096];
+    unsigned seen = 0;
+    for (;;)
     {
-        _Exit(0);
-    }
-    if (pid > 0)
-    {
-        while (waitpid(pid, 0, 0) < 0 && errno == EINTR)
+        ssize_t count = getdents64(directory, entries, sizeof(entries));
+        if (!count)
         {
+            return 0;
+        }
+        if (count < 0 || (size_t)count > sizeof(entries))
+        {
+            return -1;
+        }
+        for (size_t at = 0; at < (size_t)count;)
+        {
+            size_t left = (size_t)count - at;
+            if (left < 20)
+            {
+                return -1;
+            }
+            uint16_t length;
+            memcpy(&length, entries + at + 16, sizeof(length));
+            if (length < 20 || length > left)
+            {
+                return -1;
+            }
+            const char* name = entries + at + 19;
+            size_t n = 0;
+            while (n < length - 19u && name[n])
+            {
+                ++n;
+            }
+            if (!n || n == length - 19u)
+            {
+                return -1;
+            }
+            at += length;
+            if (name[0] < '0' || name[0] > '9')
+            {
+                continue;
+            }
+            uint64_t pid;
+            if (++seen > PR_MEMBERS || sp_unsigned(name, n, INT32_MAX, &pid) < 0 || !pid)
+            {
+                return -1;
+            }
+            pid_t sid = getsid((pid_t)pid);
+            if (sid < 0 && errno != ESRCH)
+            {
+                return -1;
+            }
+            if (sid != k->sid)
+            {
+                continue;
+            }
+            unsigned i = 0;
+            while (i < k->count && k->member[i] != (pid_t)pid)
+            {
+                ++i;
+            }
+            if (i == k->count)
+            {
+                if (i == PR_MEMBERS)
+                {
+                    return -1;
+                }
+                kill((pid_t)pid, sig ? sig : SIGTERM);
+                k->member[k->count++] = (pid_t)pid;
+            }
         }
     }
-    return (int32_t)pid;
 }
 
-/* Signals the members and forgets the ones that are gone; then looks for
- * processes the session started since. That look costs a process of our own,
- * so while members remain it happens every PR_PROBE_MS only: once a step, it
- * took the CPU the leader needs to exit in time. With no member left it always
- * happens, so the session never ends with one unseen. */
-static void scan(struct pr_kill* k, uint64_t now, int number_of_signal)
+static int scan(struct pr_kill* k, uint64_t now, int sig)
 {
     unsigned kept = 0;
     for (unsigned i = 0; i < k->count; ++i)
     {
-        if (kill(k->member[i], number_of_signal) == 0 || errno != ESRCH)
+        if (kill(k->member[i], sig) == 0 || errno != ESRCH)
         {
             k->member[kept++] = k->member[i];
         }
     }
     k->count = kept;
-    if (k->count && now - k->probed < PR_PROBE_MS)
+    if (kept && now - k->probed < PR_PROBE_MS && !k->retry)
     {
-        return;
+        return 0;
     }
-    int32_t end = newest();
-    for (int32_t pid = k->scanned + 1; pid < end; ++pid)
+    int directory = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    k->retry = directory < 0 || discover(k, directory, sig) < 0;
+    if (directory >= 0)
     {
-        if (getsid(pid) != k->sid)
-        {
-            continue;
-        }
-        if (k->count == PR_MEMBERS)
-        {
-            return; /* the next step continues here */
-        }
-        kill(pid, number_of_signal ? number_of_signal : SIGTERM);
-        k->member[k->count++] = pid;
-        k->scanned = pid;
-    }
-    if (end > 0)
-    {
-        k->scanned = end;
+        close(directory);
     }
     k->probed = now;
+    return k->retry ? -1 : 0;
 }
 
 void pr_kill_begin(struct pr_kill* k, int32_t sid, uint64_t now)
 {
-    *k = (struct pr_kill){.sid = sid, .scanned = sid - 1, .started = now, .termed = 1};
+    *k = (struct pr_kill){.sid = sid, .started = now};
     scan(k, now, SIGTERM);
 }
 
@@ -423,9 +465,9 @@ int pr_kill_step(struct pr_kill* k, uint64_t now, unsigned* left)
         *left = 0;
         return 1;
     }
-    scan(k, now, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
+    int result = scan(k, now, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
     *left = k->count;
-    if (k->count && now - k->started < PR_TERM_MS + PR_KILL_MS)
+    if (result < 0 || (k->count && now - k->started < PR_TERM_MS + PR_KILL_MS))
     {
         return 0;
     }
