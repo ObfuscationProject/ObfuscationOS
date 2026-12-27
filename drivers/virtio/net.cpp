@@ -312,12 +312,8 @@ public:
 private:
     Status configure_bars()
     {
-        const auto window = os::drivers::pci::slot_window(
-            slot_,
-            function_,
-            [this](u16 offset) { return config32(offset); },
-            [this](u16 offset, u32 value) { config32(offset, value); }
-        );
+        const auto window =
+            os::drivers::pci::slot_window(slot_, function_, [this](u16 offset) { return config32(offset); });
         if (!window)
         {
             return window.status();

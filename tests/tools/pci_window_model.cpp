@@ -3,6 +3,7 @@
 #include "../../drivers/pci/window.hpp"
 
 #include <array>
+#include <cassert>
 #include <cstdio>
 #include <cstdlib>
 #include <map>
@@ -22,12 +23,10 @@ struct Bus
     struct Function
     {
         std::array<u32, 64> registers{};
-        std::array<u32, 6> masks{}; // Writable bits of each BAR.
     };
 
     std::map<std::pair<u8, u8>, Function> functions;
     u8 slot{2}, function{0};
-    unsigned writes{};
 
     Function& add(u8 at, u8 number, u32 id, u32 header = 0)
     {
@@ -41,7 +40,7 @@ struct Bus
     static void bar(Function& function, unsigned index, u32 base, u32 size, u32 type = 0)
     {
         function.registers[4 + index] = base | type;
-        function.masks[index] = ~(size - 1);
+        assert(!(base & (size - 1)));
     }
 
     u32 read(u16 offset)
@@ -50,41 +49,11 @@ struct Bus
         return found == functions.end() ? 0xffffffff : found->second.registers[offset / 4];
     }
 
-    void write(u16 offset, u32 value)
-    {
-        ++writes;
-        auto& target = functions.at({slot, function});
-        const unsigned index = offset / 4;
-        if (index >= 4 && index < 10) // A sizing write must find decoding off.
-        {
-            if (target.registers[1] & 2)
-            {
-                std::puts("BAR written while it decodes"), std::exit(1);
-            }
-            value = (value & target.masks[index - 4]) | (target.registers[index] & 15);
-        }
-        if (index == 1)
-        {
-            if (value >> 16)
-            {
-                std::puts("status bits written"), std::exit(1);
-            }
-            value |= target.registers[1] & 0xffff0000;
-        }
-        target.registers[index] = value;
-    }
-
     bool free()
     {
         const auto before = functions;
-        const bool result = os::drivers::pci::range_is_free(
-            slot,
-            function,
-            window,
-            mib,
-            [&](u16 offset) { return read(offset); },
-            [&](u16 offset, u32 value) { write(offset, value); }
-        );
+        const bool result =
+            os::drivers::pci::range_is_free(slot, function, window, mib, [&](u16 offset) { return read(offset); });
         if (slot != 2 || function != 0)
         {
             std::puts("selectors not restored"), std::exit(1);
@@ -102,12 +71,7 @@ struct Bus
     // Where slot 2's driver puts its BARs; 0 when it is refused.
     u64 place()
     {
-        const auto chosen = os::drivers::pci::slot_window(
-            slot,
-            function,
-            [&](u16 offset) { return read(offset); },
-            [&](u16 offset, u32 value) { write(offset, value); }
-        );
+        const auto chosen = os::drivers::pci::slot_window(slot, function, [&](u16 offset) { return read(offset); });
         if (!chosen && chosen.status().code() != os::drivers::pci::window_covered)
         {
             std::puts("wrong status"), std::exit(1);
@@ -144,7 +108,6 @@ int main()
     {
         auto bus = board();
         expect(bus.free(), "a default PC");
-        expect(bus.writes == 0, "a default PC is only read");
     }
     for (const u32 type : {u32{8}, u32{12}}) // 32-bit and 64-bit prefetchable.
     {
@@ -155,11 +118,9 @@ int main()
     {
         auto bus = board();
         Bus::bar(bus.functions[{3, 0}], 0, 0xe0000000, 0x100000, 8);
-        expect(bus.free(), "a BAR below the slot that ends before it");
-        expect(bus.writes == 4, "it had to be sized");
+        expect(!bus.free() && bus.place() == 0xf8200000, "a foreign BAR of unknown size forces the spare");
         Bus::bar(bus.functions[{3, 0}], 0, 0xc0000000, 0x1000000, 8);
-        expect(bus.free(), "a small BAR at a round address");
-        expect(bus.writes == 8, "it had to be sized too");
+        expect(bus.free(), "a BAR reaching this slot would also cover the boot ROM");
         Bus::bar(bus.functions[{3, 0}], 0, 0xe0280000, 0x1000);
         expect(!bus.free(), "a small BAR inside the slot's MiB");
         bus.functions[{3, 0}].registers[1] &= ~2u;
@@ -175,7 +136,7 @@ int main()
         // A running device of slot 1 is below slot 2 and must not be probed.
         auto bus = board();
         Bus::bar(bus.functions[{1, 1}], 0, 0xe0100000, 0x1000);
-        expect(bus.free() && bus.writes == 0, "a running neighbour is only read");
+        expect(bus.free(), "a running neighbour is only read");
     }
     {
         auto bus = board();
