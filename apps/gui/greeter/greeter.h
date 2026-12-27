@@ -84,7 +84,7 @@ typedef struct gr_app
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
     gui_widget** last_field; /* The language button takes focus on press. */
-    int allow_repeat;
+    int allow_repeat, layout_failed;
     int card_y, card_height, compact;
 } gr_app;
 

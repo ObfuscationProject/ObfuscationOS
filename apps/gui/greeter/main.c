@@ -121,6 +121,11 @@ static void pump(struct greeter* g)
             break; /* the next tick tries again */
         }
     }
+    if (g->app.layout_failed)
+    {
+        errno = ENOMEM;
+        gui_shell_quit(g->shell, fail("layout"));
+    }
 }
 
 static void start_watch(struct greeter* g)
@@ -382,6 +387,10 @@ int main(int argc, char** argv)
         session ? (unsigned)strtoul(session, NULL, 10) : 0,
         getenv("OK_GREETER_USER")
     );
+    if (g.app.layout_failed)
+    {
+        return fail("layout");
+    }
     const gui_layer_options options =
         {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
     const gui_layer_handlers layer = {

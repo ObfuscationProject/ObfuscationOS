@@ -278,6 +278,12 @@ class ReadTests(unittest.TestCase):
                             "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
             subprocess.run([str(binary)], check=True, timeout=60, cwd=directory)
 
+    def test_greeter_memory(self):
+        self.run_model("tests/desktop/greeter_memory_tests.c", "-Iapps/gui/greeter", "-Iapps/gui/session",
+                       "apps/gui/greeter/greeter.c", "apps/gui/session/client.c", "lib/gui/widget.c",
+                       "lib/gui/secret.c", "lib/gui/names.c", "lib/gui/fileio.c", "lib/gui/icons.c",
+                       "lib/gui/utf8.c", "lib/gui/preedit.c", "-Wl,--wrap=realloc")
+
     def test_overlapping_writers(self):
         self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync")
 

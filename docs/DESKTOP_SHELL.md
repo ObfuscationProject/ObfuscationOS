@@ -62,6 +62,12 @@ Resizing or switching languages restores the active form field, including
 either password field during enrollment. A held key cannot repeat into
 another field after a focus change or a layout rebuild.
 
+A rebuild needs every field, button and account row. A failed language
+change keeps the old form. A failed resize returns an error to the client,
+which exits. If a mode change cannot build its form, the greeter wipes
+the secrets, stops issuing requests and exits with an error. The supervisor
+can restart it while the session remains locked.
+
 `OK_GREETER_MODE=lock`, `OK_SESSION_ID` and `OK_GREETER_USER` start it as the
 lock screen of a session; a running greeter also follows `sessiond`'s `WATCH`
 events. The core (`greeter.c`) is pure: calls go out through `gr_take`, replies
