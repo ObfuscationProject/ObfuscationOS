@@ -225,12 +225,16 @@ in the child after use; no record or error contains one.
    sessiond ends the session and restores the login greeter. Every
    reconnect also restores a missed first map from the active ID and
    `ready` bit in `STATUS`. A duplicate event has no effect.
+   First-map confirmation has its own 30 s limit.
 4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
 5. The end: `END` at the compositor, which closes the windows and allows 5 s,
    then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
    (the desktop gives its programs 2 s and then exits by itself).
+   Every `END`, including cancellation before publication, has a 30 s
+   deadline. If it expires sessiond kills the compositor and continues
+   collection. Neither disconnects nor retries extend that deadline.
    The kernel lists no processes; sessiond asks `getsid()` for each process ID
    issued since the leader's (IDs only grow within a boot), again after each
    step, so programs in other process groups are found too.
@@ -250,7 +254,7 @@ in the child after use; no record or error contains one.
 | the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
 | the session leader | the session ends |
 | the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
-| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. The launch deadline does not restart. |
+| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. The launch deadline does not restart. Once mapped, the session has 30 s to recover control. Outstanding lock and unlock requests retain their own 30 s limits across retries. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |

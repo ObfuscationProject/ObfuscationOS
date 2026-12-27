@@ -137,7 +137,8 @@ static struct
     int fd;          /* -1: not connected */
     pid_t pid;       /* the compositor last connected to, until it is known dead */
     uint32_t ending; /* END survives both the connection and the launch. */
-    uint64_t retry;
+    uint64_t retry, deadline;
+    enum cp_request pending;
     size_t used;
     char buffer[2 * CP_LINE];
 
@@ -356,11 +357,25 @@ static const char* request_name(enum cp_request request)
     return names[request];
 }
 
+/* Reopening the socket cannot buy another answer interval. */
+static void expect_control(enum cp_request request)
+{
+    control.pending = request;
+    if (!control.deadline || request == CP_END)
+    {
+        control.deadline = now + COMPOSITOR_MS;
+    }
+}
+
 static void control_close(void)
 {
     if (control.fd >= 0)
     {
         close(control.fd);
+    }
+    if (control.pid && !control.deadline && (login.phase == LAUNCH_SHOWING || login.phase == LAUNCH_IDLE))
+    {
+        expect_control(CP_STATUS);
     }
     control.fd = -1;
     control.used = 0;
@@ -436,6 +451,7 @@ static void end_display(uint32_t id)
     if (control.pid)
     {
         control.ending = id;
+        expect_control(CP_END);
         control_send(CP_END, id, 0);
     }
 }
@@ -484,6 +500,7 @@ static void compositor_dead(void)
     emit(&t);
     control_close();
     control.pid = 0;
+    control.deadline = 0;
     control.ending = 0;
     if (login.id)
     {
@@ -810,6 +827,7 @@ static void lock_session(struct ss_session* s)
         return;
     }
     s->phase = SS_LOCKING;
+    expect_control(CP_LOCK);
     control_send(CP_LOCK, s->id, 0); /* lost: repeated by resume() */
 }
 
@@ -962,7 +980,7 @@ static void mapped(uint32_t id)
     {
         login.phase = LAUNCH_EARLY_MAP;
     }
-    if (s && s->id == id && (login.phase == LAUNCH_RUNNING || login.phase == LAUNCH_CHECKING))
+    if (s && s->id == id && (login.phase == LAUNCH_RUNNING || (login.phase == LAUNCH_CHECKING && now < login.deadline)))
     {
         login.phase = LAUNCH_SHOWING;
         login.deadline = 0;
@@ -1011,6 +1029,10 @@ static void compositor_line(const struct cp_message* m)
     switch (request)
     {
         case CP_STATUS:
+            if (control.pending == CP_STATUS && m->kind == CP_STATUS_REPLY)
+            {
+                control.deadline = 0;
+            }
             if (starting() && login.id == id && (m->kind != CP_STATUS_REPLY || m->active != id || m->locked))
             {
                 finish_start("display");
@@ -1072,6 +1094,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (!ok)
             {
                 end_session(s, "lock-refused");
@@ -1087,6 +1110,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (!ok)
             {
                 s->phase = SS_LOCKED;
@@ -1107,6 +1131,7 @@ static void compositor_line(const struct cp_message* m)
                     break;
                 }
                 control.ending = 0;
+                control.deadline = 0;
                 if (s && s->phase == SS_ENDING)
                 {
                     begin_kill(s);
@@ -1159,22 +1184,19 @@ static void compositor_readable(void)
     }
 }
 
-static void compositor_step(void)
+static void expire_control(void)
 {
-    if (control.fd >= 0 && control.count && now >= control.queue[0].deadline)
+    int expired = control.deadline && now >= control.deadline;
+    if (expired || (control.count && now >= control.queue[0].deadline))
     {
         /* It holds the screen and answers nothing: PID1 starts another. */
         struct text_line t;
         event_begin(&t, "compositor-hung");
         text_kv(&t, "pid", (uint64_t)control.pid);
-        text_ks(&t, "request", request_name(control.queue[0].request));
+        text_ks(&t, "request", request_name(expired ? control.pending : control.queue[0].request));
         emit(&t);
         kill(control.pid, SIGKILL);
         compositor_dead();
-    }
-    if (control.fd < 0)
-    {
-        connect_compositor();
     }
 }
 
@@ -1334,6 +1356,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
             return;
         }
         s->phase = SS_UNLOCKING;
+        expect_control(CP_UNLOCK);
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
             if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER)
@@ -2291,6 +2314,7 @@ int main(int argc, char** argv, char** environment)
             perror("sessiond: clock");
             return 1;
         }
+        expire_control();
         if (expire_worker(&worker))
         {
             worker_at = 0;
@@ -2329,7 +2353,10 @@ int main(int argc, char** argv, char** environment)
         launch_step();
         console_sessions();
         activation_step();
-        compositor_step();
+        if (control.fd < 0)
+        {
+            connect_compositor();
+        }
         graphical_step();
         greeter_step();
         power_step();

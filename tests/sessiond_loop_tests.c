@@ -28,7 +28,7 @@ enum
 };
 
 static int launches, exchanges, cancelled, removed, ends, killed, reap;
-static int incoming;
+static int incoming, ack, hung, offline;
 static const char* input;
 static uint64_t clock_ms;
 static const char* scenario;
@@ -72,7 +72,9 @@ int st_peer(int fd, struct ok_ucred* peer)
 {
     *peer = (struct ok_ucred){
         .pid = fd == DISPLAY ? COMPOSITOR : GREETER,
-        .uid = fd == DISPLAY ? OK_SYSTEM_DISPLAY_UID : OK_SYSTEM_GREETER_UID
+        .uid = fd == DISPLAY ? OK_SYSTEM_DISPLAY_UID
+               : launches    ? 0
+                             : OK_SYSTEM_GREETER_UID
     };
     return 0;
 }
@@ -82,7 +84,7 @@ int ok_connect(int fd, const struct ok_sockaddr_un* address, ok_socklen_t length
     (void)address;
     (void)length;
     assert(fd == DISPLAY);
-    return 0;
+    return offline ? -1 : 0;
 }
 
 int ok_accept4(int fd, struct ok_sockaddr_un* address, ok_socklen_t* length, int flags)
@@ -152,6 +154,11 @@ ssize_t script_read(int fd, void* data, size_t size)
         return sizeof(r);
     }
     assert(fd == STARTUP);
+    if (ack)
+    {
+        *(char*)data = 'R';
+        return 1;
+    }
     errno = EAGAIN;
     return -1;
 }
@@ -177,6 +184,12 @@ int pr_guard_record(int fd, int32_t sid, int add)
 
 int script_kill(pid_t pid, int sig)
 {
+    if (pid == COMPOSITOR && sig == SIGKILL)
+    {
+        ++hung;
+        offline = 1;
+        return 0;
+    }
     if (sig == SIGKILL)
     {
         assert(pid == DESKTOP);
@@ -353,12 +366,125 @@ static void cancellation(unsigned turn)
     }
 }
 
+static void deadline(unsigned turn)
+{
+    int launch = !strcmp(scenario, "timeout-launch");
+    int showing = !strcmp(scenario, "timeout-session");
+    int lock = !strcmp(scenario, "timeout-lock");
+    int late = !strcmp(scenario, "timeout-late-map");
+    switch (turn)
+    {
+        case 0:
+            assert(launches == 1);
+            if (showing || lock)
+            {
+                deliver(DISPLAY, "OKCOMP1 EVENT ready id=1\n");
+            }
+            else
+            {
+                deliver(DISPLAY, "");
+            }
+            break;
+        case 1:
+            if (showing || lock)
+            {
+                assert(login.phase == LAUNCH_SHOWING);
+                deliver(DISPLAY, "");
+                break;
+            }
+            assert(control.fd < 0);
+            offline = 1;
+            clock_ms += READY_MS;
+            break;
+        case 2:
+            if (launch)
+            {
+                assert(killed == 1);
+                reap = DESKTOP;
+            }
+            else if (lock)
+            {
+                deliver(LISTENER, NULL);
+            }
+            else if (!showing)
+            {
+                assert(login.phase == LAUNCH_CHECKING);
+                if (late)
+                {
+                    offline = 0;
+                    clock_ms += RECONNECT_MS;
+                    break;
+                }
+                deliver(LISTENER, NULL);
+                clock_ms += COMPOSITOR_MS;
+            }
+            break;
+        case 3:
+            if (late)
+            {
+                clock_ms = login.deadline;
+                deliver(DISPLAY, "OKCOMP1 STATUS active=1 locked=0 greeter=1 sessions=1 ready=1\n");
+                break;
+            }
+            if (lock)
+            {
+                deliver(CLIENT, "OKSESS1 LOCK id=1\n");
+            }
+            else if (launch)
+            {
+                assert(!login.id && removed == 1);
+            }
+            else if (!showing)
+            {
+                assert(ss_find_graphical(&table)->phase == SS_ENDING);
+                deliver(CLIENT, "OKSESS1 SHUTDOWN\n");
+                reap = GREETER;
+            }
+            offline = 0;
+            clock_ms += RECONNECT_MS;
+            break;
+        case 4:
+            assert(control.fd >= 0 && !hung);
+            if (late)
+            {
+                assert(ends == 1 && ss_find_graphical(&table)->phase == SS_ENDING);
+                clock_ms += RECONNECT_MS;
+            }
+            if (lock)
+            {
+                assert(ss_find_graphical(&table)->phase == SS_LOCKING);
+            }
+            deliver(DISPLAY, "");
+            break;
+        case 5:
+            clock_ms += COMPOSITOR_MS - RECONNECT_MS - 10;
+            break;
+        case 6:
+            assert(!hung && control.fd >= 0);
+            deliver(DISPLAY, "");
+            clock_ms += 10;
+            break;
+        case 7:
+            assert(hung == 1 && !exchanges);
+            if (!launch)
+            {
+                reap = DESKTOP;
+            }
+            break;
+        default:
+            assert(!ss_count(&table) && removed == 1 && !login.id);
+            assert(exchanges == !strcmp(scenario, "timeout-map"));
+            exit(0);
+    }
+}
+
 int script_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     static unsigned turn;
     assert(timeout == TICK_MS && turn < 40);
     ++clock_ms;
     incoming = -1;
+    int timing = !strncmp(scenario, "timeout-", 8);
     if (turn && !strcmp(scenario, "orphan"))
     {
         orphan(turn - 1);
@@ -387,11 +513,19 @@ int script_poll(struct pollfd* fds, nfds_t count, int timeout)
                 deliver(RESULT, NULL);
                 break;
             case 5:
+                ack = timing && strcmp(scenario, "timeout-launch");
                 assert(login.phase == LAUNCH_REQUESTED);
                 deliver(DISPLAY, "OKCOMP1 OK display=/run/wayland/session-1\n");
                 break;
             default:
-                cancellation(turn - 6);
+                if (timing)
+                {
+                    deadline(turn - 6);
+                }
+                else
+                {
+                    cancellation(turn - 6);
+                }
                 break;
         }
     }

@@ -114,7 +114,9 @@ mode while there is no session, in lock mode while one is locked. It ends the
 greeter with SIGTERM once the first surface is shown or the session is
 unlocked. After 30 s without a first surface, sessiond checks `STATUS`.
 A desktop still unmapped, or unconfirmed after the control deadline, is
-ended and the login greeter returns.
+ended and the login greeter returns. If the compositor fails to confirm
+removal within 30 s, sessiond kills it and PID1 restarts it. Reconnecting
+does not extend the launch, confirmation or removal deadlines.
 
 The greeter learns its mode from its environment and events:
 `OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and
