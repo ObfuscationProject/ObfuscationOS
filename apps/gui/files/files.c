@@ -237,6 +237,8 @@ static void changed(void* context, int start_error)
     app->quit_after_write = app->pending = 0;
     char message[FILES_PATH_MAX + 64];
     int error = start_error ? start_error : r->error;
+    app->write_requested = 1;
+    app->write_error = error;
     const char* done;
     const char* refused;
     switch (r->operation)
@@ -558,6 +560,14 @@ void files_request_quit(files_app* app)
         set_message(app, "");
         return;
     }
+    if (app->write_error)
+    {
+        set_message(
+            app,
+            gui_text("Write failed. Retry or Ctrl+Shift+Q to quit", "写入失败。请重试或按 Ctrl+Shift+Q 退出")
+        );
+        return;
+    }
     app->quit = 1;
 }
 
@@ -576,7 +586,7 @@ void files_key(files_app* app, const gui_key* key)
             case 'Q':
                 if (key->pressed == 1)
                 {
-                    if (app->quit_after_write && (key->mods & GUI_MOD_SHIFT))
+                    if ((app->quit_after_write || app->write_error) && (key->mods & GUI_MOD_SHIFT))
                     {
                         app->force_quit = app->quit = 1;
                         return;

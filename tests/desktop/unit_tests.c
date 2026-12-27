@@ -1753,7 +1753,9 @@ static void test_input_during_open(gui_fontset* fonts)
     editor_open(&ed, "note");
     type(&ed, "keep");
     ctrl(&ed, 31);
+    editor_logout(&ed);
     complete_work(&work);
+    CHECK(!ed.quit && ed.write_error);
     CHECK(!work.run && !ed.path[0] && !strcmp(ed.data, "keep") && ed.dirty && strstr(ed.message, "Open failed"));
     editor_free(&ed);
 }
@@ -1898,7 +1900,144 @@ static void test_queued_save(gui_fontset* fonts)
     editor_free(&ed);
 }
 
-/* Each append is a separate undo step. Versions survive a redo branch. */
+static int fail_input;
+
+void* __real_malloc(size_t size);
+
+void* __wrap_malloc(size_t size)
+{
+    if (fail_input)
+    {
+        fail_input = 0;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
+
+/* Compute the requested text without using the load, clipboard or write schedule. */
+static void test_loading_model(gui_fontset* fonts)
+{
+    static editor ed;
+    uint32_t random = 7;
+    for (int run = 0; run < 500; ++run)
+    {
+        gui_io_work work = {0};
+        struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+        struct fake_clip clip = {0};
+        editor_io io =
+            {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+        CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+        ed.ui.clipboard = (gui_clipboard){.paste = fake_clip_paste, .context = &clip};
+        editor_open(&ed, "note");
+        editor_press(&ed, 107, GUI_MOD_CTRL);
+        char history[50][160] = {"old"};
+        int at = 0, end = 0, sealed = 1, refused = 0;
+        int answers[48], count = 0;
+        for (int step = 0; step < 48; ++step)
+        {
+            random = random * 1664525u + 1013904223u;
+            int action = (int)(random >> 28);
+            if (action < 9)
+            {
+                int paste = action >= 7;
+                if (paste)
+                {
+                    ctrl(&ed, 47);
+                    answers[count++] = (random & 15) != 0;
+                    if (!answers[count - 1])
+                    {
+                        refused = 1;
+                        continue;
+                    }
+                }
+                else if (!(random & 31))
+                {
+                    fail_input = 1;
+                    type(&ed, "x");
+                    CHECK(!fail_input);
+                    refused = 1;
+                    continue;
+                }
+                else
+                {
+                    type(&ed, "ab");
+                }
+                if (sealed || paste)
+                {
+                    memcpy(history[at + 1], history[at], sizeof(history[at]));
+                    ++at;
+                }
+                strcat(history[at], paste ? "xyz" : "ab");
+                sealed = paste;
+                end = at;
+            }
+            else if (action < 11 && at)
+            {
+                editor_undo(&ed);
+                --at;
+                sealed = 1;
+            }
+            else if (action == 11 && at < end)
+            {
+                editor_redo(&ed);
+                ++at;
+                sealed = 1;
+            }
+            else
+            {
+                editor_save(&ed);
+                sealed = 1;
+            }
+        }
+        editor_save(&ed);
+        if (run & 1)
+        {
+            editor_logout(&ed);
+        }
+        else
+        {
+            editor_request_quit(&ed);
+        }
+        CHECK(!ed.quit && !clip.asks && !fs.saves && !fs.loads);
+        complete_work(&work);
+        for (int index = 0; index < count; ++index)
+        {
+            CHECK(!ed.quit && clip.asks == index + 1);
+            random = random * 1664525u + 1013904223u;
+            if (work.run && (random & 1))
+            {
+                fs.fail_save = random & 2 ? ENOSPC : 0;
+                complete_work(&work);
+            }
+            if (answers[index])
+            {
+                editor_paste(&ed, "xyz", 3);
+            }
+            else
+            {
+                editor_paste_failed(&ed, ETIMEDOUT);
+            }
+        }
+        CHECK(!ed.quit && work.run && !strcmp(ed.data, history[at]) && ed.change_at == at);
+        fs.fail_save = run % 5 == 0 ? ENOSPC : 0;
+        fs.fail_sync = run % 7 == 0 ? EIO : 0;
+        while (work.run)
+        {
+            complete_work(&work);
+        }
+        int failed = fs.fail_save || fs.fail_sync;
+        CHECK(ed.dirty == failed && ed.write_error == (fs.fail_save ? fs.fail_save : fs.fail_sync));
+        CHECK(ed.quit == (!failed && !refused));
+        CHECK(!!strstr(ed.status->text, "Saved") == (!failed && !refused));
+        if (!fs.fail_save)
+        {
+            CHECK(fs.length == strlen(history[at]) && !memcmp(fs.data, history[at], fs.length));
+        }
+        editor_free(&ed);
+    }
+}
+
+/* Check every completion and redo branch with an already loaded document. */
 static void test_save_model(gui_fontset* fonts)
 {
     static editor ed;
@@ -3100,6 +3239,7 @@ int main(int argc, char** argv)
     test_pending_files(ui);
     test_close_during_write(ui);
     test_save_model(ui);
+    test_loading_model(ui);
     test_queued_save(ui);
     test_operation_order(ui);
     test_input_during_open(ui);

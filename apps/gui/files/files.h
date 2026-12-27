@@ -61,7 +61,7 @@ typedef struct files_app
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     files_io io;
     files_request request;
-    int pending;
+    int pending, write_requested, write_error;
     char name_before[FILES_NAME_MAX], path_before[FILES_PATH_MAX], chosen[FILES_NAME_MAX];
     int width, height;
     gui_widget *path_entry, *up_button, *list, *name_entry, *status;

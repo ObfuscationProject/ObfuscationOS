@@ -83,6 +83,7 @@ void editor_open(editor* ed, const char* path);
 void editor_save(editor* ed);
 int editor_saving(const editor* ed);
 void editor_request_quit(editor* ed);
+void editor_logout(editor* ed);
 void editor_focus(editor* ed, int focused);
 void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage);
 void editor_key(editor* ed, const gui_key* key);

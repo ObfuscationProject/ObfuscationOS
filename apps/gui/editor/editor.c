@@ -550,6 +550,7 @@ enum operation
     DRAG,
     SAVE,
     CLOSE,
+    LOGOUT,
     CANCELLED
 };
 
@@ -602,9 +603,9 @@ static void submit(editor* ed, struct editor_input op)
         ed->first_input = input;
     }
     ed->last_input = input;
-    if (op.operation == CLOSE && (ed->first_input != input || ed->ui.paste_target >= 0))
+    if ((op.operation == CLOSE || op.operation == LOGOUT) && (ed->first_input != input || ed->ui.paste_target >= 0))
     {
-        ed->quit_after_save = 1;
+        ed->quit_after_save = op.operation;
         set_message(ed, "");
         update_status(ed);
     }
@@ -953,7 +954,7 @@ static void run_file(void* data)
 
 static void start_save(editor* ed);
 static void queue_save(editor* ed, uint64_t number);
-static void close_document(editor* ed, uint64_t confirmed);
+static void close_document(editor* ed, const struct editor_input* input);
 
 static void execute(editor* ed, const struct editor_input* input)
 {
@@ -999,7 +1000,8 @@ static void execute(editor* ed, const struct editor_input* input)
             queue_save(ed, input->number);
             break;
         case CLOSE:
-            close_document(ed, input->number);
+        case LOGOUT:
+            close_document(ed, input);
             break;
         case CANCELLED:
             break;
@@ -1022,7 +1024,9 @@ static void apply_input(editor* ed)
             start_save(ed);
             continue;
         }
-        if (!ed->first_input || (ed->pending && !ed->path[0] && ed->first_input->operation != CLOSE)
+        if (!ed->first_input
+            || (ed->pending && !ed->path[0] && ed->first_input->operation != CLOSE
+                && ed->first_input->operation != LOGOUT)
             || ed->ui.paste_target >= 0 || (ed->queued.save && !ed->queued.data))
         {
             break;
@@ -1227,7 +1231,8 @@ static void saved(void* context, int start_error)
     }
     else if (!error)
     {
-        if (ed->quit_after_save && !ed->dirty && !ed->first_input && ed->ui.paste_target < 0)
+        if (ed->quit_after_save && (!ed->dirty || ed->quit_after_save == LOGOUT) && !ed->first_input
+            && ed->ui.paste_target < 0)
         {
             ed->quit = 1;
         }
@@ -1316,16 +1321,22 @@ int editor_saving(const editor* ed)
     return 0;
 }
 
-static void close_document(editor* ed, uint64_t confirmed)
+static void close_document(editor* ed, const struct editor_input* input)
 {
     if (editor_saving(ed))
     {
-        ed->quit_after_save = 1;
+        ed->quit_after_save = input->operation;
         set_message(ed, "");
         update_status(ed);
         return;
     }
     ed->quit_after_save = 0;
+    if (input->operation == LOGOUT)
+    {
+        ed->quit = !ed->refused[0] && !ed->write_error && !ed->first_input;
+        return;
+    }
+    unsigned confirmed = (unsigned)input->number;
     if (!ed->first_input
         && ((!ed->dirty && !ed->refused[0] && !ed->write_error)
             || (ed->quit_armed && confirmed && confirmed == ed->quit_warning)))
@@ -1350,6 +1361,11 @@ static void close_document(editor* ed, uint64_t confirmed)
 void editor_request_quit(editor* ed)
 {
     submit(ed, (struct editor_input){.operation = CLOSE});
+}
+
+void editor_logout(editor* ed)
+{
+    submit(ed, (struct editor_input){.operation = LOGOUT});
 }
 
 static void menu_action(gui_widget* widget, int index, void* user)
@@ -1465,7 +1481,7 @@ void editor_key(editor* ed, const gui_key* key)
     {
         for (struct editor_input* op = ed->first_input; op; op = op->next)
         {
-            if (op->operation == CLOSE)
+            if (op->operation == CLOSE || op->operation == LOGOUT)
             {
                 op->operation = CANCELLED;
             }

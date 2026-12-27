@@ -69,7 +69,12 @@ Ctrl+Shift+Q forces termination, which can lose the pending change and
 leave a temporary file. A failed write keeps the window open.
 
 Editor and Files also finish writes on SIGTERM, SIGHUP and SIGINT,
-including a queued save. The session can still kill a program after
+including a queued save. While the display remains available, a failed
+last write keeps the window open for retry, even after a second signal
+or foreground fallback. Ctrl+Shift+Q can force Files to quit after failure.
+After shutdown drains the writes, the last requested write determines
+exit status (0 for success, 1 for failure), even on display loss. Without
+a write the display loop supplies the status. The session can still kill a program after
 its logout grace period. If the display connection breaks, the program
 reports the wait and its PID on the console. Send SIGQUIT to that PID
 to force termination. There is no automatic deadline that discards work.

@@ -170,6 +170,16 @@ static void test_slow_io(gui_fontset* fonts)
     editor_free(&app.ed);
 }
 
+enum shutdown_case
+{
+    DISCONNECT,
+    LOGOUT_OK,
+    FAILED_LAST,
+    FAILED_FIRST,
+    FAILED_FOREGROUND,
+    FAILED_DRAIN
+};
+
 static int logout;
 
 gui_window* test_open(const char* title, const char* id, int w, int h, const gui_window_handlers* handlers, void* user)
@@ -185,6 +195,11 @@ static int gated_write(void* context, const char* path, const char* data, size_t
 {
     char byte;
     assert(read(gate[0], &byte, 1) == 1);
+    if ((length == 2 && (logout == FAILED_LAST || logout == FAILED_DRAIN))
+        || (length == 1 && (logout == FAILED_FIRST || logout == FAILED_FOREGROUND)))
+    {
+        return ENOSPC;
+    }
     return real_save(context, path, data, length);
 }
 
@@ -203,23 +218,43 @@ int test_run(gui_window* window)
     gui_key down;
     gui_key_translate(30, 0, 1, &down);
     key(app, &down);
+    if (logout == FAILED_FOREGROUND)
+    {
+        refuse_watch = 1;
+        assert(write(gate[1], "x", 1) == 1);
+        editor_save(&app->ed);
+        raise(SIGINT);
+        dispatch(app, signal_fd);
+        assert(app->ed.write_error == ENOSPC && !exits && !app->ed.pending);
+        return 0;
+    }
     editor_save(&app->ed);
     key(app, &down);
     editor_save(&app->ed);
     key(app, &down);
-    if (logout)
+    if (logout != DISCONNECT && logout != FAILED_DRAIN)
     {
         raise(SIGTERM);
         dispatch(app, signal_fd);
         assert(!exits && strstr(app->ed.status->text, "Waiting"));
     }
     assert(write(gate[1], "xx", 2) == 2);
-    if (logout)
+    if (logout != DISCONNECT && logout != FAILED_DRAIN)
     {
         dispatch(app, watched);
         assert(!exits);
         dispatch(app, watched);
-        assert(exits);
+        if (logout == FAILED_LAST)
+        {
+            assert(!exits && app->ed.dirty && app->ed.write_error == ENOSPC);
+            raise(SIGHUP);
+            dispatch(app, signal_fd);
+            assert(!exits);
+        }
+        else
+        {
+            assert(exits && !app->ed.write_error);
+        }
         return 0;
     }
     errno = EPIPE;
@@ -228,7 +263,7 @@ int test_run(gui_window* window)
 
 static void test_shutdown(char* fonts)
 {
-    for (logout = 0; logout <= 1; ++logout)
+    for (logout = 0; logout <= FAILED_DRAIN; ++logout)
     {
         char path[] = "shutdown-XXXXXX";
         int fd = mkstemp(path);
@@ -245,12 +280,13 @@ static void test_shutdown(char* fonts)
             _exit(editor_main(4, args));
         }
         int status;
-        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == !logout);
+        int failed = logout == FAILED_LAST || logout == FAILED_FOREGROUND || logout == FAILED_DRAIN;
+        assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == failed);
         char* data;
         size_t length;
         assert(!gui_read_file(path, 16, &data, &length));
         unlink(path);
-        assert(length == 2 && !strcmp(data, "aa"));
+        assert(!strcmp(data, logout == FAILED_FOREGROUND ? "" : failed ? "a" : "aa"));
         free(data);
     }
 }

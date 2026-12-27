@@ -51,7 +51,6 @@ struct app
     int drawn_focus;
     files_app files;
     gui_file_job job;
-    int ending;
     gui_window* window;
     const char *editor, *font_dir;
     unsigned events, drawn_events;
@@ -213,7 +212,7 @@ static void after_event(struct app* app)
 {
     if (app->files.quit)
     {
-        gui_window_quit(app->window, 0);
+        gui_window_quit(app->window, app->files.write_error != 0);
     }
     else if (app->files.ui.dirty)
     {
@@ -291,26 +290,12 @@ static void ready(void* user, int fd, short events)
     struct app* app = user;
     if (gui_file_exit_requested(fd))
     {
-        if (files_writing(&app->files))
-        {
-            app->ending = 1;
-            close_request(app);
-        }
-        else
-        {
-            gui_window_quit(app->window, 0);
-        }
+        close_request(app);
         return;
     }
     if (gui_file_finished(&app->job, fd, events))
     {
-        int ending = app->ending && app->files.quit_after_write;
         gui_io_complete(app->files.io.queue, app->job.work);
-        if (ending && !files_writing(&app->files))
-        {
-            gui_window_quit(app->window, 0);
-            return;
-        }
         after_event(app);
     }
 }
@@ -331,10 +316,6 @@ static void key(void* user, const gui_key* key_event)
         key_event->pressed
     );
     files_key(&app->files, key_event);
-    if (!app->files.quit_after_write)
-    {
-        app->ending = 0;
-    }
     after_event(app);
 }
 
@@ -596,6 +577,10 @@ int main(int argc, char** argv)
     {
         app.files.quit_after_write = 1;
         gui_file_drain(&app.job, app.files.io.queue, "OK_FILES");
+    }
+    if (app.files.write_requested)
+    {
+        status = app.files.write_error != 0;
     }
     gui_file_stop(&app.job);
     gui_window_close(app.window);
