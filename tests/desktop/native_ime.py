@@ -54,9 +54,9 @@ def main():
         if result.returncode != 1 or b"unavailable" not in result.stderr:
             raise AssertionError("an engine without a window role must fail closed")
 
-        client = ["lib/gui/textinput_native.c"]
+        client = ["lib/gui/textinput_native.c", "lib/gui/textinput_popup.c", "lib/gui/canvas.c"]
         wraps = ["-Wl,--wrap=ti_" + name for name in ("socket", "peer", "now", "exchange")]
-        run(build("client", ["tests/desktop/native_ime_client.c", *client, *engine], "-DOK_GUI_NATIVE", *wraps))
+        run(build("client", ["tests/desktop/native_ime_client.c", *client, *engine], "-DOK_GUI_NATIVE", "-Wl,--wrap=ioctl", *wraps))
 
 
 if __name__ == "__main__":

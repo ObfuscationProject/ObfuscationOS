@@ -1,5 +1,7 @@
 /* The client owns both the physical key and the uncommitted spelling. */
+#include <ok/uapi/input.h>
 #include "textinput.h"
+#include "textinput_popup.h"
 #include "textinput_protocol.h"
 
 #include <poll.h>
@@ -24,6 +26,7 @@ struct gui_text_input
     int64_t retry;
     char raw[TI_LETTERS + 1];
     size_t used;
+    struct ti_popup popup;
     uint8_t consumed[768 / 8];
 };
 
@@ -65,6 +68,7 @@ static void deliver(struct gui_text_input* input, const char* commit, const char
 
 static void retire(struct gui_text_input* input)
 {
+    ti_popup_close(&input->popup, input->windows);
     if (input->socket >= 0)
     {
         close(input->socket);
@@ -126,6 +130,18 @@ void gui_text_input_sync(struct gui_text_input* input)
         /* There are no unsolicited edits, even after a reconnect. */
         gui_text_input_finish(input);
     }
+    else if (input->popup.window)
+    {
+        ti_popup_show(
+            &input->popup,
+            input->windows,
+            input->engine,
+            input->width,
+            input->height,
+            &state,
+            &input->popup.page
+        );
+    }
 }
 
 static int start(struct gui_text_input* input, unsigned local)
@@ -149,7 +165,6 @@ static int letter(char c)
 static int offer(struct gui_text_input* input, const gui_key* key)
 {
     gui_text_state state;
-    gui_text_input_sync(input);
     if (!active(input, &state))
     {
         return 0;
@@ -207,6 +222,14 @@ static int offer(struct gui_text_input* input, const gui_key* key)
     if (composing || reply.commit[0] || reply.preedit[0])
     {
         deliver(input, reply.commit, reply.preedit);
+        if (active(input, &state) && state.field == input->local && current(input))
+        {
+            ti_popup_show(&input->popup, input->windows, input->engine, input->width, input->height, &state, &reply);
+        }
+        else
+        {
+            gui_text_input_finish(input);
+        }
     }
     return (int)reply.taken;
 }
@@ -225,6 +248,7 @@ int gui_text_input_key(struct gui_text_input* input, const gui_key* key)
         *byte &= (uint8_t)~mask;
         return taken;
     }
+    gui_text_input_sync(input);
     int taken = offer(input, key);
     if (key->pressed == 1)
     {
@@ -240,6 +264,42 @@ int gui_text_input_event(struct gui_text_input* input, const struct ok_window_ev
         gui_text_input_finish(input);
         memset(input->consumed, 0, sizeof(input->consumed));
         input->focused = event->type == OK_WINDOW_EVENT_SYNC_LOST && event->window == input->window;
+    }
+    else if (event->window && event->window == input->popup.window)
+    {
+        if (event->type == OK_WINDOW_EVENT_DISMISSED || event->type == OK_WINDOW_EVENT_CLOSE)
+        {
+            gui_text_input_finish(input);
+            return 1;
+        }
+        gui_text_input_sync(input);
+        if (event->window != input->popup.window)
+        {
+            return 1;
+        }
+        uint32_t code = 0;
+        if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[0] == OK_INPUT_BTN_LEFT && event->values[1]
+            && event->values[2] >= OK_THEME_BORDER_WINDOW
+            && event->values[2] < input->popup.width - OK_THEME_BORDER_WINDOW
+            && event->values[3] >= OK_THEME_BORDER_WINDOW)
+        {
+            unsigned row = (unsigned)(event->values[3] - OK_THEME_BORDER_WINDOW) / (unsigned)input->popup.step;
+            if (row < input->popup.page.rows)
+            {
+                code = 2 + row; /* evdev 1 through 7 */
+            }
+        }
+        else if (event->type == OK_WINDOW_EVENT_WHEEL && event->values[0])
+        {
+            code = event->values[0] > 0 ? 104 : 109;
+        }
+        if (code)
+        {
+            gui_key key;
+            gui_key_translate(code, 0, 1, &key);
+            offer(input, &key);
+        }
+        return 1;
     }
     else if (event->window == input->window)
     {
@@ -266,6 +326,7 @@ void gui_text_input_free(struct gui_text_input* input)
     if (input)
     {
         retire(input);
+        gui_fontset_close(input->popup.fonts);
         free(input);
     }
 }

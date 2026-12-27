@@ -5,7 +5,9 @@
 #include <unistd.h>
 
 #include <assert.h>
+#include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 enum fault
@@ -26,15 +28,106 @@ static unsigned connects, requests;
 static int64_t now = 100;
 static enum fault fault;
 
+static int program, refuse, presentations;
+static uint32_t next_window = 50;
+static struct ok_window_create popup;
+static int caret_x = 42, caret_y = 70;
+
+int __wrap_ioctl(int fd, unsigned long operation, ...)
+{
+    assert(fd == program);
+    va_list args;
+    va_start(args, operation);
+    int result = 0;
+    switch (operation)
+    {
+        case OK_WINDOW_IOC_CREATE_WINDOW:
+        {
+            struct ok_window_create* create = va_arg(args, struct ok_window_create*);
+            assert(!popup.window && create->kind == OK_WINDOW_KIND_POPUP && create->parent == 5);
+            create->window = ++next_window;
+            popup = *create;
+            break;
+        }
+        case OK_WINDOW_IOC_CREATE_BUFFER:
+        {
+            struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
+            assert(b->window == popup.window && b->format == OK_WINDOW_FORMAT_XRGB8888);
+            assert(b->width == popup.width && b->height == popup.height);
+            b->pitch = b->width * 4 + 16;
+            b->buffer = 42;
+            b->length = b->pitch * b->height;
+            b->offset = 4096;
+            assert(b->length + b->offset <= 1024 * 1024);
+            result = refuse ? -1 : 0;
+            break;
+        }
+        case OK_WINDOW_IOC_PRESENT:
+        {
+            struct ok_window_present* p = va_arg(args, struct ok_window_present*);
+            assert(p->window == popup.window && p->buffer == 42 && !p->damage_count);
+            uint32_t pixel;
+            assert(pread(program, &pixel, sizeof(pixel), 4096) == sizeof(pixel) && pixel == OK_THEME_INK);
+            ++presentations;
+            break;
+        }
+        case OK_WINDOW_IOC_DESTROY_WINDOW:
+            assert(popup.window && va_arg(args, unsigned long) == popup.window);
+            popup.window = 0;
+            break;
+        default:
+            assert(0);
+    }
+    va_end(args);
+    return result;
+}
+
+/* Fixed metrics. Use the toolkit's real canvas over the mapped picture. */
+gui_fontset* gui_open_ui_fonts(const char* path, int size)
+{
+    assert(!path && size > 0);
+    return (gui_fontset*)&popup;
+}
+
+void gui_fontset_close(gui_fontset* fonts)
+{
+    assert(fonts == (gui_fontset*)&popup);
+}
+
+int gui_fontset_line_height(const gui_fontset* fonts)
+{
+    (void)fonts;
+    return 20;
+}
+
+int gui_fontset_ascent(const gui_fontset* fonts)
+{
+    (void)fonts;
+    return 16;
+}
+
+int gui_text_width(gui_fontset* fonts, const char* text, size_t n)
+{
+    (void)fonts;
+    assert(text && n);
+    return (int)n * 8;
+}
+
+int gui_draw_text(gui_canvas* canvas, gui_fontset* fonts, int x, int y, const char* text, size_t n, uint32_t rgb)
+{
+    gui_fill(canvas, x, y, 1, 1, rgb);
+    return gui_text_width(fonts, text, n);
+}
+
 uint64_t ti_begin(int fd, uint32_t window)
 {
-    assert(fd == 10 && window == 5);
+    assert(fd == program && window == 5);
     return absent || locked ? 0 : (field = ++generation);
 }
 
 void ti_end(int fd, uint32_t window, uint64_t old)
 {
-    assert(fd == 10 && window == 5);
+    assert(fd == program && window == 5);
     if (old == field)
     {
         field = 0;
@@ -44,7 +137,7 @@ void ti_end(int fd, uint32_t window, uint64_t old)
 int ti_current(int fd, uint32_t window, uint64_t id, pid_t peer)
 {
     return !locked && !absent && window == 5 && id && field == id
-           && ((fd == 10 && peer == 80) || (fd == 11 && peer == 90));
+           && ((fd == program && peer == 80) || (fd == -2 && peer == 90));
 }
 
 int64_t __wrap_ti_now(void)
@@ -123,8 +216,8 @@ static int state(void* user, gui_text_state* s)
     s->field = selected;
     s->text = docs[selected].text;
     s->mark = s->caret = s->length = strlen(s->text);
-    s->x = 42;
-    s->y = 70;
+    s->x = caret_x;
+    s->y = caret_y;
     s->height = 19;
     return 1;
 }
@@ -252,6 +345,32 @@ static void exercise(void)
     assert(!strcmp(docs[1].text, "nnnn") && gui_text_input_fd(input) < 0);
 }
 
+static void candidates(void)
+{
+    switch_to(0);
+    docs[0].text[0] = 0;
+    refuse = 1;
+    press(49, 0);
+    assert(!popup.window && !strcmp(docs[0].preedit, "n"));
+    refuse = 0;
+    press(23, 0);
+    assert(presentations && popup.window && popup.x == 42 && popup.y == 89);
+    unsigned old = popup.window;
+    gui_text_input_sync(input);
+    assert(popup.window == old);
+    caret_x = 635;
+    caret_y = 470;
+    gui_text_input_sync(input);
+    assert(popup.window != old && popup.x + (int)popup.width == 640 && popup.y + (int)popup.height == 470);
+    struct ok_window_event click = {.window = old, .type = OK_WINDOW_EVENT_BUTTON, .values = {0x110, 1, 23, 9}};
+    assert(!gui_text_input_event(input, &click) && !docs[0].text[0]);
+    click.window = popup.window;
+    assert(gui_text_input_event(input, &click) && !popup.window && !strcmp(docs[0].text, "你"));
+    press(49, 0);
+    struct ok_window_event dismiss = {.window = popup.window, .type = OK_WINDOW_EVENT_DISMISSED};
+    assert(gui_text_input_event(input, &dismiss) && !popup.window && !strcmp(docs[0].text, "你n"));
+}
+
 static uint32_t random_state;
 
 static unsigned draw(unsigned n)
@@ -360,6 +479,7 @@ static void model(ime_learn* learn)
                 now += draw(1400);
                 gui_text_input_sync(input);
             }
+            assert(!popup.window || (docs[selected].preedit[0] && field && !locked && !secret));
             for (unsigned index = 0; index < 3; ++index)
             {
                 struct document* doc = &docs[index];
@@ -385,14 +505,21 @@ static void model(ime_learn* learn)
 int main(void)
 {
     ime_learn learn;
-    service.windows = 11;
+    service.windows = -2;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/picture.XXXXXX", getenv("XDG_RUNTIME_DIR"));
+    program = mkstemp(path);
+    assert(program >= 0 && !unlink(path) && !ftruncate(program, 1024 * 1024));
     assert(!ime_learn_init(&learn) && !ime_engine_init(&service.engine, &dictionary, &learn));
     input = gui_text_input_new(state, edit, docs);
     assert(input);
-    gui_text_input_attach(input, 10, 5, 640, 480);
+    gui_text_input_attach(input, program, 5, 640, 480);
     exercise();
+    candidates();
     model(&learn);
     gui_text_input_free(input);
+    assert(!popup.window);
+    close(program);
     if (engine >= 0)
     {
         close(engine);

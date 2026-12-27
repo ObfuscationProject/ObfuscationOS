@@ -155,3 +155,23 @@ explicit conversions after each of 32,000 actions, including focus changes,
 passwords, lock, engine restarts and missing requests and replies. This
 checks keys delivered to lib/gui. The kernel can drop input before delivery
 on queue overflow. SYNC_LOST ends the composition and press history.
+
+## Candidate popup
+
+The program draws the numbered page received with an edit, using its own
+fonts. It creates an ordinary OK_WINDOW_KIND_POPUP on the parent's fd,
+positions it below the caret or above near the parent's bottom, and limits
+its origin to the content area. Placement uses parent coordinates. ABI 102
+does not give programs global screen bounds. Each new page or position gets
+a new window number, one mapped XRGB picture and one PRESENT. Destroying
+the popup retires its picture. Failure leaves keyboard selection usable.
+
+Feed events for the popup to the text input too. A left press selects a
+numbered row and the wheel changes page. Ignore events for old window
+numbers. No key is sent to the application for a popup click. Dismissal
+finishes the spelling. No popup survives the activation in lib/gui.
+
+The hosted test supplies fixed font metrics and a window service model
+with a padded pitch and a real shared mapping. It checks placement,
+presentation, obsolete clicks, selection, dismissal and allocation failure.
+Verify actual focus, stacking, clipping, pixels and lock in the guest.
