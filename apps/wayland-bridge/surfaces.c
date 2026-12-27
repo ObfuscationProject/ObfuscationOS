@@ -629,6 +629,43 @@ static int callbacks(struct comp_surface* surface, struct wl_list* move_to)
     return any;
 }
 
+static unsigned pages(unsigned width, unsigned height)
+{
+    unsigned data = (width * height + 1023) / 1024;
+    return data + (data + 511) / 512;
+}
+
+/* At 64 MiB the PID has 2048 pages. Leave one replacement for the largest window. */
+int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, gui_rect size)
+{
+    unsigned total = pages(size.width, size.height), largest = total;
+    struct bridge_peer* peer;
+    wl_list_for_each(peer, &bridge->peers, link)
+    {
+        struct comp_surface* surface;
+        wl_list_for_each(surface, &peer->session.stack, stack_link)
+        {
+            struct picture* p = &surface->xdg->native.window->picture;
+            if (p == replacing)
+            {
+                continue;
+            }
+            unsigned charge = pages(p->native.displayed_width, p->native.displayed_height);
+            unsigned pending = pages(p->native.width, p->native.height);
+            if (pending > charge)
+            {
+                charge = pending;
+            }
+            total += charge;
+            if (charge > largest)
+            {
+                largest = charge;
+            }
+        }
+    }
+    return total + largest <= 2048;
+}
+
 static int reclaim(struct bridge* bridge)
 {
     struct bridge_peer* peer;
@@ -690,6 +727,28 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
                 box.height = root->xdg->positioner.height;
             }
         }
+        if ((box.width != picture->native.width || box.height != picture->native.height)
+            && !bridge_picture_room(peer->bridge, picture, box))
+        {
+            if (root->xdg->popup)
+            {
+                dismiss(root);
+                return 0;
+            }
+            if (!picture->native.displayed_width)
+            {
+                wl_client_post_no_memory(peer->client);
+                bridge_fail(peer);
+                break;
+            }
+            if (!window->refused_size)
+            {
+                window->refused_size = 1;
+                comp_xdg_request_size(root, picture->native.displayed_width, picture->native.displayed_height, 0);
+            }
+            continue;
+        }
+        window->refused_size = 0;
         picture_place(picture, box);
         if (!picture->native.pending.count && callbacks(root, NULL))
         {

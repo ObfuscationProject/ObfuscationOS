@@ -1304,6 +1304,9 @@ static void admission(void)
     picture_damage(picture, (gui_rect){0, 0, 1, 1});
     bridge_dispatch(&bridge, 0);
     event(OK_WINDOW_EVENT_BUFFER_RELEASED, picture->native.window, 0, old, 0, 0, 0);
+    assert(bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
+    assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 1024}));
+    assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 990}));
     pressure = 1;
     reclaimed = 0;
     struct wl_display* b = fill(64, 0);

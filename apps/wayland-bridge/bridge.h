@@ -90,7 +90,7 @@ struct bridge_window
     struct picture picture;
     struct comp_surface* root;
     struct wl_list presenting, hits;
-    int accepted_x, accepted_y;
+    int accepted_x, accepted_y, refused_size;
     struct ok_window_set attributes;
 };
 
@@ -117,6 +117,7 @@ int bridge_read(int fd, uint32_t mask, void* data);
 int bridge_dispatch(struct bridge* bridge, int timeout);
 void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event);
 void bridge_fail(struct bridge_peer* peer);
+int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, gui_rect size);
 int bridge_paint(struct bridge_peer* peer, uint32_t now);
 
 #endif
