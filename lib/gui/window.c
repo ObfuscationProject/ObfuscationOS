@@ -256,10 +256,11 @@ static void keyboard_key(
     gui_clip_serial(window->clip, serial);
     gui_key translated;
     gui_key_translate(key, window->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
-    gui_repeat_key(&window->repeat, &translated, gui_now_ms());
+    gui_repeat_input(&window->repeat, window->handlers.widgets, &translated, gui_now_ms());
     if (window->handlers.key)
     {
         window->handlers.key(window->user, &translated);
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
     }
 }
 
@@ -379,6 +380,7 @@ static void pointer_button(
     if (window->handlers.pointer_button)
     {
         window->handlers.pointer_button(window->user, window->pointer_x, window->pointer_y, button, pressed);
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
     }
 }
 
@@ -769,11 +771,13 @@ int gui_window_run(gui_window* window)
         {
             return 1;
         }
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
         gui_key repeated;
         if (!window->quit && gui_pace_answered(&window->pace)
             && gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &repeated) && window->handlers.key)
         {
             window->handlers.key(window->user, &repeated);
+            gui_repeat_sync(&window->repeat, window->handlers.widgets);
         }
         if (!window->quit)
         {

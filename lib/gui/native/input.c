@@ -170,13 +170,7 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             gui_key key;
             window->mods = window->focused ? modifiers(event->modifiers) : 0;
             gui_key_translate(value[0], window->mods, value[1], &key);
-            gui_repeat_key(&window->repeat, &key, gui_now_ms());
-            gui_ui* ui = window->handlers.widgets;
-            if (ui && window->repeat.held && window->repeat.code == key.code)
-            {
-                window->repeat_field = ui->text_field;
-                window->repeat_menu = ui->menu_open;
-            }
+            gui_repeat_input(&window->repeat, window->handlers.widgets, &key, gui_now_ms());
             native_key(window, &key);
             gui_wipe(&key, sizeof(key));
             break;

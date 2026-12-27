@@ -41,8 +41,6 @@ struct gui_window
     int focused;
     uint32_t press, mods;
     gui_repeat repeat;
-    unsigned repeat_field;
-    int repeat_menu;
     struct gui_text_input* input;
     int x, y, clicks, click_x, click_y;
     uint32_t click_time, click_button, buttons;

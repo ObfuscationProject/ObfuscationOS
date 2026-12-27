@@ -400,16 +400,22 @@ extern "C"
     uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
 
     /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    typedef struct gui_ui gui_ui;
+
     typedef struct gui_repeat
     {
         int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
         int held;
         uint32_t code;
         uint64_t due;
+        unsigned field;
+        int menu;
     } gui_repeat;
 
     void gui_repeat_configure(gui_repeat* repeat, int rate, int delay);
     void gui_repeat_key(gui_repeat* repeat, const gui_key* key, uint64_t now);
+    void gui_repeat_input(gui_repeat* repeat, const gui_ui* ui, const gui_key* key, uint64_t now);
+    void gui_repeat_sync(gui_repeat* repeat, const gui_ui* ui);
     void gui_repeat_stop(gui_repeat* repeat);
     /* The wait for the next repetition, -1: none. */
     int gui_repeat_timeout(const gui_repeat* repeat, uint64_t now);
@@ -510,7 +516,6 @@ extern "C"
     };
 
     typedef struct gui_widget gui_widget;
-    typedef struct gui_ui gui_ui;
 
     typedef void (*gui_action)(gui_widget* widget, int index, void* user);
 

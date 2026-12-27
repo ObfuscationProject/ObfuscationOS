@@ -385,7 +385,12 @@ static void keyboard_key(
     gui_shell* shell = data;
     gui_key translated;
     gui_key_translate(key, shell->mods, state == WL_KEYBOARD_KEY_STATE_PRESSED, &translated);
-    gui_repeat_key(&shell->repeat, &translated, gui_now_ms());
+    gui_repeat_input(
+        &shell->repeat,
+        shell->key_focus ? shell->key_focus->handlers.widgets : NULL,
+        &translated,
+        gui_now_ms()
+    );
     send_key(shell, &translated);
     gui_wipe(&translated, sizeof(translated)); /* it may be a password's */
 }
@@ -954,6 +959,7 @@ int gui_shell_run(gui_shell* shell)
         {
             return 1;
         }
+        gui_repeat_sync(&shell->repeat, shell->key_focus ? shell->key_focus->handlers.widgets : NULL);
         gui_key repeated;
         if (!shell->quit && gui_pace_answered(&shell->pace)
             && gui_repeat_fire(&shell->repeat, shell->mods, gui_now_ms(), &repeated))

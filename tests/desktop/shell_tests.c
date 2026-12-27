@@ -157,6 +157,17 @@ static void test_repeat(void)
     CHECK(gui_repeat_timeout(&repeat, 2950) == -1);
     gui_repeat_key(&repeat, &enter, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
+    gui_ui ui = {.menu_open = 1, .text_field = 1};
+    gui_key back = press(14, 0);
+    gui_repeat_input(&repeat, &ui, &back, 3000);
+    CHECK(repeat.held);
+    ui.menu_open = -1;
+    gui_repeat_sync(&repeat, &ui);
+    CHECK(!gui_repeat_fire(&repeat, 0, 3400, &out));
+    gui_repeat_input(&repeat, &ui, &back, 3500);
+    ++ui.text_field;
+    gui_repeat_sync(&repeat, &ui);
+    CHECK(!gui_repeat_fire(&repeat, 0, 3900, &out));
     gui_repeat_key(&repeat, &ctrl_a, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
 }

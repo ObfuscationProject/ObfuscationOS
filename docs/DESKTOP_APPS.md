@@ -78,6 +78,8 @@ activating anything. Clearing a visible press repaints the control. Ending
 a drag with the same selection needs no frame. Keyboard activation and
 confirmation require a fresh press. Text and navigation can repeat, but
 adding Ctrl or Alt to a held character cannot turn it into a shortcut.
+Both backends stop repeat when the original menu or text field changes,
+including when a pointer press dismisses a menu.
 
 ## Selection and clipboard
 

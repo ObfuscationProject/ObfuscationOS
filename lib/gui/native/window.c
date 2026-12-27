@@ -91,11 +91,7 @@ static int configure(gui_window* window, const struct ok_window_event* event)
 
 static void sync_input(gui_window* window)
 {
-    gui_ui* ui = window->handlers.widgets;
-    if (ui && window->repeat.held && (ui->text_field != window->repeat_field || ui->menu_open != window->repeat_menu))
-    {
-        gui_repeat_stop(&window->repeat);
-    }
+    gui_repeat_sync(&window->repeat, window->handlers.widgets);
     if (window->input)
     {
         gui_text_input_sync(window->input);
@@ -748,6 +744,7 @@ static int run(gui_window* window)
             for (gui_window* target = window; target && !window->quit;
                  target = target == window ? window->popups : target->sibling)
             {
+                gui_repeat_sync(&target->repeat, target->handlers.widgets);
                 if (!target->closing && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
                 {
                     native_key(target, &key);
