@@ -11,12 +11,15 @@ import re
 from pathlib import Path
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock, patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "scripts"))
+sys.path.insert(0, str(ROOT / "tests/tools"))
 import build_desktop  # noqa: E402
 import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
@@ -158,12 +161,72 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(list(build_desktop.RUNTIME), ["mips64"])
 
 
+class BackendTests(unittest.TestCase):
+    def test_native_has_no_wayland_inputs(self):
+        builder = Mock()
+        builder.objects.side_effect = lambda group, sources, flags: sources
+        builder.archive.side_effect = lambda name, objects: name
+        trees = {name: Path(name) for name in ("freetype", "harfbuzz")}
+        result = build_desktop.build_all(builder, trees, Path("generated"), [], False, arch="mips64", sdk=Path("sdk"))
+        self.assertEqual(set(result["programs"]), {"wlterm", "wlfiles", "wledit", "wlsettings", "wllogs"})
+        self.assertEqual(set(result["libraries"]),
+                         {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a"})
+        objects = {call.args[0]: call.args[1:] for call in builder.objects.call_args_list}
+        sources, flags = objects["okgui-window"]
+        self.assertEqual(sources, build_desktop.GUI_NATIVE)
+        self.assertIn("-Isdk/include", flags)
+        self.assertIn("-DOK_GUI_SERVER_FRAME", objects["terminal"][1])
+        self.assertNotIn("ime", objects)
+        self.assertNotIn("desktop", objects)
+        for call in builder.link.call_args_list:
+            self.assertNotIn("libwayland-client.a", call.args[2])
+            self.assertIn("libokgui-runtime.a", call.args[2])
+
+    def test_explicit_inputs(self):
+        args = SimpleNamespace(backend="wayland", scanner=None, kernel_sdk=None)
+        with self.assertRaisesRegex(ValueError, "--scanner"):
+            build_desktop.backend_inputs(args)
+        args.backend = "native"
+        with self.assertRaisesRegex(ValueError, "--kernel-sdk"):
+            build_desktop.backend_inputs(args)
+
+    def test_native_sdk(self):
+        import test_kernel_sdk
+        fixture = test_kernel_sdk.KernelSdkTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        args = SimpleNamespace(backend="native", kernel_sdk=fixture.sdk, arch="x86_64", mode="debug")
+        with self.assertRaisesRegex(ValueError, "hashed window"):
+            build_desktop.backend_inputs(args)
+        name = build_desktop.WINDOW_HEADER
+        header = fixture.sdk / name
+        header.write_text("window")
+        fixture.manifest["files"][name] = build_desktop.wl.digest(header)
+        fixture.save()
+        compiler = Path("gcc")
+        identity = [fixture.manifest["triple"], fixture.manifest["compiler"]["version"]]
+        with patch("subprocess.check_output", side_effect=identity):
+            scanner, sdk, inputs = build_desktop.backend_inputs(args, compiler)
+        self.assertIsNone(scanner)
+        self.assertEqual(sdk, fixture.sdk.resolve())
+        self.assertEqual(inputs["kernel_sdk_manifest_sha256"], build_desktop.wl.digest(sdk / "manifest.json"))
+        with patch("subprocess.check_output", side_effect=[identity[0], "0.0"]), self.assertRaisesRegex(ValueError, "compiler"):
+            build_desktop.backend_inputs(args, compiler)
+        with patch.object(args, "arch", "arm32"), self.assertRaisesRegex(ValueError, "arch mismatch"):
+            build_desktop.backend_inputs(args, compiler)
+        with patch.object(args, "mode", "release"), self.assertRaisesRegex(ValueError, "mode mismatch"):
+            build_desktop.backend_inputs(args, compiler)
+        header.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            build_desktop.backend_inputs(args)
+
+
 class AdmissionTests(unittest.TestCase):
     def build(self, directory: Path, **changes) -> tuple[Path, str]:
         stage = directory / "stage/bin"
         stage.mkdir(parents=True)
         files = {}
-        for program in build_desktop.PROGRAMS:
+        for program in changes.get("programs", build_desktop.PROGRAMS):
             data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
             (stage / program).write_bytes(data)
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
@@ -184,6 +247,17 @@ class AdmissionTests(unittest.TestCase):
             (build / "stage/bin/wlterm").write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
+
+    def test_native_is_separate_from_the_wayland_image(self):
+        with tempfile.TemporaryDirectory() as directory:
+            programs = list(build_desktop.NATIVE_PROGRAMS)
+            build, digest = self.build(Path(directory), backend="native", programs=programs)
+            with self.assertRaisesRegex(ValueError, "backend mismatch"):
+                build_desktop.admit(build, digest, "x86_64")
+            self.assertEqual(build_desktop.admit(build, digest, "x86_64", "debug", "native")["programs"], programs)
+            (build / "stage/bin/wlsettings").write_bytes(b"changed")
+            with self.assertRaisesRegex(ValueError, "artifact mismatch"):
+                build_desktop.admit(build, digest, "x86_64", "debug", "native")
 
     def test_admit_refuses_a_failed_build(self):
         with tempfile.TemporaryDirectory() as directory:

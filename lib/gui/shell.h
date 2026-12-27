@@ -2,7 +2,8 @@
  * okgui's shell client (shell.c): the surfaces of the greeter and the desktop
  * on ok_shell_v1 (protocols/ok-shell-v1.xml). One connection carries any
  * number of layer surfaces, the task list, watched descriptors and a timer.
- * Applications use the window in gui.h instead.
+ * Applications use the window in gui.h instead. The native v1 backend
+ * returns ENOTSUP from gui_shell_open and gui_layer_open (no shell role).
  */
 #ifndef OK_GUI_SHELL_H
 #define OK_GUI_SHELL_H

@@ -1,0 +1,132 @@
+/* Direct text input: the service routes evdev keys. It has no field or edit records yet. */
+#include "window.h"
+
+#include <stdlib.h>
+
+#define BTN_LEFT 0x110u
+
+static uint32_t modifiers(uint32_t mask)
+{
+    return (mask & OK_WINDOW_MODIFIER_SHIFT ? GUI_MOD_SHIFT : 0)
+           | (mask & OK_WINDOW_MODIFIER_CONTROL ? GUI_MOD_CTRL : 0)
+           | (mask & (OK_WINDOW_MODIFIER_ALT | OK_WINDOW_MODIFIER_ALT_GR) ? GUI_MOD_ALT : 0)
+           | (mask & OK_WINDOW_MODIFIER_CAPS_LOCK ? GUI_MOD_CAPS : 0);
+}
+
+static void focus(gui_window* window, int focused, uint32_t mods)
+{
+    int changed = focused != window->focused;
+    window->focused = focused;
+    window->mods = focused ? mods : 0;
+    window->press = 0;
+    window->clicks = 0;
+    gui_repeat_stop(&window->repeat);
+    window->cancelled += window->pastes;
+    window->pastes = 0;
+
+    /* End drags even when overflow discarded the physical release. */
+    for (unsigned i = 0; i < 8 && !window->quit; ++i)
+    {
+        if ((window->buttons & (1u << i)) && window->handlers.pointer_button)
+        {
+            window->handlers.pointer_button(window->user, window->x, window->y, BTN_LEFT + i, 0);
+        }
+    }
+    window->buttons = 0;
+    if (changed && window->handlers.focus && !window->quit)
+    {
+        window->handlers.focus(window->user, focused);
+    }
+}
+
+static void button(gui_window* window, const struct ok_window_event* event)
+{
+    uint32_t code = event->values[0];
+    if (code < BTN_LEFT || code >= BTN_LEFT + 8)
+    {
+        return;
+    }
+    uint32_t bit = 1u << (code - BTN_LEFT);
+    window->x = event->values[2];
+    window->y = event->values[3];
+    int pressed = event->values[1];
+    if (pressed)
+    {
+        window->press = event->serial;
+        window->buttons |= bit;
+        int again = window->clicks && window->clicks < 3 && code == window->click_button
+                    && event->milliseconds - window->click_time <= 400
+                    && llabs((long long)window->x - window->click_x) <= 4
+                    && llabs((long long)window->y - window->click_y) <= 4;
+        window->clicks = again ? window->clicks + 1 : 1;
+        window->click_time = event->milliseconds;
+        window->click_button = code;
+        window->click_x = window->x;
+        window->click_y = window->y;
+        pressed = window->clicks;
+    }
+    else if (window->buttons & bit)
+    {
+        window->buttons &= ~bit;
+    }
+    else
+    {
+        return; /* Already released on focus loss. */
+    }
+    if (window->handlers.pointer_button)
+    {
+        window->handlers.pointer_button(window->user, window->x, window->y, code, pressed);
+    }
+}
+
+void native_input(gui_window* window, const struct ok_window_event* event)
+{
+    const int32_t* value = event->values;
+    switch (event->type)
+    {
+        case OK_WINDOW_EVENT_SYNC_LOST:
+            focus(window, event->window == window->number, modifiers(event->modifiers));
+            break;
+        case OK_WINDOW_EVENT_FOCUS:
+            focus(window, value[0] != 0, modifiers(event->modifiers));
+            break;
+        case OK_WINDOW_EVENT_KEY:
+        {
+            if (value[1] && !window->focused)
+            {
+                break;
+            }
+            if (value[1])
+            {
+                window->press = event->serial;
+            }
+            gui_key key;
+            window->mods = window->focused ? modifiers(event->modifiers) : 0;
+            gui_key_translate(value[0], window->mods, value[1], &key);
+            gui_repeat_key(&window->repeat, &key, gui_now_ms());
+            if (window->handlers.key)
+            {
+                window->handlers.key(window->user, &key);
+            }
+            break;
+        }
+        case OK_WINDOW_EVENT_BUTTON:
+            button(window, event);
+            break;
+        case OK_WINDOW_EVENT_POINTER:
+            window->x = value[0];
+            window->y = value[1];
+            if ((value[2] || window->buttons) && window->handlers.pointer_motion)
+            {
+                window->handlers.pointer_motion(window->user, window->x, window->y);
+            }
+            break;
+        case OK_WINDOW_EVENT_WHEEL:
+            if (value[0] && window->handlers.wheel)
+            {
+                /* The service counts up; widgets count down. */
+                window->handlers.wheel(window->user, value[2], value[3], -value[0]);
+            }
+            break;
+    }
+}

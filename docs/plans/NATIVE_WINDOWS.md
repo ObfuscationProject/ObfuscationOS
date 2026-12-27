@@ -1,7 +1,7 @@
 # Native windows
 
-Status: accepted by the project owner on 2026-12-22. No code yet. Decision:
-[0011](../decisions/0011-native-window-protocol.md).
+Accepted by the project owner on 2026-12-22. Steps 1–3 and the program side
+of step 4 are implemented. See decision [0011](../decisions/0011-native-window-protocol.md).
 
 ## Goal
 
@@ -228,8 +228,11 @@ until step 5 passes; an image has one or the other, never both stacking orders.
 3. **Compositor.** The native scene, frames and damage; restart without losing
    windows. (Built: module ABI 102, UAPI 0.22.0,
    [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).)
-4. **lib/gui.** The native backend, chosen at build time; then the desktop, the
-   greeter and the input method.
+4. **lib/gui.** The [native program backend](../DESKTOP_APPS.md#native-programs)
+   builds the terminal, files, editor, settings and logs with
+   `xmake desktop-build --backend=native --kernel-sdk=SDK`. The desktop panel,
+   greeter and input method remain. The role and request tables above describe
+   the goal. Version 1 has manager, compositor and program roles only.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
    login, network, Chinese input, task manager, lock, log out, shut down).
    libwayland leaves the base image.
@@ -242,8 +245,11 @@ Steps 1 to 3 raise the module ABI and the public UAPI version.
 
 - Text around the caret for the input method: through the kernel in bounded
   records, or over a socket between `lib/gui` and the engine with the kernel's
-  field number. The second keeps text out of the kernel and is preferred;
-  step 4 decides.
+  field number. Bounded records let the service check focus and route edits
+  together but carry text through the kernel. A socket keeps text out of the
+  service but needs peer authentication and a way to invalidate the field on
+  focus change, lock and disconnect. Neither transport is selected. Password
+  fields must stay private with either one.
 - More than one display, scale factors, touch and drag and drop are not in the
   first version. The records leave room for an output number and a scale.
 - What the kernel gains in code must be measured after step 2, together with the

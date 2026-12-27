@@ -36,6 +36,9 @@ tests and the reference renderer with the host compilers
              frame of the three programs, and the learned words over a
              restart, damaged ones included.
 
+With --backend native --kernel-sdk DIR instead of --scanner, build the five
+native clients and run native_tests.c against its stand-in for /dev/windows.
+
 With --sanitize everything is built with ASan and UBSan. No guest and no
 kernel code run here; the guest gate is scripts/test_desktop_apps.py.
 """
@@ -1012,12 +1015,19 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--archives", type=Path, required=True)
     parser.add_argument("--fonts", type=Path, required=True)
-    parser.add_argument("--scanner", type=Path, required=True)
+    parser.add_argument("--backend", choices=("wayland", "native"), default="wayland")
+    parser.add_argument("--kernel-sdk", type=Path)
+    parser.add_argument("--scanner", type=Path)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--sanitize", action="store_true")
     args = parser.parse_args()
+    native = args.backend == "native"
+    if native and not args.kernel_sdk:
+        parser.error("the native backend requires --kernel-sdk")
+    if not native and not args.scanner:
+        parser.error("the Wayland backend requires --scanner")
     out = args.output.resolve()
     if out.exists():
         raise SystemExit(f"output exists: {out}")
@@ -1026,10 +1036,17 @@ def main() -> int:
     result: dict = {"scope": "model (hosted; no guest)", "sanitize": args.sanitize, "results": {}}
     status = 0
     sanitize = ["--sanitize"] if args.sanitize else []
+    backend = ["--backend", "native", "--kernel-sdk", str(args.kernel_sdk)] if native else ["--scanner", str(args.scanner)]
     try:
-        run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", "--scanner", str(args.scanner),
+        run([sys.executable, "-B", str(ROOT / "tools/build_desktop.py"), "host", *backend,
              "--archives", str(args.archives), "--fonts", str(args.fonts), "--cc", args.cc, "--cxx", args.cxx,
              "--out", str(out / "build"), *sanitize], log)
+        if native:
+            run([str(out / "build/stage/bin/native_tests")], log, timeout=60)
+            result.update(status="passed", results={"native": "passed"})
+            (out / "result.json").write_text(json.dumps(result, indent=2) + "\n")
+            print("PASS scope=model native desktop clients and window service")
+            return 0
         run([sys.executable, "-B", str(ROOT / "tools/build_compositor.py"), "host", "--scanner", str(args.scanner),
              "--archives", str(args.archives), "--cc", args.cc, "--out", str(out / "compositor"), *sanitize], log)
         build = out / "build"

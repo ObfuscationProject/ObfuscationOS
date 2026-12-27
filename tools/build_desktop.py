@@ -11,7 +11,8 @@ and the subset font set they use.
 
   build_desktop.py build --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                          [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
-                         --scanner DIR --archives DIR --fonts DIR --fonts-manifest-sha256 HEX
+                         [--backend wayland --scanner DIR | --backend native --kernel-sdk DIR]
+                         --archives DIR --fonts DIR --fonts-manifest-sha256 HEX
                          --out NEW_DIR
       Cross-build static musl libraries (libfreetype.a, libharfbuzz.a,
       libwayland-client.a, libokgui.a) and the static Linux-personality
@@ -23,11 +24,15 @@ and the subset font set they use.
       executes target code; manifest.json records inputs, commands and hashes
       and `admit` rechecks it.
 
-  build_desktop.py host --scanner DIR --archives DIR --fonts DIR [--cc CC] [--cxx CXX]
+  build_desktop.py host [--backend wayland --scanner DIR | --backend native --kernel-sdk DIR]
+                        --archives DIR --fonts DIR [--cc CC] [--cxx CXX]
                         [--sanitize] --out NEW_DIR
       The same sources with the host compilers for the hosted model tests
       (tests/desktop/run_host_tests.py): the libraries, wlterm and wledit, the
       unit tests and the reference renderer (tests/desktop).
+
+The native backend builds the five program clients without Wayland, shell or
+input method. Its host build links the window service model (native_tests).
 
 Archives are admitted by the SHA-256 pins in ports/{freetype,harfbuzz,
 noto-sans,noto-sans-mono-cjk,wayland,wayland-protocols,unihan,jieba}/port.json;
@@ -53,12 +58,13 @@ import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
 
 SCHEMA = 1
-LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
+TEXT_PORTS = ("freetype", "harfbuzz")
+LIB_PORTS = TEXT_PORTS + ("wayland", "wayland-protocols")
 FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
-PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
-            "wlime")
+NATIVE_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings")
+PROGRAMS = NATIVE_PROGRAMS + ("wltasks", "desktop-settings", "wlgreeter", "wldesktop", "wlime")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
@@ -70,6 +76,9 @@ GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "tex
                                              "fileio.c", "names.c", "chrome.c", "shape.c", "icons.c", "wallpaper.c",
                                              "secret.c", "repeat.c", "preedit.c")]
 GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "textinput.c", "clipboard.c", "shell.c", "shm.c", "pace.c")]
+GUI_NATIVE = [ROOT / "lib/gui/native" / name for name in ("window.c", "pictures.c", "input.c", "clipboard.c", "shell.c")]
+NATIVE_TEST = ROOT / "tests/desktop/native_tests.c"
+WINDOW_HEADER = "include/ok/uapi/window.h"
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
 TERMINAL_MAIN = ROOT / "apps/gui/terminal/main.c"
 EDITOR_CORE = [ROOT / "apps/gui/editor/editor.c"]
@@ -167,17 +176,20 @@ def record(port: dict) -> dict:
             "license": port["license"]}
 
 
-def prepare(archives: Path, work: Path, log) -> dict:
+def prepare(archives: Path, work: Path, log, native: bool = False) -> dict:
     found = descriptors()
     trees, records = {}, {}
-    for name in LIB_PORTS:
+    for name in (TEXT_PORTS if native else LIB_PORTS):
         port = found[name]
         trees[name] = wl.extract(admit_file(archives, port), port, work / "src")
         records[name] = record(port) | {"patches": wl.apply_patches(trees[name], port, log)}
     return {"trees": trees, "records": records}
 
 
-def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
+def generate(scanner: Path | None, trees: dict, generated: Path, run) -> None:
+    if scanner is None:
+        freetype_sources.config(trees["freetype"], generated)
+        return
     generated.mkdir(parents=True)
     wayland, protocols = trees["wayland"], trees["wayland-protocols"]
     core = wayland / "protocol/wayland.xml"
@@ -202,27 +214,34 @@ def generate(scanner: Path, trees: dict, generated: Path, run) -> None:
 
 
 def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: list[str], host: bool,
-              sanitize: bool = False, arch: str | None = None) -> dict:
-    wayland, freetype, harfbuzz = trees["wayland"], trees["freetype"], trees["harfbuzz"]
-    winc = ["-I" + str(generated), "-I" + str(wayland / "src"), "-I" + str(wayland)]
+              sanitize: bool = False, arch: str | None = None, sdk: Path | None = None) -> dict:
+    freetype, harfbuzz = trees["freetype"], trees["harfbuzz"]
+    winc = []
+    libraries = {}
+    if sdk is None:
+        wayland = trees["wayland"]
+        winc = ["-I" + str(generated), "-I" + str(wayland / "src"), "-I" + str(wayland)]
+        libraries["libwayland-client.a"] = builder.archive("libwayland-client.a", builder.objects(
+            "wayland-client", [wayland / s for s in wl.WAYLAND_CLIENT + wl.WAYLAND_PRIVATE + wl.WAYLAND_UTIL] +
+            [generated / "wayland-protocol.c"], wl.WAYLAND_CFLAGS + winc))
     ftinc = ["-I" + str(generated), "-I" + str(freetype / "include")]
     hbinc = ["-I" + str(harfbuzz / "src")]
-    wflags = wl.WAYLAND_CFLAGS + winc
-    libraries = {
-        "libwayland-client.a": builder.archive("libwayland-client.a", builder.objects(
-            "wayland-client", [wayland / s for s in wl.WAYLAND_CLIENT + wl.WAYLAND_PRIVATE + wl.WAYLAND_UTIL] +
-            [generated / "wayland-protocol.c"], wflags)),
+    libraries.update({
         "libfreetype.a": builder.archive("libfreetype.a", builder.objects(
             "freetype", [freetype / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + ftinc)),
         "libharfbuzz.a": builder.archive("libharfbuzz.a", builder.objects(
             "harfbuzz", [harfbuzz / s for s in HARFBUZZ], HB_CXXFLAGS + cxx_includes + hbinc)),
-    }
+    })
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
     core = builder.objects("okgui", GUI, gui_flags)
-    window = builder.objects("okgui-window", [*GUI_WAYLAND, generated / "xdg-shell-protocol.c",
-                                              generated / "ok-shell-v1-protocol.c",
-                                              *[generated / f"{stem}-protocol.c" for stem in wl.INPUT_PROTOCOL_STEMS]],
-                             gui_flags)
+    if sdk is not None:
+        gui_flags = gui_flags + ["-I" + str(sdk / "include"), "-DOK_GUI_SERVER_FRAME"]
+        window = builder.objects("okgui-window", GUI_NATIVE, gui_flags)
+    else:
+        window = builder.objects("okgui-window", [*GUI_WAYLAND, generated / "xdg-shell-protocol.c",
+                                                  generated / "ok-shell-v1-protocol.c",
+                                                  *[generated / f"{stem}-protocol.c" for stem in wl.INPUT_PROTOCOL_STEMS]],
+                                 gui_flags)
     libraries["libokgui.a"] = builder.archive("libokgui.a", core + window)
     app_flags = gui_flags + ["-I" + str(ROOT / "apps/gui" / name) for name in ("terminal", "editor", "files", "logs", "settings", "taskmgr", "session",
                                                                          "greeter", "desktop", "ime")]
@@ -234,19 +253,24 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     logs_core = builder.objects("logs-core", LOGS_CORE, app_flags)
     files = builder.objects("files", [FILES_MAIN], app_flags)
     logs = builder.objects("logs", [LOGS_MAIN], app_flags)
-    settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
+    if sdk is None:
+        settings = builder.objects("settings", [SETTINGS_MAIN], app_flags)
     prefs_core = builder.objects("prefs-core", PREFS_CORE, app_flags)
     prefs = builder.objects("prefs", [PREFS_MAIN], app_flags)
-    tasks_core = builder.objects("tasks-core", TASKS_CORE, app_flags)
-    tasks = builder.objects("tasks", [TASKS_MAIN], app_flags)
-    session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
-    greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
-    greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
-    shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags)
-    desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client
-    ime_core = builder.objects("ime-core", IME_CORE, app_flags)
-    ime = builder.objects("ime", [IME_MAIN], app_flags)
-    toolkit = [libraries[name] for name in ("libokgui.a", "libwayland-client.a", "libharfbuzz.a", "libfreetype.a")]
+    if sdk is None:
+        tasks_core = builder.objects("tasks-core", TASKS_CORE, app_flags)
+        tasks = builder.objects("tasks", [TASKS_MAIN], app_flags)
+        session_client = builder.objects("session-client", SESSION_CLIENT, app_flags)
+        greeter_core = builder.objects("greeter-core", GREETER_CORE, app_flags) + session_client
+        greeter = builder.objects("greeter", [GREETER_MAIN], app_flags)
+        shell_core = builder.objects("desktop-core", SHELL_CORE, app_flags)
+        desktop = builder.objects("desktop", SHELL_MAIN, app_flags) + session_client
+        ime_core = builder.objects("ime-core", IME_CORE, app_flags)
+        ime = builder.objects("ime", [IME_MAIN], app_flags)
+    toolkit = [libraries["libokgui.a"]]
+    if sdk is None:
+        toolkit.append(libraries["libwayland-client.a"])
+    toolkit += [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
     if RUNTIME.get(arch):
         libraries["libokgui-runtime.a"] = builder.archive("libokgui-runtime.a", builder.objects(
             "runtime", RUNTIME[arch], ["-std=c11", "-O2", "-fno-builtin", "-Wall", "-Werror"]))
@@ -258,12 +282,23 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         "wlfiles": builder.link("wlfiles", files + files_core, toolkit, system),
         "wllogs": builder.link("wllogs", logs + logs_core, toolkit, system),
         "wlsettings": builder.link("wlsettings", prefs + prefs_core, toolkit, system),
+    }
+    if sdk is not None:
+        if host:
+            test = builder.objects("native-tests", [NATIVE_TEST], app_flags)
+            wraps = ("open", "close", "read", "ioctl", "mmap", "munmap", "poll", "clock_gettime",
+                     "__read_chk", "__poll_chk")
+            programs["native_tests"] = builder.link("native_tests", test, toolkit,
+                                                    [f"-Wl,--wrap={name}" for name in wraps] + system)
+        return {"libraries": libraries, "programs": programs}
+
+    programs.update({
         "wltasks": builder.link("wltasks", tasks + tasks_core, toolkit, system),
         "desktop-settings": builder.link("desktop-settings", settings, toolkit, system),
         "wlgreeter": builder.link("wlgreeter", greeter + greeter_core, toolkit, system),
         "wldesktop": builder.link("wldesktop", desktop + shell_core, toolkit, system),
         "wlime": builder.link("wlime", ime + ime_core, toolkit, system),
-    }
+    })
     if host:
         # Hosted model tests: no Wayland, the same toolkit and app cores.
         headless = [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
@@ -295,7 +330,16 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
     return ["-isystem", str(CXX_SHIM), "-isystem", str(root), "-isystem", str(bits)]
 
 
-def source_hashes() -> dict:
+def source_hashes(native: bool = False) -> dict:
+    if native:
+        files = [*GUI, *GUI_NATIVE, ROOT / "lib/gui/native/window.h", NATIVE_TEST, *TERMINAL_CORE, TERMINAL_MAIN,
+                 *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN, *LOGS_CORE, LOGS_MAIN, *PREFS_CORE, PREFS_MAIN,
+                 *[h for h in HEADERS if h.parent.name in ("gui", "terminal", "editor", "files", "logs", "settings")
+                   and h.name not in ("wayland.h", "textinput.h", "clipboard.h")],
+                 NAMES, *sorted(SAMPLES.iterdir()), *sorted(CXX_SHIM.iterdir()), *RUNTIME["mips64"],
+                 Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
+                 ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "port.json" for name in TEXT_PORTS + FONT_PORTS]]
+        return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}
     files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *sorted(ENTRIES.iterdir()), NAMES, *HEADERS, FONTSUBSET,
@@ -396,7 +440,7 @@ def check_components(stage: Path) -> None:
             raise ValueError(f"staged name longer than {COMPONENT_LIMIT} bytes: {path.relative_to(stage)}")
 
 
-def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict:
+def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path, native: bool = False) -> dict:
     """Fills stage/share; returns what the pinyin dictionary was made of."""
     share = out / "stage/share"
     shutil.copytree(fonts_dir / "share", share)
@@ -409,6 +453,9 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
     shutil.copytree(SAMPLES, share / "desktop-apps")
     (share / "okgui").mkdir()
     shutil.copyfile(NAMES, share / "okgui/names.tsv")
+    if native:
+        check_components(out / "stage")
+        return {}
     shutil.copytree(ENTRIES, share / "applications")
     data, summary = pinyin_dict.build(archives)
     (share / "okgui/pinyin.dat").write_bytes(data)
@@ -422,6 +469,29 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
 
 
 # ---- target build -------------------------------------------------------------
+
+def backend_inputs(args, compiler: Path | None = None) -> tuple[Path | None, Path | None, dict]:
+    if args.backend == "wayland":
+        if not args.scanner:
+            raise ValueError("the Wayland backend requires --scanner")
+        scanner = wl.admit_scanner(args.scanner)
+        return scanner, None, {"scanner_sha256": wl.digest(scanner)}
+    if not args.kernel_sdk:
+        raise ValueError("the native backend requires --kernel-sdk")
+    sdk = args.kernel_sdk.resolve()
+    import kernel_sdk
+    if compiler is None:
+        # Hosted tests take the same UAPI from any validated profile.
+        profile = json.loads((sdk / "manifest.json").read_text())
+        arch, mode = profile.get("arch"), profile.get("mode")
+    else:
+        arch, mode = args.arch, args.mode
+    manifest = kernel_sdk.validate_sdk(sdk, arch, mode, compiler)
+    if WINDOW_HEADER not in manifest["files"]:
+        raise ValueError("kernel SDK lacks a hashed window service interface")
+    return None, sdk, {"backend": "native", "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
+                       "kernel_sdk_abi": manifest["abi_version"], "window_header_sha256": manifest["files"][WINDOW_HEADER]}
+
 
 def command_build(args) -> int:
     import ports
@@ -447,7 +517,8 @@ def command_build(args) -> int:
         supplements = [str(archive)]
         softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": wl.digest(archive),
                   "profile": runtime["profile"]}
-    scanner = wl.admit_scanner(args.scanner)
+    scanner, sdk, inputs = backend_inputs(args, Path(toolchain["compiler"]))
+    programs = NATIVE_PROGRAMS if sdk else PROGRAMS
     fonts = admit_fonts(args.fonts, args.fonts_manifest_sha256)
     out = wl.new_output(args.out)
     validate_build_path(out)
@@ -456,11 +527,11 @@ def command_build(args) -> int:
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
     manifest = {"schema_version": SCHEMA, "name": "desktop-apps", "architecture": args.arch, "mode": args.mode,
-                "programs": list(PROGRAMS), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
+                "programs": list(programs), "musl_manifest_sha256": wl.digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
-                "compiler_runtime_supplement": softfp, "scanner_sha256": wl.digest(scanner),
+                "compiler_runtime_supplement": softfp, **inputs,
                 "fonts_manifest_sha256": wl.digest(args.fonts.resolve() / "manifest.json"),
-                "fonts": fonts["fonts"], "sources": source_hashes(),
+                "fonts": fonts["fonts"], "sources": source_hashes(bool(sdk)),
                 "driver_sha256": wl.digest(ROOT / "tools/musl_cc.py"),
                 "linker_script_sha256": wl.digest(ports.LINKER_SCRIPT),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
@@ -468,14 +539,19 @@ def command_build(args) -> int:
                 "files": {}, "elf": {}, "libraries": {}}
     try:
         with (out / "build.log").open("w") as log:
-            prepared = prepare(args.archives.resolve(), out / "work", log)
+            prepared = prepare(args.archives.resolve(), out / "work", log, bool(sdk))
             manifest["ports"] = prepared["records"]
             builder = wl.Builder(driver, ar, out, log, args.mode == "debug", host=False,
                                  readelf=str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-readelf"))
+            if sdk and args.arch == "arm32":
+                builder.common = ["-fno-short-enums"]
+                builder.link_common = ["-Wl,--no-enum-size-warning"]
             generate(scanner, prepared["trees"], out / "generated", builder.run)
             result = build_all(builder, prepared["trees"], out / "generated",
-                               cxx_include_dirs(toolchain, frontend, profile["abi_flags"]), host=False, arch=args.arch)
-            manifest["pinyin"] = stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve())
+                               cxx_include_dirs(toolchain, frontend, profile["abi_flags"]), host=False, arch=args.arch, sdk=sdk)
+            dictionary = stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve(), bool(sdk))
+            if not sdk:
+                manifest["pinyin"] = dictionary
             manifest["commands"] = builder.commands
             for name, path in result["libraries"].items():
                 manifest["libraries"][f"lib/{name}"] = wl.digest(path)
@@ -492,11 +568,12 @@ def command_build(args) -> int:
     finally:
         (out / "manifest.json").write_text(json.dumps(manifest, indent=2, default=str) + "\n")
     shutil.rmtree(out / "work")
-    print(f"[desktop] {args.arch}/{args.mode}: built {', '.join(PROGRAMS)}; manifest {wl.digest(out / 'manifest.json')}")
+    print(f"[desktop] {args.arch}/{args.mode}: built {', '.join(programs)}; manifest {wl.digest(out / 'manifest.json')}")
     return 0
 
 
-def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | None = None) -> dict:
+def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | None = None,
+          backend: str = "wayland") -> dict:
     """Recheck a cross build: manifest pin (when given), profile, status and every staged file."""
     build_dir = build_dir.resolve()
     path = build_dir / "manifest.json"
@@ -509,7 +586,10 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("desktop-apps build profile differs from the image profile")
     if manifest.get("status") != "built-not-executed" or manifest.get("personality", {}).get("elf_osabi") != 3:
         raise ValueError("desktop-apps build is not a completed Linux-personality build")
-    if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
+    if backend not in ("wayland", "native") or manifest.get("backend", "wayland") != backend:
+        raise ValueError("desktop-apps backend mismatch")
+    programs = NATIVE_PROGRAMS if backend == "native" else PROGRAMS
+    if sorted(manifest.get("programs", [])) != sorted(programs):
         raise ValueError("desktop-apps build lacks a program")
     files = manifest.get("files", {})
     for name, expected in files.items():
@@ -517,7 +597,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         if not name.startswith("stage/") or not target.is_file() or target.is_symlink() or \
                 wl.digest(target) != expected:
             raise ValueError(f"desktop-apps artifact mismatch: {name}")
-    for program in PROGRAMS:
+    for program in programs:
         name = f"stage/bin/{program}"
         if name not in files:
             raise ValueError(f"desktop-apps build lacks {name}")
@@ -530,13 +610,13 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
 # ---- host build ---------------------------------------------------------------
 
 def command_host(args) -> int:
-    scanner = wl.admit_scanner(args.scanner)
+    scanner, sdk, inputs = backend_inputs(args)
     admit_fonts(args.fonts, None)
     out = wl.new_output(args.out)
     sanitize = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-sanitize-recover=undefined"] \
         if args.sanitize else []
     with (out / "build.log").open("w") as log:
-        prepared = prepare(args.archives.resolve(), out / "work", log)
+        prepared = prepare(args.archives.resolve(), out / "work", log, bool(sdk))
         builder = wl.Builder([args.cc, *sanitize], "ar", out, log, True, host=True)
         generate(scanner, prepared["trees"], out / "generated", builder.run)
         # One driver per language: the C++ objects need the C++ compiler; the
@@ -565,13 +645,15 @@ def command_host(args) -> int:
                 builder.cc = saved
 
         builder.link = link
-        result = build_all(builder, prepared["trees"], out / "generated", [], host=True, sanitize=args.sanitize)
-        stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve())
+        result = build_all(builder, prepared["trees"], out / "generated", [], host=True, sanitize=args.sanitize, sdk=sdk)
+        stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve(), bool(sdk))
     manifest = {"schema_version": SCHEMA, "name": "desktop-apps-host", "ports": prepared["records"],
-                "cc": args.cc, "cxx": args.cxx, "sanitize": bool(args.sanitize), "sources": source_hashes(),
+                "cc": args.cc, "cxx": args.cxx, "sanitize": bool(args.sanitize), "sources": source_hashes(bool(sdk)),
                 "fonts_manifest_sha256": wl.digest(args.fonts.resolve() / "manifest.json"),
                 "commands": builder.commands,
                 "programs": {name: str(path) for name, path in result["programs"].items()}}
+    if sdk:
+        manifest.update(inputs)
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     shutil.rmtree(out / "work")
     print(f"[desktop] host build in {out / 'stage/bin'}")
@@ -595,13 +677,15 @@ def main() -> int:
     build.add_argument("--ppc-clang", type=Path)
     build.add_argument("--softfp-build", type=Path)
     build.add_argument("--softfp-manifest-sha256")
-    build.add_argument("--scanner", type=Path, required=True)
     build.add_argument("--archives", type=Path, required=True)
     build.add_argument("--fonts", type=Path, required=True)
     build.add_argument("--fonts-manifest-sha256", required=True)
     build.add_argument("--out", type=Path, required=True)
     host = commands.add_parser("host")
-    host.add_argument("--scanner", type=Path, required=True)
+    for command in (build, host):
+        command.add_argument("--backend", choices=("wayland", "native"), default="wayland")
+        command.add_argument("--scanner", type=Path)
+        command.add_argument("--kernel-sdk", type=Path)
     host.add_argument("--archives", type=Path, required=True)
     host.add_argument("--fonts", type=Path, required=True)
     host.add_argument("--cc", default="cc")
