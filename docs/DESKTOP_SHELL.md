@@ -128,6 +128,9 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   every frame compared with `tests/desktop/shell_reference.c`, the
   compositor's screen compared at checkpoints, passwords searched for in every
   output. Its two scenarios are described in the file.
+- `tests/desktop/repaint_programs.py` (scope=model), run by the former: random
+  events, tasks, settings and replies of `sessiond`; each partial frame of both
+  programs equals a complete one.
 - `tests/tools/test_desktop_shell_tools.py`: entries, icons, glyph coverage of the
   Chinese strings, marker parsing.
 - `scripts/test_desktop_shell.py` (scope=hardware): the shipped image from

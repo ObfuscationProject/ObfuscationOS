@@ -2,7 +2,7 @@
 """Hosted model tests of the WT3.3 desktop applications (scope=model).
 
   run_host_tests.py --archives DIR --fonts DIR --scanner DIR --output NEW_DIR
-                    [--cc CC] [--cxx CXX] [--sanitize]
+                    [--cc CC] [--cxx CXX] [--sanitize] [--seeds N]
 
 Builds FreeType, HarfBuzz, libwayland-client, okgui, wlterm, wledit, the unit
 tests and the reference renderer with the host compilers
@@ -11,6 +11,8 @@ tests and the reference renderer with the host compilers
 
   unit       tests/desktop/unit_tests.c: UTF-8 and widths, the VT parser,
              keys, widgets, shaping with fallback, the editor core;
+  repaint    tests/desktop/repaint_programs.py: random events on every
+             program, each partial frame compared with a complete one;
   terminal   compositor -> wlterm -> the host's /bin/sh on a PTY, keys from
              the compositor's scripted input: `echo desk$((6*7))` prints
              desk42, `cat` of the CJK sample puts its ideographs in
@@ -57,6 +59,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import desktop_session as ds  # noqa: E402
+import repaint_programs  # noqa: E402
 
 MODE = (640, 480)
 
@@ -1024,6 +1027,7 @@ def main() -> int:
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--seeds", type=int, default=repaint_programs.SEEDS, help="of tests/desktop/repaint_programs.py")
     args = parser.parse_args()
     out = args.output.resolve()
     if out.exists():
@@ -1054,6 +1058,8 @@ def main() -> int:
         if unit.returncode != 0 or not counts:
             raise AssertionError("unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
+        result["results"]["repaint"] = repaint_programs.compare(build, tools["fonts"], out / "repaint",
+                                                                repaint_programs.APPLICATIONS, args.seeds)
         env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
                "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),

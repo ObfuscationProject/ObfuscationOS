@@ -2,7 +2,7 @@
 """Hosted model test of the greeter and the desktop shell (scope=model).
 
   run_shell_tests.py --desktop DIR --compositor DIR --fonts DIR --output NEW_DIR
-                     [--mode WxH]... [--locale zh|en]... [--shots DIR]
+                     [--mode WxH]... [--locale zh|en]... [--shots DIR] [--seeds N]
 
 DESKTOP and COMPOSITOR are outputs of `tools/build_desktop.py host` and
 `tools/build_compositor.py host` (either may be built with --sanitize). The
@@ -20,6 +20,9 @@ every program; login again; shutdown from the greeter.
 Scenario `restarts`: a greeter started as the lock screen, a killed greeter
 under a lock, no sessiond at first, a leader killed with SIGTERM while a
 program ignores it.
+
+Before them tests/desktop/repaint_programs.py compares partial frames of both
+programs with complete ones under random events (--seeds N: more of them).
 
 Every reported frame is redrawn by shell_reference and compared by digest;
 at checkpoints the compositor's screen must show the reference's pixels. The
@@ -49,6 +52,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import desktop_shell as shell  # noqa: E402
 import desktop_session as ds  # noqa: E402
+import repaint_programs  # noqa: E402
 
 PASSWORD, WRONG = "Seal-7 ink", "seal-7 ink"
 STARTED: list[subprocess.Popen] = []  # every process, to end them when a scenario fails
@@ -698,6 +702,7 @@ def main() -> int:
     parser.add_argument("--mode", action="append")
     parser.add_argument("--locale", action="append", choices=("zh", "en"))
     parser.add_argument("--shots", type=Path)
+    parser.add_argument("--seeds", type=int, default=repaint_programs.SEEDS, help="of tests/desktop/repaint_programs.py")
     args = parser.parse_args()
     for name in ("desktop", "compositor", "fonts", "output"):
         setattr(args, name, getattr(args, name).resolve())
@@ -715,6 +720,8 @@ def main() -> int:
     if unit.returncode:
         return 1
     results: dict = {"scope": "model", "unit": unit.stdout.strip()}
+    results["repaint"] = repaint_programs.compare(args.desktop, args.fonts, args.output / "repaint", repaint_programs.SHELL,
+                                                  args.seeds)
     for mode in args.mode or ["1024x768", "1280x800"]:
         for locale in args.locale or ["zh", "en"]:
             size = tuple(map(int, mode.split("x")))

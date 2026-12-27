@@ -59,6 +59,9 @@ FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 DICTIONARY_PORTS = ("unihan", "jieba")
 PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop",
             "wlime")
+# What the hosted repaint comparison stands in for (tests/desktop/repaint_driver.h).
+REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill", "fork", "execv", "read", "__read_chk", "write",
+                 "time", "sc_start", "sc_read", "sc_stop")
 # Layout features kept in the CJK subset: composition and positioning only
 # (no vertical, localized or alternate forms).
 FONT_FEATURES = {"noto-sans": None, "noto-sans-mono-cjk": "ccmp,kern,mark,mkmk"}
@@ -287,6 +290,17 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         shell_test = builder.objects("desktop-client", [ROOT / "tests/desktop/desktop_client_tests.c"], app_flags)
         programs["desktop_client_tests"] = builder.link(
             "desktop_client_tests", shell_test + shell_core + desktop[1:], toolkit, system)
+        # Every program but the input method, on a window that compares its
+        # partial frames with complete ones (tests/desktop/repaint_driver.h).
+        driver = builder.objects("repaint-tests", [ROOT / "tests/desktop/repaint_driver.c",
+                                                   ROOT / "tests/desktop/repaint_shell.c"], app_flags)
+        wraps = [f"-Wl,--wrap={name}" for name in REPAINT_WRAPS]
+        for name, objects in (("wlterm", terminal + terminal_core), ("wledit", editor + editor_core),
+                              ("wlfiles", files + files_core), ("wllogs", logs + logs_core),
+                              ("wlsettings", prefs + prefs_core), ("wltasks", tasks + tasks_core),
+                              ("wlgreeter", greeter + greeter_core), ("wldesktop", desktop + shell_core)):
+            programs[f"repaint_{name}"] = builder.link(f"repaint_{name}", driver + objects + core, headless,
+                                                       ["-lm", *wraps])
         save_test = builder.objects("ime-save", [ROOT / "tests/desktop/ime_save_tests.c"], app_flags)
         programs["ime_save_tests"] = builder.link("ime_save_tests", save_test + ime_core, toolkit, system)
         # The C++ runtime of the host is linked only where the host compiler

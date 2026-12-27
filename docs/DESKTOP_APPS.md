@@ -424,3 +424,11 @@ SIGKILL. It fails when the debug kernel's lock counters are not zero. With
 `--procps BUSYBOX` (a static BusyBox with `ps`, `top`, `free` and `pidof`,
 which the distribution's port does not select yet) those run on the kernel's
 `/proc` first.
+
+What a program damages is checked by comparison:
+`tests/desktop/repaint_programs.py` runs the shipped `main.c` of every program
+of the desktop but the input method on a window that receives random events
+and compares each partial frame with a complete one. The hosted runners run a
+fixed set of seeds and take `--seeds N` for more; after a change of a
+program's damage, run some hundreds of that program (the script's header has
+the command).
