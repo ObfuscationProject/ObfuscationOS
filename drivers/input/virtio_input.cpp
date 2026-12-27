@@ -55,19 +55,13 @@ public:
         {
             return Status::busy("Virtio input still claimed");
         }
-        if (!discovered_)
-        {
-            if (auto status = vio::discover(transport_, virtio_input_device, instance); !status)
-            {
-                return status;
-            }
-            discovered_ = true;
-        }
-        claimed_ = true;
-        if (auto status = queue_.allocate(context); !status)
+        auto status =
+            queue_.claim(context, transport_, [&] { return vio::discover(transport_, virtio_input_device, instance); });
+        if (!status)
         {
             return status;
         }
+        discovered_ = claimed_ = true;
         capabilities_ = used_ = 0;
         if (auto status = vio::negotiate(transport_); !status)
         {
@@ -214,24 +208,23 @@ public:
             ready_ = false;
         }
         // Removal can wait for a bottom half that needs the queue lock.
-        Status result{};
         if (interrupt_bound_)
         {
-            result = interrupt::unbind_input_irq(irq_);
-            if (result)
+            if (auto status = interrupt::unbind_input_irq(irq_); !status)
             {
-                interrupt_bound_ = false;
+                return status;
             }
+            interrupt_bound_ = false;
         }
         if (claimed_)
         {
             if (auto status = vio::reset_device(transport_); !status)
             {
-                return result ? status : result;
+                return status;
             }
             claimed_ = false;
         }
-        return result;
+        return {};
     }
 
     Status reset()
@@ -240,12 +233,12 @@ public:
         {
             return status;
         }
-        if (auto status = os::drivers::pci::rollback_probe(transport_); !status)
+        if (auto status = queue_.restore(transport_); !status)
         {
-            return status.status();
+            return status;
         }
         discovered_ = false;
-        return queue_.release();
+        return {};
     }
 
 private:

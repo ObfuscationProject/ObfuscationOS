@@ -157,6 +157,10 @@ Status VirtioNetDevice::start()
     }
     if (auto status = transport.discover(); !status)
     {
+        if (pci::pending(transport))
+        {
+            retired_ = true;
+        }
         return status;
     }
     owner = this;
@@ -245,6 +249,8 @@ Status VirtioNetDevice::stop()
     }
     // The ordered reset acknowledgement closes the last DMA race with preflight.
     const auto completion = inspect_transmit();
+    // A partial restore may already have disabled decoding. Never touch MMIO again.
+    owner = nullptr;
     const auto restored = pci::rollback_probe(transport);
     if (!restored)
     {
@@ -258,7 +264,6 @@ Status VirtioNetDevice::stop()
     rx = {};
     tx = {};
     received.reset();
-    owner = nullptr;
     retired_ = false;
     return completion;
 }

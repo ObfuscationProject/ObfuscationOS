@@ -14,7 +14,9 @@ using namespace os::drivers::virtio;
 namespace ok::arch
 {
 std::array<u32, 64> registers{};
-bool ignore_mask{};
+bool ignore_mask{}, refuse_disable{}, huge{};
+u16 refuse_bar{};
+u32 refuse_value{};
 
 u32 pci_config_read(PciFunction f, u16 offset)
 {
@@ -26,7 +28,7 @@ u32 pci_config_read(PciFunction f, u16 offset)
     const auto value = registers.at(offset / 4);
     if (offset >= 16 && offset < 40 && value == ~u32{})
     {
-        return offset == 16 ? 0xfffff004 : offset == 20 ? ~u32{} : 0;
+        return offset == 16 ? (huge ? 4u : 0xfffff004u) : offset == 20 ? ~u32{} : 0;
     }
     return value;
 }
@@ -34,12 +36,19 @@ u32 pci_config_read(PciFunction f, u16 offset)
 void pci_config_write(PciFunction f, u16 offset, u32 value)
 {
     assert(f.slot == 2 && !f.function && offset >= 16 && offset < 40 && !(registers[1] & 7));
-    registers.at(offset / 4) = value;
+    if (offset != refuse_bar || value != refuse_value)
+    {
+        registers.at(offset / 4) = value;
+    }
 }
 
 void pci_config_update(PciFunction f, u16 offset, u32 clear, u32 set)
 {
     assert(f.slot == 2 && !f.function && offset == 4 && !(set >> 16));
+    if (refuse_disable && clear == 7)
+    {
+        return;
+    }
     registers[1] = (registers[1] & ~clear) | (ignore_mask ? set & ~0x400u : set);
 }
 } // namespace ok::arch
@@ -73,6 +82,28 @@ void rollback()
         registers[cap + 3] = 64;
     }
     const auto original = registers;
+    using namespace ok::arch;
+    huge = true;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    huge = false;
+    refuse_disable = true;
+    assert(!pci.discover(0x1059, 0) && pci.pending_window());
+    refuse_disable = false;
+    assert(pci.restore_window() && registers == original);
+    refuse_bar = 20;
+    refuse_value = 0;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    refuse_bar = 16;
+    refuse_value = pci_driver_slot(2) + pci_driver_slot_size - 4096 + 4;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    refuse_bar = 0;
+    assert(pci.discover(0x1059, 0));
+    refuse_bar = 20;
+    refuse_value = original[5];
+    assert(!pci.restore_window() && pci.pending_window() && !(registers[1] & 7));
+    assert(!pci.discover(0x1059, 0));
+    refuse_bar = 0;
+    assert(pci.restore_window() && registers == original);
     ok::arch::ignore_mask = true;
     assert(!pci.discover(0x1059, 0) && registers == original);
     ok::arch::ignore_mask = false;
@@ -118,6 +149,14 @@ void configuration()
     assert(load());
     assert(!pci.configuration().load(0, values) && !pci.configuration().write8(0, 1));
     capability(0x68, 0x7c, 3, 72, 1);
+    // A reserved BAR, an I/O representation and a second supported capability.
+    space[0x34 / 4] = 0x90;
+    capability(0x90, 0xa4, 2, 0, 4);
+    space[0x94 / 4] = 7;
+    capability(0xa4, 0x40, 2, 0, 4);
+    space[0xa8 / 4] = 1;
+    assert(load() && pci.notify_ == base + 64);
+    space[0x34 / 4] = 0x40;
     capability(0x7c, 0, 4, 20, 12);
     assert(!load());
     capability(0x7c, 0, 4, 64, 4);

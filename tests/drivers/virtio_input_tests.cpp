@@ -112,10 +112,15 @@ namespace ok::interrupt
 InputIrq::Handler handler;
 InputIrq* binding;
 usize records_added{}, wakes{}, removals{};
+bool busy{};
 
 Status unbind_input_irq(InputIrq& irq)
 {
     assert(&irq == binding);
+    if (busy)
+    {
+        return Status::busy();
+    }
     ++removals;
     binding = nullptr;
     return {};
@@ -226,6 +231,12 @@ int main()
     }
     assert(input.poll(records) == 3);
     assert(!input.poll(records));
+    interrupt::busy = true;
+    assert(!input.reset() && interrupt::binding && charges && !vio::TestInput::stuck);
+    vio::TestInput::stuck = true;
+    interrupt::busy = false;
+    assert(!input.reset() && !interrupt::binding && charges);
+    vio::TestInput::stuck = false;
     assert(input.reset() && !charges);
     assert(input.initialize(context, 0) && input.activate());
     assert(input.poll(records) == 63);

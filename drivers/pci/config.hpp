@@ -204,11 +204,21 @@ private:
 };
 
 template <class Transport>
+bool pending(const Transport& transport)
+{
+    if constexpr (requires { transport.pending_window(); })
+    {
+        return transport.pending_window();
+    }
+    return false;
+}
+
+template <class Transport>
 ok::Result<bool> rollback_probe(Transport& transport)
 {
-    if constexpr (std::is_base_of_v<Configuration, Transport>)
+    if constexpr (requires { transport.restore_window(); })
     {
-        if (transport.pending_window())
+        if (pending(transport))
         {
             if (auto status = transport.restore_window(); !status)
             {

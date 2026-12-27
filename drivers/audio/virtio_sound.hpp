@@ -1,9 +1,8 @@
 #pragma once
 
 #include <ok/core/fixed.hpp>
+#include "../virtio/dma_queue.hpp"
 #include "virtio_sound_queue.hpp"
-
-#include <new>
 
 namespace os::drivers::sound
 {
@@ -39,7 +38,7 @@ public:
         }
         owner_ = context;
         using vio::discover;
-        if (auto status = discover(bus_, 25, 0); !status)
+        if (auto status = dma_.claim(context, bus_, [&] { return discover(bus_, 25, 0); }); !status)
         {
             if (status.code() == ok::StatusCode::not_found)
             {
@@ -48,7 +47,7 @@ public:
             }
             return status;
         }
-        claimed_ = mapped_ = true;
+        claimed_ = true;
         auto status = initialize();
         if (status)
         {
@@ -313,25 +312,7 @@ public:
             }
             claimed_ = false;
         }
-        if (mapped_)
-        {
-            if (auto status = bus_.restore_window(); !status)
-            {
-                return status;
-            }
-            mapped_ = false;
-        }
-        if (allocation_.cpu)
-        {
-            vio::barrier();
-            if (auto status = ok::native_module_dma_free_coherent(allocation_); !status)
-            {
-                return status;
-            }
-            allocation_ = {};
-            dma_ = nullptr;
-        }
-        return {};
+        return dma_.restore(bus_);
     }
 
 private:
@@ -364,16 +345,9 @@ private:
         }
         jacks_ = config[0];
         streams_ = config[1];
-        auto memory = ok::native_module_dma_allocate_coherent(owner_, sizeof(Buffers), ok::native_module_dma_mask(64));
-        if (!memory)
-        {
-            return memory.status();
-        }
-        allocation_ = memory.value();
-        dma_ = new (allocation_.cpu) Buffers;
         for (u16 i = 0; i < queues; ++i)
         {
-            if (auto status = queue_[i].setup(bus_, static_cast<Queue>(i), *dma_, allocation_.bus); !status)
+            if (auto status = queue_[i].setup(bus_, static_cast<Queue>(i), *dma_, dma_.address(&*dma_)); !status)
             {
                 return status;
             }
@@ -697,8 +671,7 @@ private:
 
     Bus bus_{};
     ok::NativeModuleContext owner_{};
-    ok::DmaCoherentBuffer allocation_{};
-    Buffers* dma_{};
+    vio::DmaQueue<Buffers> dma_{};
     SplitQueue queue_[queues]{};
     State state_{};
     u32 jacks_{}, streams_{}, stream_{};
@@ -720,7 +693,7 @@ private:
         },
         &ticks_
     };
-    bool claimed_{}, mapped_{}, missed_{};
+    bool claimed_{}, missed_{};
 };
 
 // The module owns the device even if attachment never runs.

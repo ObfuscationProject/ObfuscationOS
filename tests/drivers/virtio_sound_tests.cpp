@@ -55,6 +55,7 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
+    bool rollback_fault{};
     bool mapped{}, discovery_miss{}, refuse_shutdown{};
     ok::ModuleShutdown shutdown{};
     std::string_view activity{};
@@ -373,9 +374,18 @@ struct Bus
         }
     }
 
+    bool pending_window() const
+    {
+        return model.mapped;
+    }
+
     Status restore_window()
     {
-        assert(model.mapped && !model.status && !model.bound && model.resets >= 2);
+        if (model.rollback_fault)
+        {
+            return Status::fault();
+        }
+        assert(model.mapped && !model.status && !model.bound && (!model.resets || model.resets >= 2));
         model.mapped = false;
         return {};
     }
@@ -397,6 +407,10 @@ Status discover(Bus&, u32 id, usize instance)
 {
     assert(id == 25 && instance == 0);
     model.mapped = model.fault != Fault::absent;
+    if (model.rollback_fault)
+    {
+        return Status::fault();
+    }
     return model.fault == Fault::absent ? Status::not_found("absent") : Status{};
 }
 } // namespace
@@ -459,7 +473,7 @@ Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModule
 
 Status native_module_dma_free_coherent(const DmaCoherentBuffer& buffer)
 {
-    assert(model.charged && !model.bound && !model.status && model.resets >= 2 && !model.timer);
+    assert(model.charged && !model.bound && !model.status && (!model.resets || model.resets >= 2) && !model.timer);
     assert(buffer.cpu == storage && buffer.bus == bus_address);
     model.charged = false;
     return {};
@@ -598,6 +612,13 @@ void failures()
         assert(!device.load({}) && !model.charged && !model.events_posted && !model.controls);
         assert(model.setups == (phase < 12 ? 0 : 4));
     }
+    model.clear();
+    model.rollback_fault = true;
+    Device failed;
+    assert(!failed.load({}) && model.charged && model.mapped && !model.resets);
+    assert(!failed.reset() && !failed.load({}));
+    model.rollback_fault = false;
+    assert(failed.reset() && !model.mapped && !model.charged);
     for (auto fault :
          {Fault::absent,
           Fault::version,
@@ -624,7 +645,7 @@ void failures()
         Device device;
         assert(!device.load({}));
         assert(!model.mapped && !model.charged && !model.published && !model.bound);
-        assert(model.resets == (fault == Fault::absent ? 0 : 2));
+        assert(model.resets == ((fault == Fault::absent || fault == Fault::memory) ? 0 : 2));
         assert(model.discovery_miss == (fault == Fault::absent));
         if (fault == Fault::late)
         {
