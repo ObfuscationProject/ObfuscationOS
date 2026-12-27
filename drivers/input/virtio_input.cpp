@@ -60,6 +60,10 @@ public:
             return status;
         }
         claimed_ = true;
+        if (auto status = arch::initialize_clock(); !status)
+        {
+            return status;
+        }
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
@@ -153,13 +157,19 @@ public:
     {
         if (interrupt_bound_)
         {
-            static_cast<void>(interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this));
+            if (auto status = interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this); !status)
+            {
+                return status;
+            }
             interrupt_bound_ = false;
         }
         ready_ = false;
         if (claimed_)
         {
-            transport_.status(0);
+            if (auto status = vio::reset_device(transport_); !status)
+            {
+                return status;
+            }
         }
         claimed_ = false;
         return Status::success();
@@ -276,7 +286,7 @@ VirtioInput devices[max_devices]{
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
-Status init(NativeModuleContext& context)
+Status start(NativeModuleContext& context)
 {
     for (usize index = 0; index < max_devices; ++index)
     {
@@ -299,12 +309,6 @@ Status init(NativeModuleContext& context)
         }
         if (!status)
         {
-            // The loader withdraws what was published; stop every device
-            // before its queue memory is released.
-            for (usize started = 0; started <= index; ++started)
-            {
-                static_cast<void>(devices[started].reset());
-            }
             return status;
         }
         ++published;
@@ -312,17 +316,39 @@ Status init(NativeModuleContext& context)
     return Status::success();
 }
 
+Status stop()
+{
+    Status result{};
+    // One stalled reset must not leave the other queues running.
+    for (auto& device : devices)
+    {
+        if (auto status = device.reset(); !status)
+        {
+            result = status;
+        }
+    }
+    return result;
+}
+
+Status init(NativeModuleContext& context)
+{
+    return vio::start_module(context, [&] { return start(context); }, stop);
+}
+
 Status exit(NativeModuleContext& context)
 {
-    for (usize index = published; index > 0; --index)
+    if (auto status = stop(); !status)
     {
-        if (auto status = native_module_withdraw_device(context, names[index - 1]); !status)
+        return status;
+    }
+    while (published)
+    {
+        if (auto status = native_module_withdraw_device(context, names[published - 1]); !status)
         {
             return status;
         }
-        static_cast<void>(devices[index - 1].reset());
+        --published;
     }
-    published = 0;
     return Status::success();
 }
 } // namespace

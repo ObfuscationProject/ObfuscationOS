@@ -38,3 +38,8 @@ in `src/driver` never drove hardware and remain model coverage there.
 Ctrl+Alt+Backspace on any seat device is the kernel's rescue chord: it
 revokes the lease and gives the displays and the lent i8042 back to the
 rescue console.
+
+Virtio input resets every claimed device on failed startup, including a
+failure to publish a later input. Each reset waits for status zero. If any
+device fails to stop, the loader retains the module and all its queues.
+Exit refuses unload on an IRQ unbind or reset failure.
