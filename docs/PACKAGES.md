@@ -280,7 +280,8 @@ an old snapshot. Two rules follow.
   directories leading to them and to the commands.
 
 If `cur` itself is damaged, delete that link from the console and install the
-package again.
+package again. While a record is pending, point the link at one of the versions
+named in `/var/pkg/txn` instead and run `pkg recover`.
 
 A switch that fails before `cur` moves, for lack of space for example, is
 undone by the same command. Only a failed flush leaves its record for
