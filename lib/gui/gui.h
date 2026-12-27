@@ -744,6 +744,39 @@ extern "C"
 
     /* ---- files (fileio.c) ---------------------------------------------------- */
 
+    /* run owns the request until done, which runs on the window thread.
+     * The hosted model can run both halves immediately or replay completion. */
+    typedef struct gui_io_work
+    {
+        void (*run)(void* data);
+        void (*done)(void* data, int start_error);
+        void* data;
+    } gui_io_work;
+
+    typedef struct gui_io_queue
+    {
+        int (*submit)(void* context, gui_io_work work);
+        void* context;
+    } gui_io_queue;
+
+    static inline void gui_io_submit(gui_io_queue queue, gui_io_work work)
+    {
+        int error = 0;
+        if (queue.submit)
+        {
+            error = queue.submit(queue.context, work);
+            if (!error)
+            {
+                return;
+            }
+        }
+        else
+        {
+            work.run(work.data);
+        }
+        work.done(work.data, error);
+    }
+
     /* Read a regular file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);

@@ -28,6 +28,9 @@
  * or
  *   tasks WIDTH HEIGHT FONT_SIZE, language N (1: Chinese), sample HEX, op RESULT (kill), events and frames
  *
+ * With "async", file work waits for "complete", counted like input.
+ * A frame can precede the first file result.
+ *
  * Output: one line per frame, `frame N reference=0x... guest=0x... match`
  * (or `MISMATCH`), and for the terminal the rows of the last frame as
  * `row R HEX wide=...`. With PPM, the last frame is written there as a
@@ -325,8 +328,33 @@ struct replay
 {
     const struct line_list* script;
     size_t next_io;
+    gui_io_work pending;
     int failed;
 };
+
+static int defer(void* context, gui_io_work work)
+{
+    struct replay* replay = context;
+    if (replay->pending.run)
+    {
+        replay->failed = 1;
+        return EBUSY;
+    }
+    replay->pending = work;
+    return 0;
+}
+
+static gui_io_queue replay_queue(struct replay* replay)
+{
+    for (size_t i = 1; i < replay->script->count; ++i)
+    {
+        if (!strcmp(replay->script->lines[i], "async"))
+        {
+            return (gui_io_queue){.submit = defer, .context = replay};
+        }
+    }
+    return (gui_io_queue){0};
+}
 
 static int io_line(const char* line)
 {
@@ -515,6 +543,7 @@ struct target
     void* state;
     gui_ui* ui;
     editor* ed;
+    struct replay* replay;
     void (*key)(void* state, const gui_key* key);
     void (*button)(void* state, int x, int y, unsigned button, int pressed);
     void (*wheel)(void* state, int x, int y, int steps);
@@ -620,6 +649,18 @@ static int replay_events(
             else if (sscanf(line, "button %u %d %d %d", &button, &pressed, &x, &y) == 4)
             {
                 target->button(target->state, x, y, button, pressed);
+                ++events;
+            }
+            else if (target->replay && !strcmp(line, "complete"))
+            {
+                gui_io_work work = target->replay->pending;
+                if (!work.run)
+                {
+                    return 2;
+                }
+                target->replay->pending = (gui_io_work){0};
+                work.run(work.data);
+                work.done(work.data, 0);
                 ++events;
             }
             else if (!strcmp(line, "cancel"))
@@ -804,12 +845,14 @@ static int run_editor(const struct line_list* script, const char* font_dir)
     }
     struct replay replay = {.script = script};
     editor_io io = {.load = replay_load, .save = replay_save, .context = &replay};
+    io.queue = replay_queue(&replay);
     static editor ed;
     if (editor_init(&ed, fonts, &chrome, &io, width, height))
     {
         return 2;
     }
     struct target target = {
+        .replay = &replay,
         .state = &ed,
         .ui = &ed.ui,
         .ed = &ed,
@@ -899,12 +942,14 @@ static int run_files(const struct line_list* script, const char* font_dir)
         .open = replay_open,
         .context = &replay
     };
+    io.queue = replay_queue(&replay);
     static files_app app;
     if (files_init(&app, fonts, &chrome, &io, width, height))
     {
         return 2;
     }
     struct target target = {
+        .replay = &replay,
         .state = &app,
         .ui = &app.ui,
         .key = fm_key,
@@ -979,12 +1024,14 @@ static int run_logs(const struct line_list* script, const char* font_dir)
     }
     struct replay replay = {.script = script};
     logs_io io = {.size = replay_size, .read = replay_read, .context = &replay};
+    io.queue = replay_queue(&replay);
     static logs_app app;
     if (logs_init(&app, fonts, &chrome, &io, width, height))
     {
         return 2;
     }
     struct target target = {
+        .replay = &replay,
         .state = &app,
         .ui = &app.ui,
         .key = lg_key,

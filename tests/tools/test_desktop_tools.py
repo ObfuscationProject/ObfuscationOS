@@ -344,6 +344,14 @@ class MarkerTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ds.editor_script(text.replace("ev=2 ", "ev=5 "))
 
+    def test_file_completion(self):
+        text = ("OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT async\n"
+                "OK_EDIT frame=1 events=0 bytes=0 fnv=0x811c9dc5 dirty=0 focus=1 digest=0x00000011\n"
+                "OK_EDIT io=load path=2f61 result=2 bytes=0 fnv=0x811c9dc5 data=-\nOK_EDIT ev=1 complete\n")
+        script, counts = ds.editor_script(text)
+        self.assertEqual(script[2:], ["async", "frame 1 0 00000011 1", "load 2 -", "complete"])
+        self.assertEqual(counts["events"], 1)
+
     def test_paste_and_motion(self):
         ready = "OK_EDIT ready window=560x400 font=15 path=2f61 title=41\nOK_EDIT io=load path=2f61 result=2 bytes=0 " \
                 "fnv=0x811c9dc5 data=-\n"

@@ -91,7 +91,8 @@ def copy_from_terminal(guest: Guest, copies: int) -> None:
 
 def clipboard_session(guest: Guest, reference: dict) -> dict:
     guest.shell(f"{COMPOSITOR} /bin/sh -c '/bin/wledit --size 360x200 {DOCUMENT} & exec /bin/wlterm --cols 50 --rows 7'")
-    guest.until(lambda: "OK_EDIT frame=" in guest.view() and ds.TERM_FRAME.search(guest.view()) is not None and
+    guest.until(lambda: "OK_EDIT io=load" in guest.view() and "OK_EDIT frame=" in guest.view() and
+                ds.TERM_FRAME.search(guest.view()) is not None and
                 len(ds.MAPPED.findall(guest.view())) == 2, "both windows")
     guest.settle(2.0)
 

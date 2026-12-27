@@ -33,7 +33,26 @@ typedef struct files_io
     /* Open a file in the editor (a separate process). */
     int (*open)(void* context, const char* path);
     void* context;
+    gui_io_queue queue;
 } files_io;
+
+enum files_operation
+{
+    FILES_LIST,
+    FILES_COPY,
+    FILES_RENAME,
+    FILES_MKDIR,
+    FILES_REMOVE
+};
+
+typedef struct files_request
+{
+    enum files_operation operation;
+    char cwd[FILES_PATH_MAX], from[FILES_PATH_MAX], to[FILES_PATH_MAX], name[FILES_NAME_MAX];
+    int directory, error, list_error;
+    files_entry* entries;
+    size_t count;
+} files_request;
 
 typedef struct files_app
 {
@@ -41,6 +60,8 @@ typedef struct files_app
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     files_io io;
+    files_request request;
+    int pending;
     int width, height;
     gui_widget *path_entry, *up_button, *list, *name_entry, *status;
     gui_widget *open_button, *copy_button, *rename_button, *delete_button, *folder_button;

@@ -1,5 +1,7 @@
 /* The compositor need not deliver Enter's release after a focus change. */
 #define main editor_main
+#define gui_window_watch watch_completion
+#define gui_window_unwatch unwatch_completion
 #define gui_window_damage queue_damage
 #define gui_window_redraw queue_redraw
 #define gui_window_copy refuse_copy
@@ -31,6 +33,94 @@ void quit_window(gui_window* window, int status)
 {
     assert(!status);
     ++exits;
+}
+
+static int watched = -1, gate[2], refuse_watch;
+
+int watch_completion(gui_window* window, int fd, short events)
+{
+    assert(watched == -1 && events == POLLIN);
+    if (refuse_watch)
+    {
+        errno = ENOSPC;
+        return -1;
+    }
+    watched = fd;
+    return 0;
+}
+
+void unwatch_completion(gui_window* window, int fd)
+{
+    assert(watched == fd);
+    watched = -1;
+}
+
+static int slow_load(void* context, const char* path, char** data, size_t* length)
+{
+    char byte;
+    assert(read(gate[0], &byte, 1) == 1);
+    *data = strdup("original");
+    assert(*data);
+    *length = 8;
+    return 0;
+}
+
+static int slow_save(void* context, const char* path, const char* data, size_t length)
+{
+    char byte;
+    assert(read(gate[0], &byte, 1) == 1);
+    assert(length == 9 && !memcmp(data, "aoriginal", length));
+    return 0;
+}
+
+static void finish(struct app* app)
+{
+    struct pollfd p = {.fd = watched, .events = POLLIN};
+    assert(app->ed.pending && watched >= 0 && !poll(&p, 1, 0));
+    ready(app, watched, POLLIN); /* A stale wakeup must not join the worker. */
+    assert(app->ed.pending);
+    assert(write(gate[1], "x", 1) == 1 && poll(&p, 1, 3000) == 1);
+    ready(app, watched, p.revents);
+    assert(!app->ed.pending && watched == -1);
+}
+
+static void test_slow_io(gui_fontset* fonts)
+{
+    static struct app app;
+    editor_io io = {.load = slow_load, .save = slow_save, .queue = gui_file_queue(&app.job, NULL)};
+    assert(!pipe(gate));
+    alarm(10);
+    assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
+    refuse_watch = 1;
+    editor_open(&app.ed, "note");
+    assert(!app.ed.pending && !app.ed.path[0] && !app.job.work.run && watched == -1);
+    refuse_watch = 0;
+    editor_open(&app.ed, "note");
+    finish(&app);
+    gui_key down;
+    gui_key_translate(30, 0, 1, &down);
+    key(&app, &down);
+    editor_save(&app.ed);
+    key(&app, &down);
+    finish(&app);
+    assert(app.ed.dirty && !strcmp(app.ed.data, "aaoriginal"));
+    editor_undo(&app.ed);
+    assert(!app.ed.dirty && !strcmp(app.ed.data, "aoriginal"));
+    editor_open(&app.ed, "other");
+    key(&app, &down);
+    finish(&app);
+    assert(app.ed.dirty && !strcmp(app.ed.path, "note") && !strcmp(app.ed.data, "aaoriginal"));
+    editor_undo(&app.ed);
+    editor_save(&app.ed);
+    close_request(&app);
+    assert(!app.ed.quit);
+    finish(&app);
+    assert(app.ed.quit);
+    alarm(0);
+    close(gate[0]);
+    close(gate[1]);
+    gui_file_stop(&app.job);
+    editor_free(&app.ed);
 }
 
 int main(int argc, char** argv)
@@ -75,6 +165,7 @@ int main(int argc, char** argv)
     close_request(&app);
     assert(app.ed.quit && exits == 2);
     editor_free(&app.ed);
+    test_slow_io(fonts);
     gui_fontset_close(fonts);
     return 0;
 }

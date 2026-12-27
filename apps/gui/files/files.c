@@ -57,14 +57,62 @@ static void sync_name(files_app* app)
     app->name_entry->caret = app->name_entry->length;
 }
 
-/* Re-reads the directory; keeps the selection on `keep` when it is listed. */
-/* Returns 0, or -1 with the reason in the status. */
-static int reload(files_app* app, const char* keep)
+static void run_files(void* context)
 {
-    files_entry* entries = NULL;
-    size_t count = 0;
-    char message[256];
-    int error = app->io.list(app->io.context, app->cwd, &entries, &count);
+    files_app* app = context;
+    files_io* io = &app->io;
+    files_request* r = &app->request;
+    switch (r->operation)
+    {
+        case FILES_COPY:
+            r->error = io->copy(io->context, r->from, r->to);
+            break;
+        case FILES_RENAME:
+            r->error = io->rename(io->context, r->from, r->to);
+            break;
+        case FILES_MKDIR:
+            r->error = io->mkdir(io->context, r->to);
+            break;
+        case FILES_REMOVE:
+            r->error = io->remove(io->context, r->from, r->directory);
+            break;
+        case FILES_LIST:
+            break;
+    }
+    r->list_error = io->list(io->context, r->cwd, &r->entries, &r->count);
+    if (!r->list_error && r->count)
+    {
+        qsort(r->entries, r->count, sizeof(*r->entries), compare);
+    }
+}
+
+static void listed(void* context, int start_error)
+{
+    files_app* app = context;
+    files_request* r = &app->request;
+    app->pending = 0;
+    char message[FILES_PATH_MAX + 64];
+    if (start_error)
+    {
+        snprintf(
+            message,
+            sizeof(message),
+            gui_text("Cannot start operation (errno %d)", "无法开始操作（错误 %d）"),
+            start_error
+        );
+        set_message(app, message);
+        return;
+    }
+    if (r->operation == FILES_LIST)
+    {
+        strcpy(app->cwd, r->cwd);
+        app->list->selected = 0;
+        app->list->top = 0;
+    }
+    int error = r->list_error;
+    files_entry* entries = r->entries;
+    size_t count = r->count;
+    const char* keep = !r->error && r->operation != FILES_REMOVE ? r->name : NULL;
     free(app->entries);
     app->entries = NULL;
     app->count = 0;
@@ -82,10 +130,6 @@ static int reload(files_app* app, const char* keep)
     }
     else
     {
-        if (count) /* an empty directory has no array */
-        {
-            qsort(entries, count, sizeof(*entries), compare);
-        }
         app->entries = entries;
         app->count = count;
         for (size_t index = 0; index < count; ++index)
@@ -127,28 +171,75 @@ static int reload(files_app* app, const char* keep)
     sync_name(app);
     gui_set_text(app->path_entry, app->cwd);
     app->path_entry->caret = app->path_entry->length;
-    return error ? -1 : 0;
+    if (r->operation == FILES_LIST)
+    {
+        if (error)
+        {
+            return;
+        }
+        snprintf(
+            message,
+            sizeof(message),
+            count == 1 ? gui_text("%lu entry", "%lu 项") : gui_text("%lu entries", "%lu 项"),
+            (unsigned long)count
+        );
+    }
+    else
+    {
+        const char* done;
+        const char* refused;
+        switch (r->operation)
+        {
+            case FILES_COPY:
+                done = gui_text("Copied to %s", "已复制为 %s");
+                refused = gui_text("Copy failed (errno %d)", "复制失败（错误 %d）");
+                break;
+            case FILES_RENAME:
+                done = gui_text("Renamed to %s", "已重命名为 %s");
+                refused = gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
+                break;
+            case FILES_REMOVE:
+                done = gui_text("Deleted %s", "已删除 %s");
+                refused = gui_text("Delete failed (errno %d)", "删除失败（错误 %d）");
+                break;
+            default:
+                done = gui_text("Created folder %s", "已新建文件夹 %s");
+                refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
+                break;
+        }
+        if (r->error)
+        {
+            snprintf(message, sizeof(message), refused, r->error);
+        }
+        else
+        {
+            snprintf(message, sizeof(message), done, r->name);
+        }
+    }
+    set_message(app, message);
+}
+
+static void start(files_app* app, enum files_operation operation, const char* directory)
+{
+    files_request* r = &app->request;
+    r->operation = operation;
+    snprintf(r->cwd, sizeof(r->cwd), "%s", directory);
+    app->pending = 1;
+    app->confirm_delete = -1;
+    if (app->io.queue.submit)
+    {
+        set_message(app, gui_text("Working...", "正在处理…"));
+    }
+    gui_io_submit(app->io.queue, (gui_io_work){run_files, listed, app});
 }
 
 void files_chdir(files_app* app, const char* path)
 {
-    char copy[FILES_PATH_MAX];
-    snprintf(copy, sizeof(copy), "%s", path && *path ? path : "/");
-    snprintf(app->cwd, sizeof(app->cwd), "%s", copy);
-    app->list->selected = 0;
-    app->list->top = 0;
-    char message[FILES_PATH_MAX + 32];
-    if (reload(app, NULL))
+    if (!app->pending)
     {
-        return;
+        app->request = (files_request){0};
+        start(app, FILES_LIST, path && *path ? path : "/");
     }
-    snprintf(
-        message,
-        sizeof(message),
-        app->count == 1 ? gui_text("%lu entry", "%lu 项") : gui_text("%lu entries", "%lu 项"),
-        (unsigned long)app->count
-    );
-    set_message(app, message);
 }
 
 static void go_up(files_app* app)
@@ -173,6 +264,10 @@ static void go_up(files_app* app)
 
 static void open_selected(files_app* app)
 {
+    if (app->pending)
+    {
+        return;
+    }
     files_entry* entry = selected(app);
     char path[FILES_PATH_MAX], message[FILES_PATH_MAX + 48];
     if (!entry)
@@ -208,32 +303,29 @@ static void open_selected(files_app* app)
 }
 
 /* Copy, rename or make a folder to the name field's text. */
-static void to_name(files_app* app, int operation)
+static void to_name(files_app* app, enum files_operation operation)
 {
+    if (app->pending)
+    {
+        return;
+    }
+    app->request = (files_request){0};
+    files_request* r = &app->request;
     const char* target_name = app->name_entry->text;
     files_entry* entry = selected(app);
-    char from[FILES_PATH_MAX], to[FILES_PATH_MAX], message[FILES_PATH_MAX + 64];
     if (!*target_name || strchr(target_name, '/'))
     {
         set_message(app, gui_text("Type a name (without /) in the name field", "请先在名称栏输入名称（不含 /）"));
         return;
     }
-    if (files_join(to, sizeof(to), app->cwd, target_name))
+    if (files_join(r->to, sizeof(r->to), app->cwd, target_name))
     {
         set_message(app, gui_text("Path too long", "路径太长"));
         return;
     }
-    int error;
-    const char *done, *refused; /* formats: the name, the errno */
-    if (operation == 2)
+    if (operation != FILES_MKDIR)
     {
-        done = gui_text("Created folder %s", "已新建文件夹 %s");
-        refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
-        error = app->io.mkdir(app->io.context, to);
-    }
-    else
-    {
-        if (!entry || files_join(from, sizeof(from), app->cwd, entry->name))
+        if (!entry || files_join(r->from, sizeof(r->from), app->cwd, entry->name))
         {
             set_message(app, gui_text("Select a file first", "请先选中一个文件"));
             return;
@@ -243,34 +335,24 @@ static void to_name(files_app* app, int operation)
             set_message(app, gui_text("The new name is the same", "新名称和原来一样"));
             return;
         }
-        if (operation == 0 && entry->directory)
+        if (operation == FILES_COPY && entry->directory)
         {
             set_message(app, gui_text("Folders are not copied", "不能复制文件夹"));
             return;
         }
-        done = operation == 0 ? gui_text("Copied to %s", "已复制为 %s") : gui_text("Renamed to %s", "已重命名为 %s");
-        refused = operation == 0 ? gui_text("Copy failed (errno %d)", "复制失败（错误 %d）")
-                                 : gui_text("Rename failed (errno %d)", "重命名失败（错误 %d）");
-        error = operation == 0 ? app->io.copy(app->io.context, from, to) : app->io.rename(app->io.context, from, to);
     }
-    char kept[FILES_NAME_MAX];
-    snprintf(kept, sizeof(kept), "%s", target_name);
-    if (error)
-    {
-        snprintf(message, sizeof(message), refused, error);
-    }
-    else
-    {
-        snprintf(message, sizeof(message), done, kept);
-    }
-    reload(app, error ? NULL : kept);
-    set_message(app, message);
+    snprintf(r->name, sizeof(r->name), "%s", target_name);
+    start(app, operation, app->cwd);
 }
 
 static void delete_selected(files_app* app)
 {
+    if (app->pending)
+    {
+        return;
+    }
     files_entry* entry = selected(app);
-    char path[FILES_PATH_MAX], message[FILES_PATH_MAX + 64];
+    char message[FILES_PATH_MAX + 64];
     if (!entry)
     {
         set_message(app, gui_text("Nothing selected", "没有选中任何项"));
@@ -289,24 +371,15 @@ static void delete_selected(files_app* app)
         return;
     }
     app->confirm_delete = -1;
-    if (files_join(path, sizeof(path), app->cwd, entry->name))
+    app->request = (files_request){.directory = entry->directory};
+    files_request* r = &app->request;
+    if (files_join(r->from, sizeof(r->from), app->cwd, entry->name))
     {
         set_message(app, gui_text("Path too long", "路径太长"));
         return;
     }
-    char name[FILES_NAME_MAX];
-    snprintf(name, sizeof(name), "%s", entry->name);
-    int error = app->io.remove(app->io.context, path, entry->directory);
-    if (error)
-    {
-        snprintf(message, sizeof(message), gui_text("Delete failed (errno %d)", "删除失败（错误 %d）"), error);
-    }
-    else
-    {
-        snprintf(message, sizeof(message), gui_text("Deleted %s", "已删除 %s"), name);
-    }
-    reload(app, NULL);
-    set_message(app, message);
+    strcpy(r->name, entry->name);
+    start(app, FILES_REMOVE, app->cwd);
 }
 
 static void list_action(gui_widget* widget, int index, void* user)
@@ -336,19 +409,19 @@ static void open_action(gui_widget* widget, int index, void* user)
 static void copy_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
-    to_name(user, 0);
+    to_name(user, FILES_COPY);
 }
 
 static void rename_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
-    to_name(user, 1);
+    to_name(user, FILES_RENAME);
 }
 
 static void folder_action(gui_widget* widget, int index, void* user)
 {
     (void)widget, (void)index;
-    to_name(user, 2);
+    to_name(user, FILES_MKDIR);
 }
 
 static void delete_action(gui_widget* widget, int index, void* user)
@@ -440,13 +513,13 @@ void files_key(files_app* app, const gui_key* key)
     switch (key->sym)
     {
         case GUI_KEY_F2:
-            to_name(app, 1);
+            to_name(app, FILES_RENAME);
             return;
         case GUI_KEY_F5:
-            to_name(app, 0);
+            to_name(app, FILES_COPY);
             return;
         case GUI_KEY_F7:
-            to_name(app, 2);
+            to_name(app, FILES_MKDIR);
             return;
         case GUI_KEY_ESCAPE:
             gui_focus(&app->ui, app->list);

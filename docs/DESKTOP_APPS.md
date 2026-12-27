@@ -54,6 +54,14 @@ per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
 most one frame per compositor vblank.
 
+Editor, Files and Logs each allow one filesystem request at a time.
+A musl thread works on a snapshot and closes a pipe when it finishes.
+Both window backends watch the pipe with `gui_window_watch`. Only the
+window thread installs a result or changes widgets. The first frame,
+input and close can proceed during a read, directory listing, copy or
+sync. Failure to start the worker leaves the operation undone and shows
+an error. Closing a window can interrupt outstanding work.
+
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
 does not retain old glyph bounds. Scrolling and changes to document
@@ -210,7 +218,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   disappears, Reload reports an error. Any failed open keeps the document,
   its save path, selection and history. An initial failure leaves Save
   unavailable until a document opens. With unsaved changes, repeat Open
-  or Reload for the same path to discard them. Editing cancels confirmation.
+  or Reload for the same path to discard them. Editing cancels confirmation
+  and prevents a pending load from replacing the changed document.
 - Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
   The writer opens the destination directory once and uses `openat` to
   create an exclusive temporary file with a short independent name. It
@@ -218,7 +227,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   same directory. Long names need no room for an appended suffix. A
   failure keeps the document modified and shows the errno.
   An interrupted save may leave a temporary file. Later writers skip
-  occupied names and fail after 128 attempts.
+  occupied names and fail after 128 attempts. Save writes a snapshot.
+  Later edits remain modified. A close during a save waits for success
+  and keeps the window open if the document has changed.
 
 Not yet: search, line-ending conversion and autosave recovery.
 
@@ -278,7 +289,9 @@ compositor), Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
 Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses a durable write (`gui_durable_write`); rename, delete
-and mkdir sync their directory. Copies of folders, recursive deletes,
+and mkdir sync their directory. Until the listing refreshes, Files ignores
+further file commands. Each operation uses the names selected when it
+started. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
 `files_io` carries the list, copy, rename, remove, mkdir and open calls.
 
@@ -301,7 +314,11 @@ rereads it when it changed, keeping the newest line in view. A source without
 a readable file shows an error in the status bar and logs it once. Follow
 mode sleeps between retries for one interval, two, four and so on up to
 sixteen, even if a failed read left the file size unchanged.
-Ctrl+R or choosing the source retries immediately. Turning off Follow stops
+Ctrl+R or choosing the source requests a fresh read. If a read is in
+progress its result is discarded and the latest request runs next.
+Kernel streams return available bytes without waiting for EOF. Follow
+checks them every interval even when their reported size stays zero.
+Turning off Follow stops
 the timer until Follow is enabled again.
 
 ## wltasks (apps/gui/taskmgr)
@@ -407,6 +424,11 @@ hosted test clients use `OKGUI_TRACE=1` for reference replay. In the guest,
 even the input method's `--trace` requires the marker. Ordinary failures can
 still log an operation and an error without paths, program IDs or payloads.
 Treat test transcripts as private user data. Hex encoding preserves the original content.
+
+Editor, Files and Logs report `async` after `ready`. A worker result
+takes effect at the numbered `complete` event following its file records.
+Replay can therefore draw a pending operation and apply intervening input
+in order. Older reports apply file results synchronously.
 
 With reports enabled the clients describe what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and

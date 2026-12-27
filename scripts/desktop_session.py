@@ -47,7 +47,7 @@ EDIT_READY = re.compile(r"OK_EDIT ready window=(\d+)x(\d+) font=(\d+) path=([0-9
 # One input event of an application, after its marker word. A paste longer
 # than the application reports has the data "-" and cannot be replayed.
 EVENT_BODY = (r"ev=(?P<ev>\d+) (?:key=(?P<key>\d+) mods=(?P<mods>\d+) pressed=(?P<down>\d)"
-              r"|(?P<action>cancel|blur|close)"
+              r"|(?P<action>cancel|blur|close|complete)"
               r"|button=(?P<button>\d+) pressed=(?P<clicks>\d) x=(?P<bx>-?\d+) y=(?P<by>-?\d+)"
               r"|wheel=(?P<wheel>-?\d+) x=(?P<wx>-?\d+) y=(?P<wy>-?\d+)"
               r"|motion x=(?P<mx>-?\d+) y=(?P<my>-?\d+)"
@@ -224,6 +224,8 @@ def editor_script(text: str) -> tuple[list[str], dict]:
     if ready["language"] is not None:
         lines.append(f"language {ready['language']}")
     events, frames, io = 0, [], []
+    if re.search(r"^OK_EDIT async\r?$", text[ready.end():], re.M):
+        lines.append("async")
     for match in EDIT_LINE.finditer(text, ready.end()):
         if match["load"] is not None:
             result, size, data = int(match["load"]), int(match["loaded"]), match["data"]
@@ -418,7 +420,9 @@ def app_script(text: str, marker: str) -> tuple[list[str], dict]:
             continue
         if not started:
             continue
-        if body.startswith("io=list "):
+        if body == "async":
+            lines.append("async")
+        elif body.startswith("io=list "):
             m = re.match(r"io=list path=[0-9a-f]* result=(\d+) count=(\d+) data=([0-9a-f]*|-)$", body)
             if int(m.group(1)) == 0 and m.group(3) == "-" and int(m.group(2)):
                 raise RuntimeError("a listing too large to replay")

@@ -29,6 +29,7 @@ typedef struct logs_io
     /* The source cannot be shown: told once, not at every look (may be NULL). */
     void (*failed)(void* context, const char* step, int error);
     void* context;
+    gui_io_queue queue;
 } logs_io;
 
 typedef struct logs_source
@@ -39,12 +40,24 @@ typedef struct logs_source
     int decode; /* OKLR1 records */
 } logs_source;
 
+typedef struct logs_request
+{
+    logs_source source;
+    char previous[128];
+    unsigned long long previous_size, size;
+    int errors[3], index, read, error;
+    char* data;
+    size_t length;
+} logs_request;
+
 typedef struct logs_app
 {
     gui_ui ui;
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     logs_io io;
+    logs_request request;
+    int pending, refresh_again;
     int width, height;
     gui_widget *follow_button, *reload_button, *title, *sources, *text, *status;
     logs_source source_list[LOGS_MAX_SOURCES];

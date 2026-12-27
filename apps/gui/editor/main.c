@@ -14,6 +14,7 @@
  *
  * Markers (scripts/test_desktop_apps.py; the hosted reference renderer
  * tests/desktop/reference.c replays the events and file results):
+ *   OK_EDIT async     file results take effect at OK_EDIT ev=N complete
  *   OK_EDIT ready window=WxH font=PX path=HEX language=0|1 title=HEX (1: Chinese)
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
@@ -27,6 +28,7 @@
  */
 #define _GNU_SOURCE
 #include "editor.h"
+#include "filejob.h"
 #include "gui.h"
 
 #include <errno.h>
@@ -43,6 +45,7 @@
 struct app
 {
     editor ed;
+    gui_file_job job;
     gui_chrome chrome;
     int drawn_focus;
     gui_window* window;
@@ -69,16 +72,39 @@ static void report_path(char* out, const char* path)
 static int real_load(void* context, const char* path, char** data, size_t* length)
 {
     (void)context;
+    return gui_read_file(path, EDITOR_MAX_DOCUMENT, data, length);
+}
+
+static int real_save(void* context, const char* path, const char* data, size_t length)
+{
+    (void)context;
+    return gui_durable_write(path, data, length);
+}
+
+static void report_file(const editor_request* request)
+{
     char path_hex[2 * 512 + 1];
-    report_path(path_hex, path);
-    char* buffer = NULL;
-    size_t used = 0;
-    int error = gui_read_file(path, EDITOR_MAX_DOCUMENT, &buffer, &used);
+    report_path(path_hex, request->path);
+    int error = request->error;
+    size_t used = request->length;
+    const char* buffer = request->data;
+    if (request->save)
+    {
+        gui_operation_error("OK_EDIT", "save", error);
+        gui_report(
+            "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
+            path_hex,
+            error,
+            (unsigned long)used,
+            gui_fnv1a(buffer, used)
+        );
+        return;
+    }
     if (error)
     {
         gui_operation_error("OK_EDIT", "load", error);
         gui_report("OK_EDIT io=load path=%s result=%d bytes=0 fnv=0x%08x data=-\n", path_hex, error, gui_fnv1a("", 0));
-        return error;
+        return;
     }
     if (gui_reporting())
     {
@@ -108,26 +134,6 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
             );
         }
     }
-    *data = buffer;
-    *length = used;
-    return 0;
-}
-
-static int real_save(void* context, const char* path, const char* data, size_t length)
-{
-    (void)context;
-    char path_hex[2 * 512 + 1];
-    report_path(path_hex, path);
-    int error = gui_durable_write(path, data, length);
-    gui_operation_error("OK_EDIT", "save", error);
-    gui_report(
-        "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
-        path_hex,
-        error,
-        (unsigned long)length,
-        gui_fnv1a(data, length)
-    );
-    return error;
 }
 
 static void after_event(struct app* app)
@@ -143,6 +149,18 @@ static void after_event(struct app* app)
     else
     {
         gui_report("OK_EDIT unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
+}
+
+static void ready(void* user, int fd, short events)
+{
+    struct app* app = user;
+    if (gui_file_finished(&app->job, fd, events))
+    {
+        report_file(&app->ed.request);
+        gui_report("OK_EDIT ev=%u complete\n", ++app->events);
+        app->job.work.done(app->job.work.data, 0);
+        after_event(app);
     }
 }
 
@@ -374,6 +392,7 @@ int main(int argc, char** argv)
     }
     gui_window_handlers handlers = {
         .draw = draw,
+        .ready = ready,
         .key = key,
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
@@ -407,6 +426,8 @@ int main(int argc, char** argv)
             title_hex
         );
     }
+    gui_report("OK_EDIT async\n");
+    app.ed.io.queue = gui_file_queue(&app.job, app.window);
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
@@ -414,6 +435,7 @@ int main(int argc, char** argv)
     {
         fail("dispatch");
     }
+    gui_file_stop(&app.job);
     gui_window_close(app.window);
     editor_free(&app.ed);
     gui_chrome_close(&app.chrome);

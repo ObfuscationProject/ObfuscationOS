@@ -1629,6 +1629,60 @@ static void fake_failed(void* context, const char* step, int error)
     snprintf(logs->step, sizeof(logs->step), "%s", step);
 }
 
+static int hold_work(void* context, gui_io_work work)
+{
+    gui_io_work* pending = context;
+    CHECK(!pending->run);
+    *pending = work;
+    return 0;
+}
+
+static void complete_work(gui_io_work* pending)
+{
+    gui_io_work work = *pending;
+    *pending = (gui_io_work){0};
+    work.run(work.data);
+    work.done(work.data, 0);
+}
+
+static void test_pending_files(gui_fontset* fonts)
+{
+    gui_io_work pending = {0};
+    gui_io_queue queue = {hold_work, &pending};
+    static struct fake_tree tree;
+    fake_add(&tree, "/root/note", 0);
+    files_io io = {.list = fake_list, .copy = fake_copy, .context = &tree, .queue = queue};
+    static files_app files;
+    CHECK(!files_init(&files, fonts, NULL, &io, 560, 420 + GUI_CONTENT_Y));
+    files_chdir(&files, "/root");
+    CHECK(!files.count && pending.run);
+    complete_work(&pending);
+    gui_set_text(files.name_entry, "target");
+    press_mod(&files, 63, 0);
+    CHECK(tree.count == 1 && !tree.log[0]);
+    gui_set_text(files.name_entry, "changed");
+    press_mod(&files, 63, 0);
+    complete_work(&pending);
+    CHECK(files.count == 2 && !strcmp(tree.log, "copy;") && fake_index(&tree, "/root/target") >= 0);
+    files_free(&files);
+
+    struct fake_logs fake = {.path = "/var/log/system.log", .data = "first"};
+    logs_io log_io = {.size = fake_size, .read = fake_read, .context = &fake, .queue = queue};
+    static logs_app logs;
+    CHECK(!logs_init(&logs, fonts, NULL, &log_io, 600, 420 + GUI_CONTENT_Y));
+    logs_select(&logs, 1);
+    logs_tick(&logs);
+    logs_select(&logs, 2);
+    CHECK(!fake.sizes && !fake.reads && logs.current == 2);
+    complete_work(&pending);
+    CHECK(fake.reads == 1 && !logs.line_count && pending.run);
+    fake.path = "/var/log/system.prev";
+    strcpy(fake.data, "second");
+    complete_work(&pending);
+    CHECK(logs.line_count == 1 && !strcmp(logs.lines[0], "second") && !pending.run);
+    logs_free(&logs);
+}
+
 /* A log that is not there is said once and looked for slowly. */
 static void test_missing_log(gui_fontset* fonts)
 {
@@ -2599,6 +2653,7 @@ int main(int argc, char** argv)
     test_text_input(ui);
     test_files(ui);
     test_logs(ui);
+    test_pending_files(ui);
     test_missing_log(ui);
     test_tasks_text();
     test_tasks(ui);

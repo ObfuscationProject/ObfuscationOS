@@ -22,7 +22,16 @@ typedef struct editor_io
     int (*load)(void* context, const char* path, char** data, size_t* length);
     int (*save)(void* context, const char* path, const char* data, size_t length);
     void* context;
+    gui_io_queue queue;
 } editor_io;
+
+typedef struct editor_request
+{
+    char path[512];
+    char* data;
+    size_t length;
+    int save, error;
+} editor_request;
 
 /* One undoable change: [at, at + removed) became `inserted`. */
 typedef struct editor_change
@@ -40,6 +49,8 @@ typedef struct editor
     gui_fontset* fonts;
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
+    editor_request request;
+    int pending, edited_during_load, saving_at, quit_after_save;
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
     char path[512], open_armed[512];

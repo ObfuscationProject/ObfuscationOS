@@ -142,6 +142,7 @@ static void forget_changes(editor* ed)
     }
     ed->change_count = ed->change_at = 0;
     ed->saved_at = ed->dirty ? -1 : 0;
+    ed->saving_at = -1;
     ed->sealed = 1;
 }
 
@@ -151,6 +152,10 @@ static void forget_oldest(editor* ed)
     memmove(ed->changes, ed->changes + 1, (size_t)(ed->change_count - 1) * sizeof(*ed->changes));
     memset(&ed->changes[--ed->change_count], 0, sizeof(*ed->changes));
     --ed->change_at;
+    if (ed->saving_at >= 0)
+    {
+        --ed->saving_at;
+    }
     if (ed->saved_at >= 0)
     {
         --ed->saved_at; /* -1 when the saved state is out of reach */
@@ -232,6 +237,10 @@ static void record(editor* ed, int kind, size_t from, size_t to, const char* tex
     {
         drop_change(ed, &ed->changes[--ed->change_count]);
     }
+    if (ed->saving_at > ed->change_at)
+    {
+        ed->saving_at = -1;
+    }
     if (ed->saved_at > ed->change_at)
     {
         ed->saved_at = -1;
@@ -283,6 +292,10 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
     ed->length = ed->length - (to - from) + length;
+    if (ed->pending && !ed->request.save)
+    {
+        ed->edited_during_load = 1;
+    }
     /* A drag still held selects from the caret on: the text of its press moved. */
     ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
@@ -781,29 +794,41 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
     keep_caret_visible(ed);
 }
 
-void editor_open(editor* ed, const char* path)
+static int busy(editor* ed)
 {
-    char message[sizeof(ed->message)];
-    if (!*path || strlen(path) >= sizeof(ed->path))
+    if (ed->pending)
     {
-        set_message(ed, gui_text("Invalid path", "无效路径"));
+        set_message(ed, gui_text("File operation in progress", "正在操作文件"));
         update_status(ed);
-        return;
     }
-    if (ed->dirty && strcmp(ed->open_armed, path))
-    {
-        set_message(ed, gui_text("Unsaved changes: open again to discard", "有未保存的修改：再次打开以放弃"));
-        strcpy(ed->open_armed, path);
-        update_status(ed);
-        return;
-    }
+    return ed->pending;
+}
 
-    /* The caller may have passed either path buffer. */
-    char copy[sizeof(ed->path)];
-    strcpy(copy, path);
-    char* data = NULL;
-    size_t length = 0;
-    int error = ed->io.load(ed->io.context, copy, &data, &length);
+static void run_file(void* data)
+{
+    editor* ed = data;
+    editor_request* r = &ed->request;
+    r->error = r->save ? ed->io.save(ed->io.context, r->path, r->data, r->length)
+                       : ed->io.load(ed->io.context, r->path, &r->data, &r->length);
+}
+
+static void loaded(void* context, int start_error)
+{
+    editor* ed = context;
+    ed->pending = 0;
+    char message[sizeof(ed->message)];
+    const char* copy = ed->request.path;
+    char* data = ed->request.data;
+    ed->request.data = NULL;
+    size_t length = ed->request.length;
+    int error = start_error ? start_error : ed->request.error;
+    if (ed->edited_during_load)
+    {
+        free(data);
+        set_message(ed, gui_text("Open cancelled: document changed", "文档已修改，取消打开"));
+        update_status(ed);
+        return;
+    }
     int missing = error == ENOENT && strcmp(copy, ed->path);
     if (missing)
     {
@@ -873,37 +898,108 @@ void editor_open(editor* ed, const char* path)
     gui_focus(&ed->ui, ed->text);
 }
 
-void editor_save(editor* ed)
+void editor_open(editor* ed, const char* path)
 {
-    if (!ed->path[0])
+    if (busy(ed))
     {
-        set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
+        return;
+    }
+    if (!*path || strlen(path) >= sizeof(ed->path))
+    {
+        set_message(ed, gui_text("Invalid path", "无效路径"));
         update_status(ed);
         return;
     }
+    if (ed->dirty && strcmp(ed->open_armed, path))
+    {
+        set_message(ed, gui_text("Unsaved changes: open again to discard", "有未保存的修改：再次打开以放弃"));
+        strcpy(ed->open_armed, path);
+        update_status(ed);
+        return;
+    }
+
+    ed->request = (editor_request){0};
+    strcpy(ed->request.path, path);
+    ed->pending = 1;
+    ed->edited_during_load = 0;
+    if (ed->io.queue.submit)
+    {
+        if (!ed->path[0])
+        {
+            ed->text->disabled = 1;
+            gui_focus(&ed->ui, ed->path_entry);
+        }
+        set_message(ed, gui_text("Opening...", "正在打开…"));
+        update_status(ed);
+    }
+    gui_io_submit(ed->io.queue, (gui_io_work){run_file, loaded, ed});
+}
+
+static void saved(void* context, int start_error)
+{
+    editor* ed = context;
+    ed->pending = 0;
+    int error = start_error ? start_error : ed->request.error;
+    free(ed->request.data);
+    ed->request.data = NULL;
     char message[sizeof(ed->message)];
-    int error = ed->io.save(ed->io.context, ed->path, ed->data, ed->length);
     if (error == 0)
     {
-        ed->dirty = 0;
-        ed->saved_at = ed->change_at;
-        ed->sealed = 1;
+        ed->saved_at = ed->saving_at;
+        ed->dirty = ed->saved_at != ed->change_at;
+        if (ed->quit_after_save && !ed->dirty)
+        {
+            ed->quit = 1;
+        }
         snprintf(
             message,
             sizeof(message),
             gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
-            (unsigned long)ed->length
+            (unsigned long)ed->request.length
         );
     }
     else
     {
         snprintf(message, sizeof(message), gui_text("Save failed (errno %d)", "保存失败（错误 %d）"), error);
     }
+    ed->quit_after_save = 0;
     set_message(ed, message);
     update_status(ed);
 }
 
-void editor_request_quit(editor* ed)
+void editor_save(editor* ed)
+{
+    if (busy(ed))
+    {
+        return;
+    }
+    if (!ed->path[0])
+    {
+        set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
+        update_status(ed);
+        return;
+    }
+    /* A later keystroke must neither alter the write nor inherit its clean mark. */
+    ed->request = (editor_request){.save = 1, .length = ed->length, .data = malloc(ed->length + 1)};
+    if (!ed->request.data)
+    {
+        saved(ed, ENOMEM);
+        return;
+    }
+    memcpy(ed->request.data, ed->data, ed->length + 1);
+    strcpy(ed->request.path, ed->path);
+    ed->sealed = 1;
+    ed->saving_at = ed->change_at;
+    ed->pending = 1;
+    if (ed->io.queue.submit)
+    {
+        set_message(ed, gui_text("Saving...", "正在保存…"));
+        update_status(ed);
+    }
+    gui_io_submit(ed->io.queue, (gui_io_work){run_file, saved, ed});
+}
+
+static void confirm_quit(editor* ed)
 {
     if (!ed->dirty || ed->quit_armed)
     {
@@ -913,6 +1009,18 @@ void editor_request_quit(editor* ed)
     set_message(ed, gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃"));
     ed->quit_armed = 1;
     update_status(ed);
+}
+
+void editor_request_quit(editor* ed)
+{
+    if (ed->pending && ed->request.save && !ed->quit_after_save)
+    {
+        ed->quit_after_save = 1;
+        set_message(ed, gui_text("Closing after save", "保存后退出"));
+        update_status(ed);
+        return;
+    }
+    confirm_quit(ed);
 }
 
 static void menu_action(gui_widget* widget, int index, void* user)

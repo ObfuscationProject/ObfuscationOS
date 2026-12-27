@@ -288,11 +288,12 @@ def editor_checkpoint(session: Session, tools: dict, name: str) -> dict:
 def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: Path, steps) -> dict:
     session = Session(work, compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]), str(path)],
                       env)
-    session.until(lambda t: "OK_EDIT ready" in t and "OK_EDIT frame=" in t, "the editor's first frame")
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t, "the editor's first load and frame")
     session.settle()
     frames = session.text().count("OK_EDIT frame=")
+    expected = ds.editor_script(session.text())[1]["events"] + 2
     session.tap("ctrl")
-    session.until(lambda t: "OK_EDIT unchanged=2 " in t, "ignored modifier and release")
+    session.until(lambda t: f"OK_EDIT unchanged={expected} " in t, "ignored modifier and release")
     session.settle()
     if frames != session.text().count("OK_EDIT frame="):
         raise AssertionError("ignored editor input redrew the window")
@@ -367,7 +368,8 @@ def two_clients(work: Path, compositor: Path, tools: dict, env: dict, document: 
     command = (f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
                f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
     session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
-    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t and
+                  ds.TERM_FRAME.search(t) is not None and
                   len(ds.MAPPED.findall(t)) == 2, "both windows")
     session.settle()
     return session
@@ -584,7 +586,7 @@ def scenario_files(work: Path, compositor: Path, tools: dict, env: dict) -> dict
     long_name = "renamed-with-a-name-longer-than-the-old-31-byte-limit.txt"
     session = Session(work / "session", compositor, [str(tools["bin"] / "wlfiles"), "--font-dir", str(tools["fonts"]),
                                                      "--editor", str(tools["bin"] / "wledit"), str(root)], env)
-    session.until(lambda t: "OK_FILES ready" in t and "OK_FILES frame=" in t, "the file manager's first frame")
+    session.until(lambda t: "OK_FILES io=list" in t and "OK_FILES frame=" in t, "the file manager's first frame")
     session.settle()
     session.tap("end")                      # notes.txt (after the folder)
     session.tap("n", "ctrl")
@@ -891,7 +893,8 @@ def ime_session(work: Path, compositor: Path, tools: dict, env: dict, document: 
                f"'{binaries}/wledit' --font-dir '{fonts}' '{document}' & "
                f"exec '{binaries}/wlterm' --font-dir '{fonts}' -- /bin/sh")
     session = Session(work, compositor, ["/bin/sh", "-c", command], env, CLIP_MODE)
-    session.until(lambda t: "OK_EDIT frame=" in t and ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
+    session.until(lambda t: "OK_EDIT io=load" in t and "OK_EDIT frame=" in t and
+                  ds.TERM_FRAME.search(t) is not None and "OK_IME ready" in t and
                   len(ds.MAPPED.findall(t)) == 2, "both windows and the engine")
     session.settle()
     return session
