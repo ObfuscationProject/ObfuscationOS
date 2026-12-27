@@ -354,6 +354,77 @@ int device_request(int, unsigned long number, void* record)
     return 0;
 }
 
+uid_t peer_uid = 1000;
+int manager = -1;
+unsigned registration;
+
+int peer_credentials(int, int level, int option, void* data, socklen_t* length)
+{
+    assert(level == SOL_SOCKET && option == SO_PEERCRED && *length == sizeof(ucred));
+    *static_cast<ucred*>(data) = {getpid(), peer_uid, getgid()};
+    return 0;
+}
+
+int connect_manager()
+{
+    sockaddr_un address{};
+    address.sun_family = AF_UNIX;
+    strcpy(address.sun_path, GUI_DISPLAY_SOCKET "-users");
+    int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0);
+    assert(fd >= 0 && !connect(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)));
+    return fd;
+}
+
+void expect_ack(unsigned char expected)
+{
+    unsigned char ack;
+    assert(read(manager, &ack, 1) == 1 && ack == expected);
+}
+
+void expect_closed(int fd)
+{
+    char byte;
+    auto n = read(fd, &byte, 1);
+    assert(n == 0 || (n < 0 && errno == ECONNRESET));
+    close(fd);
+}
+
+void register_user()
+{
+    const uint32_t add[]{1, 7, 1000}, wrong[]{2, 7, 1001};
+    switch (registration++)
+    {
+        case 0:
+            manager = connect_manager();
+            break;
+        case 1:
+            expect_closed(manager);
+            peer_uid = 0;
+            manager = connect_manager();
+            break;
+        case 2:
+            assert(write(manager, add, 4) == 4);
+            break;
+        case 3:
+        {
+            char byte;
+            assert(read(manager, &byte, 1) == -1 && errno == EAGAIN);
+            assert(write(manager, add + 1, 8) == 8);
+            break;
+        }
+        case 4:
+            expect_ack(1);
+            assert(write(manager, wrong, sizeof(wrong)) == sizeof(wrong));
+            break;
+        case 5:
+            expect_ack(0);
+            peer_uid = 1001;
+            client.fd = gui_display_connect();
+            assert(client.fd >= 0);
+            break;
+    }
+}
+
 int device_poll(pollfd* sources, nfds_t count, int timeout)
 {
     if (trials)
@@ -364,6 +435,14 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
             sources[0].revents = POLLIN;
             return 1;
         }
+        if (registration < 6)
+        {
+            assert(count > 2);
+            register_user();
+            int ready = poll(sources + 2, count - 2, 0);
+            assert(ready > 0);
+            return ready;
+        }
         if (phase == 3)
         {
             gui_display failed{};
@@ -373,15 +452,51 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
             ++phase;
             return 0;
         }
-        if (phase == 11)
+        if (phase >= 14)
         {
-            assert(mode == 1 && access(DISPLAY_ROLLBACK, F_OK));
-            sources[0].revents = POLLHUP;
-            return 1;
+            if (phase == 14)
+            {
+                expect_ack(1);
+                expect_closed(client.fd);
+                assert(mode == 1 && access(DISPLAY_ROLLBACK, F_OK));
+                const uint32_t add[]{1, 7, 1000};
+                assert(write(manager, add, sizeof(add)) == sizeof(add));
+            }
+            else if (phase == 15)
+            {
+                expect_ack(1);
+                client.fd = gui_display_connect();
+                assert(client.fd >= 0);
+            }
+            else if (phase == 16)
+            {
+                gui_display idle{};
+                assert(gui_display_receive(&client, &idle) == 1 && idle.status == GUI_DISPLAY_IDLE);
+                close(manager);
+            }
+            else
+            {
+                expect_closed(client.fd);
+                sources[0].revents = POLLHUP;
+                return 1;
+            }
+            ++phase;
+            int ready = poll(sources + 2, count - 2, 0);
+            assert(ready > 0);
+            return ready;
         }
         gui_display output{};
-        if (!phase)
+        if (!phase || phase == 11)
         {
+            if (!phase)
+            {
+                expect_closed(client.fd);
+                peer_uid = 1000;
+            }
+            else
+            {
+                assert(mode == 1 && access(DISPLAY_ROLLBACK, F_OK));
+            }
             client.fd = gui_display_connect();
             assert(client.fd >= 0);
         }
@@ -431,6 +546,19 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
                     assert(output.status == GUI_DISPLAY_TRIAL && !mode);
                     close(client.fd);
                     break;
+                case 12:
+                    assert(output.status == GUI_DISPLAY_IDLE && mode == 1);
+                    output.try_mode(output.context, 0);
+                    break;
+                case 13:
+                {
+                    // Revocation wins even if Keep is already readable.
+                    assert(output.status == GUI_DISPLAY_TRIAL && !mode);
+                    output.finish(output.context, 1);
+                    const uint32_t remove[]{2, 7, 1000};
+                    assert(write(manager, remove, sizeof(remove)) == sizeof(remove));
+                    break;
+                }
                 default:
                     std::abort();
             }
@@ -440,7 +568,7 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         assert(ready > 0);
         return ready;
     }
-    assert(count == 2 && !display_event && !ended);
+    assert(count > 2 && !display_event && !ended);
     auto& output = sources[sources[0].fd == display ? 0 : 1];
     auto& input = sources[sources[0].fd == windows ? 0 : 1];
     assert(output.events & POLLIN);
@@ -575,6 +703,7 @@ ssize_t device_read(int fd, void* data, std::size_t size)
 }
 } // namespace
 
+#define getsockopt peer_credentials
 #define main compositor_main
 #define open device_open
 #define clock_gettime device_clock
@@ -594,6 +723,7 @@ ssize_t device_read(int fd, void* data, std::size_t size)
 #undef clock_gettime
 #undef open
 #undef main
+#undef getsockopt
 
 namespace ok::screen
 {
@@ -629,13 +759,11 @@ void service_tests()
     };
     ok::screen::UserDesktops users;
     assert(users.add("7", "1000") && users.allowed(7, 1000));
+    assert(users.add("7", "1000") && !users.add("7", "1001") && users.count == 1);
     assert(!users.allowed(7, 1001) && !users.allowed(8, 1000));
     assert(!users.add("0", "0") && !users.add("1", "4294967296"));
     trials = true;
-    char option[] = "--user-desktop", desktop[] = "7", uid[32];
-    snprintf(uid, sizeof(uid), "%u", (unsigned)getuid());
-    char* controls[]{name, option, desktop, uid, nullptr};
-    assert(!compositor_main(4, controls) && phase == 11);
+    assert(!compositor_main(1, args) && phase == 17);
     assert(!unlink(DISPLAY_PREFERENCE));
     mode = frames = drops = 0;
     trials = false;

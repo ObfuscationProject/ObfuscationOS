@@ -23,19 +23,43 @@ struct UserDesktops
 
     bool add(const char* desktop, const char* uid)
     {
-        if (count == OK_WINDOW_MAX_DESKTOPS || !*desktop || !*uid || desktop[strspn(desktop, "0123456789")]
-            || uid[strspn(uid, "0123456789")])
+        if (!*desktop || !*uid || desktop[strspn(desktop, "0123456789")] || uid[strspn(uid, "0123456789")])
         {
             return false;
         }
         auto id = strtoull(desktop, nullptr, 10);
         auto user = strtoull(uid, nullptr, 10);
-        if (!id || id > UINT32_MAX || user >= UINT32_MAX)
+        return id <= UINT32_MAX && user < UINT32_MAX && assign(static_cast<uint32_t>(id), static_cast<uint32_t>(user));
+    }
+
+    bool assign(uint32_t id, uint32_t uid)
+    {
+        for (unsigned i = 0; i < count; ++i)
+        {
+            if (entries[i].desktop == id)
+            {
+                return entries[i].uid == uid;
+            }
+        }
+        if (!id || uid == UINT32_MAX || count == OK_WINDOW_MAX_DESKTOPS)
         {
             return false;
         }
-        entries[count++] = {static_cast<uint32_t>(id), static_cast<uid_t>(user)};
+        entries[count++] = {id, uid};
         return true;
+    }
+
+    bool remove(uint32_t id, uint32_t uid)
+    {
+        for (unsigned i = 0; i < count; ++i)
+        {
+            if (entries[i].desktop == id && entries[i].uid == uid)
+            {
+                entries[i] = entries[--count];
+                return true;
+            }
+        }
+        return false;
     }
 
     bool allowed(uint32_t desktop, uid_t uid) const
@@ -57,6 +81,7 @@ struct DisplayControls
     {
         int fd{-1};
         uid_t uid{};
+        uint32_t desktop{};
         int command{-1};
 
         void drop()
@@ -71,7 +96,23 @@ struct DisplayControls
     };
 
     static constexpr unsigned capacity = 8;
-    int listener{-1};
+    static constexpr unsigned watch_count = capacity + 3;
+    static constexpr const char* manager_path = GUI_DISPLAY_SOCKET "-users";
+    int listener{-1}, manager_listener{-1}, manager{-1};
+
+    enum : uint32_t
+    {
+        register_desktop = 1,
+        revoke_desktop = 2
+    };
+
+    struct Update
+    {
+        uint32_t operation, desktop, uid;
+    } update{};
+
+    static_assert(sizeof(Update) == 12);
+    size_t received{};
     Peer clients[capacity]{};
     Peer* owner{};
     uint32_t desktop{}, previous{};
@@ -79,32 +120,57 @@ struct DisplayControls
     unsigned restore_ms{};
     gui_display_reply reply{};
 
-    bool start()
+    static bool start_listener(int& fd, const char* path, mode_t creation_mask)
     {
         sockaddr_un address{};
         address.sun_family = AF_UNIX;
-        strcpy(address.sun_path, GUI_DISPLAY_SOCKET);
-        listener = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
-        if (listener < 0)
+        strcpy(address.sun_path, path);
+        fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+        if (fd < 0)
         {
             return false;
         }
         unlink(address.sun_path);
-        mode_t mask = umask(0);
-        int bound = bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+        mode_t mask = umask(creation_mask);
+        int bound = bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address));
         umask(mask);
-        return !bound && !listen(listener, capacity);
+        return !bound && !listen(fd, capacity);
+    }
+
+    bool start()
+    {
+        return start_listener(listener, GUI_DISPLAY_SOCKET, 0) && start_listener(manager_listener, manager_path, 0077);
+    }
+
+    void disconnect(uint32_t id = 0)
+    {
+        for (auto& peer : clients)
+        {
+            if (!id || id == peer.desktop)
+            {
+                peer.drop();
+            }
+        }
     }
 
     void stop()
     {
+        disconnect();
+        if (manager >= 0)
+        {
+            close(manager);
+            manager = -1;
+        }
+        if (manager_listener >= 0)
+        {
+            close(manager_listener);
+            manager_listener = -1;
+            unlink(manager_path);
+        }
         if (listener >= 0)
         {
-            for (auto& peer : clients)
-            {
-                peer.drop();
-            }
             close(listener);
+            listener = -1;
             unlink(GUI_DISPLAY_SOCKET);
         }
     }
@@ -121,7 +187,9 @@ struct DisplayControls
             auto& peer = clients[i];
             fds[i + 1] = {peer.fd, static_cast<short>(commands && peer.command < 0 ? POLLIN : 0), 0};
         }
-        return capacity + 1;
+        fds[capacity + 1] = {manager_listener, POLLIN, 0};
+        fds[capacity + 2] = {manager, POLLIN, 0};
+        return watch_count;
     }
 
     void tell(Peer& peer, gui_display_status status, uint64_t now)
@@ -145,13 +213,85 @@ struct DisplayControls
         }
     }
 
-    bool dispatch(const pollfd* fds, const UserDesktops& users, uint32_t shown, uint64_t now)
+    static int accept_peer(int socket, uid_t& uid)
     {
+        int fd = accept4(socket, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+        if (fd >= 0)
+        {
+            ucred cred{};
+            socklen_t size = sizeof(cred);
+            if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) || size != sizeof(cred))
+            {
+                close(fd);
+                return -1;
+            }
+            uid = cred.uid;
+        }
+        return fd;
+    }
+
+    bool read_update(UserDesktops& users)
+    {
+        auto* bytes = reinterpret_cast<unsigned char*>(&update);
+        auto n = recv(manager, bytes + received, sizeof(update) - received, MSG_DONTWAIT);
+        if (n <= 0)
+        {
+            return n < 0 && (errno == EAGAIN || errno == EINTR);
+        }
+        received += n;
+        if (received != sizeof(update))
+        {
+            return true;
+        }
+        received = 0;
+        unsigned char accepted = 0;
+        if (update.operation == register_desktop)
+        {
+            accepted = users.assign(update.desktop, update.uid);
+        }
+        else if (update.operation == revoke_desktop && users.remove(update.desktop, update.uid))
+        {
+            disconnect(update.desktop);
+            accepted = 1;
+        }
+        return send(manager, &accepted, 1, MSG_DONTWAIT | MSG_NOSIGNAL) == 1;
+    }
+
+    bool dispatch(const pollfd* fds, UserDesktops& users, uint32_t shown, uint64_t now)
+    {
+        // Revoke before a queued Keep can be applied, even during vblank waits.
+        auto events = fds[capacity + 2].revents;
+        if (events && ((events & (POLLHUP | POLLERR | POLLNVAL)) || !read_update(users)))
+        {
+            close(manager);
+            manager = -1;
+            users.count = 0;
+            disconnect();
+        }
+        if (fds[capacity + 1].revents & POLLIN)
+        {
+            uid_t uid{};
+            int fd = accept_peer(manager_listener, uid);
+            if (fd >= 0)
+            {
+                if (uid == 0 && manager < 0)
+                {
+                    manager = fd;
+                    received = 0;
+                    users.count = 0;
+                    disconnect();
+                }
+                else
+                {
+                    close(fd);
+                }
+            }
+        }
         bool changed = false;
         for (unsigned i = 0; i < capacity; ++i)
         {
             auto& peer = clients[i];
-            if (!fds[i + 1].revents)
+            if (peer.fd < 0 || !fds[i + 1].revents)
             {
                 continue;
             }
@@ -168,20 +308,19 @@ struct DisplayControls
         }
         if (fds[0].revents & POLLIN)
         {
-            int fd = accept4(listener, nullptr, nullptr, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            uid_t uid{};
+            int fd = accept_peer(listener, uid);
             if (fd >= 0)
             {
-                ucred cred{};
-                socklen_t size = sizeof(cred);
-                if (!getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &cred, &size) && size == sizeof(cred)
-                    && users.allowed(shown, cred.uid))
+                if (users.allowed(shown, uid))
                 {
                     for (auto& peer : clients)
                     {
                         if (peer.fd < 0 && &peer != owner)
                         {
                             peer.fd = fd;
-                            peer.uid = cred.uid;
+                            peer.uid = uid;
+                            peer.desktop = shown;
                             tell(peer, GUI_DISPLAY_IDLE, now);
                             return changed;
                         }

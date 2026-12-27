@@ -130,11 +130,10 @@ public:
         {
             return false;
         }
-        if (options_.users.count && !controls_.start())
+        if (!controls_.start())
         {
             printf("OK_WINDOW_COMPOSITOR controls=unavailable errno=%d\n", errno);
             controls_.stop();
-            controls_.listener = -1;
         }
         const int fonts = titles_.open_fonts(options_.fonts);
         printf(
@@ -162,7 +161,7 @@ public:
         for (;;)
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
-            pollfd sources[3 + DisplayControls::capacity] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
+            pollfd sources[2 + DisplayControls::watch_count] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
             int timeout = -1;
             if (!presenting_ && scene_retry_.due)
             {
@@ -528,7 +527,7 @@ private:
             }
             unsigned cmd = peer.command;
             peer.command = -1;
-            if (!options_.users.allowed(desktop, peer.uid))
+            if (desktop != peer.desktop || !options_.users.allowed(desktop, peer.uid))
             {
                 control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
             }

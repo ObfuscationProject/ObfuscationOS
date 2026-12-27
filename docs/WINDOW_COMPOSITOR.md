@@ -36,15 +36,48 @@ interrupted present gets no frame acknowledgement from a stale vblank.
 
 ## Settings
 
-The manager supplies `--user-desktop ID UID` for each user desktop it
-created, never for the greeter. ABI 102 gives the compositor only the
-number of the shown desktop. With no assignments the compositor still
-applies the machine preference but accepts no requests. The manager
-prepares the same protected `/run/wayland` directory as sessiond.
+ABI 102 gives the compositor only the number of the shown desktop.
+It opens the control sockets even at the greeter. Without a registered
+owner it applies the machine preference but refuses Settings connections.
+The fixture can still supply `--user-desktop ID UID` at startup.
+
+### Session service contract
+
+Before starting the compositor, prepare `/run/wayland` (71:71, mode 0711)
+and `/var/display` (71:71, mode 0700). Preserve `display-previous` across
+restarts. The native session service must keep one Unix stream connection
+to `/run/wayland/display-users`. The compositor checks `SO_PEERCRED` at
+accept and admits only uid 0. Keep this descriptor private and close it
+on exec. The first connection replaces any command-line assignments.
+
+Send one 12-byte record at a time, three native-endian `uint32_t` values
+in the order **operation, desktop number, owner uid**. The compositor
+returns one binary byte per complete record, 1 for success or 0 for refusal.
+
+| Operation | When to send |
+| --- | --- |
+| 1 | After `CREATE_DESKTOP` for a user, send the returned number and that user's uid. Wait for success before starting user programs with `OK_DESKTOP` set to the decimal number. |
+| 2 | When ending the desktop, send the same number and uid. Wait for success before discarding the assignment. |
+
+Never register the greeter. A zero desktop number, uid `UINT32_MAX`,
+unknown operation or conflicting owner is refused. Repeating a registration
+with the same uid succeeds. Revocation requires both fields to match.
+It closes that desktop's Settings connections and cancels its trial,
+including a queued Keep. A lost manager connection revokes all assignments.
+After either process restarts, reconnect and replay every live user desktop.
+Use `LOCK` and `SHOW_DESKTOP` for visibility changes. Hiding a desktop
+ends its trial but preserves the assignment.
+
+This is the compositor side of the native session contract. The default
+Wayland session still uses its existing control protocol. Switching the
+service graph also needs seatd integration and a readiness notification.
+
+### Settings clients
 
 Native Settings watches `/run/wayland/display`, a Unix stream socket.
-The compositor checks `SO_PEERCRED` and checks the uid again against a
-fresh scene before changing or keeping a size. Up to eight clients can
+The compositor binds the connection to the shown desktop and the
+`SO_PEERCRED` uid, then checks both against a fresh scene before changing
+or keeping a size. Up to eight clients can
 subscribe. Each request is one byte (index 0–7, Keep 8, Revert 9). Each
 reply is a full `gui_display_reply` snapshot in native byte order
 (`lib/gui/display_client.h`). A client that stops reading loses its
@@ -171,8 +204,10 @@ package and replaces it only after the archive and manifest are complete.
   refused presents, title recovery, mapping retries, replacement and a switch
   to the greeter. Fifty mode switches interrupt pending presents, including
   a mapping failure that must restore the previous mode and a refused
-  restore that steps down. The scripted manager also exercises startup
-  choices, timeout, lock, confirmation and client loss over the local socket. Another switch
+  restore that steps down. The model exercises startup choices, timeout,
+  lock, confirmation, client loss and delayed restoration. Scripted peer
+  credentials cover manager admission, a split registration, a wrong uid,
+  revocation racing Keep and loss of the manager. Another switch
   must repaint even when the simultaneous scene notification goes stale.
 - `tests/tools/test_window_compositor_tools.py` checks SDK and build admission,
   fixture packaging, traces and screenshot comparisons. With
