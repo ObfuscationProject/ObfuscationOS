@@ -414,12 +414,7 @@ void comp_surface_unmap(struct comp_surface* surface)
     comp_seat_surface_gone(surface->server, surface);
     wl_list_remove(&surface->stack_link);
     wl_list_init(&surface->stack_link);
-    while (!wl_list_empty(&window->hits))
-    {
-        struct wl_list* link = window->hits.next;
-        wl_list_remove(link);
-        wl_list_init(link);
-    }
+    bridge_clear_hits(window);
     finish_callbacks(&window->presenting, 0, 0);
     picture_finish(&window->picture);
     if (window->picture.native.window)

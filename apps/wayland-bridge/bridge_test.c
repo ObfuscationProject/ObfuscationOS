@@ -1143,6 +1143,8 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 1, 2, 2);
     exchange();
     assert(buttons == before + 1);
+    struct comp_surface* shown = wl_container_of(peer->session.stack.next, shown, stack_link);
+    shown->xdg->native.window->picture.native.waiting = 1;
     wl_subsurface_destroy(sub);
     wl_surface_destroy(pointer_child);
     pointer_child = NULL;
@@ -1150,6 +1152,13 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 0, 2, 2);
     exchange();
     assert(buttons == before + 1 && !peer->server.seat.buttons_down);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 89, 272, 1, 2, 2);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 89, 272, 0, 2, 2);
+    exchange();
+    assert(buttons == before + 1 && !peer->server.seat.pointer_focus);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, 1, 0, shown->xdg->native.window->picture.native.busy[0], 0, 0, 0);
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+    exchange();
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 1, 2, 2);
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 273, 0, -1, 2);
     assert(peer->server.seat.buttons_down == 1 && peer->press == 87);

@@ -131,7 +131,8 @@ The service supplies modifiers and focus. Only a press on the target
 can request a native move or resize. Loss cancels presses and re-enters
 the reported focus with the recovered masks. The pointer hits the top
 child at the local point and stays there through the last button.
-Unmapping that child cancels its grab. Its release cannot click the
+Unmapping that child cancels its grab. Its accepted region remains
+inert until replacement, even if the child is destroyed. Its release cannot click the
 parent. Outside motion and the last real release precede pointer
 leave. A release flagged `OK_WINDOW_RELEASE_CANCELLED` cancels the grab
 without a click. ABI 102 cannot flag an unplug. Presses without a bound
