@@ -554,7 +554,7 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     s.tap("ret")
     s.until("desktop", r"request=lock result=ok", "the lock")
     s.until("greeter", r"mode=lock message=none", "the lock screen")
-    s.screen("lock", {"greeter": (0, 0)}, ["users ann", "lock ann", "dots 0 0"])
+    s.screen("lock", {"greeter": (0, 0)}, ["users -", "lock ann", "dots 0 0"])
     s.type(WRONG)
     s.tap("ret")
     s.until("greeter", r"mode=lock message=denied", "the refusal")
