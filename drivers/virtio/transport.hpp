@@ -3,7 +3,7 @@
 // Modern (version 1) Virtio transports for the display and input driver
 // modules: virtio-mmio on the Arm and RISC-V virt boards, virtio-pci on the
 // other profiles, the same split the block, entropy and network drivers use.
-// Every queue is polled; these drivers bind no interrupt line.
+// Input can bind an interrupt after startup.
 //
 // Claiming: the kernel rescue console drives the first Virtio keyboard and
 // mouse of a virt board itself (docs/modules/display-input.md in the kernel).
@@ -133,6 +133,8 @@ struct alignas(4096) Ring
 inline constexpr u8 status_acknowledge = 1, status_driver = 2, status_driver_ok = 4, status_features_ok = 8,
                     status_failed = 128;
 
+inline constexpr usize queue_capacity = 4;
+
 class MmioTransport
 {
 public:
@@ -140,6 +142,7 @@ public:
     ok::Status discover(u32 device_id, usize instance)
     {
         base_ = 0;
+        configured_ = {};
 #if defined(__aarch64__) || defined(__arm__)
         constexpr uptr first = 0x0a000000, stride = 0x200;
         constexpr usize count = 32;
@@ -183,6 +186,10 @@ public:
 
     void status(u8 value)
     {
+        if (!value)
+        {
+            configured_ = {};
+        }
         write<u32>(base_ + 0x70, value);
     }
 
@@ -200,6 +207,10 @@ public:
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
+        if (!base_ || number >= configured_.size() || configured_[number] || !size || (size & (size - 1)))
+        {
+            return ok::Status::invalid_argument("invalid virtio-mmio queue");
+        }
         write<u32>(base_ + 0x30, number);
         if (read<u32>(base_ + 0x44) || read<u32>(base_ + 0x34) < size)
         {
@@ -210,13 +221,22 @@ public:
         write_address(base_ + 0x90, available);
         write_address(base_ + 0xa0, used);
         write<u32>(base_ + 0x44, 1);
-        return read<u32>(base_ + 0x44) == 1 ? ok::Status::success()
-                                            : ok::Status::fault("virtio-mmio queue activation failed");
+        if (read<u32>(base_ + 0x44) != 1)
+        {
+            return ok::Status::fault("virtio-mmio queue activation failed");
+        }
+        configured_[number] = true;
+        return {};
     }
 
-    void notify(u16 number)
+    bool notify(u16 number)
     {
+        if (number >= configured_.size() || !configured_[number])
+        {
+            return false;
+        }
         write<u32>(base_ + 0x50, number);
+        return true;
     }
 
     bool acknowledge()
@@ -258,6 +278,7 @@ private:
         write<u32>(address + 4, static_cast<u32>(value >> 32));
     }
 
+    std::array<bool, queue_capacity> configured_{};
     uptr base_{};
     usize slot_{};
 };
@@ -269,6 +290,7 @@ public:
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)
     {
+        queue_notify_ = {};
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         static_cast<void>(pci_device_id);
@@ -330,6 +352,10 @@ public:
 
     void status(u8 value)
     {
+        if (!value)
+        {
+            queue_notify_ = {};
+        }
         write<u8>(common_ + 20, value);
     }
 
@@ -347,9 +373,10 @@ public:
 
     ok::Status setup(u16 number, u16 size, const void* descriptors, const void* available, const void* used)
     {
-        if (number >= queue_notify_.size())
+        if (!common_ || number >= queue_notify_.size() || queue_notify_[number] || !size || (size & (size - 1))
+            || number >= read<u16>(common_ + 18))
         {
-            return ok::Status::invalid_argument("virtio-pci queue index");
+            return ok::Status::invalid_argument("invalid virtio-pci queue");
         }
         write<u16>(common_ + 22, number);
         if (read<u16>(common_ + 24) < size || read<u16>(common_ + 28))
@@ -358,22 +385,30 @@ public:
         }
         write<u16>(common_ + 24, size);
         const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset > notify_length_ || 2 > notify_length_ - offset)
+        if (!notify_ || ((notify_ + offset) & 1) || offset > notify_length_ || 2 > notify_length_ - offset)
         {
             return ok::Status::invalid_argument("virtio-pci notification exceeds its capability");
         }
-        queue_notify_[number] = notify_ + static_cast<uptr>(offset);
         write_address(common_ + 32, descriptors);
         write_address(common_ + 40, available);
         write_address(common_ + 48, used);
         write<u16>(common_ + 28, 1);
-        return read<u16>(common_ + 28) == 1 ? ok::Status::success()
-                                            : ok::Status::fault("virtio-pci queue activation failed");
+        if (read<u16>(common_ + 28) != 1)
+        {
+            return ok::Status::fault("virtio-pci queue activation failed");
+        }
+        queue_notify_[number] = notify_ + static_cast<uptr>(offset);
+        return {};
     }
 
-    void notify(u16 number)
+    bool notify(u16 number)
     {
+        if (number >= queue_notify_.size() || !queue_notify_[number])
+        {
+            return false;
+        }
         write<u16>(queue_notify_[number], number);
+        return true;
     }
 
     // Reading the ISR deasserts INTx; true when this function had raised it.
@@ -685,7 +720,7 @@ private:
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> bar_sizes_{};
     uptr common_{}, notify_{}, isr_{}, device_{};
-    std::array<uptr, 2> queue_notify_{};
+    std::array<uptr, queue_capacity> queue_notify_{};
     u32 notify_multiplier_{}, notify_length_{};
 };
 

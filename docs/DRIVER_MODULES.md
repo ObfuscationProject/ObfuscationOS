@@ -652,6 +652,15 @@ halt is still refused there. `scripts/test_halt_after_udp.py` runs
 clean with a virtio-net whose host end takes frames; with a stalled backend
 EBUSY first and clean after the stall interval.
 
+## Shared Virtio transport
+
+The display and input transport supports split queues 0 through 3 on PCI
+and MMIO. Setup checks the device limit and queue availability. Only
+successful activation enables notification. PCI also checks the full
+notification write against its BAR capability. Reset invalidates all four
+destinations before the driver waits for status zero. The register model
+in `tests/drivers/virtio_transport_tests.cpp` exercises these checks.
+
 ## Failed block and entropy probes
 
 The disk and RNG expose their static rings before publication. Neither

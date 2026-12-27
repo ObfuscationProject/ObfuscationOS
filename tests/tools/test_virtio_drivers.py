@@ -25,6 +25,9 @@ class VirtioDriverTests(unittest.TestCase):
     def test_probe(self):
         self.run_model("probe")
 
+    def test_transport(self):
+        self.run_model("transport")
+
     def test_input(self):
         self.run_model("input")
 
