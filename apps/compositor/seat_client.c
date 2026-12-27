@@ -37,6 +37,7 @@
 void comp_seat_resume(struct comp_server* server)
 {
     server->lease_held = 1;
+    comp_modes_resume(server);
     server->cursor_drawn = 0;
     server->cursor_changed = 1;
     comp_session_update_shown(server);
@@ -45,6 +46,7 @@ void comp_seat_resume(struct comp_server* server)
 
 void comp_seat_suspend(struct comp_server* server)
 {
+    comp_modes_cancel(server);
     comp_seat_reset_input(server);
     server->lease_held = 0;
     /* No vblank comes for the frame in flight; its callbacks go with the next one. */

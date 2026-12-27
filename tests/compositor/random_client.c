@@ -72,6 +72,8 @@ struct random_client
     uint32_t enter_serial;
     int greeter;
     int width, height, done;
+    struct ok_display_v1* modes;
+    unsigned seconds, count;
     struct random_surface surfaces[SURFACES];
     struct wl_shm_pool* pool;
     uint32_t* pixels;
@@ -185,6 +187,38 @@ void random_client_check_output(struct random_client* client, int width, int hei
     assert(client->done && client->width == width && client->height == height);
 }
 
+static void size_event(void* data, struct ok_display_v1* modes, uint32_t w, uint32_t h)
+{
+    struct random_client* client = data;
+    assert(w && h);
+    ++client->count;
+}
+
+static void state_event(
+    void* data,
+    struct ok_display_v1* modes,
+    uint32_t active,
+    int32_t hint,
+    uint32_t status,
+    uint32_t seconds
+)
+{
+    struct random_client* client = data;
+    assert(active < client->count && hint < (int)client->count);
+    client->seconds = seconds;
+}
+static const struct ok_display_v1_listener mode_events = {.mode = size_event, .state = state_event};
+
+struct ok_display_v1* random_client_modes(struct random_client* client)
+{
+    return client->modes;
+}
+
+unsigned random_client_seconds(struct random_client* client)
+{
+    return client->seconds;
+}
+
 static void global(void* data, struct wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
 {
     struct random_client* client = data;
@@ -204,6 +238,11 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         {&wl_seat_interface, (void**)&client->seat, 5},
     };
 
+    if (!strcmp(interface, ok_display_v1_interface.name))
+    {
+        client->modes = wl_registry_bind(registry, name, &ok_display_v1_interface, 1);
+        ok_display_v1_add_listener(client->modes, &mode_events, client);
+    }
     if (!strcmp(interface, wl_output_interface.name))
     {
         struct wl_output* output = wl_registry_bind(registry, name, &wl_output_interface, 3);

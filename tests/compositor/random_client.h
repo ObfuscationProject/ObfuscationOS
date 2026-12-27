@@ -18,6 +18,8 @@ void random_client_dispatch(struct random_client* client);
 /* The error that ended the connection, or 0. */
 int random_client_error(const struct random_client* client);
 void random_client_check_output(struct random_client* client, int width, int height);
+struct ok_display_v1* random_client_modes(struct random_client* client);
+unsigned random_client_seconds(struct random_client* client);
 /* One request sequence chosen by `next`; `what` says which. */
 void random_client_step(struct random_client* client, random_source* next, char* what, size_t size);
 

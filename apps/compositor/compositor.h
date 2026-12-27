@@ -324,6 +324,21 @@ struct comp_seat
     int cursor_hidden;
 };
 
+struct comp_modes
+{
+    struct
+    {
+        uint32_t width, height;
+    } sizes[8];
+
+    uint32_t count, active, previous, deadline;
+    int suggested, restoring;
+    const char* path;
+    struct wl_list clients;
+    struct wl_resource* owner;
+    struct wl_event_source* timer;
+};
+
 struct comp_server
 {
     struct wl_display* display;
@@ -332,6 +347,7 @@ struct comp_server
      * into `scene` and copies to the scanout buffer (frame_pixels, pitch
      * bytes per row) behind `frame`. */
     uint32_t width, height, pitch, refresh_mhz;
+    struct comp_modes modes;
     struct wl_list outputs;
     char output_name[32];
     const char* requested_display; /* --display NAME, or NULL: the first display */
@@ -457,6 +473,13 @@ int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
 /* The kernel revoked the lease (the rescue chord). */
 void comp_seat_client_revoked(struct comp_server* server);
+
+/* modes.c */
+int comp_modes_init(struct comp_server* server);
+void comp_modes_resume(struct comp_server* server);
+void comp_modes_cancel(struct comp_server* server);
+void comp_modes_tick(struct comp_server* server, uint32_t now);
+void comp_modes_changed(struct comp_server* server);
 
 /* output.c */
 int comp_output_resize(

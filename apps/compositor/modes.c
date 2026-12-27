@@ -1,0 +1,234 @@
+/* The lease holder owns the trial, the clock and the machine preference.
+ * A client may disappear while its new size is unusable. */
+#define _GNU_SOURCE
+#include "../../lib/gui/gui.h"
+#include "compositor.h"
+#include "ok-shell-v1-server-protocol.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+enum
+{
+    trial_ms = 15000
+};
+
+static void send_state(struct comp_modes* modes, struct wl_resource* resource, uint32_t status, uint32_t now)
+{
+    unsigned seconds = 0;
+    if (modes->owner == resource)
+    {
+        status = OK_DISPLAY_V1_STATUS_TRIAL;
+        int32_t left = (int32_t)(modes->deadline - now);
+        if (left > 0)
+        {
+            seconds = (left + 999) / 1000;
+        }
+    }
+    else if (modes->owner)
+    {
+        status = OK_DISPLAY_V1_STATUS_BUSY;
+    }
+    ok_display_v1_send_state(resource, modes->active, modes->suggested, status, seconds);
+}
+
+static void broadcast(struct comp_modes* modes, uint32_t status)
+{
+    struct wl_resource* resource;
+    uint32_t now = comp_now_ms();
+    wl_resource_for_each(resource, &modes->clients) send_state(modes, resource, status, now);
+}
+
+static void restore(struct comp_server* server)
+{
+    struct comp_modes* modes = &server->modes;
+    modes->owner = NULL;
+    modes->restoring = !server->lease_held || backend_mode(server, modes->previous) != 0;
+    broadcast(modes, modes->restoring ? OK_DISPLAY_V1_STATUS_FAILED : OK_DISPLAY_V1_STATUS_REVERTED);
+}
+
+void comp_modes_cancel(struct comp_server* server)
+{
+    if (server->modes.owner)
+    {
+        restore(server);
+    }
+}
+
+void comp_modes_changed(struct comp_server* server)
+{
+    comp_modes_cancel(server);
+    broadcast(&server->modes, OK_DISPLAY_V1_STATUS_IDLE);
+}
+
+static size_t describe(const struct comp_modes* modes, unsigned index, char line[32])
+{
+    return (size_t)snprintf(line, 32, "%ux%u\n", modes->sizes[index].width, modes->sizes[index].height);
+}
+
+void comp_modes_resume(struct comp_server* server)
+{
+    struct comp_modes* modes = &server->modes;
+    if (modes->restoring)
+    {
+        restore(server);
+    }
+    char* saved;
+    size_t length;
+    if (modes->path && !gui_read_file(modes->path, 32, &saved, &length))
+    {
+        for (unsigned i = 0; i < modes->count; ++i)
+        {
+            char line[32];
+            if (describe(modes, i, line) == length && !memcmp(saved, line, length))
+            {
+                if (i != modes->active && backend_mode(server, i))
+                {
+                    comp_log("OK_COMPOSITOR saved-mode=unavailable\n");
+                }
+                break;
+            }
+        }
+        free(saved);
+    }
+    broadcast(modes, OK_DISPLAY_V1_STATUS_IDLE);
+}
+
+static int allowed(struct comp_server* server, struct wl_client* client)
+{
+    struct comp_session* session = comp_session_of(client);
+    return server->lease_held && session && session == server->shown && session->kind != COMP_SESSION_GREETER
+           && !session->ending && !session->locked;
+}
+
+static void try_mode(struct wl_client* client, struct wl_resource* resource, uint32_t index)
+{
+    struct comp_server* server = wl_resource_get_user_data(resource);
+    struct comp_modes* modes = &server->modes;
+    unsigned previous = modes->active;
+    if (!allowed(server, client) || index >= modes->count || modes->owner || modes->restoring
+        || backend_mode(server, index))
+    {
+        send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
+        return;
+    }
+    modes->previous = previous;
+    modes->owner = resource;
+    modes->deadline = comp_now_ms() + trial_ms;
+    wl_event_source_timer_update(modes->timer, 1000);
+    broadcast(modes, OK_DISPLAY_V1_STATUS_TRIAL);
+}
+
+static void keep(struct wl_client* client, struct wl_resource* resource)
+{
+    struct comp_server* server = wl_resource_get_user_data(resource);
+    struct comp_modes* modes = &server->modes;
+    if (modes->owner != resource)
+    {
+        return;
+    }
+    if (!allowed(server, client) || (int32_t)(comp_now_ms() - modes->deadline) >= 0)
+    {
+        restore(server);
+        return;
+    }
+    modes->owner = NULL;
+    char line[32];
+    size_t length = describe(modes, modes->active, line);
+    int error = !modes->path || gui_durable_write(modes->path, line, length);
+    broadcast(modes, error ? OK_DISPLAY_V1_STATUS_UNSAVED : OK_DISPLAY_V1_STATUS_SAVED);
+}
+
+static void revert(struct wl_client* client, struct wl_resource* resource)
+{
+    (void)client;
+    struct comp_server* server = wl_resource_get_user_data(resource);
+    if (server->modes.owner == resource)
+    {
+        restore(server);
+    }
+}
+
+static void gone(struct wl_resource* resource)
+{
+    wl_list_remove(wl_resource_get_link(resource));
+    revert(NULL, resource);
+}
+
+static void destroy(struct wl_client* client, struct wl_resource* resource)
+{
+    (void)client;
+    wl_resource_destroy(resource);
+}
+
+static const struct ok_display_v1_interface requests =
+    {.destroy = destroy, .try_mode = try_mode, .keep = keep, .revert = revert};
+
+static void bind_display(struct wl_client* client, void* data, uint32_t version, uint32_t id)
+{
+    struct comp_server* server = data;
+    struct comp_modes* modes = &server->modes;
+    struct wl_resource* resource = wl_resource_create(client, &ok_display_v1_interface, version, id);
+    if (!resource)
+    {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource, &requests, server, gone);
+    wl_list_insert(&modes->clients, wl_resource_get_link(resource));
+    for (unsigned i = 0; i < modes->count; ++i)
+    {
+        ok_display_v1_send_mode(resource, modes->sizes[i].width, modes->sizes[i].height);
+    }
+    send_state(modes, resource, OK_DISPLAY_V1_STATUS_IDLE, comp_now_ms());
+}
+
+void comp_modes_tick(struct comp_server* server, uint32_t now)
+{
+    struct comp_modes* modes = &server->modes;
+    if (!server->lease_held)
+    {
+        return;
+    }
+    if (modes->restoring || (modes->owner && (int32_t)(now - modes->deadline) >= 0))
+    {
+        restore(server);
+    }
+    else if (modes->owner)
+    {
+        send_state(modes, modes->owner, OK_DISPLAY_V1_STATUS_TRIAL, now);
+    }
+    if (!wl_list_empty(&modes->clients))
+    {
+        int hint = backend_suggestion(server);
+        if (hint != modes->suggested)
+        {
+            modes->suggested = hint;
+            broadcast(modes, OK_DISPLAY_V1_STATUS_IDLE);
+        }
+    }
+}
+
+static int tick(void* data)
+{
+    struct comp_server* server = data;
+    struct comp_modes* modes = &server->modes;
+    comp_modes_tick(server, comp_now_ms());
+    int32_t left = modes->owner ? (int32_t)(modes->deadline - comp_now_ms()) : 1000;
+    wl_event_source_timer_update(modes->timer, left <= 0 ? 1 : left > 1000 ? 1000 : left);
+    return 0;
+}
+
+int comp_modes_init(struct comp_server* server)
+{
+    struct comp_modes* modes = &server->modes;
+    modes->suggested = -1;
+    wl_list_init(&modes->clients);
+    modes->timer = wl_event_loop_add_timer(server->loop, tick, server);
+    if (!modes->timer || wl_event_source_timer_update(modes->timer, 1000))
+    {
+        return -1;
+    }
+    return wl_global_create(server->display, &ok_display_v1_interface, 1, server, bind_display) ? 0 : -1;
+}

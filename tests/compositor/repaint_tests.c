@@ -13,6 +13,7 @@
 #define main compositor_main
 #include "../../apps/compositor/main.c"
 #undef main
+#include "ok-shell-v1-client-protocol.h"
 #include "random_client.h"
 
 #include <sys/socket.h>
@@ -57,6 +58,32 @@ int backend_present(struct comp_server* unused)
 
 void backend_close(struct comp_server* unused)
 {
+}
+
+int backend_suggestion(struct comp_server* unused)
+{
+    return 1;
+}
+
+static int refuse_mode;
+
+int backend_mode(struct comp_server* s, unsigned index)
+{
+    if (index >= 2 || refuse_mode)
+    {
+        return -1;
+    }
+    if (index == s->modes.active)
+    {
+        return 0;
+    }
+    uint32_t* old = s->frame_pixels;
+    unsigned w = s->modes.sizes[index].width, h = s->modes.sizes[index].height;
+    uint32_t* pixels = calloc((size_t)w * h, 4);
+    assert(pixels && !comp_output_resize(s, w, h, w * 4, 60000, pixels));
+    free(old);
+    s->modes.active = index;
+    return 0;
 }
 
 static unsigned next_random(void)
@@ -135,6 +162,12 @@ static void start(void)
     assert(!comp_surface_init(&server) && !comp_subcompositor_init(&server) && !comp_xdg_init(&server));
     assert(!comp_shell_init(&server) && !comp_seat_init(&server) && !comp_data_device_init(&server));
     assert(!comp_text_input_init(&server) && !comp_input_method_init(&server) && !comp_output_init(&server));
+    server.modes.count = 2;
+    server.modes.sizes[0].width = WIDTH;
+    server.modes.sizes[0].height = HEIGHT;
+    server.modes.sizes[1].width = 512;
+    server.modes.sizes[1].height = 384;
+    assert(!comp_modes_init(&server));
     assert(!comp_launch_init(&server, 0) && !comp_session_init(&server));
     server.lease_held = 1;
     server.greeter = comp_session_create(&server, COMP_SESSION_GREETER, 0, geteuid(), NULL);
@@ -146,6 +179,79 @@ static void start(void)
     connect_client(server.greeter);
     connect_client(user);
     connect_client(user);
+}
+
+static void trials(void)
+{
+    struct ok_display_v1* first = random_client_modes(clients[1]);
+    struct ok_display_v1* second = random_client_modes(clients[2]);
+    assert(first && second);
+    char directory[512], path[540];
+    const char* tmp = getenv("TMPDIR");
+    assert(snprintf(directory, sizeof(directory), "%s/mode-test-XXXXXX", tmp ? tmp : ".") < (int)sizeof(directory));
+    assert(mkdtemp(directory));
+    snprintf(path, sizeof(path), "%s/size", directory);
+    server.modes.path = path;
+    user->ready = 1;
+    comp_session_update_shown(&server);
+    ok_display_v1_try_mode(random_client_modes(clients[0]), 1);
+    ok_display_v1_try_mode(first, 99);
+    exchange();
+    assert(!server.modes.owner);
+    server.present_pending = 1;
+    refuse_mode = 1;
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    assert(server.present_pending && !server.modes.owner && server.width == WIDTH);
+    refuse_mode = 0;
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    assert(!server.present_pending && server.width == 512 && random_client_seconds(clients[1]) == 15);
+    ok_display_v1_keep(second);
+    exchange();
+    uint32_t deadline = server.modes.deadline;
+    comp_modes_tick(&server, deadline - 1);
+    assert(server.modes.owner && server.modes.suggested == 1 && access(path, F_OK));
+    refuse_mode = 1;
+    comp_modes_tick(&server, deadline);
+    assert(server.modes.restoring && !server.modes.owner && server.width == 512);
+    refuse_mode = 0;
+    comp_modes_tick(&server, deadline + 1000);
+    assert(server.width == WIDTH && !server.modes.owner);
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    user->locked = 1;
+    comp_session_update_shown(&server);
+    assert(server.width == WIDTH && !server.modes.owner);
+    user->locked = 0;
+    comp_session_update_shown(&server);
+    ok_display_v1_try_mode(second, 1);
+    ok_display_v1_destroy(second);
+    exchange();
+    assert(server.width == WIDTH && !server.modes.owner && access(path, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    ok_display_v1_keep(first);
+    exchange();
+    assert(!server.modes.owner && server.width == 512 && !access(path, F_OK));
+    assert(!backend_mode(&server, 0));
+    comp_modes_resume(&server);
+    assert(server.width == 512);
+    ok_display_v1_try_mode(first, 0);
+    ok_display_v1_revert(first);
+    exchange();
+    assert(server.width == 512 && !server.modes.owner);
+    assert(!backend_mode(&server, 0));
+    FILE* bad = fopen(path, "w");
+    assert(bad && fputs("512x384\nextra", bad) >= 0 && !fclose(bad));
+    comp_modes_resume(&server);
+    assert(server.width == WIDTH);
+    assert(!unlink(path) && !rmdir(directory));
+    assert(!backend_mode(&server, 0));
+    server.modes.path = NULL;
+    user->ready = 0;
+    comp_session_update_shown(&server);
+    exchange();
 }
 
 /* Input and what the session does with it */
@@ -297,6 +403,7 @@ static int run_seed(unsigned seed, int steps, int trace)
     state = (uint64_t)seed * 7919 + 1;
     next_random();
     start();
+    trials();
     char last[160] = "the start";
     for (int number = 0; number < steps; ++number)
     {

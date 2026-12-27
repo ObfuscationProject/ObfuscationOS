@@ -21,6 +21,8 @@ struct comp_server;
 
 int backend_open(struct comp_server* server);
 int backend_acquire(struct comp_server* server);
+int backend_mode(struct comp_server* server, unsigned index);
+int backend_suggestion(struct comp_server* server);
 int backend_present(struct comp_server* server);
 void backend_release(struct comp_server* server);
 void backend_close(struct comp_server* server);

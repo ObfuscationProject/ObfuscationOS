@@ -81,6 +81,21 @@ The hosted repaint model switches modes during pending presents, with
 three clients, lock changes, full-width panels and a tablet report split
 by the switch. It compares partial and full repaints at the new size.
 
+The private `ok_display_v1` global lists the backend modes. A bound client
+receives the latest host suggestion, checked once per second. The Wayland
+desktop offers this size without overriding a manual choice. Only a client
+of the visible, unlocked user session (or local test session) may request
+a trial. The compositor owns a single 15-second monotonic deadline. Only
+that request object can keep the mode. Losing the object, locking, switching
+sessions or suspending the lease cancels it. A failed restore is retried.
+The holder checks the deadline again on Keep, even with a busy event loop.
+
+On Keep, the compositor uses okgui's durable replacement for
+`/var/display/size` and reports a save failure separately from a mode failure.
+On acquisition it accepts only a complete `WIDTHxHEIGHT` line matching a
+listed mode. An absent, malformed or unavailable choice leaves the boot
+mode in use. Trial state never goes into the machine file.
+
 ## Sessions
 
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md) has the interfaces. Started by

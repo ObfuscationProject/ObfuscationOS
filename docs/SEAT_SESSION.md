@@ -207,6 +207,10 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 ## Seat client contract
 
+Sessiond also prepares `/var/display` (0700, display:display) for the
+compositor's machine-wide output choice. A read-only disk still permits
+temporary changes.
+
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
 `OK_SEAT_IOC_ACQUIRE` and report `ACQUIRED grant=G generation=N`; present

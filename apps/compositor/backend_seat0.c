@@ -48,10 +48,6 @@ static int fail(const char* step)
 static int install(struct comp_server* server, const struct ok_display_info* info, uint32_t index)
 {
     int fd = seat0.display_fd;
-    if (index != info->active_mode && scanout_set(fd, index) != 0)
-    {
-        return -1;
-    }
     if (seat0.scanout.pixels && seat0.scanout.index == index)
     {
         return 0;
@@ -77,6 +73,7 @@ static int install(struct comp_server* server, const struct ok_display_info* inf
     }
     scanout_drop(fd, &seat0.scanout);
     seat0.scanout = next;
+    server->modes.active = index;
     return 0;
 }
 
@@ -99,13 +96,54 @@ static int sync_mode(struct comp_server* server)
     }
     for (uint32_t i = info.active_mode; i; --i)
     {
-        if (!install(server, &info, i - 1))
+        if (!scanout_set(seat0.display_fd, i - 1) && !install(server, &info, i - 1))
         {
             comp_log("OK_COMPOSITOR fallback=%ux%u\n", server->width, server->height);
             return 0;
         }
     }
     return fail("display-buffer");
+}
+
+int backend_mode(struct comp_server* server, unsigned index)
+{
+    struct ok_display_info info;
+    int fd = seat0.display_fd;
+    if (!seat0.leased || scanout_info(fd, &info) != 0 || index >= info.mode_count)
+    {
+        return -1;
+    }
+    /* A refused SET_MODE leaves the pending presentation intact. */
+    if (index != info.active_mode && scanout_set(fd, index) != 0)
+    {
+        return -1;
+    }
+    if (!install(server, &info, index))
+    {
+        return 0;
+    }
+    /* A larger buffer can only be created after SET_MODE. */
+    if (scanout_set(fd, seat0.scanout.index) == 0)
+    {
+        server->present_pending = 0;
+        comp_damage_all(server);
+    }
+    else if (sync_mode(server) != 0)
+    {
+        server->quit = 1;
+    }
+    return -1;
+}
+
+int backend_suggestion(struct comp_server* server)
+{
+    struct ok_display_info info;
+    if (strcmp(server->output_name, "virtio-gpu0") || scanout_info(seat0.display_fd, &info) != 0)
+    {
+        return -1;
+    }
+    uint32_t index = scanout_hint(&info);
+    return index ? (int)index : -1;
 }
 
 static int display_event(int fd, uint32_t mask, void* data)
@@ -141,10 +179,18 @@ static int display_event(int fd, uint32_t mask, void* data)
             comp_revoked(server);
             return 0;
         }
-        if (event.type == OK_DISPLAY_EVENT_MODE_CHANGED && sync_mode(server) != 0)
+        if (event.type == OK_DISPLAY_EVENT_MODE_CHANGED)
         {
-            server->quit = 1;
-            return 0;
+            unsigned previous = server->modes.active;
+            if (sync_mode(server) != 0)
+            {
+                server->quit = 1;
+                return 0;
+            }
+            if (previous != server->modes.active)
+            {
+                comp_modes_changed(server);
+            }
         }
         if (event.type == OK_DISPLAY_EVENT_VBLANK && server->present_pending
             && event.sequence >= seat0.pending_sequence)
@@ -228,6 +274,14 @@ static int open_display(struct comp_server* server)
         seat0.display_fd = fd;
         snprintf(seat0.display_node, sizeof(seat0.display_node), "%s", node);
         snprintf(server->output_name, sizeof(server->output_name), "%s", info.name);
+        server->modes.count = info.mode_count;
+        server->modes.active = info.active_mode;
+        server->modes.path = "/var/display/size";
+        for (unsigned i = 0; i < info.mode_count; ++i)
+        {
+            server->modes.sizes[i].width = info.modes[i].width;
+            server->modes.sizes[i].height = info.modes[i].height;
+        }
         server->width = mode->width;
         server->height = mode->height;
         server->refresh_mhz = mode->refresh_mhz;

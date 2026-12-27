@@ -446,7 +446,8 @@ int main(int argc, char** argv)
     }
     if (comp_surface_init(&server) || comp_subcompositor_init(&server) || comp_xdg_init(&server)
         || comp_shell_init(&server) || comp_seat_init(&server) || comp_data_device_init(&server)
-        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server))
+        || comp_text_input_init(&server) || comp_input_method_init(&server) || comp_output_init(&server)
+        || comp_modes_init(&server))
     {
         return fail("globals", ENOMEM);
     }
@@ -520,6 +521,7 @@ int main(int argc, char** argv)
     wl_display_destroy_clients(server.display);
     comp_session_fini(&server);
     comp_seat_client_fini(&server);
+    wl_event_source_remove(server.modes.timer);
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
     wl_event_source_remove(server.signal_source);

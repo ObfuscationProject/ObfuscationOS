@@ -399,6 +399,7 @@ void comp_session_update_shown(struct comp_server* server)
     {
         return;
     }
+    comp_modes_cancel(server);
     /* The leaving session loses the grab, the keyboard, the pointer and its
      * cursor image before the other one gets any of them. */
     if (server->seat.grab != COMP_GRAB_NONE)
