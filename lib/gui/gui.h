@@ -33,6 +33,8 @@
 
 #include "theme.h"
 
+#include <errno.h>
+
 #include <stddef.h>
 #include <stdint.h>
 
@@ -757,24 +759,36 @@ extern "C"
     {
         int (*submit)(void* context, gui_io_work work);
         void* context;
+        void (*report)(void* user);
+        void* user;
     } gui_io_queue;
+
+    static inline void gui_io_complete(gui_io_queue queue, gui_io_work work)
+    {
+        if (queue.report)
+        {
+            queue.report(queue.user);
+        }
+        work.done(work.data, 0);
+    }
 
     static inline void gui_io_submit(gui_io_queue queue, gui_io_work work)
     {
-        int error = 0;
         if (queue.submit)
         {
-            error = queue.submit(queue.context, work);
+            int error = queue.submit(queue.context, work);
             if (!error)
             {
                 return;
             }
+            if (error == EBUSY)
+            {
+                work.done(work.data, error);
+                return;
+            }
         }
-        else
-        {
-            work.run(work.data);
-        }
-        work.done(work.data, error);
+        work.run(work.data);
+        gui_io_complete(queue, work);
     }
 
     /* Read a regular file (at most `limit` bytes; EFBIG beyond). Returns 0 or an

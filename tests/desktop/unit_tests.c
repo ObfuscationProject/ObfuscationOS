@@ -1669,6 +1669,44 @@ static void complete_work(gui_io_work* pending)
     work.done(work.data, 0);
 }
 
+static int cannot_start(void* context, gui_io_work work)
+{
+    return *(int*)context;
+}
+
+static void test_foreground(gui_fontset* fonts)
+{
+    int error = EAGAIN;
+    gui_io_queue queue = {.submit = cannot_start, .context = &error};
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs, .queue = queue};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "abc");
+    editor_save(&ed);
+    CHECK(!ed.pending && !ed.dirty && fs.saves == 1 && fs.length == 3 && !memcmp(fs.data, "abc", 3));
+    error = EBUSY;
+    type(&ed, "d");
+    editor_save(&ed);
+    CHECK(ed.dirty && fs.saves == 1);
+    error = EMFILE;
+    fs.fail_save = ENOSPC;
+    editor_save(&ed);
+    CHECK(ed.dirty && fs.saves == 2 && strstr(ed.status->text, "Save failed"));
+    editor_free(&ed);
+
+    static struct fake_tree tree;
+    files_io manager = {.list = fake_list, .mkdir = fake_mkdir, .context = &tree, .queue = queue};
+    static files_app files;
+    CHECK(!files_init(&files, fonts, NULL, &manager, 560, 432));
+    files_chdir(&files, "/home");
+    gui_set_text(files.name_entry, "new");
+    press_mod(&files, 65, 0);
+    CHECK(!files.pending && files.count == 1 && fake_index(&tree, "/home/new") >= 0);
+    files_free(&files);
+}
+
 static void test_queued_save(gui_fontset* fonts)
 {
     gui_io_work work = {0};
@@ -1677,7 +1715,7 @@ static void test_queued_save(gui_fontset* fonts)
     static editor ed;
     CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
     editor_open(&ed, "note");
-    ed.io.queue = (gui_io_queue){hold_work, &work};
+    ed.io.queue = (gui_io_queue){.submit = hold_work, .context = &work};
     type(&ed, "a");
     ctrl(&ed, 31);
     type(&ed, "b");
@@ -1715,7 +1753,7 @@ static void test_queued_save(gui_fontset* fonts)
 static void test_pending_files(gui_fontset* fonts)
 {
     gui_io_work pending = {0};
-    gui_io_queue queue = {hold_work, &pending};
+    gui_io_queue queue = {.submit = hold_work, .context = &pending};
     static struct fake_tree tree;
     fake_add(&tree, "/root/note", 0);
     files_io io = {.list = fake_list, .copy = fake_copy, .context = &tree, .queue = queue};
@@ -2723,6 +2761,7 @@ int main(int argc, char** argv)
     test_logs(ui);
     test_pending_files(ui);
     test_queued_save(ui);
+    test_foreground(ui);
     test_missing_log(ui);
     test_tasks_text();
     test_tasks(ui);

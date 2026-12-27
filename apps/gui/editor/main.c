@@ -152,14 +152,19 @@ static void after_event(struct app* app)
     }
 }
 
+static void report_completion(void* user)
+{
+    struct app* app = user;
+    report_file(&app->ed.request);
+    gui_report("OK_EDIT ev=%u complete\n", ++app->events);
+}
+
 static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
     if (gui_file_finished(&app->job, fd, events))
     {
-        report_file(&app->ed.request);
-        gui_report("OK_EDIT ev=%u complete\n", ++app->events);
-        app->job.work.done(app->job.work.data, 0);
+        gui_io_complete(app->ed.io.queue, app->job.work);
         after_event(app);
     }
 }
@@ -427,7 +432,7 @@ int main(int argc, char** argv)
         );
     }
     gui_report("OK_EDIT async\n");
-    app.ed.io.queue = gui_file_queue(&app.job, app.window);
+    app.ed.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);

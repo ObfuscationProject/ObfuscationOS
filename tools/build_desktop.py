@@ -282,7 +282,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         for name, test in zip(("ime_tests", "ime_reference"), ime_tests):
             programs[name] = builder.link(name, [test] + core + ime_core, headless, ["-lm"])
         edit_test = builder.objects("edit-client", [ROOT / "tests/desktop/editor_client_tests.c"], app_flags)
-        programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit, system)
+        programs["editor_client_tests"] = builder.link("editor_client_tests", edit_test + editor_core, toolkit,
+                                                       [*system, "-Wl,--wrap=malloc"])
         task_test = builder.objects("task-client", [ROOT / "tests/desktop/task_client_tests.c"], app_flags)
         programs["task_client_tests"] = builder.link("task_client_tests", task_test + tasks_core, toolkit, system)
         log_test = builder.objects("log-client", [ROOT / "tests/desktop/logs_client_tests.c"], app_flags)

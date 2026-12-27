@@ -312,10 +312,25 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     return 0;
 }
 
+/* A queued save without a snapshot still needs the current bytes. */
+static int can_edit(editor* ed)
+{
+    if (ed->queued.save && !ed->queued.data)
+    {
+        ed->queued.data = copy_bytes(ed->data, ed->length);
+        if (!ed->queued.data)
+        {
+            set_message(ed, gui_text("Out of memory: wait for save", "内存不足：请等待保存完成"));
+            return 0;
+        }
+    }
+    return 1;
+}
+
 /* Every edit: [from, to) becomes text, with an undo entry. */
 static void change(editor* ed, int kind, size_t from, size_t to, const char* text, size_t length)
 {
-    if (from == to && !length)
+    if ((from == to && !length) || !can_edit(ed))
     {
         return;
     }
@@ -490,7 +505,7 @@ void editor_undo(editor* ed)
     {
         set_message(ed, gui_text("Nothing to undo", "没有可撤销的操作"));
     }
-    else
+    else if (can_edit(ed))
     {
         const editor_change* last = &ed->changes[--ed->change_at];
         size_t caret = last->caret, mark = last->mark;
@@ -510,7 +525,7 @@ void editor_redo(editor* ed)
     {
         set_message(ed, gui_text("Nothing to redo", "没有可重做的操作"));
     }
-    else
+    else if (can_edit(ed))
     {
         const editor_change* next = &ed->changes[ed->change_at++];
         restore(ed, next->at, next->removed_length, next->inserted, next->inserted_length);
@@ -960,7 +975,10 @@ static void saved(void* context, int start_error)
     editor* ed = context;
     ed->pending = 0;
     int error = start_error ? start_error : ed->request.error;
-    free(ed->request.data);
+    if (ed->request.data != ed->data)
+    {
+        free(ed->request.data);
+    }
     ed->request.data = NULL;
     char message[sizeof(ed->message)];
     if (error == 0)
@@ -1008,7 +1026,13 @@ static void start_save(editor* ed)
     ed->queued = (editor_request){0};
     ed->saving_at = ed->queued_at;
     ed->pending = 1;
-    gui_io_submit(ed->io.queue, (gui_io_work){run_file, saved, ed});
+    gui_io_queue queue = ed->io.queue;
+    if (!ed->request.data)
+    {
+        ed->request.data = ed->data;
+        queue.submit = NULL;
+    }
+    gui_io_submit(queue, (gui_io_work){run_file, saved, ed});
 }
 
 void editor_save(editor* ed)
@@ -1020,15 +1044,8 @@ void editor_save(editor* ed)
         return;
     }
     /* Coalesce requests at the keystroke, never at completion. */
-    char* snapshot = copy_bytes(ed->data, ed->length);
-    if (!snapshot)
-    {
-        set_message(ed, gui_text("Save failed: out of memory", "保存失败：内存不足"));
-        update_status(ed);
-        return;
-    }
     free(ed->queued.data);
-    ed->queued = (editor_request){.save = 1, .length = ed->length, .data = snapshot};
+    ed->queued = (editor_request){.save = 1, .length = ed->length, .data = copy_bytes(ed->data, ed->length)};
     strcpy(ed->queued.path, ed->path);
     ed->sealed = 1;
     ed->queued_at = ed->change_at;

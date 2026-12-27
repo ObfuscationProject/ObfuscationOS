@@ -10,7 +10,19 @@
 #undef main
 #include <assert.h>
 
-static int exits, draws;
+static int exits, draws, no_snapshot;
+
+void* __real_malloc(size_t size);
+
+void* __wrap_malloc(size_t size)
+{
+    if (no_snapshot && size == 10)
+    {
+        no_snapshot = 0;
+        return NULL;
+    }
+    return __real_malloc(size);
+}
 
 void queue_damage(gui_window* window, const gui_damage* damage)
 {
@@ -87,19 +99,34 @@ static void finish(struct app* app)
 static void test_slow_io(gui_fontset* fonts)
 {
     static struct app app;
-    editor_io io = {.load = slow_load, .save = slow_save, .queue = gui_file_queue(&app.job, NULL)};
+    editor_io io =
+        {.load = slow_load, .save = slow_save, .queue = gui_file_queue(&app.job, NULL, report_completion, &app)};
     assert(!pipe(gate));
     alarm(10);
     assert(!editor_init(&app.ed, fonts, NULL, &io, 560, 432));
     refuse_watch = 1;
+    assert(write(gate[1], "x", 1) == 1);
     editor_open(&app.ed, "note");
-    assert(!app.ed.pending && !app.ed.path[0] && !app.job.work.run && watched == -1);
+    assert(!app.ed.pending && !strcmp(app.ed.data, "original") && !app.job.work.run && watched == -1);
     refuse_watch = 0;
     editor_open(&app.ed, "note");
     finish(&app);
     gui_key down;
     gui_key_translate(30, 0, 1, &down);
     key(&app, &down);
+    no_snapshot = 1;
+    assert(write(gate[1], "x", 1) == 1);
+    editor_save(&app.ed);
+    assert(!no_snapshot && !app.ed.pending && !app.ed.dirty && !strcmp(app.ed.data, "aoriginal"));
+    editor_save(&app.ed);
+    no_snapshot = 1;
+    editor_save(&app.ed);
+    assert(!no_snapshot && app.ed.pending);
+    assert(write(gate[1], "xx", 2) == 2);
+    struct pollfd p = {.fd = watched, .events = POLLIN};
+    assert(poll(&p, 1, 3000) == 1);
+    ready(&app, watched, p.revents);
+    assert(!app.ed.pending && !app.ed.dirty && watched == -1);
     editor_save(&app.ed);
     key(&app, &down);
     finish(&app);

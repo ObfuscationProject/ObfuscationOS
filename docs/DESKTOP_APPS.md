@@ -59,8 +59,10 @@ A musl thread works on a snapshot and closes a pipe when it finishes.
 Both window backends watch the pipe with `gui_window_watch`. Only the
 window thread installs a result or changes widgets. The first frame,
 input and close can proceed during a read, directory listing, copy or
-sync. Failure to start the worker leaves the operation undone and shows
-an error. Closing a window can interrupt outstanding work.
+sync. If the pipe, watch or thread cannot be created, the window
+thread does the work immediately. It may block until the disk answers.
+Both paths report the same completion. Closing a window can interrupt
+outstanding work.
 
 Local editor keystrokes repaint the text viewport and any changed status
 text. Shaped marks can extend beyond the line metrics, and the editor
@@ -239,6 +241,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   at each Ctrl+S. While a request runs, only the newest waiting snapshot
   is kept. It runs even if the preceding request fails. Saving the
   current document during Open cancels the switch to the other file.
+  Without memory for a snapshot, Save writes the document directly
+  in the foreground. If another operation must finish first, an edit
+  needs to make the snapshot or wait until the save completes.
   Later edits remain modified. A close during a save waits for success
   and keeps the window open if the document has changed.
 

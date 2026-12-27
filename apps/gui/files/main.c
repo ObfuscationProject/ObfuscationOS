@@ -281,14 +281,19 @@ static void report_files(const files_request* r)
     }
 }
 
+static void report_completion(void* user)
+{
+    struct app* app = user;
+    report_files(&app->files.request);
+    gui_report("OK_FILES ev=%u complete\n", ++app->events);
+}
+
 static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
     if (gui_file_finished(&app->job, fd, events))
     {
-        report_files(&app->files.request);
-        gui_report("OK_FILES ev=%u complete\n", ++app->events);
-        app->job.work.done(app->job.work.data, 0);
+        gui_io_complete(app->files.io.queue, app->job.work);
         after_event(app);
     }
 }
@@ -545,7 +550,7 @@ int main(int argc, char** argv)
     free(path_hex);
     free(title_hex);
     gui_report("OK_FILES async\n");
-    app.files.io.queue = gui_file_queue(&app.job, app.window);
+    app.files.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     files_chdir(&app.files, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);

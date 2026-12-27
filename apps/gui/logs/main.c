@@ -160,14 +160,19 @@ static void after_event(struct app* app)
     }
 }
 
+static void report_completion(void* user)
+{
+    struct app* app = user;
+    report_log(&app->logs.request);
+    gui_report("OK_LOGS ev=%u complete\n", ++app->events);
+}
+
 static void ready(void* user, int fd, short events)
 {
     struct app* app = user;
     if (gui_file_finished(&app->job, fd, events))
     {
-        report_log(&app->logs.request);
-        gui_report("OK_LOGS ev=%u complete\n", ++app->events);
-        app->job.work.done(app->job.work.data, 0);
+        gui_io_complete(app->logs.io.queue, app->job.work);
         after_event(app);
     }
 }
@@ -377,7 +382,7 @@ int main(int argc, char** argv)
     );
     free(title_hex);
     gui_report("OK_LOGS async\n");
-    app.logs.io.queue = gui_file_queue(&app.job, app.window);
+    app.logs.io.queue = gui_file_queue(&app.job, app.window, report_completion, &app);
     gui_report("OK_LOGS ev=%u select=%d\n", ++app.events, source);
     logs_select(&app.logs, source);
     app.interval = interval > 0 ? interval : 500;

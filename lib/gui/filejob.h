@@ -55,10 +55,10 @@ static int gui_file_start(void* context, gui_io_work work)
     return error;
 }
 
-static gui_io_queue gui_file_queue(gui_file_job* job, gui_window* window)
+static gui_io_queue gui_file_queue(gui_file_job* job, gui_window* window, void (*report)(void*), void* user)
 {
     job->window = window;
-    return (gui_io_queue){.submit = gui_file_start, .context = job};
+    return (gui_io_queue){.submit = gui_file_start, .context = job, .report = report, .user = user};
 }
 
 static int gui_file_finished(gui_file_job* job, int fd, short events)
