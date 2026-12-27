@@ -32,7 +32,7 @@ struct comp_server
     void* loop;
     struct wl_event_source* present_watchdog;
     int lease_held, lease_presented, quit, revoked, ready_fd;
-    int cursor_drawn, cursor_changed, present_pending, repaint_needed;
+    int cursor_drawn, cursor_changed, present_pending, repaint_needed, retry_waiting, retry_ms;
     uint64_t lease_generation;
     uint32_t width, height, pitch, refresh_mhz, device_count, presents, *frame_pixels;
     char output_name[32], device_names[COMP_MAX_DEVICES][32];
@@ -195,13 +195,8 @@ static int seatd_connect(void)
 #define close(fd) (modelled ? model_close(fd) : (void)(fd))
 #define OK_COMPOSITOR_INPUT_DISPATCH_H
 
-struct input_losses
-{
-    uint32_t seat, discard;
-    int resnapshot;
-};
-
 #define dispatch_input(...) ((void)0)
+#define input_baseline(...) ((void)0)
 #include "../../apps/compositor/seat_client.c"
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wunused-parameter"
@@ -324,8 +319,8 @@ int model_compositor_step(void)
     if (server.lease_held && server.repaint_needed && !server.present_pending)
     {
         server.repaint_needed = 0;
-        server.present_pending = 1;
-        assert(!backend_present(&server));
+        server.present_pending = !backend_present(&server);
+        assert(server.present_pending || errno == EACCES); /* as comp_repaint: a revocation has its own event */
         return 1;
     }
     for (unsigned i = 0, first = model_random(4); i < 4; ++i)

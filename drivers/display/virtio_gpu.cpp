@@ -499,6 +499,25 @@ private:
         return submit(&command, sizeof(command), sizeof(Header), response_ok_nodata);
     }
 
+    // The device owns both buffers until it returns chain 0.
+    bool reclaim()
+    {
+        auto& used = memory_->control.used;
+        vio::barrier();
+        if (vio::little(*reinterpret_cast<volatile u16*>(&used.index)) != available_)
+        {
+            return false;
+        }
+        vio::barrier();
+        if (vio::little(used.ring[used_ % queue_size].id) != 0)
+        {
+            return false;
+        }
+        ++used_;
+        transport_.acknowledge();
+        return true;
+    }
+
     // One request/response pair on the control queue, polled to completion.
     Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected)
     {
@@ -542,14 +561,10 @@ private:
         {
             return fail(started.status());
         }
+        // A failure stops the device, so a late answer never belongs to a later command.
         os::drivers::detail::PollLimit limit{started.value()};
-        for (;;)
+        while (!reclaim())
         {
-            vio::barrier();
-            if (vio::little(*reinterpret_cast<volatile u16*>(&ring.used.index)) != used_)
-            {
-                break;
-            }
             auto now = arch::monotonic_nanoseconds();
             if (!now)
             {
@@ -560,9 +575,6 @@ private:
                 return fail(Status::io_error("virtio-gpu command timed out"));
             }
         }
-        vio::barrier();
-        ++used_;
-        transport_.acknowledge();
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);
         for (usize index = 0; index < sizeof(answer); ++index)

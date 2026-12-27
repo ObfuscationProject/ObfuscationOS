@@ -44,6 +44,7 @@ enum gr_message
     GR_NAME_TAKEN,
     GR_BUSY, /* another check or a session is running */
     GR_ACCOUNT_EXISTS,
+    GR_TOO_LONG,
     GR_MESSAGES
 };
 

@@ -68,11 +68,16 @@ void comp_new_picture(struct comp_server* server)
     comp_damage_all(server);
 }
 
-/* A present whose vblank never came (timerfd source): carry on. */
+/* The same timer wakes a refused present or recovers a lost vblank. */
 static int present_watchdog(void* data)
 {
     struct comp_server* server = data;
-    if (server->present_pending)
+    if (server->retry_waiting)
+    {
+        server->retry_waiting = 0;
+        comp_schedule_repaint(server);
+    }
+    else if (server->present_pending)
     {
         comp_log("OK_COMPOSITOR present=watchdog frame=%u\n", server->frame_serial);
         server->present_pending = 0;

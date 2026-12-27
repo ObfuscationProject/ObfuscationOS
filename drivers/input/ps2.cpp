@@ -251,8 +251,9 @@ public:
         }
     }
 
-    // Moves every pending byte to its device's ring.
-    Counts pump_locked([[maybe_unused]] display::InputOrigin origin)
+    // Moves every pending byte to its device's ring. A batch from the other
+    // port cannot confirm that `awaited` has nothing.
+    Counts pump_locked([[maybe_unused]] display::InputOrigin origin, [[maybe_unused]] const Ring* awaited)
     {
 #if !defined(OS_PS2_ABSENT)
         if (!users_)
@@ -261,10 +262,10 @@ public:
         }
         const auto old_keys = keyboard.count, old_pointer = pointer.count;
         const auto key_loss = keyboard.dropped, pointer_loss = pointer.dropped;
-        for (usize guard = 0; guard < 128; ++guard)
+        for (usize guard = 0; guard < 128 || (awaited && !awaited->count); ++guard)
         {
             const auto flags = status();
-            if (!(flags & output_full))
+            if (!(flags & output_full) || flags == 0xff)
             {
                 break;
             }
@@ -530,8 +531,9 @@ public:
         {
             return 0;
         }
-        controller.pump_locked(display::InputOrigin::poll);
-        return (mouse_ ? controller.pointer : controller.keyboard).pop(out);
+        auto& ring = mouse_ ? controller.pointer : controller.keyboard;
+        controller.pump_locked(display::InputOrigin::poll, &ring);
+        return ring.pop(out);
     }
 
 private:
@@ -551,7 +553,7 @@ interrupt::InputCount serve_ps2(interrupt::InputIrq&)
         {
             return {};
         }
-        counts = controller.pump_locked(display::InputOrigin::interrupt);
+        counts = controller.pump_locked(display::InputOrigin::interrupt, nullptr);
     }
     return {counts.keys, counts.pointer};
 }

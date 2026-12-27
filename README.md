@@ -2,7 +2,7 @@
 
 ObfuscationOS owns the distribution: user programs, libc shim, root filesystem,
 external drivers and compatibility code, external kernel extensions, and the
-System GUI. ObfuscationKernel owns core kernel mechanisms, native interfaces,
+user-space desktop. ObfuscationKernel owns core kernel mechanisms, native interfaces,
 boot/runtime code, and the low-level kernel compositor/debug GUI.
 
 The [worktree implementation plan](docs/PLAN.md) and the [decision records](docs/decisions/README.md)
@@ -38,15 +38,16 @@ fallback or architecture globbing is used. The manifest content hash also enters
 the compiler signature, so replacing an SDK invalidates consumer objects even
 when copied headers retain old timestamps.
 
-The current consumer requires native module ABI100, UAPI0.20.0, manifest schema1,
+The current consumer requires native module ABI102, UAPI0.22.0, manifest schema1,
 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
 before building this consumer.
 
-The `distro_image` target compiles OS-owned System GUI extension sources and
-links them to the SDK archives. It is a statically linked boot extension; it
-does not claim to implement arbitrary ELF module relocation/loading.
+The `distro_image` target links the OS boot, storage and driver-module
+support and distribution extension with the SDK archives. Only the separate
+`system-gui-fixture-image` target links the former `modules/system-gui`
+renderer. The product desktop runs in user space.
 
 ## Build
 
@@ -115,12 +116,13 @@ compiler target and GCC version. This avoids silently mixing C++ object ABIs.
 
 ## User programs and GUI
 
-The image contains `init`, `oksh`, basic file/identity utilities, `settings`,
-`tasks`, `notes`, `about`, `sync`, `mv`, `ln`, `posix-check`, and `kmodload`. `/init` and `oksh` execute
-in protected user mode on all ten distribution profiles. `oksh` runs external
-programs with fork/exec/wait and supports a two-program pipeline; cd/echo/help
-remain builtins. Debug init runs native acceptance first; release init starts
-the shell directly.
+The release product stages `init-login.elf` as `/init`. It reads
+`/etc/services.conf` from [the desktop service configuration](config/services-desktop.conf)
+and starts an independent serial console login through `getty`. On the
+graphical side, `devd` prepares the devices before `seatd`, `sessiond` and
+the compositor start in order. The greeter handles enrolment and login
+before the desktop session starts. BusyBox supplies the shell and utilities.
+The product omits startup acceptance programs.
 
 The libc shim includes scalar/vectored and positioned file I/O, truncate and
 sync wrappers alongside process, pipe, path and metadata operations. Rename and
@@ -146,13 +148,14 @@ The former prelinked desktop in `modules/system-gui` is a renderer fixture now
 
 ## Root filesystems and QEMU
 
-The distro embeds an immutable archive as a rescue root. A supported clean ext4
+The distro loads its drivers from an embedded archive. A supported clean ext4
 disk is mounted before native startup, so `/init` and applications execute from
 real device-backed files. The external Virtio driver supports all ten profiles, including Malta
-MIPS/MIPS64 PCI and ppce500 PPC PCI. The archive remains the rescue root when
-no supported disk is present.
+MIPS/MIPS64 PCI and ppce500 PPC PCI. A [release desktop](docs/RELEASES.md)
+embeds only drivers and stops if the disk cannot supply a usable ext4 root.
+Development images keep the archive rescue root when no supported disk is present.
 
-Supported FAT32/exFAT whole-volume media mounts at `/media` beneath the archive
+In development images, supported FAT32/exFAT whole-volume media mounts at `/media` beneath the archive
 root, with file read/write, create/delete and directory operations. See
 [FAT data media](docs/FAT_MEDIA.md) for fixed permissions, supported geometry,
 limits and the native QEMU/fsck test runner.

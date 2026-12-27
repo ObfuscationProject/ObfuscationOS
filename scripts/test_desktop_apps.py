@@ -88,8 +88,12 @@ class Guest:
                                         stderr=subprocess.STDOUT, pass_fds=inherited)
         self.serial = bytearray()
         self.deadline = time.monotonic() + args.timeout
-        self.qmp = Qmp(qmp_path, self.deadline, self.process)
         self.start = 0
+        try:
+            self.qmp = Qmp(qmp_path, self.deadline, self.process)
+        except BaseException:
+            self.stop()  # The caller has no guest to stop yet.
+            raise
 
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
         """The QEMU command and the descriptors it inherits."""
@@ -645,6 +649,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-desk-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command

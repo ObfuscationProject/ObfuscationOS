@@ -41,6 +41,11 @@ struct TestFunction
         owned = true;
     }
 
+    void disable()
+    {
+        owned = false;
+    }
+
     u32 config32(u16 offset) const
     {
         ++reads;
@@ -144,7 +149,7 @@ int main()
     assert(!init(context) && !ticks);
     refuse_registration = false;
     fail_run = true;
-    assert(!init(context) && !charges && !Pci::regs[16]);
+    assert(!init(context) && !charges && !Pci::regs[16] && !Pci::owned);
     registered_shutdown = nullptr;
     refuse_publish = true;
     assert(init(context).code() == StatusCode::busy && !charges && !Pci::regs[16]);
@@ -169,25 +174,26 @@ int main()
     const auto ring = model_memory->segment.base;
     assert(registered_shutdown(stop) && Pci::regs[16] == 0 && Pci::regs[17] == 1);
     assert(model_memory->segment.base == ring && ring);
+    assert(host.service().code() == StatusCode::no_device && !host.device_count() && !host.device(0));
     assert(host.control(0, {}, {}).code() == StatusCode::no_device);
     assert(host.start_interrupt(0).code() == StatusCode::no_device);
     assert(host.interrupt(0, {}).status().code() == StatusCode::no_device);
     for (unsigned fault = 1; fault <= 3; ++fault)
     {
-        Xhci controller;
+        Xhci<Registers> controller;
         stuck = 0;
-        assert(controller.initialize(context));
+        assert(function.configure_bars() && controller.initialize(context, function));
         stuck = fault;
         freeze = true;
-        assert(controller.shutdown(stop).code() == StatusCode::io_error);
+        assert(controller.shutdown(stop, function.bar(0)).code() == StatusCode::io_error);
         freeze = false;
         assert(controller.start_interrupt(0).code() == StatusCode::no_device);
     }
-    Xhci failed;
+    Xhci<Registers> failed;
     stuck = 0;
-    assert(failed.initialize(context));
+    assert(function.configure_bars() && failed.initialize(context, function));
     const auto retained = charges;
     stuck = 2;
-    assert(failed.unwind(Status::busy()).code() == StatusCode::busy && retained == charges);
-    assert(!failed.initialize(context));
+    assert(failed.unwind(Status::busy(), function).code() == StatusCode::busy && retained == charges && !Pci::owned);
+    assert(!failed.initialize(context, function));
 }

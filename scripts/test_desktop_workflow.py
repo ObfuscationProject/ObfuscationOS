@@ -2,9 +2,9 @@
 """The novice's day with the desktop image, from a cold boot (scope=hardware:
 QEMU emulated devices; docs/RUNNING_THE_DESKTOP.md).
 
-The image is `rootfs-desktop` with the network services, the machine is
-`xmake qemu-desktop`'s (scripts/qemu_desktop.py) with a second, relative
-mouse; only the programs of the image run. The network is the scripted peer
+The disk is a copy of `rootfs-product` or `rootfs-desktop` with reports enabled. The machine is
+the launcher's (scripts/qemu_desktop.py) with QMP and a test network;
+only the programs of the image run. The network is the scripted peer
 of tools/net_services_peer.py: DHCP, DNS, SNTP and an HTTP file server.
 
 First boot
@@ -29,9 +29,8 @@ First boot
 Second boot, same disk
   document   after the login the editor shows the document; shut down, e2fsck
 
-On the host debugfs reads the document and the fetched file. The pointer is
-the mouse until the task manager and the tablet from there on (on the RISC-V
-boards, which have no slot for the mouse, always the tablet). Every frame
+On the host debugfs reads the document and the fetched file. The pointer
+is the same tablet as in the launcher. Every frame
 of the greeter, the desktop and the editor is drawn again by the hosted
 reference and compared by digest; the editor's window and the login screens
 also by pixel in a screendump. The candidate window is only pictured here
@@ -75,6 +74,7 @@ DOCUMENT = f"{SENTENCE}\n{WORD}\n"
 URL = "http://files.example.test/payload.bin"
 # The boards whose clock the kernel cannot read (the kernel's
 # docs/qualification/QUALIFIED_REALTIME.md): the time comes from the network.
+DEFAULT_SIZE = "1024x768"
 NO_RTC = ("loongarch64", "ppc")
 MARKED = re.compile(rb"\n(?=OK_(?!NATIVE))")
 
@@ -85,29 +85,21 @@ class Guest(gate.Guest):
     def __init__(self, args, disk: Path, qmp_path: Path, out: Path, label: str):
         self.peer, self.wire, self.frames = ServicesPeer(seed=0x574F524B), None, bytearray()
         self.offset = timedelta(minutes=args.clock_offset)
-        self.mouse = args.arch not in ("rv32", "rv64")  # no slot left: the tablet all day, as in `xmake qemu-desktop`
-        self.tablet = not self.mouse
         self.converted, self.converted_to = "", 0
         super().__init__(args, disk, qmp_path, out, label)
 
-    def use(self, tablet: bool) -> None:
-        """The hand's device. QEMU gives a button to the first of the mice and
-        tablets in its list, and events of two devices have no order between
-        them: a press could come before the motion to the place it is meant
-        for. The guest's driver moves each device it starts to the front."""
-        self.tablet = tablet
-
-        def wrong() -> list[int]:
-            """What must go in front of the other kind; a board may have a mouse of its own."""
-            mice = [(mouse["name"] == "QEMU Virtio Tablet", mouse["index"])
-                    for mouse in reversed(self.qmp.command("query-mice"))]  # the answer has the first one last
-            kinds = [is_tablet for is_tablet, _ in mice]
-            wanted = kinds.count(tablet)
-            return [] if kinds[:wanted] == [tablet] * wanted else [index for kind, index in mice if kind == tablet]
-        for index in wrong():
-            self.qmp.command("human-monitor-command", **{"command-line": f"mouse_set {index}"})
-        if wrong():
-            raise RuntimeError("QEMU did not take the " + ("tablet" if tablet else "mouse"))
+    def use_tablet(self) -> None:
+        # QEMU sends buttons to the first pointer. Some boards also have a mouse.
+        tablet = "QEMU Virtio Tablet"
+        mice = self.qmp.command("query-mice")
+        if mice and mice[-1]["name"] == tablet:
+            return
+        for mouse in mice:
+            if mouse["name"] == tablet:
+                self.qmp.command("human-monitor-command", **{"command-line": f"mouse_set {mouse['index']}"})
+                if self.qmp.command("query-mice")[-1]["name"] == tablet:
+                    return
+        raise RuntimeError("QEMU did not take the tablet")
 
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
         self.wire, backend = socket.socketpair()
@@ -115,7 +107,7 @@ class Guest(gate.Guest):
         self.backend = backend  # open until QEMU has it
         size = tuple(int(value) for value in args.size.split("x"))
         command = desktop_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, size=size,
-                                  network=f"socket,fd={backend.fileno()}", mouse=self.mouse, memory=args.memory,
+                                  network=f"socket,fd={backend.fileno()}", restart=True, memory=args.memory,
                                   cpus=args.smp)
         base = datetime.now(timezone.utc) + self.offset
         return [*command, "-rtc", f"base={base:%Y-%m-%dT%H:%M:%S}",
@@ -162,9 +154,7 @@ class Guest(gate.Guest):
             errors="replace").replace("\r", "")
 
     def move(self, x: int, y: int) -> None:
-        self.use(self.tablet)
-        if not self.tablet:
-            return super().move(x, y)
+        self.use_tablet()
         self.qmp.command("input-send-event", device="gpu0", events=[
             {"type": "abs", "data": {"axis": axis, "value": axis_value(pixel, extent)}}
             for axis, pixel, extent in zip("xy", (x, y), self.mode)])
@@ -393,7 +383,7 @@ def choose(g: Guest, pid: int) -> None:
 
 
 def runaway(g: Guest) -> dict:
-    g.use(tablet=True)
+    g.use_tablet()
     show(g, "terminal")
     output(g, "while :; do :; done &", r"# *$", "a busy loop in the background")
     started(g, "tasks", "OK_TASKS")
@@ -467,15 +457,14 @@ def lock(g: Guest) -> dict:
 
 def ordinary_account(g: Guest) -> None:
     """On the serial console; it leaves an administrator's program behind."""
-    at = len(g.serial)
+    at = 0  # Graphical enrolment should already have refreshed the serial login.
 
     def wait(pattern: str, what: str) -> None:
         nonlocal at
         g.until(lambda: re.search(pattern.encode(), bytes(g.serial[at:])) is not None, what)
         at += re.search(pattern.encode(), bytes(g.serial[at:])).end()
         print(f"  console: {what}", flush=True)
-    g.console("")
-    wait(r"Login: ", "the login")
+    wait(r"Login: ", "the automatic login prompt")
     for answer, pattern, what in ((":useradd", r"Login: ", "the administrator's name"),
                                   (USER, r"Password: ", "the administrator's password"),
                                   (PASSWORD, r"New account name: ", "the new name"),
@@ -554,7 +543,7 @@ def second_boot(g: Guest) -> dict:
     ready = g.expect(r"^OK_GREETER ready output=(\d+)x(\d+)", "the greeter")
     g.mode = (int(ready.group(1)), int(ready.group(2)))
     g.expect(r"mode=login message=none .*users=2 ", "the login screen")
-    g.use(tablet=True)
+    g.use_tablet()
     log_in(g, USER, PASSWORD, 1)
     g.loaded = 0
     result = opened(g, "second-boot")
@@ -590,10 +579,10 @@ def main() -> int:
     parser.add_argument("--smp", type=int, default=1, help="Number of guest CPUs (default 1)")
     parser.add_argument("--qemu", required=True, type=Path)
     parser.add_argument("--kernel", required=True, type=Path)
-    parser.add_argument("--rootfs", required=True, type=Path, help="rootfs.desktop.img (xmake -b rootfs-desktop)")
+    parser.add_argument("--rootfs", required=True, type=Path, help="pristine disk.img or rootfs.desktop.img")
     parser.add_argument("--reference", required=True, type=Path, help="tools/build_desktop.py host build")
     parser.add_argument("--out", required=True, type=Path, help="New directory for logs, pictures and the result")
-    parser.add_argument("--size", default="640x480", choices=SIZES)
+    parser.add_argument("--size", default=DEFAULT_SIZE, choices=SIZES)
     parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: the profile's)")
     parser.add_argument("--clock-offset", type=int, default=317, help="Minutes the machine's clock is ahead of the host's")
     parser.add_argument("--native-profile", action="store_true", help="Accepted; the machine is always ppc's native one")
@@ -624,6 +613,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-day-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command

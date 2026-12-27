@@ -21,7 +21,8 @@ static const char* const message_names[GR_MESSAGES] = {
     "power-failed",
     "name-taken",
     "busy",
-    "account-exists"
+    "account-exists",
+    "too-long"
 };
 
 static void layout(gr_app* app);
@@ -379,6 +380,11 @@ static void submit(gui_widget* widget, int index, void* user)
     gr_app* app = user;
     if (app->busy)
     {
+        return;
+    }
+    if (app->secret.overflow || app->again.overflow)
+    {
+        complain(app, GR_TOO_LONG, app->secret.overflow ? app->secret_field : app->again_field);
         return;
     }
     if (app->mode == GR_ENROLL)
@@ -775,7 +781,12 @@ void gr_key(gr_app* app, const gui_key* key)
     size_t before = app->secret.length + app->again.length;
     gui_ui_key(&app->ui, key);
     /* Typing answers the complaint. */
-    if (app->message && app->secret.length + app->again.length > before)
+    if (app->secret.overflow || app->again.overflow)
+    {
+        app->message = GR_TOO_LONG;
+        app->ui.dirty = 1;
+    }
+    else if (app->message == GR_TOO_LONG || (app->message && app->secret.length + app->again.length > before))
     {
         app->message = GR_NOTHING;
     }
@@ -911,7 +922,7 @@ static const char* subtitle_text(const gr_app* app)
     switch (app->mode)
     {
         case GR_ENROLL:
-            return gui_text("This computer has no account yet.", "这台电脑还没有账户。");
+            return gui_text("US keyboard · ASCII passwords, 1–128 bytes", "美式键盘，口令为 1–128 个 ASCII 字符。");
         case GR_LOCK:
             return gui_text("Locked. Enter the password to go on.", "已锁定，输入口令继续。");
         case GR_LOGIN:
@@ -938,9 +949,11 @@ static const char* message_text(const gr_app* app)
             return gui_text("The session service refused this.", "会话服务拒绝了这个请求。");
         case GR_BAD_NAME:
             return gui_text(
-                "Use a-z, 0-9, _ and -, starting with a letter.",
-                "只能用小写字母、数字、_ 和 -，以字母开头。"
+                "1–31 characters. Start with a-z or _, then a-z, 0-9, _ or -.",
+                "1–31 个字符，首位为 a-z 或 _，其余为 a-z、0-9、_ 或 -。"
             );
+        case GR_TOO_LONG:
+            return gui_text("Over 128 bytes. Backspace or Ctrl+U to clear.", "超过 128 字节，请退格或按 Ctrl+U 清空。");
         case GR_EMPTY:
             return gui_text("Enter a password.", "请输入口令。");
         case GR_MISMATCH:
@@ -1018,7 +1031,7 @@ static void draw_labels(gr_app* app, gui_canvas* canvas)
         const gui_widget* field;
         const char* text;
     } labels[] = {
-        {app->name_entry, gui_text("Name", "用户名")},
+        {app->name_entry, gui_text("Name (1–31, start with a-z or _)", "用户名（1–31 位，首位为 a-z 或 _）")},
         {app->secret_field, gui_text("Password", "口令")},
         {app->again_field, gui_text("Password again", "再输入一次口令")},
     };

@@ -275,6 +275,7 @@ static void focus(void* user, int focused)
 static void pointer_cancel(void* user)
 {
     struct app* app = user;
+    gui_report("OK_FILES ev=%u cancel\n", ++app->events);
     gui_ui_pointer_cancel(&app->files.ui);
     gui_window_redraw(app->window);
 }
@@ -301,6 +302,13 @@ static void pointer_motion(void* user, int x, int y)
     gui_report("OK_FILES ev=%u motion x=%d y=%d\n", ++app->events, x, y);
     files_pointer_motion(&app->files, x, y);
     after_event(app);
+}
+
+static int copy_text(void* context, const char* text, size_t length)
+{
+    int result = gui_window_copy(context, text, length);
+    gui_report("OK_FILES copy result=%d\n", result ? errno : 0);
+    return result;
 }
 
 /* An entry takes at most GUI_ENTRY_LIMIT bytes, so a longer paste is cut
@@ -473,6 +481,7 @@ int main(int argc, char** argv)
         return fail("window");
     }
     app.files.ui.clipboard = gui_window_clipboard(app.window);
+    app.files.ui.clipboard.copy = copy_text;
     char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));
     gui_report(
         "OK_FILES ready window=%dx%d font=%d path=%s language=%d title=%s\n",

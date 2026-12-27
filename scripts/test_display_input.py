@@ -5,9 +5,9 @@ and input driver modules, and check what the emulated devices show.
 The guest boots the distro image with a virtio-gpu, the board's ramfb where it
 has fw_cfg, and a dedicated Virtio keyboard for the seat (the kernel rescue
 console keeps the board's first keyboard and mouse). On the serial shell the
-harness runs `seatprobe`; when the client reports that it waits for input, the
-harness takes a QMP screendump of every display the client presented on and
-compares the pattern's quadrant colours, then types KEY_A on the seat
+harness runs `seatprobe --blocking-virtio-keyboard`. When the client reports
+that it waits for input, the harness takes a QMP screendump of every display
+the client presented on, compares the quadrant colours and types KEY_A on the seat
 keyboard (bound to the GPU console; the client reads it with a blocking read)
 and, on boards with an i8042, KEY_B and a relative motion with no console
 (the PS/2 keyboard and mouse) through QMP, and requires the client to read
@@ -88,7 +88,11 @@ def guest_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, na
 
 
 class Qmp:
+    REPLY_SECONDS = 120.0  # One answer, also of a QEMU that waits for its disk.
+    GRACE_SECONDS = 5.0  # After the deadline, for a last question or `quit`.
+
     def __init__(self, path: Path, deadline: float, process: subprocess.Popen | None = None):
+        self.deadline = deadline
         while True:
             if process is not None and process.poll() is not None:
                 output = (process.stdout.read() if process.stdout else b"").decode(errors="replace").strip()
@@ -103,12 +107,22 @@ class Qmp:
                     raise RuntimeError("QMP socket did not come up")
                 time.sleep(0.1)
         self.buffer = b""
+        self.answer_by = 0.0
+        self.limit()
         self.receive()  # Greeting.
         self.command("qmp_capabilities")
 
+    def limit(self) -> None:
+        now = time.monotonic()
+        self.answer_by = max(min(self.deadline, now + self.REPLY_SECONDS), now + self.GRACE_SECONDS)
+
     def receive(self) -> dict:
         while b"\n" not in self.buffer:
-            chunk = self.socket.recv(65536)
+            self.socket.settimeout(max(self.answer_by - time.monotonic(), 0.001))
+            try:
+                chunk = self.socket.recv(65536)
+            except TimeoutError:
+                raise RuntimeError("QEMU does not answer on QMP") from None
             if not chunk:
                 raise RuntimeError("QMP connection closed")
             self.buffer += chunk
@@ -116,6 +130,8 @@ class Qmp:
         return json.loads(line)
 
     def command(self, name: str, **arguments) -> dict:
+        self.limit()
+        self.socket.settimeout(self.answer_by - time.monotonic())
         self.socket.sendall(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\n")
         while True:
             reply = self.receive()
@@ -149,6 +165,7 @@ def quadrant_colours(path: Path) -> dict[str, tuple[int, int, int]]:
 # their own, so with several CPUs one can land inside a line the client is
 # writing: "O\r\nOK_NATIVE ...\r\nK_INPUT_CLIENT ...". The client's line is
 # rejoined when the text after the diagnostic does not start a line itself.
+# With nothing after it the line was whole: a last line must not wait for more.
 KERNEL_INTERJECTION = re.compile(rb"\r?\nOK_NATIVE scope=hardware (?:interrupt|timer)=[a-z_]+\r?\n")
 
 # The console's login and shell prompts end without a newline, so a line another
@@ -160,7 +177,7 @@ PROMPT_BEFORE_REPORT = re.compile(rb"^((?:Login|(?:New a|A)ccount name|(?:New p|
 def client_view(data: bytes) -> bytes:
     def rejoin(match: re.Match) -> bytes:
         rest = data[match.end():match.end() + 3]
-        return b"\n" if rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
+        return b"\n" if not rest or rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
     # As long as before: callers keep offsets into the view.
     return PROMPT_BEFORE_REPORT.sub(rb"\1\n", KERNEL_INTERJECTION.sub(rejoin, data))
 
@@ -229,7 +246,7 @@ def main() -> int:
             qmp = Qmp(qmp_path, deadline)
             receive_until(lambda: b"OK_DISTRIBUTION boot=complete" in serial and b"oksh> " in serial, "the shell")
             start = len(serial)
-            process.stdin.write(b"seatprobe\n")
+            process.stdin.write(b"seatprobe --blocking-virtio-keyboard\n")
             process.stdin.flush()
             receive_until(lambda: re.search(rb"OK_INPUT_CLIENT ready devices=\d+\r?\n", client_view(serial[start:])) is not None,
                           "the client's input wait")

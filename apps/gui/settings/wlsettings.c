@@ -109,6 +109,7 @@ static void key(void* user, const gui_key* key_event)
 static void pointer_cancel(void* user)
 {
     struct app* app = user;
+    gui_report("OK_PREFS ev=%u cancel\n", ++app->events);
     gui_ui_pointer_cancel(&app->prefs.ui);
     gui_window_redraw(app->window);
 }

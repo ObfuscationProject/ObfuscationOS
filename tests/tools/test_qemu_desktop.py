@@ -1,13 +1,14 @@
 """The machine `xmake qemu-desktop` starts and what it does with its disk.
 QEMU is a stand-in script here; scripts/test_desktop_workflow.py boots it."""
 import os
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
-from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -50,7 +51,7 @@ class QemuDesktopTests(unittest.TestCase):
                 args = SimpleNamespace(arch=arch, qemu=Path("/q"), kernel=Path("/k.bin"),
                                        size="640x480", smp=cpus, memory=None)
                 guest = workflow.Guest.__new__(workflow.Guest)
-                guest.mouse, guest.offset = arch != "rv64", workflow.timedelta()
+                guest.offset = timedelta()
                 with patch.object(workflow.socket, "socketpair", return_value=(Mock(), Mock())):
                     machine, _ = guest.machine(args, Path("/d"), Path("/qmp"))
                 for command in (self.command(arch, cpus=cpus), machine):
@@ -79,6 +80,32 @@ class QemuDesktopTests(unittest.TestCase):
                        b"OK_SMP scope=hardware cpus=4 online=1 ap_start=unsupported ipi=none reason=up"):
             with self.assertRaises(RuntimeError):
                 desktop.check_smp(serial, "x86_64", 4)
+
+    def test_workflow_uses_the_launchers_machine(self):
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                args = SimpleNamespace(qemu=Path("/q"), kernel=Path("/k.bin"), arch=arch,
+                                       size=workflow.DEFAULT_SIZE, memory=None, smp=1)
+                guest = SimpleNamespace(offset=timedelta())
+                command, (fd,) = workflow.Guest.machine(guest, args, Path("/d.img"), Path("/qmp"))
+                guest.backend.close()
+                guest.wire.close()
+                expected = desktop.desktop_command(args.qemu, arch, args.kernel, Path("/d.img"),
+                                                   network=f"socket,fd={fd}", restart=True)
+                self.assertEqual(command[:command.index("-rtc")], expected)
+                self.assertIn("rng-builtin,id=entropy0", command)
+                if arch in ("i386", "x86_64"):
+                    self.assertIn("file=/k.bin,format=raw,if=ide,snapshot=on", command)
+
+    def test_workflow_selects_the_tablet_on_boards_with_a_mouse(self):
+        guest = SimpleNamespace(qmp=Mock())
+        tablet, mouse = {"name": "QEMU Virtio Tablet", "index": 3}, {"name": "board mouse", "index": 0}
+        guest.qmp.command.side_effect = [[tablet, mouse], {}, [mouse, tablet]]
+        workflow.Guest.use_tablet(guest)
+        guest.qmp.command.assert_any_call("human-monitor-command", **{"command-line": "mouse_set 3"})
+        guest.qmp.command.side_effect = [[mouse]]
+        with self.assertRaisesRegex(RuntimeError, "tablet"):
+            workflow.Guest.use_tablet(guest)
 
     def test_options(self):
         for arch in ARCHES:

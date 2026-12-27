@@ -87,7 +87,7 @@ class AdmissionTests(unittest.TestCase):
             p = self.out / name; p.parent.mkdir(parents=True, exist_ok=True); p.write_bytes(contents)
         self.record = dict(schema_version=1, architecture='mips64', mode='debug',
             profile=softfp.PROFILE, status='built-not-executed', executed=False,
-            source_pin_sha256=softfp.digest(self.pinfile), source_archive_sha256='a' * 64,
+            recipe_files=softfp.recipe_files(), source_pin_sha256=softfp.digest(self.pinfile), source_archive_sha256='a' * 64,
             source_version='14.3.0', library=softfp.LIBRARY, compiler_sha256=softfp.digest(self.compiler),
             abi_macros=softfp.ABI_MACROS, symbols=softfp.expected_symbols(self.pin), undefined_symbols=[],
             object_abi={n: softfp.inspect_object(self.out / ('objects/' + n + '.o')) for n in objects},
@@ -107,7 +107,7 @@ class AdmissionTests(unittest.TestCase):
         changes = {'schema_version': 2, 'architecture': 'rv64', 'mode': 'release', 'profile': 'soft-float',
                    'status': 'build-failed', 'executed': True, 'source_pin_sha256': 'f'*64,
                    'source_archive_sha256': '0'*64, 'source_version': '14.2.0',
-                   'compiler_sha256': 'f'*64, 'library': '../lib.a', 'abi_macros': {},
+                   'recipe_files': {}, 'compiler_sha256': 'f'*64, 'library': '../lib.a', 'abi_macros': {},
                    'symbols': [], 'undefined_symbols': ['__addtf3'], 'object_abi': {}}
         for key, value in changes.items():
             with self.subTest(field=key):

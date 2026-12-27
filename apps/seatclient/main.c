@@ -23,6 +23,7 @@
  */
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/display_retry.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
 
@@ -158,7 +159,7 @@ static int enable(struct client* c, uint32_t handle)
     c->holding = 1;
     c->generation = lease.generation;
     struct ok_display_present present = {sizeof(present), handle, OK_DISPLAY_PRESENT_EVENT, 0, 0};
-    if (!ioctl(c->display, OK_DISPLAY_IOC_PRESENT, &present))
+    if (!display_present(c->display, &present))
     {
         c->awaited = present.sequence;
         return 0;

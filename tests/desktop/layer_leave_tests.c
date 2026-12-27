@@ -12,7 +12,7 @@ static void button(void* user, int x, int y, uint32_t code, int pressed)
 
 int test_layer_leave(gui_ui* ui)
 {
-    gui_layer layer = {.user = ui, .handlers = {.pointer_cancel = cancel, .pointer_button = button}};
+    gui_layer layer = {.user = ui, .handlers = {.pointer_cancel = cancel, .pointer_button = button}, .left_down = 1};
     gui_shell shell = {.pointer_focus = &layer};
     pointer_leave(&shell, NULL, 0, NULL);
     return !shell.pointer_focus;

@@ -73,6 +73,33 @@ class JournalledImageTests(unittest.TestCase):
                                     capture_output=True).stdout
             self.assertEqual(dumped, b'durable\n')
 
+    def test_fixed_product_metadata_and_offline_report_switch(self):
+        import os
+        import shutil
+        import subprocess
+        import sys
+        sys.path.insert(0, str(source.parents[1] / "scripts"))
+        import desktop_session
+        with tempfile.TemporaryDirectory() as directory:
+            work = Path(directory)
+            root = work / "root"
+            (root / "etc").mkdir(parents=True)
+            (root / "etc/file").write_text("same")
+            for i in (1, 2):
+                os.utime(root / "etc/file", (i, i))
+                subprocess.run([sys.executable, "-B", str(source), "--root", str(root), "--out", str(work / str(i)),
+                                "--format", "journalled", "--identity", "product", "--source-date-epoch", "1767225600"],
+                               check=True, capture_output=True)
+            self.assertEqual((work / "1").read_bytes(), (work / "2").read_bytes())
+            status = subprocess.check_output(["debugfs", "-R", "stat /etc/file", str(work / "1")])
+            self.assertEqual(status.count(b"0x6955b900:00000000"), 4)
+            disk = work / "copy"
+            shutil.copy2(work / "1", disk)
+            desktop_session.enable_reports(disk)
+            self.assertNotEqual(disk.read_bytes(), (work / "1").read_bytes())
+            self.assertEqual((work / "1").read_bytes(), (work / "2").read_bytes())
+            subprocess.run(["e2fsck", "-fn", str(disk)], check=True, capture_output=True)
+
     def test_legacy_format_stays_nonjournalled(self):
         import subprocess
         import sys

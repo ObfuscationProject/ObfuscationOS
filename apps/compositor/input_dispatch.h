@@ -1,3 +1,12 @@
+/*
+ * Reads one input device and tells the seat of its losses, apart from the
+ * seat0 backend so that tests/compositor/input_marker_tests.c can drive it.
+ *
+ * Two signs report a loss. The seat's `dropped` count says that records are
+ * gone, not where. EV_SYN/SYN_DROPPED from the driver says where: what follows
+ * it in the queue is whole. Reading takes three calls, so the count can change
+ * for a batch that already holds the marker of that same loss.
+ */
 #ifndef OK_COMPOSITOR_INPUT_DISPATCH_H
 #define OK_COMPOSITOR_INPUT_DISPATCH_H
 
@@ -7,70 +16,69 @@
 #include <sys/ioctl.h>
 #include <unistd.h>
 
-struct input_losses
+/* The count at the start of a lease. Earlier losses were another holder's. */
+static inline void input_baseline(int fd, uint32_t* dropped)
 {
-    uint32_t driver, seat, discard;
-    int resnapshot;
-};
+    struct ok_input_device_info info = {.size = sizeof(info)};
+    if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) == 0)
+    {
+        *dropped = info.dropped;
+    }
+}
 
-/* Level-triggered descriptors stay readable for the next dispatch. */
-static inline void dispatch_input(struct comp_server* server, unsigned device, int fd, struct input_losses* lost)
+static inline void dispatch_input(struct comp_server* server, unsigned device, int fd, uint32_t* dropped)
 {
+    /* A device that never stops leaves the rest for the next dispatch: its
+     * descriptor stays readable. */
     for (unsigned batch = 0; batch < 4; ++batch)
     {
-        /* read itself can harvest events and evict a release. */
         struct ok_input_device_info info = {.size = sizeof(info)};
-        if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info))
+        if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
         {
-            lost->resnapshot = 1;
-            comp_input_lost(server, device, lost->driver, lost->seat);
+            comp_seat_input_lost(server, device);
             return;
         }
-        if (lost->resnapshot || info.dropped != lost->seat)
+        if (*dropped != info.dropped)
         {
-            lost->resnapshot = 0;
-            lost->discard = info.queued;
-            lost->seat = info.dropped;
-            comp_input_lost(server, device, lost->driver, lost->seat);
+            *dropped = info.dropped;
+            comp_seat_input_lost(server, device);
         }
         struct ok_input_event events[16];
-        ssize_t count = read(fd, events, sizeof(events));
-        if (count <= 0)
+        ssize_t bytes = read(fd, events, sizeof(events));
+        if (bytes <= 0)
         {
             return;
         }
-        lost->resnapshot = ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0;
-        if (lost->resnapshot || info.dropped != lost->seat)
+        const size_t count = (size_t)bytes / sizeof(events[0]);
+        size_t first = 0;
+        for (size_t index = 0; index < count; ++index)
         {
-            lost->discard = info.queued;
-            lost->seat = info.dropped;
-            comp_input_lost(server, device, lost->driver, lost->seat);
-            continue;
-        }
-        /* A seat overflow has no in-band boundary. Retire the snapshot
-         * across callbacks without exceeding the read budget. */
-        const size_t total = (size_t)count / sizeof(events[0]);
-        size_t first = lost->discard < total ? lost->discard : total;
-        lost->discard -= (uint32_t)first;
-        int marker = 0;
-        for (size_t index = 0; index < total; ++index)
-        {
-            const struct ok_input_event* event = &events[index];
-            if (event->type == OK_INPUT_TYPE_SYN && event->code == OS_INPUT_SYN_DROPPED)
+            if (events[index].type == OK_INPUT_TYPE_SYN && events[index].code == OS_INPUT_SYN_DROPPED)
             {
-                lost->driver = (uint32_t)event->value;
-                marker = 1;
-                if (index >= first)
-                {
-                    first = index + 1;
-                }
+                first = index + 1;
             }
         }
-        if (marker)
+        /* The loss can have come during the read, on either side of this batch. */
+        if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
         {
-            comp_input_lost(server, device, lost->driver, lost->seat);
+            comp_seat_input_lost(server, device);
+            return;
         }
-        for (size_t index = first; index < total; ++index)
+        if (*dropped != info.dropped)
+        {
+            *dropped = info.dropped;
+            /* Before the marker, unless the queue is full: then records after the batch are gone. */
+            if (!first || info.queued == info.queue_capacity)
+            {
+                comp_seat_input_lost(server, device);
+                continue;
+            }
+        }
+        if (first)
+        {
+            comp_seat_input_lost(server, device);
+        }
+        for (size_t index = first; index < count; ++index)
         {
             const struct ok_input_event* event = &events[index];
             comp_seat_input(server, device, event->type, event->code, event->value, event->timestamp_ns);

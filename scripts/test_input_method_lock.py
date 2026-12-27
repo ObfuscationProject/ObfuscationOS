@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 
+import desktop_session as ds
 from compositor_session import ALL_EDGES, LOCK, layer
 from test_compositor import guest_command
 from test_compositor_session import Guest
@@ -271,6 +272,7 @@ def main() -> int:
         directory = Path(name)
         disk = directory / "disk.img"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         install(disk, args.package.resolve(), directory)
         command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, directory / "qmp.sock",
                                 args.native_profile)

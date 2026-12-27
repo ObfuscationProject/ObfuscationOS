@@ -89,14 +89,16 @@ def compile_command(profile: dict, argv: list[str]) -> list[str]:
     front = profile["frontend"]
     command = [front["path"], *front["flags"]] if front else [profile["compiler"], *profile["abi_flags"]]
     builtin = front["include"] if front else profile["compiler_include"]
-    return [*command, *profile["defines"], "-fno-pie", "-ftls-model=local-exec",
+    return [*command, *profile.get("prefix_maps", []), *profile["defines"], "-fno-pie", "-ftls-model=local-exec",
             "-nostdinc", "-isystem", profile["include"], "-isystem", builtin, *argv]
 
 
 def link_command(profile: dict, argv: list[str]) -> list[str]:
     lib = Path(profile["lib"])
+    # MIPS libgcc also records absolute paths in local FILE symbols.
+    strip = ["-Wl,--strip-debug", "-Wl,--discard-all"] if profile.get("mode") == "release" else []
     return [profile["compiler"], *profile["abi_flags"], *profile["ldflags"], "-nostdlib", "-static",
-            "-Wl,-e,_start", "-Wl,-T," + profile["linker_script"],
+            *strip, "-Wl,-e,_start", "-Wl,-T," + profile["linker_script"],
             "-Wl,--defsym,USER_BASE=" + profile["user_base"], "-Wl,-z,max-page-size=4096",
             "-Wl,-z,noexecstack", "-L" + str(lib), str(lib / "crt1.o"), str(lib / "crti.o"), *argv,
             "-Wl,--start-group", str(lib / "libc.a"), *profile["supplements"], "-lgcc",
@@ -113,6 +115,9 @@ def mark_linux(path: Path, profile: dict) -> None:
         raise SystemExit(f"musl_cc: link output is not ET_EXEC: {path}")
     data[7] = 3  # ELFOSABI_LINUX
     path.write_bytes(data)
+    with path.open("rb") as marked:
+        if marked.read(9) != data[:9]:
+            raise SystemExit(f"musl_cc: Linux personality verification failed: {path}")
 
 
 def run(command: list[str]) -> int:
@@ -143,7 +148,7 @@ def main(argv: list[str]) -> int:
                     return 1
                 args[index] = obj
         elif sources:
-            args = [*profile["defines"], "-fno-pie", "-ftls-model=local-exec", "-nostdinc",
+            args = [*profile.get("prefix_maps", []), *profile["defines"], "-fno-pie", "-ftls-model=local-exec", "-nostdinc",
                     "-isystem", profile["include"], "-isystem", profile["compiler_include"], *args]
         code = run(link_command(profile, args))
     if code:

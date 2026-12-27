@@ -127,6 +127,10 @@ function add_ok_user_toolchain()
         add_packages("systoolchain")
     end
     add_defines(spec.define)
+    if is_mode("release") then
+        add_cxflags("-ffile-prefix-map=" .. os.projectdir() .. "=/usr/src/os",
+                    "-ffile-prefix-map=" .. ok_user_kernel_sdk() .. "=/usr/src/sdk", {force = true})
+    end
 end
 
 function add_ok_user_include_dirs()
@@ -161,6 +165,9 @@ function add_ok_user_cflags()
 end
 
 function add_ok_user_linkflags()
+    if is_mode("release") then
+        add_ldflags("-Wl,--strip-debug", "-Wl,--discard-all", {force = true})
+    end
     if ok_user_current_arch() == "aarch64" or ok_user_current_arch() == "arm32" then
         add_ldflags("-Wl,--defsym,OK_USER_BASE=0x10000000", {force = true})
     end

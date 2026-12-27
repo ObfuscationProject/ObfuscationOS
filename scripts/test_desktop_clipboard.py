@@ -341,6 +341,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-clip-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         try:
             if args.procps:
                 subprocess.run(["debugfs", "-w", "-R", f"write {args.procps.resolve()} /root/busybox-procps", str(disk)],

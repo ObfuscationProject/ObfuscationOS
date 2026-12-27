@@ -20,11 +20,11 @@ package = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(package)
 
 NATIVE = (b"OK_MODULE_FILES_GATE probe=native open=pass ioctl=pass efault=pass read_eagain=pass read_wake=pass "
-          b"poll=pass epoll=n/a anon=pass scm_rights=pass threads=n/a pio=pass anon_stat=pass signal_read=absent signal_wait=absent mmap=absent mmap_module=absent windows=pass close=pass "
+          b"poll=pass epoll=n/a anon=pass scm_rights=pass threads=n/a pio=pass anon_stat=pass signal_read=absent signal_wait=absent mmap=absent mmap_module=absent windows=pass window_input=pass close=pass "
           b"result=pass\r\n")
 MUSL = (b"OK_MODULE_FILES_GATE probe=musl open=pass ioctl=pass efault=pass read_eagain=pass read_wake=pass "
         b"poll=pass epoll=pass anon=pass scm_rights=pass threads=pass pio=pass anon_stat=pass signal_read=pass signal_wait=n/a mmap=pass mmap_module=built map_info=pass "
-        b"map_fault=pass map_evict=pass windows=pass close=pass result=pass\r\n")
+        b"map_fault=pass map_evict=pass windows=pass window_input=pass close=pass result=pass\r\n")
 
 
 def parse(line):

@@ -130,8 +130,11 @@ pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge). It reports ACQUIRED when the
 display's vblank event for its frame arrives. On failure it releases the lease
 before reporting ACQUIRE-FAILED. The same descriptor tells it of a revocation.
-Option `--ignore-disable` makes it the
-misbehaving client the forced revocation is tested with.
+Like `seatprobe`, it retries a display still retiring from a previous lease:
+on `EAGAIN` the tools wait 25, 50, 100, 200 and 400 ms before successive
+attempts, leaving time for the seatd reply. Only a successful present can
+supply a vblank. Option `--ignore-disable` makes it the misbehaving client
+the forced revocation is tested with.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
 still succeeds. After 3 s seatd hands the seat on anyway and logs
@@ -233,9 +236,10 @@ the connection before launch leaves no reusable grant. Sessiond rechecks
 the enrolling socket before forking and before publishing. A disconnect
 or incomplete `CREATED` send cancels the launch without a `created` event.
 The account remains available for ordinary login. A console enrollment that
-was waiting at the same time checks after each answer, including empty
-passwords and mismatched confirmations. If the account exists, it clears
-the form and returns to the login prompt without deriving another password. Secrets are cleared in the parent once the child has them and
+is waiting at the same time checks after each answer, including empty
+passwords and mismatched confirmations, and once a second while idle. If
+the account exists, it clears the form and returns to the login prompt
+without waiting for Enter or deriving another password. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
 ### Lifecycle

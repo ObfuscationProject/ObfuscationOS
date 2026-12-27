@@ -307,10 +307,12 @@ struct comp_seat
     unsigned button_grab; /* presses delivered to this focus and held */
     uint8_t buttons_sent[0x160u - COMP_BTN_MISC];
     uint32_t last_button_serial;
+    unsigned press_device; /* whose button that was, */
+    uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
-    uint8_t owners[768]; /* device mask per evdev key or button */
-    uint8_t partial, unsynced, keyboards_seen;
+    struct comp_pressed pressed;
+    uint8_t partial, keyboards_seen; /* a bit per device: inside a report; has pressed a key */
     uint64_t input_after;
     /* XKB: the keymap every keyboard gets, and the seat's state. */
     struct xkb_context* xkb_context;
@@ -325,6 +327,8 @@ struct comp_seat
     enum comp_grab grab;
     struct comp_surface* grab_surface;
     uint32_t grab_edges;
+    unsigned grab_device; /* the press that started it */
+    uint32_t grab_code;
     wl_fixed_t grab_pointer_x, grab_pointer_y;
     int grab_x, grab_y, grab_width, grab_height;
     /* Cursor image: a client surface (cursor role) or the built-in arrow. */
@@ -373,6 +377,7 @@ struct comp_server
     int cursor_changed;
     int repaint_needed;
     int present_pending;
+    int retry_waiting, retry_ms;
     uint32_t frame_serial, picture_frame;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
@@ -406,6 +411,7 @@ void comp_log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 /* Records for the gates (every frame, key and focus change): only with --trace
  * or in the `-- CLIENT` mode. A key typed into the greeter is never recorded. */
 extern int comp_tracing;
+extern int comp_reports;
 #define comp_trace(...)                                                                                                \
     do                                                                                                                 \
     {                                                                                                                  \
@@ -610,7 +616,7 @@ const char* comp_token(const char* text, char* out, size_t capacity);
 
 /* seat.c */
 int comp_seat_init(struct comp_server* server);
-void comp_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat);
+void comp_seat_input_lost(struct comp_server* server, unsigned device);
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,

@@ -84,8 +84,9 @@ static void test_client(void)
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
     CHECK(
-        sc_name_valid("_a-9") && !sc_name_valid("") && !sc_name_valid("9a") && !sc_name_valid("Ann")
-        && !sc_name_valid("a b") && !sc_name_valid("abcdefghijabcdefghijabcdefghijab")
+        sc_name_valid("_a-9") && sc_name_valid("_abcdefghijabcdefghijabcdefghij") && !sc_name_valid("")
+        && !sc_name_valid("9a") && !sc_name_valid("Ann") && !sc_name_valid("a b")
+        && !sc_name_valid("abcdefghijabcdefghijabcdefghijab")
     );
 
     struct sc_reply reply = parsed("OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
@@ -134,9 +135,11 @@ static void test_secret(void)
     {
         gui_secret_key(&secret, &a);
     }
-    CHECK(secret.length == GUI_SECRET_MAX);
+    CHECK(secret.length == GUI_SECRET_MAX && secret.overflow == 73);
+    CHECK(!gui_secret_equal(&secret, &secret));
+    CHECK(gui_secret_key(&secret, &back) && secret.overflow == 72 && secret.length == GUI_SECRET_MAX);
     gui_key ctrl_u = press(K_U, GUI_MOD_CTRL);
-    CHECK(gui_secret_key(&secret, &ctrl_u) && secret.length == 0);
+    CHECK(gui_secret_key(&secret, &ctrl_u) && secret.length == 0 && !secret.overflow);
     int left = 0;
     for (size_t index = 0; index < sizeof(secret.bytes); ++index)
     {
@@ -158,9 +161,13 @@ static void test_repeat(void)
     CHECK(gui_repeat_timeout(&repeat, 1400) == 40);
     /* A client that was away for a second sends one repetition, not 25. */
     CHECK(gui_repeat_fire(&repeat, 0, 2400, &out) && !gui_repeat_fire(&repeat, 0, 2401, &out));
+    CHECK(!gui_repeat_fire(&repeat, GUI_MOD_CTRL, 2440, &out) && !repeat.held);
+    gui_repeat_key(&repeat, &a, 2450);
+    CHECK(!gui_repeat_fire(&repeat, GUI_MOD_ALT, 2850, &out) && !repeat.held);
+    gui_repeat_key(&repeat, &a, 2900);
     a.pressed = 0;
-    gui_repeat_key(&repeat, &a, 2500);
-    CHECK(gui_repeat_timeout(&repeat, 2500) == -1);
+    gui_repeat_key(&repeat, &a, 2950);
+    CHECK(gui_repeat_timeout(&repeat, 2950) == -1);
     gui_repeat_key(&repeat, &enter, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
     gui_repeat_key(&repeat, &ctrl_a, 3000);
@@ -322,6 +329,14 @@ static void test_greeter(const gui_font_data* fonts)
     gr_tick(&app, &now, 0);
     CHECK(asks(&app, SC_USERS, &call));
     gr_sent(&app, 0);
+    /* Answers slower than the clock's tick: the question is not asked over itself. */
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 ERROR code=state");
+    CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_sent(&app, 0);
 
     reply(&app, "USER uid=0 name=ann");
     gr_reply(&app, &(struct sc_reply){.kind = SC_CLOSED});
@@ -361,6 +376,27 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.message == GR_BAD_NAME && !gr_take(&app, &call) && gui_focused(&app.ui) == app.name_entry);
     type(&app, "ann");
     tap(&app, K_ENTER);
+    for (int field = 0; field < 2; ++field)
+    {
+        for (unsigned i = 0; i < GUI_SECRET_MAX; ++i)
+        {
+            type(&app, "a");
+        }
+        type(&app, field ? "b" : "a");
+        CHECK(app.message == GR_TOO_LONG);
+        tap(&app, K_ENTER);
+    }
+    CHECK(app.message == GR_TOO_LONG && !gr_take(&app, &call));
+    CHECK(gui_focused(&app.ui) == app.secret_field);
+    tap(&app, K_BACKSPACE);
+    CHECK(app.message == GR_TOO_LONG && !app.secret.overflow);
+    tap(&app, K_ENTER);
+    tap(&app, K_ENTER);
+    CHECK(gui_focused(&app.ui) == app.again_field && !gr_take(&app, &call));
+    tap(&app, K_BACKSPACE);
+    CHECK(app.message == GR_NOTHING && gui_secret_equal(&app.secret, &app.again));
+    tap(&app, K_ESC);
+    gui_focus(&app.ui, app.secret_field);
     type(&app, "secret");
     tap(&app, K_ENTER);
     type(&app, "secres");
@@ -493,6 +529,13 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_LOGIN && app.user_count == 2 && app.user_list && gui_focused(&app.ui) == app.secret_field);
     tap(&app, K_ENTER);
     CHECK(app.message == GR_EMPTY && !gr_take(&app, &call));
+    for (unsigned i = 0; i <= GUI_SECRET_MAX; ++i)
+    {
+        type(&app, "a");
+    }
+    tap(&app, K_ENTER);
+    CHECK(app.message == GR_TOO_LONG && !gr_take(&app, &call));
+    tap(&app, K_ESC);
     type(&app, "wrong");
     gui_focus(&app.ui, app.user_list);
     tap(&app, K_DOWN);
@@ -715,6 +758,15 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(confirm.answer == -1);
     confirm.answer = 0;
     dk_confirm_key(&confirm, &right);
+    gui_key space = press(57, 0);
+    space.pressed = 2;
+    dk_confirm_key(&confirm, &space);
+    CHECK(confirm.answer == 0);
+    gui_widget* yes = gui_focused(&confirm.ui);
+    dk_confirm_button(&confirm, yes->x + 2, yes->y + 2, 0x110, 1);
+    gui_ui_pointer_cancel(&confirm.ui);
+    dk_confirm_button(&confirm, yes->x + 2, yes->y + 2, 0x110, 0);
+    CHECK(!yes->pressed && confirm.answer == 0);
     dk_confirm_key(&confirm, &enter);
     CHECK(confirm.answer == 1);
     dk_confirm_close(&confirm);

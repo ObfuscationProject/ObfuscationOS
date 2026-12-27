@@ -5,9 +5,42 @@ namespace
 {
 struct ModelHost final : usb::Host
 {
-    usb::DeviceInfo keyboard{.interface_class = 3, .interface_subclass = 1, .interface_protocol = 1, .endpoint = 0x81};
-    bool stopped{}, missing{};
+    usb::DeviceInfo keyboard{
+        .generation = 1,
+        .port = 1,
+        .interface_class = 3,
+        .interface_subclass = 1,
+        .interface_protocol = 1,
+        .endpoint = 0x81
+    };
+    bool stopped{};
     unsigned polls{};
+
+    Status service() override
+    {
+        assert(!stopped);
+        return {};
+    }
+
+    u64 generation() const override
+    {
+        return 0;
+    }
+
+    bool connected_port(u8) const override
+    {
+        return true;
+    }
+
+    bool returning(u8) const override
+    {
+        return false;
+    }
+
+    void discard(usize, DiscardReason) override
+    {
+        assert(false);
+    }
 
     usize device_count() const override
     {
@@ -16,7 +49,7 @@ struct ModelHost final : usb::Host
 
     const usb::DeviceInfo* device(usize index) const override
     {
-        return missing || index ? nullptr : &keyboard;
+        return index ? nullptr : &keyboard;
     }
 
     Status control(usize, const usb::Setup&, std::span<u8>) override
@@ -46,6 +79,12 @@ struct ModelHost final : usb::Host
 };
 } // namespace
 
+ok::Result<ok::u64> ok::arch::monotonic_nanoseconds()
+{
+    static u64 ticks{};
+    return ticks += 1'000'000;
+}
+
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass,
@@ -66,10 +105,7 @@ int main()
     refuse_registration = false;
     assert(init(context) && registered_shutdown && registered_shutdown(capability));
     ModelHost host;
-    assert(hid.bind(host));
-    host.missing = true;
-    assert(!registered_shutdown(capability));
-    host.missing = false;
+    assert(hid.bind(host, 3));
     assert(registered_shutdown(capability) && registered_shutdown(preflight));
     display::InputSample out[1]{};
     out[0].origin = display::InputOrigin::interrupt;
@@ -79,5 +115,5 @@ int main()
         && out[0].origin == display::InputOrigin::poll
     );
     host.stopped = true;
-    assert(registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3 && !hid.bind(host));
+    assert(registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3 && !hid.bind(host, 3));
 }

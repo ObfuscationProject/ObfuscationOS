@@ -41,6 +41,7 @@ import tempfile
 import time
 from pathlib import Path
 
+import desktop_session as ds
 from compositor_session import LOCK, ONE, WALL, ALL_EDGES, Peer, layer, run_scenario, window
 from test_compositor import guest_command
 from test_display_input import Qmp, client_view, read_ppm
@@ -297,6 +298,7 @@ def main() -> int:
         directory = Path(name)
         disk, qmp_path = directory / "disk.img", directory / "qmp.sock"
         shutil.copy2(args.rootfs, disk)
+        ds.enable_reports(disk)
         install(disk, args.package.resolve(), directory)
         command = guest_command(args.qemu.resolve(), args.arch, args.kernel.resolve(), disk, qmp_path,
                                 args.arch == "ppc")

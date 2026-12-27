@@ -101,13 +101,17 @@ the machine says at the start that it has no network. If the host has another
 QEMU, name it: `--qemu=/usr/bin/qemu-system-x86_64`.
 
 The terminal the command runs in is the machine's serial console. It has a
-login of its own, for the same accounts, that works when the desktop does not.
+login of its own for the same accounts. After graphical enrolment the
+console switches to the login prompt automatically.
 
 ## Use
 
 1. **The first start asks for an account**: a name, and a password twice. This
    first account is the administrator (root); its files are in `/root`. The
-   button at the lower left switches the screen between English and Chinese.
+   name takes 1–31 characters. Start with a-z or _ and continue with
+   a-z, 0-9, _ or -. The keyboard layout is US. Passwords use 1–128 ASCII
+   characters, without pinyin. Ctrl+U clears the field. The button at the
+   lower left switches the screen between English and Chinese.
 2. **The panel** is at the top. *Desktop* (桌面) at its left opens the launcher:
    Terminal, Files, Text Editor, Settings, Task Manager, Logs. Click an entry or
    choose one with the arrow keys and Enter. Every window has a button in the panel; clicking
@@ -141,8 +145,10 @@ accounts yet.
 ## Known limits
 
 - Without a network time client running, the clock is the machine's own. The ppc
-  and loongarch64 machines have a clock the kernel cannot read; `sntp` in the
-  administrator's terminal sets the time from the network.
+  and loongarch64 machines have a clock the kernel cannot read. With working
+  networking, run `sntp SERVER` as administrator with a reachable NTP host
+  name or address. In the release, bare `sntp` needs an NTP server from DHCP.
+  Only the test network supplies a static fallback.
 - The screen has one size for the whole run.
 - An x86 machine with a card that asks for a very large PCI window, such as a VGA
   or ivshmem device with 256 MiB, is not supported.

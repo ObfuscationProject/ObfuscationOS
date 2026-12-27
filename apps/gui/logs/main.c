@@ -175,6 +175,7 @@ static void focus(void* user, int focused)
 static void pointer_cancel(void* user)
 {
     struct app* app = user;
+    gui_report("OK_LOGS ev=%u cancel\n", ++app->events);
     gui_ui_pointer_cancel(&app->logs.ui);
     gui_window_redraw(app->window);
 }

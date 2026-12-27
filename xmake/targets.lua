@@ -466,6 +466,30 @@ target("hid-report-test")
     end)
 target_end()
 
+target("usb-hotplug-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "usb-hotplug")
+        batchcmds:mkdir(path.directory(out))
+        local probe = out .. "-seatprobe.o"
+        batchcmds:vrunv("cc", {"-std=gnu11", "-O1", "-g", "-Wall", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project, "-c",
+            path.join(project, "tests/drivers/usb_seatprobe.c"), "-o", probe})
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/usb_hotplug_tests.cpp"),
+            path.join(project, "drivers/usb/usb_hid.cpp"), probe, "-o", out})
+        batchcmds:vrunv(out, {})
+        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late"}) do
+            batchcmds:vrunv(out, {scenario})
+        end
+    end)
+target_end()
+
 target("virtio-net-tx-queue-test")
     set_kind("phony")
     set_default(false)
@@ -571,11 +595,15 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
         "--out", path.join(build, out),
         "--profile", profile,
     }
-    if profile == "rescue" then
+    if profile == "rescue" or profile == "product-boot" then
         for _, name in ipairs(driver_module_names) do
             table.insert(args, "--driver-module")
             table.insert(args, path.join(build, "modules", name .. ".okmod"))
         end
+    end
+    if profile == "product-boot" then
+        run_python(batchcmds, "stage_rootfs.py", args)
+        return
     end
     if login or login_everywhere then table.insert(args, "--console-login") end
     if session then table.insert(args, "--desktop-session") end
@@ -673,7 +701,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
     -- applications join the full maintenance tree when both are configured.
     local compositor = get_config("compositor_build")
     local desktop = get_config("desktop_build")
-    if desktop and profile == "full" and session ~= "stand-ins" and session ~= false and not (login or login_everywhere) then
+    if desktop and (profile == "full" or session == true) and session ~= "stand-ins" and session ~= false and not (login or login_everywhere) then
         if not (compositor and get_config("compositor_manifest_sha256") and get_config("desktop_manifest_sha256")) then
             raise("desktop_build needs desktop_manifest_sha256 and the compositor build it runs under")
         end
@@ -721,6 +749,16 @@ target("rootfs-release-stage")
     end)
 target_end()
 
+-- Explicit e2fsprogs selection for image tools: the pinned host build when
+-- configured (its manifest hash is checked), else mke2fs/e2fsck from PATH.
+local function e2fsprogs_args()
+    local dir = get_config("e2fsprogs_build")
+    if not dir then return {} end
+    local digest = get_config("e2fsprogs_manifest_sha256")
+    if not digest then raise("e2fsprogs_build requires e2fsprogs_manifest_sha256") end
+    return {"--e2fsprogs", path.absolute(dir), "--e2fsprogs-manifest-sha256", digest}
+end
+
 -- The distribution image: the full tree under config/services-desktop.conf,
 -- or under config/services-login.conf when it has no desktop.
 if not startup_acceptance then
@@ -736,13 +774,51 @@ if not startup_acceptance then
                 "--out", path.join(build, "rootfs.desktop.img"),
                 "--format", "journalled", "--size", "64M",
             }
-            local e2fsprogs, pin = get_config("e2fsprogs_build"), get_config("e2fsprogs_manifest_sha256")
-            if e2fsprogs then
-                for _, value in ipairs({"--e2fsprogs", path.absolute(e2fsprogs), "--e2fsprogs-manifest-sha256", pin}) do
-                    table.insert(args, value)
-                end
-            end
+            for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
             run_python(batchcmds, "mkext4.py", args)
+        end)
+    target_end()
+end
+
+-- The image a release hands out (tools/build_release.py): the graphical session
+-- without the test programs, with room for the user's files.
+local product = mode == "release" and desktop_session == true and not startup_acceptance
+if product then
+    target("product-boot-archive")
+        set_kind("phony")
+        set_default(false)
+        set_policy("build.fence", true)
+        add_deps("driver-modules")
+        on_buildcmd(function (target, batchcmds)
+            stage_rootfs(batchcmds, "product-boot", "product-boot")
+            run_python(batchcmds, "mkarchive.py", {
+                "--root", path.join(build, "product-boot"),
+                "--out", path.join(build, "boot.product.okar"),
+            })
+        end)
+    target_end()
+
+    target("rootfs-product")
+        set_kind("phony")
+        set_default(false)
+        set_policy("build.fence", true)
+        add_deps("apps", "distro_image")
+        on_buildcmd(function (target, batchcmds)
+            assert(get_config("journal_root") == "durable", "rootfs-product requires --journal_root=durable")
+            assert(not get_config("net_probe"), "rootfs-product requires --net_probe=n")
+            assert(not get_config("virtio_polling"), "rootfs-product requires interrupt-driven virtio")
+            assert(get_config("net_services_build"), "rootfs-product requires the network programs")
+            stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
+            local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
+            local inputs = {"userland", "compositor", "desktop", "net_services"}
+            if get_config("packages_build") then table.insert(inputs, "packages") end
+            for _, name in ipairs(inputs) do
+                table.insert(args, "--input")
+                table.insert(args, path.absolute(get_config(name .. "_build")))
+                table.insert(args, get_config(name .. "_manifest_sha256"))
+            end
+            for _, value in ipairs(e2fsprogs_args()) do table.insert(args, value) end
+            run_python(batchcmds, "build_release.py", args)
         end)
     target_end()
 end
@@ -798,16 +874,6 @@ target("boot-archive")
         })
     end)
 target_end()
-
--- Explicit e2fsprogs selection for image tools: the pinned host build when
--- configured (its manifest hash is checked), else mke2fs/e2fsck from PATH.
-local function e2fsprogs_args()
-    local dir = get_config("e2fsprogs_build")
-    if not dir then return {} end
-    local digest = get_config("e2fsprogs_manifest_sha256")
-    if not digest then raise("e2fsprogs_build requires e2fsprogs_manifest_sha256") end
-    return {"--e2fsprogs", path.absolute(dir), "--e2fsprogs-manifest-sha256", digest}
-end
 
 -- The default ext4 root is journalled: the kernel mounts it with its durable
 -- writer (JBD2 ordered mode). rootfs-ext4-legacy keeps the non-journalled
@@ -969,10 +1035,13 @@ target_end()
 
 local function distribution_image(name, directory, prelinked_desktop)
     target(name)
-    add_deps("boot-archive", {inherit = false})
+    local release = product and not prelinked_desktop
+    local archive = path.join(build, release and "boot.product.okar" or "boot.okar")
+    add_deps(release and "product-boot-archive" or "boot-archive", {inherit = false})
+    if release then add_defines("OS_PRODUCT_ROOT=1") end
     -- Drivers are native modules in the boot archive, not linked here.
     add_ok_distribution_sources(project, prelinked_desktop)
-    add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. path.join(build, "boot.okar.inc") .. '"')
+    add_defines('OK_BOOT_ARCHIVE_INCLUDE="' .. archive .. ".inc" .. '"')
     -- musl programs need Linux stat, which the kernel answers only for a root
     -- with maintained timestamps (modules/boot/storage.cpp); the console login
     -- needs it for the chmod of /home when it creates an ordinary account.
@@ -996,7 +1065,7 @@ local function distribution_image(name, directory, prelinked_desktop)
             "-Wl,--start-group", "-Wl,--whole-archive", path.join(sdk, "lib", "libokernel_boot.a"),
             "-Wl,--no-whole-archive", path.join(sdk, "lib", "libokernel.a"),
             "-lgcc", "-Wl,--end-group", {force = true})
-        target:data_add("linkdepfiles", path.join(build, "boot.okar"))
+        target:data_add("linkdepfiles", archive)
         for _, artifact in ipairs({"manifest.json", "boot/linker.ld", "lib/libokernel_boot.a", "lib/libokernel.a"}) do
             target:data_add("linkdepfiles", path.join(sdk, artifact))
         end

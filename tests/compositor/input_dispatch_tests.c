@@ -1,3 +1,5 @@
+/* A device that never stops sending: a dispatch leaves the rest for the next
+ * one. Losses are in input_marker_tests.c. */
 #include <ok/uapi/input.h>
 
 #include <sys/ioctl.h>
@@ -7,16 +9,15 @@
 
 struct comp_server
 {
-    unsigned calls, events, resets;
+    unsigned calls, events;
 };
 
 static struct comp_server server;
 
-static void comp_input_lost(struct comp_server* s, unsigned device, uint32_t driver, uint32_t seat)
+static void comp_seat_input_lost(struct comp_server* s, unsigned device)
 {
-    assert(s == &server && device == 2);
-    assert(driver == (s->resets ? 9u : 0u) && seat == (s->resets < 2 ? 4u : 5u));
-    ++s->resets;
+    (void)s, (void)device;
+    assert(!"nothing is lost");
 }
 
 static void comp_seat_input(
@@ -28,9 +29,7 @@ static void comp_seat_input(
     uint64_t ns
 )
 {
-    (void)code;
-    (void)value;
-    (void)ns;
+    (void)code, (void)value, (void)ns;
     assert(device == 2 && type == OK_INPUT_TYPE_KEY);
     ++s->events;
 }
@@ -43,18 +42,13 @@ static ssize_t replenish(int fd, void* data, size_t bytes)
     {
         events[i] = (struct ok_input_event){.type = OK_INPUT_TYPE_KEY};
     }
-    if (server.calls == 2)
-    {
-        events[3] = (struct ok_input_event){.type = OK_INPUT_TYPE_SYN, .code = 3, .value = 9};
-    }
     return (ssize_t)bytes;
 }
 
-static int get_info(int fd, unsigned request, struct ok_input_device_info* out)
+static int get_info(int fd, unsigned long request, struct ok_input_device_info* out)
 {
     assert(fd == 5 && request == OK_INPUT_IOC_GET_INFO);
-    out->dropped = server.calls >= 3 ? 5 : 4;
-    out->queued = server.calls == 3 ? 22 : 0;
+    out->dropped = 4;
     return 0;
 }
 
@@ -64,9 +58,11 @@ static int get_info(int fd, unsigned request, struct ok_input_device_info* out)
 
 int main(void)
 {
-    struct input_losses lost = {0};
-    dispatch_input(&server, 2, 5, &lost);
-    assert(server.calls == 4 && server.events == 28 && server.resets == 3);
-    dispatch_input(&server, 2, 5, &lost);
-    assert(server.calls == 8 && server.events == 86 && server.resets == 3);
+    uint32_t dropped = 0;
+    input_baseline(5, &dropped);
+    assert(dropped == 4);
+    dispatch_input(&server, 2, 5, &dropped);
+    assert(server.calls == 4 && server.events == 64);
+    dispatch_input(&server, 2, 5, &dropped);
+    assert(server.calls == 8 && server.events == 128);
 }

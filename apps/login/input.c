@@ -3,6 +3,7 @@
 #include "password.h"
 
 #include <errno.h>
+#include <poll.h>
 #include <unistd.h>
 
 #include <string.h>
@@ -110,13 +111,47 @@ int ok_login_write(int descriptor, const char* text)
 /* login runs on its pts: the line discipline echoes and edits the line, and
  * TCIFLUSH drops input typed before the prompt. A line read without echo ends
  * with login's own newline. */
-static int login_read(const char* prompt, unsigned char* buffer, size_t capacity, size_t* length, int echoed)
+static int login_read(
+    const char* prompt,
+    unsigned char* buffer,
+    size_t capacity,
+    size_t* length,
+    int echoed,
+    int (*enrolled)(void)
+)
 {
     size_t used = 0, discarded = 0;
     int invalid = 0;
     if (tcflush(STDIN_FILENO, TCIFLUSH) < 0 || ok_login_write(STDOUT_FILENO, prompt) < 0)
     {
         goto fail;
+    }
+    /* The pts supplies complete canonical lines. Never hold the account lock while waiting. */
+    while (enrolled)
+    {
+        struct pollfd terminal = {.fd = STDIN_FILENO, .events = POLLIN};
+        int ready = poll(&terminal, 1, 1000);
+        if (ready < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (ready < 0)
+        {
+            goto fail;
+        }
+        if (ready)
+        {
+            break;
+        }
+        int state = enrolled();
+        if (state < 0)
+        {
+            goto fail;
+        }
+        if (state)
+        {
+            return OK_LOGIN_INPUT_ENROLLED;
+        }
     }
     for (;;)
     {
@@ -199,16 +234,28 @@ int ok_login_read_line(uint32_t epoch, const char* prompt, unsigned char* buffer
     {
         return OK_LOGIN_INPUT_ERROR;
     }
-    return login_read(prompt, buffer, capacity, length, 1);
+    return login_read(prompt, buffer, capacity, length, 1, NULL);
 }
 
-int ok_login_read_secret(uint32_t epoch, const char* prompt, unsigned char* buffer, size_t capacity, size_t* length)
+int ok_login_read_enrollment(
+    uint32_t epoch,
+    const char* prompt,
+    unsigned char* buffer,
+    size_t capacity,
+    size_t* length,
+    int secret,
+    int (*enrolled)(void)
+)
 {
     struct termios saved, quiet;
     int status, error;
     if (login_arguments(epoch, prompt, buffer, capacity, length) < 0)
     {
         return OK_LOGIN_INPUT_ERROR;
+    }
+    if (!secret)
+    {
+        return login_read(prompt, buffer, capacity, length, 1, enrolled);
     }
     if (tcgetattr(STDIN_FILENO, &saved) < 0)
     {
@@ -223,7 +270,7 @@ int ok_login_read_secret(uint32_t epoch, const char* prompt, unsigned char* buff
         errno = error;
         return OK_LOGIN_INPUT_ERROR;
     }
-    status = login_read(prompt, buffer, capacity, length, 0);
+    status = login_read(prompt, buffer, capacity, length, 0, enrolled);
     error = errno;
     /* Echo comes back on every path; a secret read without it is not kept. */
     if (tcsetattr(STDIN_FILENO, TCSANOW, &saved) < 0)
@@ -234,4 +281,9 @@ int ok_login_read_secret(uint32_t epoch, const char* prompt, unsigned char* buff
     }
     errno = error;
     return status;
+}
+
+int ok_login_read_secret(uint32_t epoch, const char* prompt, unsigned char* buffer, size_t capacity, size_t* length)
+{
+    return ok_login_read_enrollment(epoch, prompt, buffer, capacity, length, 1, NULL);
 }

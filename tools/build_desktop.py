@@ -52,6 +52,7 @@ import build_compositor as wl  # noqa: E402
 import freetype_sources  # noqa: E402
 import ports  # noqa: E402
 import pinyin_dict  # noqa: E402
+import ports  # noqa: E402
 
 SCHEMA = 1
 LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
@@ -98,7 +99,7 @@ PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_r
 ENTRIES = ROOT / "apps/gui/entries"
 # The display-name registry (docs/NAMING.md), staged as share/okgui/names.tsv.
 NAMES = ROOT / "apps/gui/names/names.tsv"
-HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
+HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/clipboard.h", ROOT / "lib/gui/textinput.h", ROOT / "apps/gui/terminal/select.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h", ROOT / "apps/gui/settings/prefs.h", ROOT / "apps/gui/terminal/vt.h", ROOT / "apps/gui/terminal/view.h",
            ROOT / "apps/gui/editor/editor.h", ROOT / "apps/gui/files/files.h", ROOT / "apps/gui/logs/logs.h", ROOT / "apps/gui/taskmgr/tasks.h",
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
@@ -317,6 +318,12 @@ def build_inputs() -> dict:
 
 # ---- fonts ------------------------------------------------------------------
 
+def font_inputs() -> dict:
+    files = [FONTSUBSET, NAMES, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+             *(ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS)]
+    return ports.source_hashes(files, ("harfbuzz", *FONT_PORTS))
+
+
 def command_fonts(args) -> int:
     out = wl.new_output(args.out)
     found = descriptors()
@@ -362,9 +369,7 @@ def command_fonts(args) -> int:
                 "host_cc": args.cc, "host_cxx": args.cxx,
                 "host_cxx_version": subprocess.check_output([args.cxx, "--version"], text=True).splitlines()[0],
                 "commands": builder.commands, "fonts": results, "files": files,
-                "sources": {str(FONTSUBSET.relative_to(ROOT)): wl.digest(FONTSUBSET),
-                            str(NAMES.relative_to(ROOT)): wl.digest(NAMES),
-                            str(Path(__file__).resolve().relative_to(ROOT)): wl.digest(Path(__file__).resolve())}}
+                "sources": font_inputs()}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     shutil.rmtree(out / "work")
     sizes = ", ".join(f"{name} {result['size']} bytes" for name, result in results.items())
@@ -380,10 +385,12 @@ def admit_fonts(directory: Path, manifest_sha256: str | None) -> dict:
     manifest = json.loads(path.read_text())
     if manifest.get("schema_version") != SCHEMA or manifest.get("name") != "desktop-fonts":
         raise ValueError("not a desktop font build")
+    ports.check_inputs(manifest, {"sources": font_inputs()})
     found = descriptors()
     for name in FONT_PORTS:
         if manifest["fonts"].get(name, {}).get("sha256") != found[name]["sha256"]:
             raise ValueError(f"font build is not from the ports/{name} pin")
+    ports.check_inventory(directory, manifest["files"], "share")
     for name, expected in manifest["files"].items():
         target = directory / name
         if not target.is_file() or target.is_symlink() or wl.digest(target) != expected:
@@ -410,14 +417,16 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
     shutil.copytree(fonts_dir / "share", share)
     licenses = share / "licenses"
     (licenses / "freetype").mkdir()
-    for name in ("LICENSE.TXT", "docs/FTL.TXT", "docs/GPLv2.TXT"):
+    for name in ("LICENSE.TXT", "docs/FTL.TXT"):
         shutil.copyfile(trees["freetype"] / name, licenses / "freetype" / Path(name).name)
     (licenses / "harfbuzz").mkdir()
     shutil.copyfile(trees["harfbuzz"] / "COPYING", licenses / "harfbuzz/COPYING")
-    shutil.copytree(SAMPLES, share / "desktop-apps")
+    for directory, destination in ((SAMPLES, "desktop-apps"), (ENTRIES, "applications")):
+        (share / destination).mkdir()
+        for source in ports.tree_files(directory):
+            shutil.copyfile(source, share / destination / source.name)
     (share / "okgui").mkdir()
     shutil.copyfile(NAMES, share / "okgui/names.tsv")
-    shutil.copytree(ENTRIES, share / "applications")
     data, summary = pinyin_dict.build(archives)
     (share / "okgui/pinyin.dat").write_bytes(data)
     found = descriptors()
@@ -458,7 +467,7 @@ def command_build(args) -> int:
     fonts = admit_fonts(args.fonts, args.fonts_manifest_sha256)
     out = wl.new_output(args.out)
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
@@ -518,6 +527,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("desktop-apps build lacks a program")
     files = manifest.get("files", {})
+    ports.check_inventory(build_dir, files)
     for name, expected in files.items():
         target = build_dir / name
         if not name.startswith("stage/") or not target.is_file() or target.is_symlink() or \
@@ -530,6 +540,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         data = (build_dir / name).read_bytes()[:9]
         if data[:4] != b"\x7fELF" or data[7] != 3:
             raise ValueError(f"desktop-apps program is not marked Linux: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

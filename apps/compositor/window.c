@@ -280,7 +280,7 @@ void comp_surface_map(struct comp_surface* surface)
             "decoration=%s\n",
             surface->id,
             comp_tracing ? comp_token(surface->xdg->title, title, sizeof(title)) : "-",
-            comp_token(surface->xdg->app_id, app_id, sizeof(app_id)),
+            comp_reports ? comp_token(surface->xdg->app_id, app_id, sizeof(app_id)) : "-",
             surface->x,
             surface->y,
             surface->width,
@@ -708,6 +708,8 @@ void comp_window_grab_begin(
     seat->grab = grab;
     seat->grab_surface = surface;
     seat->grab_edges = edges;
+    seat->grab_device = seat->press_device;
+    seat->grab_code = seat->press_code;
     seat->grab_pointer_x = seat->pointer_x;
     seat->grab_pointer_y = seat->pointer_y;
     seat->grab_x = surface->x;
