@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -14,7 +15,10 @@
 #include <string.h>
 
 #if TI_ENABLED
-static int calls[2];
+static int calls[2], allow_designation, success;
+static uint32_t child;
+static struct ok_window_text_field expected;
+static unsigned ended;
 
 int __wrap_open(const char* path, int flags, ...)
 {
@@ -27,6 +31,38 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
 {
     va_list args;
     va_start(args, op);
+    if (op == OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD)
+    {
+        struct ok_window_input_method* r = va_arg(args, struct ok_window_input_method*);
+        va_end(args);
+        assert(fd == calls[0] && r->size == 16 && r->desktop == 42 && !r->reserved && r->pid == child);
+        return allow_designation ? 0 : -1;
+    }
+    if (op == OK_WINDOW_IOC_SET_TEXT_FIELD)
+    {
+        struct ok_window_text_field* r = va_arg(args, struct ok_window_text_field*);
+        va_end(args);
+        assert(fd == 70 && !memcmp(r, &expected, sizeof(expected)));
+        if (r->action == OK_WINDOW_FIELD_BEGIN)
+        {
+            r->field = UINT64_MAX;
+        }
+        if (r->action == OK_WINDOW_FIELD_END)
+        {
+            ++ended;
+        }
+        return success ? 0 : -1;
+    }
+    if (op == OK_WINDOW_IOC_RETURN_KEY)
+    {
+        struct ok_window_return_key* r = va_arg(args, struct ok_window_return_key*);
+        va_end(args);
+        assert(
+            fd == 70 && r->size == 24 && r->serial == 20 && r->field == UINT64_MAX && !r->reserved
+            && r->action == OK_WINDOW_KEY_DISPATCHED
+        );
+        return success ? 0 : -1;
+    }
     struct ok_window_connect* role = va_arg(args, struct ok_window_connect*);
     va_end(args);
     assert(op == OK_WINDOW_IOC_CONNECT && role->size == sizeof(*role) && role->role == OK_WINDOW_ROLE_INPUT_METHOD);
@@ -49,6 +85,7 @@ static void admission(int allow)
         close(pair[0]);
         int opened = ti_engine_open();
         assert(allow ? opened >= 0 : opened == -1 && errno == EPERM);
+        assert(fcntl(pair[1], F_GETFD) == -1 && errno == EBADF);
         _exit(0);
     }
     close(calls[1]);
@@ -57,13 +94,22 @@ static void admission(int allow)
     assert(read(pair[0], &c, 1) == 1 && c == 'R');
     assert(read(calls[0], &c, 1) == 1 && c == 'O');
     struct ok_window_input_method designation = {.size = sizeof(designation), .desktop = 42, .pid = (uint32_t)pid};
-    assert(designation.pid && !designation.reserved && sizeof(designation) == 16);
-    assert(write(pair[0], allow ? "G" : "X", 1) == 1);
+    child = (uint32_t)pid;
+    allow_designation = allow;
+    if (!ioctl(calls[0], OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &designation))
+    {
+        assert(write(pair[0], "G", 1) == 1);
+    }
+    close(pair[0]);
     int status;
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
     assert(read(calls[0], &c, 1) == allow && (!allow || c == 'C'));
+    if (allow)
+    {
+        designation.pid = child = 0;
+        assert(!ioctl(calls[0], OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &designation));
+    }
     close(calls[0]);
-    close(pair[0]);
 }
 #endif
 int main(void)
@@ -74,6 +120,25 @@ int main(void)
     assert(ti_engine_open() == -1 && errno == EINVAL);
     admission(0);
     admission(1);
+    expected = (struct ok_window_text_field){.size = sizeof(expected), .window = 6, .action = OK_WINDOW_FIELD_BEGIN};
+    /* A failed final copy may have written a number. Never use it. */
+    assert(!ti_begin(70, 6));
+    success = 1;
+    uint64_t field = ti_begin(70, 6);
+    assert(field == UINT64_MAX);
+    expected.field = field;
+    expected.action = OK_WINDOW_FIELD_CHECK;
+    expected.peer_pid = 9;
+    assert(!ti_current(70, 6, field, -1) && ti_current(70, 6, field, 9));
+    expected.action = OK_WINDOW_FIELD_UPDATE;
+    expected.peer_pid = 0;
+    expected.caret = (struct ok_window_rectangle){2, 3, 1, 18};
+    assert(ti_update(70, 6, field, expected.caret));
+    assert(ti_return(70, field, 20, OK_WINDOW_KEY_DISPATCHED));
+    expected.action = OK_WINDOW_FIELD_END;
+    expected.caret = (struct ok_window_rectangle){0};
+    ti_end(70, 6, field);
+    assert(ended == 1);
 #else
     assert(ti_engine_open() == -1 && errno == ENOTSUP);
 #endif

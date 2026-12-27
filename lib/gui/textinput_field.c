@@ -37,13 +37,14 @@ int ti_engine_open(void)
     }
     /* The manager can only designate a live, unconnected opener. */
     char grant;
-    if (send((int)channel, "R", 1, MSG_NOSIGNAL) != 1 || read((int)channel, &grant, 1) != 1 || grant != 'G')
+    int granted = send((int)channel, "R", 1, MSG_NOSIGNAL) == 1 && read((int)channel, &grant, 1) == 1 && grant == 'G';
+    close((int)channel);
+    if (!granted)
     {
         close(fd);
         errno = EPERM;
         return -1;
     }
-    close((int)channel);
     struct ok_window_connect role = {
         .size = sizeof(role),
         .version = TI_WINDOW_VERSION,
