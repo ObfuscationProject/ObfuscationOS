@@ -268,6 +268,11 @@ Install or upgrade of NAME to V (from cur C, prev P):
    Remove exports V does not have, drop unpacked versions other than `cur`
    and `prev`, remove `/var/pkg/txn`, sync.
 
+The writer and reader check the same record invariants. A switch needs
+different source and destination versions. A previous version requires a
+distinct current version before starting a switch. During a recorded
+switch both links may temporarily agree. Removal can clear duplicate links.
+
 Rollback is the same switch with V = P and the new prev = C; nothing is
 unpacked. Remove records `op remove` and then unlinks and syncs `cur` before
 removing exports and reclaiming the store directory.

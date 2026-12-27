@@ -411,6 +411,17 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "data", repo=repo)
         self.run_pkg("remove", "data")
 
+    def test_duplicate_links_before_rollback(self):
+        self.run_pkg("install", "greet", repo=self.repo2)
+        store = self.root / "var/pkg/store/greet"
+        (store / "prev").symlink_to("2.0")
+        for command in (("rollback", "greet"), ("upgrade",)):
+            result = self.run_pkg("--fault", "journal", *command, repo=self.repo3, ok=False)
+            self.assertEqual(result.returncode, 1)
+            self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.run_pkg("recover")
+        self.run_pkg("remove", "greet")
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 

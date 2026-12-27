@@ -1540,9 +1540,28 @@ struct transaction
     int fresh;
 };
 
+static int valid_transaction(const struct transaction* t)
+{
+    int removal = !strcmp(t->op, "remove");
+    if (okpkg_check_name(t->name) || (!removal && strcmp(t->op, "switch")) || (!strcmp(t->from, t->to))
+        || (strcmp(t->from, "-") && okpkg_check_version(t->from))
+        || (removal ? strcmp(t->to, "-") : okpkg_check_version(t->to))
+        || (strcmp(t->prev_before, "-") && okpkg_check_version(t->prev_before))
+        || strcmp(t->prev_after, removal ? "-" : t->from) || (t->fresh && (removal || !strcmp(t->to, t->prev_before)))
+        || (!removal && strcmp(t->prev_before, "-") && (!strcmp(t->from, "-") || !strcmp(t->prev_before, t->from))))
+    {
+        return 0;
+    }
+    return 1;
+}
+
 static int write_transaction(const struct transaction* t)
 {
     char path[PATH_CAPACITY], text[512];
+    if (!valid_transaction(t))
+    {
+        return error("invalid transaction for %s", t->name);
+    }
     /* Backward recovery needs the export set of the live generation. */
     if (!strcmp(t->op, "switch") && strcmp(t->from, "-") && load_installed(t->name, t->from, &manifest_old))
     {
@@ -1639,12 +1658,7 @@ static int read_transaction(struct transaction* t, int* present)
     matched = matched && !strcmp(line, "end\n") && (fresh[0] == '0' || fresh[0] == '1');
     t->fresh = fresh[0] == '1';
     free(data);
-    int removal = !strcmp(t->op, "remove");
-    if (!matched || okpkg_check_name(t->name) || (!removal && strcmp(t->op, "switch")) || (!strcmp(t->from, t->to))
-        || (strcmp(t->from, "-") && okpkg_check_version(t->from))
-        || (removal ? strcmp(t->to, "-") : okpkg_check_version(t->to))
-        || (strcmp(t->prev_before, "-") && okpkg_check_version(t->prev_before))
-        || strcmp(t->prev_after, removal ? "-" : t->from) || (t->fresh && !strcmp(t->to, t->prev_before)))
+    if (!matched || !valid_transaction(t))
     {
         return error("transaction record is malformed; inspect %s", path);
     }
