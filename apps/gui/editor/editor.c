@@ -305,13 +305,9 @@ static void record(editor* ed, int kind, size_t from, size_t to, const char* tex
     }
 }
 
-static int splice(editor* ed, size_t from, size_t to, const char* text, size_t length)
+/* An edit reserves before recording. Undo and redo revisit lengths that already fit. */
+static void splice(editor* ed, size_t from, size_t to, const char* text, size_t length)
 {
-    if (length > to - from && reserve(ed, length - (to - from)))
-    {
-        refuse(ed, gui_text("Document too large", "文档太大"));
-        return -1;
-    }
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
     ed->length = ed->length - (to - from) + length;
@@ -324,7 +320,6 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     ed->marked = 0;
     ed->quit_armed = 0;
     ed->open_armed[0] = 0;
-    return 0;
 }
 
 /* Every edit: [from, to) becomes text, with an undo entry. */
@@ -349,11 +344,7 @@ static void change(editor* ed, int kind, size_t from, size_t to, const char* tex
         set_message(ed, "");
     }
     record(ed, kind, from, to, text, length);
-    if (splice(ed, from, to, text, length))
-    {
-        forget_changes(ed); /* no memory: the entry just made is wrong */
-        return;
-    }
+    splice(ed, from, to, text, length);
     ed->dirty = 1;
 }
 
@@ -493,14 +484,8 @@ static void after_change(editor* ed)
 
 static void restore(editor* ed, size_t at, size_t length, const char* text, size_t text_length)
 {
-    if (splice(ed, at, at + length, text, text_length) == 0)
-    {
-        ed->dirty = ed->change_at != ed->saved_at;
-    }
-    else
-    {
-        forget_changes(ed);
-    }
+    splice(ed, at, at + length, text, text_length);
+    ed->dirty = ed->change_at != ed->saved_at;
     ed->sealed = 1;
 }
 
@@ -685,20 +670,19 @@ static void apply_edit(editor* ed, const gui_text_edit* edit)
     }
     if (edit->before || edit->after)
     {
-        size_t from = edit->before < ed->caret ? ed->caret - edit->before : 0;
-        size_t to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
+        /* Refusing the insertion must also refuse its surrounding deletion. */
+        from = edit->before < ed->caret ? ed->caret - edit->before : 0;
+        to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
         change(
             ed,
             CHANGE_OTHER,
             gui_cluster_floor(ed->data, ed->length, from),
             gui_cluster_floor(ed->data, ed->length, to),
-            "",
-            0
+            clean,
+            used
         );
     }
-    editor_selection(ed, &from, &to);
-    /* Composing replaces the selection, as the text it becomes would. */
-    if (used || (edit->preedit_length && from != to))
+    else if (used || edit->preedit_length)
     {
         replace_selection(ed, CHANGE_TYPED, clean, used);
     }
@@ -1109,7 +1093,7 @@ static void loaded(void* context, int start_error)
             }
             ed->quit_after_save = 0;
             apply_input(ed);
-            ed->text->disabled = !ed->dirty;
+            ed->text->disabled = !ed->dirty && ed->ui.paste_target < 0;
             gui_focus(&ed->ui, ed->path_entry);
         }
         snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error);

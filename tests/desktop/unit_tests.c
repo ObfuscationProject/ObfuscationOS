@@ -1847,6 +1847,18 @@ static void test_operation_order(gui_fontset* fonts)
     CHECK(!ed.quit && strstr(ed.message, "Cannot buffer") && !strstr(ed.status->text, "Saved"));
     editor_free(&ed);
 
+    fs.fail_load = EIO;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    ctrl(&ed, 47);
+    editor_save(&ed);
+    editor_logout(&ed);
+    complete_work(&work);
+    editor_paste(&ed, "keep", 4);
+    CHECK(!ed.quit && ed.write_error && !ed.text->disabled && !strcmp(ed.data, "keep"));
+    editor_free(&ed);
+
     io.load = full_load;
     io.save = full_save;
     CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
@@ -1857,6 +1869,9 @@ static void test_operation_order(gui_fontset* fonts)
     complete_work(&work);
     complete_work(&work);
     CHECK(!ed.quit && strstr(ed.message, "too large") && !strstr(ed.status->text, "Saved"));
+    gui_text_edit edit = {.commit = "xy", .commit_length = 2, .after = 1, .preedit = ""};
+    editor_text_edit(&ed, &edit);
+    CHECK(ed.length == EDITOR_MAX_DOCUMENT && !ed.dirty && !ed.change_at);
     editor_free(&ed);
 }
 

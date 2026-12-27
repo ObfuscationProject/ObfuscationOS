@@ -244,7 +244,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   the reply or failure. Display loss fails pending pastes. Refused input,
   including buffer overflow, prevents automatic close and suppresses the
   saved message. Esc acknowledges the error and cancels a waiting close.
-  If the open fails, typed text remains available to copy and Save stays
+  One input method replacement either applies both the deletion and the
+  insertion or leaves the text intact.
+  If the open fails, typed or pasted text remains available to copy and Save stays
   unavailable until a document opens. Edits to the path field survive
   completion without changing the document's save path.
   With unsaved changes, repeat Open
