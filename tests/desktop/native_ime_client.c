@@ -1,143 +1,32 @@
+/* Real widgets and streams. Only the two window connections are modeled. */
 #include "native_ime_dict.h"
 #include "textinput.h"
 
+#include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <assert.h>
-#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-enum fault
-{
-    GOOD,
-    DROP_KEY,
-    DROP_REPLY,
-    STALE,
-    LOCK,
-    STALL
-};
-static struct ime_service service;
+static struct ime_service service = {.windows = 2};
 static struct ime_stream stream;
 static struct gui_text_input* input;
-static int engine = -1, locked, absent, impostor;
-static uint64_t generation, field;
-static unsigned connects, requests;
+static gui_ui ui;
+static gui_widget *entry, *second, *password;
+static gui_secret secret;
+static int engine = -1, impostor, offline;
+static uint64_t generation = UINT32_MAX, field;
+static uint32_t sequence, serial, decision;
 static int64_t now = 100;
-static enum fault fault;
-
-static int program, refuse, presentations;
-static uint32_t next_window = 50;
-static struct ok_window_create popup;
-static int caret_x = 42, caret_y = 70;
-
-int __wrap_ioctl(int fd, unsigned long operation, ...)
-{
-    assert(fd == program);
-    va_list args;
-    va_start(args, operation);
-    int result = 0;
-    switch (operation)
-    {
-        case OK_WINDOW_IOC_CREATE_WINDOW:
-        {
-            struct ok_window_create* create = va_arg(args, struct ok_window_create*);
-            assert(!popup.window && create->kind == OK_WINDOW_KIND_POPUP && create->parent == 5);
-            create->window = ++next_window;
-            popup = *create;
-            break;
-        }
-        case OK_WINDOW_IOC_CREATE_BUFFER:
-        {
-            struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
-            assert(b->window == popup.window && b->format == OK_WINDOW_FORMAT_XRGB8888);
-            assert(b->width == popup.width && b->height == popup.height);
-            b->pitch = b->width * 4 + 16;
-            b->buffer = 42;
-            b->length = b->pitch * b->height;
-            b->offset = 4096;
-            assert(b->length + b->offset <= 1024 * 1024);
-            result = refuse ? -1 : 0;
-            break;
-        }
-        case OK_WINDOW_IOC_PRESENT:
-        {
-            struct ok_window_present* p = va_arg(args, struct ok_window_present*);
-            assert(p->window == popup.window && p->buffer == 42 && !p->damage_count);
-            uint32_t pixel;
-            assert(pread(program, &pixel, sizeof(pixel), 4096) == sizeof(pixel) && pixel == OK_THEME_INK);
-            ++presentations;
-            break;
-        }
-        case OK_WINDOW_IOC_DESTROY_WINDOW:
-            assert(popup.window && va_arg(args, unsigned long) == popup.window);
-            popup.window = 0;
-            break;
-        default:
-            assert(0);
-    }
-    va_end(args);
-    return result;
-}
-
-/* Fixed metrics. Use the toolkit's real canvas over the mapped picture. */
-gui_fontset* gui_open_ui_fonts(const char* path, int size)
-{
-    assert(!path && size > 0);
-    return (gui_fontset*)&popup;
-}
-
-void gui_fontset_close(gui_fontset* fonts)
-{
-    assert(fonts == (gui_fontset*)&popup);
-}
+static int calls, measured, updates, x = 3;
 
 int gui_fontset_line_height(const gui_fontset* fonts)
 {
     (void)fonts;
-    return 20;
-}
-
-int gui_fontset_ascent(const gui_fontset* fonts)
-{
-    (void)fonts;
-    return 16;
-}
-
-int gui_text_width(gui_fontset* fonts, const char* text, size_t n)
-{
-    (void)fonts;
-    assert(text && n);
-    return (int)n * 8;
-}
-
-int gui_draw_text(gui_canvas* canvas, gui_fontset* fonts, int x, int y, const char* text, size_t n, uint32_t rgb)
-{
-    gui_fill(canvas, x, y, 1, 1, rgb);
-    return gui_text_width(fonts, text, n);
-}
-
-uint64_t ti_begin(int fd, uint32_t window)
-{
-    assert(fd == program && window == 5);
-    return absent || locked ? 0 : (field = ++generation);
-}
-
-void ti_end(int fd, uint32_t window, uint64_t old)
-{
-    assert(fd == program && window == 5);
-    if (old == field)
-    {
-        field = 0;
-    }
-}
-
-int ti_current(int fd, uint32_t window, uint64_t id, pid_t peer)
-{
-    return !locked && !absent && window == 5 && id && field == id
-           && ((fd == program && peer == 80) || (fd == -2 && peer == 90));
+    return 17;
 }
 
 int64_t __wrap_ti_now(void)
@@ -145,10 +34,14 @@ int64_t __wrap_ti_now(void)
     return now;
 }
 
-int __wrap_ti_socket(int listening)
+int __wrap_ti_socket(int listener)
 {
-    assert(!listening);
-    ++connects;
+    ++calls;
+    assert(!listener);
+    if (offline)
+    {
+        return -1;
+    }
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
     if (engine >= 0)
@@ -156,224 +49,272 @@ int __wrap_ti_socket(int listening)
         close(engine);
     }
     engine = pair[1];
-    stream = (struct ime_stream){.peer = 90};
+    stream = (struct ime_stream){.peer = 70};
     return pair[0];
 }
 
-int __wrap_ti_peer(int socket, pid_t* pid)
+int __wrap_ti_peer(int fd, pid_t* pid)
 {
-    assert(socket >= 0);
-    *pid = impostor ? 81 : 80;
+    assert(fd >= 0);
+    *pid = impostor ? 82 : 81;
     return 1;
 }
 
-int __real_ti_exchange(int, const struct ti_request*, struct ti_reply*);
-
-int __wrap_ti_exchange(int fd, const struct ti_request* r, struct ti_reply* reply)
+static void activation(uint64_t value)
 {
-    ++requests;
-    if (fault == STALL)
-    {
-        return __real_ti_exchange(fd, r, reply);
-    }
-    if (fault == DROP_KEY)
-    {
-        return 0;
-    }
-    assert(write(fd, r, sizeof(*r)) == sizeof(*r) && ime_receive(&service, &stream, engine));
-    assert(read(fd, reply, sizeof(*reply)) == sizeof(*reply));
-    if (fault == DROP_REPLY)
-    {
-        return 0;
-    }
-    if (fault == STALE)
-    {
-        --reply->tag.field;
-    }
-    if (fault == LOCK)
-    {
-        locked = 1;
-        field = 0;
-    }
-    return ti_reply_valid(reply, &r->tag);
+    ti_event e = {.size = sizeof(e), .type = OK_WINDOW_EVENT_TEXT_FIELD, .window = value ? 5 : 0, .field = value};
+    assert(ime_event(&service, &e));
 }
 
-struct document
+uint64_t ti_begin(int fd, uint32_t window)
 {
-    char text[16384], preedit[256];
-};
-static struct document docs[3];
-static unsigned selected;
-static int secret;
+    assert(fd == 1 && window == 5 && !field && gui_focused(&ui) != password);
+    field = ++generation;
+    activation(field);
+    return field;
+}
 
-static int state(void* user, gui_text_state* s)
+int ti_current(int fd, uint32_t window, uint64_t id, pid_t peer)
 {
-    assert(user == docs);
-    if (secret)
+    return id && id == field && window == 5 && ((fd == 1 && peer == 81) || (fd == 2 && peer == 70));
+}
+
+void ti_end(int fd, uint32_t window, uint64_t id)
+{
+    assert(fd == 1 && window == 5 && id);
+    if (field == id)
     {
-        return 0;
+        field = 0;
+        activation(0);
     }
-    s->field = selected;
-    s->text = docs[selected].text;
-    s->mark = s->caret = s->length = strlen(s->text);
-    s->x = caret_x;
-    s->y = caret_y;
-    s->height = 19;
+}
+
+int ti_update(int fd, uint32_t window, uint64_t id, struct ok_window_rectangle caret)
+{
+    assert(ti_current(fd, window, id, 81));
+    assert(caret.x == (uint32_t)x && caret.y == 0 && caret.height == OK_WINDOW_MAX_EDGE);
+    ++updates;
     return 1;
 }
 
-static void edit(void* user, const gui_text_edit* e)
+int ti_return(int fd, uint64_t id, uint32_t number, uint32_t action)
 {
-    assert(user == docs && !secret && !e->before && !e->after);
-    struct document* doc = &docs[selected];
-    assert(strlen(doc->text) + e->commit_length < sizeof(doc->text) && e->preedit_length < sizeof(doc->preedit));
-    strcat(doc->text, e->commit);
-    strcpy(doc->preedit, e->preedit);
-}
-
-static void focus(int yes)
-{
-    if (!yes)
+    assert(id == field && id > UINT32_MAX && number == serial);
+    if (fd == 1)
     {
-        field = 0;
+        assert(decision && action == OK_WINDOW_KEY_DISPATCHED);
+        decision = 0;
     }
-    struct ok_window_event event = {.window = 5, .type = OK_WINDOW_EVENT_FOCUS, .values = {yes}};
-    assert(!gui_text_input_event(input, &event));
-}
-
-static int press(uint32_t code, uint32_t mods)
-{
-    gui_key key;
-    gui_key_translate(code, mods, 1, &key);
-    int taken = gui_text_input_key(input, &key);
-    if (!taken && key.sym == GUI_KEY_CHAR && !mods && !secret)
+    else
     {
-        struct document* doc = &docs[selected];
-        assert(!doc->preedit[0] && strlen(doc->text) + 1 < sizeof(doc->text));
-        strcat(doc->text, key.utf8);
+        assert(fd == 2 && !decision && (action == OK_WINDOW_KEY_FORWARD || action == OK_WINDOW_KEY_CONSUME));
+        decision = action;
     }
-    key.pressed = 0;
-    assert(gui_text_input_key(input, &key) == taken);
-    return taken;
+    return 1;
 }
 
-static void switch_to(unsigned target)
+static int state(void* user, gui_text_state* out)
 {
-    struct ok_window_event event = {.window = 5, .type = OK_WINDOW_EVENT_BUTTON, .values = {0x110, 1}};
-    assert(!gui_text_input_event(input, &event));
-    assert(!docs[selected].preedit[0]);
-    selected = target;
+    gui_widget* w = gui_focused(user);
+    assert(w && w->kind == GUI_ENTRY && field);
+    ++measured;
+    *out = (gui_text_state){
+        .field = ui.text_field,
+        .text = w->text,
+        .length = w->length,
+        .caret = w->caret,
+        .mark = w->marked ? w->mark : w->caret,
+        .x = x,
+        .y = -1,
+        .width = 1,
+        .height = 100000
+    };
+    return 1;
+}
+
+static void edit(void* user, const gui_text_edit* change)
+{
+    assert(gui_focused(user)->kind == GUI_ENTRY && gui_ui_text_edit(user, change));
+}
+
+static void focus(int value)
+{
+    ti_event e = {.type = OK_WINDOW_EVENT_FOCUS, .window = 5, .values = {value}};
+    assert(!gui_text_input_event(input, &e));
+    gui_text_input_dispatched(input);
+}
+
+static void start(void)
+{
+    now += 1100;
     gui_text_input_sync(input);
+    assert(field && ime_receive(&service, &stream, engine) && service.ready);
 }
 
-static void toggle(void)
+static ti_event offer(int code, int mods)
 {
-    int before = service.engine.chinese;
-    assert(press(57, GUI_MOD_CTRL) && service.engine.chinese != before);
+    serial = ++sequence;
+    ti_event e = {
+        .size = sizeof(e),
+        .type = OK_WINDOW_EVENT_KEY,
+        .window = 5,
+        .field = field,
+        .serial = serial,
+        .values = {code, 1},
+        .modifiers = mods
+    };
+    assert(ime_event(&service, &e));
+    assert(ime_offer(&service, &stream, engine));
+    assert(!decision && service.waiting);
+    return e;
 }
 
-static void exercise(void)
+static void stage(void)
 {
-    assert(!press(30, 0) && !connects);
+    gui_text_input_sync(input);
+    assert(!decision && ime_receive(&service, &stream, engine) && decision);
+}
+
+static void dispatch(ti_event e)
+{
+    int consumed = decision == OK_WINDOW_KEY_CONSUME;
+    e.values[2] = (int)decision;
+    if (consumed)
+    {
+        e.type = OK_WINDOW_EVENT_KEY_CONSUMED;
+        e.values[0] = e.values[1] = 0;
+    }
+    assert(gui_text_input_event(input, &e) == consumed);
+    if (!consumed)
+    {
+        gui_key key;
+        gui_key_translate(e.values[0], 0, 1, &key);
+        gui_ui_key(&ui, &key);
+        assert(!field || !e.values[2] || decision);
+    }
+    gui_text_input_dispatched(input);
+    if (field && e.values[2])
+    {
+        assert(!decision && ime_receive(&service, &stream, engine) && service.ready);
+    }
+    else
+    {
+        decision = 0;
+    }
+}
+
+static void press(int code, int mods)
+{
+    ti_event e = offer(code, mods);
+    ti_event up = e;
+    up.values[1] = 0;
+    assert(ime_event(&service, &up) && !decision);
+    stage();
+    int forward = decision == OK_WINDOW_KEY_FORWARD;
+    dispatch(e);
+    if (forward)
+    {
+        ++up.serial;
+        assert(gui_text_input_event(input, &up));
+        --up.serial;
+        assert(!gui_text_input_event(input, &up));
+        assert(gui_text_input_event(input, &up));
+    }
+}
+
+static void reset(void)
+{
+    field = 0;
+    activation(0);
+    ti_event e = {.type = OK_WINDOW_EVENT_TEXT_FIELD};
+    assert(gui_text_input_event(input, &e) && !ui.preedit.length);
+}
+
+static void direct(int code)
+{
+    ti_event e = {.type = OK_WINDOW_EVENT_KEY, .window = 5, .serial = ++sequence, .values = {code, 1}};
+    dispatch(e);
+}
+
+static void ordering(void)
+{
+    offline = 1;
     focus(1);
-    secret = 1;
-    assert(!press(49, 0) && !press(57, GUI_MOD_CTRL) && !connects);
-    secret = 0;
-    locked = 1;
-    assert(!press(48, 0) && !connects);
-    locked = 0;
+    gui_text_input_sync(input);
+    gui_text_input_sync(input);
+    assert(calls == 1 && !measured && !field);
+    offline = 0;
     impostor = 1;
-    assert(!press(46, 0) && !requests && gui_text_input_fd(input) < 0);
+    now += 1100;
+    gui_text_input_sync(input);
+    char byte;
+    assert(!field && !measured && !read(engine, &byte, 1));
     impostor = 0;
-    toggle();
-    gui_key repeat;
-    gui_key_translate(57, GUI_MOD_CTRL, 2, &repeat);
-    assert(gui_text_input_key(input, &repeat) && service.engine.chinese);
-    assert(press(49, 0) && press(23, 0) && !strcmp(docs[0].preedit, "ni"));
-    assert(press(57, 0) && !strcmp(docs[0].text, "abc你") && !docs[0].preedit[0]);
+    start();
+    assert(updates == 1);
+    ++x;
+    gui_text_input_sync(input);
+    assert(updates == 2);
+    press(57, OK_WINDOW_MODIFIER_CONTROL);
     press(49, 0);
     press(23, 0);
-    press(14, 0);
-    switch_to(1);
-    assert(!strcmp(docs[0].text, "abc你n") && !docs[1].text[0]);
-    press(49, 0);
-    focus(0);
-    assert(!strcmp(docs[1].text, "n") && !docs[1].preedit[0]);
-    focus(1);
-    press(49, 0);
+    assert(!strcmp(ui.preedit.text, "ni") && !entry->length);
+    ti_event e = offer(57, 0);
+    stage();
+    assert(!entry->length && !strcmp(ui.preedit.text, "ni"));
     close(engine);
     engine = -1;
     gui_text_input_sync(input);
-    assert(gui_text_input_fd(input) < 0 && !strcmp(docs[1].text, "nn"));
+    assert(gui_text_input_fd(input) < 0 && !entry->length);
+    field = 0;
+    dispatch(e);
+    assert(!strcmp(entry->text, "你"));
+    reset();
+    start();
     press(49, 0);
-    toggle();
-    assert(!strcmp(docs[1].text, "nnn"));
-    toggle();
+    e = offer(23, 0);
+    gui_text_input_sync(input);
+    field = 0;
+    dispatch(e);
+    assert(!strcmp(entry->text, "你i") && !ui.preedit.length);
+    reset();
+    direct(15);
+    assert(gui_focused(&ui) == password);
+    int before = calls;
+    direct(49);
+    direct(23);
+    gui_text_input_sync(input);
+    assert(before == calls && secret.length == 2 && !memcmp(secret.bytes, "ni", 2));
+    assert(gui_text_input_event(input, &e));
+    direct(15);
+    assert(gui_focused(&ui) == second);
+    start();
     press(49, 0);
-    struct ok_window_event lost = {.window = 5, .type = OK_WINDOW_EVENT_SYNC_LOST};
+    e = offer(23, 0);
+    stage();
+    gui_focus(&ui, entry);
+    gui_text_input_dispatched(input);
+    assert(!field && !ui.preedit.length);
+    decision = 0;
+    assert(gui_text_input_event(input, &e) && !second->length);
+    start();
+    press(49, 0);
+    press(68, 0);
+    assert(!strcmp(entry->text, "你in") && !ui.preedit.length);
+    press(49, 0);
+    ti_event lost = {.type = OK_WINDOW_EVENT_SYNC_LOST, .window = 5};
     gui_text_input_event(input, &lost);
-    assert(!strcmp(docs[1].text, "nnnn"));
-    switch_to(2);
-    for (enum fault f = DROP_KEY; f <= STALL; f++)
-    {
-        struct document* doc = &docs[2];
-        doc->text[0] = 0;
-        assert(press(49, 0) && press(23, 0));
-        fault = f;
-        assert(!press(57, 0));
-        assert(!strcmp(doc->text, "ni ") && !doc->preedit[0] && gui_text_input_fd(input) < 0);
-        unsigned before = requests;
-        fault = GOOD;
-        locked = 0;
-        assert(!press(30, 0) && requests == before);
-        now += 1100;
-    }
-    for (int i = 0; i < 60; ++i)
-    {
-        assert(press(47, 0));
-    }
-    gui_text_input_finish(input);
-    assert(strlen(docs[2].text) == 64);
-    docs[2].text[0] = 0;
-    assert(press(49, 0) && press(23, 0) && !press(10, 0));
-    assert(!strcmp(docs[2].text, "ni9"));
+    assert(!field && !ui.preedit.length && !strcmp(entry->text, "你in"));
+    start();
     press(49, 0);
-    /* A field reset has already removed its preedit. Never replay it elsewhere. */
-    docs[2].preedit[0] = 0;
-    selected = 1;
-    gui_text_input_sync(input);
-    assert(!strcmp(docs[1].text, "nnnn") && gui_text_input_fd(input) < 0);
-}
-
-static void candidates(void)
-{
-    switch_to(0);
-    docs[0].text[0] = 0;
-    refuse = 1;
-    press(49, 0);
-    assert(!popup.window && !strcmp(docs[0].preedit, "n"));
-    refuse = 0;
-    press(23, 0);
-    assert(presentations && popup.window && popup.x == 42 && popup.y == 89);
-    unsigned old = popup.window;
-    gui_text_input_sync(input);
-    assert(popup.window == old);
-    caret_x = 635;
-    caret_y = 470;
-    gui_text_input_sync(input);
-    assert(popup.window != old && popup.x + (int)popup.width == 640 && popup.y + (int)popup.height == 470);
-    struct ok_window_event click = {.window = old, .type = OK_WINDOW_EVENT_BUTTON, .values = {0x110, 1, 23, 9}};
-    assert(!gui_text_input_event(input, &click) && !docs[0].text[0]);
-    click.window = popup.window;
-    assert(gui_text_input_event(input, &click) && !popup.window && !strcmp(docs[0].text, "你"));
-    press(49, 0);
-    struct ok_window_event dismiss = {.window = popup.window, .type = OK_WINDOW_EVENT_DISMISSED};
-    assert(gui_text_input_event(input, &dismiss) && !popup.window && !strcmp(docs[0].text, "你n"));
+    focus(0);
+    assert(!field && !ui.preedit.length);
+    focus(1);
 }
 
 static uint32_t random_state;
 
-static unsigned draw(unsigned n)
+static uint32_t draw(unsigned n)
 {
     random_state ^= random_state << 13;
     random_state ^= random_state >> 17;
@@ -381,259 +322,99 @@ static unsigned draw(unsigned n)
     return random_state % n;
 }
 
-/* The oracle knows only the literal keystrokes and one explicit conversion.
- * A visual syllable separator never belongs to the document. */
-static void model(ime_learn* learn)
+static void random_model(void)
 {
-    static char expected[3][sizeof(docs[0].text)];
-    const uint32_t codes[] = {49, 23, 35, 30, 24, 47};
-    const char letters[] = "nihaov";
+    gui_widget* widgets[] = {entry, second};
     for (unsigned seed = 1; seed <= 16; ++seed)
     {
         random_state = seed;
-        memset(expected, 0, sizeof(expected));
-        memset(docs, 0, sizeof(docs));
-        now += 2000;
-        for (int step = 0; step < 2000; ++step)
+        char docs[2][4097] = {{0}};
+        int index = 0;
+        for (int i = 0; i < 2; i++)
         {
-            char* want = expected[selected];
-            unsigned action = draw(20);
-            if (action < 11)
+            assert(!gui_set_text(widgets[i], ""));
+        }
+        gui_focus(&ui, entry);
+        int composing = 0;
+        for (unsigned step = 0; step < 2000; ++step)
+        {
+            if (!field)
             {
-                unsigned key = draw(6);
-                if (draw(6) == 0)
-                {
-                    fault = (enum fault)(DROP_KEY + draw(4));
-                }
-                press(codes[key], 0);
-                size_t length = strlen(want);
-                want[length] = letters[key];
-                want[length + 1] = 0;
-                fault = GOOD;
-                if (locked)
-                {
-                    focus(0);
-                    locked = 0;
-                    focus(1);
-                }
+                start();
             }
-            else if (action == 11)
-            {
-                switch_to(draw(3));
-            }
-            else if (action == 12)
+            unsigned op = draw(10);
+            if (op == 0)
             {
                 focus(0);
-                selected = draw(3);
+                index = 1 - index;
+                gui_focus(&ui, widgets[index]);
                 focus(1);
+                composing = 0;
             }
-            else if (action == 13)
+            else if (op == 1 || op == 2)
             {
-                toggle();
-            }
-            else if (action == 14)
-            {
-                if (engine >= 0)
+                ti_event e = offer(30, 0);
+                if (op == 1)
                 {
-                    close(engine);
-                    engine = -1;
+                    gui_text_input_sync(input);
                 }
                 field = 0;
-                absent = 1;
-                gui_text_input_sync(input);
+                dispatch(e);
+                reset();
+                strcat(docs[index], "a");
+                composing = 0;
+            }
+            else if (op == 3)
+            {
+                reset();
+                composing = 0;
+            }
+            else if (!composing)
+            {
+                press(49, 0);
+                composing = 1;
+            }
+            else if (op == 4)
+            {
+                press(1, 0);
+                composing = 0;
+            }
+            else if (composing == 1)
+            {
                 press(23, 0);
-                strcat(want, "i");
-                ime_engine_free(&service.engine);
-                assert(!ime_engine_init(&service.engine, &dictionary, learn));
-                absent = 0;
-            }
-            else if (action == 15)
-            {
-                switch_to(selected);
-                secret = 1;
-                unsigned before = connects;
-                assert(!press(49, 0) && connects == before);
-                secret = 0;
-            }
-            else if (action == 16)
-            {
-                gui_text_input_finish(input);
-                if (!service.engine.chinese)
-                {
-                    toggle();
-                }
-                now += 1100;
-                assert(press(49, 0) && press(23, 0));
-                fault = draw(3) == 0 ? DROP_REPLY : GOOD;
-                int converted = fault == GOOD;
-                assert(press(57, 0) == converted);
-                strcat(want, converted ? "你" : "ni ");
-                fault = GOOD;
-            }
-            else if (action == 17)
-            {
-                gui_text_input_finish(input);
+                composing = 2;
             }
             else
             {
-                now += draw(1400);
-                gui_text_input_sync(input);
+                press(57, 0);
+                strcat(docs[index], "你");
+                composing = 0;
             }
-            assert(!popup.window || (docs[selected].preedit[0] && field && !locked && !secret));
-            for (unsigned index = 0; index < 3; ++index)
-            {
-                struct document* doc = &docs[index];
-                assert(index == selected || !doc->preedit[0]);
-                size_t at = strlen(doc->text);
-                assert(!strncmp(expected[index], doc->text, at));
-                for (const char* p = doc->preedit; *p; ++p)
-                {
-                    if (*p != '\'')
-                    {
-                        assert(expected[index][at++] == *p);
-                    }
-                }
-                assert(!expected[index][at]);
-            }
+            assert(!strcmp(widgets[0]->text, docs[0]) && !strcmp(widgets[1]->text, docs[1]));
+            assert(!strcmp(ui.preedit.text, composing == 2 ? "ni" : composing ? "n" : ""));
         }
-        gui_text_input_finish(input);
-        assert(!strcmp(expected[selected], docs[selected].text));
+        reset();
     }
     puts("native IME random model passed (16 seeds, 32000 steps)");
-}
-
-/* Only the popup draws in this test. */
-void gui_icon_draw(gui_canvas* c, int icon, int x, int y, int size, uint32_t ink, uint32_t mark)
-{
-    (void)c, (void)icon, (void)x, (void)y, (void)size, (void)ink, (void)mark;
-    abort();
-}
-
-void gui_disc(gui_canvas* c, int x, int y, int radius, uint32_t rgb)
-{
-    (void)c, (void)x, (void)y, (void)radius, (void)rgb;
-    abort();
-}
-
-size_t gui_text_offset_at(gui_fontset* fonts, const char* text, size_t length, int x)
-{
-    (void)fonts, (void)text, (void)length, (void)x;
-    abort();
-}
-
-void gui_draw_selected_text(
-    gui_canvas* c,
-    gui_fontset* fonts,
-    int x,
-    int baseline,
-    int top,
-    int height,
-    const char* text,
-    size_t length,
-    size_t from,
-    size_t to,
-    int focused,
-    int newline
-)
-{
-    (void)c, (void)fonts, (void)x, (void)baseline, (void)top, (void)height, (void)text;
-    (void)length, (void)from, (void)to, (void)focused, (void)newline;
-    abort();
-}
-
-int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t offset)
-{
-    (void)fonts, (void)text;
-    assert(offset <= length);
-    return (int)offset * 8;
-}
-
-static int widget_state(void* user, gui_text_state* s)
-{
-    return gui_ui_text_state(user, s);
-}
-
-static void widget_edit(void* user, const gui_text_edit* e)
-{
-    assert(gui_focused(user)->kind == GUI_ENTRY);
-    assert(gui_ui_text_edit(user, e));
-}
-
-static void widget_key(gui_ui* ui, uint32_t code, uint32_t mods)
-{
-    gui_key key;
-    gui_key_translate(code, mods, 1, &key);
-    int taken = gui_text_input_key(input, &key);
-    if (!taken)
-    {
-        gui_ui_key(ui, &key);
-    }
-    key.pressed = 0;
-    assert(gui_text_input_key(input, &key) == taken);
-    gui_text_input_sync(input);
-}
-
-static void password(void)
-{
-    gui_ui ui;
-    gui_secret data = {0};
-    gui_ui_init(&ui, (gui_fontset*)&popup);
-    gui_widget* entry = gui_entry(&ui, 0, 0, 200, 30, "", NULL, NULL);
-    gui_widget* hidden = gui_secret_field(&ui, 0, 30, 200, 30, &data, NULL, NULL);
-    assert(entry && hidden);
-    gui_focus(&ui, entry);
-    input = gui_text_input_new(widget_state, widget_edit, &ui);
-    gui_text_input_attach(input, program, 5, 640, 480);
-    focus(1);
-    if (!service.engine.chinese)
-    {
-        widget_key(&ui, 57, GUI_MOD_CTRL);
-    }
-    widget_key(&ui, 49, 0);
-    assert(ui.preedit.length && popup.window);
-    widget_key(&ui, 15, 0);
-    assert(gui_focused(&ui) == hidden && !strcmp(entry->text, "n") && !popup.window && !field);
-    unsigned before = requests;
-    unsigned opened = connects;
-    widget_key(&ui, 49, 0);
-    widget_key(&ui, 23, 0);
-    widget_key(&ui, 57, GUI_MOD_CTRL);
-    assert(requests == before && connects == opened && !field && !ui.preedit.length);
-    assert(data.length == 2 && !memcmp(data.bytes, "ni", 2));
-    widget_key(&ui, 15, GUI_MOD_SHIFT);
-    assert(gui_focused(&ui) == entry);
-    widget_key(&ui, 49, 0);
-    widget_key(&ui, 23, 0);
-    widget_key(&ui, 57, 0);
-    assert(!strcmp(entry->text, "n你") && data.length == 2);
-    gui_secret_clear(&data);
-    gui_text_input_free(input);
-    gui_ui_free(&ui);
 }
 
 int main(void)
 {
     ime_learn learn;
-    service.windows = -2;
-    char path[256];
-    snprintf(path, sizeof(path), "%s/picture.XXXXXX", getenv("XDG_RUNTIME_DIR"));
-    program = mkstemp(path);
-    assert(program >= 0 && !unlink(path) && !ftruncate(program, 1024 * 1024));
     assert(!ime_learn_init(&learn) && !ime_engine_init(&service.engine, &dictionary, &learn));
-    input = gui_text_input_new(state, edit, docs);
+    gui_ui_init(&ui, NULL);
+    entry = gui_entry(&ui, 0, 0, 20, 20, "", NULL, NULL);
+    password = gui_secret_field(&ui, 0, 20, 20, 20, &secret, NULL, NULL);
+    second = gui_entry(&ui, 0, 40, 20, 20, "", NULL, NULL);
+    gui_focus(&ui, entry);
+    input = gui_text_input_new(state, edit, &ui);
     assert(input);
-    gui_text_input_attach(input, program, 5, 640, 480);
-    exercise();
-    candidates();
-    model(&learn);
+    gui_text_input_attach(input, 1, 5, &ui);
+    ordering();
+    random_model();
     gui_text_input_free(input);
-    password();
-    assert(!popup.window);
-    close(program);
-    if (engine >= 0)
-    {
-        close(engine);
-    }
+    close(engine);
+    gui_ui_free(&ui);
     ime_engine_free(&service.engine);
     ime_learn_free(&learn);
     puts("native IME client passed");

@@ -92,9 +92,19 @@ static void stream(struct ti_request* r)
     struct ti_reply reply = {.tag = r->tag, .chinese = 1, .taken = 1, .preedit = "ni", .rows = 1, .candidates = {"你"}},
                     answer;
     reply.tag.size = sizeof(reply);
+    reply.tag.kind = TI_PROPOSAL;
+    assert(!ti_reply_valid(&reply, &r->tag));
+    reply.tag.serial = 19;
     assert(ti_reply_valid(&reply, &r->tag));
-    assert(write(engine, &reply, sizeof(reply)) == sizeof(reply));
-    assert(ti_exchange(client, r, &answer));
+    strcpy(reply.commit, "\n");
+    assert(!ti_reply_valid(&reply, &r->tag));
+    reply.commit[0] = 0;
+    size_t used = 0;
+    assert(ti_read(client, &answer, sizeof(answer), &used) && !used);
+    assert(ti_send(engine, &reply, 7));
+    assert(ti_read(client, &answer, sizeof(answer), &used) && used == 7);
+    assert(ti_send(engine, (char*)&reply + 7, sizeof(reply) - 7));
+    assert(ti_read(client, &answer, sizeof(answer), &used) && used == sizeof(answer));
     assert(!memcmp(&reply, &answer, sizeof(reply)));
     ++reply.tag.sequence;
     assert(!ti_reply_valid(&reply, &r->tag));
@@ -112,12 +122,9 @@ static void stream(struct ti_request* r)
     reply.rows = 0;
     reply.preedit[0] = 0;
     assert(!ti_reply_valid(&reply, &r->tag));
-    assert(write(engine, &reply, 7) == 7);
-    int64_t start = ti_now();
-    assert(!ti_exchange(client, r, &answer));
-    assert(ti_now() - start >= TI_TIMEOUT_MS - 1);
+    used = 0;
     close(engine);
-    assert(!ti_exchange(client, r, &answer));
+    assert(!ti_read(client, &answer, sizeof(answer), &used));
     close(client);
 }
 
@@ -142,7 +149,9 @@ static void pathname(void)
 #endif
 int main(void)
 {
-    struct ti_request request = {.tag = {TI_VERSION, 20, 13, 1, sizeof(request)}, .code = 30, .pressed = 1};
+    struct ti_request request = {
+        .tag = {TI_VERSION, 20, 13, 1, sizeof(request), 0, TI_CONTEXT_READY},
+    };
     context(&request);
     stream(&request);
 #ifndef MODEL_SOCKETS
@@ -150,7 +159,7 @@ int main(void)
 #endif
     assert(!chmod(getenv("XDG_RUNTIME_DIR"), 0755));
     assert(ti_socket(1) < 0);
-#ifndef OK_WINDOW_IOC_SET_TEXT_FIELD
+#if !TI_ENABLED
     assert(ti_engine_open() == -1 && errno == ENOTSUP);
     assert(!ti_begin(1, 1) && !ti_current(1, 1, 1, getpid()));
 #endif

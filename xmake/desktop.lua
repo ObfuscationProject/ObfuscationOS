@@ -102,10 +102,11 @@ task("desktop-host-test")
 task_end()
 
 task("native-ime-host-test")
-    set_menu {usage = "xmake native-ime-host-test --kernel-sdk=DIR [--sanitize] [--model-sockets]",
+    set_menu {usage = "xmake native-ime-host-test --kernel-sdk=DIR [--window-include=DIR] [--sanitize] [--model-sockets]",
         description = "Hosted native text input tests with a debug x86_64 Kernel SDK",
         options = {
             {nil, "kernel-sdk", "kv", nil, "Exported debug x86_64 Kernel SDK"},
+            {nil, "window-include", "kv", nil, "Window v1 include directory for hosted tests only"},
             {nil, "model-sockets", "k", nil, "Model restricted socket calls in a sandbox"},
             {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
         }}
@@ -113,7 +114,7 @@ task("native-ime-host-test")
         import("core.base.option")
         assert(option.get("kernel-sdk"), "native-ime-host-test requires --kernel-sdk")
         os.execv("python3", desktop_tool_arguments(option, "tests/desktop/native_ime.py", nil,
-            {"kernel-sdk", "sanitize", "model-sockets"}, {["kernel-sdk"] = true}))
+            {"kernel-sdk", "sanitize", "model-sockets", "window-include"}, {["kernel-sdk"] = true, ["window-include"] = true}))
     end)
 task_end()
 

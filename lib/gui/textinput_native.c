@@ -1,33 +1,33 @@
-/* The client owns both the physical key and the uncommitted spelling. */
-#include <ok/uapi/input.h>
+/* A socket proposal is tentative until its ordered window decision. */
 #include "textinput.h"
-#include "textinput_popup.h"
 #include "textinput_protocol.h"
 
-#include <poll.h>
+#include <errno.h>
 #include <unistd.h>
 
 #include <stdlib.h>
 #include <string.h>
-
-#define RETRY_MS 1000
 
 struct gui_text_input
 {
     int (*state)(void*, gui_text_state*);
     void (*edit)(void*, const gui_text_edit*);
     void* user;
-    int windows, focused, width, height;
+    gui_ui* ui;
+    int windows, socket, focused;
     uint32_t window;
-    int socket;
-    pid_t engine;
-    struct ti_tag tag;
+#if TI_ENABLED
+    pid_t peer;
+    gui_widget* widget;
     unsigned local;
     int64_t retry;
-    char raw[TI_LETTERS + 1];
+    struct ti_tag tag;
+    struct ok_window_rectangle caret;
+    struct ti_reply proposal;
     size_t used;
-    struct ti_popup popup;
-    uint8_t consumed[768 / 8];
+    uint32_t pending, dispatch, pressed[768];
+    int rejected, composing;
+#endif
 };
 
 struct gui_text_input* gui_text_input_new(
@@ -36,6 +36,10 @@ struct gui_text_input* gui_text_input_new(
     void* user
 )
 {
+    if (!TI_ENABLED)
+    {
+        return NULL;
+    }
     struct gui_text_input* input = calloc(1, sizeof(*input));
     if (input)
     {
@@ -47,65 +51,11 @@ struct gui_text_input* gui_text_input_new(
     return input;
 }
 
-static int active(struct gui_text_input* input, gui_text_state* state)
+void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t window, gui_ui* ui)
 {
-    *state = (gui_text_state){0};
-    return input->focused && input->state && input->edit && input->state(input->user, state);
-}
-
-static int current(const struct gui_text_input* input)
-{
-    return ti_current(input->windows, input->window, input->tag.field, input->engine);
-}
-
-static void deliver(struct gui_text_input* input, const char* commit, const char* preedit)
-{
-    gui_text_edit edit =
-        {.commit = commit, .preedit = preedit, .commit_length = strlen(commit), .preedit_length = strlen(preedit)};
-    edit.begin = edit.end = (int)edit.preedit_length;
-    input->edit(input->user, &edit);
-}
-
-static void retire(struct gui_text_input* input)
-{
-    ti_popup_close(&input->popup, input->windows);
-    if (input->socket >= 0)
-    {
-        close(input->socket);
-        input->socket = -1;
-    }
-    if (input->tag.field)
-    {
-        ti_end(input->windows, input->window, input->tag.field);
-        input->tag.field = 0;
-    }
-    input->used = 0;
-    input->raw[0] = 0;
-}
-
-void gui_text_input_finish(struct gui_text_input* input)
-{
-    gui_text_state state;
-    if (input->used && active(input, &state) && state.field == input->local)
-    {
-        char spelling[sizeof(input->raw)];
-        memcpy(spelling, input->raw, input->used + 1);
-        retire(input);
-        deliver(input, spelling, "");
-        return;
-    }
-    retire(input);
-}
-
-void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t window, int width, int height)
-{
-    gui_text_input_finish(input);
     input->windows = windows;
     input->window = window;
-    input->width = width;
-    input->height = height;
-    input->focused = 0;
-    memset(input->consumed, 0, sizeof(input->consumed));
+    input->ui = ui;
 }
 
 int gui_text_input_fd(const struct gui_text_input* input)
@@ -113,230 +63,417 @@ int gui_text_input_fd(const struct gui_text_input* input)
     return input->socket;
 }
 
+#if TI_ENABLED
+static gui_widget* target(struct gui_text_input* input)
+{
+    gui_ui* ui = input->ui;
+    if (!input->focused || !ui || ui->menu_open >= 0 || !input->state || !input->edit)
+    {
+        return NULL;
+    }
+    gui_widget* w = gui_focused(ui);
+    return w && w->visible && !w->disabled
+                   && (w->kind == GUI_ENTRY || (w->kind == GUI_SCROLL && w->content_text_state && w->content_text_edit))
+               ? w
+               : NULL;
+}
+
+static int same(struct gui_text_input* input)
+{
+    return input->widget && target(input) == input->widget && input->ui->text_field == input->local;
+}
+
+static int current(struct gui_text_input* input)
+{
+    return ti_current(input->windows, input->window, input->tag.field, input->peer);
+}
+
+static gui_text_edit edit_of(const struct ti_reply* r)
+{
+    gui_text_edit edit = {
+        .prepared = 1,
+        .commit = r->commit,
+        .commit_length = strlen(r->commit),
+        .preedit = r->preedit,
+        .preedit_length = strlen(r->preedit)
+    };
+    edit.begin = edit.end = (int)edit.preedit_length;
+    return edit;
+}
+
+static void apply(struct gui_text_input* input)
+{
+    gui_text_edit edit = edit_of(&input->proposal);
+    if (input->composing || edit.commit_length || edit.preedit_length)
+    {
+        input->composing = edit.preedit_length != 0;
+        input->edit(input->user, &edit);
+    }
+}
+
+static void disconnect(struct gui_text_input* input)
+{
+    if (input->socket >= 0)
+    {
+        close(input->socket);
+        input->socket = -1;
+    }
+}
+
+static void retire(struct gui_text_input* input)
+{
+    if (input->tag.field)
+    {
+        ti_end(input->windows, input->window, input->tag.field);
+        input->tag.field = 0;
+    }
+    disconnect(input);
+    input->used = input->dispatch = input->pending = 0;
+    input->proposal = (struct ti_reply){0};
+    if (input->composing && same(input))
+    {
+        apply(input);
+    }
+    else if (input->composing && input->ui->text_field == input->local)
+    {
+        gui_ui_text_reset(input->ui);
+    }
+    input->composing = 0;
+    input->widget = NULL;
+}
+
+static uint32_t edge(int value)
+{
+    return value < 0 ? 0 : (uint32_t)value > OK_WINDOW_MAX_EDGE ? OK_WINDOW_MAX_EDGE : (uint32_t)value;
+}
+
+static int geometry(struct gui_text_input* input, gui_text_state* state)
+{
+    if (!same(input) || !input->state(input->user, state) || state->field != input->local)
+    {
+        return 0;
+    }
+    struct ok_window_rectangle caret = {edge(state->x), edge(state->y), edge(state->width), edge(state->height)};
+    if (caret.width > OK_WINDOW_MAX_EDGE - caret.x)
+    {
+        caret.width = OK_WINDOW_MAX_EDGE - caret.x;
+    }
+    if (caret.height > OK_WINDOW_MAX_EDGE - caret.y)
+    {
+        caret.height = OK_WINDOW_MAX_EDGE - caret.y;
+    }
+    if (memcmp(&input->caret, &caret, sizeof(caret)))
+    {
+        if (!ti_update(input->windows, input->window, input->tag.field, caret))
+        {
+            return 0;
+        }
+        input->caret = caret;
+    }
+    return 1;
+}
+
+static int send_packet(struct gui_text_input* input, uint32_t kind, uint32_t serial)
+{
+    if (input->socket < 0 || !same(input) || !current(input) || input->tag.sequence == UINT32_MAX)
+    {
+        return 0;
+    }
+    struct ti_request packet = {0};
+    if (kind == TI_CONTEXT_READY)
+    {
+        gui_text_state state = {0};
+        if (!geometry(input, &state))
+        {
+            return 0;
+        }
+        ti_context(&packet, &state);
+    }
+    input->tag.kind = kind;
+    input->tag.serial = serial;
+    ++input->tag.sequence;
+    packet.tag = input->tag;
+    return current(input) && ti_send(input->socket, &packet, sizeof(packet));
+}
+
+static void start(struct gui_text_input* input, gui_widget* widget)
+{
+    int64_t now = ti_now();
+    if (now < 0 || now < input->retry)
+    {
+        return;
+    }
+    input->socket = ti_socket(0);
+    if (input->socket >= 0 && ti_peer(input->socket, &input->peer))
+    {
+        input->tag = (struct ti_tag){
+            .version = TI_VERSION,
+            .window = input->window,
+            .size = sizeof(struct ti_request),
+            .field = ti_begin(input->windows, input->window)
+        };
+        if (input->tag.field)
+        {
+            input->widget = widget;
+            input->local = input->ui->text_field;
+            input->caret = (struct ok_window_rectangle){0};
+            if (send_packet(input, TI_CONTEXT_READY, 0))
+            {
+                return;
+            }
+        }
+        else if (errno == EBUSY)
+        {
+            disconnect(input);
+            return;
+        }
+    }
+    retire(input);
+    input->retry = now + 1000;
+}
+
+static int receive(struct gui_text_input* input)
+{
+    struct ti_reply* r = &input->proposal;
+    if (input->pending)
+    {
+        /* Never overwrite an acknowledged edit on EOF or a second packet. */
+        char extra;
+        ssize_t count = read(input->socket, &extra, 1);
+        return count < 0 && (errno == EAGAIN || errno == EINTR);
+    }
+    if (!ti_read(input->socket, r, sizeof(*r), &input->used))
+    {
+        return 0;
+    }
+    if (input->used < sizeof(*r))
+    {
+        return 1;
+    }
+    input->used = 0;
+    if (!ti_reply_valid(r, &input->tag) || !same(input) || !current(input))
+    {
+        return 0;
+    }
+    gui_text_edit edit = edit_of(r);
+    input->rejected = !gui_ui_text_reserve(input->ui, &edit);
+    if (r->tag.kind == TI_POINTER)
+    {
+        if (input->rejected || !current(input))
+        {
+            return 0;
+        }
+        apply(input);
+        return send_packet(input, TI_CONTEXT_READY, r->tag.serial);
+    }
+    if (!send_packet(input, input->rejected ? TI_REJECTED : TI_STAGED, r->tag.serial))
+    {
+        return 0;
+    }
+    input->pending = r->tag.serial;
+    return 1;
+}
+#endif
+
 void gui_text_input_sync(struct gui_text_input* input)
 {
+#if TI_ENABLED
+    gui_widget* widget = target(input);
+    if (input->tag.field && !same(input))
+    {
+        retire(input);
+    }
+    if (!input->tag.field)
+    {
+        if (widget)
+        {
+            start(input, widget);
+        }
+        return;
+    }
+    if (input->socket < 0)
+    {
+        return;
+    }
+    if (!receive(input))
+    {
+        /* The kernel may have queued the decision before the peer died. */
+        disconnect(input);
+        input->retry = ti_now() + 1000;
+        return;
+    }
+    gui_text_state state = {0};
+    if (!input->pending && current(input) && !geometry(input, &state))
+    {
+        retire(input);
+    }
+#else
+    (void)input;
+#endif
+}
+
+void gui_text_input_finish(struct gui_text_input* input)
+{
+#if TI_ENABLED
+    retire(input);
+#else
+    (void)input;
+#endif
+}
+
+int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
+{
+#if TI_ENABLED
+    if (event->type == OK_WINDOW_EVENT_TEXT_FIELD || event->type == OK_WINDOW_EVENT_SYNC_LOST
+        || event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
+    {
+        if (event->type == OK_WINDOW_EVENT_TEXT_FIELD)
+        {
+            if (input->tag.field && !event->field)
+            {
+                if (input->socket < 0)
+                {
+                    input->retry = ti_now() + 1000;
+                }
+                retire(input);
+            }
+            return 1;
+        }
+        retire(input);
+        memset(input->pressed, 0, sizeof(input->pressed));
+        input->focused = event->type == OK_WINDOW_EVENT_SYNC_LOST && event->window == input->window;
+    }
+    if (event->window != input->window)
+    {
+        return 0;
+    }
+    if (event->type == OK_WINDOW_EVENT_FOCUS)
+    {
+        retire(input);
+        input->focused = !!event->values[0];
+        input->retry = 0;
+    }
+    if (event->type == OK_WINDOW_EVENT_BUTTON || event->type == OK_WINDOW_EVENT_WHEEL
+        || event->type == OK_WINDOW_EVENT_CLOSE)
+    {
+        retire(input);
+        input->retry = 0;
+    }
+    int consumed = event->type == OK_WINDOW_EVENT_KEY_CONSUMED;
+    if (event->type != OK_WINDOW_EVENT_KEY && !consumed)
+    {
+        return 0;
+    }
+    uint32_t code = event->values[0];
+    if (!consumed && !event->values[1])
+    {
+        if (code >= 768 || input->pressed[code] != event->serial)
+        {
+            return 1;
+        }
+        input->pressed[code] = 0;
+        return 0;
+    }
+    if (event->field)
+    {
+        if (input->tag.field != event->field || !same(input))
+        {
+            return 1;
+        }
+        if (event->values[2])
+        {
+            if (!consumed && !input->pending && event->values[2] == OK_WINDOW_KEY_FORWARD)
+            {
+                /* A plain pass needs no socket proposal. */
+                input->dispatch = event->serial;
+                if (code < 768)
+                {
+                    input->pressed[code] = event->serial;
+                }
+                return 0;
+            }
+            if ((uint32_t)event->values[2] != (consumed ? OK_WINDOW_KEY_CONSUME : OK_WINDOW_KEY_FORWARD)
+                || input->pending != event->serial || !event->serial
+                || (input->rejected ? consumed : (int)input->proposal.taken != consumed))
+            {
+                retire(input);
+                return 1;
+            }
+            if (input->rejected)
+            {
+                input->proposal = (struct ti_reply){0};
+            }
+            input->pending = 0;
+            input->dispatch = event->serial;
+            apply(input);
+            if (!same(input))
+            {
+                retire(input);
+                return 1;
+            }
+        }
+        else
+        {
+            input->pending = 0;
+            disconnect(input);
+            input->proposal = (struct ti_reply){0};
+            apply(input);
+            input->retry = ti_now() + 1000;
+        }
+    }
+    else if (code == 15)
+    {
+        retire(input);
+        input->retry = 0;
+    }
+    if (!consumed && code < 768)
+    {
+        input->pressed[code] = event->serial;
+    }
+    return consumed;
+#else
+    (void)input;
+    (void)event;
+    return 0;
+#endif
+}
+
+void gui_text_input_dispatched(struct gui_text_input* input)
+{
+#if TI_ENABLED
     if (!input->tag.field)
     {
         return;
     }
-    gui_text_state state;
-    struct pollfd peer = {.fd = input->socket, .events = POLLIN};
-    if (!active(input, &state) || state.field != input->local)
+    if (!same(input))
     {
         retire(input);
+        return;
     }
-    else if (!current(input) || poll(&peer, 1, 0) > 0)
+    uint32_t serial = input->dispatch;
+    if (serial)
     {
-        /* There are no unsolicited edits, even after a reconnect. */
-        gui_text_input_finish(input);
-    }
-    else if (input->popup.window)
-    {
-        ti_popup_show(
-            &input->popup,
-            input->windows,
-            input->engine,
-            input->width,
-            input->height,
-            &state,
-            &input->popup.page
-        );
-    }
-}
-
-static int start(struct gui_text_input* input, unsigned local)
-{
-    input->local = local;
-    input->tag = (struct ti_tag){.version = TI_VERSION, .window = input->window, .size = sizeof(struct ti_request)};
-    input->tag.field = ti_begin(input->windows, input->window);
-    if (!input->tag.field)
-    {
-        return 0;
-    }
-    input->socket = ti_socket(0);
-    return input->socket >= 0 && ti_peer(input->socket, &input->engine);
-}
-
-static int letter(char c)
-{
-    return (c >= 'a' && c <= 'z') || c == '\'';
-}
-
-static int offer(struct gui_text_input* input, const gui_key* key)
-{
-    gui_text_state state;
-    if (!active(input, &state))
-    {
-        return 0;
-    }
-    const char c = key->sym == GUI_KEY_CHAR ? key->utf8[0] : 0;
-    int toggle = c == ' ' && (key->mods & (GUI_MOD_CTRL | GUI_MOD_SHIFT | GUI_MOD_ALT)) == GUI_MOD_CTRL;
-    if (!toggle && ti_now() < input->retry)
-    {
-        return 0;
-    }
-    if ((input->used == TI_LETTERS && letter(c)) || input->tag.sequence == UINT32_MAX)
-    {
-        gui_text_input_finish(input);
-        if (!active(input, &state))
+        input->dispatch = 0;
+        if (!current(input))
         {
-            return 0;
+            return;
+        }
+        if (!send_packet(input, TI_CONTEXT_READY, serial)
+            || !ti_return(input->windows, input->tag.field, serial, OK_WINDOW_KEY_DISPATCHED))
+        {
+            retire(input);
         }
     }
-    if ((!input->tag.field && !start(input, state.field)) || !current(input))
-    {
-        gui_text_input_finish(input);
-        return 0;
-    }
-    ++input->tag.sequence;
-    struct ti_request request =
-        {.tag = input->tag, .code = key->code, .pressed = (uint32_t)key->pressed, .mods = key->mods};
-    ti_context(&request, &state);
-    struct ti_reply reply;
-    if (!ti_exchange(input->socket, &request, &reply) || !current(input))
-    {
-        input->retry = ti_now() + RETRY_MS;
-        gui_text_input_finish(input);
-        return 0;
-    }
-    input->retry = 0;
-    if (!active(input, &state) || state.field != input->local)
-    {
-        retire(input);
-        return 0;
-    }
-    int composing = input->used != 0;
-    if (!reply.preedit[0])
-    {
-        input->used = 0;
-    }
-    else if (letter(c))
-    {
-        input->raw[input->used++] = c;
-    }
-    else if (key->sym == GUI_KEY_BACKSPACE && input->used)
-    {
-        --input->used;
-    }
-    input->raw[input->used] = 0;
-    if (composing || reply.commit[0] || reply.preedit[0])
-    {
-        deliver(input, reply.commit, reply.preedit);
-        if (active(input, &state) && state.field == input->local && current(input))
-        {
-            ti_popup_show(&input->popup, input->windows, input->engine, input->width, input->height, &state, &reply);
-        }
-        else
-        {
-            gui_text_input_finish(input);
-        }
-    }
-    return (int)reply.taken;
-}
-
-int gui_text_input_key(struct gui_text_input* input, const gui_key* key)
-{
-    if (key->code >= sizeof(input->consumed) * 8 || key->sym == GUI_KEY_MODIFIER || key->sym == GUI_KEY_NONE)
-    {
-        return 0;
-    }
-    uint8_t* byte = &input->consumed[key->code / 8];
-    uint8_t mask = (uint8_t)(1u << (key->code % 8));
-    if (!key->pressed)
-    {
-        int taken = !!(*byte & mask);
-        *byte &= (uint8_t)~mask;
-        return taken;
-    }
-    if (key->sym == GUI_KEY_TAB)
-    {
-        /* The next widget may be a password field. */
-        gui_text_input_finish(input);
-        *byte &= (uint8_t)~mask;
-        return 0;
-    }
-    gui_text_input_sync(input);
-    int taken = offer(input, key);
-    if (key->pressed == 1)
-    {
-        *byte = (uint8_t)((*byte & ~mask) | (taken ? mask : 0));
-    }
-    return taken;
-}
-
-int gui_text_input_event(struct gui_text_input* input, const struct ok_window_event* event)
-{
-    if (event->type == OK_WINDOW_EVENT_SYNC_LOST || event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
-    {
-        gui_text_input_finish(input);
-        memset(input->consumed, 0, sizeof(input->consumed));
-        input->focused = event->type == OK_WINDOW_EVENT_SYNC_LOST && event->window == input->window;
-    }
-    else if (event->window && event->window == input->popup.window)
-    {
-        if (event->type == OK_WINDOW_EVENT_DISMISSED || event->type == OK_WINDOW_EVENT_CLOSE)
-        {
-            gui_text_input_finish(input);
-            return 1;
-        }
-        gui_text_input_sync(input);
-        if (event->window != input->popup.window)
-        {
-            return 1;
-        }
-        uint32_t code = 0;
-        if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[0] == OK_INPUT_BTN_LEFT && event->values[1]
-            && event->values[2] >= OK_THEME_BORDER_WINDOW
-            && event->values[2] < input->popup.width - OK_THEME_BORDER_WINDOW
-            && event->values[3] >= OK_THEME_BORDER_WINDOW)
-        {
-            unsigned row = (unsigned)(event->values[3] - OK_THEME_BORDER_WINDOW) / (unsigned)input->popup.step;
-            if (row < input->popup.page.rows)
-            {
-                code = 2 + row; /* evdev 1 through 7 */
-            }
-        }
-        else if (event->type == OK_WINDOW_EVENT_WHEEL && event->values[0])
-        {
-            code = event->values[0] > 0 ? 104 : 109;
-        }
-        if (code)
-        {
-            gui_key key;
-            gui_key_translate(code, 0, 1, &key);
-            offer(input, &key);
-        }
-        return 1;
-    }
-    else if (event->window == input->window)
-    {
-        if (event->type == OK_WINDOW_EVENT_FOCUS)
-        {
-            gui_text_input_finish(input);
-            input->focused = !!event->values[0];
-        }
-        else if (event->type == OK_WINDOW_EVENT_CONFIGURE)
-        {
-            input->width = event->values[0];
-            input->height = event->values[1];
-        }
-        else if (
-            (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1]) || event->type == OK_WINDOW_EVENT_WHEEL
-            || event->type == OK_WINDOW_EVENT_CLOSE
-        )
-        {
-            gui_text_input_finish(input);
-        }
-    }
-    return 0;
+#else
+    (void)input;
+#endif
 }
 
 void gui_text_input_free(struct gui_text_input* input)
 {
     if (input)
     {
-        retire(input);
-        gui_fontset_close(input->popup.fonts);
+        gui_text_input_finish(input);
         free(input);
     }
 }

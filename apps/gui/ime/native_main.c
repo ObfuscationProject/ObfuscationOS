@@ -1,4 +1,4 @@
-/* The native session's pinyin engine. It owns no windows or key grab. */
+/* Native pinyin. Window events and private streams share one poll loop. */
 #define _GNU_SOURCE
 #include "ime_native.h"
 
@@ -125,8 +125,35 @@ static void schedule_write(struct ime_service* service, const char* path, struct
     }
 }
 
+#if TI_ENABLED
+static int drain(struct ime_service* service)
+{
+    for (;;)
+    {
+        ti_event events[16];
+        ssize_t n = read(service->windows, events, sizeof(events));
+        if (n < 0 && errno == EINTR)
+        {
+            continue;
+        }
+        if (n <= 0 || n % sizeof(*events))
+        {
+            return n < 0 && errno == EAGAIN;
+        }
+        for (size_t i = 0; i < (size_t)n / sizeof(*events); ++i)
+        {
+            if (!ime_event(service, &events[i]))
+            {
+                return 0;
+            }
+        }
+    }
+}
+#endif
+
 static int serve(struct ime_service* service, int listener, const char* path)
 {
+#if TI_ENABLED
     static struct ime_stream streams[STREAMS];
     int64_t admitted[STREAMS] = {0};
     struct pollfd fds[STREAMS + 2];
@@ -159,7 +186,8 @@ static int serve(struct ime_service* service, int listener, const char* path)
             }
             return 1;
         }
-        if (fds[STREAMS + 1].revents)
+        short events = fds[STREAMS + 1].revents;
+        if ((events & (POLLHUP | POLLERR | POLLNVAL)) || ((events & POLLIN) && !drain(service)))
         {
             break;
         }
@@ -170,14 +198,13 @@ static int serve(struct ime_service* service, int listener, const char* path)
             struct ime_stream* stream = &streams[i];
             if (fds[i].fd >= 0
                 && ((!stream->last.field && now - admitted[i] >= SAVE_MS)
-                    || (fds[i].revents && !ime_receive(service, stream, fds[i].fd))
                     || (stream->last.field
-                        && !ti_current(service->windows, stream->last.window, stream->last.field, stream->peer))))
+                        && (service->owner != stream
+                            || !ti_current(service->windows, stream->last.window, stream->last.field, stream->peer)))
+                    || (fds[i].revents && !ime_receive(service, stream, fds[i].fd))
+                    || !ime_offer(service, stream, fds[i].fd)))
             {
-                if (stream->last.field && service->active == stream->last.field)
-                {
-                    ime_engine_reset(&service->engine);
-                }
+                ime_drop(service, stream);
                 close(fds[i].fd);
                 fds[i].fd = -1;
                 memset(stream, 0, sizeof(*stream));
@@ -209,7 +236,21 @@ static int serve(struct ime_service* service, int listener, const char* path)
             }
         }
     }
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        if (fds[i].fd >= 0)
+        {
+            close(fds[i].fd);
+        }
+    }
     return 0;
+#else
+    (void)service;
+    (void)listener;
+    (void)path;
+    (void)schedule_write;
+    return 1;
+#endif
 }
 
 int main(int argc, char** argv)

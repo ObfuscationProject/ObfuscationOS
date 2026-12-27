@@ -68,16 +68,22 @@ static void sync_input(gui_window* window)
     }
 }
 
-static int dispatch(gui_window* root, const struct ok_window_event* event)
+static int dispatch(gui_window* root, const ti_event* record)
 {
-    if (event->size != sizeof(*event))
+    if (record->size != sizeof(*record))
     {
         return protocol_error();
     }
-    if (root->input && gui_text_input_event(root->input, event))
+    if (root->input && gui_text_input_event(root->input, record))
     {
+        gui_repeat_stop(&root->repeat);
         return 0;
     }
+    /* Only text input uses the extended tail. */
+    struct ok_window_event base;
+    memcpy(&base, record, sizeof(base));
+    base.size = sizeof(base);
+    const struct ok_window_event* event = &base;
     if (event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
     {
         errno = ENXIO;
@@ -163,7 +169,7 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
 
 static int read_events(gui_window* window)
 {
-    struct ok_window_event events[16];
+    ti_event events[16];
     ssize_t bytes;
     do
     {
@@ -185,7 +191,10 @@ static int read_events(gui_window* window)
         }
         native_menu(window);
         native_collect(window);
-        sync_input(window);
+        if (window->input)
+        {
+            gui_text_input_dispatched(window->input);
+        }
     }
     return (int)((size_t)bytes / sizeof(*events));
 }
@@ -218,12 +227,8 @@ static void label(char* field, const char* text)
 
 static int create(gui_window* window, uint32_t desktop, const char* title, const char* app_id, int width, int height)
 {
-    struct ok_window_connect connect = {
-        .size = sizeof(connect),
-        .version = OK_WINDOW_UAPI_VERSION,
-        .role = OK_WINDOW_ROLE_PROGRAM,
-        .desktop = desktop
-    };
+    struct ok_window_connect connect =
+        {.size = sizeof(connect), .version = TI_WINDOW_VERSION, .role = OK_WINDOW_ROLE_PROGRAM, .desktop = desktop};
     struct ok_window_create create =
         {.size = sizeof(create), .kind = OK_WINDOW_KIND_TOPLEVEL, .width = width, .height = height};
     if (native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0
@@ -237,7 +242,7 @@ static int create(gui_window* window, uint32_t desktop, const char* title, const
         window->input = gui_text_input_new(window->handlers.text_state, window->handlers.text_edit, window->user);
         if (window->input)
         {
-            gui_text_input_attach(window->input, window->fd, create.window, width, height);
+            gui_text_input_attach(window->input, window->fd, create.window, window->handlers.widgets);
         }
     }
     struct ok_window_set set = {
@@ -533,7 +538,6 @@ static int run(gui_window* window)
 {
     while (!window->quit && !window->lost)
     {
-        sync_input(window);
         native_menu(window);
         native_collect(window);
         if (!(window->state & OK_WINDOW_STATE_MINIMIZED) && native_draw(window) < 0)
@@ -562,6 +566,7 @@ static int run(gui_window* window)
         {
             break;
         }
+        sync_input(window);
         struct pollfd fds[2 + MAX_WATCHED] = {{.fd = window->fd, .events = POLLIN}};
         int count = window->count;
         memcpy(fds + 1, window->watched, count * sizeof(*fds));
@@ -577,10 +582,6 @@ static int run(gui_window* window)
                 continue;
             }
             return 1;
-        }
-        if (peer >= 0 && fds[1 + count].revents)
-        {
-            sync_input(window);
         }
         /* Drain queued releases before repeating, even after a slow draw. */
         int received = 0;
@@ -607,9 +608,14 @@ static int run(gui_window* window)
         }
         if (!window->quit && received < (int)OK_WINDOW_MAX_QUEUED)
         {
+            sync_input(window);
             gui_key key;
             if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key))
             {
+                if (window->input)
+                {
+                    gui_text_input_finish(window->input);
+                }
                 native_key(window, &key);
             }
             if (!window->quit && window->paste_pending)
@@ -651,7 +657,7 @@ int gui_window_run(gui_window* window)
     {
         int error = window->lost ? ENXIO : errno;
         window->lost = 1;
-        struct ok_window_event lost = {.size = sizeof(lost), .type = OK_WINDOW_EVENT_SYNC_LOST};
+        ti_event lost = {.size = sizeof(lost), .type = OK_WINDOW_EVENT_SYNC_LOST};
         dispatch(window, &lost);
         if (window->paste_pending)
         {

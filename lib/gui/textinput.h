@@ -5,7 +5,7 @@
 #include "gui.h"
 
 #ifdef OK_GUI_NATIVE
-#include <ok/uapi/window.h>
+#include "textinput_protocol.h"
 #else
 #include <wayland-client.h>
 #endif
@@ -19,10 +19,10 @@ struct gui_text_input* gui_text_input_new(
 );
 #ifdef OK_GUI_NATIVE
 /* The descriptor remains the window's. Feed events before application callbacks. */
-void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t window, int width, int height);
-int gui_text_input_event(struct gui_text_input* input, const struct ok_window_event* event);
-/* A true result consumes the event or translated key, including repeats. */
-int gui_text_input_key(struct gui_text_input* input, const gui_key* key);
+void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t window, gui_ui* widgets);
+int gui_text_input_event(struct gui_text_input* input, const ti_event* event);
+/* After each event, including consumed presses. Sync only after draining. */
+void gui_text_input_dispatched(struct gui_text_input* input);
 /* Before an application operation that may change the field or caret. */
 void gui_text_input_finish(struct gui_text_input* input);
 /* Poll for input or hangup and call sync. -1 when disconnected. */

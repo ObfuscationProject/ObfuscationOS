@@ -30,7 +30,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     struct ok_window_connect* role = va_arg(args, struct ok_window_connect*);
     va_end(args);
     assert(op == OK_WINDOW_IOC_CONNECT && role->size == sizeof(*role) && role->role == OK_WINDOW_ROLE_INPUT_METHOD);
-    assert(role->version == OK_WINDOW_UAPI_VERSION && role->desktop == 42);
+    assert(role->version == TI_WINDOW_VERSION && role->desktop == 42);
     assert(write(fd, "C", 1) == 1);
     return 0;
 }

@@ -302,7 +302,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         if host:
             test = builder.objects("native-tests", [NATIVE_TEST], app_flags)
             wraps = ("open", "close", "read", "ioctl", "mmap", "munmap", "poll", "clock_gettime",
-                     "__read_chk", "__poll_chk", "ti_socket", "ti_peer", "ti_exchange")
+                     "__read_chk", "__poll_chk")
             programs["native_tests"] = builder.link("native_tests", test, toolkit,
                                                     [f"-Wl,--wrap={name}" for name in wraps] + system)
     if host:

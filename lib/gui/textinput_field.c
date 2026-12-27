@@ -46,7 +46,7 @@ int ti_engine_open(void)
     close((int)channel);
     struct ok_window_connect role = {
         .size = sizeof(role),
-        .version = OK_WINDOW_UAPI_VERSION,
+        .version = TI_WINDOW_VERSION,
         .role = OK_WINDOW_ROLE_INPUT_METHOD,
         .desktop = (uint32_t)number
     };
@@ -102,3 +102,18 @@ int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
     return 0;
 #endif
 }
+
+#if TI_ENABLED
+int ti_update(int windows, uint32_t window, uint64_t field, struct ok_window_rectangle caret)
+{
+    struct ok_window_text_field record =
+        {.size = sizeof(record), .window = window, .field = field, .action = OK_WINDOW_FIELD_UPDATE, .caret = caret};
+    return !ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
+}
+
+int ti_return(int windows, uint64_t field, uint32_t serial, uint32_t action)
+{
+    struct ok_window_return_key record = {.size = sizeof(record), .field = field, .serial = serial, .action = action};
+    return !ioctl(windows, OK_WINDOW_IOC_RETURN_KEY, &record);
+}
+#endif

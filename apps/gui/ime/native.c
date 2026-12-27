@@ -9,36 +9,13 @@
 _Static_assert(IME_PAGE == TI_ROWS && IME_INPUT == TI_LETTERS, "pinyin limits");
 _Static_assert(IME_TEXT <= TI_CANDIDATE && IME_COMMIT <= sizeof(((struct ti_reply*)0)->commit), "pinyin strings");
 
-int ime_answer(struct ime_service* service, struct ime_stream* stream, struct ti_reply* reply)
+#if TI_ENABLED
+void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, struct ti_reply* reply)
 {
-    const struct ti_request* r = &stream->request;
-    const struct ti_tag* tag = &r->tag;
-    if (!ti_request_valid(r) || tag->sequence != stream->last.sequence + 1
-        || !ti_current(service->windows, tag->window, tag->field, stream->peer))
-    {
-        return 0;
-    }
-    ime_engine* engine = &service->engine;
-    if (!stream->last.sequence)
-    {
-        if (service->active == tag->field)
-        {
-            return 0;
-        }
-        service->active = tag->field;
-        ime_engine_reset(engine);
-        engine->quote_open = engine->double_quote_open = 0;
-    }
-    else if (service->active != tag->field || stream->last.window != tag->window || stream->last.field != tag->field)
-    {
-        return 0;
-    }
-    stream->last = *tag;
     memset(reply, 0, sizeof(*reply));
-    reply->tag = *tag;
+    reply->tag = r->tag;
+    reply->tag.kind = TI_PROPOSAL;
     reply->tag.size = sizeof(*reply);
-    gui_key key;
-    gui_key_translate(r->code, r->mods, (int)r->pressed, &key);
     if (r->caret && !ime_engine_composing(engine))
     {
         char before = r->text[r->caret - 1];
@@ -46,9 +23,19 @@ int ime_answer(struct ime_service* service, struct ime_stream* stream, struct ti
     }
     int row = key.utf8[0] - '1';
     int page = engine->selected / IME_PAGE * IME_PAGE;
-    if (ime_engine_composing(engine)
+    if (engine->length == IME_INPUT && key.sym == GUI_KEY_CHAR
+        && ((key.utf8[0] >= 'a' && key.utf8[0] <= 'z') || key.utf8[0] == '\''))
+    {
+        gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
+        ime_engine_key(engine, &enter, reply->commit);
+        char unused[IME_COMMIT];
+        reply->taken = ime_engine_key(engine, &key, unused);
+    }
+    else if (
+        ime_engine_composing(engine)
         && (gui_edit_command(&key) != GUI_EDIT_NONE || (key.sym >= GUI_KEY_F1 && key.sym <= GUI_KEY_F12)
-            || (key.mods & GUI_MOD_SHIFT && (key.sym == GUI_KEY_PAGE_UP || key.sym == GUI_KEY_PAGE_DOWN))))
+            || (key.mods & GUI_MOD_SHIFT && (key.sym == GUI_KEY_PAGE_UP || key.sym == GUI_KEY_PAGE_DOWN)))
+    )
     {
         gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
         ime_engine_key(engine, &enter, reply->commit);
@@ -77,26 +64,153 @@ int ime_answer(struct ime_service* service, struct ime_stream* stream, struct ti
     {
         ime_engine_candidate(engine, first + (int)i, reply->candidates[i]);
     }
-    return ti_current(service->windows, tag->window, tag->field, stream->peer);
 }
 
-int ime_receive(struct ime_service* service, struct ime_stream* stream, int fd)
+static void reset(struct ime_service* service)
+{
+    ime_engine_reset(&service->engine);
+    service->engine.quote_open = service->engine.double_quote_open = 0;
+    service->owner = NULL;
+    service->ready = service->waiting = service->claimed = 0;
+    service->context = (struct ti_request){0};
+    service->proposal = (struct ti_reply){0};
+    service->key = (ti_event){0};
+}
+
+static int authorized(struct ime_service* s, struct ime_stream* stream)
+{
+    return ti_current(s->windows, s->window, s->active, stream->peer);
+}
+
+int ime_event(struct ime_service* s, const ti_event* e)
+{
+    if (e->size != sizeof(*e) || e->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
+    {
+        return 0;
+    }
+    if (e->type == OK_WINDOW_EVENT_SYNC_LOST)
+    {
+        reset(s);
+        s->active = s->window = 0;
+    }
+    else if (e->type == OK_WINDOW_EVENT_TEXT_FIELD)
+    {
+        if (s->active != e->field || s->window != e->window)
+        {
+            reset(s);
+            s->active = e->field;
+            s->window = e->window;
+        }
+    }
+    else if (
+        e->type == OK_WINDOW_EVENT_KEY && e->values[1] && e->serial && s->active && s->active == e->field
+        && s->window == e->window
+    )
+    {
+        if (s->claimed && !s->owner)
+        {
+            ti_return(s->windows, e->field, e->serial, OK_WINDOW_KEY_FORWARD);
+        }
+        else
+        {
+            s->key = *e;
+        }
+    }
+    return 1;
+}
+
+void ime_drop(struct ime_service* s, struct ime_stream* stream)
+{
+    if (s->owner == stream)
+    {
+        uint32_t serial = s->key.serial;
+        reset(s);
+        s->claimed = 1;
+        if (serial)
+        {
+            ti_return(s->windows, s->active, serial, OK_WINDOW_KEY_FORWARD);
+        }
+    }
+}
+
+int ime_offer(struct ime_service* s, struct ime_stream* stream, int fd)
+{
+    if (!s->ready || !s->key.serial || s->owner != stream)
+    {
+        return 1;
+    }
+    if (!authorized(s, stream))
+    {
+        return 0;
+    }
+    uint32_t mask = s->key.modifiers;
+    uint32_t mods =
+        (mask & OK_WINDOW_MODIFIER_SHIFT ? GUI_MOD_SHIFT : 0) | (mask & OK_WINDOW_MODIFIER_CONTROL ? GUI_MOD_CTRL : 0)
+        | (mask & (OK_WINDOW_MODIFIER_ALT | OK_WINDOW_MODIFIER_ALT_GR | OK_WINDOW_MODIFIER_SUPER) ? GUI_MOD_ALT : 0)
+        | (mask & OK_WINDOW_MODIFIER_CAPS_LOCK ? GUI_MOD_CAPS : 0);
+    gui_key key;
+    gui_key_translate(s->key.values[0], mods, 1, &key);
+    ime_answer(&s->engine, &s->context, key, &s->proposal);
+    s->proposal.tag.serial = s->key.serial;
+    s->ready = 0;
+    s->waiting = 1;
+    return authorized(s, stream) && ti_send(fd, &s->proposal, sizeof(s->proposal));
+}
+
+int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
 {
     struct ti_request* r = &stream->request;
-    ssize_t n = recv(fd, (char*)r + stream->used, sizeof(*r) - stream->used, 0);
-    if (n <= 0)
+    if (!ti_read(fd, r, sizeof(*r), &stream->used))
     {
-        return n < 0 && (errno == EINTR || errno == EAGAIN);
+        return 0;
     }
-    stream->used += (size_t)n;
     if (stream->used < sizeof(*r))
     {
         return 1;
     }
-    struct ti_reply reply;
-    int ok = ime_answer(service, stream, &reply);
-    memset(r, 0, sizeof(*r));
     stream->used = 0;
-    /* A slow reader must never hold the engine for the next field. */
-    return ok && send(fd, &reply, sizeof(reply), MSG_NOSIGNAL) == sizeof(reply);
+    struct ti_tag tag = r->tag;
+    if (!ti_request_valid(r) || tag.sequence != stream->last.sequence + 1 || tag.field != s->active
+        || tag.window != s->window || !authorized(s, stream))
+    {
+        return 0;
+    }
+    if (!stream->last.sequence)
+    {
+        if (s->claimed || tag.kind != TI_CONTEXT_READY || tag.serial)
+        {
+            return 0;
+        }
+        s->owner = stream;
+        s->claimed = 1;
+    }
+    if (s->owner != stream || tag.serial != s->proposal.tag.serial)
+    {
+        return 0;
+    }
+    stream->last = tag;
+    if (s->waiting)
+    {
+        if (tag.kind != TI_STAGED && tag.kind != TI_REJECTED)
+        {
+            return 0;
+        }
+        if (tag.kind == TI_REJECTED)
+        {
+            ime_engine_reset(&s->engine);
+            s->proposal.rows = 0;
+        }
+        uint32_t action = tag.kind == TI_STAGED && s->proposal.taken ? OK_WINDOW_KEY_CONSUME : OK_WINDOW_KEY_FORWARD;
+        s->waiting = 0;
+        s->key.serial = 0;
+        return ti_return(s->windows, tag.field, tag.serial, action);
+    }
+    if (s->ready || tag.kind != TI_CONTEXT_READY)
+    {
+        return 0;
+    }
+    s->context = *r;
+    s->ready = 1;
+    return 1;
 }
+#endif

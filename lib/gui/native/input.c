@@ -142,10 +142,6 @@ static void button(gui_window* window, const struct ok_window_event* event)
 
 void native_key(gui_window* window, const gui_key* key)
 {
-    if (window->input && gui_text_input_key(window->input, key))
-    {
-        return;
-    }
     if (window->handlers.key)
     {
         window->handlers.key(window->user, key);

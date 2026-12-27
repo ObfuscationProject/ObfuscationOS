@@ -4,9 +4,17 @@
 #undef main
 #include "native_ime_dict.h"
 
+#include <fcntl.h>
 #include <sys/wait.h>
 
 #include <assert.h>
+static int decisions[2];
+
+int ti_return(int fd, uint64_t field, uint32_t serial, uint32_t action)
+{
+    assert(fd >= 0 && field == 7 && action == OK_WINDOW_KEY_CONSUME);
+    return write(decisions[1], &serial, sizeof(serial)) == sizeof(serial);
+}
 
 static int stalled[2], liar[2], client[2];
 
@@ -43,11 +51,13 @@ static void attach(int listener, int pair[2])
 static void session(const char* path, ime_learn* learn)
 {
     int listener[2], desktop[2];
-    assert(!pipe(listener) && !pipe(desktop));
+    assert(!pipe(listener) && !pipe2(desktop, O_NONBLOCK) && !pipe(decisions));
     attach(listener[1], stalled);
     attach(listener[1], liar);
     attach(listener[1], client);
-    struct ti_request r = {.tag = {TI_VERSION, 5, 7, 1, sizeof(r)}, .code = 57, .mods = GUI_MOD_CTRL, .pressed = 1};
+    struct ti_request r = {.tag = {TI_VERSION, 5, 7, 1, sizeof(r), 0, TI_CONTEXT_READY}};
+    ti_event field = {.size = sizeof(field), .type = OK_WINDOW_EVENT_TEXT_FIELD, .window = 5, .field = 7};
+    assert(write(desktop[1], &field, sizeof(field)) == sizeof(field));
     assert(write(stalled[0], &r, 1) == 1);
     assert(write(liar[0], &r, sizeof(r)) == sizeof(r));
     pid_t child = fork();
@@ -74,22 +84,50 @@ static void session(const char* path, ime_learn* learn)
     assert(poll(&refused, 1, 5000) == 1);
     struct ti_reply reply;
     assert(read(liar[0], &reply, sizeof(reply)) == 0);
-    assert(ti_exchange(client[0], &r, &reply) && reply.chinese);
-    r.mods = 0;
-    r.code = 49;
-    ++r.tag.sequence;
-    assert(ti_exchange(client[0], &r, &reply) && !strcmp(reply.preedit, "n"));
-    r.code = 23;
-    ++r.tag.sequence;
-    assert(ti_exchange(client[0], &r, &reply) && reply.rows == 1 && !strcmp(reply.candidates[0], "你"));
-    r.code = 57;
-    ++r.tag.sequence;
-    assert(ti_exchange(client[0], &r, &reply) && !strcmp(reply.commit, "你"));
+    unsigned keys[] = {57, 49, 23, 57};
+    for (unsigned i = 0; i < 4; i++)
+    {
+        field.type = OK_WINDOW_EVENT_KEY;
+        field.values[0] = keys[i];
+        field.values[1] = 1;
+        field.serial = i + 1;
+        field.modifiers = i ? 0 : OK_WINDOW_MODIFIER_CONTROL;
+        assert(write(desktop[1], &field, sizeof(field)) == sizeof(field));
+        assert(write(client[0], &r, sizeof(r)) == sizeof(r));
+        struct pollfd p = {.fd = client[0], .events = POLLIN};
+        assert(poll(&p, 1, 5000) == 1 && read(client[0], &reply, sizeof(reply)) == sizeof(reply));
+        assert(ti_reply_valid(&reply, &r.tag) && reply.tag.serial == field.serial && reply.chinese);
+        if (i == 1)
+        {
+            assert(!strcmp(reply.preedit, "n"));
+        }
+        if (i == 2)
+        {
+            assert(reply.rows == 1 && !strcmp(reply.candidates[0], "你"));
+        }
+        if (i == 3)
+        {
+            assert(!strcmp(reply.commit, "你"));
+        }
+        p.fd = decisions[0];
+        assert(poll(&p, 1, 0) == 0);
+        r.tag.serial = field.serial;
+        ++r.tag.sequence;
+        r.tag.kind = TI_STAGED;
+        assert(write(client[0], &r, sizeof(r)) == sizeof(r));
+        uint32_t serial;
+        assert(
+            poll(&p, 1, 5000) == 1 && read(p.fd, &serial, sizeof(serial)) == sizeof(serial) && serial == field.serial
+        );
+        r.tag.kind = TI_CONTEXT_READY;
+        ++r.tag.sequence;
+    }
+    close(decisions[0]);
+    close(decisions[1]);
     close(desktop[1]);
     int status;
     assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
-    ++r.tag.sequence;
-    assert(!ti_exchange(client[0], &r, &reply));
+    assert(!read(client[0], &reply, sizeof(reply)));
     close(stalled[0]);
     close(liar[0]);
     close(client[0]);

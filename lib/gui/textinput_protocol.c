@@ -2,7 +2,6 @@
 #include "textinput_protocol.h"
 
 #include <errno.h>
-#include <poll.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -74,8 +73,9 @@ int ti_request_valid(const struct ti_request* request)
 {
     const struct ti_tag* tag = &request->tag;
     return tag->size == sizeof(*request) && tag->version == TI_VERSION && tag->field && tag->window && tag->sequence
-           && request->code < 768 && (request->pressed == 1 || request->pressed == 2)
-           && !(request->mods & ~(GUI_MOD_CAPS | GUI_MOD_SHIFT | GUI_MOD_ALT | GUI_MOD_CTRL)) && !request->reserved
+           && (tag->kind == TI_CONTEXT_READY
+               || ((tag->kind == TI_STAGED || tag->kind == TI_REJECTED) && tag->serial && !request->length
+                   && !request->terminal))
            && request->terminal <= 1 && !(request->terminal && request->length) && request->length <= TI_CONTEXT
            && boundary(request->text, request->length, request->caret)
            && boundary(request->text, request->length, request->mark) && valid(request->text, request->length);
@@ -84,18 +84,33 @@ int ti_request_valid(const struct ti_request* request)
 static int string_valid(const char* text, size_t capacity)
 {
     const char* end = memchr(text, 0, capacity);
-    return end && valid(text, (size_t)(end - text));
+    if (!end || !valid(text, (size_t)(end - text)))
+    {
+        return 0;
+    }
+    for (const char* at = text; at < end;)
+    {
+        uint32_t cp;
+        at += gui_utf8_next(at, (size_t)(end - at), &cp);
+        if (cp < 0x20 || (cp >= 0x7f && cp < 0xa0) || cp == 0xfeff)
+        {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int ti_reply_valid(const struct ti_reply* reply, const struct ti_tag* request)
 {
     const struct ti_tag* tag = &reply->tag;
     if (tag->size != sizeof(*reply) || tag->version != TI_VERSION || tag->field != request->field
-        || tag->window != request->window || tag->sequence != request->sequence || reply->reserved || reply->taken > 1
-        || reply->chinese > 1 || reply->rows > TI_ROWS
+        || (tag->kind != TI_PROPOSAL && tag->kind != TI_POINTER) || (tag->kind == TI_PROPOSAL && !tag->serial)
+        || (tag->kind == TI_POINTER && !reply->taken) || tag->window != request->window
+        || tag->sequence != request->sequence || reply->reserved || reply->taken > 1 || reply->chinese > 1
+        || reply->rows > TI_ROWS
         || (reply->rows ? reply->selected >= reply->rows || !reply->preedit[0] : reply->selected != 0)
-        || (reply->preedit[0] && (!reply->chinese || !reply->taken || reply->commit[0]))
-        || !string_valid(reply->commit, sizeof(reply->commit)) || !string_valid(reply->preedit, sizeof(reply->preedit)))
+        || (reply->preedit[0] && !reply->chinese) || !string_valid(reply->commit, sizeof(reply->commit))
+        || !string_valid(reply->preedit, sizeof(reply->preedit)))
     {
         return 0;
     }
@@ -167,43 +182,24 @@ int64_t ti_now(void)
     return (int64_t)now.tv_sec * 1000 + now.tv_nsec / 1000000;
 }
 
-static int transfer(int fd, const void* out, void* in, size_t length, int64_t deadline)
+/* One bounded nonblocking operation. A short send retires this stream. */
+int ti_send(int fd, const void* packet, size_t length)
 {
-    size_t used = 0;
-    while (used < length)
+    ssize_t n;
+    do
     {
-        int64_t now = ti_now();
-        if (now < 0 || now >= deadline)
-        {
-            return 0;
-        }
-        ssize_t n = out ? send(fd, (const char*)out + used, length - used, MSG_NOSIGNAL)
-                        : recv(fd, (char*)in + used, length - used, 0);
-        if (n > 0)
-        {
-            used += (size_t)n;
-        }
-        else if (n < 0 && errno == EAGAIN)
-        {
-            struct pollfd wait = {.fd = fd, .events = out ? POLLOUT : POLLIN};
-            int ready = poll(&wait, 1, (int)(deadline - now));
-            if (!ready || (ready < 0 && errno != EINTR))
-            {
-                return 0;
-            }
-        }
-        else if (!n || errno != EINTR)
-        {
-            return 0;
-        }
-    }
-    return 1;
+        n = send(fd, packet, length, MSG_NOSIGNAL);
+    } while (n < 0 && errno == EINTR);
+    return n == (ssize_t)length;
 }
 
-int ti_exchange(int socket, const struct ti_request* request, struct ti_reply* reply)
+int ti_read(int fd, void* packet, size_t length, size_t* used)
 {
-    int64_t now = ti_now();
-    int64_t deadline = now + TI_TIMEOUT_MS;
-    return now >= 0 && transfer(socket, request, NULL, sizeof(*request), deadline)
-           && transfer(socket, NULL, reply, sizeof(*reply), deadline) && ti_reply_valid(reply, &request->tag);
+    ssize_t n = read(fd, (char*)packet + *used, length - *used);
+    if (n <= 0)
+    {
+        return n < 0 && (errno == EAGAIN || errno == EINTR);
+    }
+    *used += (size_t)n;
+    return 1;
 }

@@ -34,7 +34,7 @@ struct surface
 };
 
 static struct surface surfaces[OK_WINDOW_MAX_WINDOWS];
-static struct ok_window_event queue[32];
+static ti_event queue[32];
 static unsigned head, tail, frames, ticks, last_window, last_buffer, press, held, held_window;
 static int connected, focused, desktop, editor, terminal, greeter;
 static int refused, raced;
@@ -74,11 +74,11 @@ static struct buffer* buffer_of(uint32_t id)
     return NULL;
 }
 
-static struct ok_window_event* send_event(unsigned type, unsigned window, int a, int b, int c, int d)
+static ti_event* send_event(unsigned type, unsigned window, int a, int b, int c, int d)
 {
     assert(tail < sizeof(queue) / sizeof(*queue));
-    struct ok_window_event* event = &queue[tail++];
-    *event = (struct ok_window_event){
+    ti_event* event = &queue[tail++];
+    *event = (ti_event){
         .size = sizeof(*event),
         .type = type,
         .window = window,
@@ -107,15 +107,15 @@ int __wrap_close(int fd)
 
 ssize_t repaint_read(void* data, size_t size)
 {
-    assert(connected && size >= sizeof(struct ok_window_event));
-    struct ok_window_event* out = data;
+    assert(connected && size >= sizeof(ti_event));
+    ti_event* out = data;
     for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
     {
         struct surface* s = &surfaces[i];
         if (s->configure)
         {
             s->configure = 0;
-            *out = (struct ok_window_event){
+            *out = (ti_event){
                 .size = sizeof(*out),
                 .type = OK_WINDOW_EVENT_CONFIGURE,
                 .window = s->id,
@@ -263,7 +263,7 @@ static int request(unsigned long command, void* data)
     if (command == OK_WINDOW_IOC_CONNECT)
     {
         struct ok_window_connect* r = data;
-        assert(!connected && r->size == sizeof(*r) && r->version == OK_WINDOW_UAPI_VERSION);
+        assert(!connected && r->size == sizeof(*r) && r->version == TI_WINDOW_VERSION);
         assert(r->role == OK_WINDOW_ROLE_PROGRAM && r->desktop == 7);
         connected = 1;
         return 0;
@@ -545,7 +545,7 @@ static void input(void)
         ++press;
         for (int down = 1; down >= 0; --down)
         {
-            struct ok_window_event* e = send_event(OK_WINDOW_EVENT_KEY, 1, code, down, 0, 0);
+            ti_event* e = send_event(OK_WINDOW_EVENT_KEY, 1, code, down, 0, 0);
             e->serial = press;
             e->modifiers = mods;
         }
