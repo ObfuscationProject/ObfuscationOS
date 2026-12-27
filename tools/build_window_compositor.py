@@ -30,6 +30,7 @@ import build_compositor as wl  # noqa: E402
 import build_desktop  # noqa: E402
 import freetype_sources  # noqa: E402
 import kernel_sdk  # noqa: E402
+import ports  # noqa: E402
 
 SCHEMA = 1
 APP = ROOT / "apps/window-compositor"
@@ -47,13 +48,15 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 def source_hashes() -> dict[str, str]:
     files = [*SOURCES, *HEADERS, PROBE, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             Path(kernel_sdk.__file__).resolve(),
-             ROOT / "ports/freetype/port.json"]
-    return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}
+             Path(kernel_sdk.__file__).resolve(), *ports.tree_files(build_desktop.CXX_SHIM)]
+    return ports.source_hashes(files, ("freetype",))
+
+
+def build_inputs() -> dict:
+    return ports.target_inputs(source_hashes())
 
 
 def build(args) -> int:
-    import ports
     from build_musl_probe import admit_musl_build
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
     musl = args.musl_build.resolve()
@@ -83,7 +86,7 @@ def build(args) -> int:
     build_desktop.admit_fonts(args.fonts, args.fonts_manifest_sha256)
     out = wl.new_output(args.out)
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, sdk)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     prefix = str(Path(toolchain["bindir"]) / toolchain["triple"])
@@ -92,7 +95,7 @@ def build(args) -> int:
                 "toolchain": toolchain, "frontend": frontend, "supplements": [wl.digest(Path(p)) for p in supplements],
                 "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
                 "kernel_sdk_abi": sdk_manifest.get("abi_version"),
-                "fonts_manifest_sha256": wl.digest(args.fonts / "manifest.json"), "sources": source_hashes(),
+                "fonts_manifest_sha256": wl.digest(args.fonts / "manifest.json"), **build_inputs(),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "status": "building", "executed": False, "files": {}, "elf": {}}
     try:
@@ -153,12 +156,14 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
     wanted = {*(f"stage/bin/{name}" for name in PROGRAMS), *(f"stage/share/fonts/okgui/{name}" for name in FONTS)}
     if set(manifest.get("files", {})) != wanted:
         raise ValueError("window compositor build lacks a file or has another")
+    ports.check_inventory(directory, manifest["files"])
     for name, expected in manifest["files"].items():
         target = directory / name
         if not target.is_file() or target.is_symlink() or wl.digest(target) != expected:
             raise ValueError(f"window compositor artifact mismatch: {name}")
         if name.startswith("stage/bin/") and (target.read_bytes()[:4] != b"\x7fELF" or target.read_bytes()[7] != 3):
             raise ValueError(f"window compositor program is not marked Linux: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

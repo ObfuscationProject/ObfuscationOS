@@ -149,7 +149,7 @@ class AdmissionTests(unittest.TestCase):
             path.write_bytes(b"\x7fELF\x02\x01\x01\x03" + name.encode())
             files[name] = wl.digest(path)
         self.manifest = {"schema_version": build.SCHEMA, "name": "window-compositor", "architecture": "x86_64",
-                         "mode": "debug", "status": "built-not-executed", "files": files}
+                         "mode": "debug", "status": "built-not-executed", "files": files, **build.build_inputs()}
 
     def admit(self, arch="x86_64", mode="debug", pin=None):
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
@@ -173,6 +173,16 @@ class AdmissionTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     self.admit()
                 self.manifest[field] = kept
+        kept = self.manifest["sources"]
+        self.manifest["sources"] = {**kept, "tools/ports.py": "0" * 64}
+        with self.assertRaisesRegex(ValueError, "stale or missing sources"):
+            self.admit()
+        self.manifest["sources"] = kept
+        extra = self.root / "stage/bin/other"
+        extra.write_bytes(b"other")
+        with self.assertRaisesRegex(ValueError, "unexpected entry"):
+            self.admit()
+        extra.unlink()
         program = self.root / "stage/bin/window-compositor"
         program.write_bytes(program.read_bytes() + b"x")
         with self.assertRaises(ValueError):
