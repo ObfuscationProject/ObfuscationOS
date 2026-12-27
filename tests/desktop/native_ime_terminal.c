@@ -68,6 +68,30 @@ void term_view_damage(
     (void)damage;
 }
 
+static int blocked = 1;
+
+static uint64_t generation(int fd)
+{
+    return fd == master && echo == 1 ? (uint64_t)group << 32 : 0;
+}
+
+static uint64_t bind_field(int fd, uint64_t token, int windows, uint32_t window)
+{
+    assert(token == generation(fd) && windows == 3 && window == 5);
+    return 7;
+}
+
+static ssize_t guarded(int fd, uint64_t token, const char* bytes, size_t length)
+{
+    assert(token && token == generation(fd));
+    if (blocked)
+    {
+        errno = blocked > 0 ? EAGAIN : EIO;
+        return -1;
+    }
+    return write(fd, bytes, length);
+}
+
 int main(void)
 {
     struct terminal term = {.master = 8, .view = {.cols = 80}};
@@ -81,5 +105,43 @@ int main(void)
     gui_text_edit commit = {.commit = "你", .commit_length = 3, .preedit = ""};
     text_edit(&term, &commit);
     assert(!term.queue && !term.pending_length && !term.preedit.length);
+    int sink[2];
+    assert(!pipe(sink));
+    term.master = master = sink[1];
+    term.generation = generation;
+    term.bind_field = bind_field;
+    term.enqueue = guarded;
+    int applied = 0;
+    commit.prepared = 1;
+    commit.applied = &applied;
+    assert(text_state(&term, &state) && field.begin(&term, 3, 5) == 7);
+    assert(field.reserve(&term, &commit));
+    text_edit(&term, &commit);
+    assert(applied && term.pending_length == 3 && term.queue_watched && !field.reserve(&term, &commit));
+    assert(!send_bytes(&term, "a", 1));
+    group++;
+    blocked = 0;
+    assert(flush_queue(&term) < 0 && !term.pending_length);
+    char out[8];
+    assert(read(sink[0], out, sizeof(out)) == 1 && *out == 'a');
+    assert(text_state(&term, &state));
+    blocked = 1;
+    assert(field.reserve(&term, &commit));
+    text_edit(&term, &commit);
+    blocked = 0;
+    assert(!flush_queue(&term) && read(sink[0], out, sizeof(out)) == 3 && !memcmp(out, "你", 3));
+    blocked = -1;
+    applied = 0;
+    assert(field.reserve(&term, &commit));
+    text_edit(&term, &commit);
+    assert(!applied && reports == 1 && !term.pending_length);
+    assert(text_state(&term, &state));
+    term.term.history_count = 1;
+    scroll_view(&term, 1);
+    assert(!text_state(&term, &state));
+    close(master);
+    assert(send_bytes(&term, "b", 1) < 0 && errno == EBADF);
+    close(sink[0]);
+    free(term.queue);
     puts("terminal privacy passed");
 }

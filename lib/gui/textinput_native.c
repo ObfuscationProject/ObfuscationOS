@@ -14,11 +14,12 @@ struct gui_text_input
     void (*edit)(void*, const gui_text_edit*);
     void* user;
     gui_ui* ui;
+    const gui_text_recipient* recipient;
     int windows, socket, focused;
     uint32_t window;
 #if TI_ENABLED
     pid_t peer;
-    gui_widget* widget;
+    const void* owner;
     unsigned local;
     int64_t retry;
     struct ti_tag tag;
@@ -58,15 +59,36 @@ void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t w
     input->ui = ui;
 }
 
+void gui_text_input_recipient(struct gui_text_input* input, const gui_text_recipient* recipient)
+{
+    if (!input->ui && recipient && recipient->begin && recipient->reserve && recipient->cancel)
+    {
+        input->recipient = recipient;
+    }
+}
+
 int gui_text_input_fd(const struct gui_text_input* input)
 {
     return input->socket;
 }
 
 #if TI_ENABLED
-static gui_widget* target(struct gui_text_input* input)
+static const void* target(struct gui_text_input* input)
 {
     gui_ui* ui = input->ui;
+    if (input->focused && input->recipient && input->state && input->edit)
+    {
+        gui_text_state state = {0};
+        if (!input->state(input->user, &state) || !state.terminal)
+        {
+            return NULL;
+        }
+        if (!input->owner)
+        {
+            input->local = state.field;
+        }
+        return state.field == input->local ? input->recipient : NULL;
+    }
     if (!input->focused || !ui || ui->drag >= 0 || ui->menu_open >= 0 || !input->state || !input->edit)
     {
         return NULL;
@@ -80,7 +102,7 @@ static gui_widget* target(struct gui_text_input* input)
 
 static int same(struct gui_text_input* input)
 {
-    return input->widget && target(input) == input->widget && input->ui->text_field == input->local;
+    return input->owner && target(input) == input->owner && (!input->ui || input->ui->text_field == input->local);
 }
 
 static int current(struct gui_text_input* input)
@@ -124,12 +146,21 @@ static void disconnect(struct gui_text_input* input)
     }
 }
 
-static void retire(struct gui_text_input* input)
+static void cancel(struct gui_text_input* input)
 {
     if (input->ui)
     {
         gui_ui_text_cancel(input->ui);
     }
+    else if (input->recipient)
+    {
+        input->recipient->cancel(input->user);
+    }
+}
+
+static void retire(struct gui_text_input* input)
+{
+    cancel(input);
     if (input->tag.field)
     {
         ti_end(input->windows, input->window, input->tag.field);
@@ -142,12 +173,12 @@ static void retire(struct gui_text_input* input)
     {
         apply(input);
     }
-    else if (input->composing && input->ui->text_field == input->local)
+    else if (input->composing && input->ui && input->ui->text_field == input->local)
     {
         gui_ui_text_reset(input->ui);
     }
     input->composing = 0;
-    input->widget = NULL;
+    input->owner = NULL;
 }
 
 static uint32_t edge(int value)
@@ -204,7 +235,7 @@ static int send_packet(struct gui_text_input* input, uint32_t kind, uint32_t ser
     return current(input) && ti_send(input->socket, &packet, sizeof(packet));
 }
 
-static void start(struct gui_text_input* input, gui_widget* widget)
+static void start(struct gui_text_input* input, const void* owner)
 {
     int64_t now = ti_now();
     if (now < 0 || now < input->retry)
@@ -214,8 +245,11 @@ static void start(struct gui_text_input* input, gui_widget* widget)
     if (input->socket < 0)
     {
         input->socket = ti_socket(0);
-        input->widget = widget;
-        input->local = input->ui->text_field;
+        input->owner = owner;
+        if (input->ui)
+        {
+            input->local = input->ui->text_field;
+        }
     }
     /* A stopped listener can still complete connect. Stay direct until it answers. */
     char ready;
@@ -230,7 +264,8 @@ static void start(struct gui_text_input* input, gui_widget* widget)
             .version = TI_VERSION,
             .window = input->window,
             .size = sizeof(struct ti_request),
-            .field = ti_begin(input->windows, input->window)
+            .field = input->recipient ? input->recipient->begin(input->user, input->windows, input->window)
+                                      : ti_begin(input->windows, input->window)
         };
         if (input->tag.field)
         {
@@ -282,7 +317,8 @@ static int receive(struct gui_text_input* input)
         return 0;
     }
     gui_text_edit edit = edit_of(r);
-    input->rejected = !gui_ui_text_reserve(input->ui, &edit);
+    input->rejected =
+        input->recipient ? !input->recipient->reserve(input->user, &edit) : !gui_ui_text_reserve(input->ui, &edit);
     if (r->tag.kind == TI_POINTER)
     {
         if (!current(input))
@@ -348,16 +384,16 @@ int gui_text_input_timeout(struct gui_text_input* input)
 void gui_text_input_sync(struct gui_text_input* input)
 {
 #if TI_ENABLED
-    gui_widget* widget = target(input);
-    if (input->widget && !same(input))
+    const void* owner = target(input);
+    if (input->owner && !same(input))
     {
         retire(input);
     }
     if (!input->tag.field)
     {
-        if (widget)
+        if (owner)
         {
-            start(input, widget);
+            start(input, owner);
         }
         return;
     }
@@ -481,7 +517,7 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             }
             if (input->rejected)
             {
-                gui_ui_text_cancel(input->ui);
+                cancel(input);
                 input->proposal = (struct ti_reply){0};
             }
             input->pending = 0;
@@ -495,7 +531,7 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
         else
         {
             input->pending = 0;
-            gui_ui_text_cancel(input->ui);
+            cancel(input);
             disconnect(input);
             input->proposal = (struct ti_reply){0};
             apply(input);

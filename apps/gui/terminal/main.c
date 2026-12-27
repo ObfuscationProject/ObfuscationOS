@@ -64,7 +64,11 @@ struct terminal
     term_picture picture;
     unsigned long long requested_bytes;
     int master;
-    pid_t child, recipient;
+    pid_t child;
+    uint64_t recipient, pending_recipient;
+    uint64_t (*generation)(int master);
+    uint64_t (*bind_field)(int master, uint64_t generation, int windows, uint32_t window);
+    ssize_t (*enqueue)(int master, uint64_t generation, const char* text, size_t length);
     int scrollback, font_size;
     term_select select;
     /* output for the PTY that it has not taken yet */
@@ -79,8 +83,7 @@ struct terminal
     gui_preedit preedit, drawn_preedit, reported_preedit;
     unsigned text_field;
     char pending_commit[512];
-    size_t pending_length;
-    gui_preedit pending_preedit;
+    size_t pending_length, before_commit, reserved;
     char (*drawn_rows)[ROW_TEXT];
     char* row_report;
     size_t row_report_length;
@@ -225,45 +228,92 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 /* Writes what the PTY takes and watches it for the rest. The window never
  * waits: a program that does not read must not stop its output, the drawing
  * or the clipboard. */
-static void flush_queue(struct terminal* terminal)
+static uint64_t recipient(struct terminal* t)
 {
-    while (terminal->queue_done < terminal->queue_length)
+    if (!t->generation || !t->bind_field || !t->enqueue || t->scrollback || getenv("OK_TERMINAL_PRIVATE"))
     {
-        ssize_t wrote = write(
-            terminal->master,
-            terminal->queue + terminal->queue_done,
-            terminal->queue_length - terminal->queue_done
-        );
-        if (wrote < 0 && errno == EINTR)
+        return 0;
+    }
+    return t->generation(t->master);
+}
+
+static void reset_field(struct terminal* terminal);
+
+static int flush_queue(struct terminal* t)
+{
+    int error = 0;
+    while (t->queue_done < t->queue_length || t->pending_length)
+    {
+        int converted = t->pending_length && !t->before_commit;
+        if (converted && recipient(t) != t->pending_recipient)
+        {
+            reset_field(t);
+            error = EPERM;
+            continue;
+        }
+        size_t size = converted           ? t->pending_length
+                      : t->pending_length ? t->before_commit
+                                          : t->queue_length - t->queue_done;
+        ssize_t n = converted ? t->enqueue(t->master, t->pending_recipient, t->pending_commit, size)
+                              : write(t->master, t->queue + t->queue_done, size);
+        if (n < 0 && errno == EINTR)
         {
             continue;
         }
-        if (wrote < 0 && errno == EAGAIN)
+        if (n < 0 && errno == EAGAIN)
         {
             break;
         }
-        if (wrote < 0)
+        if (n <= 0 || (size_t)n > size)
         {
-            fail("pty-write");
-            terminal->queue_done = terminal->queue_length;
-            break;
+            error = n < 0 ? errno : EIO;
+            if (t->pending_length)
+            {
+                reset_field(t);
+            }
+            if (!converted)
+            {
+                t->queue_done = t->queue_length;
+            }
+            gui_message("OK_TERM write error=%d\n", error);
+            continue;
         }
-        terminal->queue_done += (size_t)wrote;
+        if (converted)
+        {
+            t->pending_length -= n;
+            memmove(t->pending_commit, t->pending_commit + n, t->pending_length);
+        }
+        else
+        {
+            t->queue_done += n;
+            if (t->pending_length)
+            {
+                t->before_commit -= n;
+            }
+        }
     }
-    int waiting = terminal->queue_done < terminal->queue_length;
+    int waiting = t->pending_length || t->queue_done < t->queue_length;
     if (!waiting)
     {
-        terminal->queue_done = terminal->queue_length = 0;
+        t->queue_done = t->queue_length = 0;
     }
-    if (waiting != terminal->queue_watched)
+    if (waiting != t->queue_watched)
     {
-        terminal->queue_watched = waiting;
-        gui_window_unwatch(terminal->window, terminal->master);
-        gui_window_watch(terminal->window, terminal->master, (short)(waiting ? POLLIN | POLLOUT : POLLIN));
+        gui_window_unwatch(t->window, t->master);
+        if (gui_window_watch(t->window, t->master, (short)(waiting ? POLLIN | POLLOUT : POLLIN)))
+        {
+            return -1;
+        }
+        t->queue_watched = waiting;
     }
+    if (error)
+    {
+        errno = error;
+        return -1;
+    }
+    return 0;
 }
 
-/* Returns 0 when all of it is on its way, else -1 and nothing is. */
 static int send_bytes(struct terminal* terminal, const char* data, size_t length)
 {
     if (terminal->queue_done)
@@ -289,8 +339,7 @@ static int send_bytes(struct terminal* terminal, const char* data, size_t length
     }
     memcpy(terminal->queue + terminal->queue_length, data, length);
     terminal->queue_length += length;
-    flush_queue(terminal);
-    return 0;
+    return flush_queue(terminal);
 }
 
 static void refresh(struct terminal* terminal)
@@ -318,20 +367,13 @@ static void refresh(struct terminal* terminal)
 static void reset_field(struct terminal* terminal)
 {
     ++terminal->text_field;
-    terminal->pending_length = 0;
+    terminal->pending_length = terminal->reserved = 0;
     terminal->recipient = 0;
     if (terminal->preedit.length)
     {
         terminal->preedit = (gui_preedit){0};
         refresh(terminal);
     }
-}
-
-static pid_t recipient(struct terminal* terminal)
-{
-    /* A PTY can change recipients between a query and an offered key. */
-    (void)terminal;
-    return 0;
 }
 
 static void scroll_view(struct terminal* terminal, int view)
@@ -401,7 +443,7 @@ static int text_state(void* user, gui_text_state* out)
 {
     struct terminal* terminal = user;
     const term_view* view = &terminal->view;
-    pid_t group = recipient(terminal);
+    uint64_t group = recipient(terminal);
     if (group != terminal->recipient)
     {
         reset_field(terminal);
@@ -421,83 +463,60 @@ static int text_state(void* user, gui_text_state* out)
     return 1;
 }
 
-static int send_commit(struct terminal* terminal, const char* text, size_t length)
+static uint64_t begin_field(void* user, int windows, uint32_t window)
 {
-    size_t sent;
-    char* bytes = term_paste_bytes(text, length, 0, &sent);
-    if (!terminal->recipient || recipient(terminal) != terminal->recipient)
-    {
-        free(bytes);
-        reset_field(terminal);
-        return EPERM;
-    }
-    if (!bytes)
-    {
-        return ENOMEM;
-    }
-    int error = send_bytes(terminal, bytes, sent) ? EAGAIN : 0;
-    free(bytes);
-    if (!error)
-    {
-        gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
-    }
-    return error;
+    struct terminal* t = user;
+    return t->recipient && recipient(t) == t->recipient ? t->bind_field(t->master, t->recipient, windows, window) : 0;
 }
 
-static int retry_commit(struct terminal* terminal)
+static int reserve_commit(void* user, const gui_text_edit* edit)
 {
-    if (!terminal->pending_length)
-    {
-        return 1;
-    }
-    if (send_commit(terminal, terminal->pending_commit, terminal->pending_length))
+    struct terminal* t = user;
+    if (!t->recipient || recipient(t) != t->recipient || t->pending_length || t->reserved
+        || edit->commit_length > sizeof(t->pending_commit))
     {
         return 0;
     }
-    terminal->pending_length = 0;
-    terminal->preedit = terminal->pending_preedit;
-    refresh(terminal);
+    t->reserved = edit->commit_length;
     return 1;
 }
 
+static void cancel_commit(void* user)
+{
+    ((struct terminal*)user)->reserved = 0;
+}
+
+static const gui_text_recipient field = {begin_field, reserve_commit, cancel_commit};
+
 static void text_edit(void* user, const gui_text_edit* edit)
 {
-    struct terminal* terminal = user;
-    if (!terminal->recipient || recipient(terminal) != terminal->recipient)
+    struct terminal* t = user;
+    if (!t->recipient || recipient(t) != t->recipient)
     {
-        reset_field(terminal);
+        reset_field(t);
         return;
     }
-    if (!retry_commit(terminal))
-    {
-        if (edit->commit_length)
-        {
-            gui_message("OK_TERM commit error=%d\n", EAGAIN);
-        }
-        return;
-    }
-    gui_preedit next = {0};
-    gui_preedit_set(&next, edit);
     if (edit->commit_length)
     {
-        int error = send_commit(terminal, edit->commit, edit->commit_length);
-        if (error)
+        if (!edit->prepared || t->reserved != edit->commit_length || t->pending_length)
         {
-            /* Keep one conversion for this foreground group through backpressure. */
-            if (error != EPERM && edit->commit_length <= sizeof(terminal->pending_commit))
-            {
-                memcpy(terminal->pending_commit, edit->commit, edit->commit_length);
-                terminal->pending_length = edit->commit_length;
-                terminal->pending_preedit = next;
-            }
-            gui_message("OK_TERM commit error=%d\n", error);
+            return;
+        }
+        memcpy(t->pending_commit, edit->commit, t->reserved);
+        t->pending_length = t->reserved;
+        t->reserved = 0;
+        t->before_commit = t->queue_length - t->queue_done;
+        t->pending_recipient = t->recipient;
+        if (flush_queue(t))
+        {
             return;
         }
     }
-    if (memcmp(&next, &terminal->preedit, sizeof(next)))
+    gui_preedit_set(&t->preedit, edit);
+    refresh(t);
+    if (edit->applied)
     {
-        terminal->preedit = next;
-        refresh(terminal);
+        *edit->applied = 1;
     }
 }
 
@@ -550,7 +569,7 @@ static void key(void* user, const gui_key* key_event)
     {
         gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
     }
-    if ((!retry_commit(terminal) && terminal->pending_length) || send_bytes(terminal, bytes, length))
+    if (send_bytes(terminal, bytes, length))
     {
         gui_message("OK_TERM key write error=%d\n", EAGAIN);
     }
@@ -581,7 +600,6 @@ static void ready(void* user, int fd, short revents)
     if (revents & POLLOUT)
     {
         flush_queue(terminal);
-        retry_commit(terminal);
     }
     if (revents & POLLIN)
     {
@@ -921,6 +939,7 @@ int main(int argc, char** argv)
         .pointer_motion = pointer_motion,
         .wheel = wheel,
         .paste = paste,
+        .recipient = &field,
         .text_state = text_state,
         .text_edit = text_edit
     };

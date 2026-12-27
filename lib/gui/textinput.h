@@ -20,6 +20,7 @@ struct gui_text_input* gui_text_input_new(
 #ifdef OK_GUI_NATIVE
 /* The descriptor remains the window's. Feed events before application callbacks. */
 void gui_text_input_attach(struct gui_text_input* input, int windows, uint32_t window, gui_ui* widgets);
+void gui_text_input_recipient(struct gui_text_input* input, const gui_text_recipient* recipient);
 int gui_text_input_event(struct gui_text_input* input, const ti_event* event);
 /* After each event, including consumed presses. Sync only after draining. */
 void gui_text_input_dispatched(struct gui_text_input* input);

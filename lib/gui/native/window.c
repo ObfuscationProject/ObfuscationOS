@@ -393,6 +393,7 @@ static int create(gui_window* window, const char* title, const char* app_id, int
         if (window->input)
         {
             gui_text_input_attach(window->input, window->fd, create.window, window->handlers.widgets);
+            gui_text_input_recipient(window->input, window->handlers.recipient);
         }
     }
     struct ok_window_set set = {

@@ -870,6 +870,14 @@ int gui_chrome_hit(int width, int x, int y);
 
     /* ---- the window (window.c) -------------------------------------------- */
 
+    /* A non-widget field must bind and deliver against the same kernel recipient. */
+    typedef struct gui_text_recipient
+    {
+        uint64_t (*begin)(void* user, int windows, uint32_t window);
+        int (*reserve)(void* user, const gui_text_edit* edit);
+        void (*cancel)(void* user);
+    } gui_text_recipient;
+
     typedef struct gui_window_handlers
     {
         void (*draw)(void* user, gui_canvas* canvas);
@@ -902,6 +910,7 @@ int gui_chrome_hit(int width, int x, int y);
         void (*text_edit)(void* user, const gui_text_edit* edit);
         /* Optional content hints for server frames and menus. */
         gui_ui* widgets;
+        const gui_text_recipient* recipient;
         int text_cursor;
     } gui_window_handlers;
 

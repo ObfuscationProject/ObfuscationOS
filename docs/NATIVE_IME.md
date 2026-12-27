@@ -64,6 +64,13 @@ program can change ECHO or process group between a master-side query and
 the next key offer without waking the terminal. Transparent composition
 requires kernel protection at interception, offer and delivery.
 
+The native recipient has independent begin, reserve and cancel callbacks.
+No production binding supplies the terminal guard. A hosted guard models
+a stable generation and conditional enqueue. One preallocated conversion
+can wait at its position among direct bytes. Further proposals are rejected
+until POLLOUT drains it. A generation change or scrollback cancels it.
+Fatal writes report failure. No converted bytes enter the unguarded queue.
+
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and
 positive PID, and pass the opposite PID to `FIELD_CHECK` on their own
