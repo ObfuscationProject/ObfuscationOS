@@ -74,8 +74,14 @@ This builds the kernel and the image if they changed and opens the machine in a
 window, 1024x768. Use `--size=800x600` for a smaller window or choose
 1280x720, 1280x800, 1366x768, 1600x900 or 1920x1080. GTK can report
 640x480 before its window is sized, which starts the guest at 1024x768.
-The pointer
-follows yours without being captured.
+The pointer follows yours without being captured.
+
+Open **Settings → Display** to see the available sizes and any new size
+suggested by the host window. Choose **Try size**, then **Keep** within
+15 seconds to save it for all users of this disk. Escape or **Revert**
+undoes the change. A saved size takes precedence over the launch size.
+On a small machine a refused size leaves the old one in use. At startup
+the system tries smaller buffers down to 640x480.
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86
@@ -141,7 +147,6 @@ accounts yet.
   networking, run `sntp SERVER` as administrator with a reachable NTP host
   name or address. In the release, bare `sntp` needs an NTP server from DHCP.
   Only the test network supplies a static fallback.
-- The screen has one size for the whole run.
 - An x86 machine with a card that asks for a very large PCI window, such as a VGA
   or ivshmem device with 256 MiB, is not supported.
 - One person uses the screen at a time; logging in as somebody else means

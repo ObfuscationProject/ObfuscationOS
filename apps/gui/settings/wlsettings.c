@@ -134,9 +134,23 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     after_event(app);
 }
 
+static void display(void* user, const gui_display* output)
+{
+    struct app* app = user;
+    prefs_display(&app->prefs, output);
+    if (app->window && app->prefs.display_page)
+    {
+        gui_window_redraw(app->window);
+    }
+}
+
 static void wheel(void* user, int x, int y, int steps)
 {
     struct app* app = user;
+    if (app->prefs.display_page)
+    {
+        gui_ui_wheel(&app->prefs.ui, x, y, steps);
+    }
     gui_report("OK_PREFS ev=%u wheel=%d x=%d y=%d\n", ++app->events, steps, x, y);
     after_event(app);
 }
@@ -237,6 +251,7 @@ int main(int argc, char** argv)
     prefs_titles(&app.prefs, fun_title, plain_title);
     app.prefs.retitled = 0; /* the window opens with the title of the stored style */
     gui_window_handlers handlers = {
+        .display = display,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,

@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include "clipboard.h"
 #include "gui.h"
+#include "ok-shell-v1-client-protocol.h"
 #include "textinput.h"
 #include "wayland.h"
 #include "xdg-shell-client-protocol.h"
@@ -33,6 +34,8 @@ struct gui_window
 {
     struct wl_display* display;
     struct wl_registry* registry;
+    struct ok_display_v1* output;
+    gui_display modes;
     struct wl_compositor* compositor;
     struct wl_shm* shm;
     struct xdg_wm_base* wm_base;
@@ -449,6 +452,72 @@ static uint32_t at_most(uint32_t offered, uint32_t wanted)
     return offered < wanted ? offered : wanted;
 }
 
+static void try_size(void* context, unsigned index)
+{
+    ok_display_v1_try_mode(context, index);
+}
+
+static void finish_size(void* context, int keep)
+{
+    if (keep)
+    {
+        ok_display_v1_keep(context);
+    }
+    else
+    {
+        ok_display_v1_revert(context);
+    }
+}
+
+static void mode_added(void* data, struct ok_display_v1* output, uint32_t width, uint32_t height)
+{
+    (void)output;
+    gui_display* modes = &((gui_window*)data)->modes;
+    if (modes->count < sizeof(modes->modes) / sizeof(modes->modes[0]))
+    {
+        modes->modes[modes->count].width = width;
+        modes->modes[modes->count++].height = height;
+    }
+}
+
+static void mode_state(
+    void* data,
+    struct ok_display_v1* output,
+    uint32_t active,
+    int32_t hint,
+    uint32_t status,
+    uint32_t seconds
+)
+{
+    gui_window* window = data;
+    gui_display* modes = &window->modes;
+
+    static const enum gui_display_status states[] = {
+        [OK_DISPLAY_V1_STATUS_IDLE] = GUI_DISPLAY_IDLE,
+        [OK_DISPLAY_V1_STATUS_TRIAL] = GUI_DISPLAY_TRIAL,
+        [OK_DISPLAY_V1_STATUS_BUSY] = GUI_DISPLAY_BUSY,
+        [OK_DISPLAY_V1_STATUS_FAILED] = GUI_DISPLAY_FAILED,
+        [OK_DISPLAY_V1_STATUS_SAVED] = GUI_DISPLAY_SAVED,
+        [OK_DISPLAY_V1_STATUS_REVERTED] = GUI_DISPLAY_REVERTED,
+        [OK_DISPLAY_V1_STATUS_UNSAVED] = GUI_DISPLAY_UNSAVED,
+    };
+
+    if (active >= modes->count || status >= sizeof(states) / sizeof(states[0]))
+    {
+        return;
+    }
+    modes->active = active;
+    modes->suggested = hint;
+    modes->status = states[status];
+    modes->seconds = seconds;
+    modes->context = output;
+    modes->try_mode = try_size;
+    modes->finish = finish_size;
+    window->handlers.display(window->user, modes);
+}
+
+static const struct ok_display_v1_listener display_listener = {.mode = mode_added, .state = mode_state};
+
 static void registry_global(
     void* data,
     struct wl_registry* registry,
@@ -461,6 +530,11 @@ static void registry_global(
     if (!strcmp(interface, wl_compositor_interface.name))
     {
         window->compositor = wl_registry_bind(registry, name, &wl_compositor_interface, at_most(version, 4));
+    }
+    else if (window->handlers.display && !strcmp(interface, ok_display_v1_interface.name))
+    {
+        window->output = wl_registry_bind(registry, name, &ok_display_v1_interface, 1);
+        ok_display_v1_add_listener(window->output, &display_listener, window);
     }
     else if (!strcmp(interface, wl_shm_interface.name))
     {
@@ -809,6 +883,10 @@ void gui_window_close(gui_window* window)
         wl_callback_destroy(window->frame_callback);
     }
     gui_pace_drop(&window->pace);
+    if (window->output)
+    {
+        ok_display_v1_destroy(window->output);
+    }
     if (window->toplevel)
     {
         xdg_toplevel_destroy(window->toplevel);

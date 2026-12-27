@@ -1902,6 +1902,88 @@ static int fake_prefs_save(void* context, int plain, int locale_mode, int wallpa
     return 0;
 }
 
+static void try_size(void* data, unsigned index)
+{
+    *(int*)data = (int)index;
+}
+
+static void finish_size(void* data, int keep)
+{
+    *(int*)data = keep ? -1 : -2;
+}
+
+static void click_pref(prefs_app* app, gui_widget* button)
+{
+    prefs_pointer_button(app, button->x + 10, button->y + 10, 0x110, 1);
+    prefs_pointer_button(app, button->x + 10, button->y + 10, 0x110, 0);
+}
+
+static void test_screen_sizes(prefs_app* app, gui_canvas* canvas)
+{
+    const int before = prefs_saves;
+    int request = 0;
+    gui_display output = {
+        .count = 8,
+        .active = 2,
+        .suggested = 5,
+        .modes =
+            {{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1366, 768}, {1600, 900}, {1920, 1080}},
+        .context = &request,
+        .try_mode = try_size,
+        .finish = finish_size
+    };
+    click_pref(app, app->display);
+    CHECK(app->display_page && app->apply->disabled && !app->wallpaper->visible);
+    click_pref(app, app->back);
+    prefs_display(app, &output);
+    click_pref(app, app->display);
+    CHECK(app->sizes->item_count == 8 && app->sizes->selected == 2 && strstr(app->sizes->items[5], "Host suggestion"));
+    gui_key end, enter, escape;
+    gui_key_translate(107, 0, 1, &end);
+    gui_key_translate(28, 0, 1, &enter);
+    gui_key_translate(1, 0, 1, &escape);
+    prefs_key(app, &end);
+    prefs_key(app, &enter);
+    CHECK(request == 7 && !strcmp(app->apply->text, "Try size"));
+    output.status = GUI_DISPLAY_TRIAL;
+    output.active = 7;
+    output.seconds = 15;
+    prefs_display(app, &output);
+    CHECK(app->sizes->disabled && !strcmp(app->apply->text, "Keep") && !strcmp(app->back->text, "Revert"));
+    prefs_draw(app, canvas);
+    uint32_t digest = gui_canvas_digest(canvas);
+    output.seconds = 1;
+    prefs_display(app, &output);
+    prefs_draw(app, canvas);
+    CHECK(gui_canvas_digest(canvas) != digest);
+    click_pref(app, app->apply);
+    CHECK(request == -1);
+    output.status = GUI_DISPLAY_SAVED;
+    prefs_display(app, &output);
+    CHECK(!app->sizes->disabled && app->sizes->selected == 7);
+    prefs_pointer_button(app, app->sizes->x + 10, app->sizes->y + 8, 0x110, 1);
+    click_pref(app, app->apply);
+    CHECK(request == 0);
+    output.status = GUI_DISPLAY_TRIAL;
+    output.active = 0;
+    prefs_display(app, &output);
+    prefs_key(app, &escape);
+    CHECK(request == -2 && app->display_page);
+    output.status = GUI_DISPLAY_REVERTED;
+    output.active = 7;
+    prefs_display(app, &output);
+    CHECK(app->sizes->selected == 7 && !app->apply->disabled);
+    output.status = GUI_DISPLAY_BUSY;
+    prefs_display(app, &output);
+    click_pref(app, app->apply);
+    CHECK(app->apply->disabled && request == -2);
+    output.status = GUI_DISPLAY_FAILED;
+    prefs_display(app, &output);
+    CHECK(!app->apply->disabled);
+    prefs_key(app, &escape);
+    CHECK(!app->display_page && app->wallpaper->visible && prefs_saves == before);
+}
+
 static void test_prefs(gui_fontset* fonts)
 {
     static prefs_app app;
@@ -1964,6 +2046,10 @@ static void test_prefs_title(gui_fontset* fonts, const char* font_dir)
     gui_key_translate(105, 0, 1, &left);
     prefs_key(&app, &left);
     CHECK(app.retitled && !strcmp(chrome.name, "Upsettings") && app.plain == 0);
+    static uint32_t pixels[440 * 420];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 440, 420, 440);
+    test_screen_sizes(&app, &canvas);
     prefs_free(&app);
     gui_chrome_close(&chrome);
 }

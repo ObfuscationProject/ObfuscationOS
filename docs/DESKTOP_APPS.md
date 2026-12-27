@@ -360,6 +360,14 @@ xdg toplevel is retitled. The core (`prefs.c`) is pure; markers
 renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 `frame=... names= locale= wallpaper= focus= digest=`.
 
+**Display** lists the sizes advertised by the compositor, with the current
+size and the host suggestion marked. Select with the pointer or arrow keys
+and press Enter or **Try size**. The status bar reports a refused size or a
+failed save. **Keep** saves the choice for the machine. **Revert**, Escape,
+closing Settings or leaving the trial unanswered for 15 seconds restores
+the previous size. The countdown and the result come from `ok_display_v1`.
+The page stays visible with disabled controls on an older compositor.
+
 ## Notes for the compositor
 
 - The runtime directory belongs under `/run` (the RAM namespace, like

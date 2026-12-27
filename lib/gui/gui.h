@@ -830,6 +830,34 @@ extern "C"
 
     /* ---- the Wayland window (window.c) ------------------------------------ */
 
+    /* Optional display controls. The server sends one list, then updates
+     * the active index and trial state. A negative suggestion means none. */
+    enum gui_display_status
+    {
+        GUI_DISPLAY_IDLE,
+        GUI_DISPLAY_TRIAL,
+        GUI_DISPLAY_BUSY,
+        GUI_DISPLAY_FAILED,
+        GUI_DISPLAY_SAVED,
+        GUI_DISPLAY_REVERTED,
+        GUI_DISPLAY_UNSAVED
+    };
+
+    typedef struct gui_display
+    {
+        struct
+        {
+            unsigned width, height;
+        } modes[8];
+
+        unsigned count, active, seconds;
+        int suggested;
+        enum gui_display_status status;
+        void* context;
+        void (*try_mode)(void*, unsigned);
+        void (*finish)(void*, int keep);
+    } gui_display;
+
     typedef struct gui_window_handlers
     {
         void (*draw)(void* user, gui_canvas* canvas);
@@ -859,6 +887,7 @@ extern "C"
          * neither. */
         int (*text_state)(void* user, gui_text_state* out);
         void (*text_edit)(void* user, const gui_text_edit* edit);
+        void (*display)(void* user, const gui_display* display);
     } gui_window_handlers;
 
     /* Connects, creates the toplevel and waits for its first configure. SIGPIPE
