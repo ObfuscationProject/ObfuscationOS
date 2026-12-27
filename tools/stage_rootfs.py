@@ -273,13 +273,21 @@ def desktop_service_config(config: bytes, network: bool) -> bytes:
 
 
 def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) -> None:
-    """The package manager and its trusted key; the full profile also gets
-    the gate repositories under /srv (docs/PACKAGES.md). Package state
-    (/var/pkg, /usr/pkg) is created by pkg itself."""
+    """Stage public keys and the signed seed, or full-profile gate fixtures."""
     copy_admitted(build, manifest, "stage/bin/pkg", out / "bin/pkg", 0o755)
     for relative in ("etc/pkg", "etc/pkg/keys"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
+    if manifest["key"]["source"] == "public":
+        for relative in ("var", "var/pkg", "var/pkg/repo"):
+            (out / relative).mkdir(exist_ok=True)
+            (out / relative).chmod(0o755)
+        for name in manifest["files"]:
+            if name != "stage/bin/pkg":
+                copy_admitted(build, manifest, name, out / name.removeprefix("stage/"), 0o644)
+        (out / "var/pkg/serial").write_text(f"{manifest['seed']['serial']}\n")
+        (out / "var/pkg/serial").chmod(0o644)
+        return
     key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
     copy_admitted(build, manifest, f"stage/{key}", out / key, 0o644)
     if not fixtures:
@@ -290,8 +298,8 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
         (out / "srv" / repository).mkdir()
         (out / "srv" / repository).chmod(0o755)
         for item in sorted((build / "stage/srv" / repository).iterdir()):
-            shutil.copyfile(item, out / "srv" / repository / item.name)
-            (out / "srv" / repository / item.name).chmod(0o644)
+            copy_admitted(build, manifest, item.relative_to(build).as_posix(),
+                          out / "srv" / repository / item.name, 0o644)
 
 
 def main() -> int:

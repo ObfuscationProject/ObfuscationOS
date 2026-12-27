@@ -94,6 +94,37 @@ srv/repo2/
   fixtures, including the recovery signing key. These are separate from
   product inputs.
 
+### Product seed
+
+Supply `--seed DIR --catalogue FILE` alongside the public key options to
+`xmake packages-build`. The directory contains exactly the signed INDEX,
+INDEX.sig and its store packages for one architecture. The catalogue is a
+separate JSON input. For example, substitute the actual hash and recipe.
+
+```json
+{
+  "track": "example",
+  "minimum_abi": "example-1",
+  "packages": {
+    "tool-1.okpkg": {
+      "sha256": "ARCHIVE_SHA256",
+      "license": "MIT",
+      "notice": "ports/tool/LICENSE",
+      "recipe": "ports/tool/port.json",
+      "ports": ["tool"]
+    }
+  }
+}
+```
+
+List every upstream port, including static inputs. The builder expands
+descriptor dependencies and includes musl. First-party packages can name
+an OS recipe and notice with an empty ports list. Use repository-relative
+paths and SPDX identifiers. Review the declared dependency set and rebuild
+instructions against the actual link before release. The image starts with
+the seed serial as its replay floor, both configured public keys and no
+fixture repositories. Use a distinct key for incompatible tracks.
+
 ### Offline and HTTP use
 
 The default is `ROOT/var/pkg/repo` until a downloaded snapshot is selected.

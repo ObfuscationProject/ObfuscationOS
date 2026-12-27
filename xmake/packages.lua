@@ -21,6 +21,8 @@ task("packages-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "Optional MIPS64 binary128 runtime build"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "seed", "kv", nil, "Signed store repository directory"},
+            {nil, "catalogue", "kv", nil, "Package source inventory JSON"},
             {nil, "public-key", "kv", nil, "Public trust anchor for this release track"},
             {nil, "next-public-key", "kv", nil, "Second public key during rotation"},
             {nil, "out", "kv", nil, "New output directory"}
@@ -32,7 +34,7 @@ task("packages-build")
             assert(option.get(name), "packages-build requires --%s", name)
         end
         for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build",
-                               "softfp-manifest-sha256", "public-key", "next-public-key", "out"}) do
+                               "softfp-manifest-sha256", "seed", "catalogue", "public-key", "next-public-key", "out"}) do
             local value = option.get(name)
             if value then
                 if name ~= "arch" and name ~= "mode" and name ~= "softfp-manifest-sha256" then

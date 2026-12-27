@@ -4,7 +4,7 @@ never execute target code.
 
   build_packages.py --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                     [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
-                    [--public-key FILE [--next-public-key FILE]] --out NEW_DIR
+                    [--public-key FILE [--next-public-key FILE] --seed DIR --catalogue FILE] --out NEW_DIR
 
 `pkg` (apps/pkg/pkg.c over lib/okpkg and the HTTP and DNS client) and the
 demonstration program `greet` (two versions) are static musl C programs for
@@ -37,6 +37,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import okpkg  # noqa: E402
 import ports  # noqa: E402
+import package_seed  # noqa: E402
 
 HEADERS = [ROOT / "apps/net/net.h", ROOT / "tests/packages/okpkg_cli.c", ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
 PKG = ROOT / "apps/pkg/pkg.c"
@@ -102,7 +103,7 @@ def library_sources() -> list[Path]:
 
 
 def build_inputs(library=None) -> dict:
-    files = [Path(__file__).resolve(), *(library or library_sources()), *HEADERS, PKG, GREET]
+    files = [Path(__file__).resolve(), ROOT / "tools/package_seed.py", *(library or library_sources()), *HEADERS, PKG, GREET]
     return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
 
 
@@ -155,6 +156,8 @@ def build(args) -> dict:
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
+    if bool(args.public_key) != bool(args.seed) or bool(args.public_key) != bool(args.catalogue):
+        raise ValueError("a product build needs --public-key, --seed and --catalogue together")
     key, secret = trust(out, args.public_key, args.next_public_key)
     commands: list[list[str]] = []
     library = library_sources()
@@ -202,6 +205,9 @@ def build(args) -> dict:
                 manifest["packages"][f"greet-{version}"] = {"sha256": digest(packages[version]), "exports": exports}
             if secret:
                 repositories(out / "stage", packages, args.arch, secret)
+            else:
+                manifest["seed"] = package_seed.stage(args.seed, out / "stage/var/pkg/repo",
+                                                       key["trusted"], args.arch, args.catalogue)
             for directory in ("stage/etc", "stage/etc/pkg", "stage/etc/pkg/keys"):
                 (out / directory).chmod(0o755)
         for path in sorted((out / "stage").rglob("*")):
@@ -253,6 +259,15 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         relative = f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub"
         if len(public) != 32 or relative not in files or (build_dir / relative).read_bytes() != public.hex().encode() + b"\n":
             raise ValueError("staged public key mismatch")
+    if key["source"] == "public":
+        seed = manifest.get("seed", {})
+        repo = build_dir / "stage/var/pkg/repo"
+        if not seed or package_seed.inspect(repo, trusted, arch, seed["sources"]["catalogue"]) != seed:
+            raise ValueError("invalid seed inventory")
+        required = {"stage/bin/pkg", *[f"stage/etc/pkg/keys/{okpkg.key_id(bytes.fromhex(item))}.pub" for item in trusted]}
+        required.update(p.relative_to(build_dir).as_posix() for p in repo.iterdir())
+        if set(files) != required or manifest.get("repositories") or (build_dir / "key").exists():
+            raise ValueError("unexpected product package inventory")
     data = (build_dir / "stage/bin/pkg").read_bytes()[:9]
     if data[:4] != b"\x7fELF" or data[7] != 3:
         raise ValueError("pkg is not marked Linux")
@@ -270,6 +285,8 @@ def main() -> int:
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
+    parser.add_argument("--seed", type=Path)
+    parser.add_argument("--catalogue", type=Path)
     parser.add_argument("--public-key", type=Path)
     parser.add_argument("--next-public-key", type=Path)
     parser.add_argument("--out", type=Path, required=True)
