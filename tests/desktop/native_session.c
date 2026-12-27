@@ -713,7 +713,8 @@ int main(int argc, char** argv)
     focus(EDITOR);
     deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
     assert(ed->root && !strcmp(ed->text, "你nni"));
-    focus(NONE);
+    deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
+    assert(ed->root);
     for (enum app id = DESKTOP; id < BRIDGE; ++id)
     {
         if (id == DESKTOP || id == GREETER)
@@ -721,6 +722,14 @@ int main(int argc, char** argv)
             deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
             assert(seat->app[id].root && ed->root);
             deliver(id, event(OK_WINDOW_EVENT_DESKTOP_ENDED, 0, 0), 1);
+        }
+        else if (id == EDITOR)
+        {
+            struct ok_window_event discard = event(OK_WINDOW_EVENT_KEY, 16, 1);
+            discard.modifiers = OK_WINDOW_MODIFIER_CONTROL;
+            discard.serial = ++seat->next;
+            deliver(id, discard, 1);
+            seat->focus = NONE;
         }
         else
         {

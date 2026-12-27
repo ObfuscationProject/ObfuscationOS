@@ -191,8 +191,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
-the path field and Ctrl+Q quits. A window close request uses the same
-confirmation as Ctrl+Q when the document has unsaved changes. F10 opens
+the path field and Ctrl+Q quits. A close request or Ctrl+Q on a dirty
+document shows a warning. Only a fresh Ctrl+Q after the warning frame
+can discard it. Further window close requests leave it open. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
 erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the

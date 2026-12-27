@@ -862,11 +862,17 @@ void editor_save(editor* ed)
 
 void editor_request_quit(editor* ed)
 {
-    if (!ed->dirty || ed->quit_armed)
+    if (!ed->dirty)
     {
         ed->quit = 1;
         return;
     }
+    if (ed->quit_armed)
+    {
+        return;
+    }
+    ++ed->quit_warning;
+    ed->quit_shown = ed->quit_warning - 1;
     set_message(ed, gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃"));
     ed->quit_armed = 1;
     update_status(ed);
@@ -982,7 +988,15 @@ void editor_key(editor* ed, const gui_key* key)
                 return;
             case 'q':
             case 'Q':
-                editor_request_quit(ed);
+                /* Only an explicit keystroke can confirm a displayed warning. */
+                if (ed->quit_armed && ed->quit_shown == ed->quit_warning)
+                {
+                    ed->quit = 1;
+                }
+                else
+                {
+                    editor_request_quit(ed);
+                }
                 return;
             case 'o':
             case 'O':

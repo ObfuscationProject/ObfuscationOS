@@ -1052,7 +1052,12 @@ static void test_editor(gui_fontset* fonts)
     editor_paste_failed(&ed, EPERM);
     editor_request_quit(&ed);
     CHECK(!ed.quit && ed.quit_armed);
+    ctrl(&ed, 16);
+    CHECK(!ed.quit);
+    ed.quit_shown = ed.quit_warning;
     editor_request_quit(&ed);
+    CHECK(!ed.quit);
+    ctrl(&ed, 16);
     CHECK(ed.quit);
     free(pixels);
     editor_free(&ed);

@@ -54,6 +54,7 @@ typedef struct editor
     size_t history_bytes;
     int sealed; /* the next change starts a new entry */
     int dirty, quit_armed, quit;
+    unsigned quit_warning, quit_shown;
     char message[160];
 } editor;
 
