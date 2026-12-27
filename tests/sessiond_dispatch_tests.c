@@ -256,6 +256,62 @@ static void guard_recovery(void)
     recovering = 0;
 }
 
+static void lost_display(void)
+{
+    struct ss_session* s = &table.sessions[0];
+    for (int scenario = 0; scenario < 5; ++scenario)
+    {
+        *s = (struct ss_session){.id = 7, .phase = SS_RUNNING, .sid = 107, .leader = 107};
+        memset(&graphical, 0, sizeof(graphical));
+        elapsed = killed = 0;
+        now = ticks;
+        uint64_t finish = now + COMPOSITOR_MS;
+        control.fd = scenario ? 109 : -1;
+        control.pid = 105;
+        if (scenario == 3)
+        {
+            lock_session(s);
+        }
+        else
+        {
+            end_session(s, "test");
+        }
+        control_close();
+        for (int retry = 1; retry <= 3; ++retry)
+        {
+            now = ticks + COMPOSITOR_MS * retry / 4;
+            if (scenario > 1)
+            {
+                control.fd = 109;
+                resume();
+                assert(control.count == 1);
+                if (scenario == 4 && retry == 3)
+                {
+                    compositor_line(&(struct cp_message){.kind = CP_ERROR, .code = "refused"});
+                    break;
+                }
+                control_close();
+            }
+        }
+        now = ticks = finish - 1;
+        control.retry = finish + 100;
+        assert(!compositor_expired());
+        if (scenario < 4)
+        {
+            assert(wait_timeout() == 1);
+        }
+        ++ticks;
+        compositor_step();
+        assert(killed == (scenario < 4));
+        assert(graphical.closed && graphical.kill.sid == 107);
+        assert(!compositor_expired());
+        control_close();
+        control.pid = 0;
+    }
+    memset(&graphical, 0, sizeof(graphical));
+    ss_init(&table);
+}
+
 static void power_during_check(void)
 {
     for (int kind = 0; kind < 3; ++kind)
@@ -310,6 +366,7 @@ int main(void)
     run(-POLLNVAL);
     run(-(POLLIN | POLLERR));
     deadlines();
+    lost_display();
     power_during_check();
     guard_recovery();
     return 0;

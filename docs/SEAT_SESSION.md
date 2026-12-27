@@ -238,10 +238,15 @@ in the child after use; no record or error contains one.
 | the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
 | the session leader | the session ends |
 | the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
-| the control connection only | sessiond reconnects and repeats what was not answered; nothing changes on screen |
+| the control connection only | sessiond reconnects and repeats pending lock, unlock or end requests. It cancels an interrupted start on reconnection |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
+
+The 30 s deadline for `START`, `LOCK`, `UNLOCK` or `END` belongs to the
+transition. Disconnecting, failing to reconnect or replaying a request
+does not extend it. Expiry triggers the compositor failure path even with
+no open socket, so an unanswered `END` still leads to a session sweep.
 
 The guard starts orphan cleanup only on pipe EOF. If the pipe wait cannot
 allocate, it keeps the healthy desktop and retries after 50 ms. A broken

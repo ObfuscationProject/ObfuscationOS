@@ -127,7 +127,8 @@ static struct
 {
     int fd;    /* -1: not connected */
     pid_t pid; /* the compositor last connected to, until it is known dead */
-    uint64_t retry;
+    uint64_t retry, deadline;
+    enum cp_request pending;
     size_t used;
     char buffer[2 * CP_LINE];
 
@@ -341,6 +342,13 @@ static const char* request_name(enum cp_request request)
     return names[request];
 }
 
+/* Only a new transition gets a new interval. Replays keep the old one. */
+static void expect_control(enum cp_request request)
+{
+    control.pending = request;
+    control.deadline = now + COMPOSITOR_MS;
+}
+
 static void control_close(void)
 {
     if (control.fd >= 0)
@@ -425,6 +433,7 @@ static void compositor_dead(void)
     emit(&t);
     control_close();
     control.pid = 0;
+    control.deadline = 0;
     if (login.id)
     {
         ok_password_clear(&login, sizeof(login));
@@ -442,6 +451,7 @@ static void cancel_login(const char* code)
 {
     if (login.id)
     {
+        control.deadline = 0;
         /* START may already have opened the display. */
         control_send(CP_END, login.id, 0);
         ok_password_clear(&login, sizeof(login));
@@ -530,6 +540,10 @@ static void end_session(struct ss_session* s, const char* reason)
         text_ks(&t, "reason", reason);
         emit(&t);
         s->phase = SS_ENDING;
+        if (!graphical.closed && control.pid)
+        {
+            expect_control(CP_END);
+        }
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
         /* The compositor closes the windows first, so programs can save. */
@@ -652,6 +666,7 @@ static void lock_session(struct ss_session* s)
         return;
     }
     s->phase = SS_LOCKING;
+    expect_control(CP_LOCK);
     control_send(CP_LOCK, s->id, 0); /* lost: repeated by resume() */
 }
 
@@ -866,6 +881,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (ok && m->display[0])
             {
                 start_session(m->display);
@@ -881,6 +897,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (!ok)
             {
                 end_session(s, "lock-refused");
@@ -896,6 +913,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             if (!ok)
             {
                 s->phase = SS_LOCKED;
@@ -912,6 +930,7 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
+            control.deadline = 0;
             graphical.closed = 1;
             begin_kill(s);
             break;
@@ -920,7 +939,8 @@ static void compositor_line(const struct cp_message* m)
 
 static int compositor_expired(void)
 {
-    return control.fd >= 0 && control.count && now >= control.queue[0].deadline;
+    return (control.deadline && now >= control.deadline)
+           || (control.fd >= 0 && control.count && now >= control.queue[0].deadline);
 }
 
 static void compositor_readable(void)
@@ -985,9 +1005,16 @@ static void compositor_step(void)
         struct text_line t;
         event_begin(&t, "compositor-hung");
         text_kv(&t, "pid", (uint64_t)control.pid);
-        text_ks(&t, "request", request_name(control.queue[0].request));
+        text_ks(
+            &t,
+            "request",
+            request_name(control.deadline && now >= control.deadline ? control.pending : control.queue[0].request)
+        );
         emit(&t);
-        kill(control.pid, SIGKILL);
+        if (control.pid > 0)
+        {
+            kill(control.pid, SIGKILL);
+        }
         compositor_dead();
     }
     if (control.fd < 0)
@@ -1028,6 +1055,7 @@ static void worker_done(const struct ac_result* r)
             return;
         }
         s->phase = SS_UNLOCKING;
+        expect_control(CP_UNLOCK);
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
             if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER)
@@ -1049,6 +1077,7 @@ static void worker_done(const struct ac_result* r)
             ok_password_clear(&login, sizeof(login));
             return;
         }
+        expect_control(CP_START);
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
             if (clients[i].fd >= 0 && clients[i].state == WAIT_WORKER)
@@ -1777,6 +1806,10 @@ static int wait_timeout(void)
         {
             timeout = poll_until(timeout, now, clients[i].deadline);
         }
+    }
+    if (control.deadline)
+    {
+        timeout = poll_until(timeout, now, control.deadline);
     }
     if (control.fd < 0)
     {
