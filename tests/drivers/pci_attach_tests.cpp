@@ -239,7 +239,11 @@ int main()
     assert(driver.initialize(context, 0).code() == StatusCode::busy);
 #endif
     assert(driver.reset());
+#if defined(TEST_DISPLAY)
     assert(!driver.discovered_ && !driver.transport_.common_);
+#else
+    assert(!driver.queue_ && !driver.claimed_ && !driver.transport_.common_);
+#endif
 #elif defined(TEST_NET)
     assert(os::drivers::virtio_net_device().start().code() == StatusCode::unsupported);
     assert(!os::drivers::owner && !os::drivers::transport.common_);

@@ -61,7 +61,12 @@ public:
         {
             return status;
         }
-        discovered_ = claimed_ = true;
+        claimed_ = true;
+        staging_.restart();
+        for (auto& axis : axes_)
+        {
+            axis = {};
+        }
         capabilities_ = used_ = 0;
         if (auto status = vio::negotiate(transport_); !status)
         {
@@ -159,6 +164,7 @@ public:
             return Status::fault("Invalid Virtio input queue");
         }
         loss_.clear(staging_.dropped());
+        loss_pending_ = false;
         return Status::success();
     }
 
@@ -181,6 +187,13 @@ public:
             attach_interrupt();
         }
         const QueueLock::Guard guard(lock_);
+        if (loss_pending_)
+        {
+            loss_pending_ = false;
+            staging_.lose_event(0);
+            report_loss();
+            return 0;
+        }
         usize count = loss_.emit(staging_.dropped(), out);
         os::drivers::input_detail::Staged event{};
         while (count < out.size() && staging_.pop(event))
@@ -237,7 +250,6 @@ public:
         {
             return status;
         }
-        discovered_ = false;
         return {};
     }
 
@@ -342,6 +354,7 @@ private:
         if (before != staging_.dropped())
         {
             loss_.note(before, origin);
+            loss_pending_ = true;
         }
         if (result.moved)
         {
@@ -368,7 +381,7 @@ private:
     display::InputAxis axes_[max_axes]{};
     interrupt::InputIrq irq_{*this, &VirtioInput::serve_interrupt};
     bool interrupt_bound_{false};
-    bool claimed_{false}, discovered_{false};
+    bool claimed_{false}, loss_pending_{};
     bool ready_{false};
 };
 

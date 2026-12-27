@@ -174,10 +174,15 @@ int main()
         device.send(1, 1, 1);
         check_counts(1, 1);
         send_key(device, 0);
-        check_counts(2, 1);
+        check_counts(2, 0);
         send_key(device, 1);
         check_counts(2, 2);
-        CHECK(staging.dropped() == 3);
+        staging.discard();
+        device.send(1, 1, 1);
+        device.send(1, 2, 1);
+        device.send(1, 3, 1);
+        check_counts(3, 0);
+        CHECK(staging.dropped() == 6);
     }
     {
         Device device;

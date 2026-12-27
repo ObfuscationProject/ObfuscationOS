@@ -26,10 +26,13 @@ struct TestInput
         }
     }
 
-    u8 config[136]{};
+    inline static u8 bytes{};
+    alignas(4) u8 config[136]{};
 
     DeviceConfig configuration()
     {
+        config[2] = bytes;
+        config[12] = 100;
         return {reinterpret_cast<uptr>(config), sizeof(config), 0, true};
     }
 
@@ -179,7 +182,16 @@ int main()
     assert(!input.initialize(context, 0) && !input.activate());
     vio::TestInput::stuck = false;
     assert(input.reset() && devices[1].reset() && !charges);
+    for (auto size : {19, 129})
+    {
+        vio::TestInput::bytes = size;
+        assert(!input.initialize(context, 0) && input.reset() && !charges);
+    }
+    vio::TestInput::bytes = 20;
+    assert(input.initialize(context, 0) && input.axis(0).value().maximum == 100 && input.reset());
+    vio::TestInput::bytes = 0;
     assert(input.initialize(context, 0) && input.activate());
+    assert(!input.axis(0));
     display::InputSample records[64]{};
     assert(!input.poll(records) && !interrupt::binding);
     interrupt::refuse_arm = false;
@@ -213,10 +225,11 @@ int main()
         interrupt::fire();
     }
     assert(interrupt::records_added == 261 && interrupt::wakes == 261);
+    assert(!input.poll(records));
     assert(input.poll({records, 1}) == 1 && records[0].origin == display::InputOrigin::interrupt);
     assert(input.poll({records + 1, 4}) == 4);
     assert(
-        records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 257
+        records[0].record.type == OK_INPUT_TYPE_SYN && records[0].record.code == 3 && records[0].record.value == 260
     );
     assert(
         records[1].record.code == 29 && records[2].record.code == 97 && records[3].record.code == 56
@@ -229,7 +242,7 @@ int main()
             && !records[i].record.value
         );
     }
-    assert(input.poll(records) == 3);
+    assert(!input.poll(records));
     assert(!input.poll(records));
     interrupt::busy = true;
     assert(!input.reset() && interrupt::binding && charges && !vio::TestInput::stuck);

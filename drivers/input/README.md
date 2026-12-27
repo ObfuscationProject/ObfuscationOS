@@ -9,8 +9,10 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 
 Virtio discards staged input and a snapshot of device-side completions at
 activation. Exhausting every posted buffer can hide missed releases. The
-driver discards that batch and the backlog and emits SYN_DROPPED followed
-by modifier releases. Staging overflow also invalidates the unread backlog.
+driver discards that batch and the backlog. On exhaustion, invalid events
+or staging overflow, the next poll clears staging, reports loss to the seat
+and returns zero. The following polls deliver SYN_DROPPED and modifier
+releases before fresh input.
 A zero poll confirms an empty backlog and ends the discard of input from
 before the lease. Virtio checks the used ring even with an interrupt pending.
 The PS/2 controller reads up to 128 bytes per interrupt. A poll can read a

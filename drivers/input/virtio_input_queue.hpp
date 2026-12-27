@@ -114,6 +114,12 @@ public:
         tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
     }
 
+    void restart()
+    {
+        discard();
+        retired_ = false;
+    }
+
     void retire()
     {
         lose_event();
@@ -194,6 +200,7 @@ Harvest harvest(
         if (little(element.length) != sizeof(Event) || staging.full())
         {
             staging.lose_event();
+            result.added = 0;
         }
         else
         {
