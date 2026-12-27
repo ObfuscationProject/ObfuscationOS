@@ -68,9 +68,9 @@ int comp_input_method_key(
 );
 /* A key event of the seat (as comp_seat_key gets it) that must wait for keys
  * the engine still has to give back: 1 when kept, for comp_seat_key later. */
-int comp_input_method_hold(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value);
-/* The seat's input was reset: nothing kept is delivered. */
-void comp_input_method_forget(struct comp_server* server);
+int comp_input_method_hold(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value);
+/* Cancel one device, or all held input at a picture change (-1). */
+void comp_input_method_forget(struct comp_server* server, int device);
 /* wl_surface.commit and destruction of a candidate popup's surface. */
 void comp_input_popup_commit(struct comp_surface* surface);
 void comp_input_popup_surface_gone(struct comp_surface* surface);

@@ -66,7 +66,7 @@ static void late_key(struct comp_server* server)
     session.input_method = &method;
     server->shown = &session;
     method.grab_keys[3] = method.owed[3] = 64;
-    comp_input_method_forget(server);
+    comp_input_method_forget(server, -1);
     assert(!method.holding && !method.held_count && !method.owed[3] && !method.grab_keys[3]);
     keyboard_key(client, keyboard, 0, 30, 1);
     method.active = 1;
@@ -85,7 +85,7 @@ static void late_key(struct comp_server* server)
     method.unacknowledged = 1;
     hold_begin(&method);
     hold_timeout(&method);
-    comp_input_method_forget(server);
+    comp_input_method_forget(server, -1);
     method.active = 1;
     keyboard_key(client, keyboard, 0, 30, 1);
     assert(forwarded == 1);
@@ -111,6 +111,26 @@ static void shift(struct comp_server* server, unsigned device, int value)
 {
     comp_seat_input(server, device, COMP_EV_KEY, 42, value, UINT64_MAX);
     sync_report(server, device);
+}
+
+static void held_shift(struct comp_server* server)
+{
+    struct comp_session session = {.server = server};
+    struct comp_input_method method = {.session = &session, .holding = 1};
+    method.hold_timer = wl_event_loop_add_timer(server->loop, hold_timeout, &method);
+    session.input_method = &method;
+    server->shown = &session;
+    shift(server, 0, 1);
+    comp_seat_input(server, 1, COMP_EV_KEY, 29, 1, UINT64_MAX);
+    sync_report(server, 1);
+    assert(method.held_count == 2 && !server->seat.depressed);
+    comp_input_lost(server, 1, 1, 0);
+    assert(!method.holding && server->seat.depressed && !server->seat.owners[29]);
+    shift(server, 0, 0);
+    assert(!server->seat.depressed);
+    sync_report(server, 1);
+    wl_event_source_remove(method.hold_timer);
+    server->shown = NULL;
 }
 
 static void cancelled_drag(struct comp_server* server)
@@ -222,6 +242,7 @@ int main(int argc, char** argv)
     assert(server.lease_presented);
     handover(&server);
     cancelled_drag(&server);
+    held_shift(&server);
     int fds[2];
     assert(!pipe(fds));
     seat.fd = 1;

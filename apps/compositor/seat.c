@@ -409,7 +409,7 @@ void comp_seat_discard_reports(struct comp_server* server)
 void comp_seat_reset_input(struct comp_server* server)
 {
     struct comp_seat* seat = &server->seat;
-    comp_input_method_forget(server);
+    comp_input_method_forget(server, -1);
     for (uint32_t code = 0; code < 8 * sizeof(seat->keys_down); ++code)
     {
         if (seat->keys_down[code / 8] & (1u << (code % 8)))
@@ -464,7 +464,6 @@ void comp_input_lost(struct comp_server* server, unsigned device, uint32_t drive
         /* Leave cancels client repeat without synthesizing a keystroke. */
         struct comp_surface* focus = input->keyboard_focus;
         comp_seat_focus_keyboard(server, NULL);
-        comp_input_method_forget(server);
         for (uint32_t code = 0; code < sizeof(input->owners); ++code)
         {
             uint8_t bit = (uint8_t)(1u << (code % 8));
@@ -476,6 +475,7 @@ void comp_input_lost(struct comp_server* server, unsigned device, uint32_t drive
         }
         update_modifiers(input);
         comp_seat_focus_keyboard(server, focus);
+        comp_input_method_forget(server, (int)device);
     }
 }
 
@@ -532,14 +532,28 @@ static void deliver_key(struct comp_server* server, uint32_t time_ms, uint32_t c
     }
 }
 
-void comp_seat_key(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value)
+/* Merge shared presses and ignore releases with no matching press. */
+static int transition(struct comp_seat* seat, unsigned device, uint32_t code, int32_t value)
+{
+    if (code >= sizeof(seat->owners) || (value != 0 && value != 1))
+    {
+        return 0;
+    }
+    const uint8_t mask = (uint8_t)(1u << device);
+    uint8_t before = seat->owners[code];
+    seat->owners[code] = (uint8_t)(value ? before | mask : before & ~mask);
+    return (before == 0) != (seat->owners[code] == 0);
+}
+
+void comp_seat_key(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat* seat = &server->seat;
     if (value == 2)
     {
         return; /* clients repeat keys themselves (wl_keyboard.repeat_info) */
     }
-    if (comp_input_method_hold(server, time_ms, code, value))
+    /* Ownership and XKB advance together when a held key is consumed. */
+    if (comp_input_method_hold(server, device, time_ms, code, value) || !transition(seat, device, code, value))
     {
         return;
     }
@@ -769,19 +783,6 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
     }
 }
 
-/* Merge shared presses and ignore releases with no matching press. */
-static int transition(struct comp_seat* seat, unsigned device, uint32_t code, int32_t value)
-{
-    if (code >= sizeof(seat->owners) || (value != 0 && value != 1))
-    {
-        return 0;
-    }
-    const uint8_t mask = (uint8_t)(1u << device);
-    uint8_t before = seat->owners[code];
-    seat->owners[code] = (uint8_t)(value ? before | mask : before & ~mask);
-    return (before == 0) != (seat->owners[code] == 0);
-}
-
 /* Apply keys and pointer state only after the whole report survived. */
 static void input_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
 {
@@ -796,10 +797,7 @@ static void input_frame(struct comp_server* server, unsigned device, uint32_t ti
         {
             seat->keyboards_seen |= (uint8_t)(1u << device);
         }
-        if (transition(seat, device, code, value))
-        {
-            comp_seat_key(server, time_ms, code, value);
-        }
+        comp_seat_key(server, device, time_ms, code, value);
     }
     memset(pending, 0, sizeof(*pending));
     if (frame.has_abs[0] || frame.has_abs[1] || frame.dx || frame.dy)

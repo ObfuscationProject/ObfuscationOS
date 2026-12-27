@@ -46,6 +46,7 @@
 
 struct held_key
 {
+    unsigned device;
     uint32_t time_ms, code;
     int32_t value;
 };
@@ -362,7 +363,13 @@ static void hold_end(struct comp_input_method* method)
     wl_event_source_timer_update(method->hold_timer, 0);
     for (unsigned index = 0; index < count; ++index)
     {
-        comp_seat_key(method->session->server, held[index].time_ms, held[index].code, held[index].value);
+        comp_seat_key(
+            method->session->server,
+            held[index].device,
+            held[index].time_ms,
+            held[index].code,
+            held[index].value
+        );
     }
 }
 
@@ -374,7 +381,7 @@ static int hold_timeout(void* data)
     return 0;
 }
 
-int comp_input_method_hold(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value)
+int comp_input_method_hold(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
     if (!method || !method->holding)
@@ -386,11 +393,11 @@ int comp_input_method_hold(struct comp_server* server, uint32_t time_ms, uint32_
         hold_end(method);
         return 0;
     }
-    method->held[method->held_count++] = (struct held_key){time_ms, code, value};
+    method->held[method->held_count++] = (struct held_key){device, time_ms, code, value};
     return 1;
 }
 
-void comp_input_method_forget(struct comp_server* server)
+void comp_input_method_forget(struct comp_server* server, int device)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
     if (method)
@@ -401,7 +408,15 @@ void comp_input_method_forget(struct comp_server* server)
         }
         /* A timeout releases the queue, but the reply can still arrive. */
         method->resetting = method->unacknowledged;
-        method->held_count = 0;
+        unsigned kept = 0;
+        for (unsigned i = 0; device >= 0 && i < method->held_count; ++i)
+        {
+            if (method->held[i].device != (unsigned)device)
+            {
+                method->held[kept++] = method->held[i];
+            }
+        }
+        method->held_count = kept;
         hold_end(method);
         method->sent = 0;
         memset(method->grab_keys, 0, sizeof(method->grab_keys));

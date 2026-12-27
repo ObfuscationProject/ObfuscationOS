@@ -392,7 +392,9 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   empty commit), at most a second (`input_method=late`). The keys it does
   not use come back through its virtual keyboard; no other client may create
   one. When the engine exits, its preedit is withdrawn and the keys go to the
-  application again. Input loss cancels queued keys and outstanding replies.
+  application again. The hold keeps device identity until ownership and XKB
+  advance together. Loss cancels outstanding replies and only the affected
+  keyboard's held transitions. Handover cancels the entire hold.
   While waiting for the deactivation acknowledgement the compositor routes
   fresh keys directly and ignores virtual keys, modifiers and edits.
   An engine that hangs without exiting keeps the keys of
