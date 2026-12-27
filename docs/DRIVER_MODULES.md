@@ -182,7 +182,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   reposted as soon as their events arrive: the interrupt handler moves every
   completed event into a 256-event staging ring and gives the buffer back
   (without a line, poll() does), and seat0's service pass reads the staging
-  ring through poll(). An event that finds the staging ring full is dropped
+  ring through poll(). The driver rechecks completions after enabling
+  notifications. The same device lock excludes the interrupt handler while
+  acquisition discards old completions and staged input. An event that finds the staging ring full is dropped
   and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
   test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration

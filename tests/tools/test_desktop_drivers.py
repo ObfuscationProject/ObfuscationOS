@@ -19,6 +19,9 @@ class DesktopDrivers(unittest.TestCase):
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_input(self):
+        self.run_driver("virtio_input")
+
     def test_gpu(self):
         self.run_driver('virtio_gpu')
 

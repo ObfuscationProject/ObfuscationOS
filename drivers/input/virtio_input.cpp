@@ -15,6 +15,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
 #include "../virtio/transport.hpp"
 #include "virtio_input_queue.hpp"
@@ -121,6 +122,16 @@ public:
         return axes_[code];
     }
 
+    Status activate() override
+    {
+        // Retire both staged and device-side input before the next holder.
+        const QueueLock::Guard guard(lock_);
+        staging_.discard();
+        static_cast<void>(harvest());
+        staging_.discard();
+        return Status::success();
+    }
+
     usize poll(std::span<display::InputRecord> out) override
     {
         if (!ready_)
@@ -130,9 +141,13 @@ public:
         // Without an interrupt line this pass harvests; the first harvest
         // also runs before a line is bound, so a full used ring cannot
         // leave the device without buffers (and so without interrupts).
-        if (!interrupt_bound_ && harvest())
+        if (!interrupt_bound_)
         {
-            static_cast<void>(transport_.acknowledge());
+            const QueueLock::Guard guard(lock_);
+            if (harvest())
+            {
+                static_cast<void>(transport_.acknowledge());
+            }
         }
         if (!interrupt_attempted_ && interrupt::platform_irqs_started())
         {
@@ -205,18 +220,20 @@ private:
             return;
         }
         line_ = line.value();
+        const QueueLock::Guard guard(lock_);
         transport_.enable_interrupts();
         ring_.available.flags = 0;
         vio::barrier();
+        // A completion before the flag cleared may never raise the line.
+        static_cast<void>(harvest());
         interrupt_bound_ = true;
     }
 
-    // The top half: acknowledge, then take every completed event and give
-    // its buffer back. It takes no lock: it is the staging ring's only
-    // producer once the line is bound, and poll() only consumes.
+    // Serialize the bottom half with notification and lease changes.
     static void serve_interrupt(void* context, interrupt::IrqLine)
     {
         auto& device = *static_cast<VirtioInput*>(context);
+        const QueueLock::Guard guard(device.lock_);
         static_cast<void>(device.transport_.acknowledge());
         if (device.ready_)
         {
@@ -248,6 +265,8 @@ private:
         return status;
     }
 
+    using QueueLock = smp::RankedSpinLock<smp::LockRank::device>;
+    QueueLock lock_{};
     vio::Transport transport_{};
     vio::Ring<queue_size>& ring_;
     Event* events_;

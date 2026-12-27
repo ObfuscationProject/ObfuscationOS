@@ -6,8 +6,8 @@
 // The device writes one event per posted buffer and needs a free buffer for
 // each event it reports; without one, QEMU drops the event. The harvester
 // moves every completed event into a staging ring and gives its buffer back
-// to the device at once. With an interrupt line the interrupt handler is the
-// only harvester, so the device's buffers are refilled when the events
+// to the device at once. With an interrupt line the interrupt handler normally
+// harvests, so the device's buffers are refilled when the events
 // arrive, not when seat0 is next serviced; without a line poll() harvests.
 // seat0 consumes the staging ring through poll(). The staging ring has one
 // producer (the harvester) and one consumer (poll), so it needs no lock.
@@ -77,6 +77,12 @@ public:
         }
     }
 
+    // Lease boundary, with the producer excluded.
+    void discard()
+    {
+        tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+    }
+
     // Consumer side (poll).
     [[nodiscard]] bool pop(Staged& out)
     {
@@ -117,7 +123,7 @@ private:
 };
 
 // Moves completed events from the used ring into `staging` and reposts their
-// buffers to the available ring until the used ring is empty. A buffer is
+// buffers to the available ring, up to one ring per lock hold. A buffer is
 // always reposted, so the device never runs out; an event that finds the
 // staging ring full is dropped and counted (seat0 itself drops beyond its
 // own queue). `used` and `available` are the driver's running indices. Returns the
@@ -135,7 +141,7 @@ usize harvest(
 )
 {
     usize moved = 0;
-    for (;;)
+    while (moved < Size)
     {
         barrier();
         if (little(*reinterpret_cast<volatile u16*>(&ring.used.index)) == used)
