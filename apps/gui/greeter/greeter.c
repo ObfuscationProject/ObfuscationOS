@@ -50,6 +50,7 @@ static void enter(gr_app* app, enum gr_mode mode, enum gr_message message)
 static void ask(gr_app* app, enum sc_request request)
 {
     app->wanted = (int)request;
+    app->retry = 0;
 }
 
 static void check(gr_app* app, enum sc_request request)
@@ -115,6 +116,7 @@ static void failed(gr_app* app, enum gr_message message)
         /* Shown, and asked again by the next gr_tick. */
         app->message = GR_NO_SERVICE;
         app->mode = GR_STARTING;
+        app->retry = 1;
         layout(app);
         return;
     }
@@ -283,7 +285,8 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds)
         app->elapsed = busy_seconds;
         changed = 1;
     }
-    if (app->mode == GR_STARTING && app->message == GR_NO_SERVICE && app->wanted < 0)
+    /* Never over a request that is on its way: its answer may take longer than a tick. */
+    if (app->mode == GR_STARTING && app->retry && app->wanted < 0)
     {
         ask(app, SC_STATE);
     }

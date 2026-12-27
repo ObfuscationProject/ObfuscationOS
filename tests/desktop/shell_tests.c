@@ -294,6 +294,19 @@ static void test_greeter(const gui_font_data* fonts)
     gr_tick(&app, &now, 0);
     CHECK(asks(&app, SC_STATE, &call));
     gr_sent(&app, 0);
+    /* Answers slower than the clock's tick: neither question is asked over itself. */
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 STATE accounts=ready greeter=1 active=0");
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_sent(&app, 0);
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 ERROR code=state");
+    CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_STATE, &call));
+    gr_sent(&app, 0);
 
     /* The first account. */
     reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
