@@ -51,9 +51,12 @@ typedef struct editor
     editor_io io;
     editor_request request, queued;
     int pending, edited_during_load, saving_at, queued_at, quit_after_save;
+    struct editor_input *first_input, *last_input, *save_after;
+    size_t input_bytes;
+    int save_on_open;
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
-    char path[512], open_armed[512];
+    char path[512], open_armed[512], path_before[512];
     char* data;
     size_t length, capacity, caret;
     size_t mark; /* the selection's other end, when `marked` */

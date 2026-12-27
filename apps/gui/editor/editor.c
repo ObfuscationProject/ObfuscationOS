@@ -541,10 +541,70 @@ void editor_redo(editor* ed)
     after_change(ed);
 }
 
+/* Before the first load even End and Delete need the missing document. */
+struct editor_input
+{
+    struct editor_input* next;
+    gui_key key;
+    gui_text_edit edit;
+    int paste;
+    char bytes[];
+};
+
+static int opening_first(const editor* ed)
+{
+    return ed->pending && !ed->path[0];
+}
+
+static void hold_input(editor* ed, const gui_key* key, const gui_text_edit* edit, int paste)
+{
+    size_t length = edit ? edit->commit_length : 0;
+    size_t size = sizeof(struct editor_input) + length + 1;
+    struct editor_input* input =
+        length <= EDITOR_MAX_DOCUMENT && size <= EDITOR_MAX_HISTORY - ed->input_bytes ? calloc(1, size) : NULL;
+    if (!input)
+    {
+        set_message(ed, gui_text("Cannot buffer input while opening", "打开时无法缓存输入"));
+        update_status(ed);
+        return;
+    }
+    ed->input_bytes += size;
+    if (key)
+    {
+        input->key = *key;
+    }
+    if (edit)
+    {
+        input->edit = *edit;
+        if (length)
+        {
+            memcpy(input->bytes, edit->commit, length);
+        }
+        input->edit.commit = input->bytes;
+        input->edit.preedit = NULL; /* the widget already holds the preedit */
+        input->paste = paste;
+    }
+    if (ed->last_input)
+    {
+        ed->last_input->next = input;
+    }
+    else
+    {
+        ed->first_input = input;
+    }
+    ed->last_input = input;
+    ed->quit_armed = 0;
+}
+
 static void text_paste(gui_widget* scroll, const char* text, size_t length, void* user)
 {
     (void)scroll;
     editor* ed = user;
+    if (opening_first(ed))
+    {
+        hold_input(ed, NULL, &(gui_text_edit){.commit = text, .commit_length = length}, 1);
+        return;
+    }
     size_t used;
     char* clean = gui_clean_text(text, length, 0, &used);
     if (!clean)
@@ -577,6 +637,11 @@ static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
 {
     (void)scroll;
     editor* ed = user;
+    if (opening_first(ed))
+    {
+        hold_input(ed, NULL, edit, 0);
+        return;
+    }
     if (edit->before || edit->after)
     {
         size_t from = edit->before < ed->caret ? ed->caret - edit->before : 0;
@@ -674,6 +739,11 @@ static int text_key(gui_widget* scroll, const gui_key* key, void* user)
 {
     editor* ed = user;
     int command = gui_edit_command(key);
+    if (opening_first(ed) && command != GUI_EDIT_PASTE)
+    {
+        hold_input(ed, key, NULL, 0);
+        return 1;
+    }
     size_t old_caret = ed->caret, old_length = ed->length;
     if (command)
     {
@@ -847,6 +917,49 @@ static void run_file(void* data)
 }
 
 static void start_save(editor* ed);
+static void queue_save(editor* ed);
+
+static void apply_input(editor* ed)
+{
+    if (ed->save_on_open && !ed->save_after && ed->path[0])
+    {
+        queue_save(ed);
+    }
+    while (ed->first_input)
+    {
+        struct editor_input* input = ed->first_input;
+        ed->first_input = input->next;
+        if (input->paste)
+        {
+            text_paste(ed->text, input->bytes, input->edit.commit_length, ed);
+        }
+        else if (input->edit.commit)
+        {
+            text_edit(ed->text, &input->edit, ed);
+        }
+        else if (text_key(ed->text, &input->key, ed) < 0)
+        {
+            set_message(ed, gui_text("Copy failed", "复制失败"));
+            update_status(ed);
+        }
+        if (ed->save_after == input)
+        {
+            ed->save_after = NULL;
+            if (ed->path[0])
+            {
+                queue_save(ed);
+            }
+        }
+        free(input);
+    }
+    ed->last_input = ed->save_after = NULL;
+    ed->input_bytes = 0;
+    ed->save_on_open = 0;
+    if (ed->queued.save)
+    {
+        start_save(ed);
+    }
+}
 
 static void loaded(void* context, int start_error)
 {
@@ -894,7 +1007,8 @@ static void loaded(void* context, int start_error)
             error = ENOMEM;
         }
     }
-    if (!error && gui_set_text(ed->path_entry, copy))
+    int keep_path = strcmp(ed->path_before, ed->path_entry->text);
+    if (!error && !keep_path && gui_set_text(ed->path_entry, copy))
     {
         error = ENOMEM;
     }
@@ -903,8 +1017,13 @@ static void loaded(void* context, int start_error)
         free(data);
         if (!ed->path[0])
         {
-            gui_set_text(ed->path_entry, copy);
-            ed->text->disabled = 1;
+            if (!keep_path)
+            {
+                gui_set_text(ed->path_entry, copy);
+            }
+            ed->quit_after_save = 0;
+            apply_input(ed);
+            ed->text->disabled = !ed->dirty;
             gui_focus(&ed->ui, ed->path_entry);
         }
         snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error);
@@ -912,11 +1031,17 @@ static void loaded(void* context, int start_error)
         update_status(ed);
         return;
     }
+    if (ed->path[0])
+    {
+        ed->ui.paste_target = -1;
+        gui_ui_text_reset(&ed->ui);
+    }
     strcpy(ed->path, copy);
-    ed->path_entry->caret = ed->path_entry->length;
+    if (!keep_path)
+    {
+        ed->path_entry->caret = ed->path_entry->length;
+    }
     ed->text->disabled = 0;
-    ed->ui.paste_target = -1;
-    gui_ui_text_reset(&ed->ui);
     free(ed->data);
     ed->data = data;
     ed->length = length;
@@ -937,7 +1062,11 @@ static void loaded(void* context, int start_error)
     update_status(ed);
     ed->text->offset = 0;
     keep_caret_visible(ed);
-    gui_focus(&ed->ui, ed->text);
+    if (!keep_path)
+    {
+        gui_focus(&ed->ui, ed->text);
+    }
+    apply_input(ed);
 }
 
 void editor_open(editor* ed, const char* path)
@@ -962,14 +1091,15 @@ void editor_open(editor* ed, const char* path)
 
     ed->request = (editor_request){0};
     strcpy(ed->request.path, path);
+    snprintf(ed->path_before, sizeof(ed->path_before), "%s", ed->path_entry->text);
     ed->pending = 1;
     ed->edited_during_load = 0;
     if (ed->io.queue.submit)
     {
         if (!ed->path[0])
         {
-            ed->text->disabled = 1;
-            gui_focus(&ed->ui, ed->path_entry);
+            ed->text->disabled = 0;
+            gui_focus(&ed->ui, ed->text);
         }
         set_message(ed, gui_text("Opening...", "正在打开…"));
         update_status(ed);
@@ -1044,14 +1174,8 @@ static void start_save(editor* ed)
     gui_io_submit(queue, (gui_io_work){run_file, saved, ed});
 }
 
-void editor_save(editor* ed)
+static void queue_save(editor* ed)
 {
-    if (!ed->path[0])
-    {
-        set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
-        update_status(ed);
-        return;
-    }
     /* Coalesce requests at the keystroke, never at completion. */
     free(ed->queued.data);
     ed->queued = (editor_request){.save = 1, .length = ed->length, .data = copy_bytes(ed->data, ed->length)};
@@ -1063,6 +1187,23 @@ void editor_save(editor* ed)
         set_message(ed, gui_text("Saving...", "正在保存…"));
         update_status(ed);
     }
+}
+
+void editor_save(editor* ed)
+{
+    if (opening_first(ed))
+    {
+        ed->save_on_open = 1;
+        ed->save_after = ed->last_input;
+        return;
+    }
+    if (!ed->path[0])
+    {
+        set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
+        update_status(ed);
+        return;
+    }
+    queue_save(ed);
     if (!ed->pending)
     {
         start_save(ed);
@@ -1071,7 +1212,7 @@ void editor_save(editor* ed)
 
 static void confirm_quit(editor* ed)
 {
-    if (!ed->dirty || ed->quit_armed)
+    if ((!ed->dirty && !ed->first_input) || ed->quit_armed)
     {
         ed->quit = 1;
         return;
@@ -1083,7 +1224,7 @@ static void confirm_quit(editor* ed)
 
 int editor_saving(const editor* ed)
 {
-    return (ed->pending && ed->request.save) || ed->queued.save;
+    return (ed->pending && ed->request.save) || ed->queued.save || ed->save_on_open;
 }
 
 void editor_request_quit(editor* ed)
@@ -1181,6 +1322,12 @@ void editor_free(editor* ed)
     free(ed->changes);
     ed->changes = NULL;
     free(ed->queued.data);
+    while (ed->first_input)
+    {
+        struct editor_input* input = ed->first_input;
+        ed->first_input = input->next;
+        free(input);
+    }
     free(ed->data);
     ed->data = NULL;
 }

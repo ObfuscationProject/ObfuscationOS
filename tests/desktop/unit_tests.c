@@ -1707,6 +1707,54 @@ static void test_foreground(gui_fontset* fonts)
     files_free(&files);
 }
 
+static void test_input_during_open(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+    gui_io_work work = {0};
+    editor_io io =
+        {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "xy");
+    editor_press(&ed, 107, 0);
+    gui_text_edit edit = {.commit = "!", .commit_length = 1, .preedit = ""};
+    editor_text_edit(&ed, &edit);
+    ctrl(&ed, 31);
+    type(&ed, "z");
+    editor_request_quit(&ed);
+    CHECK(!ed.quit);
+    complete_work(&work);
+    CHECK(ed.dirty && !strcmp(ed.data, "xyold!z") && !strcmp(ed.path_entry->text, "note"));
+    CHECK(work.run);
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(!ed.quit && fs.length == 6 && !memcmp(fs.data, "xyold!", 6));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !strcmp(ed.data, "xyold!"));
+    editor_open(&ed, "other");
+    ctrl(&ed, 24);
+    ctrl(&ed, 30);
+    type(&ed, "next");
+    if (work.run)
+    {
+        complete_work(&work);
+    }
+    CHECK(!strcmp(ed.path, "other") && !strcmp(ed.path_entry->text, "next") && gui_focused(&ed.ui) == ed.path_entry);
+    editor_free(&ed);
+
+    fs.fail_load = EIO;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "keep");
+    ctrl(&ed, 31);
+    complete_work(&work);
+    CHECK(!work.run && !ed.path[0] && !strcmp(ed.data, "keep") && ed.dirty && strstr(ed.message, "Open failed"));
+    editor_free(&ed);
+}
+
 static void test_queued_save(gui_fontset* fonts)
 {
     gui_io_work work = {0};
@@ -2934,6 +2982,7 @@ int main(int argc, char** argv)
     test_close_during_write(ui);
     test_save_model(ui);
     test_queued_save(ui);
+    test_input_during_open(ui);
     test_foreground(ui);
     test_missing_log(ui);
     test_tasks_text();

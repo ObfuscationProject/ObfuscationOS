@@ -228,8 +228,13 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
 - load: a regular file through exactly 1 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
-  its save path, selection and history. An initial failure leaves Save
-  unavailable until a document opens. With unsaved changes, repeat Open
+  its save path, selection and history. The first open buffers document
+  keys, pastes and input method edits in order, including where the last
+  save was requested. The buffer has a 4 MiB budget and reports overflow.
+  If the open fails, typed text remains available to copy and Save stays
+  unavailable until a document opens. Edits to the path field survive
+  completion without changing the document's save path.
+  With unsaved changes, repeat Open
   or Reload for the same path to discard them. Editing cancels confirmation
   and prevents a pending load from replacing the changed document.
 - Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
