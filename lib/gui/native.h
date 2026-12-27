@@ -90,12 +90,11 @@ static inline void gui_native_configure(struct gui_native* client, int width, in
 {
     if (client->serial != serial || client->width != width || client->height != height)
     {
-        client->failures = 0;
+        client->failures = client->retry_ms = 0;
     }
     client->serial = serial;
     if (client->width != width || client->height != height)
     {
-        client->retry_ms = 0;
         client->width = width;
         client->height = height;
         client->pending.count = 0;

@@ -399,7 +399,10 @@ static int request(unsigned long command, void* data)
     {
         struct ok_window_buffer* r = data;
         struct surface* s = lookup(r->window);
-        assert(s && !s->dismissed && r->size == sizeof(*r) && r->width == s->width && r->height == s->height);
+        assert(
+            s && !s->configure && !s->dismissed && r->size == sizeof(*r) && r->width == s->width
+            && r->height == s->height
+        );
         if (editor && s != surfaces && repaint_step == 1)
         {
             ++refused;
@@ -407,7 +410,7 @@ static int request(unsigned long command, void* data)
             return -1;
         }
         assert(
-            !r->flags
+            r->flags == (layers && owner(s)->essential ? OK_WINDOW_BUFFER_SERVICE : 0)
             && r->format
                    == ((layers ? owner(s)->transparent : s != surfaces) ? OK_WINDOW_FORMAT_ARGB8888
                                                                         : OK_WINDOW_FORMAT_XRGB8888)
@@ -434,7 +437,7 @@ static int request(unsigned long command, void* data)
             struct surface* popup = lookup(r->window);
             ++popup->serial;
             popup->configure = 1;
-            errno = EINVAL;
+            errno = EAGAIN;
             return -1;
         }
         if (editor && r->window != 1 && repaint_step == 5)
@@ -486,6 +489,12 @@ int __wrap_ioctl(int fd, unsigned long command, ...)
     if (fd != REPAINT_FD)
     {
         result = command == TIOCSCTTY ? __real_ioctl(fd, command, 0) : __real_ioctl(fd, command, va_arg(args, void*));
+    }
+    else if (command == OK_WINDOW_IOC_DESTROY_BUFFER)
+    {
+        struct buffer* b = buffer_of(va_arg(args, unsigned long));
+        assert(b && !b->busy);
+        b->id = 0;
     }
     else if (command == OK_WINDOW_IOC_DESTROY_WINDOW)
     {
@@ -569,7 +578,7 @@ static void input(void)
         switch (repaint_step)
         {
             case 2:
-                assert(refused == 1 && !ui->menu_popup && ui->menu_open >= 0);
+                assert(refused == GUI_PRESSURE_LIMIT && !ui->menu_popup && ui->menu_open >= 0);
                 break;
             case 4:
                 assert(s != surfaces && ui->menu_popup);
@@ -689,11 +698,10 @@ static void input(void)
 int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     assert(root && count && fds[0].fd == REPAINT_FD);
-    if (editor && repaint_step == 3 && root->menu && root->menu->stale)
+    if (editor && repaint_step == 1 && root->inline_menu && root->popups)
     {
-        assert(!timeout && lookup(root->menu->client.window)->configure);
-        fds[0].revents = POLLIN;
-        return 1;
+        assert(!timeout);
+        return 0;
     }
     for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
     {
@@ -717,6 +725,18 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FRAME, s->id, 0, 0, 0, 0);
             s->frame = 0;
         }
+    }
+    if (editor && repaint_step == 1 && root->menu && root->menu->client.retry_ms)
+    {
+        assert(timeout > 0);
+        ticks += timeout;
+        fds[0].revents = head < tail ? POLLIN : 0;
+        return !!fds[0].revents;
+    }
+    if (editor && root->menu && lookup(root->menu->client.window)->configure)
+    {
+        fds[0].revents = POLLIN;
+        return 1;
     }
     if (repaint_step >= repaint_steps())
     {

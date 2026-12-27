@@ -615,7 +615,7 @@ static int timeout(gui_window* window)
 {
     for (gui_window* popup = window->popups; popup; popup = popup->sibling)
     {
-        if (popup->dismiss_pending)
+        if (popup->closing || popup->dismiss_pending)
         {
             return 0;
         }
