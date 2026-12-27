@@ -118,4 +118,17 @@ int main()
     vio::TestInput::send(72);
     interrupt::handler(interrupt::device, {});
     assert(input.poll(records) == 1 && records[0].code == 72);
+
+    for (unsigned n = 0; n < 260; ++n)
+    {
+        vio::TestInput::send(30);
+        interrupt::handler(interrupt::device, {});
+    }
+    for (unsigned n = 0; n < 4; ++n)
+    {
+        assert(input.poll(records) == 64 && records[63].code == 30);
+    }
+    assert(input.poll(records) == 1);
+    assert(records[0].type == OK_INPUT_TYPE_SYN && records[0].code == 3 && records[0].value == 4);
+    assert(!input.poll(records));
 }

@@ -5,7 +5,7 @@ kernel's input UAPI (`ok/uapi/input.h`, `/dev/input/eventN`, read by the seat
 lease holder). Each implements the kernel's `ok::display::InputDevice`
 (`ok/display/device.hpp`) and publishes it with `ModuleDeviceClass::input` and
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
-(64 events, drops counted) when seat0 reads it.
+(512 events, drops counted) when seat0 reads it.
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |

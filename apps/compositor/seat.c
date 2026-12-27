@@ -410,6 +410,23 @@ void comp_seat_reset_input(struct comp_server* server)
     memset(seat->pending, 0, sizeof(seat->pending));
 }
 
+void comp_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat)
+{
+    comp_log(
+        "OK_COMPOSITOR input=loss device=%s driver_dropped=%u seat_dropped=%u\n",
+        server->device_names[device],
+        driver,
+        seat
+    );
+    /* Leave and re-enter with no keys held, including at the client. */
+    struct comp_surface* focus = server->seat.keyboard_focus;
+    comp_seat_focus_keyboard(server, NULL);
+    comp_seat_release_pointer(server);
+    comp_seat_reset_input(server);
+    comp_window_grab_end(server, comp_now_ms());
+    comp_seat_focus_keyboard(server, focus);
+}
+
 void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* surface)
 {
     struct comp_seat* seat = &server->seat;

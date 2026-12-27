@@ -21,6 +21,7 @@
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
+#include "loss.h"
 
 namespace
 {
@@ -139,6 +140,7 @@ struct Ring
     static constexpr usize capacity = 64;
     display::InputRecord records[capacity]{};
     usize head{0}, count{0};
+    u32 dropped{0}, reported{0};
 
     void push(display::InputRecord record)
     {
@@ -146,6 +148,7 @@ struct Ring
         {
             head = (head + 1) % capacity;
             --count;
+            ++dropped;
         }
         records[(head + count++) % capacity] = record;
     }
@@ -153,6 +156,11 @@ struct Ring
     usize pop(std::span<display::InputRecord> out)
     {
         usize moved = 0;
+        if (!out.empty() && reported != dropped)
+        {
+            reported = dropped;
+            out[moved++] = {OK_INPUT_TYPE_SYN, OS_INPUT_SYN_DROPPED, static_cast<i32>(reported)};
+        }
         while (moved < out.size() && count)
         {
             out[moved++] = records[head];
@@ -165,6 +173,7 @@ struct Ring
     void clear()
     {
         head = count = 0;
+        reported = dropped;
     }
 };
 

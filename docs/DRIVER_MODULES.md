@@ -186,38 +186,31 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   (without a line, poll() does), and seat0's service pass reads the staging
   ring through poll(). The driver rechecks completions after enabling
   notifications. The same device lock excludes the interrupt handler while
-  acquisition discards old completions and staged input. An event that finds the staging ring full is dropped
-  and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
+  acquisition discards old completions and staged input. An event that finds
+  the staging ring full is dropped and counted; the buffer is still reposted (`virtio_input_queue.hpp`, hosted
   test `tests/drivers/virtio_input_queue_tests.cpp`). A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration
   space (`VIRTIO_INPUT_CFG_ABS_INFO`), which user space reads with
   `OK_INPUT_IOC_GET_AXIS`.
 
   `scripts/test_input_burst.py` (guest) sends 100 key events to a seat0
-  client that spins between reads (`seatprobe --input-burst`). On x86_64 the
-  events lost in such bursts, and in WT3.3's desktop gate, are dropped by the
-  kernel, not by the device: the seat0 input queue holds 64 records
-  (`ok::display::input_queue_capacity`, ObfuscationKernel
-  `include/ok/display/seat.hpp:29`) and its service pass (`drain`, same file)
-  pulls up to 256 records from the driver per pass, dropping the oldest when
-  the queue is full (the device's `dropped` counter). Every key event is two
-  records (the key and its SYN), so a 100-key burst needs 200. With the
-  kernel's 64 records the burst loses 31-68 events with or without this
-  driver change (received plus kernel-dropped records always account for all
-  100); with a throwaway kernel whose queue holds 512 records it arrives
-  complete and in order with the old and the new driver alike. The driver
-  change keeps the device fed when seat0 is serviced late; the queue size is
-  a kernel change (an exported header): ObfuscationKernel
-  `fix/seat-input-queue` (module ABI 93) holds 512 records, and with
-  it the burst arrives complete and in order on all ten profiles, also when
-  the client reads 512 records at a time
-  (`docs/qualification/VIRTIO_INPUT_QUEUE.md`, round 2).
+  client that spins between reads (`seatprobe --input-burst`). The current
+  seat queue holds 512 records per device, enough for 100 keys with their
+  SYN reports. See `docs/qualification/VIRTIO_INPUT_QUEUE.md` for the earlier
+  64-record queue and the ten-profile burst results.
 - `ps2`: the i8042 keyboard (scan code set 1 to evdev codes) and mouse
   (standard three-byte packets set up on activation: REL_X, REL_Y, three
   buttons) as `ps2-keyboard0` and `ps2-mouse0`. On the PC the kernel lends
   the controller only while a lease holder reads input
   (`ok::display::lend_rescue_input`) and sets its own mouse up again when it
   comes back; Malta's i8042 is not used by the kernel.
+
+  Both PS/2 and virtio-input report staging loss in the input stream as
+  SYN_DROPPED (type 0, code 3). Its value is the cumulative driver drop
+  count for the device. PS/2 reports before the retained suffix and virtio
+  after the retained prefix. The burst probe reports the last observed
+  `driver_dropped` alongside seat0's `dropped`. A seat overflow can itself
+  discard a marker. Neither counter measures events lost inside hardware.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes

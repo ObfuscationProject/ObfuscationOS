@@ -9,7 +9,7 @@ and reads key events from the keyboards, R records per read, spinning U
 microseconds of CPU after each read, as a client busy rendering would. The
 harness then sends N key events (presses and releases of letters, one QMP
 input-send-event each, as fast as QMP takes them) to the seat keyboard. The
-client must report all N in the order sent, and the kernel's drop counter of
+client must report all N in the order sent, and both reported drop counters of
 the device must be 0. The client also reports the most records one read
 returned (`max_read`); with a large R and a long spin the reads that drain a
 burst return more records than the kernel copies out in one chunk (64), so
@@ -109,25 +109,25 @@ def main() -> int:
             until(lambda: re.search(rb"OK_INPUT_BURST keys=\d+ [^\n]*elapsed_ms=\d+ max_read=\d+\r?\n",
                                     client_view(bytes(serial[start:]))) is not None, "the burst report")
             text = client_view(bytes(serial[start:])).decode(errors="replace")
-            report = re.search(r"OK_INPUT_BURST keys=(\d+) device=(\S+) sequence=(\S+) dropped=(\d+) queued=(\d+) "
+            report = re.search(r"OK_INPUT_BURST keys=(\d+) device=(\S+) sequence=(\S+) dropped=(\d+) driver_dropped=(\d+) queued=(\d+) "
                                r"elapsed_ms=(\d+) max_read=(\d+)", text)
             got = [] if report.group(3) == "-" else \
                 [tuple(int(part) for part in item.split(":")) for item in report.group(3).split(",")]
             result["report"] = {"keys": int(report.group(1)), "device": report.group(2), "dropped": int(report.group(4)),
-                                "queued": int(report.group(5)), "elapsed_ms": int(report.group(6)),
-                                "max_read": int(report.group(7))}
+                                "driver_dropped": int(report.group(5)), "queued": int(report.group(6)), "elapsed_ms": int(report.group(7)),
+                                "max_read": int(report.group(8))}
             missing = len(want) - len(got)
             result["received"] = len(got)
-            if got != want[:len(got)] or missing or int(report.group(4)):
+            if got != want[:len(got)] or missing or int(report.group(4)) or int(report.group(5)):
                 first = next((i for i, (a, b) in enumerate(zip(got, want)) if a != b), len(got))
                 result["first_difference"] = first
                 raise RuntimeError(f"{len(got)} of {len(want)} key events in order up to {first}, "
-                                   f"kernel dropped {report.group(4)}")
+                                   f"kernel dropped {report.group(4)}, driver dropped {report.group(5)}")
             until(lambda: b"OK_SEAT_CLIENT release=pass" in serial[start:], "the lease release")
             result["status"] = "passed"
             print(f"PASS scope=hardware arch={args.arch} burst={args.events} received={len(got)} in_order=yes "
-                  f"device={report.group(2)} dropped=0 busy_us={args.busy_us} read_events={args.read_events} "
-                  f"max_read={report.group(7)} send_s={result['send_seconds']}",
+                  f"device={report.group(2)} dropped=0 driver_dropped=0 busy_us={args.busy_us} read_events={args.read_events} "
+                  f"max_read={report.group(8)} send_s={result['send_seconds']}",
                   flush=True)
             return 0
         except BaseException as error:

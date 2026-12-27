@@ -28,6 +28,13 @@ Increments:
    OKCOMP1 control socket, the seatd client, `ok_shell_v1`, minimize and
    maximize, resizing from every edge, and frames in the desktop's theme.
 
+## Input dispatch
+
+Each level-triggered input callback reads at most four batches of 16 events.
+A readable descriptor returns on the next loop pass. A driver SYN_DROPPED
+marker or a change in the seat drop count resets held keys, pointer frames
+and grabs, renews focus and logs both counts for the device.
+
 ## Processes
 
 ```

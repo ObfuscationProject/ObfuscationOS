@@ -19,6 +19,17 @@ class DesktopDrivers(unittest.TestCase):
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_ps2(self):
+        self.run_driver("ps2_queue")
+
+    def test_dispatch(self):
+        sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "dispatch"
+            subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", sdk / "include",
+                            ROOT / "tests/compositor/input_dispatch_tests.c", "-o", binary], check=True)
+            subprocess.run([binary], check=True, timeout=10)
+
     def test_input(self):
         self.run_driver("virtio_input")
 

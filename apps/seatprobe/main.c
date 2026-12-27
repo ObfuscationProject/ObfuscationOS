@@ -36,11 +36,12 @@
  * counter and the most records one read returned, then releases the lease.
  * Each read asks for --input-read-events=R records (1-512, default 16):
  *   OK_INPUT_BURST ready devices=N
- *   OK_INPUT_BURST keys=N device=NAME sequence=CODE:VALUE,... dropped=D queued=Q elapsed_ms=T max_read=M
+ *   OK_INPUT_BURST keys=N device=NAME sequence=... dropped=D driver_dropped=L queued=Q elapsed_ms=T max_read=M
  *   OK_SEAT_CLIENT revoked=pass event=lease_revoked present_refused=pass   (or release=pass)
  */
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../../drivers/input/loss.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -518,6 +519,7 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
     static char sequence[8192];
     size_t used = 0;
     int keys = 0, source = -1;
+    uint32_t lost[MAX_INPUTS] = {0};
     long max_read = 0;
     static struct ok_input_event events[BURST_READ_MAX];
     struct timespec start;
@@ -555,6 +557,10 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
             }
             for (ssize_t item = 0; item < got / (ssize_t)sizeof(events[0]); ++item)
             {
+                if (events[item].type == OK_INPUT_TYPE_SYN && events[item].code == OS_INPUT_SYN_DROPPED)
+                {
+                    lost[map[at]] = (uint32_t)events[item].value;
+                }
                 if (events[item].type != OK_INPUT_TYPE_KEY)
                 {
                     continue;
@@ -594,11 +600,13 @@ static int input_burst(int wanted, long busy_us, long wait_ms, int read_events)
         return fail("burst-info");
     }
     printf(
-        "OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u queued=%u elapsed_ms=%ld max_read=%ld\n",
+        "OK_INPUT_BURST keys=%d device=%s sequence=%s dropped=%u driver_dropped=%u queued=%u elapsed_ms=%ld "
+        "max_read=%ld\n",
         keys,
         source >= 0 ? info.name : "-",
         used ? sequence : "-",
         (unsigned)info.dropped,
+        source >= 0 ? (unsigned)lost[source] : 0,
         (unsigned)info.queued,
         elapsed_ms(&start),
         max_read

@@ -9,8 +9,8 @@
 // to the device at once. With an interrupt line the interrupt handler normally
 // harvests, so the device's buffers are refilled when the events
 // arrive, not when seat0 is next serviced; without a line poll() harvests.
-// seat0 consumes the staging ring through poll(). The staging ring has one
-// producer (the harvester) and one consumer (poll), so it needs no lock.
+// seat0 consumes the staging ring through poll(). Normal traffic has one
+// producer and one consumer. Inserting a loss marker excludes the harvester.
 
 #include <ok/core/types.hpp>
 
