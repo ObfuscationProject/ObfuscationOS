@@ -197,7 +197,8 @@ the `direct-child-v1` event profile; other graphs use `dependency-graph-v1`.
 The shared graph admits `simple`, `notify` and `oneshot` services. A notify
 service writes one `R` byte to `OK_SERVICE_READY_FD`; a oneshot becomes ready
 only after a successful exit. While registered and waiting for a seat grant,
-the compositor sends periodic `W` bytes to renew its startup deadline. Only
+including under a rescue hold before its first frame, the compositor renews
+its startup deadline with `W` every five seconds and on grant retirement. Only
 `R` after a completed presentation releases its dependents. Losing a
 dependency retires the affected generation with native TERM, then KILL if
 its deadline expires, and waits for reap before replacement. The same

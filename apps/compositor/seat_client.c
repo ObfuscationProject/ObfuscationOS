@@ -30,6 +30,7 @@
 #include <string.h>
 
 #define RECONNECT_MS 500
+#define WAIT_MS 5000
 
 /* Around the lease */
 
@@ -116,9 +117,14 @@ static int say(struct comp_server* server, const struct sp_message* message)
 static void report_revoked(struct comp_server* server)
 {
     struct sp_message report = {.kind = SP_REVOKED, .grant = seat.grant};
-    if (seat.fd >= 0 && seat.grant)
+    if (seat.fd < 0 || !seat.grant || say(server, &report))
     {
-        say(server, &report);
+        return;
+    }
+    if (server->ready_fd >= 0)
+    {
+        /* The grant can stay outstanding throughout a rescue hold. */
+        wl_event_source_timer_update(seat.waiting, WAIT_MS);
     }
 }
 
@@ -174,14 +180,14 @@ void comp_seat_client_revoked(struct comp_server* server)
 static int waiting_for_grant(void* data)
 {
     struct comp_server* server = data;
-    if (server->ready_fd >= 0 && seat.fd >= 0 && !seat.grant)
+    if (server->ready_fd >= 0 && seat.fd >= 0 && !server->lease_held)
     {
         if (write(server->ready_fd, "W", 1) != 1)
         {
             server->quit = 1;
             return 0;
         }
-        wl_event_source_timer_update(seat.waiting, 5000);
+        wl_event_source_timer_update(seat.waiting, WAIT_MS);
     }
     return 0;
 }
@@ -191,7 +197,7 @@ static void handle(struct comp_server* server, const struct sp_message* message)
     switch (message->kind)
     {
         case SP_OPENED:
-            wl_event_source_timer_update(seat.waiting, 5000);
+            wl_event_source_timer_update(seat.waiting, WAIT_MS);
             comp_log("OK_COMPOSITOR seatd=opened id=%llu\n", (unsigned long long)message->id);
             return;
         case SP_ENABLE:
@@ -219,7 +225,8 @@ static void handle(struct comp_server* server, const struct sp_message* message)
             struct sp_message acknowledge = {.kind = SP_DISABLED, .grant = message->grant};
             if (!say(server, &acknowledge))
             {
-                wl_event_source_timer_update(seat.waiting, 5000);
+                /* Short retries can keep cancelling the five-second timer. */
+                waiting_for_grant(server);
             }
             return;
         }

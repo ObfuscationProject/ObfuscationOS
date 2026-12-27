@@ -136,7 +136,9 @@ typed into the greeter never is).
   The nodes leave the event loop with the lease (they poll as errors without
   it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.
   Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,
-  reports `REVOKED grant=G` even before the first frame and leaves the seat free;
+  reports `REVOKED grant=G` even before the first frame and leaves the seat free.
+  Before readiness it sends PID1 `W` every 5 s while waiting under the hold
+  and on retirement of a grant. Only a completed frame permits `R`.
   `seatctl revoke` and then `seatctl switch ID` give it the seat again.
 - `shell.c`: `ok_shell_v1`. `window.c` keeps toplevels inside the exclusive
   zones: new ones open centred there, maximized ones fill the area and follow

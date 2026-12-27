@@ -108,6 +108,16 @@ static ssize_t capture(int fd, const void* bytes, size_t size, int flags)
     return (ssize_t)size;
 }
 
+static unsigned heartbeats;
+
+static ssize_t notify(int fd, const void* bytes, size_t size)
+{
+    assert(fd == 11 && size == 1 && *(const char*)bytes == 'W');
+    ++heartbeats;
+    return 1;
+}
+
+#define write notify
 #define ioctl device_ioctl
 #define send capture
 #define close(fd) ((void)(fd))
@@ -177,8 +187,44 @@ static void retirement(int error)
     assert(b.hold == (error == EACCES) && b.active == (b.hold ? -1 : first));
 }
 
+static void suspended_startup(void)
+{
+    opened();
+    server.ready_fd = 11;
+    heartbeats = 0;
+    handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 1});
+    assert(server.lease_held && !waiting.delay && !count);
+    seat0.revoked = 1;
+    comp_seat_client_revoked(&server);
+    assert(count == 1 && reports[0].kind == SP_REVOKED && !server.lease_held && !server.quit);
+    /* Outwait PID1's startup interval without retiring the grant. */
+    for (unsigned i = 0; i < 8; ++i)
+    {
+        assert(waiting.delay == 5000);
+        waiting.delay = 0;
+        waiting_for_grant(&server);
+        assert(heartbeats == i + 1 && count == 1);
+    }
+    handle(&server, &(struct sp_message){.kind = SP_DISABLE, .grant = 1});
+    assert(count == 2 && reports[1].kind == SP_DISABLED);
+    assert(heartbeats == 9 && waiting.delay == 5000);
+    handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 2});
+    assert(!waiting.delay && server.lease_held && !server.lease_presented);
+    server.lease_presented = 1;
+    comp_seat_client_presented(&server);
+    assert(count == 3 && reports[2].kind == SP_ACQUIRED && reports[2].grant == 2);
+    server.ready_fd = -1;
+    seat0.revoked = 1;
+    comp_seat_client_revoked(&server);
+    waiting_for_grant(&server);
+    assert(heartbeats == 9);
+    lose(&server, "eof");
+    assert(!waiting.delay && reconnect.delay == RECONNECT_MS);
+}
+
 void seat_client_tests(void)
 {
+    suspended_startup();
     retirement(0);
     retirement(EIO);
     retirement(EACCES);

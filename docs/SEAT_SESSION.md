@@ -218,8 +218,11 @@ in the child after use; no record or error contains one.
 1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
    compositor, which depends on it, binds `control` there. sessiond connects
    only if directory, socket and peer belong to `display`. The compositor
-   signals PID1 after its first frame on the acquired lease. PID1 waits for
-   retiring dependents to be reaped before relaunching a provider.
+   signals readiness to PID1 after its first frame on the acquired lease.
+   Until then it sends `W` on grant retirement and every 5 s while registered
+   and waiting, including after reporting rescue with a grant outstanding.
+   PID1 waits for retiring dependents to be reaped before relaunching a
+   provider.
 2. While nobody uses the screen it asks for the greeter's socket and starts
    `/bin/wlgreeter` as 72.
 3. After `AUTHENTICATE` or `ENROLL_LOGIN` it asks for the session's socket (`START`) and starts
