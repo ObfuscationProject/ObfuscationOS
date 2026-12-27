@@ -52,7 +52,7 @@ static void context(struct ti_request* r)
     assert(r->length == 1410 && r->caret == 1155 && r->mark == 255 && ti_request_valid(r));
     state.mark = 0;
     ti_context(r, &state);
-    assert(r->length == 510 && r->caret == r->mark && r->mark == 255);
+    assert(r->length == 255 && !r->caret && !r->mark);
     ++r->caret;
     assert(!ti_request_valid(r));
     state.caret = SIZE_MAX;

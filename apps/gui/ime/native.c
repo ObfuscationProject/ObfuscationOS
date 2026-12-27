@@ -16,9 +16,10 @@ void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, str
     reply->tag = r->tag;
     reply->tag.kind = TI_PROPOSAL;
     reply->tag.size = sizeof(*reply);
-    if (r->caret && !ime_engine_composing(engine))
+    if (!r->terminal && !ime_engine_composing(engine))
     {
-        char before = r->text[r->caret - 1];
+        uint32_t start = r->caret < r->mark ? r->caret : r->mark;
+        char before = start ? r->text[start - 1] : 0;
         engine->digit_before = before >= '0' && before <= '9';
     }
     int row = key.utf8[0] - '1';

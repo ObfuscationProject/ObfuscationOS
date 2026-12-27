@@ -44,19 +44,19 @@ void ti_context(struct ti_request* request, const gui_text_state* state)
     {
         return;
     }
-    size_t mark = state->mark, from = mark < state->caret ? mark : state->caret;
+    size_t caret = state->caret, mark = state->mark, from = mark < caret ? mark : caret;
     size_t to = mark < state->caret ? state->caret : mark;
     if (to - from > 1024)
     {
-        from = to = mark = state->caret;
+        to = mark = caret = from;
     }
     from = from > 256 ? from - 256 : 0;
     to += state->length - to > 256 ? 256 : state->length - to;
-    while (from < state->caret && !boundary(state->text, state->length, from))
+    while (from < caret && !boundary(state->text, state->length, from))
     {
         ++from;
     }
-    while (to > state->caret && !boundary(state->text, state->length, to))
+    while (to > caret && !boundary(state->text, state->length, to))
     {
         --to;
     }
@@ -64,7 +64,7 @@ void ti_context(struct ti_request* request, const gui_text_state* state)
     {
         memcpy(request->text, state->text + from, to - from);
         request->length = (uint32_t)(to - from);
-        request->caret = (uint32_t)(state->caret - from);
+        request->caret = (uint32_t)(caret - from);
         request->mark = (uint32_t)(mark - from);
     }
 }

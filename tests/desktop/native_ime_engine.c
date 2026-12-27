@@ -100,6 +100,14 @@ int main(void)
     assert(!answer(52, 0).taken);
     ti_context(&context, &(gui_text_state){.text = "x", .length = 1, .caret = 1, .mark = 1});
     assert(!strcmp(answer(52, 0).commit, "。"));
+    for (int reverse = 0; reverse < 2; reverse++)
+    {
+        ti_context(&context, &(gui_text_state){.text = "x3", .length = 2, .caret = 1 + reverse, .mark = 2 - reverse});
+        assert(!strcmp(answer(52, 0).commit, "。"));
+    }
+    service.engine.digit_before = 1;
+    ti_context(&context, &(gui_text_state){.text = "3", .length = 1, .caret = 0, .mark = 1});
+    assert(!strcmp(answer(52, 0).commit, "。"));
     ime_engine_free(&service.engine);
     ime_learn_free(&learn);
     puts("native IME engine passed");
