@@ -14,7 +14,7 @@ hosted models can use the paired kernel worktree as their header provider.
 python3 -B tests/tools/test_virtio_sound.py
 python3 -B tests/tools/test_audio_probe.py
 python3 -B tests/tools/test_stage_rootfs.py
-python3 -B tests/tools/test_kernel_sdk.py KernelSdkTests.test_playback_is_optional_until_the_coordinated_export
+python3 -B tests/tools/test_kernel_sdk.py KernelSdkTests.test_playback_requires_profile_and_hashed_headers
 ```
 
 The model substitutes a device and module services under the playback driver.

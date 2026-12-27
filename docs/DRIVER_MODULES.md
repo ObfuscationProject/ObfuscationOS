@@ -168,12 +168,10 @@ field fails the run.
 
 ## Virtio sound
 
-The xmake rule selects audio when the validated SDK supplies
-`native_audio_profile=ok.audio.playback.v1`. The module joins the rescue and
-product boot archives, and stays out of SimpleFS. Unmarked exports keep the
-previous targets in the distribution build. At coordinated ABI integration
-set `REQUIRE_NATIVE_AUDIO` in `tools/kernel_sdk.py` to reject unmarked SDKs.
-Architecture, mode, compiler, ABI and header hash checks still apply.
+The SDK must supply `native_audio_profile=ok.audio.playback.v1` and
+the matching hashed playback, PCI and IRQ headers. The module joins the
+rescue and product boot archives and stays out of SimpleFS. Sound hardware
+is optional. The normal QEMU launcher adds it only on request.
 
 After the seat devices, before the code synchronization check, boot tries
 `virtio-snd`. A counted attachment prints
@@ -740,7 +738,7 @@ EBUSY first and clean after the stall interval.
 
 ## Shared Virtio transport
 
-The display and input transport supports split queues 0 through 3 on PCI
+The display, input and sound transport supports split queues 0 through 3 on PCI
 and MMIO. Setup checks the device limit and queue availability. Only
 successful activation enables notification. PCI also checks the full
 notification write against its BAR capability. Reset invalidates all four

@@ -11,7 +11,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
-from kernel_sdk import (scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
+from kernel_sdk import (NATIVE_AUDIO_HEADERS, NATIVE_AUDIO_DEFINES, NATIVE_AUDIO_RECORDS,
+                        scheduler_limits, TASK_TABLE_HEADER, RESOURCES_HEADER, FILE_LIMITS_HEADER,
                         ARCH_TRIPLES, EXTENDED_BIOS_PAYLOAD_CAPACITY, LARGE_BIOS_PAYLOAD_CAPACITY,
                         LEGACY_BIOS_PAYLOAD_CAPACITY, assemble_image,
                         validate_arm32_image, validate_sdk, UDP_PROFILE_HEADER, UDP_PROFILE_HEADERS,
@@ -212,10 +213,24 @@ def nondeclaration_marker_sources(declaration):
         sources.append(declaration + "[[maybe_unused]] int (" + field + ") = 0;\n")
     return sources
 
+AUDIO_UAPI = ("#ifndef OK_UAPI_AUDIO_H\n#define OK_UAPI_AUDIO_H\n" +
+              "".join(f"#define {key} {value}\n" for key, value in NATIVE_AUDIO_DEFINES.items()) +
+              "".join(f"struct {key} {value};\n" for key, value in NATIVE_AUDIO_RECORDS.items()) + "#endif\n")
+AUDIO_DEVICE = """constexpr std::string_view playback_interface{"ok.audio.playback.v1"};
+constexpr u32 position_uncertain = 1;
+constexpr u32 position_underrun = 2;
+enum class Outcome : u32 { consumed, underrun, lost, missed_refill, };
+struct Position { u64 submitted; u64 completed; u64 timestamp_ns; u32 available; u32 latency_frames; u32 flags{}; };
+class PlaybackDevice {};
+"""
+
+
 class KernelSdkTests(unittest.TestCase):
-    def test_playback_is_optional_until_the_coordinated_export(self):
+    def test_playback_requires_profile_and_hashed_headers(self):
         validate_sdk(self.sdk, "x86_64", "debug")
-        with patch("kernel_sdk.REQUIRE_NATIVE_AUDIO", True), self.assertRaisesRegex(ValueError, "native_audio_profile"):
+        del self.manifest["native_audio_profile"]
+        self.save()
+        with self.assertRaisesRegex(ValueError, "native_audio_profile"):
             validate_sdk(self.sdk, "x86_64", "debug")
         for marker in (None, True, "ok.audio.playback.v2"):
             self.manifest["native_audio_profile"] = marker
@@ -223,20 +238,38 @@ class KernelSdkTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "native_audio_profile"):
                 validate_sdk(self.sdk, "x86_64", "debug")
         self.manifest["native_audio_profile"] = "ok.audio.playback.v1"
-        self.save()
-        for name in ("audio/device.hpp", "audio/node.hpp", "audio/service.hpp", "uapi/audio.h"):
-            relative = "include/ok/" + name
+        for name in NATIVE_AUDIO_HEADERS:
+            relative = "include/" + name
+            digest = self.manifest["files"].pop(relative)
+            self.save()
             with self.assertRaisesRegex(ValueError, relative):
                 validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][relative] = digest
+            self.save()
             header = self.sdk / relative
-            header.parent.mkdir(parents=True, exist_ok=True)
-            header.write_text(name)
+            original = header.read_bytes()
+            header.write_text("changed")
+            with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header.write_bytes(original)
+
+    def test_rehashed_stale_playback_contract(self):
+        for name, old, new in (("audio/device.hpp", "missed_refill,", ""),
+                               ("audio/device.hpp", "position_uncertain = 1", "position_uncertain = 2"),
+                               ("core/module_abi.hpp", "input, audio,", "input,"),
+                               ("uapi/audio.h", "uint32_t flags;", "uint32_t reserved;"),
+                               ("uapi/audio.h", "OK_AUDIO_UAPI_VERSION 1U", "OK_AUDIO_UAPI_VERSION 2U")):
+            relative = "include/ok/" + name
+            header = self.sdk / relative
+            original = header.read_text()
+            self.assertIn(old, original)
+            header.write_text(original.replace(old, new))
             self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
             self.save()
-        validate_sdk(self.sdk, "x86_64", "debug")
-        header.write_text("changed")
-        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
-            validate_sdk(self.sdk, "x86_64", "debug")
+            with self.subTest(field=old), self.assertRaisesRegex(ValueError, "audio"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header.write_text(original)
+            self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
 
     def test_native_module_profile_is_required(self):
         validate_sdk(self.sdk, "x86_64", "debug")
@@ -751,7 +784,8 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in DIRECTORY_CREATE_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS),
                      *("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS),
-                     "include/ok/core/module_abi.hpp", "include/ok/core/module_loader.hpp",
+                     *("include/" + name for name in NATIVE_AUDIO_HEADERS),
+                     "include/ok/core/module_loader.hpp",
                      "module/exports.txt"):
             path = self.sdk / name
             path.parent.mkdir(parents=True, exist_ok=True)
@@ -760,6 +794,10 @@ class KernelSdkTests(unittest.TestCase):
                        if name == "include/" + TASK_TABLE_HEADER else
                        f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n".encode()
                        if name == "include/" + RESOURCES_HEADER else
+                       AUDIO_UAPI.encode() if name.endswith("uapi/audio.h") else
+                       AUDIO_DEVICE.encode() if name.endswith("audio/device.hpp") else
+                       b"enum class ModuleDeviceClass : u8 { generic, entropy, block, network, display, input, audio, };"
+                       if name.endswith("core/module_abi.hpp") else
                        UAPI_HEADER.encode() if name.endswith("syscall.h") else
                        TERMINATION_HEADER.encode() if name == "include/ok/uapi/signal.h" else
                        TERMIOS_UAPI.encode() if name == "include/ok/uapi/termios.h" else
@@ -790,6 +828,7 @@ class KernelSdkTests(unittest.TestCase):
             path.write_bytes(content)
             files[name] = hashlib.sha256(content).hexdigest()
         self.manifest = {"schema": 1, "abi_version": 103, "kernel_version": "0.1.0",
+                         "native_audio_profile": "ok.audio.playback.v1",
                          "native_udp_profile": NATIVE_UDP_PROFILE, "linux_udp_profile": LINUX_UDP_PROFILE,
                          "native_udp_connected_profile": CONNECTED_UDP_PROFILE,
                          "native_tcp_profile": NATIVE_TCP_PROFILE, "linux_tcp_profile": LINUX_TCP_PROFILE,
