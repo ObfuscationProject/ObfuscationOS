@@ -239,6 +239,10 @@ keys it does not use go back.
   of words (a unigram model, Viterbi over the cuts). Costs are integers with
   total orders and the search has a step budget, so every profile offers the
   same list. The ranking does not use the surrounding text.
+- Pointer choices wait for presentation of the current candidate page.
+  Editing or paging invalidates the old hit targets immediately. If resizing
+  the pool fails, the input method hides the old picture and retries after
+  one second while composition continues.
 - Learning: a chosen word, and a sentence of up to eight characters as a
   word of its own, gets cheaper with each use; at most 4096 entries, the
   least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode

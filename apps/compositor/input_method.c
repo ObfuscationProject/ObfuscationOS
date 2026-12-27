@@ -650,13 +650,28 @@ void comp_input_method_update(struct comp_session* session, struct comp_text_inp
     {
         return;
     }
+    /* A copied popup belongs to one activation, even across a resize. */
+    if (!input || restarted || !method->active)
+    {
+        struct input_popup* popup;
+        wl_list_for_each(popup, &method->popups, link)
+        {
+            struct comp_surface* surface = popup->surface;
+            if (surface && surface->image)
+            {
+                popup_unmap(surface);
+                pixman_image_unref(surface->image);
+                surface->image = NULL;
+                surface->width = surface->height = 0;
+            }
+        }
+    }
     if (!input)
     {
         method->active = 0;
         zwp_input_method_v2_send_deactivate(method->resource);
         zwp_input_method_v2_send_done(method->resource);
         ++method->done;
-        place_popups(method);
         if (method->grab)
         {
             comp_seat_sync_modifiers(session->server);

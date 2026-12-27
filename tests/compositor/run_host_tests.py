@@ -657,9 +657,13 @@ def scenario_text_input(work: Path, compositor: Path, probe: Path, program: Path
         b.expect("key=34 state=1")
         b.send("enable 0 0 5 5 1 16 0 0 -")
         im.expect("activate")
+        activated = im.mark
         session.send("key 34 0", "key 35 1")
         b.expect("key=34 state=0")
         im.expect("grab-key=35 state=1")
+        # No new popup buffer has been committed for this field.
+        if "OK_TEXT im rect=" in im.output[activated:im.mark]:
+            raise AssertionError("reactivated the previous field's candidates")
         im.quiet("grab-key=34")
         b.send("disable")
         im.expect("deactivate")

@@ -490,7 +490,8 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   text composed for one field never lands in the next.
 - The candidate popup is drawn above the session's windows and shell surfaces
   and below the lock layer, under the caret or, at the lower edge, above it.
-  Clicking it does not move the focus.
+  Clicking it does not move the focus. A new activation discards the
+  previous picture. Only a fresh buffer can map the popup again.
 - Markers carry sizes and positions, never text.
 
 ## Next increments
