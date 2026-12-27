@@ -13,7 +13,7 @@ BOOT = b"OK_MUSL_NATIVE scope=hardware libc=musl-1.2.5 startup=pass tls=pass err
 PARENT = b"OK_MUSL_PARENT scope=hardware native=pass exec=pass wait=pass exit=pass repeat=pass\n"
 FILES = b"OK_MUSL_FILES scope=hardware openat=pass flags=pass append=pass vector_io=pass symlink=pass limits=pass sync=pass\n"
 HEAP = b"OK_MUSL_HEAP malloc=pass calloc=pass realloc=pass alignment=pass reuse=pass\n"
-VM = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n"
+VM = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2\n"
 PRIVATE = (b"OK_MUSL_FILE_PRIVATE scope=hardware offset=pass short_length=pass "
            b"tail_zero=pass errno=pass close=pass unlink=pass private_write=pass fork=pass syscall=")
 
@@ -31,12 +31,19 @@ class MuslEvidenceTests(unittest.TestCase):
             probe = base / "bootstrap.elf"
             native = base / "runner"
             kernel = base / "kernel"
-            kernel.write_bytes(b"kernel")
+            from kernel_sdk import image_sdk_identity
+            from build_musl_probe import pressure_sources
+            sources = pressure_sources("bootstrap.c")
+            contract = {"kernel_sdk_manifest_sha256": "a" * 64,
+                        "scheduler_limits": {"OK_SDK_MAX_PROCESSES": 64, "OK_SDK_MAX_PROCESS_FDS": 64}}
+            kernel.write_bytes(b"kernel\0" + image_sdk_identity("x86_64", "debug", contract).encode() + b"\0")
             output = base / "out"
             probe.write_bytes(b"ELFdata\x03A")
             native.write_bytes(b"ELFdata\x00A")
             original = {"musl-bootstrap": runner.digest(probe), "musl-test-runner": runner.digest(native)}
-            manifest = {"architecture": "x86_64", "musl": runner.VERSION, "status": "built-not-executed",
+            manifest = {**contract, "mode": "debug", "pressure_probe": "bootstrap.c", "probe_sources": sources,
+                        "probe_sha256": sources["tests/musl/bootstrap.c"],
+                        "architecture": "x86_64", "musl": runner.VERSION, "status": "built-not-executed",
                         "elf_sha256": original["musl-bootstrap"]}
             (base / "manifest.json").write_text(json.dumps(manifest))
 
@@ -49,6 +56,12 @@ class MuslEvidenceTests(unittest.TestCase):
 
             args = ["runner", "--arch", "x86_64", "--kernel", str(kernel), "--qemu", str(kernel),
                     "--rootfs-tree", str(root), "--probe", str(base), "--runner", str(native), "--out", str(output)]
+            stale = dict(manifest, probe_sources=dict(sources, **{"tests/musl/heap_pressure.h": "0" * 64}))
+            (base / "manifest.json").write_text(json.dumps(stale))
+            with patch.object(sys, "argv", args), self.assertRaisesRegex(ValueError, "stale pressure probe"):
+                runner.main()
+            self.assertFalse(output.exists())
+            (base / "manifest.json").write_text(json.dumps(manifest))
             with (patch.object(sys, "argv", args), patch.object(runner, "inspect_elf"),
                   patch.object(runner, "check_metadata"), patch.object(runner, "command_for", return_value=[]),
                   patch.object(subprocess, "run", side_effect=package),
@@ -120,6 +133,11 @@ class MuslEvidenceTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             validate_file_private(good, "i386")
 
+    def test_old_heap_marker_cannot_qualify_pressure(self):
+        old = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n"
+        with self.assertRaisesRegex(RuntimeError, "heap and VM"):
+            validate_execution((BOOT + FILES + HEAP + old) * 2 + PARENT, True, True)
+
     def test_files_do_not_qualify_heap_or_mapped_vm(self):
         for extra in (b"", HEAP * 2, VM * 2, HEAP + VM, HEAP * 2 + VM):
             with self.subTest(extra=extra), self.assertRaisesRegex(RuntimeError, "heap and VM"):
@@ -145,7 +163,7 @@ class MuslEvidenceTests(unittest.TestCase):
                          "MUSL_CHECK failed: child status=9472")
 
 HEAP = b"OK_MUSL_HEAP malloc=pass calloc=pass realloc=pass alignment=pass reuse=pass\n"
-HEAP_VM = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n"
+HEAP_VM = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2\n"
 PROCESS = b"OK_MUSL_PROCESS identity=pass fork=pass isolation=pass exec=pass wait=pass shared_fd=pass\n"
 CAPACITY = b"OK_MUSL_PROCESS_CAPACITY bounded=pass reap=pass retry=pass\n"
 LIMIT = b"OK_MUSL_PROCESS_LIMIT errno=EAGAIN children=16\n"

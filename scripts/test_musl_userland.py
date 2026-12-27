@@ -19,6 +19,7 @@ from qemu_distro import command_for
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from musl_source import VERSION, inspect_elf
+from build_musl_probe import verify_pressure_sources
 from kernel_sdk import ARCH_TRIPLES, verify_image_sdk
 from realtime_evidence import fixture_seconds, validate_realtime
 from mkdir_evidence import GROUP_ID, check_metadata, creation_slots, qualify_disk
@@ -167,8 +168,10 @@ def validate_execution(serial, require_files=False, require_heap=False, require_
     if require_files and serial.count(files) != 2:
         raise RuntimeError("missing musl file and sync execution evidence")
     heap = b"OK_MUSL_HEAP malloc=pass calloc=pass realloc=pass alignment=pass reuse=pass"
-    heap_vm = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass"
-    if require_heap and (serial.count(heap) != 2 or serial.count(heap_vm) != 2):
+    heap_vm = b"OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2"
+    vm_lines = [line for line in serial.splitlines(keepends=True) if line.startswith(b"OK_MUSL_HEAP_VM ")]
+    if require_heap and (serial.count(heap) != 2 or len(vm_lines) != 2 or
+                         any(line not in (heap_vm + b"\n", heap_vm + b"\r\n") for line in vm_lines)):
         raise RuntimeError("missing musl heap and VM execution evidence")
     if require_process:
         for marker in (
@@ -346,6 +349,7 @@ def main():
             manifest.get("status") != "built-not-executed" or
             manifest.get("elf_sha256") != digest(executable)):
         raise ValueError("probe manifest, source version or executable hash mismatch")
+    verify_pressure_sources(manifest)
     runner_sha = digest(args.runner)
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
@@ -403,11 +407,11 @@ def main():
     if hashlib.sha256(manifest_bytes).hexdigest() != record["inputs"][str((args.probe / "manifest.json").resolve())]:
         raise RuntimeError("probe manifest changed during staging")
     (output / "probe-manifest.json").write_bytes(manifest_bytes)
-    if args.require_process or "scheduler_limits" in manifest:
-        verify_image_sdk(kernel_input, args.arch, manifest.get("mode"), manifest)
-        record["kernel_sdk_manifest_sha256"] = manifest["kernel_sdk_manifest_sha256"]
-        record["scheduler_limits"] = manifest["scheduler_limits"]
-        record["mode"] = manifest["mode"]
+    verify_pressure_sources(manifest)
+    verify_image_sdk(kernel_input, args.arch, manifest.get("mode"), manifest)
+    record["kernel_sdk_manifest_sha256"] = manifest["kernel_sdk_manifest_sha256"]
+    record["scheduler_limits"] = manifest["scheduler_limits"]
+    record["mode"] = manifest["mode"]
     # The guest mutates disk. Preserve its fully prepared input separately so
     # later audits can verify both ends without reconstructing host fixtures.
     initial_disk = output / ("rootfs-input." + args.fs + ".img")

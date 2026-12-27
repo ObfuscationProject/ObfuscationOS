@@ -30,6 +30,30 @@ class CompileDependencyTests(unittest.TestCase):
                         probe_contract(source, sdk, 'i386', 'debug')
         self.assertEqual(probe_contract(ROOT / 'tests/musl/udp.c', None, 'i386', 'debug'), {})
 
+    def test_pressure_sources_are_current_and_complete(self):
+        from build_musl_probe import pressure_sources, verify_pressure_sources
+        for probe in ('bootstrap.c', 'process.c', 'paths.c', 'fds.c'):
+            inputs = pressure_sources(probe)
+            self.assertIn('tests/musl/heap_pressure.h', inputs)
+            self.assertIn('tests/musl/pressure_wait.h', inputs)
+            self.assertEqual('apps/lib/pipe_probe.h' in inputs, probe == 'fds.c')
+            record = {'pressure_probe': probe, 'probe_sources': inputs,
+                      'probe_sha256': inputs['tests/musl/' + probe]}
+            verify_pressure_sources(record)
+            for path in inputs:
+                for change in ('omit', 'replace'):
+                    changed = inputs.copy()
+                    if change == 'omit':
+                        del changed[path]
+                    else:
+                        changed[path] = '0' * 64
+                    with self.subTest(probe=probe, path=path, change=change), self.assertRaises(ValueError):
+                        verify_pressure_sources(dict(record, probe_sources=changed))
+            with self.assertRaises(ValueError):
+                verify_pressure_sources(dict(record, probe_sha256='0' * 64))
+        with self.assertRaises(ValueError):
+            verify_pressure_sources({})
+
     def test_make_escaped_names_and_occurrences(self):
         text = 'musl-probe-object: /a\\ b /a\\#b /a$$b \\\n /back\\\\slash /again /again\n'
         self.assertEqual(compile_dependency_names(text),

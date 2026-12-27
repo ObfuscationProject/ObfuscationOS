@@ -71,7 +71,12 @@ Their manifests record the validated SDK manifest SHA-256 and scheduler
 limits. The distribution build embeds these values, architecture and mode
 after the boot archive, outside its extent. Assembly verifies that record.
 `scripts/test_musl_userland.py` checks the retained kernel bytes against the
-probe before boot. It records the verified staged probe and native runner
+probe before boot. For these four probes the object command always records
+local dependencies. Qualification checks the current C source and shared
+headers against their repository-relative digests, including `heap_pressure.h`,
+`pressure_wait.h` and, for fds, `pipe_probe.h`. Heap qualification requires
+two complete `OK_MUSL_HEAP_VM` records with `rlimit_as=v2`. Rebuild older
+probes before qualifying them. The runner records the staged probe and native runner
 digests and rechecks them after packaging. Rebuild both for the same export.
 For multi-mode qualification, place probes under `ARCH/MODE` in the
 `--musl-probes` tree.

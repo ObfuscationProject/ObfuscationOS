@@ -109,9 +109,30 @@ def admit_musl_build(build: Path, arch: str) -> dict:
     return manifest
 
 
+ROOT = Path(__file__).resolve().parents[1]
+PRESSURE_PROBES = ('bootstrap.c', 'process.c', 'paths.c', 'fds.c')
+
+
+def pressure_sources(name: str) -> dict[str, str]:
+    """Use repository-relative names so a build can move before qualification."""
+    if name not in PRESSURE_PROBES:
+        raise ValueError('unknown pressure probe')
+    paths = [f'tests/musl/{name}', 'tests/musl/heap_pressure.h', 'tests/musl/pressure_wait.h']
+    if name == 'fds.c':
+        paths.append('apps/lib/pipe_probe.h')
+    return {path: digest(ROOT / path) for path in paths}
+
+
+def verify_pressure_sources(manifest: dict) -> None:
+    name = manifest.get('pressure_probe')
+    sources = pressure_sources(name)
+    if (manifest.get('probe_sources') != sources or
+            manifest.get('probe_sha256') != sources[f'tests/musl/{name}']):
+        raise ValueError('stale pressure probe source or local headers')
+
+
 def probe_contract(source: Path, sdk: Path | None, arch: str, mode: str) -> dict:
-    if source.parent != Path(__file__).resolve().parents[1] / 'tests/musl' or source.name not in (
-            'bootstrap.c', 'process.c', 'paths.c', 'fds.c'):
+    if source.parent != ROOT / 'tests/musl' or source.name not in PRESSURE_PROBES:
         return {}
     if sdk is None:
         raise ValueError('capacity probes require --kernel-sdk for the matching scheduler limits')
@@ -186,8 +207,9 @@ def main():
                  '-Wl,--start-group', str(lib / 'libc.a'), *supplement, '-lgcc', '-Wl,--end-group',
                  str(lib / 'crtn.o'), '-o', str(output / 'bootstrap.elf')],
                 [str(bindir / (triple + '-readelf')), '-h', '-l', str(output / 'bootstrap.elf')]]
-    if args.capture_compile_dependencies:
-        commands[0][1:1] = ['-MD', '-MF', str(output / 'bootstrap.d'), '-MT', 'musl-probe-object']
+    if contract or args.capture_compile_dependencies:
+        option = '-MD' if args.capture_compile_dependencies else '-MMD'
+        commands[0][1:1] = [option, '-MF', str(output / 'bootstrap.d'), '-MT', 'musl-probe-object']
     record = {'schema_version': 1, 'architecture': args.arch, 'musl': manifest['version'],
               'source_version': manifest['version'], 'source_mode': manifest['mode'], 'mode': manifest['mode'],
               'source_manifest_sha256': digest(build / 'manifest.json'), 'probe_sha256': digest(source),
@@ -202,6 +224,9 @@ def main():
               'commands': commands, 'user_begin': address, 'status': 'building', 'executed': False,
               'compiler_runtime_supplement': supplement_record,
               'personality': {'elf_osabi': 3, 'elf_abi_version': 1 if args.arch in ('mips', 'mips64') else 0, 'name': 'linux'}}
+    if contract:
+        record['pressure_probe'] = source.name
+        record['probe_sources'] = pressure_sources(source.name)
     env = os.environ.copy()
     for name in ('CPATH', 'C_INCLUDE_PATH', 'LIBRARY_PATH', 'GCC_EXEC_PREFIX', 'COMPILER_PATH'):
         env.pop(name, None)
@@ -210,6 +235,14 @@ def main():
         for index, command in enumerate(commands):
             with (output / f'{index}.log').open('w') as log:
                 subprocess.run(command, env=env, check=True, stdout=log, stderr=subprocess.STDOUT)
+            if index == 0 and contract:
+                names = compile_dependency_names((output / 'bootstrap.d').read_text())
+                paths = {Path(name).resolve() for name in names}
+                if args.capture_compile_dependencies:
+                    paths = {path for path in paths if path.is_relative_to(ROOT / 'tests') or
+                             path.is_relative_to(ROOT / 'apps')}
+                if paths != {ROOT / path for path in record['probe_sources']}:
+                    raise ValueError('unexpected pressure probe dependencies')
             if index == 0 and args.capture_compile_dependencies:
                 record['compile_dependencies'] = capture_compile_dependencies(
                     output / 'bootstrap.d', source, Path.cwd().resolve())
@@ -231,6 +264,8 @@ def main():
                 raise ValueError('probe source or linker script changed during build')
             if admit_musl_build(build, args.arch) != manifest or digest(build / 'manifest.json') != record['source_manifest_sha256']:
                 raise ValueError('admitted musl build changed during probe compilation')
+        if contract:
+            verify_pressure_sources(record)
         if contract and digest(args.kernel_sdk / 'manifest.json') != contract['kernel_sdk_manifest_sha256']:
             raise ValueError('kernel SDK changed during probe compilation')
         record['status'] = 'built-not-executed'

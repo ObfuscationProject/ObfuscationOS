@@ -362,7 +362,7 @@ static int musl_heap_tests(void)
     {
         return result;
     }
-    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass\n";
+    static const char marker[] = "OK_MUSL_HEAP_VM brk=pass fixed=pass pressure=pass reclaim=pass rlimit_as=v2\n";
     REQUIRE(write(1, marker, sizeof marker - 1) == sizeof marker - 1, 85);
     return 0;
 }
