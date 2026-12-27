@@ -268,6 +268,11 @@ class Interactive(unittest.TestCase):
         vi.exit("x:wq\r")
         self.assertEqual(path.read_text(), "\ufeffa\u0301b\n")
 
+    def test_vi_replace_control(self):
+        self.vi_edit("ab界", "lr\r", "a\n界")
+        self.vi_edit("ab界", "lr\t", "a\t界")
+        self.vi_edit("a界b", "lr\ru", "a界b")
+
     def test_vi_unicode(self):
         path = self.home / "note"
         path.write_text("a界é𠀀z\n")

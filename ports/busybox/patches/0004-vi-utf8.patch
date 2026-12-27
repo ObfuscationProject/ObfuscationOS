@@ -196,7 +196,7 @@ Insertion positions refer to the archive pinned by port.json.
 +		bytes[n++] = part;
 +	}
 +	bytes[n] = 0;
-+	return vi_decode(bytes, bytes + n, &width) == n && width >= 0 ? n : 0;
++	return key < 128 || (vi_decode(bytes, bytes + n, &width) == n && width >= 0) ? n : 0;
 +}
 @@ -3457,0 +3628,6 @@
 +/* Keep UTF-8 runs in one word, including combining suffixes. */
@@ -258,7 +258,7 @@ Insertion positions refer to the archive pinned by port.json.
 +			if ((unsigned char)*dot >= 128 || (c1 >= 128 && c1 <= 255)
 +				|| vi_multibyte(dot, end)) {
 +				char bytes[5];
-+				int n = vi_key_bytes(bytes, c1);
++				int n = vi_key_bytes(bytes, c1 == '\r' ? '\n' : c1);
 +				int repeat = cmdcnt > 0 ? cmdcnt : 1;
 +				char *to = dot;
 +
