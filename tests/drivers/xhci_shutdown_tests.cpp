@@ -35,9 +35,9 @@ struct TestFunction
         return reinterpret_cast<uptr>(regs);
     }
 
-    void config16(u16 offset, u16 command)
+    void update_command(u16 clear, u16 set)
     {
-        assert(offset == 4 && (command & 4));
+        assert(!clear && set == 4);
         owned = true;
     }
 

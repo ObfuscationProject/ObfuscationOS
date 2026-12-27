@@ -1,6 +1,6 @@
 // Hosted model of the PCI window check (drivers/pci/window.hpp) over a bus of
 // recorded configuration registers. No hardware is touched.
-#include "../../drivers/pci/window.hpp"
+#include "../../drivers/pci/pci.hpp"
 
 #include <array>
 #include <cassert>
@@ -14,8 +14,56 @@ using ok::u32;
 using ok::u64;
 using ok::u8;
 
+namespace ok::arch
+{
+unsigned reads, writes, updates;
+u16 reg;
+u32 data, cleared;
+
+u32 pci_config_read(PciFunction f, u16 offset)
+{
+    assert(f.slot == 9 && f.function == 3 && offset == 0x3c);
+    ++reads;
+    return 0xabcdef12;
+}
+
+void pci_config_write(PciFunction f, u16 offset, u32 value)
+{
+    assert(f.slot == 9 && f.function == 3 && offset == 0x10 && value == 0xf8000000);
+    ++writes;
+}
+
+void pci_config_update(PciFunction f, u16 offset, u32 clear, u32 set)
+{
+    assert(f.slot == 9 && f.function == 3);
+    ++updates;
+    reg = offset;
+    cleared = clear;
+    data = set;
+}
+} // namespace ok::arch
+
 namespace
 {
+struct Probe : os::drivers::pci::Configuration
+{
+    void exercise()
+    {
+        using namespace ok::arch;
+        slot_ = 9;
+        function_ = 3;
+        assert(config_byte(0x3d) == 0xef && config_byte(0x3f) == 0xab);
+        config32(0x10, 0xf8000000);
+        config16(4, 0x406);
+        assert(reg == 4 && cleared == 0xffff && data == 0x406);
+        config16(0x42, 0x8765);
+        assert(reg == 0x40 && cleared == 0xffff0000 && data == 0x87650000);
+        update_command(0x400, 0);
+        assert(reg == 4 && cleared == 0x400 && !data);
+        assert(reads == 2 && writes == 1 && updates == 3);
+    }
+};
+
 constexpr u64 window = 0xe0200000, mib = 0x100000; // The caller is slot 2 of a PC.
 
 struct Bus
@@ -105,6 +153,7 @@ Bus board()
 
 int main()
 {
+    Probe{}.exercise();
     {
         auto bus = board();
         expect(bus.free(), "a default PC");

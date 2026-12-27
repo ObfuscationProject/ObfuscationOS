@@ -224,7 +224,7 @@ public:
                     return status;
                 }
                 // Polling transport: enable memory and bus mastering, mask PCI IRQ.
-                config16(4, static_cast<u16>(config32(4)) | 6 | 0x400);
+                update_command(0, 0x406);
                 return Status::success();
             }
         }
@@ -306,7 +306,7 @@ public:
     // Clears the command register's INTx disable bit set at discovery.
     void enable_interrupts()
     {
-        config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
+        update_command(0x400, 0);
     }
 
 private:
@@ -318,7 +318,7 @@ private:
         {
             return window.status();
         }
-        config16(4, static_cast<u16>(config32(4)) & ~u16(7));
+        update_command(7, 0);
         uptr next = window.value();
         const auto end = next + ok::arch::pci_driver_slot_size;
         for (u8 bar = 0; bar < 6; ++bar)

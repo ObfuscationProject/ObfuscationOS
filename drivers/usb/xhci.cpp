@@ -14,6 +14,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/core/module_services.hpp>
 #include "../pci/pci.hpp"
+#include "../virtio/io.hpp"
 #include "../virtio/poll.hpp"
 #include "usb.hpp"
 
@@ -160,7 +161,7 @@ public:
         }
         buffer_ = allocation.value();
         memory_ = new (buffer_.cpu) Memory{};
-        pci_.config16(4, static_cast<u16>(pci_.config32(4)) | 4);
+        pci_.update_command(0, 4);
         write32(operational_ + 0x38, slots_);
         write64(operational_ + 0x30, dma(memory_->dcbaa));
         init_ring(memory_->command);

@@ -25,12 +25,13 @@ class PciWindowTests(unittest.TestCase):
     def test_configuration_access_is_shared(self):
         drivers = ROOT / 'drivers'
         for path in drivers.rglob('*.[ch]pp'):
-            if path == drivers / 'pci/config.hpp':
-                continue
             text = path.read_text()
-            self.assertNotRegex(text, r'(?i)0x(?:cf8|cfc|e000800[04]|bbe00000|20000000(?= +\+))\b', path)
+            self.assertNotRegex(text, r'(?i)0x(?:cf8|cfc|e000800[04]|bbe00(?:000|cf8|cfc)|20000000)\b', path)
             if 'slot_window(' in text and 'next = window.value();' in text:
                 self.assertIn('private pci::Configuration', text, path)
+                self.assertIn('update_command(0x400, 0)', text, path)
+                self.assertIn('update_command(7, 0)', text, path)
+                self.assertNotRegex(text, r'config16\(4,.*config32', path)
 
     def test_every_driver_that_places_bars_asks_first(self):
         placing = [path for path in (ROOT / 'drivers').rglob('*.[ch]pp')

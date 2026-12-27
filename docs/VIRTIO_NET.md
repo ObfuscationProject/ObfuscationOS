@@ -7,8 +7,8 @@ mips, mips64 and ppc. The Ethernet queue, DMA ownership ledger, frame bounds,
 restart and error retirement logic is shared without a runtime virtual
 interface.
 
-PCI discovery scans bus zero, slots 0–31 and functions 0–7 using the platform
-configuration mechanism also used by the external Virtio block driver. It
+PCI discovery scans bus zero, slots 0–31 and functions 0–7 through the kernel's
+serialized configuration service. The driver
 requires a Virtio net ID, an explicit mapped memory BAR window, valid and
 nonoverlapping modern common, notify, ISR and net-device capabilities, and a
 bounded queue notification offset. It rejects legacy-only devices. Both

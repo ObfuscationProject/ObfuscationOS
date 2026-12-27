@@ -1,4 +1,5 @@
 #include <ok/arch/clock.hpp>
+#include <ok/arch/pci_config.hpp>
 #include <ok/interrupt/platform.hpp>
 #include "drivers/virtio/net_module.cpp"
 #include "module_shutdown_model.hpp"
@@ -24,6 +25,21 @@ void check(bool passed)
 
 namespace ok::arch
 {
+u32 pci_config_read(PciFunction, u16)
+{
+    std::abort();
+}
+
+void pci_config_write(PciFunction, u16, u32)
+{
+    std::abort();
+}
+
+void pci_config_update(PciFunction, u16, u32, u32)
+{
+    std::abort();
+}
+
 Result<u64> monotonic_nanoseconds()
 {
     ++clock_calls;

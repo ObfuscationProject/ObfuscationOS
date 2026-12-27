@@ -12,12 +12,8 @@ namespace os::drivers::pci
 {
 using ok::usize;
 
-#if defined(__x86_64__) || defined(__i386__) || defined(__loongarch__) || defined(__mips__) || defined(__powerpc__)    \
-    || defined(__PPC__)
-inline constexpr bool available = true;
-#else
-inline constexpr bool available = false;
-#endif
+using ok::uptr;
+inline constexpr bool available = ok::arch::pci_config_available();
 
 class Function : private pci::Configuration
 {
@@ -72,7 +68,7 @@ public:
         {
             return window.status();
         }
-        config16(4, static_cast<u16>(config32(4)) & ~u16(7));
+        update_command(7, 0);
         uptr next = window.value();
         const auto end = next + ok::arch::pci_driver_slot_size;
         for (u8 bar = 0; bar < 6; ++bar)
@@ -134,7 +130,7 @@ public:
             next += size;
         }
         // Decode registers first. The host enables DMA after charging the rings.
-        config16(4, static_cast<u16>(config32(4)) | 2 | 0x400);
+        update_command(0, 0x402);
         return ok::Status::success();
     }
 
@@ -166,15 +162,12 @@ public:
 
     void enable_interrupts()
     {
-        config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
+        update_command(0x400, 0);
     }
 
+    using Configuration::config16;
     using Configuration::config32;
-
-    void config16(u16 offset, u16 value)
-    {
-        config16_dword(offset, value);
-    }
+    using Configuration::update_command;
 
 private:
     static uptr map(uptr address)

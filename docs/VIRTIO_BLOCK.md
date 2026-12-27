@@ -10,8 +10,9 @@ The transport is selected at compile time. ARM32/AArch64 and RV32/RV64 scan thei
 QEMU virt Virtio MMIO apertures and support legacy version 1 and modern version
 2. x86/i386, LoongArch, MIPS/MIPS64 Malta and PPC ppce500 use the modern PCI
 capabilities of transitional or modern Virtio block devices. PCI discovery
-currently scans bus 0. Every PCI driver of the distribution places its BARs in
-the window the kernel names in `ok/arch/pci_window.hpp`, one MiB per slot. On
+scans bus 0 through `ok/arch/pci_config.hpp`. The kernel handles the
+configuration register byte order on every board. All drivers place BARs
+in the window defined by `ok/arch/pci_window.hpp`, one MiB per slot. On
 x86 that is `0xe0000000..0xe2000000`: no RAM lies there at any `-m` size, and
 the kernel maps it uncached in every address space. Until kernel 85fac89 the
 drivers used `0x30000000`, which is RAM on a machine with more than 771 MiB:
