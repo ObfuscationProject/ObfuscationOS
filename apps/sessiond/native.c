@@ -18,7 +18,7 @@
 
 struct session
 {
-    int owner, ending;
+    int owner, starting, ending;
     char directory[80];
     struct native_command message;
     size_t used;
@@ -363,6 +363,24 @@ static int forward(struct session* s, struct native_command command)
     return poll(&p, 1, TI_START_MS) > 0 && read(p.fd, &answer, 1) == 1 ? answer == '+' : -1;
 }
 
+static int first_show(int requested, uint32_t flags)
+{
+    return requested
+           && !(
+               flags
+               & (OK_WINDOW_DESKTOP_SHOWN | OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING
+                  | OK_WINDOW_DESKTOP_BLANKED)
+           );
+}
+
+/* The owner remembers an unfinished first show across manager restarts. */
+static int register_desktop(struct session* s, int created, uint32_t flags)
+{
+    s->starting = first_show(created || s->starting, flags);
+    struct native_command registration = {.action = s->starting ? NATIVE_STARTING : NATIVE_BOUND};
+    return forward(s, registration) == 1 ? 0 : -1;
+}
+
 static int command(struct session* s, struct native_command message)
 {
     struct ok_window_desktop_info info;
@@ -401,7 +419,7 @@ static int finish_desktop(struct session* s)
     return errno == EBUSY || errno == EINTR ? 0 : -1;
 }
 
-static int supervise(struct session* s, int show)
+static int supervise(struct session* s)
 {
     while (!stopping)
     {
@@ -429,23 +447,23 @@ static int supervise(struct session* s, int show)
             }
             s->next_engine = now + 1000;
         }
-        if (info.flags & (OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING | OK_WINDOW_DESKTOP_BLANKED))
+        if (s->starting && !first_show(1, info.flags) && register_desktop(s, 0, info.flags))
         {
-            show = 0;
+            return 1;
         }
-        else
+        if (!(info.flags & (OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_LOCK_PENDING | OK_WINDOW_DESKTOP_BLANKED)))
         {
             if (supervise_shell(s, &info, now, s->greeter ? "/bin/wlgreeter" : "/bin/wldesktop"))
             {
                 return 1;
             }
-            if (show && info.shell && info.shell == s->generation && (info.flags & OK_WINDOW_DESKTOP_READY))
+            if (s->starting && info.shell && info.shell == s->generation && (info.flags & OK_WINDOW_DESKTOP_READY))
             {
-                if (ioctl(s->manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)s->desktop))
+                if (ioctl(s->manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)s->desktop)
+                    || register_desktop(s, 0, OK_WINDOW_DESKTOP_SHOWN))
                 {
                     return 1;
                 }
-                show = 0;
             }
             if (!s->greeter && !s->engine && !(info.flags & OK_WINDOW_DESKTOP_INPUT_METHOD) && now >= s->next_engine)
             {
@@ -542,9 +560,9 @@ static int manage(struct session s)
     s.runtime = path;
     struct ok_window_desktop_info info;
     int result = 1;
-    if (!observe(&s, &info) && !runtime_dir(&s) && forward(&s, (struct native_command){0}) == 1)
+    if (!observe(&s, &info) && !runtime_dir(&s) && !register_desktop(&s, created, info.flags))
     {
-        result = supervise(&s, created);
+        result = supervise(&s);
         detach_shell(&s);
     }
     /* Service loss conveys no authority to end the desktop. */
@@ -679,8 +697,10 @@ static int serve_manager(struct session* s, struct programs* programs, pid_t man
         if (got)
         {
             int accepted = 0;
-            if (!message.action && message.desktop && (!s->desktop || s->desktop == message.desktop))
+            if ((message.action == NATIVE_STARTING || message.action == NATIVE_BOUND) && message.desktop
+                && (!s->desktop || s->desktop == message.desktop))
             {
+                s->starting = message.action == NATIVE_STARTING;
                 s->desktop = message.desktop;
                 snprintf(s->directory, sizeof(s->directory), "/run/ok-desktop-%u-%u", s->uid, s->desktop);
                 s->runtime = s->directory;

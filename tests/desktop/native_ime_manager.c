@@ -162,6 +162,38 @@ static int child(int engine)
     return 0;
 }
 
+/* Lose the first worker between CREATE_DESKTOP and the shell's first picture. */
+static void first_picture(struct session s)
+{
+    struct programs programs = {0};
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        int pair[2];
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0, pair));
+        pid_t worker = fork();
+        assert(worker >= 0);
+        if (!worker)
+        {
+            close(pair[0]);
+            s.owner = pair[1];
+            assert(!register_desktop(&s, !pass, 0) && s.starting);
+            if (pass)
+            {
+                assert(!register_desktop(&s, 0, OK_WINDOW_DESKTOP_SHOWN) && !s.starting);
+            }
+            _exit(1);
+        }
+        close(pair[1]);
+        assert(!serve_manager(&s, &programs, worker, pair[0]));
+        close(pair[0]);
+        assert(s.starting == !pass);
+    }
+    assert(!first_show(0, 0));
+    assert(!first_show(1, OK_WINDOW_DESKTOP_LOCK_PENDING));
+    assert(!first_show(1, OK_WINDOW_DESKTOP_LOCKED | OK_WINDOW_DESKTOP_BLANKED));
+    puts("native first show survives manager loss and respects cover");
+}
+
 static void lifetime(struct session s, const char* path)
 {
     struct programs programs = {0};
@@ -297,6 +329,7 @@ int main(int argc, char** argv)
     assert(!stop_engine(&s) && !designated && !s.engine);
     assert(!start_service(&s, argv[0], 1) && s.engine != first);
     assert(!stop_engine(&s) && !designated && !s.engine);
+    first_picture(s);
     lifetime(s, argv[0]);
     close(s.manager);
     puts("native manager exec, replacement and retirement passed");

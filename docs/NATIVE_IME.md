@@ -31,7 +31,10 @@ default Wayland image or provide concurrent login sessions.
 The root parent owns applications and forks a separate manager. That
 worker opens the manager connection itself. On worker loss the parent
 keeps its application children and restarts the manager with the bound
-desktop number. A new service after parent loss can recover windows
+desktop number. Until the first SHOW_DESKTOP succeeds the parent
+remembers the startup request. An observed show, lock, pending lock or
+blank cancels that request. A newly started owner never shows a hidden
+desktop it discovers. A new service after parent loss can recover windows
 but cannot adopt unrelated PIDs as children. The process job check
 remains unavailable.
 

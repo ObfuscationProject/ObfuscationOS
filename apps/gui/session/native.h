@@ -8,7 +8,10 @@ enum
 {
     NATIVE_RUN = 1,
     NATIVE_LOCK,
-    NATIVE_LOGOUT
+    NATIVE_LOGOUT,
+    /* Manager to owner only. */
+    NATIVE_STARTING,
+    NATIVE_BOUND
 };
 
 struct native_command
