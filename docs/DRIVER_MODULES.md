@@ -448,7 +448,8 @@ can run in any order. Virtio input retires every claimed queue, even without
 a lease. PS/2 returns any loan and removes both bindings. Virtio GPU cannot
 restart after stop. Ramfb requires a completed rescue scanout with no
 outstanding transfer. HID stops resubmission independently of xHCI, which
-must acknowledge halt and reset. DMA storage stays allocated. Any failed
+must acknowledge halt and reset. Device waits also time out on a frozen
+clock. DMA storage stays allocated. Any failed
 stop prevents seal. The block module keeps the original disk available
 through the final storage operations and leaves its reset to storage.
 

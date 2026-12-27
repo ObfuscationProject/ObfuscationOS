@@ -365,6 +365,7 @@ private:
         {
             return false;
         }
+        os::drivers::detail::PollLimit limit{start.value()};
         for (;;)
         {
             if (predicate())
@@ -372,7 +373,7 @@ private:
                 return true;
             }
             auto now = arch::monotonic_nanoseconds();
-            if (!now || now.value() - start.value() > timeout_ns)
+            if (!now || limit.expired(now.value()) || now.value() - start.value() > timeout_ns)
             {
                 return predicate();
             }

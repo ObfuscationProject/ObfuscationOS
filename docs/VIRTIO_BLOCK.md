@@ -88,7 +88,10 @@ half owns the ISR while bound. A refused sleep falls back to polling with
 the original deadline, leaving the binding intact. An immediately ready
 bound request counts as interrupt driven. Retired IRQs, a missing binding
 and `virtio_polling` count as polling in `OK_IRQ_COMPLETIONS`. This covers
-late storage operations during seal. A refused attachment is retried on
+late storage operations during seal. A bound waiter checks the used ring
+after 16 unsignalled wakes to recover a missed interrupt. Polling stops
+after 1,048,576 consecutive unchanged clock readings, including during
+the final FLUSH and reset. A refused attachment is retried on
 the next ordinary request. A failed removal keeps the IRQ bound and
 prevents reset while the handler may still be running.
 

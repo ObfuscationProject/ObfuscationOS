@@ -93,6 +93,8 @@ struct DiskModel
 
 namespace ok::arch
 {
+bool frozen{};
+
 Status initialize_clock()
 {
     return {};
@@ -101,6 +103,10 @@ Status initialize_clock()
 Result<u64> monotonic_nanoseconds()
 {
     static u64 now;
+    if (frozen)
+    {
+        return now;
+    }
     return now += 1'000'000'000;
 }
 } // namespace ok::arch
@@ -224,8 +230,14 @@ int main()
     Queue last{};
     Disk lost(last);
     assert(lost.initialize());
+    arch::frozen = true;
     Model::stuck = true;
     assert(!lost.stop_shutdown());
     Model::stuck = false;
     assert(!lost.stop_shutdown() && !lost.capability_shutdown());
+    Queue final_queue{};
+    Disk sealing(final_queue);
+    refuse = true;
+    Model::defer = true;
+    assert(sealing.initialize() && !sealing.flush() && !sealing.capability_shutdown());
 }

@@ -542,6 +542,7 @@ private:
         {
             return fail(started.status());
         }
+        os::drivers::detail::PollLimit limit{started.value()};
         for (;;)
         {
             vio::barrier();
@@ -554,7 +555,7 @@ private:
             {
                 return fail(now.status());
             }
-            if (now.value() - started.value() > command_timeout_ns)
+            if (limit.expired(now.value()) || now.value() - started.value() > command_timeout_ns)
             {
                 return fail(Status::io_error("virtio-gpu command timed out"));
             }

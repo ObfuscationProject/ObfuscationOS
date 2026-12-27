@@ -159,7 +159,7 @@ int main()
     };
     assert(poll_until(block_request, [&] { return count == 5000; }, slow, 0, 10));
     // wait_until: readiness wins before any wait; afterwards the device is
-    // checked only when its own line signalled; a waiter that cannot sleep
+    // checked on its own line or a recovery pass; a waiter that cannot sleep
     // falls back to polling the same deadline.
     count = 0;
     u64 waits = 0, checks = 0;
@@ -193,7 +193,7 @@ int main()
     waits = 0;
     count = 0;
     assert(!wait_until(block_request, [] { return false; }, always, healthy, 0, 10, sleeper) && waits == 9);
-    // Never signalled: the first check and the deadline's final one only.
+    // A short wait ends before the periodic check.
     waits = 0;
     count = 0;
     checks = 0;
@@ -212,6 +212,21 @@ int main()
             sleeper
         )
         && waits == 9 && checks == 2
+    );
+    count = 0;
+    waits = 0;
+    assert(wait_until(entropy_request, [&] { return waits >= 2; }, never, healthy, 0, 100, sleeper) && waits == 16);
+    count = 0;
+    auto frozen = [&]() -> Result<u64>
+    {
+        assert(++count <= PollLimit::max_stalled);
+        return 0;
+    };
+    assert(poll_until(block_request, never, frozen, 0, request_deadline_ns).message() == block_request.timed_out);
+    count = 0;
+    assert(
+        wait_until(entropy_request, never, never, frozen, 0, request_deadline_ns, sleeper).message()
+        == entropy_request.timed_out
     );
     count = 0;
     auto awake = [] { return false; };
@@ -314,6 +329,8 @@ int main()
             const auto& subject = named.subject;
             assert(subject.timed_out.starts_with(named.device) && subject.regressed.starts_with(named.device));
             assert(subject.timed_out.contains("reset") == named.reset);
+            count = 0;
+            assert(poll_until(subject, never, frozen, 0, 10).message() == subject.timed_out);
             count = 0;
             auto timed_out = poll_until(subject, never, healthy, 0, 10);
             assert(timed_out.code() == StatusCode::fault && timed_out.message() == subject.timed_out);

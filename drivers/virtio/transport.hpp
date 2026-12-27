@@ -14,6 +14,7 @@
 #include <ok/core/types.hpp>
 #include <ok/interrupt/platform.hpp>
 #include "../pci/window.hpp"
+#include "poll.hpp"
 
 #include <array>
 #include <cstddef>
@@ -709,10 +710,11 @@ ok::Status reset(Device& transport)
 {
     transport.status(0);
     auto start = ok::arch::monotonic_nanoseconds();
+    detail::PollLimit limit{start ? start.value() : 0};
     while (transport.status())
     {
         auto now = ok::arch::monotonic_nanoseconds();
-        if (!start || !now || now.value() - start.value() >= 2'000'000'000)
+        if (!start || !now || limit.expired(now.value()) || now.value() - start.value() >= 2'000'000'000)
         {
             return ok::Status::io_error("Virtio reset did not complete");
         }

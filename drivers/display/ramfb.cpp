@@ -221,6 +221,7 @@ struct Activation
             return started.status();
         }
         submit(config, notify);
+        os::drivers::detail::PollLimit limit{started.value()};
         for (;;)
         {
             const u32 control = bswap32(dma.control);
@@ -230,7 +231,7 @@ struct Activation
                 return control ? Status::io_error("fw_cfg refused the ramfb configuration") : Status::success();
             }
             auto now = arch::monotonic_nanoseconds();
-            if (!now || now.value() - started.value() >= 1'000'000'000)
+            if (!now || limit.expired(now.value()) || now.value() - started.value() >= 1'000'000'000)
             {
                 pending.store(1, std::memory_order_release);
                 if (retry_rescue)

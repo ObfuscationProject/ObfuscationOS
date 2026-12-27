@@ -64,7 +64,7 @@ ok::Status negotiate(TestGpu& device)
 
 namespace ok::arch
 {
-bool fail_clock{};
+bool fail_clock{}, frozen{};
 u64 ticks{};
 
 Status initialize_clock()
@@ -77,6 +77,10 @@ Result<u64> monotonic_nanoseconds()
     if (fail_clock)
     {
         return Status::io_error("clock");
+    }
+    if (frozen)
+    {
+        return ticks;
     }
     return ticks += 3'000'000'000;
 }
@@ -135,6 +139,7 @@ int main()
     assert(!registered_shutdown(capability));
     Device::state = 15;
     Device::stuck_reset = true;
+    arch::frozen = true;
     count = Device::submissions;
     assert(!registered_shutdown(stop) && charges == 1);
     assert(gpu.deactivate() && !gpu.activate() && Device::submissions == count);
