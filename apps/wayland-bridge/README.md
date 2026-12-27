@@ -76,32 +76,40 @@ This keeps focus, pointer grabs and serials local even when different
 descriptors become readable in the opposite order. Only the keymap and
 display are common. The bridge never takes a seat lease.
 
-The initial empty commit gets an xdg configure. Only the acknowledged
-first picture maps a window. Up to 64 outstanding configures per role pair
-Wayland serials with the native configure they describe. An acknowledgement
-consumes the named entry and all earlier entries. Unknown, repeated and
-previous-mapping serials are errors. A commit takes the last acknowledgement
-into PRESENT. Initial pictures carry zero. CONFIGURE requests a new size,
-without stretching the old pixels. CLOSE asks the client to exit.
-DISMISSED sends popup_done and retires the popup and its descendants.
-A null buffer unmaps the role. A new mapping starts with a fresh handshake.
+For a toplevel the initial empty commit gets an xdg configure. A popup
+waits for the service to constrain its extent and, on the extended stream,
+resolve its parent-relative coordinates. It gets one xdg-shell v1 offer.
+A later incompatible placement dismisses it. The opening Wayland serial
+maps to the native press on a grabbed popup. An unavailable or invalid
+grab gets popup_done. Nested grabs follow the popup parent chain. Ordinary
+popups are passive on the extended service.
 
-The default extent is the bounding box of the mapped tree. Committed
-set_window_geometry crops that box, removing client shadow margins.
-An empty intersection or a picture over 8192 on either axis ends the
-connection. Pointer coordinates include the crop origin. Popup offsets
-are relative to parent geometry, with anchor, gravity and offset. The
-service limits each offset to ±8192. Program connections cannot see the
-screen or absolute positions, so output is nominal 1024 × 768 at 60 Hz
-and slide adjustment is unavailable. Native frames are mandatory. Title and
-focus changes need no picture damage. The test requests client decoration
-and checks server decoration and a title change without PRESENT. Clients
-without xdg-decoration can draw another frame inside. Maximization and
-limits go to the service. Fullscreen is declined as on today's desktop.
+Up to 64 outstanding configures pair Wayland serials with native offers.
+An acknowledgement consumes the entry and all earlier entries. Unknown
+or repeated serials are errors. A dismissed popup can still acknowledge
+an issued offer without remapping. A null buffer, dismissal or destruction
+retires descendants first, including children still waiting for configure.
+A racing popup refusal ends that popup. CLOSE asks the toplevel to exit.
+
+The default extent follows the mapped tree. Explicit window geometry is
+clamped on commit and retained until replaced. Input uses the last accepted
+crop and child layout. Input regions are copied at request time and
+applied on commit. A synchronized ancestor captures only the descendant
+commits already included by its direct children. Size hints take effect
+at commit. Each maximization request gets a configure even if unchanged.
+
+With the shell SDK, the monitor connection subscribes to the real output
+extent. Bound outputs receive mode changes, with the initial mode deferred
+until there is a nonzero size. Client decorations suppress the native
+frame. Frame choice lasts for the mapping. ABI 102 reports a nominal
+1024 × 768 mode and requires native frames. Both paths report 60 Hz.
 
 The bridge snapshots only damaged shm pixels before releasing the buffer,
 including for synchronized children. Size and format changes take a fresh
-snapshot. Images have a per-client 128 MiB budget including cached deltas.
+snapshot. Images, cached deltas and clipboard transfers share an 8 MiB
+per-client and 12 MiB process budget. Reserve before allocation and
+refund on destruction. Under native buffer pressure the bridge retires
+idle slots across peers before retrying. Busy pictures stay mapped.
 Aligned four-byte ARGB and XRGB pixels, scale one and normal transform
 are required. A callback moves to the in-flight list only on acceptance.
 A callback-only commit requests a one-pixel present. Hidden pictures
@@ -114,14 +122,14 @@ can request a native move or resize. Loss cancels presses and re-enters
 the reported focus with the recovered masks. The pointer hits the top
 child at the local point and stays there through the last button.
 Unmapping that child cancels its grab. Its release cannot click the
-parent. A release outside the native picture or a release flagged
-`OK_WINDOW_RELEASE_CANCELLED` on SDKs that provide it ends the grab with
-a pointer leave. ABI 102 cannot flag an unplug. Presses without a bound
+parent. Outside motion and the last real release precede pointer
+leave. A release flagged `OK_WINDOW_RELEASE_CANCELLED` cancels the grab
+without a click. ABI 102 cannot flag an unplug. Presses without a bound
 input device grant no Wayland serial.
 The hosted test covers both cases and stale and bitmap cursor requests.
 A null cursor with the latest enter serial hides it. A custom bitmap
 uses the native arrow because v1 accepts only shapes. Cursor callbacks
-finish locally. Text-input v3 follows keyboard focus. ABI 102 has no
+finish at most once per 17 ms while active. Text-input v3 follows keyboard focus. ABI 102 has no
 native input-method transport, so applications get the keys directly.
 No shell, input-method grab or virtual keyboard is exported.
 
@@ -182,8 +190,8 @@ Requests cannot queue an unbounded history of paints. Each window has
 one picture in flight and accumulates damage for the next. A stalled
 client waits on its own socket. Output errors, more than 64 outstanding
 configures per role, more than 1024 live protocol resources or 128
-surfaces, excessive damage fragmentation or over 128 MiB copied per
-dispatch can disconnect that client. A stall without outstanding work
+surfaces, excessive damage fragmentation or over 32 MiB of allocation, copy and
+composition work per dispatch can disconnect that client. A stall without outstanding work
 has no deadline. There is no per-process CPU isolation within the bridge.
 
 At most 20 clients are admitted, subject to the process's descriptor
@@ -201,3 +209,27 @@ and floods of callbacks or configures, and end a desktop with live
 windows. An unmodified wlgrow runs as a separate process on WAYLAND_SOCKET
 beside a stalled client. All pixels of patterns D, E and F are checked
 as its unsealed pool grows.
+
+## Bridged composition
+
+On the extended stream a committed non-secret text-input v3 on the
+focused toplevel can begin a field. The caret follows the accepted crop.
+A generation belongs to one input object. A focus change, disable, new
+enable, secret content hint, reset or socket failure retires the binding.
+No text is sent to the service. No surrounding text leaves the bridge.
+
+The program half uses a fresh nonblocking `ime.sock` stream per field.
+Both peers must verify the other's UID and positive socket PID and check
+that PID with FIELD_CHECK for this window and 64-bit generation. See
+`bridge_tag` and `bridge_edit` in bridge.h for the native-endian proposal
+format. Version 2 begins with a 32-byte tag, zero sequence and serial.
+An engine proposal is an 800-byte edit with the next sequence starting
+at one, the offered press serial, and terminated UTF-8 commit and preedit
+strings. Reserved fields are zero. A tag with size 32 acknowledges
+staging. Only the corresponding ordered service decision publishes it.
+A recovered key drops the proposal. There is no socket key injection.
+
+The hosted peer tests this exchange. The current Pinyin binary uses the
+earlier client-offer protocol. Live conversion needs the matching
+designated engine and session manager. With no engine the keyboard
+stays with the application.

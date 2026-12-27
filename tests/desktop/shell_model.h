@@ -86,3 +86,32 @@ struct ok_window_reposition
     uint32_t width, height;
 };
 #endif
+
+#ifndef OK_WINDOW_INPUT_METHOD_VERSION
+#define OK_WINDOW_INPUT_METHOD_VERSION 1
+#define OK_WINDOW_EVENT_TEXT_FIELD 91
+#define OK_WINDOW_EVENT_KEY_CONSUMED 92
+#define OK_WINDOW_IOC_SET_TEXT_FIELD 93
+#define OK_WINDOW_IOC_RETURN_KEY 94
+#define OK_WINDOW_FIELD_BEGIN 95
+#define OK_WINDOW_FIELD_UPDATE 96
+#define OK_WINDOW_FIELD_END 97
+#define OK_WINDOW_FIELD_CHECK 98
+#define OK_WINDOW_KEY_DISPATCHED 99
+#define OK_WINDOW_KEY_CONSUME 100
+
+struct ok_window_text_field
+{
+    uint32_t size, window;
+    uint64_t field;
+    uint32_t action, peer_pid;
+    struct ok_window_rectangle caret;
+};
+
+struct ok_window_return_key
+{
+    uint32_t size, serial;
+    uint64_t field;
+    uint32_t action;
+};
+#endif
