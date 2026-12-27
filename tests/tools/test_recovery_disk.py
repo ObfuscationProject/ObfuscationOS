@@ -1,6 +1,7 @@
 """Exercise the raw recovery geometry at both filesystem widths."""
 from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -15,6 +16,13 @@ class RecoveryDisk(unittest.TestCase):
         self.assertIn("add_ok_root_timestamps(true)", (ROOT / "xmake/packages.lua").read_text())
         storage = (ROOT / "modules/boot/storage.cpp").read_text()
         self.assertLess(storage.index("if (!maintained)"), storage.index("OK_RECOVERY target=/target"))
+
+    def test_raw_transfer_exclusion(self):
+        with tempfile.TemporaryDirectory() as work:
+            binary = Path(work) / "transfer"
+            subprocess.run(["c++", "-std=c++23", "-Wall", "-Wextra", "-Werror", "-pthread", "-I", ROOT,
+                            ROOT / "tests/packages/recovery_transfer.cpp", "-o", binary], check=True)
+            subprocess.run([binary], timeout=15, check=True)
 
     def test_geometry_and_rounding(self):
         subprocess.run(["c++", "-std=c++23", "-ffreestanding", "-fsyntax-only", "-Wall", "-Wextra", "-Werror",

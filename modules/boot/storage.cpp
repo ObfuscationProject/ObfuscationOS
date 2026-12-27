@@ -168,12 +168,9 @@ ok::Status admit_shutdown_storage(ok::fs::VirtualFileSystem& vfs, ok::SystemPowe
         }
         // Flush here, in the caller's context: the seal callback runs where a
         // device flush cannot wait for its completion.
-        if (raw_disk.dirty())
+        if (auto status = raw_disk.flush(true); !status)
         {
-            if (auto status = raw_disk.flush(); !status)
-            {
-                return status;
-            }
+            return status;
         }
         return driver->preflight_shutdown();
     }

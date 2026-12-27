@@ -336,7 +336,9 @@ the copies again.
 - A disk without a filesystem is published instead as the regular file
   `/disk/vda` (`modules/boot/recovery_disk.hpp`: reads and writes go to the
   block device in 512-byte sectors, edge sectors read and patched; fixed
-  size; fixed timestamps so Linux `stat` answers) and reported as
+  size; a per-device filesystem serving gate covers the complete read,
+  write or flush, including the shared buffer and dirty state. It precedes
+  the driver request gate and serves interrupts while waiting. Fixed timestamps so Linux `stat` answers) and reported as
   `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
   expose a disk. Recovery refuses disks whose byte length cannot fit in
   the filesystem size type. On i386, arm32, rv32, mips and ppc the largest

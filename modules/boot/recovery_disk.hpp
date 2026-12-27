@@ -12,7 +12,8 @@
 
 #include <ok/driver/driver.hpp>
 #include <ok/fs/vfs.hpp>
-#include "recovery_geometry.hpp"
+#include <ok/smp/gate.hpp>
+#include "recovery_transfer.hpp"
 
 #include <array>
 #include <cstddef>
@@ -61,17 +62,19 @@ public:
     // Written since the last successful flush (fsync, or flush()).
     [[nodiscard]] bool dirty() const
     {
-        return dirty_;
+        return transfer_.dirty();
     }
 
-    ok::Status flush()
+    ok::Status flush(bool only_dirty = false)
     {
-        auto status = device_->flush();
-        if (status || status.code() == ok::StatusCode::unsupported)
-        {
-            dirty_ = false;
-        }
-        return status.code() == ok::StatusCode::unsupported ? ok::Status{} : status;
+        return transfer_.flush(
+            [this]
+            {
+                auto status = device_->flush();
+                return status.code() == ok::StatusCode::unsupported ? ok::Status{} : status;
+            },
+            only_dirty
+        );
     }
 
 private:
@@ -135,17 +138,10 @@ private:
             {
                 count = static_cast<ok::usize>(size - offset);
             }
-            const ok::u64 first = offset / sector;
-            const ok::u64 last = raw::end_sector(offset, count);
-            auto window = std::span<std::byte>(owner_.scratch_).first(static_cast<ok::usize>((last - first) * sector));
-            if (auto status = owner_.device_->read_blocks(first, window); !status)
+            if (auto status = owner_.transfer_.read(*owner_.device_, offset, std::span(bytes.data).first(count));
+                !status)
             {
                 return status;
-            }
-            const auto skip = static_cast<ok::usize>(offset - first * sector);
-            for (ok::usize i = 0; i < count; ++i)
-            {
-                bytes.data[i] = window[skip + i];
             }
             bytes.size = count;
             return bytes;
@@ -158,46 +154,7 @@ private:
             {
                 return ok::Status::no_space("write beyond the end of the raw recovery disk");
             }
-            while (!data.empty())
-            {
-                const ok::u64 first = offset / sector;
-                const auto skip = static_cast<ok::usize>(offset - first * sector);
-                ok::usize take = owner_.scratch_.size() - skip;
-                if (take > data.size())
-                {
-                    take = data.size();
-                }
-                const ok::u64 last = raw::end_sector(offset, take);
-                auto window =
-                    std::span<std::byte>(owner_.scratch_).first(static_cast<ok::usize>((last - first) * sector));
-                // Read the partial edge sectors before patching them.
-                if (skip)
-                {
-                    if (auto status = owner_.device_->read_blocks(first, window.first(sector)); !status)
-                    {
-                        return status;
-                    }
-                }
-                if ((skip + take) % sector && !(skip && last - first == 1))
-                {
-                    if (auto status = owner_.device_->read_blocks(last - 1, window.last(sector)); !status)
-                    {
-                        return status;
-                    }
-                }
-                for (ok::usize i = 0; i < take; ++i)
-                {
-                    window[skip + i] = data[i];
-                }
-                owner_.dirty_ = true;
-                if (auto status = owner_.device_->write_blocks(first, window); !status)
-                {
-                    return status;
-                }
-                offset += take;
-                data = data.subspan(take);
-            }
-            return {};
+            return owner_.transfer_.write(*owner_.device_, offset, data);
         }
 
         ok::Status truncate(ok::usize length) override
@@ -331,9 +288,8 @@ private:
 
     ok::driver::BlockDevice* device_{};
     ok::u64 sectors_{};
-    bool dirty_{};
-    // One window: 4096 bytes of data plus a partial sector at each edge.
-    mutable std::array<std::byte, 4096 + 2 * sector> scratch_{};
+    using ProviderGate = ok::smp::ServingGate<ok::smp::LockRank::fs_provider>;
+    raw::Transfer<ProviderGate, ok::Status> transfer_{};
     Disk disk_{*this};
     Directory root_{*this};
 };
