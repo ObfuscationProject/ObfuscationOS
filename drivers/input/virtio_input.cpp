@@ -135,6 +135,23 @@ public:
         return axes_[code];
     }
 
+    Status activate() override
+    {
+        // Retire both staged and device-side input before the next holder.
+        lock_queue();
+        if (!ready_)
+        {
+            unlock_queue();
+            return Status::no_device("Virtio input is not ready");
+        }
+        staging_.discard();
+        static_cast<void>(harvest_locked());
+        staging_.discard();
+        marker_ = false;
+        unlock_queue();
+        return Status::success();
+    }
+
     usize poll(std::span<display::InputRecord> out) override
     {
         if (!ready_)

@@ -212,12 +212,14 @@ The probe retries both with the bounded delays used by
   reposted as soon as their events arrive: the interrupt handler moves every
   completed event into a 256-event staging ring and gives the buffer back
   (without a line, poll() does), and seat0's service pass reads the staging
-  ring through poll(). Before returning zero, poll() also checks for completed
-  buffers whose interrupt has yet to run. It serializes that harvest with
-  the interrupt handler and drains under the same lock. Overflow discards
+  ring through poll(). Activation purges both queues and any pending loss
+  or marker from the previous lease interval. Before returning zero,
+  poll() checks for completions whose interrupt has yet to run. It
+  serializes that harvest with the interrupt handler and drains under
+  the same lock. Overflow discards
   the unread backlog and the lost record, then continues reposting. The
-  next poll reports loss to seat0 and returns zero so the seat clears its
-  queue and rescue modifiers. On the following poll, SYN_DROPPED carries
+  next poll reports loss to seat0 and returns zero so the seat clears its queue and rescue
+  modifiers. On the following poll, SYN_DROPPED carries
   the driver's cumulative discarded record count ahead of later events.
   The seat's own drop count covers records it discards itself. A device with absolute
   axes (`virtio-tablet`) reports each axis's range from its configuration

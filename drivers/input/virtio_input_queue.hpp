@@ -106,6 +106,12 @@ public:
         return dropped_.load(std::memory_order_relaxed);
     }
 
+    void discard()
+    {
+        tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
+        lost_ = false;
+    }
+
     // Both sides are excluded while the gap replaces the unread backlog.
     void lose_event()
     {

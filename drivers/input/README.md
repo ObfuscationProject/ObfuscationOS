@@ -7,10 +7,12 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
 (512 events, drops counted) during seat service and reads.
 
-A zero poll confirms an empty backlog and ends the discard of input from
-before the lease. Virtio checks the used ring even with an interrupt pending. On staging
-overflow it invalidates the backlog and reports loss to seat0 with a
-zero poll. The next records start with SYN_DROPPED.
+At activation Virtio discards staged and device-side input, pending loss
+and any undelivered marker under the queue lock. An ordinary zero poll
+ends the seat's discard pass. Virtio checks the used ring even with an
+interrupt pending. During a lease, staging overflow invalidates the
+backlog. The driver reports loss to seat0 with a zero poll.
+The next records start with SYN_DROPPED.
 The PS/2 controller looks past batches of bytes for the other port. On USB
 disconnect, HID drops undelivered records. With ABI 102 it reports the loss
 to the seat first, so native windows can cancel the device's grabs. The next

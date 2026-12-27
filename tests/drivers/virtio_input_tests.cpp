@@ -197,6 +197,28 @@ int main()
     assert(records[0].type == 0 && records[0].code == 3 && records[0].value == 257);
     assert(keyboard.poll(records) == 2 && records[0].code == 31 && records[1].code == 14);
     assert(!keyboard.poll(records) && keyboard.losses == 1);
+    // IRQs continue after release. A loss, its suffix and pending DMA
+    // must all be gone before the acquisition drain sees its first zero.
+    auto overrun = [&]
+    {
+        for (usize i = 0; i <= staging_capacity; ++i)
+        {
+            send(30, 1);
+            interrupt_keyboard();
+        }
+        send(29, 1);
+        send(56, 1);
+        interrupt_keyboard();
+        send(14, 1);
+    };
+    overrun();
+    assert(keyboard.activate());
+    assert(!keyboard.poll(records) && keyboard.losses == 1);
+    send(32, 1);
+    assert(keyboard.poll(records) == 1 && records[0].code == 32);
+    overrun();
+    assert(!keyboard.poll(records) && keyboard.losses == 2);
+    assert(keyboard.activate() && !keyboard.poll(records));
     vio::claimed = vio::kicks = 0;
 
     vio::missing_config = true;
