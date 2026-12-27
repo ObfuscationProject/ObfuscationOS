@@ -231,8 +231,12 @@ kernel requests reset. Probe and publication failures also reset.
 Teardown verifies the PCI function's INTx mask before synchronizing handler
 removal. If masking fails or is unavailable the handler stays bound until
 reset is acknowledged. Other handlers on the line remain active.
-If reset cannot be confirmed,
-the module retains the DMA charge and storage.
+Module initialization registers shutdown before discovery. Capability
+and preflight leave the device untouched. Committed stop resets even an
+unattached device, and is harmless after service reset. Without reset
+acknowledgement the module retains the allocation and charge. A failed
+probe with such a charge leaves a defunct owner in the kernel inventory
+and prevents clean shutdown.
 
 ## Display and input (WT2.6)
 

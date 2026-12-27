@@ -51,7 +51,8 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
-    bool discovery_miss{};
+    bool discovery_miss{}, refuse_shutdown{};
+    ok::ModuleShutdown shutdown{};
     std::string_view activity{};
     char log[128]{};
     unsigned frozen_reads{};
@@ -381,6 +382,17 @@ Status discover(Bus&, u32 id, usize instance)
 
 namespace ok
 {
+Status native_module_register_shutdown(const NativeModuleContext&, ModuleShutdown callback)
+{
+    assert(!model.charged && !model.resets && !model.shutdown && callback);
+    if (model.refuse_shutdown)
+    {
+        return Status::busy();
+    }
+    model.shutdown = callback;
+    return {};
+}
+
 Status arch::initialize_clock()
 {
     return {};
@@ -1051,6 +1063,35 @@ void delayed_duplicates()
     }
 }
 
+Device unattached, failed_probe;
+
+void inventory()
+{
+    using Phase = ok::ModuleShutdownPhase;
+    model.clear();
+    model.refuse_shutdown = true;
+    assert(!load_module<unattached>({}) && !model.setups);
+    model.refuse_shutdown = false;
+    assert(load_module<unattached>({}) && model.shutdown && model.charged);
+    assert(model.shutdown(Phase::capability) && model.shutdown(Phase::preflight));
+    assert(model.resets == 1 && model.charged && model.published);
+    model.stuck = true;
+    assert(!model.shutdown(Phase::stop) && model.charged);
+    assert(!unattached.load({}) && model.resets == 2);
+    model.stuck = false;
+    assert(model.shutdown(Phase::stop) && !model.charged);
+    assert(model.shutdown(Phase::stop) && model.resets == 3);
+
+    model.clear();
+    model.stuck = true;
+    model.fault = Fault::timeout;
+    assert(!load_module<failed_probe>({}) && model.shutdown && !model.published && model.charged);
+    assert(!failed_probe.load({}) && model.resets == 2);
+    assert(!model.shutdown(Phase::stop) && model.charged);
+    model.stuck = false;
+    assert(model.shutdown(Phase::stop) && !model.charged);
+}
+
 void shared_line()
 {
     if (polling)
@@ -1125,6 +1166,7 @@ int main()
     missing_interrupts();
     invalid_completions();
     delayed_duplicates();
+    inventory();
     shared_line();
     teardown();
 }

@@ -6,7 +6,7 @@ os::drivers::sound::Playback<os::drivers::virtio::Transport> device;
 
 ok::Status init(ok::NativeModuleContext& context)
 {
-    return device.load(context);
+    return os::drivers::sound::load_module<device>(context);
 }
 
 ok::Status exit(ok::NativeModuleContext&)

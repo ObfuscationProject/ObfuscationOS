@@ -32,6 +32,11 @@ class Playback final : public audio::PlaybackDevice
 public:
     Status load(const ok::NativeModuleContext& context)
     {
+        // A retired instance can still own queues after a failed reset.
+        if (claimed_ || state_ == State::retired)
+        {
+            return Status::busy();
+        }
         owner_ = context;
         using vio::discover;
         if (auto status = discover(bus_, 25, 0); !status)
@@ -696,4 +701,27 @@ private:
     };
     bool claimed_{}, underrun_{}, missed_{};
 };
+
+// The module owns the device even if attachment never runs.
+template <auto& Device>
+Status load_module(const ok::NativeModuleContext& context)
+{
+    auto shutdown = [](ok::ModuleShutdownPhase phase) -> Status
+    {
+        switch (phase)
+        {
+            case ok::ModuleShutdownPhase::capability:
+            case ok::ModuleShutdownPhase::preflight:
+                return {};
+            case ok::ModuleShutdownPhase::stop:
+                return Device.reset();
+        }
+        return Status::unsupported();
+    };
+    if (auto status = ok::native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
+    return Device.load(context);
+}
 } // namespace os::drivers::sound
