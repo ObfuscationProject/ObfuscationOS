@@ -393,6 +393,7 @@ private:
             {
                 break;
             }
+            vio::barrier(); // The cycle bit publishes the rest of the TRB.
             const auto parameter = little(event.parameter);
             const auto status = little(event.status);
             const auto type = (control >> 10) & 0x3f;

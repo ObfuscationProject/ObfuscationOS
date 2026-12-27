@@ -102,6 +102,7 @@ public:
         available_ = queue_size;
         vio::barrier();
         ring_.available.index = vio::little(available_);
+        vio::barrier();
         transport_.status(transport_.status() | vio::status_driver_ok);
         transport_.notify(0);
         ready_ = true;

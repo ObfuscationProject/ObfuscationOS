@@ -173,7 +173,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends or is revoked.
+  back when the lease ends or is revoked. The driver orders the DMA request
+  before the doorbell and waits up to one monotonic second. A timed-out
+  descriptor stays unavailable until the firmware releases it.
 - `virtio-input`: up to four Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered

@@ -14,10 +14,12 @@
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include "../virtio/transport.hpp"
 
 namespace
 {
 using namespace ok;
+using os::drivers::virtio::barrier;
 
 constexpr u32 width = 640, height = 480, pitch = width * 4;
 
@@ -82,7 +84,9 @@ void select(u16 selector)
     }
     else
     {
+        barrier();
         *reinterpret_cast<volatile u16*>(fw_cfg_base + 8) = bswap16(selector);
+        barrier();
     }
 }
 
@@ -96,7 +100,9 @@ u8 read8()
     }
     else
     {
-        return *reinterpret_cast<volatile u8*>(fw_cfg_base);
+        auto value = *reinterpret_cast<volatile u8*>(fw_cfg_base);
+        barrier();
+        return value;
     }
 }
 
@@ -127,6 +133,46 @@ void write_dma_address(uptr address)
     else
     {
         *reinterpret_cast<volatile u64*>(fw_cfg_base + 16) = bswap64(address);
+    }
+}
+
+template <typename Notify>
+Status submit_dma(DmaAccess& dma, u16 selector, const Config& config, Notify notify)
+{
+    constexpr u64 timeout_ns = 1'000'000'000;
+    auto started = arch::monotonic_nanoseconds();
+    if (!started)
+    {
+        return started.status();
+    }
+    if (bswap32(dma.control) & ~dma_error)
+    {
+        return Status::busy("fw_cfg DMA is still outstanding");
+    }
+    barrier();
+    dma.control = bswap32((u32{selector} << 16) | dma_select | dma_write);
+    dma.length = bswap32(config_bytes);
+    dma.address = bswap64(reinterpret_cast<uptr>(&config));
+    barrier();
+    notify(reinterpret_cast<uptr>(&dma));
+    barrier();
+    for (;;)
+    {
+        const u32 control = bswap32(dma.control);
+        if (!(control & ~dma_error))
+        {
+            barrier();
+            return control ? Status::io_error("fw_cfg refused the ramfb configuration") : Status::success();
+        }
+        auto now = arch::monotonic_nanoseconds();
+        if (!now)
+        {
+            return now.status();
+        }
+        if (now.value() - started.value() >= timeout_ns)
+        {
+            return Status::io_error("fw_cfg DMA did not complete");
+        }
     }
 }
 #endif
@@ -197,25 +243,7 @@ public:
 #if defined(OS_RAMFB_ABSENT)
         return Status::no_device("no ramfb");
 #else
-        dma_.control = bswap32((u32{selector_} << 16) | dma_select | dma_write);
-        dma_.length = bswap32(config_bytes);
-        dma_.address = bswap64(reinterpret_cast<uptr>(&config_));
-        asm volatile("" ::: "memory");
-        write_dma_address(reinterpret_cast<uptr>(&dma_));
-        for (usize attempt = 0; attempt < 1000000; ++attempt)
-        {
-            asm volatile("" ::: "memory");
-            const u32 control = bswap32(dma_.control);
-            if (!control)
-            {
-                return Status::success();
-            }
-            if (control & dma_error)
-            {
-                return Status::io_error("fw_cfg refused the ramfb configuration");
-            }
-        }
-        return Status::io_error("fw_cfg DMA did not complete");
+        return submit_dma(dma_, selector_, config_, write_dma_address);
 #endif
     }
 

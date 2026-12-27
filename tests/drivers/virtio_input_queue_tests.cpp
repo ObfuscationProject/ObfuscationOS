@@ -159,6 +159,28 @@ bool in_order(const std::vector<Staged>& events, u32 keys)
 
 int main()
 {
+    // The device makes the completion visible first, then its payload.
+    {
+        Device device;
+        Staging<256> staging;
+        unsigned fences = 0;
+        auto barrier = [&]
+        {
+            if (++fences == 1)
+            {
+                device.ring.used.index = little(u16{1});
+            }
+            if (fences == 2)
+            {
+                device.ring.used.ring[0].id = little(u32{7});
+                device.buffers[7] = {little(u16{1}), little(u16{30}), little(u32{1})};
+            }
+        };
+        harvest<size>(device.ring, device.buffers, device.driver_used, device.driver_available, staging, barrier);
+        Staged event{};
+        CHECK(staging.pop(event) && event.type == 1 && event.code == 30 && event.value == 1);
+        CHECK(little(device.ring.available.ring[0]) == 7);
+    }
     // A burst of 100 key events (200 records with their SYN reports) with an
     // interrupt per event: every buffer is reposted at once, nothing is lost,
     // the order holds, and seat0 can read them all later.

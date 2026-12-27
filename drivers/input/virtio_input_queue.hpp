@@ -148,6 +148,7 @@ usize harvest(
         {
             break;
         }
+        barrier(); // The used index publishes both the element and its event.
         const auto element = ring.used.ring[used % Size];
         ++used;
         const auto id = static_cast<u16>(little(element.id) % Size);

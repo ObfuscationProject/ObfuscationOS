@@ -22,6 +22,9 @@ class DesktopDrivers(unittest.TestCase):
     def test_input(self):
         self.run_driver("virtio_input")
 
+    def test_ramfb(self):
+        self.run_driver("ramfb")
+
     def test_gpu(self):
         self.run_driver('virtio_gpu')
 
