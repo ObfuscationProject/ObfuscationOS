@@ -1383,6 +1383,20 @@ def validate_arm32_image(payload: bytes) -> None:
         raise ValueError("ARM image entry branch must land after the header inside the emitted image")
 
 
+# Switch at the coordinated SDK cutover. Unmarked exports keep their old inventory.
+REQUIRE_NATIVE_AUDIO = False
+NATIVE_AUDIO_PROFILE = "ok.audio.playback.v1"
+
+
+def audio_headers(manifest: dict) -> set[str]:
+    if not REQUIRE_NATIVE_AUDIO and "native_audio_profile" not in manifest:
+        return set()
+    if manifest.get("native_audio_profile") != NATIVE_AUDIO_PROFILE:
+        raise ValueError(f"kernel SDK requires native_audio_profile {NATIVE_AUDIO_PROFILE}")
+    return {"include/ok/audio/device.hpp", "include/ok/audio/service.hpp", "include/ok/audio/node.hpp",
+            "include/ok/core/module_abi.hpp", "include/ok/uapi/audio.h"}
+
+
 def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) -> dict:
     sdk = sdk.resolve()
     manifest_path = sdk / "manifest.json"
@@ -1547,6 +1561,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     required.update("include/" + name for name in FUTEX_WAKE_OPERATION_PROFILE_HEADERS)
     required.update("include/" + name for name in FUTEX_REQUEUE_PROFILE_HEADERS)
     required.update(NATIVE_MODULE_HEADERS)
+    required.update(audio_headers(manifest))
     required.add("module/exports.txt")
     if image_format == "bios-disk":
         required.add("boot/boot16.bin")

@@ -20,6 +20,9 @@ class SoundTests(unittest.TestCase):
                             ROOT / f"tests/drivers/virtio_{name}_tests.cpp", "-o", binary], check=True)
             subprocess.run([binary], check=True, timeout=30)
 
+    def test_optional_boot(self):
+        self.model("sound_boot", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections")
+
     def test_playback(self):
         self.model("sound")
 

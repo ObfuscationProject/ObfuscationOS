@@ -8,6 +8,22 @@ local build = ok_user_builddir()
 local sdk = ok_user_kernel_sdk()
 local mode = get_config("mode") or "release"
 
+-- The SDK validator checks the marker and hashes before any consumer builds.
+rule("os.audio")
+    on_load(function (target)
+        import("core.base.json")
+        local file = path.join(sdk, "manifest.json")
+        if os.isfile(file) and json.loadfile(file).native_audio_profile then
+            target:data_set("playback", true)
+            if target:name() == "driver-modules" then
+                target:add("deps", "module-virtio-snd")
+            elseif target:kind() == "binary" then
+                target:add("defines", "OS_AUDIO_PLAYBACK=1")
+            end
+        end
+    end)
+rule_end()
+
 -- native_console_login (xmake.lua): y (true) puts getty and login on every
 -- tree; unset (auto) only on the journalled product image (the rootfs-login
 -- tree), and only when nothing runs before authentication; n (false) nowhere.
@@ -572,6 +588,7 @@ local driver_module_sources = {
     ["virtio-rng"] = {"drivers/virtio/rng.cpp", "drivers/virtio/rng_module.cpp"},
     ["virtio-gpu"] = {"drivers/display/virtio_gpu.cpp"},
     ["ramfb"] = {"drivers/display/ramfb.cpp"},
+    ["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"},
     ["virtio-input"] = {"drivers/input/virtio_input.cpp"},
     ["ps2"] = {"drivers/input/ps2.cpp"},
     ["xhci"] = {"drivers/usb/xhci.cpp"},
@@ -587,7 +604,15 @@ local all_module_names = {}
 for _, name in ipairs(driver_module_names) do table.insert(all_module_names, name) end
 for _, name in ipairs(fixture_module_names) do table.insert(all_module_names, name) end
 
-local function stage_rootfs(batchcmds, profile, out, login, session)
+local function module_names(names, playback)
+    if not playback then return names end
+    local with_sound = {}
+    for _, name in ipairs(names) do table.insert(with_sound, name) end
+    table.insert(with_sound, "virtio-snd")
+    return with_sound
+end
+
+local function stage_rootfs(batchcmds, profile, out, login, session, playback)
     local project = os.projectdir()
     local args = {
         "--apps-dir", path.join(build, "apps"),
@@ -595,7 +620,7 @@ local function stage_rootfs(batchcmds, profile, out, login, session)
         "--profile", profile,
     }
     if profile == "rescue" or profile == "product-boot" then
-        for _, name in ipairs(driver_module_names) do
+        for _, name in ipairs(module_names(driver_module_names, playback)) do
             table.insert(args, "--driver-module")
             table.insert(args, path.join(build, "modules", name .. ".okmod"))
         end
@@ -729,12 +754,13 @@ target("rootfs-stage")
 target_end()
 
 target("rootfs-rescue-stage")
+    add_rules("os.audio")
     set_kind("phony")
     set_default(false)
     set_policy("build.fence", true)
     add_deps("apps", "driver-modules")
     on_buildcmd(function (target, batchcmds)
-        stage_rootfs(batchcmds, "rescue", "rootfs-rescue")
+        stage_rootfs(batchcmds, "rescue", "rootfs-rescue", nil, nil, target:data("playback"))
     end)
 target_end()
 
@@ -784,12 +810,13 @@ end
 local product = mode == "release" and desktop_session == true and not startup_acceptance
 if product then
     target("product-boot-archive")
+        add_rules("os.audio")
         set_kind("phony")
         set_default(false)
         set_policy("build.fence", true)
         add_deps("driver-modules")
         on_buildcmd(function (target, batchcmds)
-            stage_rootfs(batchcmds, "product-boot", "product-boot")
+            stage_rootfs(batchcmds, "product-boot", "product-boot", nil, nil, target:data("playback"))
             run_python(batchcmds, "mkarchive.py", {
                 "--root", path.join(build, "product-boot"),
                 "--out", path.join(build, "boot.product.okar"),
@@ -847,6 +874,7 @@ local simplefs_omit = "logd,logger,timed,timectl,resolved,resolvectl,mountctl,se
     "lib_modules_xhci.okmod,lib_modules_usb-hid.okmod"
 
 target("rootfs-simplefs")
+    add_rules("os.audio")
     set_kind("phony")
     set_default(false)
     add_deps("rootfs-rescue-stage")
@@ -854,8 +882,9 @@ target("rootfs-simplefs")
         local project = os.projectdir()
         local root = path.join(build, "rootfs-rescue")
         local image = path.join(build, "rootfs.simplefs.img")
-        run_python(batchcmds, "mksimplefs.py", {"pack", "--root", root, "--out", image, "--omit", simplefs_omit})
-        run_python(batchcmds, "mksimplefs.py", {"verify", image, "--root", root, "--omit", simplefs_omit})
+        local omit = simplefs_omit .. (target:data("playback") and ",lib_modules_virtio-snd.okmod" or "")
+        run_python(batchcmds, "mksimplefs.py", {"pack", "--root", root, "--out", image, "--omit", omit})
+        run_python(batchcmds, "mksimplefs.py", {"verify", image, "--root", root, "--omit", omit})
     end)
 target_end()
 
@@ -965,7 +994,7 @@ end
 -- Each driver module compiles against one validated SDK with the SDK's module
 -- flags; driver-modules merges each set of objects with `ld -r` and checks the
 -- result (descriptor name and ABI, imports against the kernel export list).
-for _, name in ipairs(all_module_names) do
+for _, name in ipairs(module_names(all_module_names, true)) do
     target("module-" .. name)
         set_kind("object")
         set_default(false)
@@ -995,6 +1024,7 @@ for _, name in ipairs(all_module_names) do
 end
 
 target("driver-modules")
+    add_rules("os.audio")
     set_kind("phony")
     set_default(false)
     for _, name in ipairs(all_module_names) do
@@ -1003,7 +1033,7 @@ target("driver-modules")
     on_build(function (target)
         -- `project` is this file's project directory; alias the API.
         import("core.project.project", {alias = "project_api"})
-        for _, name in ipairs(all_module_names) do
+        for _, name in ipairs(module_names(all_module_names, target:data("playback"))) do
             local objects = project_api.target("module-" .. name)
             local argv = {path.join(project, "tools", "kernel_sdk.py"), "module",
                 "--sdk", sdk, "--arch", arch, "--mode", mode, "--compiler", objects:tool("cxx"),

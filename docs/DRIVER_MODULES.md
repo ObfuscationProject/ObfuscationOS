@@ -15,6 +15,7 @@ into `distro_image` or the fixture images.
 | `virtio-net` | `drivers/virtio/net.cpp`, `net_module.cpp` | `virtio-net0` (network) | `os.driver.ethernet.v2` |
 | `virtio-gpu` | `drivers/display/virtio_gpu.cpp` | `virtio-gpu0` (display) | `ok.display.scanout.v1` |
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
+| `virtio-snd` | `drivers/audio/virtio_sound.cpp` | `virtio-snd0` (audio) | `ok.audio.playback.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
 | `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v8` |
@@ -132,7 +133,8 @@ this is a runtime device boundary.
    module is loaded from `/lib/modules/<name>.okmod` and reported as
    `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. A module whose
    init reports a missing device (`not_found`, `unsupported`) is unloaded by the
-   kernel and reported `absent`; any other failure stops the boot. Preload then
+   kernel and reported `absent`. Other failures of the three required driver
+   probes stop boot. Display, input, USB and sound failures are diagnostic. Preload then
    waits (bounded) until every online CPU has synchronized with the new module
    code (`arch::published_code_pending()`; on x86_64, aarch64 and rv64 the
    kernel's publication IPI makes the other CPUs synchronize) and reports
@@ -161,6 +163,22 @@ and on a debug kernel the virtio-rng cycle line; any `state=failed` or `=fail`
 field fails the run.
 
 ## Virtio sound
+
+The xmake rule selects audio when the validated SDK supplies
+`native_audio_profile=ok.audio.playback.v1`. The module joins the rescue and
+product boot archives, and stays out of SimpleFS. Unmarked exports keep the
+previous targets in the distribution build. At coordinated ABI integration
+set `REQUIRE_NATIVE_AUDIO` in `tools/kernel_sdk.py` to reject unmarked SDKs.
+Architecture, mode, compiler, ABI and header hash checks still apply.
+
+After the seat devices, before the code synchronization check, boot tries
+`virtio-snd`. A successful load and counted attachment start the node here
+because the paired kernel's first service pass precedes archive mounting.
+The success marker is `OK_AUDIO device=virtio-snd0 node=/dev/audio0`.
+A missing device, failed probe or unavailable node leaves boot running.
+The node starts closed to playback and owned by root with mode 0600.
+The driver adds one module and one publication to the 16 and 32 slots
+respectively. The kernel holds the attachment through shutdown.
 
 The playback module implements the split queue and message transport in
 [OASIS Virtio 1.2, sections 2.7, 4 and 5.14](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).

@@ -1,5 +1,10 @@
 #include "driver_modules.hpp"
 
+#if defined(OS_AUDIO_PLAYBACK)
+#include <ok/audio/device.hpp>
+#include <ok/audio/node.hpp>
+#endif
+
 #include <ok/arch/arch.hpp>
 #include <ok/arch/code_publication.hpp>
 #include <ok/core/fixed.hpp>
@@ -139,6 +144,25 @@ static void report_load(ok::Status status)
     report("\n");
 }
 
+#if defined(OS_AUDIO_PLAYBACK)
+static void attach_playback()
+{
+    auto status = load_driver_module("virtio-snd");
+    report("OK_DRIVER_MODULE name=virtio-snd");
+    report_load(status);
+    if (status)
+    {
+        // The kernel's early service pass precedes the boot archive mount.
+        status = ok::audio::attach_module_playback("virtio-snd0");
+        if (status)
+        {
+            status = ok::audio::start_service();
+        }
+        report(status ? "OK_AUDIO device=virtio-snd0 node=/dev/audio0\n" : "OK_AUDIO unavailable\n");
+    }
+}
+#endif
+
 ok::Status preload_driver_modules()
 {
     for (const auto module : {drivers::block_module, drivers::entropy_module, drivers::ethernet_module})
@@ -177,6 +201,9 @@ ok::Status preload_driver_modules()
     {
         return status;
     }
+#if defined(OS_AUDIO_PLAYBACK)
+    attach_playback();
+#endif
 #if defined(OS_MODULE_FILES_FIXTURE)
     // The module-files fixture image only (xmake/module_files_fixture.lua):
     // the test module whose character device scripts/test_module_files.py

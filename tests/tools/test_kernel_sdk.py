@@ -208,6 +208,31 @@ def nondeclaration_marker_sources(declaration):
     return sources
 
 class KernelSdkTests(unittest.TestCase):
+    def test_playback_is_optional_until_the_coordinated_export(self):
+        validate_sdk(self.sdk, "x86_64", "debug")
+        with patch("kernel_sdk.REQUIRE_NATIVE_AUDIO", True), self.assertRaisesRegex(ValueError, "native_audio_profile"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        for marker in (None, True, "ok.audio.playback.v2"):
+            self.manifest["native_audio_profile"] = marker
+            self.save()
+            with self.assertRaisesRegex(ValueError, "native_audio_profile"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+        self.manifest["native_audio_profile"] = "ok.audio.playback.v1"
+        self.save()
+        for name in ("audio/device.hpp", "audio/node.hpp", "audio/service.hpp", "uapi/audio.h"):
+            relative = "include/ok/" + name
+            with self.assertRaisesRegex(ValueError, relative):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            header = self.sdk / relative
+            header.parent.mkdir(parents=True, exist_ok=True)
+            header.write_text(name)
+            self.manifest["files"][relative] = hashlib.sha256(header.read_bytes()).hexdigest()
+            self.save()
+        validate_sdk(self.sdk, "x86_64", "debug")
+        header.write_text("changed")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_native_module_profile_is_required(self):
         validate_sdk(self.sdk, "x86_64", "debug")
         for field, value, diagnostic in (("module_profile", "okmod-elf-rel-v0", "native module profile"),
