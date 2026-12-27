@@ -20,6 +20,7 @@ static int line_height(const editor* ed)
 
 static void set_message(editor* ed, const char* message)
 {
+    ed->quit_armed = 0;
     snprintf(ed->message, sizeof(ed->message), "%s", message);
 }
 
@@ -570,9 +571,9 @@ static int text_command(editor* ed, int command)
             {
                 return 1;
             }
-            if (ed->ui.clipboard.copy)
+            if (!ed->ui.clipboard.copy || ed->ui.clipboard.copy(ed->ui.clipboard.context, ed->data + from, to - from))
             {
-                ed->ui.clipboard.copy(ed->ui.clipboard.context, ed->data + from, to - from);
+                return -1;
             }
             if (command == GUI_EDIT_CUT)
             {
@@ -849,15 +850,15 @@ void editor_save(editor* ed)
     update_status(ed);
 }
 
-static void request_quit(editor* ed)
+void editor_request_quit(editor* ed)
 {
     if (!ed->dirty || ed->quit_armed)
     {
         ed->quit = 1;
         return;
     }
-    ed->quit_armed = 1;
     set_message(ed, gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃"));
+    ed->quit_armed = 1;
     update_status(ed);
 }
 
@@ -875,7 +876,7 @@ static void menu_action(gui_widget* widget, int index, void* user)
     }
     else if (index == 2)
     {
-        request_quit(ed);
+        editor_request_quit(ed);
     }
 }
 
@@ -947,13 +948,21 @@ void editor_free(editor* ed)
     ed->data = NULL;
 }
 
+void editor_focus(editor* ed, int focused)
+{
+    if (!focused && ed->ui.menu_open >= 0)
+    {
+        gui_menu_toggle(&ed->ui, ed->menu);
+    }
+}
+
 void editor_key(editor* ed, const gui_key* key)
 {
     if (!key->pressed)
     {
         return;
     }
-    if ((key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && ed->ui.menu_open < 0)
+    if (key->pressed == 1 && (key->mods & GUI_MOD_CTRL) && key->sym == GUI_KEY_CHAR && ed->ui.menu_open < 0)
     {
         switch (key->utf8[0])
         {
@@ -963,7 +972,7 @@ void editor_key(editor* ed, const gui_key* key)
                 return;
             case 'q':
             case 'Q':
-                request_quit(ed);
+                editor_request_quit(ed);
                 return;
             case 'o':
             case 'O':
@@ -973,19 +982,23 @@ void editor_key(editor* ed, const gui_key* key)
                 break;
         }
     }
-    if (key->sym == GUI_KEY_F10)
+    if (key->pressed == 1 && key->sym == GUI_KEY_F10)
     {
         gui_menu_toggle(&ed->ui, ed->menu);
         return;
     }
-    gui_ui_key(&ed->ui, key);
+    if (gui_ui_key(&ed->ui, key) < 0)
+    {
+        set_message(ed, gui_text("Copy failed", "复制失败"));
+        update_status(ed);
+    }
 }
 
 void editor_pointer_button(editor* ed, int x, int y, unsigned button, int pressed)
 {
     if (button == 0x110u && pressed && gui_chrome_hit(ed->width, x, y) == GUI_CHROME_CLOSE)
     {
-        request_quit(ed); /* as Ctrl+Q: unsaved changes ask first */
+        editor_request_quit(ed); /* as Ctrl+Q: unsaved changes ask first */
         return;
     }
     gui_ui_pointer_button(&ed->ui, x, y, button, pressed);

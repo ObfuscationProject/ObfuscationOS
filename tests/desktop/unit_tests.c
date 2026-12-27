@@ -280,6 +280,9 @@ static void test_widgets(gui_fontset* fonts)
     actions = 0;
     press(&ui, 28, 0);
     CHECK(actions == 1);
+    gui_ui_pointer_button(&ui, 10, 10, 0x110, 1);
+    gui_ui_pointer_button(&ui, 110, 10, 0x110, 0);
+    CHECK(!button->pressed && actions == 1);
     press(&ui, 15, 0);
     CHECK(gui_focused(&ui) == entry);
     press(&ui, 35, GUI_MOD_SHIFT); /* H */
@@ -312,6 +315,10 @@ static void test_widgets(gui_fontset* fonts)
     gui_ui_pointer_button(&ui, 110, 10, 0x110, 0);
     CHECK(ui.menu_open == (int)(menu - ui.widgets));
     actions = 0;
+    gui_key held;
+    gui_key_translate(28, 0, 2, &held);
+    gui_ui_key(&ui, &held);
+    CHECK(!actions && menu->visible);
     press(&ui, 108, 0);
     press(&ui, 28, 0);
     CHECK(actions == 2 && ui.menu_open == -1);
@@ -417,15 +424,20 @@ struct fake_clip
 {
     char text[8192];
     size_t length;
-    int copies, asks;
+    int copies, asks, fail;
 };
 
-static void fake_clip_copy(void* context, const char* text, size_t length)
+static int fake_clip_copy(void* context, const char* text, size_t length)
 {
     struct fake_clip* clip = context;
+    if (clip->fail)
+    {
+        return -1;
+    }
     ++clip->copies;
     clip->length = length < sizeof(clip->text) ? length : sizeof(clip->text);
     memcpy(clip->text, text, clip->length);
+    return 0;
 }
 
 static void fake_clip_paste(void* context)
@@ -459,6 +471,11 @@ static void test_entry_selection(gui_fontset* fonts)
     press(&ui, 105, 0); /* Left goes to the selection's start */
     CHECK(entry->caret == 12 && !entry->marked);
     press(&ui, 102, GUI_MOD_SHIFT); /* Shift+Home, cut */
+    clip.fail = 1;
+    press(&ui, 45, GUI_MOD_CTRL);
+    gui_entry_selection(entry, &from, &to);
+    CHECK(from == 0 && to == 12 && !strcmp(entry->text, "one " ZHONG WEN " two") && clip_is(&clip, "wo"));
+    clip.fail = 0;
     press(&ui, 45, GUI_MOD_CTRL);
     CHECK(clip.copies == 2 && clip_is(&clip, "one " ZHONG WEN " t") && !strcmp(entry->text, "wo") && !entry->caret);
     press(&ui, 46, GUI_MOD_CTRL); /* nothing selected: the clipboard stays */
@@ -485,6 +502,9 @@ static void test_entry_selection(gui_fontset* fonts)
     int x4 = 8 + gui_text_caret_x(fonts, entry->text, entry->length, 4);
     int x10 = 8 + gui_text_caret_x(fonts, entry->text, entry->length, 10);
     CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 0);
+    gui_ui_pointer_button(&ui, x10, 10, 0x110, 1);
+    gui_ui_pointer_cancel(&ui);
+    CHECK(ui.drag == -1 && !gui_ui_pointer_motion(&ui, x4, 10) && entry->caret == 10);
     gui_ui_pointer_button(&ui, x10, 10, 0x110, 1);
     CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 1);
     gui_ui_pointer_button(&ui, x4, 10, 0x110, 0);
@@ -783,10 +803,18 @@ static void test_editor(gui_fontset* fonts)
     gui_key_translate(14, 0, 1, &key);
     editor_key(&ed, &key);
     CHECK(!memcmp(ed.data, "hell\nworld", 10) && ed.caret == 4);
-    ctrl(&ed, 16); /* Ctrl+Q with changes only arms */
+    gui_key_translate(16, GUI_MOD_CTRL, 2, &key);
+    editor_key(&ed, &key);
+    CHECK(!ed.quit_armed && !ed.quit);
+    editor_request_quit(&ed);
+    CHECK(!ed.quit && ed.dirty && strstr(ed.status->text, "Unsaved changes"));
+    editor_key(&ed, &key); /* A repeat cannot confirm the close. */
     CHECK(!ed.quit && ed.quit_armed);
     ctrl(&ed, 31); /* Ctrl+S */
     CHECK(fs.saves == 1 && fs.length == 10 && !ed.dirty && !strcmp(ed.message, "Saved (probably). 10 bytes"));
+    editor_request_quit(&ed);
+    CHECK(ed.quit);
+    ed.quit = 0;
     fs.fail_save = EIO;
     type(&ed, "x");
     ctrl(&ed, 31);
@@ -796,6 +824,10 @@ static void test_editor(gui_fontset* fonts)
     gui_key_translate(68, 0, 1, &key);
     editor_key(&ed, &key);
     CHECK(ed.ui.menu_open >= 0);
+    editor_focus(&ed, 0);
+    editor_focus(&ed, 1);
+    CHECK(ed.ui.menu_open == -1 && !ed.menu->visible);
+    editor_key(&ed, &key);
     gui_key_translate(108, 0, 1, &key);
     editor_key(&ed, &key);
     gui_key_translate(28, 0, 1, &key);
@@ -821,7 +853,11 @@ static void test_editor(gui_fontset* fonts)
     editor_draw(&ed, &canvas);
     CHECK(digest == gui_canvas_digest(&canvas));
     ctrl(&ed, 16);
-    ctrl(&ed, 16);
+    CHECK(!ed.quit && ed.quit_armed);
+    editor_paste_failed(&ed, EPERM);
+    editor_request_quit(&ed);
+    CHECK(!ed.quit && ed.quit_armed);
+    editor_request_quit(&ed);
     CHECK(ed.quit);
     free(pixels);
     editor_free(&ed);
@@ -868,6 +904,14 @@ static void test_editor_selection(gui_fontset* fonts)
     CHECK(from == 5 && to == 13);
     editor_press(&ed, 46, GUI_MOD_CTRL);
     CHECK(clip_is(&clip, "wo\nthree") && document_is(&ed, "one two\nthree"));
+    size_t start = from, end = to, before_cut = ed.length;
+    int changes = ed.change_count;
+    clip.fail = 1;
+    editor_press(&ed, 45, GUI_MOD_CTRL);
+    editor_selection(&ed, &from, &to);
+    CHECK(from == start && to == end && ed.length == before_cut && ed.change_count == changes);
+    CHECK(strstr(ed.status->text, "Copy failed"));
+    clip.fail = 0;
     editor_press(&ed, 45, GUI_MOD_CTRL);
     CHECK(document_is(&ed, "one t") && ed.caret == 5);
     editor_press(&ed, 47, GUI_MOD_CTRL);
@@ -1132,6 +1176,11 @@ static void test_files(gui_fontset* fonts)
         && !strcmp(app.entries[2].name, "notes.txt")
     );
     CHECK(!strcmp(app.name_entry->text, "docs") && !strcmp(app.message, "3 entries"));
+    gui_focus(&app.ui, app.name_entry);
+    press_mod(&app, 30, GUI_MOD_CTRL);
+    press_mod(&app, 45, GUI_MOD_CTRL); /* No clipboard installed. */
+    CHECK(!strcmp(app.message, "Copy failed") && !strcmp(app.name_entry->text, "docs") && app.name_entry->marked);
+    gui_focus(&app.ui, app.list);
     press_mod(&app, 28, 0); /* Enter opens the folder */
     CHECK(!strcmp(app.cwd, "/root/docs") && app.count == 1);
     press_mod(&app, 14, 0); /* Backspace: the parent */
@@ -1164,6 +1213,20 @@ static void test_files(gui_fontset* fonts)
     int before = tree.count;
     press_mod(&app, 111, 0);
     CHECK(strstr(app.message, "Press Delete again") && tree.count == before);
+    gui_widget* remove = app.delete_button;
+    int x = remove->x + 2, y = remove->y + 2;
+    files_pointer_button(&app, x, y, 0x110, 1);
+    CHECK(remove->pressed);
+    gui_ui_pointer_cancel(&app.ui);
+    files_pointer_button(&app, x, y, 0x110, 0);
+    CHECK(!remove->pressed && tree.count == before);
+    gui_key repeat;
+    gui_key_translate(57, 0, 2, &repeat);
+    files_key(&app, &repeat);
+    gui_key_translate(28, 0, 2, &repeat);
+    files_key(&app, &repeat);
+    CHECK(app.confirm_delete == app.list->selected && tree.count == before);
+    gui_focus(&app.ui, app.list);
     press_mod(&app, 103, 0);
     press_mod(&app, 108, 0);
     press_mod(&app, 111, 0);
@@ -1509,6 +1572,9 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     CHECK(seg && gui_list_add(seg, "整活名") == 0 && gui_list_add(seg, "正常名") == 0);
     gui_focus(&toggles, seg);
     gui_key right;
+    gui_key_translate(106, 0, 2, &right);
+    gui_ui_key(&toggles, &right);
+    CHECK(seg->selected == 0 && !actions);
     gui_key_translate(106, 0, 1, &right);
     CHECK(gui_ui_key(&toggles, &right) == 1 && seg->selected == 1 && actions == 2); /* index 1 */
     CHECK(gui_ui_key(&toggles, &right) == 1 && seg->selected == 1 && actions == 2); /* at the end: no action */

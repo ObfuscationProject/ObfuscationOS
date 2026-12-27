@@ -1,6 +1,8 @@
 /* Direct text input: the service routes evdev keys. It has no field or edit records yet. */
 #include "window.h"
 
+#include <errno.h>
+
 #include <stdlib.h>
 
 #define BTN_LEFT 0x110u
@@ -21,16 +23,13 @@ static void focus(gui_window* window, int focused, uint32_t mods)
     window->press = 0;
     window->clicks = 0;
     gui_repeat_stop(&window->repeat);
-    window->cancelled += window->pastes;
-    window->pastes = 0;
-
-    /* End drags even when overflow discarded the physical release. */
-    for (unsigned i = 0; i < 8 && !window->quit; ++i)
+    if (window->paste_pending)
     {
-        if ((window->buttons & (1u << i)) && window->handlers.pointer_button)
-        {
-            window->handlers.pointer_button(window->user, window->x, window->y, BTN_LEFT + i, 0);
-        }
+        window->paste_error = EPERM;
+    }
+    if (window->buttons && window->handlers.pointer_cancel)
+    {
+        window->handlers.pointer_cancel(window->user);
     }
     window->buttons = 0;
     if (changed && window->handlers.focus && !window->quit)
@@ -47,9 +46,14 @@ static void button(gui_window* window, const struct ok_window_event* event)
         return;
     }
     uint32_t bit = 1u << (code - BTN_LEFT);
+    int pressed = event->values[1];
+    if (!pressed && !(window->buttons & bit))
+    {
+        return; /* The grab was cancelled. */
+    }
+    int moved = window->x != event->values[2] || window->y != event->values[3];
     window->x = event->values[2];
     window->y = event->values[3];
-    int pressed = event->values[1];
     if (pressed)
     {
         window->press = event->serial;
@@ -65,15 +69,16 @@ static void button(gui_window* window, const struct ok_window_event* event)
         window->click_y = window->y;
         pressed = window->clicks;
     }
-    else if (window->buttons & bit)
-    {
-        window->buttons &= ~bit;
-    }
     else
     {
-        return; /* Already released on focus loss. */
+        /* Queued edges precede the coalesced pointer position. */
+        if (moved && window->handlers.pointer_motion)
+        {
+            window->handlers.pointer_motion(window->user, window->x, window->y);
+        }
+        window->buttons &= ~bit;
     }
-    if (window->handlers.pointer_button)
+    if (!window->quit && window->handlers.pointer_button)
     {
         window->handlers.pointer_button(window->user, window->x, window->y, code, pressed);
     }

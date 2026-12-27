@@ -18,6 +18,7 @@
  *   OK_EDIT io=load path=HEX result=E bytes=N fnv=0x... data=HEX|-
  *   OK_EDIT io=save path=HEX result=E bytes=N fnv=0x...
  *   OK_EDIT ev=N key=CODE mods=M pressed=P | button=B pressed=P x=X y=Y | wheel=S x=X y=Y
+ *   OK_EDIT ev=N cancel | blur (menu dismissed) | close
  *   OK_EDIT ev=N motion x=X y=Y (while selecting) | paste=HEX|- bytes=B fnv=0x... | paste-error=E
  *   OK_EDIT ev=N text preedit=HEX|- caret=B,E commit=HEX|- delete=B,A (an input method)
  *   OK_EDIT copy bytes=B fnv=0x... result=E
@@ -148,6 +149,19 @@ static void focus(void* user, int focused)
 {
     struct app* app = user;
     app->chrome.focused = focused;
+    if (!focused && app->ed.ui.menu_open >= 0)
+    {
+        gui_report("OK_EDIT ev=%u blur\n", ++app->events);
+        editor_focus(&app->ed, focused);
+    }
+    gui_window_redraw(app->window);
+}
+
+static void pointer_cancel(void* user)
+{
+    struct app* app = user;
+    gui_report("OK_EDIT ev=%u cancel\n", ++app->events);
+    gui_ui_pointer_cancel(&app->ed.ui);
     gui_window_redraw(app->window);
 }
 
@@ -175,11 +189,13 @@ static void pointer_motion(void* user, int x, int y)
     after_event(app);
 }
 
-static void copy_text(void* context, const char* text, size_t length)
+static int copy_text(void* context, const char* text, size_t length)
 {
     struct app* app = context;
-    int error = gui_window_copy(app->window, text, length) ? errno : 0;
+    int result = gui_window_copy(app->window, text, length);
+    int error = result ? errno : 0;
     gui_report("OK_EDIT copy bytes=%lu fnv=0x%08x result=%d\n", (unsigned long)length, gui_fnv1a(text, length), error);
+    return result;
 }
 
 static void ask_paste(void* context)
@@ -265,7 +281,9 @@ static void presented(void* user, unsigned frame, uint32_t digest)
 static void close_request(void* user)
 {
     struct app* app = user;
-    gui_window_quit(app->window, 0);
+    gui_report("OK_EDIT ev=%u close\n", ++app->events);
+    editor_request_quit(&app->ed);
+    after_event(app);
 }
 
 int main(int argc, char** argv)
@@ -321,6 +339,7 @@ int main(int argc, char** argv)
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
+        .pointer_cancel = pointer_cancel,
         .wheel = wheel,
         .presented = presented,
         .close = close_request,
@@ -335,6 +354,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    app.chrome.window = app.window;
     app.ed.ui.clipboard = (gui_clipboard){.copy = copy_text, .paste = ask_paste, .context = &app};
     char path_hex[2 * 512 + 1], title_hex[2 * 127 + 1];
     report_path(path_hex, path);

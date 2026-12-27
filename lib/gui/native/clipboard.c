@@ -33,29 +33,18 @@ int gui_window_copy(gui_window* window, const char* text, size_t length)
 
 void gui_window_paste(gui_window* window)
 {
-    if (window->focused)
-    {
-        ++window->pastes;
-    }
-    else
-    {
-        ++window->cancelled;
-    }
+    window->paste_pending = 1;
+    window->paste_error = window->focused ? 0 : EPERM;
 }
 
 void native_paste(gui_window* window)
 {
-    int error = 0;
+    int error = window->paste_error;
+    window->paste_pending = 0;
     char* data = NULL;
     struct ok_window_clipboard item = {.size = sizeof(item), .length = GUI_PASTE_LIMIT};
-    if (window->cancelled)
+    if (!error)
     {
-        --window->cancelled;
-        error = EPERM;
-    }
-    else
-    {
-        --window->pastes;
         /* One GET keeps the type, size and bytes from the same item. */
         data = malloc(GUI_PASTE_LIMIT + 1);
         item.data = (uintptr_t)data;
@@ -90,9 +79,9 @@ void native_paste(gui_window* window)
     free(data);
 }
 
-static void widget_copy(void* context, const char* text, size_t length)
+static int widget_copy(void* context, const char* text, size_t length)
 {
-    gui_window_copy(context, text, length);
+    return gui_window_copy(context, text, length);
 }
 
 static void widget_paste(void* context)

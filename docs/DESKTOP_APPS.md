@@ -44,7 +44,7 @@ C11, one header (`gui.h`), no global state:
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
-| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
+| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
 | `native/` | the optional program backend on `/dev/windows`, including shared pictures, input, clipboard and frame pacing |
@@ -60,6 +60,11 @@ most one frame per compositor vblank. Everything except `window.c`, `textinput.c
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
 
+A cancelled grab clears pressed buttons and ends selection drags without
+activating anything. Keyboard activation and confirmation require a fresh
+press. Text and navigation can repeat, but adding Ctrl or Alt to a held
+character cannot turn it into a shortcut.
+
 ## Selection and clipboard
 
 Every text (entries, wledit, wlterm) selects by mouse: a drag by clusters, a
@@ -71,14 +76,22 @@ emoji, a flag. Ctrl+A/C/X/V, Ctrl+Insert, Shift+Insert and Shift+Delete work
 in both; in wlterm Ctrl+C is the program's, so it copies with Ctrl+Shift+C or
 Ctrl+Insert and pastes with Ctrl+Shift+V or Shift+Insert.
 
-No transfer blocks a window. The descriptors are non-blocking and polled by
-the window's loop; one without progress for 5 seconds ends. A paste over
-1 MiB is refused (EFBIG), as is one that would take a document past 1 MiB; an
-entry takes at most 4 KiB. Pasted text loses every control character but tab
-and line ends, and bytes that are not UTF-8 become U+FFFD. The last copy goes
-with its program: there is no clipboard manager. wlterm queues what it writes
-to its PTY (at most 2 MiB) and polls for room, so a program that does not
-read cannot stop the window.
+A cut removes the selection only if the clipboard accepts the copy.
+A missing clipboard or failed copy leaves the selection in place and
+reports the failure. On Wayland success means the client offered the text.
+The protocol has no acknowledgement of ownership. Each window has one
+outstanding paste. A new request replaces an unanswered one, including
+an undelivered error, and only the latest requester gets the result.
+
+On Wayland the window polls non-blocking transfer descriptors and stops
+a transfer after 5 seconds without progress. The last copy goes with
+its program. The native service keeps its own copy.
+
+A paste over 1 MiB is refused (EFBIG), as is one that would take a document
+past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
+character but tab and line ends, and bytes that are not UTF-8 become U+FFFD.
+wlterm queues what it writes to its PTY (at most 2 MiB) and polls for room,
+so a program that does not read cannot stop the window.
 
 ## Text input (textinput.c, preedit.c)
 
@@ -163,11 +176,12 @@ default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
-the path field, Ctrl+Q quits (asks once more with unsaved changes), F10
-opens the menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes: a run of
-typing or erasing is one step, at most 512 steps or 4 MiB are kept, and going
-back to the saved text clears the modified mark. The core (`editor.c`) is pure; file access goes through
-`editor_io`:
+the path field and Ctrl+Q quits. A window close request uses the same
+confirmation as Ctrl+Q when the document has unsaved changes. F10 opens
+the menu. Losing keyboard focus dismisses it. Ctrl+Z undoes and Ctrl+Y or
+Ctrl+Shift+Z redoes. A run of typing or erasing is one step. The editor
+keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
+modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
 - save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
@@ -343,6 +357,9 @@ compositor's frame dump) equals the reference's frame pixel for pixel.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
 columns of wide cells), which the gates read for the screen contents.
 `scripts/desktop_session.py` holds the parsing shared by both harnesses.
+The replay uses the reported copy result to decide whether a cut changed
+the text. A `cancel` event ends a pointer grab. In the editor, `blur` records
+a menu dismissal on focus loss and `close` records a window close request.
 
 ## Native programs
 
@@ -378,18 +395,26 @@ window opens its own nonblocking, close-on-exec connection to `/dev/windows`.
 
 - The compositor draws the frame. The service handles title dragging and
   button hits. The native application build sets `OK_GUI_SERVER_FRAME` so content starts at
-  y = 0 and the client skips its own title drawing and hit tests. The draw
-  callback gets the configured size and the mapped XRGB8888 stride. The five
-  applications retain their initial layouts. A smaller canvas clips them
+  y = 0 and the client skips its own title drawing and hit tests. Editor,
+  Files and Logs send the display name with the current filename, directory
+  or source when the title changes. Until the desktop can restore windows,
+  a client clears the minimized bit on configure and preserves maximization.
+  The draw callback gets the configured size and mapped XRGB8888 stride.
+  The five applications retain their initial layouts. A smaller canvas clips them
   and a larger one shows extra background. There is no terminal grid reflow.
 - A redraw waits for `FRAME` and a writable picture. Only `BUFFER_RELEASED`
   permits reuse or retirement on resize. The next full present answers the
-  latest configure serial. Watched descriptors and timers keep running
-  while a hidden window waits for a frame.
+  latest configure serial. If creation or mapping runs out of memory or
+  buffer slots, the client keeps the displayed picture and retries after
+  16 ms, doubling the delay up to 512 ms. A new size resets the delay.
+  A failed mapping releases its buffer. Input, watched descriptors and
+  timers keep running while drawing waits.
 - The US keymap and repeat code handle direct text entry. Focus loss and
   `SYNC_LOST` stop repeat, end drags, cancel pending pastes and forget the
-  press serial. The manager alone receives `LOCKED`. A program sees focus
-  leave when its desktop is hidden and must wait for a fresh press to copy.
+  press serial. A real release supplies the last drag position even if
+  the service coalesced the motion. The manager alone receives `LOCKED`.
+  A program sees focus leave when its desktop is hidden and must wait for
+  a fresh press to copy.
   Copy sends UTF-8 with that serial. Paste reads up to 1 MiB from the service
   in the loop and calls the application even on failure. No local selection
   can bypass the service's focus check.
@@ -401,8 +426,9 @@ window opens its own nonblocking, close-on-exec connection to `/dev/windows`.
 
 The native hosted test links the five clients and runs
 `tests/desktop/native_tests.c` with the real backend. A stand-in checks
-requests, mapping lifetimes, event ordering, timing, focus and clipboard
-access through lock and unlock. It does not exercise the kernel, scanout
+requests, mapping lifetimes, allocation retries, title changes, restore
+requests, event ordering, timing, focus and clipboard access through lock
+and unlock. It does not exercise the kernel, scanout
 or an actual desktop session. Use `--sanitize` for ASan and UBSan.
 
 ## Build and tests

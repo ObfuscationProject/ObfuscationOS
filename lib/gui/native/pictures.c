@@ -5,6 +5,25 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 
+static int retire(gui_window* window, struct picture* picture)
+{
+    int result;
+    do
+    {
+        result = ioctl(window->fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)picture->number);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0)
+    {
+        return -1;
+    }
+    if (picture->length)
+    {
+        munmap(picture->canvas.pixels, picture->length);
+    }
+    *picture = (struct picture){0};
+    return 0;
+}
+
 static int allocate(gui_window* window, struct picture* picture)
 {
     struct ok_window_buffer request = {
@@ -18,6 +37,7 @@ static int allocate(gui_window* window, struct picture* picture)
     {
         return -1;
     }
+    picture->number = request.buffer;
     if (!request.buffer || request.pitch % 4 || request.pitch < request.width * 4
         || request.length < (uint64_t)request.pitch * request.height || request.length > SIZE_MAX
         || request.offset > UINT32_MAX)
@@ -31,7 +51,6 @@ static int allocate(gui_window* window, struct picture* picture)
     {
         return -1;
     }
-    picture->number = request.buffer;
     picture->length = (size_t)request.length;
     gui_canvas_init(&picture->canvas, pixels, window->width, window->height, request.pitch / 4);
     return 0;
@@ -39,6 +58,10 @@ static int allocate(gui_window* window, struct picture* picture)
 
 int native_draw(gui_window* window)
 {
+    if (window->retry_ms && gui_now_ms() < window->retry_at)
+    {
+        return 0;
+    }
     struct picture* picture = NULL;
     for (unsigned i = 0; i < 2; ++i)
     {
@@ -55,17 +78,32 @@ int native_draw(gui_window* window)
     }
     if (picture->number && (picture->canvas.width != window->width || picture->canvas.height != window->height))
     {
-        if (ioctl(window->fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)picture->number) < 0)
+        if (retire(window, picture) < 0)
         {
             return -1;
         }
-        munmap(picture->canvas.pixels, picture->length);
-        *picture = (struct picture){0};
     }
     if (!picture->number && allocate(window, picture) < 0)
     {
-        return -1;
+        int error = errno;
+        /* Creation may have succeeded before validation or mapping failed. */
+        if (picture->number && retire(window, picture) < 0)
+        {
+            return -1;
+        }
+        if (error != ENOMEM && error != ENOSPC)
+        {
+            errno = error;
+            return -1;
+        }
+        if (window->retry_ms < 512)
+        {
+            window->retry_ms = window->retry_ms ? 2 * window->retry_ms : 16;
+        }
+        window->retry_at = gui_now_ms() + window->retry_ms;
+        return 0;
     }
+    window->retry_ms = 0;
     gui_canvas canvas = picture->canvas;
     window->redraw = 0;
     gui_fill(&canvas, 0, 0, canvas.width, canvas.height, GUI_CANVAS_BG);
@@ -106,7 +144,7 @@ void native_unmap(gui_window* window)
     for (unsigned i = 0; i < 2; ++i)
     {
         struct picture* picture = &window->pictures[i];
-        if (picture->number)
+        if (picture->length)
         {
             munmap(picture->canvas.pixels, picture->length);
         }

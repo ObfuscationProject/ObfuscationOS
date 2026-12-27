@@ -8,6 +8,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -34,11 +35,26 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     {
         return protocol_error();
     }
+    if (width != window->width || height != window->height)
+    {
+        window->retry_ms = 0; /* A smaller picture may already fit. */
+    }
     window->width = width;
     window->height = height;
     window->configure = event->serial;
     window->state = event->values[2];
     window->redraw = 1;
+    if (window->state & OK_WINDOW_STATE_MINIMIZED)
+    {
+        /* No task list yet. Wait for the service's restored configure. */
+        struct ok_window_set set = {
+            .size = sizeof(set),
+            .window = window->number,
+            .fields = OK_WINDOW_SET_STATE,
+            .state = window->state & ~OK_WINDOW_STATE_MINIMIZED
+        };
+        return native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
+    }
     return 0;
 }
 
@@ -167,6 +183,7 @@ static int create(gui_window* window, uint32_t desktop, const char* title, const
     {
         return -1;
     }
+    strcpy(window->title, set.title);
     /* CREATE_WINDOW leaves CONFIGURE readable even with no compositor. */
     while (!window->width)
     {
@@ -252,7 +269,24 @@ void gui_window_set_title(gui_window* window, const char* title)
 {
     struct ok_window_set set = {.size = sizeof(set), .window = window->number, .fields = OK_WINDOW_SET_TITLE};
     label(set.title, title);
-    native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
+    if (strcmp(window->title, set.title) && native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set) == 0)
+    {
+        strcpy(window->title, set.title);
+    }
+}
+
+void gui_window_set_document(gui_window* window, const char* name, const char* document)
+{
+    char title[OK_WINDOW_TEXT_CAPACITY + 4];
+    if (document && *document)
+    {
+        snprintf(title, sizeof(title), "%s — %s", name, document);
+        gui_window_set_title(window, title);
+    }
+    else
+    {
+        gui_window_set_title(window, name);
+    }
 }
 
 void gui_window_minimize(gui_window* window)
@@ -323,12 +357,21 @@ void gui_window_set_timer(gui_window* window, int interval_ms)
 
 static int timeout(gui_window* window)
 {
-    if (window->pastes || window->cancelled)
+    if (window->paste_pending)
     {
         return 0;
     }
     uint64_t now = now_ns();
     int wait = gui_repeat_timeout(&window->repeat, now / 1000000);
+    if (window->retry_ms && !(window->state & OK_WINDOW_STATE_MINIMIZED))
+    {
+        uint64_t ms = now / 1000000;
+        int retry = ms >= window->retry_at ? 0 : (int)(window->retry_at - ms);
+        if (wait < 0 || retry < wait)
+        {
+            wait = retry;
+        }
+    }
     if (window->interval > 0)
     {
         int timer = now >= window->deadline ? 0 : (int)((window->deadline - now + 999999) / 1000000);
@@ -394,7 +437,7 @@ int gui_window_run(gui_window* window)
             {
                 window->handlers.key(window->user, &key);
             }
-            if (!window->quit && (window->pastes || window->cancelled))
+            if (!window->quit && window->paste_pending)
             {
                 native_paste(window);
             }

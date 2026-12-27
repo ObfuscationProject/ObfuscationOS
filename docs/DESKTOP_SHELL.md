@@ -79,7 +79,9 @@ digest=-`, because its digest would tell the length.
   in the contract; `apps/gui/entries` holds the entries.
 - **Power menu**: Lock acts at once. Log out, Restart and Shut down ask, say
   how many windows are open, and keep the focus on Cancel, so a bare Enter
-  never ends the session.
+  never ends the session. Confirmation requires a fresh key press or a
+  completed click. Losing the pointer or keyboard focus cancels a held
+  button without activating it.
 - **Notices**: six seconds, at the top right, for a program that did not
   start, failed or was killed, and for a refused request.
 - **Programs** start in the home directory with the session's environment

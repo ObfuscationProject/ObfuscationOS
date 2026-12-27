@@ -38,7 +38,9 @@ enum test
     BAD_SIZE,
     MAP_FAILED_TEST,
     BAD_PITCH,
+    PRESSURE,
     RESUME,
+    RESUME_MAXIMIZED,
     END,
     HANGUP,
     DEFAULT_CLOSE
@@ -62,7 +64,8 @@ static struct
     unsigned allocated, unmapped, destroyed, opened, connected, created, closed;
     unsigned draws, presents, frames, step, clock, fraction, timer, ready;
     unsigned presses, repeats, releases, clicks, ups, motion, wheel, focus_changes;
-    unsigned copies, gets, pastes;
+    unsigned copies, gets, pastes, cancels, restores, failures;
+    int backoff;
     int focused, locked, retitled, minimized, inside_key;
     char text[32];
     const char* type;
@@ -134,7 +137,7 @@ void* __wrap_mmap(void* start, size_t length, int prot, int flags, int fd, off_t
     struct picture* p = &model.buffers[model.allocated - 1];
     CHECK(!start && fd == FD && flags == MAP_SHARED && prot == (PROT_READ | PROT_WRITE));
     CHECK((uint64_t)offset == p->record.offset && length == p->record.length && !p->pixels);
-    if (model.test == MAP_FAILED_TEST)
+    if (model.test == MAP_FAILED_TEST && model.allocated == 1)
     {
         errno = ENOMEM;
         return MAP_FAILED;
@@ -169,6 +172,10 @@ static int clipboard(unsigned long command, struct ok_window_clipboard* item)
     if (command == OK_WINDOW_IOC_SET_CLIPBOARD)
     {
         CHECK(!strcmp(item->type, TEXT) && item->serial == model.serial && model.serial);
+        if (item->length == 6)
+        {
+            return fail(EPERM); /* A newer press raced the copy. */
+        }
         CHECK(item->length < sizeof(model.text) && !!item->length == !!item->data);
         if (item->length)
         {
@@ -235,14 +242,29 @@ static int request(unsigned long command, void* argument)
             }
             else if (r->fields == OK_WINDOW_SET_TITLE)
             {
-                CHECK(strlen(r->title) == 254 && r->title[0] == ' ');
-                model.retitled = 1;
+                if (!model.retitled)
+                {
+                    CHECK(strlen(r->title) == 254 && r->title[0] == ' ');
+                }
+                else
+                {
+                    CHECK(!strcmp(r->title, model.retitled == 1 ? "Editor — notes.txt" : "Editor — file two"));
+                }
+                ++model.retitled;
             }
             else
             {
                 CHECK(r->fields == OK_WINDOW_SET_STATE);
-                CHECK(r->state == (OK_WINDOW_STATE_MINIMIZED | OK_WINDOW_STATE_MAXIMIZED));
-                model.minimized = 1;
+                if (model.test == SESSION)
+                {
+                    CHECK(r->state == (OK_WINDOW_STATE_MINIMIZED | OK_WINDOW_STATE_MAXIMIZED));
+                    model.minimized = 1;
+                }
+                else
+                {
+                    CHECK(r->state == (model.test == RESUME_MAXIMIZED ? OK_WINDOW_STATE_MAXIMIZED : 0));
+                    ++model.restores;
+                }
             }
             return 0;
         }
@@ -251,6 +273,11 @@ static int request(unsigned long command, void* argument)
             struct ok_window_buffer* r = argument;
             CHECK(model.allocated < 3 && model.created && r->window == WINDOW && r->size == sizeof(*r));
             CHECK(!r->source && r->format == OK_WINDOW_FORMAT_XRGB8888);
+            if (model.test == PRESSURE && r->width == 800)
+            {
+                CHECK(model.allocated == 1 && picture(71)->busy && picture(71)->digest == digest(picture(71)));
+                return fail(++model.failures % 2 ? ENOSPC : ENOMEM);
+            }
             CHECK(r->width == (model.allocated < 2 ? 80u : 97u) && r->height == (model.allocated < 2 ? 60u : 41u));
             r->buffer = 71 + model.allocated++;
             r->pitch = model.test == BAD_PITCH ? 4 : r->width * 4 + 16;
@@ -265,7 +292,15 @@ static int request(unsigned long command, void* argument)
             struct picture* p = picture(r->buffer);
             CHECK(model.created && p->pixels && !p->busy && model.presents == model.frames);
             CHECK(r->size == sizeof(*r) && r->window == WINDOW && !r->damage_count);
-            if (model.test == RESUME)
+            if (model.test == MAP_FAILED_TEST)
+            {
+                CHECK(r->buffer == 72 && r->serial == 17 && model.destroyed == 1);
+            }
+            else if (model.test == PRESSURE)
+            {
+                CHECK(r->serial == (model.presents ? 19u : 17u) && r->buffer == 71 + model.presents);
+            }
+            else if (model.test == RESUME || model.test == RESUME_MAXIMIZED)
             {
                 CHECK(r->serial == (model.presents ? 19u : 17u) && r->buffer == 71 + model.presents % 2);
             }
@@ -333,19 +368,72 @@ static void button_event(int down, uint32_t serial)
 /* Each poll advances the service one step. The clock never sleeps. */
 int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
-    CHECK(fds[0].fd == FD && fds[0].events == POLLIN && model.presents);
+    CHECK(fds[0].fd == FD && fds[0].events == POLLIN);
     fds[0].revents = POLLIN;
-    if (model.test == RESUME)
+    if (model.test == MAP_FAILED_TEST)
     {
+        if (!model.presents)
+        {
+            CHECK(!model.step++ && model.allocated == 1 && model.destroyed == 1 && timeout > 0);
+            model.clock += timeout;
+            fds[0].revents = 0;
+            return 0;
+        }
+        send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+        return 1;
+    }
+    CHECK(model.presents);
+    if (model.test == PRESSURE)
+    {
+        if (!model.step++)
+        {
+            send_event(OK_WINDOW_EVENT_CONFIGURE, 800, 600, 0, 0)->serial = 18;
+            send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
+        }
+        else if (model.step == 2)
+        {
+            CHECK(timeout == 1 && model.failures == 1);
+            model.clock = 1;
+            fds[0].revents = 0;
+            return 0;
+        }
+        else if (model.step <= 12)
+        {
+            CHECK(model.timer == 1 && model.failures == model.step - 2);
+            CHECK(model.draws == 1 && timeout > 0 && timeout <= 1000 && timeout >= model.backoff);
+            if (model.step == 12)
+            {
+                CHECK(timeout == model.backoff && timeout > 16);
+                send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, 0, 0)->serial = 19;
+            }
+            else
+            {
+                model.backoff = timeout;
+                model.clock += timeout;
+                fds[0].revents = 0;
+                return 0;
+            }
+        }
+        else
+        {
+            CHECK(model.step == 13 && model.presents == 2 && model.draws == 2);
+            CHECK(picture(71)->busy && picture(71)->digest == digest(picture(71)));
+            send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+        }
+        return 1;
+    }
+    if (model.test == RESUME || model.test == RESUME_MAXIMIZED)
+    {
+        int state = model.test == RESUME_MAXIMIZED ? OK_WINDOW_STATE_MAXIMIZED : 0;
         switch (model.step++)
         {
             case 0:
-                send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, OK_WINDOW_STATE_MINIMIZED, 0)->serial = 18;
+                send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, state | OK_WINDOW_STATE_MINIMIZED, 0)->serial = 18;
                 send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
                 break;
             case 1:
-                CHECK(model.draws == 1 && timeout == -1);
-                send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, 0, 0)->serial = 19;
+                CHECK(model.draws == 1 && timeout == -1 && model.restores == 1);
+                send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, state, 0)->serial = 19;
                 break;
             case 2:
                 CHECK(model.draws == 2);
@@ -433,14 +521,14 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             CHECK(model.draws == 3 && model.destroyed && model.unmapped == 1);
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             button_event(1, 39);
-            button_event(0, 39);
+            send_event(OK_WINDOW_EVENT_BUTTON, LEFT, 0, 25, 18)->serial = 39;
             model.serial = 40;
             button_event(1, 40);
             send_event(OK_WINDOW_EVENT_POINTER, -3, 12, 0, 0);
             send_event(OK_WINDOW_EVENT_WHEEL, 3, 0, 10, 17);
             break;
         case 9:
-            CHECK(model.clicks == 2 && model.ups == 1 && model.motion && model.wheel && model.copies == 2);
+            CHECK(model.clicks == 2 && model.ups == 1 && model.motion == 2 && model.wheel && model.copies == 2);
             key_event(48, 1, 41, OK_WINDOW_MODIFIER_CAPS_LOCK);
             /* LOCK is a manager request. A program observes the lost focus. */
             model.locked = 1;
@@ -448,14 +536,18 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FOCUS, 0, 0, 0, 0);
             break;
         case 10:
-            CHECK(!model.focused && model.ups == 2 && model.pastes == 2 && model.gets == 1 && timeout == -1);
+            CHECK(
+                !model.focused && model.ups == 1 && model.cancels == 1 && model.pastes == 2 && model.gets == 1
+                && timeout == -1
+            );
             model.clock += 500;
             button_event(0, 40);
             key_event(48, 0, 41, 0);
             break;
         case 11:
-            CHECK(model.ups == 2 && model.repeats == 1 && model.releases == 2);
+            CHECK(model.ups == 1 && model.cancels == 1 && model.repeats == 1 && model.releases == 2);
             model.locked = 0;
+            gui_window_paste(model.window); /* Superseded by the focus callback. */
             send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
             send_event(OK_WINDOW_EVENT_CLIPBOARD, 0, 0, 0, 0)->window = 0;
             strcpy(model.text, "other");
@@ -478,11 +570,20 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_SYNC_LOST, 0, 0, 0, 0)->modifiers = OK_WINDOW_MODIFIER_CAPS_LOCK;
             break;
         case 15:
-            CHECK(timeout == -1 && model.clicks == 3 && model.ups == 3);
+            CHECK(timeout == -1 && model.clicks == 3 && model.ups == 1 && model.cancels == 2);
             CHECK(gui_window_copy(model.window, "stale", 5) == -1 && errno == ENOTCONN);
-            send_event(OK_WINDOW_EVENT_SYNC_LOST, 0, 0, 0, 0)->window = 0;
+            key_event(16, 1, 63, 0); /* q held across Ctrl */
             break;
         case 16:
+            CHECK(timeout == 400);
+            model.clock += 400;
+            key_event(29, 1, 64, OK_WINDOW_MODIFIER_CONTROL);
+            break;
+        case 17:
+            CHECK(timeout == -1 && model.repeats == 1);
+            send_event(OK_WINDOW_EVENT_SYNC_LOST, 0, 0, 0, 0)->window = 0;
+            break;
+        case 18:
             CHECK(!model.focused && model.focus_changes == 4);
             send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
             break;
@@ -561,7 +662,9 @@ static void key(void* user, const gui_key* key)
             CHECK(key->mods == GUI_MOD_SHIFT && !strcmp(key->utf8, "A"));
             CHECK(gui_window_copy(model.window, "x", GUI_PASTE_LIMIT + 1u) == -1 && errno == EFBIG);
             gui_clipboard clip = gui_window_clipboard(model.window);
-            clip.copy(clip.context, "bytes", 5);
+            CHECK(clip.copy(clip.context, "bytes", 5) == 0);
+            CHECK(clip.copy(clip.context, "denied", 6) == -1);
+            clip.paste(clip.context);
             clip.paste(clip.context);
         }
         else if (key->code == 48)
@@ -609,13 +712,21 @@ static void button(void* user, int x, int y, uint32_t code, int pressed)
     }
     else
     {
+        CHECK(model.motion == 1 && x == 25 && y == 18);
         ++model.ups;
     }
 }
 
+static void cancel(void* user)
+{
+    CHECK(user == &model && model.ups == 1);
+    ++model.cancels;
+}
+
 static void motion(void* user, int x, int y)
 {
-    CHECK(user == &model && x == -3 && y == 12);
+    CHECK(user == &model);
+    CHECK(model.motion ? x == -3 && y == 12 : x == 25 && y == 18 && !model.ups);
     ++model.motion;
 }
 
@@ -634,7 +745,7 @@ static void ready(void* user, int fd, short revents)
 
 static void timer(void* user)
 {
-    CHECK(user == &model && model.clock == 100);
+    CHECK(user == &model && model.clock == (model.test == PRESSURE ? 1u : 100u));
     gui_window_set_timer(model.window, 0);
     ++model.timer;
 }
@@ -649,6 +760,7 @@ static gui_window_handlers handlers = {
     .draw = draw,
     .key = key,
     .pointer_button = button,
+    .pointer_cancel = cancel,
     .pointer_motion = motion,
     .wheel = wheel,
     .presented = presented,
@@ -683,10 +795,9 @@ int main(void)
     {
         memset(&model, 0, sizeof(model));
         model.test = test;
-        if (test == DEFAULT_CLOSE || test == RESUME)
-        {
-            handlers.close = NULL;
-        }
+        int closes = test == DEFAULT_CLOSE || test == RESUME || test == RESUME_MAXIMIZED || test == MAP_FAILED_TEST
+                     || test == PRESSURE;
+        handlers.close = closes ? NULL : close_request;
         model.window = open_window();
         if (test == DENIED || test == BAD_SIZE)
         {
@@ -702,15 +813,28 @@ int main(void)
                 title[0] = '\n';
                 strcpy(title + 254, "\xe4\xb8\xad");
                 gui_window_set_title(model.window, title);
+                gui_chrome chrome = {.window = model.window, .name = "Editor"};
+                gui_chrome_draw(&chrome, NULL, 80, 60, "notes.txt");
+                gui_chrome_draw(&chrome, NULL, 80, 60, "notes.txt");
+                gui_chrome_draw(&chrome, NULL, 80, 60, "file\ntwo");
+                CHECK(model.retitled == 3);
                 CHECK(gui_window_watch(model.window, 7, POLLIN) == 0);
                 model.fraction = 500000;
                 gui_window_set_timer(model.window, 100);
                 CHECK(gui_window_run(model.window) == 9);
-                CHECK(model.retitled && model.minimized && model.frames == 3 && model.presses == 4);
+                CHECK(model.retitled && model.minimized && model.frames == 3 && model.presses == 6);
             }
             else
             {
-                CHECK(gui_window_run(model.window) == (test == DEFAULT_CLOSE || test == RESUME ? 0 : 1));
+                if (test == PRESSURE)
+                {
+                    gui_window_set_timer(model.window, 1);
+                }
+                CHECK(gui_window_run(model.window) == (closes ? 0 : 1));
+                if (test == BAD_PITCH)
+                {
+                    CHECK(errno == EPROTO && model.destroyed == 1);
+                }
             }
             gui_window_close(model.window);
         }

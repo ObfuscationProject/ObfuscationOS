@@ -22,6 +22,9 @@ struct gui_window
     int fd;
     uint32_t number, configure, state;
     int width, height;
+    char title[OK_WINDOW_TEXT_CAPACITY];
+    uint64_t retry_at;
+    unsigned retry_ms;
     struct picture pictures[2];
     int redraw, pending, quit, status;
     unsigned frames;
@@ -32,7 +35,7 @@ struct gui_window
     gui_repeat repeat;
     int x, y, clicks, click_x, click_y;
     uint32_t click_time, click_button, buttons;
-    unsigned pastes, cancelled;
+    int paste_pending, paste_error;
 
     int interval;
     uint64_t deadline;
