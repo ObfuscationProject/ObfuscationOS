@@ -67,7 +67,8 @@ an unavailable pair. Returning the last loan leaves pending bytes for
 rescue, even if no interrupt arrived. Each handoff carries the remaining
 mouse payload and E0 or Pause tail lengths. The next owner skips those
 bytes on the corresponding port, even across another short loan. Malta uses polling only and configures
-its own three-byte stream.
+its own three-byte stream. It saves the firmware configuration byte before
+changing the controller and restores it on failed setup, stop or unload.
 Virtio input resets every claimed device on failed startup, including a
 failure to publish a later input. Each reset waits for status zero. If any
 device fails to stop, the loader retains the module and all its queues.

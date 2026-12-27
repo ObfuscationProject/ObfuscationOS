@@ -18,21 +18,52 @@ bool loaned{}, irqs{};
 interrupt::InputIrq* saved[2]{};
 interrupt::InputIrq::Handler handlers[2]{};
 
+u8 config = 0xb3;
+bool write_config{}, deny_mouse{};
+unsigned blocked{}, published{};
+
 u8 inb(u16 port)
 {
     if (port == 0x64)
     {
+        if (blocked)
+        {
+            --blocked;
+            return input_full;
+        }
         return fifo.empty() ? 0 : 1 | (fifo.front().mouse ? 32 : 0);
     }
-    assert(port == 0x60 && !fifo.empty() && loaned);
+    assert(port == 0x60 && !fifo.empty() && (loaned || !lend_from_kernel));
     const auto value = fifo.front().value;
     fifo.pop_front();
     return value;
 }
 
-void outb(u16, u8)
+void outb(u16 port, u8 value)
 {
-    assert(false);
+    assert(!lend_from_kernel);
+    if (port == 0x60)
+    {
+        assert(write_config);
+        write_config = false;
+        config = value;
+        if (config != 0xb3 && deny_mouse)
+        {
+            blocked = 200000;
+        }
+    }
+    else if (value == 0x20)
+    {
+        fifo.push_back({false, config});
+    }
+    else if (value == 0x60)
+    {
+        write_config = true;
+    }
+    else
+    {
+        assert(value == 0xa8);
+    }
 }
 
 void fire(unsigned line)
@@ -63,6 +94,15 @@ void ok::display::lend_rescue_input(bool lent, Ps2Framing& framing)
     }
 }
 
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+{
+    assert(published);
+    --published;
+    return {};
+}
+
+bool partial{};
+
 ok::Status ok::native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass,
@@ -71,6 +111,11 @@ ok::Status ok::native_module_publish_device(
     void*
 )
 {
+    if (partial && published)
+    {
+        return Status::busy();
+    }
+    ++published;
     return {};
 }
 
@@ -210,6 +255,21 @@ void leases()
 
 int main()
 {
+#if defined(TEST_MALTA)
+    NativeModuleContext context{};
+    deny_mouse = true;
+    assert(!init(context) && config == 0xb3 && !published);
+    deny_mouse = false;
+    registered_shutdown = nullptr;
+    partial = true;
+    assert(!init(context) && config == 0xb3 && !published);
+    registered_shutdown = nullptr;
+    partial = false;
+    assert(init(context) && config == 0xc0 && published == 2);
+    assert(exit(context) && config == 0xb3 && !published);
+    assert(registered_shutdown(ModuleShutdownPhase::stop));
+    return 0;
+#endif
     leases();
     Ring queue;
     for (u16 key = 0; key < 70; ++key)

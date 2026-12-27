@@ -71,6 +71,7 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_ps2(self):
         self.run_driver("ps2_queue")
+        self.run_driver("ps2_queue", "-DTEST_MALTA")
 
     def test_dispatch(self):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
