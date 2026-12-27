@@ -168,6 +168,9 @@ Each batch containing activity refreshes the idle clock once. Individual
 event times and unfinished pointer frames survive batch boundaries.
 When the shown session changes, each device with an unfinished pointer
 report discards that report through its next SYN_REPORT.
+The new session starts with no button held and no window grabbed: the
+release of an earlier press may be in a discarded report. A key stays down
+for the modifiers, and its release reaches no client.
 
 Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from

@@ -420,6 +420,10 @@ void comp_session_update_shown(struct comp_server* server)
             *frame = (struct comp_pointer_frame){.discard = 1};
         }
     }
+    /* Nor does a press of the other session hold a grab in this one: its
+     * release may be what was discarded. A key stays down, for the modifiers;
+     * its release goes to nobody, as no press was sent here. */
+    server->seat.buttons_down = 0;
     server->shown = next;
     server->last_input_ms = comp_now_ms();
     comp_damage_all(server);
