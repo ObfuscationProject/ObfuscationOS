@@ -70,10 +70,6 @@ static void sync_input(gui_window* window)
 
 static int dispatch(gui_window* root, const ti_event* record)
 {
-    if (record->size != sizeof(*record))
-    {
-        return protocol_error();
-    }
 #if TI_ENABLED
     if (record->type == OK_WINDOW_EVENT_REPEAT_STOP)
     {
@@ -179,23 +175,30 @@ static int dispatch(gui_window* root, const ti_event* record)
 
 static int read_events(gui_window* window)
 {
-    ti_event events[16];
+    size_t stride = window->basic_events ? sizeof(struct ok_window_event) : sizeof(ti_event);
+    unsigned char events[16 * sizeof(ti_event)];
     ssize_t bytes;
     do
     {
-        bytes = read(window->fd, events, sizeof(events));
+        bytes = read(window->fd, events, 16 * stride);
     } while (bytes < 0 && errno == EINTR);
     if (bytes < 0)
     {
         return errno == EAGAIN ? 0 : -1;
     }
-    if (!bytes || bytes % sizeof(*events))
+    if (!bytes || bytes % stride)
     {
         return protocol_error();
     }
-    for (size_t i = 0; i < (size_t)bytes / sizeof(*events) && !window->quit && !window->lost; ++i)
+    for (size_t i = 0; i < (size_t)bytes / stride && !window->quit && !window->lost; ++i)
     {
-        if (dispatch(window, &events[i]) < 0)
+        ti_event record = {0};
+        memcpy(&record, events + i * stride, stride);
+        if (record.size != stride)
+        {
+            return protocol_error();
+        }
+        if (dispatch(window, &record) < 0)
         {
             return -1;
         }
@@ -206,7 +209,7 @@ static int read_events(gui_window* window)
             gui_text_input_dispatched(window->input);
         }
     }
-    return (int)((size_t)bytes / sizeof(*events));
+    return (int)((size_t)bytes / stride);
 }
 
 /* A document name may contain controls or end in the middle of a scalar. */
@@ -241,13 +244,25 @@ static int create(gui_window* window, uint32_t desktop, const char* title, const
         {.size = sizeof(connect), .version = TI_WINDOW_VERSION, .role = OK_WINDOW_ROLE_PROGRAM, .desktop = desktop};
     struct ok_window_create create =
         {.size = sizeof(create), .kind = OK_WINDOW_KIND_TOPLEVEL, .width = width, .height = height};
-    if (native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0
-        || native_request(window, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
+    if (native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0)
+    {
+        if (!TI_ENABLED || errno != EINVAL)
+        {
+            return -1;
+        }
+        connect.version = OK_WINDOW_UAPI_VERSION;
+        if (native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0)
+        {
+            return -1;
+        }
+        window->basic_events = 1;
+    }
+    if (native_request(window, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
     {
         return -1;
     }
     window->client.window = create.window;
-    if (window->handlers.text_state && window->handlers.text_edit)
+    if (!window->basic_events && window->handlers.text_state && window->handlers.text_edit)
     {
         window->input = gui_text_input_new(window->handlers.text_state, window->handlers.text_edit, window->user);
         if (window->input)

@@ -92,9 +92,11 @@ def main():
         else:
             check = build("capability", ["tests/desktop/native_ime_capability.c", *native.CLIENT, *field,
                                          *protocol, "lib/gui/widget.c", "lib/gui/preedit.c", "lib/gui/edit.c"])
-            if subprocess.run([check], check=False).returncode == 77:
+            result = subprocess.run([check], check=False)
+            if result.returncode == 77:
                 print("Direct input only. Supply --window-include for hosted v1 checks.")
                 return
+            result.check_returncode()
         engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]
         engine += ["lib/gui/keymap.c", "lib/gui/edit.c", *protocol]
         run(build("candidate", ["tests/desktop/native_ime_candidate.c", "lib/gui/textinput_popup.c",

@@ -9,13 +9,9 @@
 
 #if defined(OK_WINDOW_INPUT_METHOD_VERSION) && OK_WINDOW_INPUT_METHOD_VERSION == 1
 #define TI_ENABLED 1
-#ifdef OK_WINDOW_UAPI_VERSION_2
 typedef struct ok_window_event_v2 ti_event;
 #define TI_WINDOW_VERSION OK_WINDOW_UAPI_VERSION_2
-#else
-typedef struct ok_window_event ti_event;
-#define TI_WINDOW_VERSION OK_WINDOW_UAPI_VERSION
-#endif
+_Static_assert(sizeof(ti_event) == 56 && sizeof(struct ok_window_event) == 48, "window events");
 _Static_assert(sizeof(((ti_event*)0)->field) == 8 && sizeof(struct ok_window_create) == 48, "window records");
 _Static_assert(sizeof(struct ok_window_text_field) == 40 && sizeof(struct ok_window_return_key) == 24, "field records");
 #else

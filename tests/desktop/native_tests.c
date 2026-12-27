@@ -122,8 +122,13 @@ ssize_t __wrap_read(int fd, void* out, size_t size)
         return fail(EAGAIN);
     }
     /* A backlog can span reads even when there is room for more. */
-    memcpy(out, &model.queue[model.head++], sizeof(ti_event));
-    return sizeof(ti_event);
+    size_t bytes = model.test == DIRECT_INPUT ? sizeof(struct ok_window_event) : sizeof(ti_event);
+    if (model.test == DIRECT_INPUT)
+    {
+        model.queue[model.head].size = bytes;
+    }
+    memcpy(out, &model.queue[model.head++], bytes);
+    return bytes;
 }
 
 static struct picture* picture(uint32_t number)
@@ -225,6 +230,14 @@ static int request(unsigned long command, void* argument)
                 .role = OK_WINDOW_ROLE_PROGRAM,
                 .desktop = 4294967295u
             };
+            if (model.test == DIRECT_INPUT && TI_ENABLED)
+            {
+                if (r->version == TI_WINDOW_VERSION)
+                {
+                    return fail(EINVAL);
+                }
+                wanted.version = OK_WINDOW_UAPI_VERSION;
+            }
             CHECK(!memcmp(r, &wanted, sizeof(wanted)) && !model.connected++);
             return model.test == DENIED ? fail(EPERM) : 0;
         }

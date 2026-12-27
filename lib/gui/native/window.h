@@ -18,7 +18,7 @@ struct picture
 
 struct gui_window
 {
-    int fd;
+    int fd, basic_events;
     gui_window *parent, *popups, *sibling, *menu;
     uint32_t dismissed, cursor;
     int closing, transparent, lost, inline_menu;
