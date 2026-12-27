@@ -333,6 +333,22 @@ static void test_widgets(gui_fontset* fonts)
     gui_ui_draw(&ui, &canvas);
     CHECK(first == gui_canvas_digest(&canvas));
     gui_ui_free(&ui);
+
+    /* A million lines at the end of a document. */
+    gui_ui_init(&ui, fonts);
+    gui_widget* scroll = gui_scroll(&ui, 0, 0, 64, 324, NULL, NULL);
+    scroll->content_height = 20000000;
+    gui_scroll_to(scroll, scroll->content_height);
+    gui_canvas_init(&canvas, pixels, 64, 324, 64);
+    gui_ui_draw(&ui, &canvas);
+    CHECK(pixels[316 * 64 + 58] == GUI_TEXT_SECONDARY);
+    /* Only the first part of this tall view fits on the canvas. */
+    scroll->height = 50004;
+    scroll->content_height = 100000;
+    gui_scroll_to(scroll, 0);
+    gui_ui_draw(&ui, &canvas);
+    CHECK(pixels[100 * 64 + 58] == GUI_TEXT_SECONDARY);
+    gui_ui_free(&ui);
 }
 
 /* ---- clusters, words, pasted text and selections ---- */

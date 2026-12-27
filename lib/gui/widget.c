@@ -653,13 +653,13 @@ static void draw_widget(gui_ui* ui, gui_widget* widget, gui_canvas* canvas)
             int view = widget->height - 4;
             if (widget->content_height > view)
             {
-                int thumb = view * view / widget->content_height;
+                int thumb = (int)((int64_t)view * view / widget->content_height);
                 if (thumb < 12)
                 {
                     thumb = 12;
                 }
                 int travel = view - thumb;
-                int y = widget->y + 2 + travel * widget->offset / (widget->content_height - view);
+                int y = widget->y + 2 + (int)((int64_t)travel * widget->offset / (widget->content_height - view));
                 gui_fill_round(canvas, widget->x + widget->width - 8, y, 4, thumb, 2, GUI_TEXT_SECONDARY);
             }
             break;
