@@ -51,6 +51,7 @@ struct connection
     size_t used;
     char output[OUTPUT];
     size_t queued, sent;
+    size_t enable; /* where an ENABLE ends that has not left us, else 0 */
 };
 
 static struct sb_broker broker;
@@ -111,6 +112,7 @@ static int queue_text(struct connection* c, const char* text, size_t size)
         /* A client that does not read its events loses the connection. */
         c->closing = 1;
         c->queued = c->sent = 0;
+        c->enable = c->enable ? SIZE_MAX : 0;
         return -1;
     }
     memcpy(c->output + c->queued, text, size);
@@ -149,7 +151,11 @@ static void apply(struct sb_actions* actions)
         if (a->kind == SB_SEND_ENABLE || a->kind == SB_SEND_DISABLE)
         {
             struct sp_message m = {.kind = a->kind == SB_SEND_ENABLE ? SP_ENABLE : SP_DISABLE, .grant = a->grant};
-            if (c)
+            if (c && a->kind == SB_SEND_ENABLE)
+            {
+                c->enable = queue(c, &m) < 0 ? SIZE_MAX : c->queued;
+            }
+            else if (c)
             {
                 queue(c, &m);
             }
@@ -371,8 +377,7 @@ static void drop(struct connection* c, uint64_t now)
 {
     const struct sb_client* client = sb_find(&broker, c->client);
     uint32_t id = c->client;
-    /* It cannot act on an ENABLE that we still have, the last word to an enabled client. */
-    int unsent = c->queued && client && client->state == SB_ACTIVE;
+    int unsent = c->enable != 0; /* It cannot act on an ENABLE that we still have. */
     int32_t pid = (int32_t)c->peer.pid;
     reset(c);
     if (client)
@@ -434,6 +439,7 @@ static void service_output(struct connection* c)
         if (count > 0)
         {
             c->sent += (size_t)count;
+            c->enable = c->sent < c->enable ? c->enable : 0;
             continue;
         }
         if (count < 0 && (errno == EAGAIN || errno == EINTR))
