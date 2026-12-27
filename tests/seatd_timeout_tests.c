@@ -3,6 +3,15 @@
 #include "../apps/seatd/main.c"
 #undef main
 
+static char sent[64];
+
+ssize_t st_send(int fd, const void* bytes, size_t size)
+{
+    assert(fd == 103 && strlen(sent) + size < sizeof(sent));
+    memcpy(sent + strlen(sent), bytes, size);
+    return (ssize_t)size;
+}
+
 static void rescue_before_presentation(void)
 {
     for (int rescue = 0; rescue <= 4; ++rescue)
@@ -25,7 +34,7 @@ static void rescue_before_presentation(void)
         handle(&c, &m, 4);
         assert(!broker.hold && !sb_find(&broker, second)->acquire_error);
         ++m.grant;
-        /* seatd ticks before reading reports from the same poll. */
+        /* The grant has expired in an earlier pass. */
         if (rescue >= 2)
         {
             sb_tick(&broker, 2 + SB_SWITCH_MS, &actions);
@@ -66,11 +75,19 @@ static void rescue_before_presentation(void)
 int main(void)
 {
     rescue_before_presentation();
-    struct connection c = {.fd = 103, .target = 1, .deadline = 6000};
-    expire_connection(&c, 5999);
-    assert(!c.queued && !c.closing);
-    expire_connection(&c, 6000);
-    assert(c.fd == 103 && c.closing && !c.target && c.queued && !strcmp(c.output, "OKSEAT1 ERROR code=timeout\n"));
-    expire_connection(&c, 6050);
-    assert(c.fd == 103);
+    /* The reply of a pending SWITCH leaves in the pass that settles it. */
+    struct connection* c = &connections[0];
+    *c = (struct connection){.fd = 103, .target = 1, .grant = broker.next_grant + 1, .deadline = 6000};
+    broker.clients[0] = (struct sb_client){.state = SB_IDLE, .id = 1};
+    broker.target = 1;
+    settle(c, 5999);
+    assert(c->fd == 103 && c->target && !sent[0]);
+    settle(c, 6000);
+    assert(c->fd < 0 && !strcmp(sent, "OKSEAT1 ERROR code=timeout\n"));
+    /* So does the end of a peer that never asked. */
+    *c = (struct connection){.fd = 103, .deadline = 1000};
+    settle(c, 999);
+    assert(c->fd == 103);
+    settle(c, 1000);
+    assert(c->fd < 0);
 }

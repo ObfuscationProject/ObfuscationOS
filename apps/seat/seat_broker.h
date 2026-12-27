@@ -123,7 +123,7 @@ uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct s
 int sb_switch_result(struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* Control: take the seat from the active client and keep it free. */
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
-/* Deadlines. */
+/* Deadlines. The caller first hands in every report its clients have sent. */
 void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
 
 const char* sb_state_name(enum sb_state state);

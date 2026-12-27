@@ -76,7 +76,13 @@ connection still says or its end cannot touch the next client.
 
 Policy: the first registered client is enabled while the seat is free; when
 the holder leaves, the pending SWITCH target or else the oldest waiting
-client is enabled; after REVOKE nobody is enabled until a SWITCH. A client
+client is enabled; after REVOKE nobody is enabled until a SWITCH.
+
+In each pass seatd first looks whether a killed holder is gone, then reads
+everything its clients have sent, whatever poll had seen, and only then acts on
+exits and deadlines. So a report that was sent before seatd looked always
+counts, also `ACQUIRED` or `DISABLED` at the last moment. A connection is
+closed only after its input was read. A client
 whose connection closes while it is enabled is treated as unresponsive and
 killed if its process still exists. At most four clients; a fifth gets
 `ERROR code=busy`.
@@ -292,7 +298,7 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 | seatd | Startup retry | seatd grants again after 1, 2, 4, then 8 s per attempt. |
 | seatd | ACTIVE | Client presents within 6 s including handoff or seatd disables it. Ownership lasts until switch, revoke, disconnect or exit. |
 | seatd | Hold | Root retires any suspended grant with `REVOKE` before switching back to it. |
-| seatd | DISABLING / KILLING | Client acknowledges within 2 s or seatd kills it. Exit or a 3 s timeout frees the slot. |
+| seatd | DISABLING / KILLING | Client acknowledges within 2 s or seatd kills it. Exit or a 3 s timeout, each after reading its last reports, retires the client and its connection. |
 | Compositor | Disconnected / opening | Client retries every 500 ms. seatd answers `OPEN` or closes. PID1 allows 30 s without startup progress. |
 | Compositor | Waiting / suspended | seatd enables or retires the grant. Client renews startup every 5 s. |
 | Compositor | Enabled / presented | Client reports failure or first frame by grant expiry, retries lost vblank after 1 s. Disable, chord or EOF suspends it. |
