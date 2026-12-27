@@ -385,22 +385,25 @@ child observation and one exact shell prompt prefix on the CLI acknowledgement,
 while requiring exact END framing and strict live-child observations after the
 graph stops. Full M7 and all thirteen complete milestone gates remain open.
 
-## Native halt and reboot policy
+## Native power policy
 
-`service-ctl halt` and `service-ctl reboot` send the exact version 1 `HALT`
-and `REBOOT` control requests. PID1 authorizes peer effective UID 0 before
-calling `ok_power_prepare` with the corresponding existing power selector. A
-refused or unsupported PREPARE leaves the running service graph and lifecycle
-unchanged. The `HALT accepted=1 started_ms=... deadline_ms=...` or `REBOOT`
-reply acknowledges the selected request only; it does not establish a clean
-halt or an observed reset. The private positive token never enters a reply.
+`service-ctl halt`, `service-ctl reboot` and `service-ctl poweroff` send
+the version 1 `HALT`, `REBOOT` and `POWEROFF` control requests. PID1 checks
+that the peer's effective UID is 0 before calling `ok_power_prepare` for
+the selected action. A refused or unsupported PREPARE leaves the running
+service graph and lifecycle unchanged. An `accepted=1` reply reports the
+start and deadline. Only the terminal report can confirm a clean shutdown.
+The private positive token never enters a reply.
 
-Both actions use one lifecycle. After PREPARE succeeds, PID1 uses the existing
-reverse dependency retirement and retains one original 34,000 ms deadline,
-including child collection and descriptor closure. Same-action repeats retain
-the selected action, token, start and deadline. A different power request is
-busy and cannot replace the reservation. A prior service-only QUIESCE cannot
-be upgraded to either action. After the graph stops, PID1 requires a fresh
+All three power actions use one lifecycle. After PREPARE succeeds, PID1
+reads the monotonic clock again. That reading starts the 34,000 ms
+deadline for reverse dependency retirement, child collection and descriptor
+closure. A failed or backward reading or an overflowing deadline leaves
+the graph running. Repeating PREPARE for that action returns the same token.
+Once retirement starts, same-action repeats retain the selected action,
+token, start and deadline. A different power request returns busy and
+cannot replace the reservation. A prior service-only QUIESCE cannot
+be upgraded to a power action. After the graph stops, PID1 requires a fresh
 actual ECHILD, closes every original exec/ready channel and every control
 client/listener with checked results, and calls `ok_power_commit` with the
 exact PREPARE token. A refused COMMIT queues nothing. PID1 holds on a

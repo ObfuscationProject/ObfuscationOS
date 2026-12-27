@@ -3,9 +3,11 @@
 #include <ok/power.h>
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "native_supervisor_protocol.h"
 
 #include <errno.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 static uint32_t nc_power_action(enum nc_operation operation)
@@ -66,9 +68,20 @@ int nc_begin_power(
         errno = EIO;
         return -1;
     }
-    /* The actor cannot change graph state while PREPARE is in progress. Keep
-     * the original start/deadline even if the syscall consumed wall time. */
-    if (nc_begin_quiesce(graph, lifecycle, now))
+    /* Time spent entering PREPARE cannot consume the retirement budget. */
+    struct timespec clock;
+    uint64_t started;
+    if (clock_gettime(CLOCK_MONOTONIC, &clock) < 0)
+    {
+        return -1;
+    }
+    if (ns_clock_value(clock.tv_sec, clock.tv_nsec, &started) || started < now
+        || !sg_time_budget(started, NC_QUIESCE_MS))
+    {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    if (nc_begin_quiesce(graph, lifecycle, started))
     {
         errno = EIO;
         return -1;

@@ -92,18 +92,26 @@ static void power_prepare_policy(const struct power_case* test)
     );
     power_token = (int)OK_POWER_TOKEN_MAX;
     unsigned prepares = power_prepares;
-    power_prepare_advance_ms = 5000;
+    power_prepare_advance_ms = 40000;
+    char delayed[NC_REQUEST_BYTES];
+    int length = snprintf(
+        delayed,
+        sizeof(delayed),
+        NC_PREFIX "%s accepted=1 started_ms=41000 deadline_ms=75000\nEND\n",
+        test->name
+    );
+    assert(length > 0 && (size_t)length < sizeof(delayed));
     dispatch(&graph, 0, test->request, &reply);
-    assert(reply.size == strlen(test->accepted) && !memcmp(reply.bytes, test->accepted, reply.size));
+    assert(reply.size == (size_t)length && !memcmp(reply.bytes, delayed, reply.size));
     assert(graph.stopping && lifecycle.requested && lifecycle.power_requested && !lifecycle.completed);
     assert(lifecycle.power_operation == test->operation && power_prepared_action == test->action);
     assert(lifecycle.power_token == OK_POWER_TOKEN_MAX && power_prepares == prepares + 1 && !power_commits);
-    assert(milliseconds == 6000 && lifecycle.started_ms == 1000 && lifecycle.deadline_ms == 35000);
+    assert(milliseconds == 41000 && lifecycle.started_ms == milliseconds && lifecycle.deadline_ms == 75000);
     before = graph;
     old = lifecycle;
-    nc_dispatch(&graph, &lifecycle, 0, test->request, strlen(test->request), 18000, &reply);
+    nc_dispatch(&graph, &lifecycle, 0, test->request, strlen(test->request), 42000, &reply);
     assert(!nc_response(reply.bytes, reply.size) && power_prepares == prepares + 1);
-    assert(reply.size == strlen(test->accepted) && !memcmp(reply.bytes, test->accepted, reply.size));
+    assert(reply.size == (size_t)length && !memcmp(reply.bytes, delayed, reply.size));
     assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)));
     for (unsigned i = 0; i < sizeof(power_cases) / sizeof(power_cases[0]); ++i)
     {
@@ -112,7 +120,7 @@ static void power_prepare_policy(const struct power_case* test)
         {
             continue;
         }
-        nc_dispatch(&graph, &lifecycle, 0, other->request, strlen(other->request), 18000, &reply);
+        nc_dispatch(&graph, &lifecycle, 0, other->request, strlen(other->request), 42000, &reply);
         assert(strstr(reply.bytes, "code=busy") && power_prepares == prepares + 1 && !power_commits);
         assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)));
         dispatch(&graph, 1000, other->request, &reply);
@@ -171,6 +179,24 @@ static void power_prepare_policy(const struct power_case* test)
     {
         assert(nc_begin_power(&graph, &lifecycle, invalid[i], 1000) < 0 && errno == EINVAL && !power_prepares);
         assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)));
+    }
+}
+
+static void power_clock_failure(const struct power_case* test)
+{
+    for (int fault = 0; fault < 3; ++fault)
+    {
+        reset();
+        struct service_graph graph = graph_ready(), before = graph;
+        struct nc_lifecycle old = lifecycle;
+        clock_error = fault == 0 ? EIO : 0;
+        milliseconds = fault == 1 ? 999 : UINT64_MAX - NC_QUIESCE_MS + 1;
+        assert(nc_begin_power(&graph, &lifecycle, test->operation, 1000) < 0 && power_prepares == 1);
+        assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)));
+        clock_error = 0;
+        milliseconds = 2000;
+        assert(!nc_begin_power(&graph, &lifecycle, test->operation, 2000) && power_prepares == 2);
+        assert(lifecycle.power_token == (uint32_t)power_token && lifecycle.started_ms == milliseconds);
     }
 }
 
@@ -260,7 +286,8 @@ static void power_transport_cli_and_framing(const struct power_case* test)
     ends[4].send_chunk = 3;
     for (unsigned step = 0; step < 200 && !ends[4].closed; ++step)
     {
-        assert(!nc_step(&control, &graph, 1000 + step));
+        milliseconds = 1000 + step;
+        assert(!nc_step(&control, &graph, milliseconds));
     }
     assert(ends[4].closed && !nc_response(ends[4].output, ends[4].written) && power_prepares == 1);
     assert(
@@ -351,6 +378,7 @@ int main(void)
     for (unsigned i = 0; i < sizeof(power_cases) / sizeof(power_cases[0]); ++i)
     {
         power_prepare_policy(&power_cases[i]);
+        power_clock_failure(&power_cases[i]);
         exact_commit_token(&power_cases[i]);
         power_transport_cli_and_framing(&power_cases[i]);
     }
