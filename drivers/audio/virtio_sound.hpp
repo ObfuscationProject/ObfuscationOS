@@ -147,10 +147,10 @@ public:
             }
             position_.submitted += audio::period_frames;
             --position_.available;
-            // Once published we cannot retract the period or prove continuity.
-            if (state_ == State::running && q.ready() >= pending)
+            // The replacement is committed. Report any observed gap on reap.
+            if (state_ == State::running && q.exhausted_before(head))
             {
-                underrun_ = true;
+                missed_ = true;
                 if (bound_)
                 {
                     post();
@@ -200,10 +200,10 @@ public:
             return retire();
         }
         u32 count = 0;
-        if (underrun_ && !out.empty())
+        if ((underrun_ || missed_) && !out.empty())
         {
-            out[count++] = {{epoch_, 0}, 0, audio::Outcome::underrun};
-            underrun_ = false;
+            out[count++] = {{epoch_, 0}, 0, underrun_ ? audio::Outcome::underrun : audio::Outcome::missed_refill};
+            underrun_ = missed_ = false;
         }
         while (count < out.size() && completed_)
         {
@@ -212,7 +212,7 @@ public:
             --completed_;
             ++position_.available;
         }
-        if (underrun_ || completed_ || queue_[tx].ready() || queue_[events].ready())
+        if (underrun_ || missed_ || completed_ || queue_[tx].ready() || queue_[events].ready())
         {
             post();
         }
@@ -251,7 +251,7 @@ public:
             return retire();
         }
         first_ = completed_ = 0;
-        underrun_ = false;
+        underrun_ = missed_ = false;
         position_.available = 0;
         return {};
     }
@@ -577,6 +577,6 @@ private:
     audio::Position position_{0, 0, 0, 0, ~u32{}};
     ok::interrupt::IrqLine line_{};
     ok::KernelTimer watchdog_{[](ok::KernelTimer*) { post(); }};
-    bool bound_{}, claimed_{}, underrun_{};
+    bool bound_{}, claimed_{}, underrun_{}, missed_{};
 };
 } // namespace os::drivers::sound

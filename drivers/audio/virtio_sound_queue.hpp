@@ -155,6 +155,24 @@ public:
         return count;
     }
 
+    // A replacement can complete ahead of the last old head.
+    [[nodiscard]] bool exhausted_before(u16 replacement) const
+    {
+        const u16 count = ready();
+        if (count != pending() - 1)
+        {
+            return count >= pending();
+        }
+        for (u16 i = 0; i < count; ++i)
+        {
+            if (little(ring_->used.ring[(used_ + i) % queue_size].id) == replacement)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
     // Consume one snapshot so a device cannot prolong the pass by refilling it.
     template <typename Consume>
     bool take(u32 bytes, Consume consume)

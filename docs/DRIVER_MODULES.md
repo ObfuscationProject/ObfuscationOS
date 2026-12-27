@@ -198,10 +198,12 @@ Five periods suffice for START. Latency describes buffering downstream.
 Only the kernel playback service consumes used entries. The line handler
 acknowledges and posts an audio event, and the service checks one batch,
 reposts event buffers and reports completions by token. An explicit XRUN
-and a running queue that went empty have distinct kernel counters. A late
-refill sees EPIPE before publication. If the last period may have finished
-during publication, the driver latches an underrun even without hardware
-XRUN support. Without a bound line or with virtio_polling enabled, the
+and an exhausted running queue have distinct kernel counters. Consumption
+and exhaustion refer to device-published completions. A delayed last entry
+can allow refill or DRAIN. The interface cannot infer speaker position or
+physical continuity. A late refill sees EPIPE before publication. If all old
+heads complete across publication the driver reports a missed refill. A
+new head returned ahead of an old one does not establish exhaustion. Without a bound line or with virtio_polling enabled, the
 kernel polls on each pass.
 Control and reset waits have a five-second deadline. They also stop on
 a backwards clock or after 2²⁰ consecutive unchanged clock samples. A one-shot
