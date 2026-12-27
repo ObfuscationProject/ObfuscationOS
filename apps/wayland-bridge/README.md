@@ -90,3 +90,25 @@ callbacks, popup placement and dismissal, XKB, input, cursor and loss.
 Another 1,000 randomized parent and synchronized child commits poison
 undamaged shm pixels and compare the cropped native picture with the
 client's own committed pixels.
+
+## Clipboard
+
+The shared data-device handlers own sources, serial checks and offer
+lifetimes. The native item is the common clipboard, including between
+two Wayland clients. A focused client can set it with the Wayland serial
+of its newest key or button press. The service checks the corresponding
+native serial again at publication. The bridge requests the first offered
+type fitting the service's 63 non-space printable ASCII bytes. It reads
+through EOF before SET. A null source or zero bytes clears the clipboard.
+The kernel copy survives the source. Failed, stale and oversized transfers
+leave the old item intact.
+
+On focus or CLIPBOARD the bridge reads metadata. A receive rechecks focus
+in the kernel, item number and media type before writing any data.
+A stale offer gives EOF. Each client gets one transfer each way, in
+nonblocking pieces of at most 4096 bytes, with a five-second deadline
+and the native 1 MiB limit. A second receive while busy gives EOF.
+Replacement, lost focus, client exit and shutdown close outstanding pipes.
+Drag and drop is cancelled. The hosted client exercises both directions,
+an expired offer, an invalid serial, owner exit, timeout and one byte
+over the limit.

@@ -42,7 +42,7 @@ def main():
               ("surface.c", "xdg.c", "seat.c", "text_input.c", "output.c", "data_device.c")]
     protocols = [host / "generated" / (name + "-protocol.c") for name in
                  ("xdg-shell", "xdg-decoration-unstable-v1", "text-input-unstable-v3")]
-    sources = [*common, *shared, *protocols, HERE / "server.c", HERE / "surfaces.c", HERE / "input.c"]
+    sources = [*common, *shared, *protocols, HERE / "server.c", HERE / "surfaces.c", HERE / "input.c", HERE / "clipboard.c"]
     libs.extend(host / "lib" / name for name in ("libwayland-client.a", "libxkbcommon.a"))
     binary = args.out / "bridge-test"
     subprocess.run([*cc, "-DOK_WAYLAND_BRIDGE", "-I" + str(HERE), "-ffunction-sections", *sources,

@@ -4,6 +4,7 @@
 #include "text-input-unstable-v3-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
@@ -25,6 +26,9 @@ int __wrap_wl_os_socket_peercred(int fd, uid_t* uid, gid_t* gid, pid_t* pid)
     return 0;
 }
 
+static unsigned item_id, item_length;
+static char item[OK_WINDOW_MAX_CLIPBOARD];
+static struct wl_data_device_manager* manager;
 static struct bridge bridge;
 static struct bridge_peer* peer;
 static struct ok_window_create created;
@@ -40,6 +44,32 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(ap, op);
     switch (op)
     {
+        case OK_WINDOW_IOC_GET_CLIPBOARD:
+        {
+            struct ok_window_clipboard* get = va_arg(ap, struct ok_window_clipboard*);
+            assert(!get->serial && !get->item && get->size == sizeof(*get));
+            get->item = item_id;
+            strcpy(get->type, "text/plain");
+            if (get->length)
+            {
+                assert(get->length >= item_length);
+                memcpy((void*)(uintptr_t)get->data, item, item_length);
+            }
+            get->length = item_length;
+            break;
+        }
+        case OK_WINDOW_IOC_SET_CLIPBOARD:
+        {
+            struct ok_window_clipboard* set = va_arg(ap, struct ok_window_clipboard*);
+            assert(set->serial == 85 && set->length <= sizeof(item) && !strcmp(set->type, "text/plain"));
+            item_length = set->length;
+            if (item_length)
+            {
+                memcpy(item, (void*)(uintptr_t)set->data, item_length);
+            }
+            set->item = ++item_id;
+            break;
+        }
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* c = va_arg(ap, struct ok_window_create*);
@@ -117,6 +147,7 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
     BIND(shm, wl_shm)
     BIND(wm, xdg_wm_base)
     BIND(seat, wl_seat)
+    BIND(manager, wl_data_device_manager)
     BIND(text, zwp_text_input_manager_v3)
 #undef BIND
     assert(strcmp(interface, "ok_shell_v1") && strcmp(interface, "zwp_virtual_keyboard_manager_v1"));
@@ -463,6 +494,134 @@ static void pointer_frame(void* data, struct wl_pointer* p)
 {
 }
 
+static struct wl_data_offer* offer;
+static int writer = -1;
+static unsigned cancelled, offers;
+
+static void type_offered(void* data, struct wl_data_offer* item, const char* type)
+{
+    assert(!strcmp(type, "text/plain"));
+    ++offers;
+}
+
+static void data_offer(void* data, struct wl_data_device* device, struct wl_data_offer* item)
+{
+    static const struct wl_data_offer_listener listener = {.offer = type_offered};
+    wl_data_offer_add_listener(item, &listener, NULL);
+}
+
+static void selection(void* data, struct wl_data_device* device, struct wl_data_offer* item)
+{
+    if (offer)
+    {
+        wl_data_offer_destroy(offer);
+    }
+    offer = item;
+}
+
+static void send_item(void* data, struct wl_data_source* source, const char* type, int fd)
+{
+    assert(!strcmp(type, "text/plain") && writer < 0);
+    writer = fd;
+}
+
+static void cancelled_item(void* data, struct wl_data_source* source)
+{
+    ++cancelled;
+}
+
+static struct wl_data_source* select_item(struct wl_data_device* device, unsigned serial)
+{
+    static const struct wl_data_source_listener listener = {.send = send_item, .cancelled = cancelled_item};
+    struct wl_data_source* source = wl_data_device_manager_create_data_source(manager);
+    wl_data_source_add_listener(source, &listener, NULL);
+    wl_data_source_offer(source, "invalid type");
+    wl_data_source_offer(source, "text/plain");
+    wl_data_device_set_selection(device, source, serial);
+    exchange();
+    return source;
+}
+
+static int receive(void)
+{
+    int fds[2];
+    assert(offer && !pipe2(fds, O_CLOEXEC | O_NONBLOCK));
+    wl_data_offer_receive(offer, "text/plain", fds[1]);
+    close(fds[1]);
+    exchange();
+    return fds[0];
+}
+
+static void clipboard_test(void)
+{
+    static const struct wl_data_device_listener listener = {.data_offer = data_offer, .selection = selection};
+    struct wl_data_device* device = wl_data_device_manager_get_data_device(manager, seat);
+    wl_data_device_add_listener(device, &listener, NULL);
+    exchange();
+    event(OK_WINDOW_EVENT_BUTTON, 1, 85, 272, 1, 2, 2);
+    exchange();
+    struct wl_data_source* source = select_item(device, button_serial - 1);
+    assert(writer == -1 && cancelled == 1);
+    wl_data_source_destroy(source);
+    source = select_item(device, button_serial);
+    assert(writer >= 0 && !offer);
+    assert(write(writer, "hello", 5) == 5);
+    close(writer);
+    writer = -1;
+    exchange();
+    assert(offer && offers == 1 && item_length == 5 && !memcmp(item, "hello", 5));
+    wl_data_source_destroy(source);
+    exchange();
+    char bytes[12];
+    int reader = receive();
+    assert(read(reader, bytes, 12) == 5 && !memcmp(bytes, "hello", 5));
+    close(reader);
+    memcpy(item, "native", 6);
+    item_length = 6;
+    ++item_id;
+    reader = receive();
+    assert(!read(reader, bytes, 12));
+    close(reader);
+    event(OK_WINDOW_EVENT_CLIPBOARD, 0, 0, 0, 0, 0, 0);
+    exchange();
+    reader = receive();
+    assert(read(reader, bytes, 12) == 6 && !memcmp(bytes, "native", 6));
+    close(reader);
+    source = select_item(device, button_serial);
+    assert(writer >= 0);
+    uint32_t start = peer->clipboard.read.started;
+    assert(clipboard_timeout(peer, start + 4999) == 1 && clipboard_timeout(peer, start + 5000) == -1);
+    exchange();
+    assert(cancelled == 2 && item_length == 6);
+    wl_data_source_destroy(source);
+    close(writer);
+    writer = -1;
+    source = select_item(device, button_serial);
+    assert(writer >= 0);
+    char block[4096] = {0};
+    for (unsigned i = 0; i < OK_WINDOW_MAX_CLIPBOARD / sizeof(block); ++i)
+    {
+        assert(write(writer, block, sizeof(block)) == sizeof(block));
+        exchange();
+    }
+    assert(write(writer, "!", 1) == 1);
+    close(writer);
+    writer = -1;
+    exchange();
+    assert(cancelled == 3 && item_length == 6);
+    wl_data_source_destroy(source);
+    event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0, 0, 0);
+    exchange();
+    reader = receive();
+    assert(!read(reader, bytes, 12));
+    close(reader);
+    wl_data_offer_destroy(offer);
+    offer = NULL;
+    wl_data_device_release(device);
+    wl_data_device_manager_destroy(manager);
+    exchange();
+}
+
 static void input_test(void)
 {
     static const struct wl_keyboard_listener keyboard_listener = {
@@ -527,6 +686,7 @@ static void input_test(void)
     event(OK_WINDOW_EVENT_BUTTON, 1, 72, 272, 0, 2, 2);
     exchange();
     assert(keys == 1 && buttons == 1 && enters == 2 && leaves == 1 && !masks);
+    clipboard_test();
     wl_pointer_release(pointer);
     wl_keyboard_release(keyboard);
     zwp_text_input_v3_destroy(input);

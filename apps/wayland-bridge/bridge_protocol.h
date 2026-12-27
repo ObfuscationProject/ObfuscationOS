@@ -2,6 +2,12 @@
 #ifndef OK_BRIDGE_PROTOCOL_H
 #define OK_BRIDGE_PROTOCOL_H
 
+struct comp_selection;
+void comp_selection_native(struct comp_selection* selection, const char* type);
+void bridge_select(struct wl_client* client, uint32_t serial, struct wl_resource* source, char** types, int count);
+void bridge_receive(struct wl_client* client, const char* type, int fd);
+void bridge_clipboard_focus(struct wl_client* client, int focused);
+
 struct comp_surface;
 struct comp_positioner;
 struct comp_xdg_surface;

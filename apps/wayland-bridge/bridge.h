@@ -10,6 +10,24 @@ struct bridge
     unsigned windows;
 };
 
+struct transfer
+{
+    struct wl_event_source* watch;
+    int fd;
+    uint32_t started;
+    unsigned used, length;
+    char* data;
+};
+
+struct clipboard
+{
+    struct transfer read, write;
+    struct wl_listener destroyed;
+    struct wl_resource* source;
+    struct ok_window_clipboard put;
+    uint32_t item;
+};
+
 struct bridge_peer
 {
     struct bridge* bridge;
@@ -21,6 +39,7 @@ struct bridge_peer
     unsigned windows;
     size_t bytes;
     int failed;
+    struct clipboard clipboard;
     struct comp_surface* pointer_root;
     uint32_t press, serial;
     int button;
@@ -41,6 +60,9 @@ static inline struct bridge_peer* peer_of(struct comp_server* server)
     return peer;
 }
 
+int clipboard_timeout(struct bridge_peer* peer, uint32_t now);
+void clipboard_refresh(struct bridge_peer* peer);
+void clipboard_finish(struct bridge_peer* peer);
 void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event);
 void bridge_forget(struct comp_surface* surface);
 int bridge_init(struct bridge* bridge, const char* xkb_root);

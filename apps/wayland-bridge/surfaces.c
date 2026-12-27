@@ -454,6 +454,11 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
         peer->bridge->globals.quit = 1;
         return;
     }
+    if (event->type == OK_WINDOW_EVENT_CLIPBOARD)
+    {
+        clipboard_refresh(peer);
+        return;
+    }
     if (!event->window)
     {
         bridge_input(peer, NULL, event);

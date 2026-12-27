@@ -35,6 +35,7 @@ void bridge_fail(struct bridge_peer* peer)
 static void peer_destroy(void* data)
 {
     struct bridge_peer* peer = data;
+    clipboard_finish(peer);
     comp_selection_fini(&peer->session.selection);
     wl_list_remove(&peer->link);
     close(peer->fd);
@@ -105,7 +106,7 @@ int bridge_init(struct bridge* bridge, const char* xkb_root)
     strcpy(server->output_name, "native");
     if (comp_seat_keymap_init(server) || wl_display_init_shm(server->display) || comp_surface_init(server)
         || comp_subcompositor_init(server) || comp_xdg_init(server) || comp_seat_init(server)
-        || comp_output_init(server) || comp_text_input_init(server))
+        || comp_output_init(server) || comp_text_input_init(server) || comp_data_device_init(server))
     {
         bridge_finish(bridge);
         return -1;
@@ -124,7 +125,13 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
     int wait = -1;
     wl_list_for_each_safe(peer, next, &bridge->peers, link)
     {
-        int delay = peer->failed ? -1 : bridge_paint(peer, comp_now_ms());
+        uint32_t now = comp_now_ms();
+        int delay = peer->failed ? -1 : bridge_paint(peer, now);
+        int clip = clipboard_timeout(peer, now);
+        if (clip >= 0 && (wait < 0 || clip < wait))
+        {
+            wait = clip;
+        }
         if (peer->failed)
         {
             wl_client_destroy(peer->client);
