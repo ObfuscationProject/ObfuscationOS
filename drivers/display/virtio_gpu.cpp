@@ -157,6 +157,7 @@ public:
         {
             return status;
         }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
@@ -307,7 +308,14 @@ public:
     Status reset()
     {
         ready_ = false;
-        transport_.status(0);
+        if (claimed_)
+        {
+            if (auto status = vio::reset_device(transport_); !status)
+            {
+                return status;
+            }
+            claimed_ = false;
+        }
         return Status::success();
     }
 
@@ -477,13 +485,13 @@ private:
     u16 available_{0}, used_{0};
     u32 resource_{0};
     usize active_{0};
-    bool ready_{false}, showing_{false};
+    bool claimed_{false}, ready_{false}, showing_{false};
 };
 
 VirtioGpu gpu;
 constexpr std::string_view device_name{"virtio-gpu0"};
 
-Status init(NativeModuleContext& context)
+Status start(NativeModuleContext& context)
 {
     if (auto status = gpu.initialize(); !status)
     {
@@ -498,13 +506,18 @@ Status init(NativeModuleContext& context)
     );
 }
 
+Status init(NativeModuleContext& context)
+{
+    return vio::start_module(context, [&] { return start(context); }, [] { return gpu.reset(); });
+}
+
 Status exit(NativeModuleContext& context)
 {
-    if (auto status = native_module_withdraw_device(context, device_name); !status)
+    if (auto status = gpu.reset(); !status)
     {
         return status;
     }
-    return gpu.reset();
+    return native_module_withdraw_device(context, device_name);
 }
 } // namespace
 

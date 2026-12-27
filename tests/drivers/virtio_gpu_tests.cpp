@@ -1,22 +1,30 @@
 // Exercise the driver's real control queue with a delayed device.
 #include <ok/core/module_abi.hpp>
+#include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../../drivers/virtio/transport.hpp"
 
 #include <cassert>
 #include <cstring>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 namespace os::drivers::virtio
 {
+unsigned reset_reads, delay, withdrawn;
+bool resetting, publish_failed, pinned, no_memory;
+
 struct TestTransport
 {
     u8 status() const
     {
-        return status_driver_ok;
+        return resetting && ++reset_reads > delay ? 0 : status_driver_ok;
     }
 
-    void status(u8)
+    void status(u8 value)
     {
+        resetting = value == 0;
     }
 
     ok::Status setup(u16, u16, void*, void*, void*)
@@ -93,6 +101,25 @@ Result<u64> arch::monotonic_nanoseconds()
     return now;
 }
 
+Result<void*> native_module_allocate(const NativeModuleContext&, usize size, AllocationContext)
+{
+    assert(!vio::pinned && size == 1);
+    if (vio::no_memory)
+    {
+        return Status::fault("allocation failed");
+    }
+    vio::pinned = true;
+    return &vio::pinned;
+}
+
+Status native_module_free(const NativeModuleContext&, void* pointer, usize size)
+{
+    assert(vio::pinned && pointer == &vio::pinned && size == 1);
+    assert(!vio::resetting || vio::reset_reads > vio::delay);
+    vio::pinned = false;
+    return {};
+}
+
 Status native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass,
@@ -101,17 +128,72 @@ Status native_module_publish_device(
     void*
 )
 {
-    return Status::success();
+    return vio::publish_failed ? Status::fault("publish failed") : Status::success();
 }
 
 Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
 {
+    ++vio::withdrawn;
     return Status::success();
 }
 } // namespace ok
 
 int main()
 {
+    // Each load gets fresh module storage.
+    enum class Failure
+    {
+        timeout,
+        stuck,
+        clock,
+        publish,
+        allocation,
+        unload
+    };
+    for (auto scenario :
+         {Failure::timeout, Failure::stuck, Failure::clock, Failure::publish, Failure::allocation, Failure::unload})
+    {
+        auto child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            NativeModuleContext context{};
+            stall = scenario == Failure::timeout || scenario == Failure::stuck || scenario == Failure::clock;
+            clock_failed = scenario == Failure::clock;
+            vio::delay = scenario == Failure::stuck ? 100 : clock_failed ? 0 : 2;
+            vio::publish_failed = scenario == Failure::publish;
+            vio::no_memory = scenario == Failure::allocation;
+            if (scenario == Failure::unload)
+            {
+                assert(init(context) && !vio::pinned);
+                vio::delay = 100;
+                assert(!exit(context) && !vio::withdrawn);
+                vio::delay = vio::reset_reads + 2;
+                assert(exit(context) && vio::withdrawn == 1);
+            }
+            else
+            {
+                assert(!init(context));
+            }
+            if (vio::no_memory)
+            {
+                assert(!posted && !vio::resetting);
+            }
+            else
+            {
+                assert(posted && vio::resetting && vio::reset_reads);
+                assert(vio::pinned == (scenario == Failure::stuck));
+                if (vio::pinned)
+                {
+                    complete(response_ok_display_info);
+                    assert(!gpu.flush(0, 0, 1, 1));
+                }
+            }
+            _exit(0);
+        }
+        int status{};
+        assert(waitpid(child, &status, 0) == child && status == 0);
+    }
     assert(gpu.initialize());
     for (bool broken_clock : {false, true})
     {

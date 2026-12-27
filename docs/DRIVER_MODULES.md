@@ -193,6 +193,13 @@ The probe retries both with the bounded delays used by
   clock fails after submission, new commands fail until the device returns
   the descriptor chain. The driver consumes the late completion before
   reusing the command buffers. Each retry needs its own completion.
+  During startup, any failure after discovery, including publication, resets
+  the device. Exit also waits for status zero. A reset gets five seconds
+  on the monotonic clock. Even with a broken clock the driver issues reset
+  and checks for immediate acknowledgement. Until startup or rollback
+  succeeds, a kernel heap charge pins the module. Failed rollback leaves
+  the charge outstanding so the loader marks the module defunct and keeps
+  the ring, responses and framebuffer. A failed exit refuses unload.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
