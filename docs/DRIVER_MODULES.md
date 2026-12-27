@@ -365,10 +365,13 @@ releases and the SYN_REPORT follow on the next poll, ahead of replacement input.
 An open descriptor stays valid and can read a replacement of the same
 kind. An empty node behaves like an idle input device. Tablet axes retain
 their boot ranges (0..32767 if initially absent). New reports are scaled
-to those ranges because the compositor caches them at open. Every tablet
-report that changes something sends both axes, so a button acts where the
-tablet is, also when the reader lost a record or another device moved the
-pointer. The compositor tracks presses per input node and ignores unmatched
+to those ranges because the compositor caches them at open. Detach clears
+both saved coordinates. The driver ignores reports, including button presses,
+until the tablet supplies both axes in range in one report. After that, a
+missing or out-of-range axis keeps its last value from this tablet. Every
+change sends both axes, so a button acts where the tablet is, even when the
+reader lost a record or another device moved the pointer.
+The compositor tracks presses per input node and ignores unmatched
 releases after a lease change. What it does on a loss is in
 [COMPOSITOR.md](COMPOSITOR.md).
 
@@ -386,8 +389,9 @@ retry with limited seat capacity, disconnects during binding, takeover
 during disable retries, service budgets, full queues, a full event ring,
 a halted endpoint, DMA after a failed start, input a keyboard or tablet kept
 from before the lease, acquisition during setup, places kept during an input
-reset and the kind that returns to them, stationary tablet clicks and 1,024
-cycles beside a live mouse. With ABI 102 it also checks native loss ordering.
+reset and the kind that returns to them, stationary tablet clicks, null axes
+on tablet replacement and 1,024 cycles beside a live mouse. With ABI 102 it
+also checks native loss ordering.
 It drives the real `seatprobe` input loop and the compositor's reader
 (`apps/compositor/input_dispatch.h`) with simulated file operations.
 `tests/compositor/input_marker_tests.c` covers a loss between the reader's calls.
