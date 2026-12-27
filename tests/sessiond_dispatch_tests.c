@@ -39,7 +39,19 @@ static int model_accept(void)
 
 static int model_guard(pid_t* pid);
 static uint64_t ticks = 1000, elapsed;
-static int timed_out, killed;
+static int timed_out, killed, cancelled, shutdown_reply;
+
+static pid_t model_start(enum ss_kind kind, const char* name, const unsigned char* secret, size_t size, int* fd)
+{
+    (void)kind;
+    (void)name;
+    (void)secret;
+    (void)size;
+    *fd = account[0];
+    return 110;
+}
+
+#define ac_start model_start
 static int recovering, refused_start, refused_add, replay, retired, busy;
 
 static int model_record(int fd, int32_t sid, int add)
@@ -65,6 +77,7 @@ static ssize_t model_send(int fd, const void* data, size_t size)
 {
     (void)fd;
     busy += size == 24 && !memcmp(data, "OKSESS1 ERROR code=busy\n", size);
+    shutdown_reply += size == 28 && !memcmp(data, "OKSESS1 ERROR code=shutdown\n", size);
     timed_out = size == 27 && !memcmp(data, "OKSESS1 ERROR code=timeout\n", size);
     return (ssize_t)size;
 }
@@ -80,6 +93,12 @@ static pid_t model_wait(pid_t pid, int* status, int flags)
 
 static int model_kill(pid_t pid, int sig)
 {
+    if (pid == 110)
+    {
+        assert(sig == SIGKILL);
+        ++cancelled;
+        return 0;
+    }
     if (pid == 103 && sig == SIGKILL)
     {
         ++retired;
@@ -237,6 +256,52 @@ static void guard_recovery(void)
     recovering = 0;
 }
 
+static void power_during_check(void)
+{
+    for (int kind = 0; kind < 3; ++kind)
+    {
+        for (int stage = 0; stage < 3; ++stage)
+        {
+            assert(!pipe2(account, O_NONBLOCK));
+            clients[0] = (struct client){.fd = 111};
+            struct client requester = {.fd = 112};
+            struct ss_message m = {.kind = kind == 0 ? SS_AUTHENTICATE : kind == 1 ? SS_UNLOCK : SS_ENROLL};
+            start_worker(&clients[0], &m, "ada");
+            assert(clients[0].state == WAIT_WORKER);
+            struct ac_result r = {.verdict = stage == 2 ? AC_DENIED : AC_GRANTED};
+            if (stage)
+            {
+                assert(write(account[1], &r, sizeof(r)) == sizeof(r));
+            }
+            if (stage == 2)
+            {
+                exited = 110;
+                reap_children();
+            }
+            shutdown_reply = cancelled = 0;
+            request_power(&requester, NC_POWEROFF);
+            if (kind == 2)
+            {
+                assert(worker.fd >= 0 && !cancelled);
+                close(account[1]);
+                worker_readable();
+            }
+            else
+            {
+                assert(worker.fd < 0 && shutdown_reply == 1 && clients[0].fd < 0);
+                assert(cancelled == (stage != 2) && !login.id);
+                close(account[1]);
+            }
+            if (stage != 2)
+            {
+                exited = 110;
+                reap_children();
+            }
+            power.operation = NC_INVALID;
+        }
+    }
+}
+
 int main(void)
 {
     run(ENOMEM);
@@ -245,6 +310,7 @@ int main(void)
     run(-POLLNVAL);
     run(-(POLLIN | POLLERR));
     deadlines();
+    power_during_check();
     guard_recovery();
     return 0;
 }

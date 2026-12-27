@@ -118,6 +118,7 @@ static int accounts_ready; /* an administrator exists: that never changes back *
 static struct
 {
     int fd; /* -1: idle */
+    pid_t pid;
     enum ss_kind kind;
     uint32_t id; /* UNLOCK: the session */
 } worker = {.fd = -1};
@@ -1089,6 +1090,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
         refuse(c, "failed");
         return;
     }
+    worker.pid = pid;
     worker.kind = m->kind;
     worker.id = (uint32_t)m->id;
     c->state = WAIT_WORKER;
@@ -1294,6 +1296,16 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.operation = operation;
         power.tries = 0;
         power.next = now;
+        if (worker.fd >= 0 && worker.kind != SS_ENROLL)
+        {
+            answer_waiting(WAIT_WORKER, SS_ERROR, 0, "shutdown");
+            close(worker.fd);
+            worker.fd = -1;
+            if (worker.pid > 0)
+            {
+                kill(worker.pid, SIGKILL);
+            }
+        }
         cancel_login("shutdown");
         announce("shutdown", 0);
         if (s)
@@ -1603,7 +1615,11 @@ static void reap_children(void)
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
         refresh_time();
-        if (pid == greeter.pid)
+        if (pid == worker.pid)
+        {
+            worker.pid = 0; /* A verdict may still be buffered. */
+        }
+        else if (pid == greeter.pid)
         {
             greeter_exited(status);
         }

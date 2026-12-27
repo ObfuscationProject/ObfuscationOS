@@ -221,8 +221,11 @@ in the child after use; no record or error contains one.
    `/proc/loadavg` bounds a walk under churn. Before declaring emptiness at
    that boundary the scanner samples again and covers the new range too.
    A missing bound requires actual directory EOF.
-6. `SHUTDOWN` and `REBOOT` cancel a pending login with `END` and answer
-   the waiting client with `ERROR code=shutdown`. A late `START` reply cannot
+6. `SHUTDOWN` and `REBOOT` answer pending authentication and unlock checks
+   with `ERROR code=shutdown`, discard buffered results and kill any still
+   outstanding check. The child collector reaps it. Enrollment can be
+   writing the account store and is allowed to finish. A reserved login
+   gets `END` and the same client error. A late `START` reply cannot
    launch the desktop. They end any graphical session and then ask PID1
    (`/run/init.sock`), which stops the services and seals the root. If PID1
    refuses five times the login screen comes back. Where the kernel cannot switch
