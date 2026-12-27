@@ -149,6 +149,7 @@ def quadrant_colours(path: Path) -> dict[str, tuple[int, int, int]]:
 # their own, so with several CPUs one can land inside a line the client is
 # writing: "O\r\nOK_NATIVE ...\r\nK_INPUT_CLIENT ...". The client's line is
 # rejoined when the text after the diagnostic does not start a line itself.
+# With nothing after it the line was whole: a last line must not wait for more.
 KERNEL_INTERJECTION = re.compile(rb"\r?\nOK_NATIVE scope=hardware (?:interrupt|timer)=[a-z_]+\r?\n")
 
 # The console's login and shell prompts end without a newline, so a line another
@@ -160,7 +161,7 @@ PROMPT_BEFORE_REPORT = re.compile(rb"^((?:Login|(?:New a|A)ccount name|(?:New p|
 def client_view(data: bytes) -> bytes:
     def rejoin(match: re.Match) -> bytes:
         rest = data[match.end():match.end() + 3]
-        return b"\n" if rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
+        return b"\n" if not rest or rest.startswith(b"OK_") or rest.startswith(b"oks") else b""
     # As long as before: callers keep offsets into the view.
     return PROMPT_BEFORE_REPORT.sub(rb"\1\n", KERNEL_INTERJECTION.sub(rejoin, data))
 
