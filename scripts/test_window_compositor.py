@@ -18,6 +18,13 @@ display's pace; a compositor that is killed and started again shows the same
 pixels; a lock shows the greeter before LOCKED is told; with the compositor
 stopped the kernel blanks the screen after a second and says so.
 
+Then `window-probe limits` (tests/window_compositor/limits.h) runs under a new
+compositor: 300 windows one after the other, one descriptor per window up to the
+process's last, and programs that take all the windows and picture memory a
+process may have. A refusal is ENOSPC and takes nothing, a second program is
+still shown with 256 windows on the desktop, and a program that ends or is
+killed gives everything back.
+
 scope=hardware here means emulated QEMU devices driven by the guest; no physical
 machine is involved.
 """
@@ -398,6 +405,17 @@ def run_checks(guest: Guest) -> dict:
     return result
 
 
+def run_limits(guest: Guest) -> dict:
+    """The programs check themselves; a failure is OK_TEST_FAIL with its step."""
+    guest.start = len(guest.serial)
+    assert guest.process.stdin is not None
+    guest.process.stdin.write(b"/bin/window-probe limits\n")
+    guest.process.stdin.flush()
+    found = guest.wait(lambda text: re.search(r"OK_WINDOW_PROBE limits ((?:\w+=\w+ )+)exit=0\n[^\0]*oksh> ", text),
+                       "the limits", 600)
+    return dict(field.split("=") for field in found.group(1).split())
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", required=True, choices=("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32",
@@ -432,12 +450,14 @@ def main() -> int:
             process.stdin.write(b"/bin/window-probe\n")
             process.stdin.flush()
             result.update(run_checks(guest))
+            result["limits"] = run_limits(guest)
             result["status"] = "passed"
             smallest = min(screen["pixels"] for screen in result["screens"].values())
             print(f"PASS scope=hardware arch={args.arch} smp={args.smp} display=virtio-gpu0 "
                   f"screens={len(result['screens'])} pixels>={smallest} frames={result['frames']} "
                   f"thirty_frames_ms={result['thirty_frames_ms']} restart=same lock=greeter "
-                  f"blanked_ms={result['blanked_ms']}", flush=True)
+                  f"blanked_ms={result['blanked_ms']} windows={result['limits']['process']}/"
+                  f"{result['limits']['desktop']} memory={result['limits']['memory']}", flush=True)
             return 0
         except BaseException as error:
             result["status"] = "failed"

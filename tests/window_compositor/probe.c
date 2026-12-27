@@ -3,6 +3,7 @@
  * manager, /bin/window-compositor and two programs with uid 1000 on one desktop.
  * The harness moves the pointer and presses keys through QMP, writes one word a
  * line on the console, and compares screenshots with the patterns drawn here.
+ * `window-probe limits` fills a desktop instead (limits.h).
  */
 #define _GNU_SOURCE
 #include <ok/uapi/window.h>
@@ -273,12 +274,12 @@ static _Noreturn void run_program(
 
 /* ---- the manager ---- */
 
-static pid_t start_compositor(void)
+static pid_t start_compositor(const char* option)
 {
     pid_t child = fork();
     if (child == 0)
     {
-        execl("/bin/window-compositor", "window-compositor", "--trace", (char*)NULL);
+        execl("/bin/window-compositor", "window-compositor", option, (char*)NULL);
         need(0, "exec");
     }
     need(child > 0, "fork");
@@ -304,10 +305,17 @@ static void lock(int manager, uint32_t desktop)
     printf("OK_WINDOW_PROBE locked blanked=%d ms=%u\n", event.values[1], now_ms() - start);
 }
 
-int main(void)
+#include "limits.h"
+
+int main(int argc, char** argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     setpgid(0, 0);
+    if (argc > 1)
+    {
+        need(!strcmp(argv[1], "limits"), "arguments");
+        return limits();
+    }
     int manager = connect_as(OK_WINDOW_ROLE_MANAGER, 0);
     const uint32_t greeter = create_desktop(manager, 0, OK_WINDOW_DESKTOP_GREETER);
     const uint32_t desktop = create_desktop(manager, USER, 0);
@@ -333,7 +341,7 @@ int main(void)
         run_program('B', USER, desktop, 240, 160, 0x4040a0, "Window B", -1);
     }
     need(programs[0] > 0 && programs[1] > 0 && programs[2] > 0, "fork-programs");
-    pid_t compositor = start_compositor();
+    pid_t compositor = start_compositor("--trace");
     char line[64];
     while (fgets(line, sizeof(line), stdin))
     {
@@ -343,7 +351,7 @@ int main(void)
         {
             need(kill(compositor, SIGKILL) == 0 && waitpid(compositor, &status, 0) == compositor, "kill");
             need(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "killed");
-            compositor = start_compositor();
+            compositor = start_compositor("--trace");
         }
         else if (!strcmp(line, "lock"))
         {

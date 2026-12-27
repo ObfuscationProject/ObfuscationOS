@@ -106,12 +106,21 @@ package and replaces it only after the archive and manifest are complete.
   or after that redraw. The quiet period counts against the gate's deadline.
   Every pixel of the background and of the windows' pictures is compared with a
   screenshot; frames and titles are checked at a few places only.
+  Then `window-probe limits` (`tests/window_compositor/limits.h`) fills a
+  desktop: 300 windows one after the other, a descriptor per window up to the
+  process's last, 64 windows on a connection, 128 in a process and 256 on the
+  desktop, and all the picture memory a process may have. Each refusal must be
+  `ENOSPC` and take nothing. While one program has its full share, another
+  still draws and gets its `FRAME` with 256 windows in the scene. After the
+  first one ends or is killed, a new program must get the same share again.
 
 ## Limits
 
 - One display; the mode is the one that is active at the start.
-- The kernel maps at most 256 module file areas in the whole system. A window
-  typically takes two or three for its program and one here while visible.
-  Other devices share that limit (ObfuscationKernel, `ModuleMappings`).
+- A process may have 128 windows and half of its desktop's picture memory. A
+  desktop holds 256 windows, all of which this program can map at once. A window
+  takes two or three mappings of its program's 1,024 (ObfuscationKernel
+  `docs/modules/window-service.md`, "Limits and memory"). A program with one
+  descriptor per window ends at the 64 files of a process.
 - Composition is done by the CPU.
 - No wallpaper, panel or lock layer: these come with step 4.
