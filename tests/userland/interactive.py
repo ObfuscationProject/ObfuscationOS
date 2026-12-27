@@ -130,6 +130,21 @@ class Interactive(unittest.TestCase):
                 sh.expect("123456789012好\r\n".encode())
                 sh.exit("exit\r")
 
+    def test_ash_cell_boundaries(self):
+        sh = Session(self, self.home, "sh", "-i", graphical=True)
+        sh.expect(PROMPT)
+        sh.send("echo 123456789012界")
+        sh.expect("\n界".encode())
+        sh.send("\033[D\033[3~q")
+        # Replacing the wide character fills the gap on the preceding row.
+        sh.expect(b"q\r\r\n")
+        sh.send("\r")
+        sh.expect(b"123456789012q\r\n")
+        sh.expect(PROMPT)
+        sh.send("echo e\u0301界!\033[D\033[D\177\r")
+        sh.expect("\r\n界!\r\n".encode())
+        sh.exit("exit\r")
+
     def test_jobs(self):
         sh = Session(self, self.home, "sh", "-i")
         sh.expect(b"$ ")

@@ -1,0 +1,65 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+BusyBox 1.37.0: on a wide wrap, the insertion point before the glyph
+is still on the previous row. Keep zero-width suffixes with the base.
+Use the same fit rule when redrawing after a window size change.
+
+--- a/libbb/lineedit.c
++++ b/libbb/lineedit.c
+@@ -412,0 +413,19 @@
++static int follows_base(unsigned pos)
++{
++	return unicode_status == UNICODE_ON && pos < (unsigned)command_len
++		&& wcwidth(command_ps[pos]) == 0;
++}
++
++/* Include the unused cell before a wide wrap in the row count. */
++static unsigned input_rows(unsigned count, unsigned *col)
++{
++	unsigned i, cells = cmdedit_prmt_len;
++	for (i = 0; i < count; ++i) {
++		int n = wcwidth(command_ps[i]);
++		if (n == 2 && cells % cmdedit_termw == cmdedit_termw - 1)
++			++cells;
++		cells += n < 0 ? 1 : n;
++	}
++	*col = cells % cmdedit_termw;
++	return cells / cmdedit_termw;
++}
+@@ -444,0 +464,5 @@
++		if (ofs_to_right > 0)
++			fputs("\033[K", stderr);
++		else
++			while (follows_base(cursor))
++				BB_PUTCHAR(command_ps[cursor++]);
+@@ -524,0 +549,2 @@
++	while (num < cursor && follows_base(cursor - num))
++		++num;
+@@ -538,0 +565,5 @@
++	if (cmdedit_y && cmdedit_x == num && wcwidth(command_ps[cursor]) == 2) {
++		unsigned col;
++		if (input_rows(cursor, &col) < cmdedit_y && col != 0)
++			++num; /* Take the cross-row redraw path below. */
++	}
+@@ -647,0 +679,8 @@
++	if (follows_base(j + 1)) {
++		int after = j + 1;
++		while (follows_base(after))
++			++after;
++		memmove(command_ps + j + 1, command_ps + after,
++			(command_len + 1 - after) * sizeof(*command_ps));
++		command_len -= after - j - 1;
++	}
+@@ -691,0 +731,2 @@
++	while (follows_base(cursor))
++		put_cur_glyph_and_inc_cursor();
+@@ -2150,0 +2192,4 @@
++	if (unicode_status == UNICODE_ON) {
++		unsigned col;
++		new_y = input_rows(cursor, &col);
++	}
+@@ -2945,0 +2991,4 @@
++				if (!cmdedit_x && follows_base(cursor)) {
++					redraw(cmdedit_y, 0);
++					break;
++				}

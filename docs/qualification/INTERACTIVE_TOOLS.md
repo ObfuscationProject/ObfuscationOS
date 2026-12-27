@@ -51,3 +51,11 @@ failure, the old tail remains and `:q` still warns. The port checks truncate,
 file sync and close, and defers Ctrl+C until the descriptor is closed.
 This is still an in-place save. A failed write can change a prefix. There
 is no rollback or guarantee against power loss.
+
+## ash at a margin
+
+When a wide glyph would straddle a row, the shell clears the spare cell
+before wrapping. Moving left to replace that glyph returns to the spare
+cell. Replacing it with one ASCII character then fills the previous row.
+Zero-width suffixes move and delete with their base. The window-change
+handler counts columns and skipped cells when it redraws.
