@@ -57,6 +57,8 @@ refresh every ten seconds, on `created` and when `WATCH` reconnects. This
 also covers a console registration or late enrollment with no event.
 A refresh uses a separate list until `END`, preserves the selected name
 and waits while someone is typing, confirming power or awaiting a reply.
+Only a complete `OKSESS1 CREATED id=N` line with one nonzero decimal
+session ID opens the desktop. Extra fields and embedded NULs are invalid.
 If the enrollment reply is lost or malformed, the greeter clears both
 passwords and asks for the accounts again before offering either form.
 An enrollment error survives discovery retries. An empty list restores the

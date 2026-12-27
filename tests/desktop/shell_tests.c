@@ -101,6 +101,17 @@ static void test_client(void)
     CHECK(reply.kind == SC_ERROR && !strcmp(reply.text, "denied"));
     CHECK(parsed("OKSESS1 CREATED id=4").id == 4 && parsed("OKSESS1 CREATED id=0").kind == SC_BAD);
     CHECK(parsed("OKSESS1 CREATED id=4294967296").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4294967295").kind == SC_CREATED);
+    CHECK(parsed("OKSESS1 CREATED id=4 id=5").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4 other=5").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED other=5 id=4").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=4 ").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED id=04").kind == SC_BAD);
+    CHECK(parsed("OKSESS1 CREATED").kind == SC_BAD);
+    const char hidden[] = "OKSESS1 CREATED id=4\0 id=5\n";
+    struct sc_call call = {.fd = -1, .request = SC_ENROLL_LOGIN, .used = sizeof(hidden) - 1};
+    memcpy(call.line, hidden, call.used);
+    CHECK(sc_read(&call, &reply) && reply.kind == SC_BAD && sc_final(&call, &reply));
     reply = parsed("EVENT locked id=9");
     CHECK(reply.kind == SC_EVENT && reply.id == 9 && !strcmp(reply.text, "locked"));
     CHECK(parsed("EVENT shutdown").kind == SC_EVENT && parsed("EVENT locked").kind == SC_BAD);

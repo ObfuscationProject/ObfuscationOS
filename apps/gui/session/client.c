@@ -143,9 +143,10 @@ void sc_parse(const char* line, struct sc_reply* reply)
             reply->kind = SC_ERROR;
         }
     }
-    else if (!strncmp(body, "CREATED ", 8))
+    else if (!strncmp(body, "CREATED", 7))
     {
-        if (number(line, "id=", &reply->id) && reply->id)
+        if (!strncmp(body, "CREATED id=", 11) && !strchr(body + 11, ' ') && number(line, "id=", &reply->id)
+            && reply->id)
         {
             reply->kind = SC_CREATED;
         }
@@ -234,7 +235,14 @@ int sc_read(struct sc_call* call, struct sc_reply* reply)
         if (end)
         {
             *end = 0;
-            sc_parse(call->line, reply);
+            if (memchr(call->line, 0, (size_t)(end - call->line)))
+            {
+                *reply = (struct sc_reply){.kind = SC_BAD};
+            }
+            else
+            {
+                sc_parse(call->line, reply);
+            }
             call->used -= (size_t)(end + 1 - call->line);
             memmove(call->line, end + 1, call->used);
             return 1;
