@@ -169,7 +169,13 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank. A two-second command timeout
   or clock failure after submission retires the queue, including for lease
-  cleanup. Only a confirmed transport reset allows reuse.
+  cleanup. The framebuffer is inaccessible until activation resets the
+  same transport and recreates the queue and resource in the selected mode.
+  GPU and input queues use module-charged coherent DMA memory. Failed
+  initialization or unload releases it only after observing status zero.
+  A stuck reset leaves the charge in place so the loader retains the image.
+  A GPU awaiting reset completion advertises no modes, allowing another
+  display to be selected until the device reports status zero.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it

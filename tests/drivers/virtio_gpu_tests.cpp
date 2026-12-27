@@ -1,7 +1,7 @@
 // Drive the real control queue with a transport that withholds one completion.
+#include "dma_queue_model.hpp"
 #include "drivers/virtio/transport.hpp"
 
-#include <cassert>
 #include <cstring>
 
 namespace os::drivers::virtio
@@ -9,8 +9,8 @@ namespace os::drivers::virtio
 struct TestGpu
 {
     inline static bool stall{}, stuck_reset{};
-    inline static unsigned submissions{};
-    u8 state{};
+    inline static unsigned submissions{}, discoveries{};
+    inline static u8 state{};
     Ring<8>* ring{};
 
     u8 status() const
@@ -50,6 +50,7 @@ struct TestGpu
 
 ok::Status discover(TestGpu&, u32, usize)
 {
+    ++TestGpu::discoveries;
     return ok::Status::success();
 }
 
@@ -86,23 +87,33 @@ Result<u64> monotonic_nanoseconds()
 int main()
 {
     using Device = vio::TestGpu;
-    assert(gpu.initialize());
+    NativeModuleContext context{};
+    Device::stall = Device::stuck_reset = true;
+    assert(!init(context) && charges == 1 && !gpu.framebuffer());
+    assert(!gpu.initialize(context));
+    Device::stuck_reset = false;
+    assert(gpu.reset() && charges == 0);
+    Device::stall = false;
+    assert(init(context) && gpu.set_mode(1) && gpu.activate());
     Device::stall = true;
     assert(!gpu.flush(0, 0, 1, 1));
+    assert(!gpu.framebuffer());
     auto count = Device::submissions;
-    auto request = memory_.request;
-    memory_.control.used.index = memory_.control.available.index;
+    auto request = memory_->request;
+    memory_->control.used.index = memory_->control.available.index;
     Device::stall = false;
-    assert(!gpu.deactivate());
-    assert(!gpu.activate() && !gpu.set_mode(1));
-    assert(count == Device::submissions && request == memory_.request);
     Device::stuck_reset = true;
-    assert(!gpu.reset());
-    assert(!gpu.initialize());
+    assert(!gpu.deactivate() && !gpu.activate() && !gpu.set_mode(1));
+    assert(count == Device::submissions && request == memory_->request && !gpu.framebuffer());
+    assert(!gpu.mode_count());
     Device::stuck_reset = false;
-    assert(gpu.reset() && gpu.initialize());
-    ok::arch::fail_clock = true;
-    assert(!gpu.activate());
-    ok::arch::fail_clock = false;
-    assert(!gpu.deactivate());
+    Device::state = 0;
+    assert(gpu.mode_count() == mode_total && !gpu.framebuffer());
+    assert(gpu.activate() && gpu.active_mode() == 1 && gpu.framebuffer() && gpu.flush(0, 0, 1, 1));
+    assert(Device::discoveries == 1 && charges == 1);
+    arch::fail_clock = true;
+    assert(!gpu.flush(0, 0, 1, 1) && !gpu.framebuffer());
+    arch::fail_clock = false;
+    assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
+    assert(gpu.reset() && !charges);
 }

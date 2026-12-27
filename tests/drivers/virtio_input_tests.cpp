@@ -1,8 +1,7 @@
 // A completion during interrupt setup need not cause a second interrupt.
+#include "dma_queue_model.hpp"
 #include "drivers/input/virtio_input_queue.hpp"
 #include "drivers/virtio/transport.hpp"
-
-#include <cassert>
 
 namespace os::drivers::virtio
 {
@@ -10,13 +9,20 @@ struct TestInput
 {
     inline static Ring<64>* ring;
 
+    inline static bool stuck{};
+    u8 state{};
+
     u8 status() const
     {
-        return 0;
+        return state;
     }
 
-    void status(u8)
+    void status(u8 value)
     {
+        if (value || !stuck)
+        {
+            state = value;
+        }
     }
 
     u8 config8(u8)
@@ -78,8 +84,27 @@ ok::Status negotiate(TestInput&)
 }
 } // namespace os::drivers::virtio
 
+namespace ok::arch
+{
+Status initialize_clock()
+{
+    return Status::success();
+}
+
+Result<u64> monotonic_nanoseconds()
+{
+    static u64 ticks;
+    return ticks += 3000000000;
+}
+} // namespace ok::arch
+
 namespace ok::interrupt
 {
+Status unbind_platform_irq(IrqLine, IrqHandler, void*)
+{
+    return Status::success();
+}
+
 IrqHandler handler;
 void* device;
 
@@ -103,9 +128,16 @@ Status bind_platform_irq(IrqLine, IrqTrigger, IrqHandler fn, void* context)
 int main()
 {
     auto& input = devices[0];
-    assert(input.initialize(0) && input.activate());
+    NativeModuleContext context{};
+    refuse = 2;
+    vio::TestInput::stuck = true;
+    assert(!init(context) && charges == 2);
+    assert(!input.initialize(context, 0) && !input.activate());
+    vio::TestInput::stuck = false;
+    assert(input.reset() && devices[1].reset() && !charges);
+    assert(input.initialize(context, 0) && input.activate());
     display::InputRecord records[64]{};
-    assert(input.poll(records) == 64 && vio::little(queues[0].ring.available.index) == 128);
+    assert(input.poll(records) == 64 && vio::little(vio::TestInput::ring->available.index) == 128);
     for (u16 i = 0; i < 64; ++i)
     {
         assert(records[i].code == i);
@@ -131,4 +163,8 @@ int main()
     assert(input.poll(records) == 1);
     assert(records[0].type == OK_INPUT_TYPE_SYN && records[0].code == 3 && records[0].value == 4);
     assert(!input.poll(records));
+    assert(input.reset() && !charges);
+    assert(input.initialize(context, 0) && input.activate());
+    assert(input.poll(records) == 64);
+    assert(input.reset() && !charges);
 }

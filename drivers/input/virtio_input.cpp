@@ -17,6 +17,7 @@
 #include <ok/display/device.hpp>
 #include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
+#include "../virtio/dma_queue.hpp"
 #include "../virtio/transport.hpp"
 #include "loss.h"
 #include "virtio_input_queue.hpp"
@@ -44,24 +45,34 @@ struct alignas(4096) Queue
     alignas(64) Event events[queue_size]{};
 };
 
-Queue queues[max_devices]{}; // .bss, one per device.
-
 class VirtioInput final : public display::InputDevice
 {
 public:
-    explicit VirtioInput(Queue& queue)
-        : ring_(queue.ring)
-        , events_(queue.events)
+    Status initialize(const NativeModuleContext& context, usize instance)
     {
-    }
-
-    Status initialize(usize instance)
-    {
-        if (auto status = vio::discover(transport_, virtio_input_device, instance); !status)
+        if (claimed_)
+        {
+            return Status::busy("Virtio input still claimed");
+        }
+        if (!discovered_)
+        {
+            if (auto status = vio::discover(transport_, virtio_input_device, instance); !status)
+            {
+                return status;
+            }
+            discovered_ = true;
+        }
+        claimed_ = true;
+        if (auto status = vio::reset(transport_); !status)
         {
             return status;
         }
-        claimed_ = true;
+        if (auto status = queue_.allocate(context); !status)
+        {
+            return status;
+        }
+        capabilities_ = used_ = 0;
+        interrupt_attempted_ = false;
         if (auto status = vio::negotiate(transport_); !status)
         {
             return fail(status);
@@ -85,24 +96,26 @@ public:
             }
         }
         transport_.config8(config_select, 0);
-        ring_.available.flags = vio::little(u16{1}); // Polled: no interrupts.
+        queue_->ring.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         for (u16 index = 0; index < queue_size; ++index)
         {
-            ring_.descriptors[index] = {
-                vio::little(vio::physical(&events_[index])),
+            queue_->ring.descriptors[index] = {
+                vio::little(vio::physical(&queue_->events[index])),
                 vio::little(u32{sizeof(Event)}),
                 vio::little(vio::descriptor_write),
                 0
             };
-            ring_.available.ring[index] = vio::little(index);
+            queue_->ring.available.ring[index] = vio::little(index);
         }
-        if (auto status = transport_.setup(0, queue_size, ring_.descriptors, &ring_.available, &ring_.used); !status)
+        if (auto status =
+                transport_.setup(0, queue_size, queue_->ring.descriptors, &queue_->ring.available, &queue_->ring.used);
+            !status)
         {
             return fail(status);
         }
         available_ = queue_size;
         vio::barrier();
-        ring_.available.index = vio::little(available_);
+        queue_->ring.available.index = vio::little(available_);
         vio::barrier();
         transport_.status(transport_.status() | vio::status_driver_ok);
         transport_.notify(0);
@@ -128,6 +141,10 @@ public:
     {
         // Retire both staged and device-side input before the next holder.
         const QueueLock::Guard guard(lock_);
+        if (!ready_)
+        {
+            return Status::no_device("Virtio input is not ready");
+        }
         staging_.discard();
         static_cast<void>(harvest());
         staging_.discard();
@@ -177,16 +194,22 @@ public:
     {
         if (interrupt_bound_)
         {
-            static_cast<void>(interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this));
+            if (auto status = interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this); !status)
+            {
+                return status;
+            }
             interrupt_bound_ = false;
         }
         ready_ = false;
         if (claimed_)
         {
-            transport_.status(0);
+            if (auto status = vio::reset(transport_); !status)
+            {
+                return status;
+            }
         }
         claimed_ = false;
-        return Status::success();
+        return queue_.release();
     }
 
 private:
@@ -232,7 +255,7 @@ private:
         line_ = line.value();
         const QueueLock::Guard guard(lock_);
         transport_.enable_interrupts();
-        ring_.available.flags = 0;
+        queue_->ring.available.flags = 0;
         vio::barrier();
         // A completion before the flag cleared may never raise the line.
         static_cast<void>(harvest());
@@ -254,8 +277,8 @@ private:
     usize harvest()
     {
         const auto moved = os::drivers::input_detail::harvest<queue_size>(
-            ring_,
-            events_,
+            queue_->ring,
+            queue_->events,
             used_,
             available_,
             staging_,
@@ -278,34 +301,32 @@ private:
     using QueueLock = smp::RankedSpinLock<smp::LockRank::device>;
     QueueLock lock_{};
     vio::Transport transport_{};
-    vio::Ring<queue_size>& ring_;
-    Event* events_;
+    vio::DmaQueue<Queue> queue_{};
     u16 available_{0}, used_{0};
     os::drivers::input_detail::Staging<staging_capacity> staging_{};
     u32 capabilities_{0}, reported_{0};
     display::InputAxis axes_[max_axes]{};
     interrupt::PlatformLine line_{};
     bool interrupt_attempted_{false}, interrupt_bound_{false};
-    bool claimed_{false};
+    bool claimed_{false}, discovered_{false};
     bool ready_{false};
 };
 
-VirtioInput devices[max_devices]{
-    VirtioInput{queues[0]},
-    VirtioInput{queues[1]},
-    VirtioInput{queues[2]},
-    VirtioInput{queues[3]}
-};
+VirtioInput devices[max_devices]{};
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
 Status init(NativeModuleContext& context)
 {
+    if (auto status = arch::initialize_clock(); !status)
+    {
+        return status;
+    }
     for (usize index = 0; index < max_devices; ++index)
     {
         // Each instance takes the next unclaimed device: the ones taken before
         // it already have a status.
-        auto status = devices[index].initialize(0);
+        auto status = devices[index].initialize(context, 0);
         if (!status && status.code() == StatusCode::not_found && published)
         {
             break;
@@ -326,8 +347,12 @@ Status init(NativeModuleContext& context)
             // before its queue memory is released.
             for (usize started = 0; started <= index; ++started)
             {
-                static_cast<void>(devices[started].reset());
+                if (auto reset = devices[started].reset(); !reset)
+                {
+                    status = reset;
+                }
             }
+            published = 0;
             return status;
         }
         ++published;
@@ -343,7 +368,10 @@ Status exit(NativeModuleContext& context)
         {
             return status;
         }
-        static_cast<void>(devices[index - 1].reset());
+        if (auto reset = devices[index - 1].reset(); !reset)
+        {
+            return reset;
+        }
     }
     published = 0;
     return Status::success();
