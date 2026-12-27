@@ -16,6 +16,23 @@
 #include "../apps/sessiond/main.c"
 #undef main
 
+enum model_event
+{
+    IDLE,
+    TIMEOUT,
+    FRAME,
+    CONTROL_LOST,
+    CONTROL_BACK,
+    LOGIN,
+    SEND_FAILURE,
+    REPLY,
+    ACK,
+    CHILD_EXIT,
+    LOCK,
+    LOGOUT,
+    MODEL_EVENTS
+};
+
 enum
 {
     DISPLAY = 100,
@@ -774,14 +791,15 @@ static void session_event(enum model_event event, int frame)
     check_session();
 }
 
-static void run_model(void)
+static void run_model(uint32_t first, uint32_t seeds)
 {
     unsigned phases = 0, sessions = 0;
-    for (uint32_t seed = 1; seed <= 256; ++seed)
+    for (uint32_t seed = first; seed < first + seeds; ++seed)
     {
         uint32_t bits = seed;
         printf("model seed=%u\n", seed);
         fflush(stdout);
+        model_seat_run(seed);
         ss_init(&table);
         memset(&control, 0, sizeof(control));
         memset(&login, 0, sizeof(login));
@@ -794,9 +812,7 @@ static void run_model(void)
         control.fd = -1;
         now = clock_ms = 1;
         connect_compositor();
-        model_seat_start();
-        model_seat_step(seed & 1 ? GRANT : DENY, now);
-        model_seat_step(SEAT_BACK, now);
+        model_seat_start(seed);
         for (int step = 0; step < 192; ++step)
         {
             bits ^= bits << 13;
@@ -812,11 +828,7 @@ static void run_model(void)
             now = clock_ms;
             int before = hung;
             expire_control();
-            if (hung != before)
-            {
-                model_seat_step(SEAT_LOST, now);
-            }
-            int frame = model_seat_step(event, now);
+            int frame = model_seat_step(now, hung != before);
             session_event(event, frame);
             phases |= 1u << login.phase;
             struct ss_session* s = ss_find_graphical(&table);
@@ -837,7 +849,11 @@ static void run_model(void)
         assert(login.phase == LAUNCH_IDLE || login.phase == LAUNCH_SHOWING);
         struct ss_session* s = ss_find_graphical(&table);
         assert(!s || s->phase == SS_RUNNING || s->phase == SS_LOCKED);
-        model_seat_finish(now);
+        model_seat_calm();
+    }
+    if (seeds < 256)
+    {
+        return;
     }
     assert(phases == (1u << (LAUNCH_FAILED + 1)) - 1);
     assert(sessions == (1u << (SS_ENDING + 1)) - (1u << SS_RUNNING));
@@ -847,12 +863,14 @@ void seat_client_tests(void);
 
 int main(int argc, char** argv)
 {
-    if (argc == 2)
+    if (argc >= 2)
     {
         scenario = argv[1];
         if (!strcmp(scenario, "model"))
         {
-            run_model();
+            /* model [FIRST [COUNT]]; MODEL_TRACE=1 prints the seat's events. */
+            uint32_t from = argc > 2 ? (uint32_t)atoi(argv[2]) : 1;
+            run_model(from, argc > 3 ? (uint32_t)atoi(argv[3]) : argc > 2 ? 1 : 256);
             return 0;
         }
         return sessiond_main(1, argv, NULL);

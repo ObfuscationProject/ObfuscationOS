@@ -333,11 +333,18 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## Evidence
 
-- Hosted (`tests/tools/test_sessiond_loop.py`, case `model`): seeded events
-  drive the broker, compositor seat client and seat0 backend, and sessiond.
-  The test checks ownership, holds and deadlines after each event and drains
-  outstanding work at the end of each run. Devices, timers, transport and
-  child processes are simulated. Set `OK_TEST_KERNEL_SDK` for the UAPI headers.
+- Hosted (`tests/tools/test_sessiond_loop.py`, case `model`): a seeded
+  scheduler (`tests/seat_loop_model.c`) runs the real main loops of seatd and
+  of two `seatclient`s, stopping them at every system call, the compositor's
+  seat client and seat0 backend, and sessiond's handlers. In between processes
+  crash, exit and are reaped, bytes arrive in pieces, the chord is pressed,
+  another process takes the lease, vblanks stop and an administrator switches
+  and revokes. It checks messages, signals and the lease as they happen, and
+  after each burst lets everybody run and asks for a justified state: an owner
+  that seatd and the kernel agree on, or a hold or failed switch that explains
+  the vacancy. The kernel, sockets, clock and event loop are simulated. Set
+  `OK_TEST_KERNEL_SDK` for the UAPI headers. The binary takes
+  `model FIRST COUNT`; `MODEL_TRACE=1` prints the messages of a seed.
 - Hosted (`tests/tools/test_seat_broker_policy.py`, `test_session_table.py`): the
   broker state machine (handover order, stale grants, deadline kill,
   disconnect, zombie timeout, revoke hold, table limits) and both wire
