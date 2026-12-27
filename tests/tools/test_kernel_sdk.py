@@ -1241,6 +1241,44 @@ class KernelSdkTests(unittest.TestCase):
             with self.subTest(profile=profile), self.assertRaisesRegex(ValueError, 'next-data profile mismatch'):
                 validate_sdk(self.sdk, 'x86_64', 'debug')
 
+    def test_shell_sdk_needs_the_whole_new_contract(self):
+        self.manifest["abi_version"] = 103
+        window = "include/ok/uapi/window.h"
+        header = self.sdk / window
+        header.write_text("""#ifndef OK_UAPI_WINDOW_H
+#define OK_UAPI_WINDOW_H
+#define OK_WINDOW_ROLE_SHELL 4U
+#define OK_WINDOW_KIND_LAYER 3U
+#define OK_WINDOW_CREATE_GRABBED 2U
+#define OK_WINDOW_CREATE_PASSIVE 4U
+#define OK_WINDOW_CREATE_UNDECORATED 1U
+#define OK_WINDOW_SCENE_UNDECORATED 2U
+#define OK_WINDOW_IOC_GET_OUTPUT 0x6f570015U
+#define OK_WINDOW_IOC_SET_LAYER 0x6f570016U
+#define OK_WINDOW_IOC_GET_TOPLEVEL 0x6f570017U
+#define OK_WINDOW_IOC_TASK 0x6f570018U
+#define OK_WINDOW_IOC_REPOSITION 0x6f570019U
+#endif
+""")
+        self.manifest["files"][window] = hashlib.sha256(header.read_bytes()).hexdigest()
+        self.save()
+        with self.assertRaisesRegex(ValueError, "UAPI version"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        for name in self.manifest["files"]:
+            if name.startswith("include/"):
+                path = self.sdk / name
+                data = path.read_bytes().replace(b" = 102;", b" = 103;").replace(
+                    b"OK_UAPI_VERSION_MINOR 22", b"OK_UAPI_VERSION_MINOR 23")
+                path.write_bytes(data)
+                self.manifest["files"][name] = hashlib.sha256(data).hexdigest()
+        self.save()
+        self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["abi_version"], 103)
+        header.write_text(header.read_text().replace("SHELL 4U", "SHELL 3U"))
+        self.manifest["files"][window] = hashlib.sha256(header.read_bytes()).hexdigest()
+        self.save()
+        with self.assertRaisesRegex(ValueError, "ROLE_SHELL"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+
     def test_reject_mismatched_native_interface_abi(self):
         for version in (*range(1, 102), 103):
             self.manifest["abi_version"] = version
