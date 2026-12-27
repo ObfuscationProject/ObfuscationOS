@@ -1,10 +1,21 @@
 /* The actual poll handlers and forked account checks, without a listening socket. */
 #include <assert.h>
 #include <stdlib.h>
+#define st_clock worker_clock
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
+#undef st_clock
 #include "../apps/login/store.h"
+
+static uint64_t elapsed;
+
+int worker_clock(uint64_t* milliseconds)
+{
+    *milliseconds = now + elapsed;
+    elapsed = 0;
+    return 0;
+}
 
 static char replies[1024];
 static const char* seat_reply;
@@ -246,6 +257,33 @@ int main(void)
     verdict(&worker);
     assert(!strstr(replies, "OKSESS1 OK"));
     assert(!access("account", F_OK));
+
+    /* The deadline can pass while handling another ready descriptor. */
+    accounts_ready = 0;
+    unlink("account");
+    ask(SS_ENROLL_LOGIN);
+    response(&worker);
+    assert(worker.committing);
+    now = worker.deadline - 1;
+    elapsed = 1;
+    response(&worker);
+    assert(worker.fd < 0 && strstr(replies, "code=failed") && !login.id && !strstr(replies, "START"));
+    assert(!access("account", F_OK));
+
+    accounts_ready = 0;
+    unlink("account");
+    ask(SS_ENROLL_LOGIN);
+    pid_t waiting = worker.pid;
+    now = worker.deadline - 1;
+    elapsed = 1;
+    response(&worker);
+    assert(worker.fd < 0 && strstr(replies, "code=failed"));
+    collect(waiting);
+    assert(access("account", F_OK));
+
+    ask(SS_ENROLL);
+    verdict(&worker);
+    assert(strstr(replies, "OKSESS1 OK"));
 
     /* The same gate covers completion of a pending console enrollment. */
     struct ok_account_store saved;

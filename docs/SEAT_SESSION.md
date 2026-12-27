@@ -174,7 +174,9 @@ recovery or syncs the selected database and its directory before granting
 access. It writes one result into a pipe. A separate child handles one
 uncached `STATE` or `USERS` snapshot at a time. Queries have five seconds.
 The greeter retries failed discovery and periodically refreshes idle forms. `sessionctl state` allows six
-seconds. Password checks and enrollment have three minutes. Expiry or
+seconds. Password checks and enrollment, including `ENROLL_LOGIN`, have
+three minutes. Sessiond checks the deadline again when reading a request
+for permission or a result, even if the pipe was ready before expiry. Expiry or
 shutdown cancels the client and kills a worker still reading, waiting or
 deriving. Before enrollment or authenticated recovery writes anything, the
 child requests permission over its result pipe. After granting it, sessiond

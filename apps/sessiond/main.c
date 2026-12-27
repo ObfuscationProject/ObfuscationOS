@@ -1365,13 +1365,27 @@ static void worker_readable(struct account_worker* job)
 {
     struct ac_result r = {.verdict = AC_FAILED};
     ssize_t count = read(job->fd, &r, sizeof(r));
-    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    int error = errno;
+    /* A seat request earlier in this poll cycle can consume the remaining time. */
+    if (st_clock(&now) < 0)
+    {
+        cancel_worker(job, job == &query ? "accounts" : "failed");
+    }
+    else
+    {
+        expire_worker(job);
+    }
+    if (job->fd < 0)
+    {
+        return;
+    }
+    if (count < 0 && (error == EAGAIN || error == EINTR))
     {
         return;
     }
     if (count == 1 && *(unsigned char*)&r == 'C' && job == &worker && !job->committing)
     {
-        if (power.operation || now >= job->deadline || write(job->permit, "C", 1) != 1)
+        if (power.operation || write(job->permit, "C", 1) != 1)
         {
             cancel_worker(job, power.operation ? "shutdown" : "failed");
         }
