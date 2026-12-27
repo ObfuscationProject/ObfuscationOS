@@ -14,6 +14,7 @@
 #include <ok/core/types.hpp>
 #include <ok/interrupt/platform.hpp>
 #include "../pci/window.hpp"
+#include "reset.hpp"
 
 #include <array>
 #include <cstddef>
@@ -732,7 +733,10 @@ inline ok::Status discover(Transport& transport, u32 device_id, usize instance)
 // Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
 inline ok::Status negotiate(Transport& transport)
 {
-    transport.status(0);
+    if (auto status = reset_device(transport); !status)
+    {
+        return status;
+    }
     transport.status(status_acknowledge | status_driver);
     transport.features(0, 0);
     if (!(transport.features(1) & 1))

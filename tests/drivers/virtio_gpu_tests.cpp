@@ -7,21 +7,27 @@
 #include <cstdlib>
 #include <cstring>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 namespace os::drivers::virtio
 {
 u32 events;
+unsigned reset_reads, delay;
+bool resetting, publish_failed;
 
 struct TestTransport
 {
     u8 status() const
     {
-        return state;
+        return resetting && ++reset_reads <= delay ? status_driver_ok : state;
     }
 
     u8 state{};
 
     void status(u8 value)
     {
+        resetting = value == 0;
         state = value;
     }
 
@@ -163,6 +169,7 @@ Result<void*> native_module_allocate(const NativeModuleContext&, usize size, All
 
 Status native_module_free(const NativeModuleContext&, void* ptr, usize size)
 {
+    assert(!vio::resetting || vio::reset_reads > vio::delay);
     assert(size <= live);
     live -= size;
     std::free(ptr);
@@ -212,7 +219,7 @@ Status native_module_publish_device(
     void*
 )
 {
-    return Status::success();
+    return vio::publish_failed ? Status::fault("publish failed") : Status::success();
 }
 
 Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
@@ -223,6 +230,23 @@ Status native_module_withdraw_device(const NativeModuleContext&, std::string_vie
 
 int main()
 {
+    for (bool stuck : {false, true})
+    {
+        auto child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            NativeModuleContext context{};
+            vio::delay = stuck ? 100 : 2;
+            stall = stuck;
+            vio::publish_failed = !stuck;
+            assert(!init(context) && vio::resetting);
+            assert(stuck ? live == 1 : !live && vio::reset_reads > vio::delay);
+            _exit(0);
+        }
+        int status{};
+        assert(waitpid(child, &status, 0) == child && status == 0);
+    }
     assert(gpu.initialize({}));
     assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
     assert(gpu.activate());
@@ -332,7 +356,14 @@ int main()
         assert(posted == acknowledged);
     }
 
-    assert(gpu.reset() && !live);
+    delayed = resource_unref;
+    assert(gpu.set_mode(1));
+    vio::delay = 100;
+    const auto both = live;
+    assert(!gpu.reset() && both == live && live == (1920 * 1080 + 800 * 600) * 4);
+    vio::delay = vio::reset_reads + 2;
+    assert(gpu.reset() && !live && vio::reset_reads > vio::delay);
+    delayed = 0;
     for (auto mode : {Mode{1920, 1080}, Mode{1366, 768}, Mode{1280, 800}, Mode{1600, 900}, Mode{1280, 720}})
     {
         host_width = mode.width;

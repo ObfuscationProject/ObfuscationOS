@@ -199,6 +199,11 @@ The probe retries both with the bounded delays used by
   reusing the command buffers. After a timeout on create or unref, the
   late answer decides whether the spare resource still needs an unref.
   A refused initial size query uses the default. Each retry needs its own completion.
+  Startup reserves a module heap charge before exposing the queue. Failed
+  startup and exit wait up to five seconds for status zero before releasing
+  both framebuffers. If reset fails the loader retains the charge and the
+  rings on failed startup, or refuses unload on exit. With a broken clock
+  only immediate acknowledgement is accepted.
   On `GET_INFO` the seat also polls the virtio display event. It clears
   bit 0 before asking again for the size of scanout 0, retrying failed
   queries. ABI 102 has no preferred-mode field. The optional read-only

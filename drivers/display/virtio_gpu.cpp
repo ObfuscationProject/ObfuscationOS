@@ -196,6 +196,7 @@ public:
         {
             return status;
         }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
@@ -223,7 +224,6 @@ public:
         auto query = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info);
         if (!query && used_ != available_)
         {
-            reset();
             return query;
         }
         const usize hint = query ? preferred_mode() : 0;
@@ -245,7 +245,6 @@ public:
             }
             else if (i == 1 || spare_.pixels)
             {
-                reset();
                 return status;
             }
         }
@@ -383,10 +382,13 @@ public:
     Status reset()
     {
         ready_ = false;
-        transport_.status(0);
-        if (transport_.status() != 0)
+        if (claimed_)
         {
-            return Status::io_error("virtio-gpu reset incomplete");
+            if (auto status = vio::reset_device(transport_); !status)
+            {
+                return status;
+            }
+            claimed_ = false;
         }
         showing_ = false;
         if (auto status = release(spare_); !status)
@@ -695,13 +697,13 @@ private:
     bool restore_{};
     u32 pending_resource_{};
     usize active_{0};
-    bool ready_{false}, showing_{false};
+    bool claimed_{false}, ready_{false}, showing_{false};
 };
 
 VirtioGpu gpu;
 constexpr std::string_view device_name{"virtio-gpu0"};
 
-Status init(NativeModuleContext& context)
+Status start(NativeModuleContext& context)
 {
     if (auto status = gpu.initialize(context); !status)
     {
@@ -724,19 +726,24 @@ Status init(NativeModuleContext& context)
         display::scanout_interface,
         static_cast<display::ScanoutDevice*>(&gpu)
     );
-    if (!published)
+    if (!published && region)
     {
-        if (region)
-        {
-            static_cast<void>(native_module_unregister_chrdev(context, region));
-        }
-        gpu.reset();
+        static_cast<void>(native_module_unregister_chrdev(context, region));
     }
     return published;
 }
 
+Status init(NativeModuleContext& context)
+{
+    return vio::start_module(context, [&] { return start(context); }, [] { return gpu.reset(); });
+}
+
 Status exit(NativeModuleContext& context)
 {
+    if (auto status = gpu.reset(); !status)
+    {
+        return status;
+    }
     if (auto status = native_module_withdraw_device(context, device_name); !status)
     {
         return status;
@@ -748,7 +755,7 @@ Status exit(NativeModuleContext& context)
             return status;
         }
     }
-    return gpu.reset();
+    return Status::success();
 }
 } // namespace
 
