@@ -668,7 +668,8 @@ read-only disks and legacy MMIO where clean shutdown is unavailable.
   the kernel.
 
 - `virtio-blk` has no exit (the root lives on it); `virtio-net`'s exit refuses
-  while its link is active; neither is unloaded at run time.
+  while its link is active or still owns rings after a fault or failed
+  reset. Neither module is unloaded at run time.
 - An entropy driver that bound its interrupt line can no longer be unloaded:
   the kernel refuses an unload while a bound handler lies in module memory.
 - There is no user-space unload request. `kmodload` issues the
