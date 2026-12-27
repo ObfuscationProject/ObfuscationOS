@@ -482,6 +482,8 @@ def main() -> int:
             shared_musl = admit_shared_musl(args.shared_musl_build, args.shared_musl_manifest_sha256, args.arch)
         except ValueError as error:
             raise SystemExit(str(error)) from error
+    if args.profile == "release" and args.desktop_session and not args.packages_build:
+        raise SystemExit("product desktop requires pkg and a signed seed")
     packages = None
     if args.packages_build:
         from build_packages import admit as admit_packages
@@ -489,6 +491,8 @@ def main() -> int:
             raise SystemExit("packages require an explicit architecture")
         try:
             packages = admit_packages(args.packages_build, args.packages_manifest_sha256, args.arch, mode)
+            if args.profile == "release" and packages["key"]["source"] != "public":
+                raise SystemExit("release images require public-only package inputs")
         except ValueError as error:
             raise SystemExit(str(error)) from error
         taken = sorted({"pkg"} & (set(userland["applets"] if userland else ()) | set(APPS) |

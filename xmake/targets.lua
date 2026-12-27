@@ -808,10 +808,10 @@ if product then
             assert(not get_config("net_probe"), "rootfs-product requires --net_probe=n")
             assert(not get_config("virtio_polling"), "rootfs-product requires interrupt-driven virtio")
             assert(get_config("net_services_build"), "rootfs-product requires the network programs")
+            assert(get_config("packages_build"), "rootfs-product requires pkg and the signed offline seed")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}
-            local inputs = {"userland", "compositor", "desktop", "net_services"}
-            if get_config("packages_build") then table.insert(inputs, "packages") end
+            local inputs = {"userland", "compositor", "desktop", "net_services", "packages"}
             for _, name in ipairs(inputs) do
                 table.insert(args, "--input")
                 table.insert(args, path.absolute(get_config(name .. "_build")))

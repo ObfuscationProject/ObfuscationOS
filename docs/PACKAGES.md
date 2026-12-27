@@ -306,8 +306,8 @@ python3 scripts/test_installer.py --arch x86_64 --qemu ... --recovery-kernel bui
 ```
 
 ppc needs `--ppc-clang` like the other musl programs; the e2fsprogs port on
-mips64 needs the binary128 runtime (`--softfp-build`, tools/mips64_softfp.py). The release tree gets
-`pkg` and the key but no gate repositories; the console login product and the
+mips64 needs the binary128 runtime (`--softfp-build`, tools/mips64_softfp.py). The product requires
+`pkg`, the track public keys and the admitted seed without gate repositories; the console login product and the
 rescue tree get neither.
 
 ## Not yet

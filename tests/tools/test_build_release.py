@@ -16,6 +16,8 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts")]
+from test_package_seed import product_input  # noqa: E402
+import stage_rootfs  # noqa: E402
 import build_release as release  # noqa: E402
 import release_records as records  # noqa: E402
 
@@ -124,18 +126,33 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(sys, "argv", ["build_release", *map(str, arguments)]):
             return release.main()
 
-    def build_record(self, arch="x86_64", *, packages=False, changed=False, versions=None):
+    def build_record(self, arch="x86_64", *, packages=True, changed=False, versions=None):
         inputs = []
         programs = ["busybox", "desktop-apps", "compositor", "net-services"]
         if packages:
             programs.append("packages")
+            base = self.base / ("seed-" + arch)
+            if not base.exists():
+                base.mkdir()
+                manifest = product_input(base, arch)
+                (base / "input.json").write_text(json.dumps(manifest))
+            manifest = json.loads((base / "input.json").read_text())
+            if getattr(self, "staged_arch", None) != arch:
+                root = self.base / "rootfs-product"
+                if (root / "etc/pkg").exists():
+                    shutil.rmtree(root / "etc/pkg")
+                    shutil.rmtree(root / "var/pkg")
+                stage_rootfs.stage_packages(root, base / "packages", manifest, fixtures=False)
+                self.staged_arch = arch
         for name in programs:
-            folder = self.base / name
+            folder = (base if name == "packages" else self.base) / name
             folder.mkdir(exist_ok=True)
             data = {**self.inputs[name], "name": name, "architecture": arch, "mode": "release", "musl_build": str(self.base / "musl"),
                     "toolchain": {"version": (versions or {}).get(name, "15.1.2")},
                     "kernel_sdk_manifest_sha256": release.digest(self.sdk / "manifest.json"),
                     "driver_sha256": release.digest(ROOT / "tools/musl_cc.py")}
+            if name == "packages":
+                data.update(manifest)
             (folder / "manifest.json").write_text(json.dumps(data))
             profile = folder / ("driver/profile.json" if name == "busybox" else "driver.json")
             profile.parent.mkdir(exist_ok=True)
@@ -174,7 +191,9 @@ class ReleaseTests(unittest.TestCase):
                          {"README.txt", "SOURCES.txt", "BUILD.json", "start.sh", "start.cmd", "kernel.bin", "disk.img"})
         self.assertEqual({name for name, mode in modes.items() if mode != 0o644}, {"start.sh"})
         self.assertEqual({name.split("/")[1] for name in files if "/" in name},
-                         {"ObfuscationOS", "wlroots", *self.records})
+                         {"ObfuscationOS", "wlroots", "packages", *self.records})
+        self.assertIn(b"greet-2.0.okpkg", files["SOURCES.txt"])
+        self.assertEqual(files["LICENSES/packages/greet-1.0.okpkg.txt"], (ROOT / "LICENSE").read_bytes())
         self.assertEqual(files["LICENSES/musl/COPYING"], b"licence of musl")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.RUNTIME"], b"exception")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.LIB"], b"LGPL2.1")
@@ -331,12 +350,34 @@ class ReleaseTests(unittest.TestCase):
             release.sums(made.parent, ROOT, self.archives, ["x86_64"])
         self.assertFalse((made.parent / "SHA256SUMS").exists())
 
-    def test_record_uses_the_staging_pins_and_tracks_optional_packages(self):
+    def test_package_source_closure_and_record_mismatch(self):
+        record = json.loads(self.record.read_bytes())
+        extra = {"name": "library", "archive": "library.tar", "sha256": hashlib.sha256(b"lib").hexdigest()}
+        (self.archives / extra["archive"]).write_bytes(b"lib")
+        with patch.object(release, "git_archive", return_value=b"export"):
+            sources = release.source_files(record["commits"], ROOT, self.archives,
+                                           {**record["pins"], "library": extra})
+            self.assertEqual(sources["ports/library.tar"], b"lib")
+            (self.archives / extra["archive"]).write_bytes(b"changed")
+            with self.assertRaisesRegex(SystemExit, "source pin"):
+                release.source_files(record["commits"], ROOT, self.archives, {"library": extra})
+        record["seed"]["sources"]["inputs"] = {}
+        self.record.write_text(json.dumps(record))
+        with self.assertRaisesRegex(SystemExit, "source inventory"):
+            self.package()
+
+    def test_record_requires_pinned_packages_and_seed(self):
         with self.assertRaisesRegex(SystemExit, "after staging"):
             self.build_record(changed=True)
-        (self.base / "rootfs-product/bin/pkg").touch()
         with self.assertRaisesRegex(SystemExit, "incomplete product inputs"):
+            self.build_record(packages=False)
+        binary = self.base / "rootfs-product/bin/pkg"
+        saved = binary.read_bytes()
+        binary.unlink()
+        with self.assertRaisesRegex(SystemExit, "package inventory"):
             self.build_record()
+        binary.write_bytes(saved)
+        binary.chmod(0o755)
         self.build_record(packages=True)
         self.assertIn("packages", json.loads(self.record.read_bytes())["inputs"])
         self.package()
@@ -609,8 +650,6 @@ exit 37
 
     def test_product_rechecks_builder_inputs(self):
         for name, original in self.inputs.items():
-            if name == "packages":
-                continue
             with self.subTest(name=name), patch.dict(records.BUILDERS, {name: lambda: original | {"sources": {}}}), \
                     self.assertRaisesRegex(SystemExit, "stale"):
                 self.build_record()
