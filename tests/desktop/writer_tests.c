@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -12,6 +13,31 @@
 #include <string.h>
 
 static int overlap, stalled;
+static int foreign, ownership_error, owners;
+
+int __real_fstatat(int parent, const char* name, struct stat* status, int flags);
+
+int __wrap_fstatat(int parent, const char* name, struct stat* status, int flags)
+{
+    int result = __real_fstatat(parent, name, status, flags);
+    if (!result && foreign)
+    {
+        status->st_uid = getuid() + 1;
+        status->st_gid = getgid() + 1;
+    }
+    return result;
+}
+
+int __wrap_fchown(int fd, uid_t uid, gid_t gid)
+{
+    assert(foreign);
+    assert(uid == getuid() + 1 || uid == (uid_t)-1);
+    assert(gid == getgid() + 1 || gid == (gid_t)-1);
+    owners |= (uid != (uid_t)-1) | ((gid != (gid_t)-1) << 1);
+    errno = ownership_error;
+    return ownership_error ? -1 : 0;
+}
+
 ssize_t __real_write(int fd, const void* data, size_t size);
 
 ssize_t __wrap_write(int fd, const void* data, size_t size)
@@ -59,6 +85,26 @@ int main(void)
     assert(!gui_durable_write("note", "first", 5));
     expect("note", "first");
     expect(occupied, "busy");
+    mode_t mask = umask(0);
+    struct stat status;
+    assert(!chmod("note", 0600));
+    assert(!gui_durable_write("note", "first", 5));
+    assert(!stat("note", &status) && (status.st_mode & 07777) == 0600);
+    umask(0077);
+    assert(!chmod("note", 0751));
+    foreign = 1;
+    assert(!gui_durable_write("note", "first", 5) && owners == 3);
+    assert(!stat("note", &status) && (status.st_mode & 07777) == 0751);
+    ownership_error = EPERM;
+    assert(!gui_durable_write("note", "first", 5));
+    ownership_error = EIO;
+    assert(gui_durable_write("note", "lost", 4) == EIO);
+    foreign = 0;
+    assert(!symlink("note", "link") && gui_durable_write("link", "lost", 4));
+    assert(!lstat("link", &status) && S_ISLNK(status.st_mode));
+    unlink("link");
+    expect("note", "first");
+    umask(mask);
     stalled = 1;
     alarm(2);
     assert(gui_durable_write("note", "stalled", 7) == EIO);

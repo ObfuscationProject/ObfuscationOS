@@ -171,6 +171,31 @@ int gui_durable_write(const char* path, const void* data, size_t length)
     return gui_durable_write_result(path, data, length, &replaced);
 }
 
+static int keep_permissions(int fd, const struct stat* original)
+{
+    struct stat current;
+    if (fstat(fd, &current))
+    {
+        return errno;
+    }
+    /* A caller may be able to set only one of the two. */
+    if (current.st_gid != original->st_gid && fchown(fd, (uid_t)-1, original->st_gid) && errno != EPERM)
+    {
+        return errno;
+    }
+    if (current.st_uid != original->st_uid && fchown(fd, original->st_uid, (gid_t)-1) && errno != EPERM)
+    {
+        return errno;
+    }
+    /* Writes and ownership changes can clear set-ID bits. */
+    mode_t mode = original->st_mode & 07777;
+    if (fchmod(fd, mode) || fstat(fd, &current))
+    {
+        return errno;
+    }
+    return (current.st_mode & 07777) == mode ? 0 : EPERM;
+}
+
 int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced)
 {
     *replaced = 0;
@@ -185,6 +210,14 @@ int gui_durable_write_result(const char* path, const void* data, size_t length, 
     {
         return errno;
     }
+    struct stat original;
+    int exists = !fstatat(parent, leaf, &original, AT_SYMLINK_NOFOLLOW);
+    if ((!exists && errno != ENOENT) || (exists && !S_ISREG(original.st_mode)))
+    {
+        int error = exists ? (S_ISDIR(original.st_mode) ? EISDIR : EINVAL) : errno;
+        close(parent);
+        return error;
+    }
     /* Keep the temporary independent of the destination's path budget. */
     char temporary[11];
     unsigned pid = (unsigned)getpid() & 0xffffff;
@@ -196,7 +229,7 @@ int gui_durable_write_result(const char* path, const void* data, size_t length, 
         {
             continue;
         }
-        fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, exists ? 0600 : 0644);
         if (fd >= 0)
         {
             break;
@@ -213,6 +246,10 @@ int gui_durable_write_result(const char* path, const void* data, size_t length, 
         return error;
     }
     error = write_all(fd, data, length);
+    if (!error && exists)
+    {
+        error = keep_permissions(fd, &original);
+    }
     if (!error && fsync(fd))
     {
         error = errno;

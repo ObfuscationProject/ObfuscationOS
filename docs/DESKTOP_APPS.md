@@ -222,8 +222,12 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   and prevents a pending load from replacing the changed document.
 - Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
   The writer opens the destination directory once and uses `openat` to
-  create an exclusive temporary file with a short independent name. It
-  writes, syncs and closes the file, then uses `renameat` and syncs the
+  create an exclusive temporary file with a short independent name.
+  New files use 0644 subject to umask. For an existing regular file
+  the temporary starts at 0600. After writing, the writer restores
+  owner and group where permitted, then restores and checks the mode.
+  It refuses to replace a symbolic link or other non-regular file.
+  It syncs and closes the file, then uses `renameat` and syncs the
   same directory. Long names need no room for an appended suffix. A
   failure keeps the document modified and shows the errno.
   A write of zero bytes with data outstanding fails with `EIO` and
