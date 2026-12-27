@@ -61,7 +61,7 @@ message:
 | manager | root, one (`sessiond`) | create and end desktops, show, lock and unlock them |
 | compositor | the seat lease holder, one | read the shown desktop's scene, map its buffers read-only, present |
 | shell | the desktop's user, one per desktop | layer windows, the task list, minimize and close others |
-| input method | the desktop's user, one per desktop | verify the active field of a program on its socket |
+| input method | the desktop's user, one per desktop | receive offered keys, check peers and present candidates |
 | program | the desktop's user | its own windows |
 
 A *desktop* is one session's set of windows. It has a number and a uid. A
@@ -77,14 +77,18 @@ desktop is the only one with a lock layer.
 | program | `CONNECT`, `CREATE_WINDOW`, `DESTROY_WINDOW`, `SET_WINDOW` (title, limits, state, cursor shape), `CREATE_BUFFER`, `DESTROY_BUFFER`, `PRESENT`, `ACT` (activate, move, resize) |
 | shell | `SET_LAYER`, `ACTIVATE`, `MINIMIZE`, `CLOSE`; list changes arrive as events |
 | clipboard | `SET_CLIPBOARD`, `GET_CLIPBOARD` |
-| input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, end, check), requested for step 4 |
+| input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, update, end, check), `RETURN_KEY` |
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
-Window kinds: `toplevel`, `popup` (bound to a parent, closed by a click
-outside) and `layer` (background, panel, overlay, lock). There are no child
-windows: a program draws its own controls.
+A program creates a `toplevel` or a `popup` bound to its parent and
+draws its own controls. A click outside dismisses the popup. A `layer`
+can provide the background, panel, overlay or lock screen. Only the
+engine creates a `candidate` window.
 
 ### Events
+
+Text fields use CONNECT version 2 with a 64-bit field tail. TEXT_FIELD,
+KEY_CONSUMED and REPEAT_STOP coordinate the two endpoints.
 
 `read()` returns whole records: `CONFIGURE`, `CLOSE`, `FOCUS`, `KEY`,
 `POINTER`, `BUTTON`, `WHEEL`, `FRAME`, `BUFFER_RELEASED`, `CLIPBOARD`,
@@ -126,8 +130,9 @@ devices. `/dev/input` then delivers nothing, so the compositor cannot read keys
 although it holds the lease. Without a compositor everything is as today: the
 rescue console and Ctrl+Alt+Backspace stay in the kernel.
 
-- Keys go to the focused window of the shown desktop. The release of a key goes
-  where the press went.
+- The kernel offers eligible presses to the designated engine first.
+  Forwarded and direct keys reach the focused program. The service
+  routes releases by press serial.
 - The kernel tracks modifiers and delivers evdev key codes. Turning them into
   text stays in `lib/gui`.
 - The kernel tests hits against the window rectangle plus the frame metrics the
@@ -238,7 +243,7 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    popups. Independent layer stacking, the window list and its controls,
    service window icons and exclusive greeter input need kernel support.
    [Native text input](../NATIVE_IME.md) exchanges text over a socket bound to
-   a kernel field number. Keys stay with the program until a matching reply.
+   a kernel field number. The kernel orders decisions, dispatch and recovery.
    ABI 102 lacks the field and engine role, so typing stays local on this SDK.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
    login, network, Chinese input, task manager, lock, log out, shut down).
@@ -262,7 +267,7 @@ the places to adopt the shell worktree's interface once it is exported.
 | Shell role, panel, background, lock, exclusive zones, output and work area | `lib/gui/native/shell.c` opens layers and reports the output. Replace local maximized composition here. `native/window.c` connects the role and dispatches events. |
 | Window list, activation, minimization and close | Replace the four unsupported functions in `native/shell.c`, subscribe in `apps/gui/desktop/main.c` and remove immediate restore in `native/window.c`. |
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
-| Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. Switch ownership in `native/input.c` and `textinput_native.c` together with the engine loop in `apps/gui/ime/native_main.c`. Disable the program's socket key offer when the service routes a key. Keep edits on the authenticated stream. |
+| Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
 | Bridged fields | `apps/wayland-bridge/input.c` currently passes keys to the Wayland client. Its input method callback is where eligible text-input v3 fields would join. |
 | Session policy | The manager must authorize the engine, isolate the greeter and supply the bridge listener at step 5. No step 4 build changes the image default. |
 

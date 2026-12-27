@@ -55,6 +55,7 @@ struct client
     pid_t pid;
     int events[2], ready[2];
     unsigned root, popup, frames, front, candidates;
+    uint64_t candidate_field;
     int active, secret, filled;
     char text[256], preedit[512];
 };
@@ -69,7 +70,7 @@ static struct service
 }* seat;
 
 static enum app self;
-static int windows = -1, listener[2], control[2], streams[STREAMS][2];
+static int windows = -1, listener[2], control[2], streams[STREAMS][2], decisions[2];
 static gui_window* root;
 static int answer, session_pending;
 static unsigned serial, next_window, next_buffer, buffers[BUFFERS];
@@ -118,20 +119,27 @@ static void joined(pid_t pid, int code)
 int ti_engine_open(void)
 {
     assert(self == ENGINE);
-    return control[0];
+    return windows = memfd_create("engine", MFD_CLOEXEC);
 }
 
 uint64_t ti_begin(int fd, uint32_t window)
 {
     assert(fd == windows && window == seat->app[self].root && seat->focus == self);
-    assert(self == EDITOR || self == TERMINAL || self == FILES || self == GREETER);
+    assert(self == EDITOR || self == FILES);
     if (!seat->online)
     {
         return 0;
     }
     assert(!seat->field && seat->next < STREAMS);
     seat->owner[seat->next] = getpid();
+    unsigned index = seat->next;
     seat->field = ++seat->next;
+#if TI_ENABLED
+    ti_event active =
+        {.size = sizeof(active), .type = OK_WINDOW_EVENT_TEXT_FIELD, .window = window, .field = seat->field};
+    put(control[1], &active, sizeof(active));
+#endif
+    put(listener[1], &index, sizeof(index));
     return seat->field;
 }
 
@@ -151,9 +159,36 @@ int ti_current(int fd, uint32_t window, uint64_t field, pid_t peer)
     {
         return 0;
     }
-    return self == ENGINE ? fd == control[0] && peer == c->pid
+    return self == ENGINE ? fd == windows && peer == c->pid
                           : self == seat->focus && fd == windows && peer == seat->app[ENGINE].pid;
 }
+
+#if TI_ENABLED
+int ti_update(int fd, uint32_t window, uint64_t field, struct ok_window_rectangle caret)
+{
+    return caret.height && ti_current(fd, window, field, seat->app[ENGINE].pid);
+}
+
+int ti_return(int fd, uint64_t field, uint32_t number, uint32_t action)
+{
+    assert(fd == windows && number);
+    if (!seat->online || field != seat->field)
+    {
+        return 0;
+    }
+    if (self == ENGINE)
+    {
+        struct ok_window_return_key decision =
+            {.size = sizeof(decision), .field = field, .serial = number, .action = action};
+        put(decisions[1], &decision, sizeof(decision));
+    }
+    else
+    {
+        assert(action == OK_WINDOW_KEY_DISPATCHED && seat->focus == self);
+    }
+    return 1;
+}
+#endif
 
 int __wrap_ti_socket(int listening)
 {
@@ -163,9 +198,12 @@ int __wrap_ti_socket(int listening)
         put(seat->app[ENGINE].ready[1], "r", 1);
         return listener[0];
     }
-    unsigned i = seat->field - 1;
+    if (!seat->online || self == GREETER)
+    {
+        return -1;
+    }
+    unsigned i = seat->next;
     assert(i < STREAMS && self == seat->focus);
-    put(listener[1], &i, sizeof(i));
     return streams[i][0];
 }
 
@@ -207,7 +245,7 @@ int __wrap_open(const char* path, int flags, ...)
 
 static void configure(struct client* c, unsigned width, unsigned height, unsigned state)
 {
-    struct ok_window_event event = {
+    ti_event event = {
         .size = sizeof(event),
         .type = OK_WINDOW_EVENT_CONFIGURE,
         .window = c->root,
@@ -241,7 +279,36 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_create* r = va_arg(args, struct ok_window_create*);
             r->window = ++next_window;
-            if (r->kind == OK_WINDOW_KIND_TOPLEVEL)
+#if TI_ENABLED
+            if (self == ENGINE)
+            {
+                assert(r->kind == OK_WINDOW_KIND_CANDIDATE && r->field && !r->parent);
+                if (c->popup)
+                {
+                    assert(c->candidate_field != r->field && c->front);
+                    ti_event released = {
+                        .size = sizeof(released),
+                        .window = c->popup,
+                        .type = OK_WINDOW_EVENT_BUFFER_RELEASED,
+                        .values = {c->front}
+                    };
+                    put(control[1], &released, sizeof(released));
+                    c->front = 0;
+                }
+                c->candidate_field = r->field;
+                c->popup = r->window;
+                ti_event configure = {
+                    .size = sizeof(configure),
+                    .type = OK_WINDOW_EVENT_CONFIGURE,
+                    .window = c->popup,
+                    .serial = 12,
+                    .values = {r->width, r->height}
+                };
+                put(control[1], &configure, sizeof(configure));
+            }
+            else
+#endif
+                if (r->kind == OK_WINDOW_KIND_TOPLEVEL)
             {
                 assert(!c->root);
                 c->root = r->window;
@@ -296,6 +363,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             {
                 assert(p->window && p->window == c->popup);
                 ++c->candidates;
+                c->front = p->buffer;
             }
             break;
         }
@@ -311,8 +379,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             }
             else
             {
-                assert(id == c->popup);
-                c->popup = 0;
+                assert(id == c->popup || (self == ENGINE && id < c->popup));
+                if (id == c->popup)
+                {
+                    c->popup = 0;
+                    if (self == ENGINE)
+                    {
+                        c->front = 0;
+                    }
+                }
             }
             break;
         }
@@ -332,6 +407,10 @@ ssize_t __wrap_read(int fd, void* data, size_t size)
     if (fd != windows)
     {
         return __real_read(fd, data, size);
+    }
+    if (self == ENGINE)
+    {
+        return __real_read(control[0], data, size);
     }
     ssize_t n = __real_read(seat->app[self].events[0], data, size);
     if (n > 0)
@@ -434,6 +513,13 @@ static void snapshot(void)
 
 int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
+    if (self == ENGINE && count && fds[count - 1].fd == windows)
+    {
+        fds[count - 1].fd = control[0];
+        int n = __real_poll(fds, count, timeout);
+        fds[count - 1].fd = windows;
+        return n;
+    }
     if (!root || !count || fds[0].fd != windows)
     {
         return __real_poll(fds, count, timeout);
@@ -446,10 +532,6 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     fds[0].fd = seat->app[self].events[0];
     int n = __real_poll(fds, count, -1);
     fds[0].fd = windows;
-    if (n > 0 && !seat->online && root->input && gui_text_input_fd(root->input) >= 0)
-    {
-        answer = 1;
-    }
     return n;
 }
 
@@ -486,7 +568,7 @@ static void start(enum app id, program* main, char* a, char* b)
 
 static void engine(char* dict)
 {
-    assert(!pipe2(listener, O_CLOEXEC) && !pipe2(control, O_CLOEXEC));
+    assert(!pipe2(listener, O_CLOEXEC) && !pipe2(control, O_CLOEXEC | O_NONBLOCK) && !pipe2(decisions, O_CLOEXEC));
     for (int i = 0; i < STREAMS; ++i)
     {
         assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, streams[i]));
@@ -497,7 +579,7 @@ static void engine(char* dict)
     if (!pid)
     {
         self = ENGINE;
-        /* Persistence has a separate test. Keep disk sync off the key deadline. */
+        /* Persistence has a separate test. */
         unsetenv("HOME");
         for (int i = 0; i < STREAMS; ++i)
         {
@@ -515,12 +597,12 @@ static void engine(char* dict)
     seat->online = 1;
 }
 
-static struct ok_window_event event(unsigned type, int a, int b)
+static ti_event event(unsigned type, int a, int b)
 {
-    return (struct ok_window_event){.size = sizeof(struct ok_window_event), .type = type, .values = {a, b}};
+    return (ti_event){.size = sizeof(ti_event), .type = type, .values = {a, b}};
 }
 
-static void deliver(enum app id, struct ok_window_event e, int closing)
+static void deliver(enum app id, ti_event e, int closing)
 {
     struct client* c = &seat->app[id];
     assert(c->root);
@@ -528,7 +610,7 @@ static void deliver(enum app id, struct ok_window_event e, int closing)
     {
         e.window = c->root;
     }
-    struct ok_window_event batch[4];
+    ti_event batch[4];
     int count = 0;
     if (c->front)
     {
@@ -549,7 +631,10 @@ static void deliver(enum app id, struct ok_window_event e, int closing)
     {
         for (int i = 0; i < count; ++i)
         {
-            wayland_event(&batch[i]);
+            struct ok_window_event base;
+            memcpy(&base, &batch[i], sizeof(base));
+            base.size = sizeof(base);
+            wayland_event(&base);
         }
         return;
     }
@@ -568,6 +653,13 @@ static void deliver(enum app id, struct ok_window_event e, int closing)
 static void focus(enum app id)
 {
     enum app old = seat->focus;
+#if TI_ENABLED
+    if (seat->field && seat->online)
+    {
+        ti_event reset = event(OK_WINDOW_EVENT_TEXT_FIELD, 0, 0);
+        put(control[1], &reset, sizeof(reset));
+    }
+#endif
     seat->field = 0;
     seat->focus = id;
     if (old)
@@ -583,9 +675,26 @@ static void focus(enum app id)
 
 static void key(int code, unsigned modifiers)
 {
-    struct ok_window_event e = event(OK_WINDOW_EVENT_KEY, code, 1);
+    ti_event e = event(OK_WINDOW_EVENT_KEY, code, 1);
     e.modifiers = modifiers;
     e.serial = ++serial;
+#if TI_ENABLED
+    if (seat->field && code != 15)
+    {
+        e.window = seat->app[seat->focus].root;
+        e.field = seat->field;
+        put(control[1], &e, sizeof(e));
+        struct ok_window_return_key decision;
+        get(decisions[0], &decision, sizeof(decision));
+        assert(decision.field == e.field && decision.serial == e.serial);
+        e.values[2] = decision.action;
+        if (decision.action == OK_WINDOW_KEY_CONSUME)
+        {
+            e.type = OK_WINDOW_EVENT_KEY_CONSUMED;
+            e.values[0] = e.values[1] = 0;
+        }
+    }
+#endif
     deliver(seat->focus, e, 0);
     if (code == 15)
     {
@@ -598,7 +707,7 @@ static void ni(void)
 {
     key(49, 0);
     key(23, 0);
-    assert(seat->app[seat->focus].popup);
+    assert(!seat->app[seat->focus].popup);
 }
 
 static void bridge_frame(unsigned frame)
@@ -618,7 +727,10 @@ int main(int argc, char** argv)
     fonts = argv[1];
     seat = mmap(NULL, sizeof(*seat), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     assert(seat != MAP_FAILED);
-    engine(argv[2]);
+    if (TI_ENABLED)
+    {
+        engine(argv[2]);
+    }
     start(DESKTOP, session_wldesktop, "--entries", "entries");
     start(GREETER, session_wlgreeter, NULL, NULL);
     start(EDITOR, session_wledit, "document", NULL);
@@ -636,31 +748,33 @@ int main(int argc, char** argv)
     struct client* gr = &seat->app[GREETER];
     struct client* files = &seat->app[FILES];
     focus(EDITOR);
-    key(57, OK_WINDOW_MODIFIER_CONTROL);
+    if (TI_ENABLED)
+    {
+        key(57, OK_WINDOW_MODIFIER_CONTROL);
+    }
     ni();
-    assert(!ed->text[0] && ed->preedit[0] && ed->candidates);
-    struct ok_window_event pick = event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
-    pick.window = ed->popup;
-    pick.values[2] = pick.values[3] = 8;
-    pick.serial = ++serial;
-    deliver(EDITOR, pick, 0);
-    assert(!strcmp(ed->text, "你") && !ed->preedit[0] && !ed->popup);
-    key(49, 0);
+    if (TI_ENABLED)
+    {
+        assert(!ed->text[0] && ed->preedit[0]);
+        key(57, 0);
+        assert(!strcmp(ed->text, "你") && !ed->preedit[0]);
+        key(49, 0);
+    }
     focus(BRIDGE);
-    assert(!strcmp(ed->text, "你n") && !ed->preedit[0]);
+    assert(!strcmp(ed->text, TI_ENABLED ? "你" : "ni") && !ed->preedit[0]);
     key(57, 0);
     bridge_frame(2);
 
     focus(TERMINAL);
     ni();
     key(57, 0);
-    assert(!strcmp(seat->app[TERMINAL].text, "你"));
+    assert(!seat->field && !strcmp(seat->app[TERMINAL].text, "ni "));
     focus(FILES);
     key(49, OK_WINDOW_MODIFIER_CONTROL);
     assert(files->active);
     ni();
     key(57, 0);
-    assert(!strcmp(files->text, "你"));
+    assert(!strcmp(files->text, TI_ENABLED ? "你" : "ni "));
     focus(GREETER);
     assert(gr->active);
     key(49, 0);
@@ -680,31 +794,42 @@ int main(int argc, char** argv)
     assert(!seat->app[SETTINGS].active && seat->next == before);
 
     focus(EDITOR);
+#if TI_ENABLED
     key(49, 0);
-    assert(ed->popup && seat->field);
-    struct pollfd expired = {.fd = streams[seat->field - 1][0], .events = POLLIN};
+    assert(ed->preedit[0] && seat->field);
     pid_t pid = seat->app[ENGINE].pid;
     assert(!kill(pid, SIGSTOP));
     int status;
     assert(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));
-    key(23, 0);
-    assert(!strcmp(ed->text, "你nni") && !ed->popup && !ed->preedit[0] && !seat->field);
+    ti_event held = event(OK_WINDOW_EVENT_KEY, 23, 1);
+    held.serial = ++serial;
+    held.window = ed->root;
+    held.field = seat->field;
+    put(control[1], &held, sizeof(held));
+    seat->field = 0;
+    ti_event reset = event(OK_WINDOW_EVENT_TEXT_FIELD, 0, 0);
+    put(control[1], &reset, sizeof(reset));
+    deliver(EDITOR, held, 0);
+    deliver(EDITOR, reset, 0);
+    assert(!strcmp(ed->text, "你i") && !ed->preedit[0]);
+    assert(!kill(pid, SIGCONT));
+#endif
     focus(BRIDGE);
     key(57, 0);
     bridge_frame(3);
-    assert(!kill(pid, SIGCONT));
-    /* The resumed engine must retire the expired field without replying. */
-    char byte;
-    assert(__real_poll(&expired, 1, 10000) == 1 && __real_read(expired.fd, &byte, 1) == 0);
     focus(FILES);
+#if TI_ENABLED
     ni();
     seat->online = 0;
-    put(control[1], "x", 1);
+    seat->field = 0;
+    ti_event ended = event(OK_WINDOW_EVENT_DESKTOP_ENDED, 0, 0);
+    put(control[1], &ended, sizeof(ended));
     joined(pid, 0);
-    ready(FILES);
-    assert(!strcmp(files->text, "你ni") && !files->popup && !files->preedit[0]);
+    deliver(FILES, reset, 0);
+    assert(!strcmp(files->text, "你") && !files->preedit[0]);
+#endif
     key(30, 0);
-    assert(!strcmp(files->text, "你nia"));
+    assert(!strcmp(files->text, TI_ENABLED ? "你a" : "ni a"));
     focus(BRIDGE);
     key(1, 0);
     wayland_finish();
@@ -712,11 +837,14 @@ int main(int argc, char** argv)
     seat->focus = NONE;
     focus(EDITOR);
     deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
-    assert(ed->root && !strcmp(ed->text, "你nni"));
+    assert(ed->root && !strcmp(ed->text, TI_ENABLED ? "你i" : "ni"));
     focus(NONE);
     for (enum app id = DESKTOP; id < BRIDGE; ++id)
     {
         deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
     }
-    puts("PASS native session: eight programs, pinyin, Wayland, focus, candidates, stall, exit and close");
+    puts(
+        TI_ENABLED ? "PASS native session with pinyin, Wayland, recovery and close"
+                   : "PASS direct native session with Wayland and close"
+    );
 }

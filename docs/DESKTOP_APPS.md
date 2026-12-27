@@ -111,17 +111,16 @@ so a program that does not read cannot stop the window.
 
 A window whose handlers answer `text_state` (where the text around the caret,
 the caret's rectangle and the field's purpose are) and `text_edit` takes part
-in `zwp_text_input_v3`: the editor's text and its path entry, the file
-manager's name entry and the terminal. The toolkit enables the text input
-when the window has the focus and such a field, sends 256 bytes of text on
-each side of the caret or the selection (at most 1024 bytes of it), cut at
-characters, and applies each `done` as one edit: delete, commit, preedit. The
-preedit is drawn inline, underlined, at the caret; it is no part of the
-document, undo or the selection, and goes with the focus. A commit undoes as
-typing does. The terminal draws it over the cells
-at the cursor and sends a commit to the PTY as typed text. A password field
-(`GUI_SECRET`), an open menu and the greeter report no field, so no engine
-sees their keys.
+in `zwp_text_input_v3`. This includes the editor's text and path, the
+file manager's name entry and the terminal. The toolkit sends up to
+256 bytes on each side of the caret or selection, including at most
+1024 bytes of selection, cut on character boundaries. It applies each
+`done` as one edit in deletion, commit and preedit order. Underlined
+preedit leaves the document and selection intact. A commit replaces
+the selection in one edit. The terminal checks
+echo and the foreground group on the PTY master and clears preedit on
+recipient or scrollback changes. Set `OK_TERMINAL_PRIVATE` to disable
+its text input. Passwords and open menus never supply a field.
 
 ## Text stack
 
@@ -211,7 +210,8 @@ Not yet: search, line-ending conversion and autosave recovery.
 
 The following describes the Wayland program. The optional
 [native pinyin engine](NATIVE_IME.md) shares its dictionary and ranker.
-The native client owns the candidate popup and bounds the wait for a reply.
+The native engine owns the candidate window. The kernel routes keys and
+recovers undecided input when the engine stalls or exits.
 
 `wlime [--dict PATH] [--font-dir DIR] [--learned PATH|-] [--trace]`: the
 pinyin input method, one per session, started by `wldesktop`
@@ -489,11 +489,10 @@ Its popups use that connection and its poll loop.
   gets a callback. A failed cut retains its selection. The limit is 1 MiB.
   An ended desktop, hangup or lost toplevel ends dispatch with an error.
   A compositor restart alone leaves the connection open.
-- [Native text input](NATIVE_IME.md) handles the editor, terminal, Files
-  and ordinary widget entries. Settings currently contains only choices
-  and buttons. The greeter exposes only its enrollment name, never either
-  password. The service must authorize a field before any socket opens.
-  Without authorization, including on ABI 102, typing stays local.
+- [Native text input](NATIVE_IME.md) handles the editor, Files and ordinary
+  widget entries. The kernel authenticates each socket peer before text
+  exchange. Passwords, the greeter desktop and native PTYs stay direct.
+  ABI 102 uses direct typing throughout.
 
 The native hosted test runs the program and shell units, client tests
 and `tests/desktop/native_tests.c`. The scripted service checks request
