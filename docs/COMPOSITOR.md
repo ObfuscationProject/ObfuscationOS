@@ -204,8 +204,9 @@ It discards that node's partial frame and gives up its codes that have no other
 owner: a key is released, and a button's press is cancelled. The client gets
 `wl_pointer.leave` and then an enter without a button, never a release, so that
 a lost release cannot act as a click; a window drag ends where it is. A drag
-also ends when the device whose press started it is lost and another device
-holds the same button. The remaining release does nothing, and the old
+also ends on loss of the device whose press started it, even if it has
+already released the button and another device still holds it.
+The remaining release does nothing, and the old
 serial cannot start a new drag. Losing a different device holding another
 button leaves the initiating device's drag alone.
 A batch read while the counter changed is discarded, because the loss could have
@@ -222,8 +223,9 @@ opened, onto the output: value v of [min, max] is the position
 (v - min) * extent / (max - min + 1), so every pixel is reachable and
 max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
 does not tell is reported (`axis device=... state=unknown`) and its absolute
-events are ignored. The USB tablet reports both coordinates with every change,
-even if the first click involves no motion. At SYN_REPORT
+events are ignored. The USB driver waits for a valid X and Y together from
+each new tablet before sending input. It then reports both coordinates with
+every change, even if the first click involves no motion. At SYN_REPORT
 the compositor applies each device's position first, then its buttons and
 finally its wheel, whatever order the device sent them in. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.

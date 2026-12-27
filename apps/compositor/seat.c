@@ -761,10 +761,8 @@ void comp_seat_input_lost(struct comp_server* server, unsigned device)
     comp_log("OK_COMPOSITOR input=loss device=%s\n", server->device_names[device]);
     struct comp_seat* seat = &server->seat;
     const uint32_t held = seat->buttons_down;
-    /* Another device can hold the same button: the seat then sees no change,
-     * but what this device's press started must not go on, or start late. */
-    const int started = seat->grab != COMP_GRAB_NONE && comp_pressed_by(&seat->pressed, device, seat->grab_code)
-                        && seat->grab_device == device;
+    /* A shared button can outlast the initiating device's own press. */
+    const int started = seat->grab != COMP_GRAB_NONE && seat->grab_device == device;
     if (seat->press_device == device && comp_pressed_by(&seat->pressed, device, seat->press_code))
     {
         seat->last_button_serial = 0;

@@ -1,5 +1,4 @@
-// Exercise the driver's real rings through a hosted MMIO model. The HID
-// module is linked separately, so give the host descriptor its own name.
+// Exercise the driver's real rings through a hosted MMIO model.
 #include <ok/display/seat.hpp>
 #include "apps/compositor/pointer_frame.h"
 #include "drivers/input/loss.h"
@@ -12,7 +11,9 @@
 #include "drivers/usb/xhci.cpp"
 #undef ok_native_module_descriptor
 
-extern "C" ok::NativeModuleDescriptor ok_native_module_descriptor;
+#define init hid_init
+#include "drivers/usb/usb_hid.cpp"
+#undef init
 
 // The compositor's dispatch on the seat of this test, and what a client makes
 // of the buttons.
@@ -844,6 +845,44 @@ void tablet_retry()
     Model::unsupported = false;
     Model::change(1, empty);
     settle();
+    check_empty();
+}
+
+void tablet_replacement()
+{
+    Model::change(1, tablet);
+    settle(2);
+    Model::report(1, {80, 70, 0});
+    CHECK(once(2) == 3);
+    const auto& input = devices[static_cast<usize>(Kind::tablet)];
+    CHECK(input.positioned_ && input.x_ == 80 && input.y_ == 70);
+    Model::change(1, empty);
+    lose(2);
+    CHECK(!input.positioned_ && !input.x_ && !input.y_);
+
+    Model::change(1, tablet);
+    settle(2);
+    // Neither null axis can borrow a position from the old tablet.
+    Model::report(1, {255, 20, 1});
+    CHECK(!once(2));
+    Model::report(1, {40, 255, 1});
+    CHECK(!once(2));
+    Model::report(1, {40, 20, 1});
+    CHECK(once(2) == 4);
+    expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, 13107);
+    expect(1, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, 6553);
+    expect(2, OK_INPUT_TYPE_KEY, OK_INPUT_BTN_LEFT, 1);
+    expect(3, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
+
+    // Once positioned, a null axis must not swallow a release.
+    Model::report(1, {255, 50, 0});
+    CHECK(once(2) == 4);
+    expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, 13107);
+    expect(1, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, 16384);
+    expect(2, OK_INPUT_TYPE_KEY, OK_INPUT_BTN_LEFT, 0);
+    expect(3, OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0);
+    Model::change(1, empty);
+    lose(2);
     check_empty();
 }
 
@@ -1837,6 +1876,7 @@ int main(int argc, char** argv)
         failures();
         takeover();
         tablet_retry();
+        tablet_replacement();
         nonblocking();
         full_queues();
         lease_backlog();
