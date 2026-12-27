@@ -333,7 +333,11 @@ in the child after use; no record or error contains one.
 **Shutdown bound.** From first acceptance, sessiond allows at most 40 s for
 local teardown, including pending launches, display closure, seat switching,
 account workers, failed launches and survivors.
-It then asks PID1 even with work outstanding and keeps its sweep records.
+If a permitted account transaction is still outstanding then, sessiond
+stops the shutdown attempt and records `power-commit-pending`. It keeps
+draining the writer and discards its verdict. A new shutdown request can
+succeed after the transaction completes. With other work outstanding,
+sessiond asks PID1 at the drain deadline and keeps its sweep records.
 PID1 stops services, quiesces remaining processes and seals the root.
 Sessiond budgets another 12 s for the handoff, including five attempts,
 one-second exchanges and the fallback from unsupported power-off to halt.

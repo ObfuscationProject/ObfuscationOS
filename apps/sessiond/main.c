@@ -2285,6 +2285,13 @@ static void power_step(void)
         return;
     }
     refresh_time();
+    /* PID1 could kill a writer between creating and syncing the stage. */
+    if (worker.fd >= 0 && worker.committing && now >= power.drain_by)
+    {
+        power.operation = NC_INVALID;
+        event_id("power-commit-pending", 0);
+        return;
+    }
     if (now >= power.drain_by + POWER_REPLY_MS - NC_DEADLINE_MS)
     {
         power.operation = NC_INVALID;

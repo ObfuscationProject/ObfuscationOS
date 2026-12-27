@@ -514,27 +514,35 @@ static void power_budget(void)
             }
         }
     }
-    /* Enrollment cannot be interrupted during publication. */
+    /* Recovery and enrollment both need the service to survive publication. */
     ss_init(&table);
-    memset(&power, 0, sizeof(power));
     memset(&greeter, 0, sizeof(greeter));
     memset(&graphical, 0, sizeof(graphical));
-    worker.kind = SS_ENROLL;
-    worker.fd = 113;
-    worker.committing = 1;
     attempts = refusal = 0;
+
+    const enum ss_kind kinds[] = {SS_ENROLL, SS_ENROLL_LOGIN, SS_AUTHENTICATE, SS_UNLOCK};
+
+    for (unsigned i = 0; i < sizeof(kinds) / sizeof(*kinds); ++i)
+    {
+        assert(!pipe2(account, O_NONBLOCK));
+        worker = (struct account_worker){.kind = kinds[i], .fd = account[0], .permit = -1, .committing = 1};
+        struct client c = {.fd = 112};
+        request_power(&c, NC_REBOOT);
+        assert(wait_timeout() == POWER_DRAIN_MS && worker.detached);
+        ticks += POWER_DRAIN_MS;
+        power_step();
+        assert(!attempts && power.operation == NC_INVALID && worker.fd == account[0]);
+        struct ac_result r = {.verdict = AC_GRANTED};
+        assert(write(account[1], &r, sizeof(r)) == sizeof(r));
+        worker_readable(&worker);
+        assert(worker.fd < 0 && !login.id && !control.count);
+        close(account[1]);
+    }
     struct client c = {.fd = 112};
-    request_power(&c, NC_REBOOT);
-    assert(wait_timeout() == 40000);
-    ticks += 40000;
-    power_step();
-    assert(attempts == 1 && power.next == UINT64_MAX && worker.fd == 113);
-    memset(&power, 0, sizeof(power));
-    c.fd = 112;
     request_power(&c, NC_REBOOT);
     ticks += 51000;
     power_step();
-    assert(attempts == 1 && power.operation == NC_INVALID);
+    assert(!attempts && power.operation == NC_INVALID);
 }
 
 int main(void)
