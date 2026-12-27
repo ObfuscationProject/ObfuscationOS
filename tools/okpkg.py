@@ -212,6 +212,8 @@ def version_key(version: str) -> tuple:
 
 
 def _check_export(path: str, entries: dict) -> None:
+    if path not in entries:
+        raise ValueError(f"missing export entry: {path}")
     pending = path.split("/")
     resolved = []
     links = 2  # The public link and cur.

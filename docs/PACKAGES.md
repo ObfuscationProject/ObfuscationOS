@@ -56,7 +56,8 @@ end
   No set-id bits. Keep application state outside store generations. Version 1
   recovery verifies declared entries but tolerates extra files directly
   inside an old sticky directory. Save such data before upgrade or removal.
-- `export bin/CMD` (store packages only) publishes a command. Follow each
+- `export bin/CMD` (store packages only) publishes a command. The exact
+  path must be a manifest entry beneath a real bin directory. Follow each
   component through the manifest to a declared executable regular file.
   Directories must be searchable and the file executable by ordinary users.
   Allow at most 38 package symlink expansions (40 including the public link

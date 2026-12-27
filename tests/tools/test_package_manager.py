@@ -463,6 +463,23 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("rollback", "greet", ok=False)
         self.assertEqual(self.greet(), "2.0")
 
+    def test_export_needs_literal_entry(self):
+        tree = make_tree(self.work / "tree", {"tools/cmd": "cmd"}, {"bin": "tools"})
+        (tree / "tools/cmd").chmod(0o755)
+        args = ("tool", "1", ARCH, "store", tree)
+        raw = okpkg.pack(*args, [])
+        _, _, rest = raw.split(b"\n", 2)
+        text, payload = rest.split(b"end\n", 1)
+        text += b"export bin/cmd\nend\n"
+        blob = okpkg.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
+        with self.assertRaises(ValueError):
+            okpkg.pack(*args, ["bin/cmd"])
+        with self.assertRaises(ValueError):
+            okpkg.parse(blob)
+        path = self.work / "tool-1.okpkg"
+        path.write_bytes(blob)
+        self.assertIn("error", self.cli("package", path))
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 
