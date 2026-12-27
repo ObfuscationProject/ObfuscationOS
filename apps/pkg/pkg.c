@@ -1556,9 +1556,42 @@ static int valid_transaction(const struct transaction* t)
     return 1;
 }
 
+enum
+{
+    SLOT_FLAG = sizeof("OKPKGTXN 2\n") - 1,
+    SLOT_BODY = SLOT_FLAG + 1,
+    SLOT_SIZE = 256
+};
+
+/* No allocation, even for the directory entry. The flag commits a flushed body. */
+static int update_slot(const char* path, const char* record)
+{
+    int fd = open(path, O_WRONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0)
+    {
+        return error("open transaction: %s", strerror(errno));
+    }
+    /* A prior process may have stopped just after clearing the flag. */
+    int failed = commit();
+    if (!failed && record)
+    {
+        failed =
+            lseek(fd, SLOT_BODY, SEEK_SET) < 0 || write_all(fd, record + SLOT_BODY, SLOT_SIZE - SLOT_BODY) || commit();
+    }
+    if (!failed)
+    {
+        failed = lseek(fd, SLOT_FLAG, SEEK_SET) < 0 || write_all(fd, record ? "+" : "-", 1);
+    }
+    if (close(fd) || failed)
+    {
+        return error("update transaction: %s", strerror(errno));
+    }
+    return commit();
+}
+
 static int write_transaction(const struct transaction* t)
 {
-    char path[PATH_CAPACITY], text[512];
+    char path[PATH_CAPACITY], text[SLOT_SIZE] = {0};
     if (!valid_transaction(t))
     {
         return error("invalid transaction for %s", t->name);
@@ -1575,7 +1608,7 @@ static int write_transaction(const struct transaction* t)
     size_t n = okpkg_format(
         text,
         sizeof(text),
-        "OKPKGTXN 2\nop %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
+        "OKPKGTXN 2\n+op %s\nname %s\nfrom %s\nto %s\nprev-before %s\nprev-after %s\nfresh %d\nend\n",
         t->op,
         t->name,
         t->from,
@@ -1584,25 +1617,34 @@ static int write_transaction(const struct transaction* t)
         t->prev_after,
         t->fresh
     );
-    if (write_atomic(path, text, n, 0644))
+    if (n >= sizeof(text))
+    {
+        return error("transaction exceeds slot");
+    }
+    struct stat st;
+    if (!lstat(path, &st))
+    {
+        return update_slot(path, text);
+    }
+    if (errno != ENOENT || write_atomic(path, text, sizeof(text), 0600))
     {
         return -1;
     }
     return commit();
 }
 
-static int clear_transaction(void)
+static int clear_transaction(const struct transaction* t)
 {
     char path[PATH_CAPACITY];
     if (rpath(path, "/var/pkg/txn"))
     {
         return -1;
     }
-    if (commit() || clear_link(path))
+    if (t->legacy)
     {
-        return -1;
+        return commit() || clear_link(path) || commit();
     }
-    return commit();
+    return update_slot(path, NULL);
 }
 
 static int read_transaction(struct transaction* t, int* present)
@@ -1625,6 +1667,25 @@ static int read_transaction(struct transaction* t, int* present)
     {
         return error("cannot read transaction %s", path);
     }
+    t->legacy = size >= SLOT_FLAG && !memcmp(data, "OKPKGTXN 1\n", SLOT_FLAG);
+    if (!t->legacy)
+    {
+        if (size != SLOT_SIZE || memcmp(data, "OKPKGTXN 2\n", SLOT_FLAG) || (st.st_mode & 0022) || st.st_nlink != 1
+            || (data[SLOT_FLAG] != '+' && data[SLOT_FLAG] != '-'))
+        {
+            free(data);
+            return error("invalid transaction slot %s", path);
+        }
+        if (data[SLOT_FLAG] == '-')
+        {
+            free(data);
+            return 0;
+        }
+        while (size && !data[size - 1])
+        {
+            --size;
+        }
+    }
     *present = 1;
     static const char* const keys[] = {"op", "name", "from", "to", "prev-before", "prev-after", "fresh"};
     char* fields[] = {t->op, t->name, t->from, t->to, t->prev_before, t->prev_after, NULL};
@@ -1639,9 +1700,8 @@ static int read_transaction(struct transaction* t, int* present)
     };
     char fresh[2] = "";
     fields[6] = fresh;
-    t->legacy = size >= 11 && !memcmp(data, "OKPKGTXN 1\n", 11);
-    int matched = size >= 11 && !memchr(data, 0, size) && (t->legacy || !memcmp(data, "OKPKGTXN 2\n", 11));
-    char* line = (char*)data + (matched ? 11 : 0);
+    int matched = !memchr(data, 0, size);
+    char* line = (char*)data + (t->legacy ? SLOT_FLAG : SLOT_BODY);
     for (size_t k = 0; matched && k < 7; ++k)
     {
         size_t key = strlen(keys[k]);
@@ -1731,7 +1791,7 @@ static int finish_switch(const struct transaction* t)
         return -1;
     }
     fault("cleanup");
-    return clear_transaction();
+    return clear_transaction(t);
 }
 
 /* Before the commit point: restore cur/prev, drop what the switch added. */
@@ -1774,11 +1834,12 @@ static int undo_switch(const struct transaction* t)
             return -1;
         }
     }
-    return clear_transaction();
+    return clear_transaction(t);
 }
 
-static int finish_remove(const char* name)
+static int finish_remove(const struct transaction* t)
 {
+    const char* name = t->name;
     char path[PATH_CAPACITY];
     if (point(name, "cur", "-") || commit() || prune_exports(name, NULL) || point(name, "prev", "-"))
     {
@@ -1788,7 +1849,7 @@ static int finish_remove(const char* name)
     {
         return -1;
     }
-    return clear_transaction();
+    return clear_transaction(t);
 }
 
 static int recover(int verbose)
@@ -1845,7 +1906,7 @@ static int recover(int verbose)
     }
     if (!strcmp(t.op, "remove"))
     {
-        if (finish_remove(t.name))
+        if (finish_remove(&t))
         {
             return -1;
         }
@@ -2333,7 +2394,7 @@ static int command_remove(const char* name)
         return -1;
     }
     fault("journal");
-    if (finish_remove(name))
+    if (finish_remove(&t))
     {
         return -1;
     }

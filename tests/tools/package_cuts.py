@@ -108,7 +108,10 @@ def explore(case):
     result = case.run_pkg("--fault", "journal", "install", "greet", repo=case.repo1, ok=False)
     case.assertEqual(result.returncode, 99)
     case.run_pkg("recover")
-    case.assertEqual(image(case.root), before)
+    def without_slot(state):
+        return [row for row in state if row[0].as_posix() != "var/pkg/txn"]
+    case.assertFalse(case.pending())
+    case.assertEqual(without_slot(image(case.root)), without_slot(before))
     restore(case.root, ())
 
     pending = {}
@@ -133,7 +136,7 @@ def explore(case):
 
         def cut(state):
             files = {p.as_posix(): data for p, _, data in state}
-            committed = (args[0] == "remove" and "var/pkg/txn" in files or
+            committed = (args[0] == "remove" and files.get("var/pkg/txn", b"").startswith(b"OKPKGTXN 2\n+") or
                          files.get("var/pkg/store/greet/cur") == new[0])
             serial = int(files.get("var/pkg/serial", b"0"))
             if committed:

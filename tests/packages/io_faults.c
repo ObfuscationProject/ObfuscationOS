@@ -130,16 +130,19 @@ ssize_t __wrap_write(int fd, const void* data, size_t size)
         return -1;
     }
     const char* pipe = getenv("PKG_EVENTS");
-    if (pipe && fd > 2 && fd != atoi(pipe))
+    if (fd > 2 && (!pipe || fd != atoi(pipe)) && (pipe || getenv("PKG_DENY")))
     {
-        if (deny_space('B'))
+        struct stat st;
+        off_t at = lseek(fd, 0, SEEK_CUR);
+        int grows = at < 0 || fstat(fd, &st) || at > st.st_size || size > (size_t)(st.st_size - at);
+        if (grows && deny_space('B'))
         {
             return -1;
         }
         ssize_t result = __real_write(fd, data, size > 1 ? size / 2 : size);
         if (result > 0)
         {
-            checkpoint('B');
+            checkpoint(grows ? 'B' : 'W');
         }
         return result;
     }

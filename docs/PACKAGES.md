@@ -207,7 +207,7 @@ HTTP offers no privacy or availability guarantee. Use only public packages.
 /var/pkg/store/greet/prev -> 1.0          the rollback target
 /usr/pkg/bin/greet -> ../../../var/pkg/store/greet/cur/files/bin/greet
 /var/pkg/serial                           newest accepted index serial
-/var/pkg/txn                              pending transaction, if any
+/var/pkg/txn                              reusable transaction slot
 /var/pkg/system/base                      installed system package manifest
 ```
 
@@ -240,7 +240,7 @@ root after the other manager exits.
 Barriers check fsync on the target volume. Only unsupported directory fsync
 uses a checked marker file reserved before any transaction or download
 (or the existing serial on a seed volume). Any failure stops the operation, including a
-failed final flush after transaction removal. An uncertain extraction
+failed final flush after clearing the transaction. An uncertain extraction
 leaves its transaction for explicit recovery. Forward recovery validates
 the published tree and repairs missing exports before cleanup. Broken
 generation links or a nonregular transaction record block cleanup. Treat
@@ -287,7 +287,7 @@ Install or upgrade of NAME to V (from cur C, prev P):
    sync.
 8. Rename the prepared link over `prev` if needed.
    Remove exports V does not have, drop unpacked versions other than `cur`
-   and `prev`, remove `/var/pkg/txn`, sync.
+   and `prev`, clear the transaction and sync.
 
 The writer and reader check the same record invariants. A switch needs
 different source and destination versions. A previous version requires a
@@ -307,7 +307,17 @@ recorded versions and requires both links to match recorded alternatives
 before cleanup. A pre-commit cut discards the prepared link, or removes
 the first `prev`. Neither direction needs a new inode or data block after
 an ordered cut, even when recovery itself is interrupted.
-New records use OKPKGTXN 2. A version 1 removal with an omitted previous
+New records use a permanent 256-byte OKPKGTXN 2 slot. The first switch
+allocates and publishes it by rename. Subsequent transactions reuse that
+inode and block. The byte after the header is either idle (-) or active (+).
+Flush the idle state before overwriting the body, flush the padded body
+before setting +, and flush + before any dependent mutation. Flush all
+cleanup before writing - and flush again before success. Thus removal
+needs no new block, directory entry or inode, even to record its intent.
+A pre-slot installation needs room for the initial reservation. Older
+managers cannot read the new slot. Use the matching recovery image.
+
+A version 1 removal with an omitted previous
 version accepts an existing validated prev link. Both versions require cur
 to match the source or be absent. Complete old transactions before changing
 the system image when possible. Earlier managers could publish before

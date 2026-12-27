@@ -236,9 +236,13 @@ class HostedPackages(unittest.TestCase):
     def greet(self) -> str:
         return (self.root / "usr/pkg/bin/greet").read_text().split()[-1]
 
+    def pending(self):
+        path = self.root / "var/pkg/txn"
+        return path.exists() and not path.read_bytes().startswith(b"OKPKGTXN 2\n-")
+
     def assert_consistent(self):
         """No transaction left, no staging trees, verify passes, exports follow cur."""
-        self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.assertFalse(self.pending())
         cur, prev, exports, versions = self.state()
         self.assertFalse([v for v in versions if not okpkg.VERSION.fullmatch(v)], versions)
         self.assertEqual(sorted(v for v in (cur, prev) if v), versions)
@@ -402,7 +406,7 @@ class HostedPackages(unittest.TestCase):
             for command in (("install", "data"), ("remove", "greet")):
                 result = self.run_pkg("--fault", "journal", *command, repo=repo, ok=False)
                 self.assertEqual(result.returncode, 1)
-                self.assertFalse((self.root / "var/pkg/txn").exists())
+                self.assertFalse(self.pending())
             path.unlink()
             saved.rename(path)
         self.assert_consistent()
@@ -418,7 +422,7 @@ class HostedPackages(unittest.TestCase):
         for command in (("rollback", "greet"), ("upgrade",)):
             result = self.run_pkg("--fault", "journal", *command, repo=self.repo3, ok=False)
             self.assertEqual(result.returncode, 1)
-            self.assertFalse((self.root / "var/pkg/txn").exists())
+            self.assertFalse(self.pending())
         self.run_pkg("recover")
         self.run_pkg("remove", "greet")
 
@@ -432,7 +436,7 @@ class HostedPackages(unittest.TestCase):
             txn = self.root / "var/pkg/txn"
             record = ("OKPKGTXN 1\nop remove\nname greet\nfrom 2.0\nto -\n"
                       "prev-before -\nprev-after -\nfresh 0\nend\n")
-            txn.write_text(record.replace("TXN 1", "TXN 2"))
+            txn.write_bytes(record.replace("TXN 1\n", "TXN 2\n+").encode().ljust(256, b"\0"))
             self.run_pkg("recover", ok=False)
             txn.write_text(record)
             if cut == "unlinked":
@@ -456,7 +460,7 @@ class HostedPackages(unittest.TestCase):
         result = self.run_pkg("--fault", "journal", "upgrade", repo=self.repo2, ok=False)
         self.assertEqual(result.returncode, 99)
         txn = self.root / "var/pkg/txn"
-        txn.write_bytes(txn.read_bytes().replace(b"TXN 2", b"TXN 1"))
+        txn.write_bytes(txn.read_bytes().rstrip(b"\0").replace(b"TXN 2\n+", b"TXN 1\n"))
         self.run_pkg("recover", PKG_DENY="B1")
         self.assertEqual(self.greet(), "1.0")
         self.run_pkg("upgrade", repo=self.repo2)
@@ -530,6 +534,16 @@ class HostedPackages(unittest.TestCase):
                      PKG_OBSOLETE=str(cache / "1"), PKG_SELECTED=str(cache / "2"))
         self.assertEqual(self.greet(), "2.0")
         self.assertFalse((cache / "1").exists())
+
+    def test_remove_without_room_to_journal(self):
+        for denial in ("I1", "B1"):
+            self.run_pkg("install", "greet", repo=self.repo2)
+            journal = self.root / "var/pkg/txn"
+            inode = journal.stat().st_ino
+            self.run_pkg("remove", "greet", PKG_DENY=denial, PKG_SYNC="unsupported")
+            self.assertEqual(journal.stat().st_ino, inode)
+            self.assertFalse(self.pending())
+            self.assertEqual(self.state(), (None, None, [], []))
 
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
@@ -623,7 +637,7 @@ class HostedPackages(unittest.TestCase):
             result = self.run_pkg("--fault", "exports", "upgrade", repo=repo, ok=False)
             self.assertIn("private", result.stderr)
             self.assertEqual(self.state()[:2], ("1", None))
-            self.assertFalse((self.root / "var/pkg/txn").exists())
+            self.assertFalse(self.pending())
             helper = self.root / "usr/pkg/bin/helper"
             if public == "1":
                 self.assertEqual(subprocess.check_output([helper]), b"1\n")
@@ -740,7 +754,7 @@ class HostedPackages(unittest.TestCase):
         self.root.mkdir()
         result = self.run_pkg("--fault", "journal", "install", name, repo=repo, ok=False)
         self.assertIn("255", result.stderr)
-        self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.assertFalse(self.pending())
 
     def test_preflight_and_short_write(self):
         for limit in ("PKG_BLOCKS", "PKG_INODES", "PKG_FULL"):
@@ -767,7 +781,7 @@ class HostedPackages(unittest.TestCase):
             for cmd in (("upgrade",), ("rollback", "greet")):
                 refused = self.run_pkg("--fault", "journal", *cmd, repo=self.repo3, ok=False)
                 self.assertEqual(refused.returncode, 1)
-                self.assertFalse((self.root / "var/pkg/txn").exists())
+                self.assertFalse(self.pending())
                 self.assertEqual(self.state()[:2], ("2.0", "1.0"))
             self.run_pkg("remove", "greet")
             self.assert_consistent()
@@ -841,7 +855,7 @@ class HostedPackages(unittest.TestCase):
         cut = self.run_pkg("--fault", "flip", "install", "greet", repo=self.repo1, ok=False)
         self.assertEqual(cut.returncode, 99)
         txn = self.root / "var/pkg/txn"
-        txn.write_bytes(txn.read_bytes().replace(b"TXN 2", b"TXN 1"))
+        txn.write_bytes(txn.read_bytes().rstrip(b"\0").replace(b"TXN 2\n+", b"TXN 1\n"))
         generation = self.root / "var/pkg/store/greet/1.0"
         info = generation / "info"
         info.write_bytes(info.read_bytes().replace(b"dir share 0755", b"dir share 1777"))
@@ -1050,7 +1064,7 @@ class HostedPackages(unittest.TestCase):
         for number in ("3", "4", "5"):
             result = self.run_pkg("install", "greet", repo=self.repo1, PKG_FAIL_AT=number, ok=False)
             self.assertIn("recover", result.stderr)
-            self.assertTrue((self.root / "var/pkg/txn").is_file())
+            self.assertTrue(self.pending())
             self.run_pkg("recover")
             self.assert_consistent()
 
@@ -1058,6 +1072,7 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet", repo=self.repo1)
         store = self.root / "var/pkg/store/greet"
         txn = self.root / "var/pkg/txn"
+        txn.unlink()
         txn.symlink_to("gone")
         self.run_pkg("recover", ok=False)
         txn.unlink()
@@ -1069,7 +1084,7 @@ class HostedPackages(unittest.TestCase):
         tool = store / "2.0/files/bin/greet"
         tool.chmod(0o644)
         self.run_pkg("recover", ok=False)
-        self.assertTrue(txn.is_file())
+        self.assertTrue(self.pending())
         tool.chmod(0o755)
         (self.root / "usr/pkg/bin/greet").unlink()
         self.run_pkg("recover")
@@ -1142,7 +1157,7 @@ class HostedPackages(unittest.TestCase):
         refused("install", "other", repo=squatter, message="is exported by greet")
 
     def assert_consistent_after_foreign(self):
-        self.assertFalse((self.root / "var/pkg/txn").exists())
+        self.assertFalse(self.pending())
         self.assertIn("result=ok", self.run_pkg("verify").stdout)
 
     def test_fault_at_every_step_recovers(self):
