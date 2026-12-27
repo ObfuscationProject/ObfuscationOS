@@ -11,6 +11,17 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Publish output by rename only after all requested checks pass. */
+int net_download(
+    const char* url,
+    unsigned family,
+    uint64_t timeout_s,
+    const char* output,
+    const uint8_t* expected,
+    uint64_t limit,
+    int exact
+);
+
 #define NET_STATE_DIR "/run/netd"
 #define NET_STATE_PATH "/run/netd/state"
 #define NET_RESOLV_DYNAMIC "/run/netd/resolv.conf"

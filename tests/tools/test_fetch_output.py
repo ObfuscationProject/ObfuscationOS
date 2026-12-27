@@ -1,0 +1,36 @@
+"""Run the actual fetch client against a scripted byte stream."""
+import hashlib
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[2]
+PEER = [str(ROOT / "tests/packages/http_peer.c"), "-Wl,--wrap=socket,--wrap=connect,--wrap=send,--wrap=recv"]
+URL = "http://192.0.2.1/repo"
+
+
+def response(body):
+    return b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\n\r\n" % len(body) + body
+
+
+class FetchOutput(unittest.TestCase):
+    def test_replace_only_after_verification(self):
+        with tempfile.TemporaryDirectory() as work:
+            base = Path(work)
+            binary = base / "fetch"
+            subprocess.run(["cc", "-std=c11", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
+                            "-I", ROOT / "lib/netproto/include", *sorted((ROOT / "lib/netproto/src").glob("*.c")),
+                            ROOT / "apps/net/net.c", ROOT / "apps/net/download.c", ROOT / "apps/net/fetch.c",
+                            *PEER, "-o", binary], check=True)
+            dest = base / "previous"
+            dest.write_bytes(b"old")
+            for wire, ok in ((response(b"new").replace(b"200", b"404"), False), (response(b"new")[:-1], False),
+                             (response(b"bad"), False), (response(b"new"), True)):
+                (base / "data").write_bytes(wire)
+                result = subprocess.run([binary, "-o", dest, "-s", hashlib.sha256(b"new").hexdigest(), URL + "/data"],
+                                        capture_output=True, env=dict(os.environ, HTTP_PEER=work))
+                self.assertEqual(result.returncode, 0 if ok else 1, result)
+                self.assertEqual(dest.read_bytes(), b"new" if ok else b"old")
+                self.assertEqual(set(base.iterdir()), {dest, binary, base / "data"})
