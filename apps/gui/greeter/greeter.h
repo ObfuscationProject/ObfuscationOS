@@ -18,7 +18,7 @@
 
 #include <time.h>
 
-#define GR_MAX_USERS 16
+#define GR_MAX_USERS 17 /* administrator and up to 16 ordinary users */
 
 enum gr_mode
 {
@@ -71,7 +71,7 @@ typedef struct gr_app
     int caps;
     unsigned session; /* lock: the session to open */
     char users[GR_MAX_USERS][SC_NAME];
-    int user_count, user;
+    int user_count, user, pending_users;
     char lock_user[SC_NAME];
     char name[64]; /* enroll: the typed name */
     gui_secret secret, again;
@@ -89,7 +89,7 @@ int gr_init(gr_app* app, const gui_font_data* fonts, int width, int height, int 
 void gr_free(gr_app* app);
 int gr_resize(gr_app* app, int width, int height); /* another output size: 0 or -1 */
 /* Lock mode for a named session (OK_GREETER_MODE=lock); else sessiond's
- * STATE decides between the first account and login. */
+ * USERS decides between the first account and login. */
 void gr_begin(gr_app* app, int lock, unsigned session, const char* user);
 /* The request to send now: 1 and *call. */
 int gr_take(gr_app* app, gr_call* call);

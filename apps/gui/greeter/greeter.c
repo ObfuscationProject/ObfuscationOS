@@ -60,7 +60,7 @@ void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
         return;
     }
     enter(app, GR_STARTING, GR_NOTHING);
-    ask(app, SC_STATE);
+    ask(app, SC_USERS);
 }
 
 int gr_take(gr_app* app, gr_call* call)
@@ -71,6 +71,11 @@ int gr_take(gr_app* app, gr_call* call)
     }
     memset(call, 0, sizeof(*call));
     call->request = (enum sc_request)app->wanted;
+    if (call->request == SC_USERS)
+    {
+        app->pending_users = 0;
+        app->message = GR_NOTHING; /* A retry is in flight. */
+    }
     if (call->request == SC_ENROLL_LOGIN)
     {
         call->user = app->name;
@@ -99,7 +104,7 @@ static void failed(gr_app* app, enum gr_message message)
         enter(app, app->mode, GR_POWER_FAILED);
         return;
     }
-    if (app->running == SC_STATE || app->running == SC_USERS)
+    if (app->running == SC_USERS)
     {
         /* Shown, and asked again by the next gr_tick. */
         app->message = GR_NO_SERVICE;
@@ -148,40 +153,30 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
     }
     switch (app->running)
     {
-        case SC_STATE:
-            if (reply->kind != SC_STATE_LINE)
-            {
-                break;
-            }
-            app->user_count = 0;
-            if (reply->unconfigured)
-            {
-                enter(app, GR_ENROLL, GR_NOTHING);
-            }
-            else
-            {
-                ask(app, SC_USERS);
-            }
-            break;
         case SC_USERS:
-            if (reply->kind == SC_USER && app->user_count < GR_MAX_USERS)
+            if (reply->kind == SC_USER && app->pending_users >= 0 && app->pending_users < GR_MAX_USERS
+                && (reply->uid == 0) == (app->pending_users == 0))
             {
-                memcpy(app->users[app->user_count++], reply->text, SC_NAME);
+                memcpy(app->users[app->pending_users++], reply->text, SC_NAME);
             }
             else if (reply->kind == SC_END)
             {
+                if (app->pending_users < 0)
+                {
+                    failed(app, GR_NO_SERVICE);
+                    break;
+                }
+                app->user_count = app->pending_users;
                 if (app->user >= app->user_count)
                 {
                     app->user = 0;
                 }
-                if (app->user_count)
-                {
-                    enter(app, GR_LOGIN, GR_NOTHING);
-                }
-                else
-                {
-                    failed(app, GR_NO_SERVICE);
-                }
+                /* Only a complete empty list authorizes the enrollment form. */
+                enter(app, app->user_count ? GR_LOGIN : GR_ENROLL, GR_NOTHING);
+            }
+            else
+            {
+                app->pending_users = -1;
             }
             break;
         case SC_ENROLL_LOGIN:
@@ -261,7 +256,7 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds)
     }
     if (app->mode == GR_STARTING && app->message == GR_NO_SERVICE && app->wanted < 0)
     {
-        ask(app, SC_STATE);
+        ask(app, SC_USERS);
     }
     return changed;
 }

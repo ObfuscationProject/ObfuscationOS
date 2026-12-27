@@ -282,7 +282,14 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
  * test_account_store.py covers the stores and test_native_accounts.py PBKDF2. */
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
-    (void)timeout_ms;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/lock-timeout", base());
+    if (!access(path, F_OK))
+    {
+        usleep(timeout_ms * 1000);
+        errno = ETIMEDOUT;
+        return -1;
+    }
     lock->directory = 1;
     return 0;
 }
@@ -351,6 +358,13 @@ int ok_account_store_close(struct ok_account_store* store)
 int ok_users_store_open(struct ok_users_store* store, const char* administrator)
 {
     (void)administrator;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/bad-users", base());
+    if (!access(path, F_OK))
+    {
+        errno = EIO;
+        return -1;
+    }
     memset(store, 0, sizeof(*store));
     store->users.count = 1;
     strcpy(store->users.entries[0].name, "bob");

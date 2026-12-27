@@ -269,6 +269,20 @@ class SessiondTests(unittest.TestCase):
 
     # Cases
 
+    def test_discovery_distinguishes_contention_and_store_errors(self):
+        self.start()
+        self.greeter()
+        for fault, code in (('lock-timeout', 'lock-timeout'), ('bad-users', 'user-store')):
+            path = self.base / fault
+            path.touch()
+            self.assertEqual(self.ask('USERS', 72), ['OKSESS1 ERROR code=' + code])
+            path.unlink()
+            self.assertRegex(self.output(), rf'event=accounts request=users reason={code} errno=\d+ lock_ms=\d+')
+        self.assertEqual(self.ask('USERS', 72), ['USER uid=0 name=ada', 'USER uid=1000 name=bob', 'END'])
+        (self.base / 'account').unlink()
+        (self.base / 'account').mkdir()
+        self.assertEqual(self.ask('USERS', 72), ['OKSESS1 ERROR code=account-store'])
+
     def test_first_login_derives_once(self):
         self.start(administrator=False)
         self.greeter()

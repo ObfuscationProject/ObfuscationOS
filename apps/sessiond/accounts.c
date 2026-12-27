@@ -3,6 +3,7 @@
 #include "../login/store.h"
 #include "../login/system_users.h"
 #include "../login/users_store.h"
+#include "../seat/seat_transport.h"
 #include "sessiond.h"
 
 #include <errno.h>
@@ -47,42 +48,52 @@ static int open_stores(void)
     return 0;
 }
 
-int ac_state(void)
+int ac_state(int (*report)(void*, uint32_t, const char*), void* context, struct ac_failure* failure)
 {
     struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
-    if (ok_account_lock(&lock, SERVER_LOCK_MS) < 0)
+    uint64_t start, end;
+    int timed = failure && st_clock(&start) == 0;
+    int result = ok_account_lock(&lock, SERVER_LOCK_MS);
+    int saved = errno;
+    if (failure)
     {
+        failure->wait_ms = timed && st_clock(&end) == 0 && end >= start ? end - start : 0;
+        failure->code = saved == ETIMEDOUT ? "lock-timeout" : "account-lock";
+    }
+    if (result < 0)
+    {
+        errno = saved;
         return -1;
     }
-    int result = ok_account_store_open(&store);
-    if (!result)
-    {
-        result = store.account.state != OK_ACCOUNT_UNCONFIGURED;
-    }
-    close_stores();
-    ok_account_unlock(&lock);
-    return result;
-}
 
-int ac_users(void (*report)(void* context, uint32_t uid, const char* name), void* context)
-{
-    struct ok_account_lock lock = OK_ACCOUNT_LOCK_FREE;
-    if (ok_account_lock(&lock, SERVER_LOCK_MS) < 0)
-    {
-        return -1;
-    }
-    int result = open_stores();
+    const char* code = "account-store";
+    result = ok_account_store_open(&store);
     if (!result && store.account.state != OK_ACCOUNT_UNCONFIGURED)
     {
-        report(context, 0, store.account.name);
-        /* A staged addition is not a user yet. */
-        for (uint32_t i = 0; i < users.observed.count; ++i)
+        result = 1;
+    }
+    if (result == 1 && report)
+    {
+        code = "user-store";
+        result = ok_users_store_open(&users, store.account.name);
+        if (!result)
         {
-            report(context, users.observed.entries[i].uid, users.observed.entries[i].name);
+            code = "send";
+            result = report(context, 0, store.account.name);
+            /* A staged addition is not a user yet. */
+            for (uint32_t i = 0; !result && i < users.observed.count; ++i)
+            {
+                result = report(context, users.observed.entries[i].uid, users.observed.entries[i].name);
+            }
+            result = result < 0 ? -1 : 1;
         }
     }
     close_stores();
     ok_account_unlock(&lock);
+    if (failure)
+    {
+        failure->code = code;
+    }
     return result;
 }
 
@@ -213,7 +224,7 @@ static int enroll(const char* name, const unsigned char* secret, size_t size, st
         return AC_NAME;
     }
     /* Refuse early; the check that counts is the one under the lock below. */
-    int state = ac_state();
+    int state = ac_state(0, 0, 0);
     if (state == 1)
     {
         return AC_CONFIGURED;

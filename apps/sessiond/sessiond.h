@@ -28,10 +28,14 @@ struct ac_result
     char name[SS_NAME];
 };
 
-/* 1 when an administrator exists, 0 when none does, -1 with errno. */
-int ac_state(void);
-/* Calls report for the administrator and each ordinary user. */
-int ac_users(void (*report)(void* context, uint32_t uid, const char* name), void* context);
+struct ac_failure
+{
+    const char* code;
+    uint64_t wait_ms;
+};
+
+/* 1 for configured, 0 for empty, -1 with errno. Only the greeter gets names. */
+int ac_state(int (*report)(void* context, uint32_t uid, const char* name), void* context, struct ac_failure* failure);
 /* AUTHENTICATE, UNLOCK (name is the session's account) or enrollment in a child,
  * because PBKDF2 takes seconds on an emulated CPU. The child writes one
  * ac_result into the returned pipe; an end without one is a failure. A denial

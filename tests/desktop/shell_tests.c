@@ -281,17 +281,29 @@ static void test_greeter(const gui_font_data* fonts)
     gr_call call;
     CHECK(gr_init(&app, fonts, 1024, 768, 0) == 0);
     gr_begin(&app, 0, 0, NULL);
-    CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call) && !call.secret && !gr_take(&app, &call));
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call) && !call.secret && !gr_take(&app, &call));
     /* No sessiond yet: said, and asked again with the clock. */
     gr_sent(&app, ECONNREFUSED);
     CHECK(app.message == GR_NO_SERVICE);
     struct tm now = {.tm_hour = 21, .tm_min = 30, .tm_mday = 18, .tm_mon = 11, .tm_wday = 5};
     gr_tick(&app, &now, 0);
-    CHECK(asks(&app, SC_STATE, &call));
+    CHECK(asks(&app, SC_USERS, &call));
     gr_sent(&app, 0);
 
+    reply(&app, "USER uid=0 name=ann");
+    gr_reply(&app, &(struct sc_reply){.kind = SC_CLOSED});
+    CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "OKSESS1 ERROR code=lock-timeout");
+    CHECK(app.mode == GR_STARTING && app.message == GR_NO_SERVICE);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+
     /* The first account. */
-    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    reply(&app, "END");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
     tap(&app, K_ENTER);
     tap(&app, K_ENTER);
@@ -333,8 +345,8 @@ static void test_greeter(const gui_font_data* fonts)
 
     /* An account made elsewhere, on the console: the form gives way to the login. */
     gr_begin(&app, 0, 0, NULL);
-    CHECK(asks(&app, SC_STATE, &call));
-    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "END");
     CHECK(gui_focused(&app.ui) == app.secret_field); /* the name typed before is still there */
     type(&app, "pw");
     tap(&app, K_ENTER);
@@ -343,14 +355,13 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
     gr_sent(&app, 0);
     reply(&app, "OKSESS1 ERROR code=configured");
-    CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_STATE, &call));
+    CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_USERS, &call));
 
     /* Login with several users, a wrong and then a good password. */
     gr_begin(&app, 0, 0, NULL);
-    CHECK(asks(&app, SC_STATE, &call));
-    reply(&app, "OKSESS1 STATE accounts=ready greeter=1 active=0");
     CHECK(asks(&app, SC_USERS, &call));
-    reply(&app, "USER uid=1000 name=ann");
+    reply(&app, "USER uid=0 name=ann");
+    CHECK(app.mode == GR_STARTING && !gr_take(&app, &call));
     reply(&app, "USER uid=1001 name=bob");
     reply(&app, "END");
     CHECK(app.mode == GR_LOGIN && app.user_count == 2 && app.user_list && gui_focused(&app.ui) == app.secret_field);
@@ -391,7 +402,7 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_OPENING && wiped(&app));
     event = parsed("EVENT ended id=4");
     CHECK(gr_event(&app, &event));
-    CHECK(app.mode == GR_STARTING && asks(&app, SC_STATE, &call));
+    CHECK(app.mode == GR_STARTING && asks(&app, SC_USERS, &call));
 
     /* A greeter started as a lock screen; the service going away is not an unlock. */
     gr_begin(&app, 1, 7, "ann");
@@ -455,8 +466,8 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(gr_filled(&app) && !strcmp(state, again));
     /* Every card fits the small output too. */
     gr_begin(&app, 0, 0, NULL);
-    asks(&app, SC_STATE, &call);
-    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    asks(&app, SC_USERS, &call);
+    reply(&app, "END");
     CHECK(app.card_y + app.card_height <= app.height - 44);
     free(pixels);
     gr_free(&app);

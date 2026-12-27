@@ -133,6 +133,14 @@ PROGRAM` does it for a program. The record goes when the leader does.
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.
 `sessionctl` has a subcommand for each request without a secret.
 
+The greeter uses one `USERS` request for both account state and names. The
+administrator is first, followed by published users under the same lock.
+Only an empty list terminated by `END` means unconfigured. A failed inspection
+returns `lock-timeout`, `account-lock`, `account-store` or `user-store`. A failed
+send cannot complete the list. The `accounts` event records the failing step,
+errno and measured lock time in milliseconds. Public `STATE` retains the
+generic `accounts` error and never returns names.
+
 ### Password checks
 
 PBKDF2 with 600000 rounds takes seconds on real hardware and many under

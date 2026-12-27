@@ -34,6 +34,7 @@
  *   OK_SESSIOND event=greeter-exit pid=P status=S next_ms=MS
  *   OK_SESSIOND event=compositor pid=P | event=compositor-lost pid=P | event=compositor-hung pid=P request=NAME
  *   OK_SESSIOND event=authenticate|unlock|enroll|enroll-login result=NAME
+ *   OK_SESSIOND event=accounts request=users|state reason=NAME errno=E lock_ms=N
  *   OK_SESSIOND event=power operation=NAME result=NAME
  */
 #include "../init/native_control_client.h"
@@ -1218,16 +1219,30 @@ static void request_list(struct client* c)
     drop(c);
 }
 
+static void account_error(struct client* c, const struct ac_failure* failure, int listing)
+{
+    int error = errno;
+    struct text_line t;
+    event_begin(&t, "accounts");
+    text_ks(&t, "request", listing ? "users" : "state");
+    text_ks(&t, "reason", failure->code);
+    text_kv(&t, "errno", (uint64_t)error);
+    text_kv(&t, "lock_ms", failure->wait_ms);
+    emit(&t);
+    refuse(c, listing ? failure->code : "accounts");
+}
+
 static void request_state(struct client* c)
 {
     /* The console login may have enrolled meanwhile, so "unconfigured" is
      * looked up each time. */
     if (!accounts_ready)
     {
-        int state = ac_state();
+        struct ac_failure failure;
+        int state = ac_state(0, 0, &failure);
         if (state < 0)
         {
-            refuse(c, "accounts");
+            account_error(c, &failure, 0);
             return;
         }
         accounts_ready = state;
@@ -1244,7 +1259,7 @@ static void request_state(struct client* c)
     drop(c);
 }
 
-static void report_user(void* context, uint32_t uid, const char* name)
+static int report_user(void* context, uint32_t uid, const char* name)
 {
     struct text_line t;
     text_reset(&t);
@@ -1252,7 +1267,7 @@ static void report_user(void* context, uint32_t uid, const char* name)
     text_kv(&t, "uid", uid);
     text_ks(&t, "name", name);
     text_add(&t, "\n");
-    (void)send_line(context, t.bytes, t.size);
+    return send_line(context, t.bytes, t.size);
 }
 
 static void request_power(struct client* c, enum nc_operation operation)
@@ -1332,14 +1347,24 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             request_state(c);
             return;
         case SS_USERS:
-            if (ac_users(report_user, c) < 0)
+        {
+            struct ac_failure failure;
+            int state = ac_state(report_user, c, &failure);
+            if (state < 0)
             {
-                refuse(c, "accounts");
+                account_error(c, &failure, 1);
                 return;
             }
-            (void)send_line(c, "END\n", 4);
+            accounts_ready = state;
+            if (send_line(c, "END\n", 4) < 0)
+            {
+                failure.code = "send";
+                account_error(c, &failure, 1);
+                return;
+            }
             drop(c);
             return;
+        }
         case SS_ENROLL:
             if (accounts_ready)
             {

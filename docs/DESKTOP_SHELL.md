@@ -42,12 +42,16 @@ greeter's own socket, with exclusive keyboard focus.
 
 | Mode | Screen |
 | --- | --- |
-| starting | "waiting for the login service"; asks again every second |
+| starting | "waiting for the login service"; one greeter-only `USERS` snapshot, retry on the next tick after failure |
 | enroll | no account yet: name, password, password again; one `ENROLL_LOGIN` opens the session and both fields are wiped at send |
 | login | the accounts (more than one: a list), the password field |
 | lock | the account that locked the session and its password field |
 | opening | after a success, until the compositor shows the session |
 | power | shutting down or restarting |
+
+The greeter waits for `END` before showing a form. An empty snapshot selects
+enrollment. Otherwise the list starts with the administrator. An interrupted
+reply is discarded and never enables enrollment.
 
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong

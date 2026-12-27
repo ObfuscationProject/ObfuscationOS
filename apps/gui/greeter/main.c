@@ -7,7 +7,7 @@
  *   wlgreeter [--sessiond PATH] [--font-dir DIR]
  *
  * OK_GREETER_MODE=lock with OK_SESSION_ID=N and OK_GREETER_USER=NAME starts
- * as the lock screen of that session; otherwise sessiond's STATE decides
+ * as the lock screen of that session; otherwise sessiond's USERS decides
  * between the first account and login. WATCH events change the mode of a
  * running greeter.
  *
@@ -206,7 +206,7 @@ static void ready(void* user, int fd, short revents)
                 gui_shell_unwatch(g->shell, fd);
                 sc_stop(&g->call);
             }
-            if (reply.kind != SC_OTHER)
+            if (reply.kind != SC_OTHER || g->app.running == SC_USERS)
             {
                 gr_reply(&g->app, &reply);
             }
@@ -214,6 +214,10 @@ static void ready(void* user, int fd, short revents)
             {
                 break;
             }
+        }
+        if (g->call.fd >= 0 && g->call.request == SC_USERS)
+        {
+            return; /* No usable form until END. */
         }
     }
     pump(g);

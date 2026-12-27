@@ -170,7 +170,7 @@ class Sessiond(threading.Thread):
             reply = (f"OKSESS1 STATE accounts={'ready' if self.accounts else 'unconfigured'} greeter=1 "
                      f"active={max(self.sessions, default=0)}")
         elif verb == "USERS":
-            reply = "".join(f"USER uid={1000 + i} name={n}\n" for i, n in enumerate(self.accounts)) + "END"
+            reply = "".join(f"USER uid={1000 + i if i else 0} name={n}\n" for i, n in enumerate(self.accounts)) + "END"
         elif verb in ("ENROLL_LOGIN", "AUTHENTICATE", "UNLOCK"):
             time.sleep(self.delay)
             number = int(fields.get("id", 0))
@@ -420,6 +420,8 @@ def scenario_session(work: Path, args, mode: tuple[int, int], locale: str) -> di
     d.start()
     d.start_greeter()
     s.until("greeter", r"frame=\d+ secret=empty .*mode=enroll ", "the first-account form")
+    if d.requests.count("USERS") != 1 or "STATE" in d.requests:
+        raise AssertionError(f"expected one account snapshot: {d.requests}")
     s.move(20, 300)
     s.type("ann")
     s.tap("ret")
@@ -638,6 +640,8 @@ def scenario_restarts(work: Path, args, mode: tuple[int, int], locale: str) -> d
     s.until("greeter", r"mode=starting message=no-service", "the missing service")
     hidden.rename(path)
     s.until("greeter", r"mode=login message=none .*users=2 ", "the login screen")
+    if d.requests.count("USERS") != 1 or "STATE" in d.requests:
+        raise AssertionError(f"expected one account snapshot: {d.requests}")
     s.type(PASSWORD)
     s.tap("ret")
     s.until("desktop", r"OK_DESKTOP ready .* session=1", "the desktop")

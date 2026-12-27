@@ -84,7 +84,7 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | Request | Peer | Reply |
 | --- | --- | --- |
 | `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
-| `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
+| `USERS` | greeter | `USER uid=U name=NAME` lines, `END` (empty means unconfigured, errors never imply an empty list) |
 | `ENROLL user=NAME secret=HEX` | greeter, only while unconfigured | `OK` |
 | `ENROLL_LOGIN user=NAME secret=HEX` | greeter, only while unconfigured | `CREATED id=N` after both commits and session launch |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
