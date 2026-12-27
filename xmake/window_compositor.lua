@@ -66,6 +66,7 @@ target("window-compositor-fixture-archive")
         assert(toolchain, "the window compositor fixture requires --systoolchain_dir")
         window_compositor_run_python(batchcmds, "package_window_compositor_fixture.py", {
             "--arch", window_compositor_arch, "--mode", window_compositor_mode,
+            "--kernel-sdk", window_compositor_sdk,
             "--window-compositor-build", path.absolute(build), "--window-compositor-manifest-sha256", pin,
             "--objcopy", path.join(toolchain, "bin", window_compositor_spec.triple .. "-objcopy"),
             "--rescue-root", path.join(window_compositor_builddir, "rootfs-rescue"),

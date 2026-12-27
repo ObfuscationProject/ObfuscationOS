@@ -146,7 +146,7 @@ struct Canvas
     int pitch{}; // In pixels.
     Rect clip{};
 
-    [[nodiscard]] std::uint32_t* row(int y) const
+    [[nodiscard]] constexpr std::uint32_t* row(int y) const
     {
         return pixels + static_cast<std::ptrdiff_t>(y) * pitch;
     }
@@ -181,24 +181,24 @@ inline void fill(const Canvas& canvas, std::uint32_t colour, const Rect& area)
 // `source` is the pixel shown at (area.x, area.y); its rows are `pitch` pixels
 // apart. An alpha picture is premultiplied. The pixels are read once each: a
 // program may write them meanwhile.
-inline void draw(const Canvas& canvas, const std::uint32_t* source, int pitch, bool alpha, const Rect& area)
+constexpr void draw(const Canvas& canvas, const std::uint32_t* source, int pitch, bool alpha, const Rect& area)
 {
     const auto part = area.intersection(canvas.clip);
     for (int y = part.y; y < part.y + part.height; ++y)
     {
-        const auto* const from = source + static_cast<std::ptrdiff_t>(y - area.y) * pitch - area.x;
+        const auto* const from = source + static_cast<std::ptrdiff_t>(y - area.y) * pitch;
         auto* const line = canvas.row(y);
         if (!alpha)
         {
             for (int x = part.x; x < part.x + part.width; ++x)
             {
-                line[x] = from[x] & 0xffffff;
+                line[x] = from[x - area.x] & 0xffffff;
             }
             continue;
         }
         for (int x = part.x; x < part.x + part.width; ++x)
         {
-            const std::uint32_t pixel = *const_cast<const volatile std::uint32_t*>(from + x);
+            const std::uint32_t pixel = static_cast<const volatile std::uint32_t*>(from)[x - area.x];
             const std::uint32_t rest = 255 - (pixel >> 24);
             if (rest == 0)
             {
@@ -218,18 +218,24 @@ inline void draw(const Canvas& canvas, const std::uint32_t* source, int pitch, b
 }
 
 // An 8-bit coverage mask in one colour, cut to `area`.
-inline void draw_mask(const Canvas& canvas, std::uint32_t colour, const std::uint8_t* mask, int pitch, const Rect& area)
+constexpr void draw_mask(
+    const Canvas& canvas,
+    std::uint32_t colour,
+    const std::uint8_t* mask,
+    int pitch,
+    const Rect& area
+)
 {
     const auto part = area.intersection(canvas.clip);
     for (int y = part.y; y < part.y + part.height; ++y)
     {
-        const auto* const from = mask + static_cast<std::ptrdiff_t>(y - area.y) * pitch - area.x;
+        const auto* const from = mask + static_cast<std::ptrdiff_t>(y - area.y) * pitch;
         auto* const line = canvas.row(y);
         for (int x = part.x; x < part.x + part.width; ++x)
         {
-            if (from[x])
+            if (from[x - area.x])
             {
-                line[x] = mix(line[x], colour, from[x]);
+                line[x] = mix(line[x], colour, from[x - area.x]);
             }
         }
     }

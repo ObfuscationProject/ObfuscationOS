@@ -6,13 +6,17 @@ from pathlib import Path
 import shutil
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts"), str(ROOT / "tests/tools")]
 import build_compositor as wl  # noqa: E402
 import build_window_compositor as build  # noqa: E402
 import kernel_checkout  # noqa: E402
+import package_window_compositor_fixture as package  # noqa: E402
+import test_kernel_sdk as fixtures  # noqa: E402
 import test_window_compositor as gate  # noqa: E402
 import test_window_compositor_model as model  # noqa: E402
 
@@ -130,6 +134,94 @@ class AdmissionTests(unittest.TestCase):
         del self.manifest["files"][name]
         with self.assertRaises(ValueError):
             self.admit()
+
+    def sdk_fixture(self):
+        fixture = fixtures.KernelSdkTests()
+        fixture.setUp()
+        self.addCleanup(fixture.doCleanups)
+        for name in build.INTERFACES:
+            relative = f"include/ok/uapi/{name}"
+            header = fixture.sdk / relative
+            header.write_text(name)
+            fixture.manifest["files"][relative] = wl.digest(header)
+        fixture.save()
+        return fixture
+
+    def test_build_validates_sdk_before_output(self):
+        fixture = self.sdk_fixture()
+        args = SimpleNamespace(arch="x86_64", mode="debug", musl_build=self.root, toolchain=self.root,
+                               kernel_sdk=fixture.sdk, ppc_clang=None, softfp_build=None, softfp_manifest_sha256=None,
+                               fonts=self.root, fonts_manifest_sha256=None)
+        compiler = self.root / "gcc"
+        toolchain = {"compiler": str(compiler), "tool_sha256": {"gcc": "same"}}
+        musl = {"mode": args.mode, "tool_sha256": toolchain["tool_sha256"]}
+        identity = [fixture.manifest["triple"], fixture.manifest["compiler"]["version"]]
+
+        def check(diagnostic):
+            with patch("ports.fallback_toolchain", return_value=toolchain), \
+                    patch("build_musl_probe.admit_musl_build", return_value=musl), \
+                    patch("subprocess.check_output", side_effect=identity) as query, \
+                    patch("build_desktop.admit_fonts", side_effect=ValueError("reached fonts")), \
+                    self.assertRaisesRegex(ValueError, diagnostic):
+                build.build(args)
+            return query
+
+        query = check("reached fonts")
+        self.assertEqual([c.args[0] for c in query.call_args_list],
+                         [[str(compiler), "-dumpmachine"], [str(compiler), "-dumpfullversion"]])
+        for key, value in (("mode", "release"), ("abi_version", 0)):
+            saved = fixture.manifest[key]
+            fixture.manifest[key] = value
+            fixture.save()
+            check(f"SDK {key} mismatch")
+            fixture.manifest[key] = saved
+        fixture.save()
+        identity[1] = "0.0"
+        check("requires SDK compiler")
+        identity[1] = fixture.manifest["compiler"]["version"]
+        header = "include/ok/uapi/window.h"
+        (fixture.sdk / header).write_text("stale")
+        check("checksum mismatch")
+        del fixture.manifest["files"][header]
+        fixture.save()
+        check("window.h")
+
+    def test_fixture_requires_same_validated_sdk(self):
+        fixture = self.sdk_fixture()
+        rescue = self.root / "rescue"
+        rescue.mkdir()
+        (rescue / "init").write_bytes(b"init")
+        objcopy = self.root / "objcopy"
+        objcopy.write_text('#!/bin/sh\ncp "$2" "$3"\n')
+        objcopy.chmod(0o755)
+        out = self.root / "package"
+
+        def package_build():
+            self.admit()
+            argv = ["package", "--arch", "x86_64", "--mode", "debug", "--kernel-sdk", str(fixture.sdk),
+                    "--window-compositor-build", str(self.root), "--window-compositor-manifest-sha256",
+                    wl.digest(self.root / "manifest.json"), "--objcopy", str(objcopy),
+                    "--rescue-root", str(rescue), "--out", str(out)]
+            with patch.object(sys, "argv", argv):
+                return package.main()
+
+        with self.assertRaisesRegex(ValueError, "different kernel SDK"):
+            package_build()
+        pin = wl.digest(fixture.sdk / "manifest.json")
+        self.manifest["kernel_sdk_manifest_sha256"] = pin
+        self.assertEqual(package_build(), 0)
+        record = json.loads((out / "manifest.json").read_text())
+        self.assertEqual(record["kernel_sdk_manifest_sha256"], pin)
+        self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
+        fixture.manifest["kernel_version"] = "another-build"
+        fixture.save()
+        with self.assertRaisesRegex(ValueError, "different kernel SDK"):
+            package_build()
+        self.manifest["kernel_sdk_manifest_sha256"] = wl.digest(fixture.sdk / "manifest.json")
+        (fixture.sdk / "include/ok/uapi/window.h").write_text("stale")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            package_build()
+        self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
 
     def test_sources_exist(self):
         self.assertIn("apps/window-compositor/main.cpp", build.source_hashes())

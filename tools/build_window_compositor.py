@@ -11,7 +11,7 @@ programs: stage/bin/window-compositor (C++23 with the toolchain's freestanding
 library headers, and FreeType) and window-probe, the guest gate's programs.
 stage/share/fonts/okgui holds the toolkit's fonts from an admitted
 `build_desktop.py fonts` build. The interfaces come from the explicit
---kernel-sdk, whose manifest must name the profile. Nothing is executed;
+--kernel-sdk, validated for the profile and compiler. Nothing is executed;
 manifest.json records inputs, commands and hashes, and `admit` rechecks them.
 """
 from __future__ import annotations
@@ -29,10 +29,11 @@ sys.path.insert(0, str(ROOT / "tools"))
 import build_compositor as wl  # noqa: E402
 import build_desktop  # noqa: E402
 import freetype_sources  # noqa: E402
+import kernel_sdk  # noqa: E402
 
 SCHEMA = 1
 APP = ROOT / "apps/window-compositor"
-SOURCES = [APP / name for name in ("main.cpp", "scene.cpp", "pictures.cpp", "titles.cpp")]
+SOURCES = [APP / name for name in ("main.cpp", "scene.cpp", "pictures.cpp", "title_cache.cpp", "titles.cpp")]
 HEADERS = [APP / name for name in ("canvas.hpp", "cursors.hpp", "pictures.hpp", "scene.hpp", "titles.hpp", "utf8.hpp")]
 PROBE = ROOT / "tests/window_compositor/probe.c"
 THEME = ROOT / "lib/gui/theme.h"
@@ -46,6 +47,7 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 def source_hashes() -> dict[str, str]:
     files = [*SOURCES, *HEADERS, PROBE, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
+             Path(kernel_sdk.__file__).resolve(),
              ROOT / "ports/freetype/port.json"]
     return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}
 
@@ -74,10 +76,10 @@ def build(args) -> int:
                                   Path(toolchain["compiler"]))
         supplements = [str(archive)]
     sdk = args.kernel_sdk.resolve()
-    sdk_manifest = json.loads((sdk / "manifest.json").read_text())
-    if sdk_manifest.get("arch") != args.arch or \
-            not all((sdk / "include/ok/uapi" / name).is_file() for name in INTERFACES):
-        raise ValueError("--kernel-sdk is not an SDK for this profile with the window service UAPI")
+    sdk_manifest = kernel_sdk.validate_sdk(sdk, args.arch, args.mode, Path(toolchain["compiler"]))
+    for name in INTERFACES:
+        if f"include/ok/uapi/{name}" not in sdk_manifest["files"]:
+            raise ValueError(f"kernel SDK lacks a hashed window service interface: {name}")
     build_desktop.admit_fonts(args.fonts, args.fonts_manifest_sha256)
     out = wl.new_output(args.out)
     validate_build_path(out)
@@ -161,9 +163,8 @@ def admit(directory: Path, manifest_sha256: str | None, arch: str, mode: str | N
 
 
 def main() -> int:
-    from kernel_sdk import ARCH_TRIPLES
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--arch", choices=sorted(ARCH_TRIPLES), required=True)
+    parser.add_argument("--arch", choices=sorted(kernel_sdk.ARCH_TRIPLES), required=True)
     parser.add_argument("--mode", choices=("debug", "release"), required=True)
     for name in ("--musl-build", "--toolchain", "--kernel-sdk", "--archives", "--fonts", "--out"):
         parser.add_argument(name, type=Path, required=True)

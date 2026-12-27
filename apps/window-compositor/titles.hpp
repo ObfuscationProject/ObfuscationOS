@@ -14,12 +14,12 @@ public:
     // Returns how many were opened.
     int open_fonts(const char* directory);
 
-    // The window's title as of `serial`, asked of the service only when that
-    // changed. The mask is valid until the window's next title or drop_others().
+    // A failed lookup is tried again in the next scene. The mask stays valid
+    // until the window's next title or drop_others().
     TitleMask get(int windows, std::uint32_t window, std::uint32_t serial, int widest);
 
     // Forgets the titles of windows that the scene does not have.
-    void drop_others(const Scene& scene);
+    void drop_others(std::span<const ok_window_scene_window> scene);
 
 private:
     struct Entry

@@ -4,7 +4,6 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <sys/ioctl.h>
 #include <unistd.h>
 
 #include <ft2build.h>
@@ -184,61 +183,5 @@ TitleMask Titles::draw_title(const char* title, int widest)
     }
     // The rows stay as far apart; what is right of the text is never read.
     return pixels ? TitleMask{pixels, widest, x < widest ? x + 1 : widest, height} : TitleMask{};
-}
-
-TitleMask Titles::get(int windows, std::uint32_t window, std::uint32_t serial, int widest)
-{
-    Entry* free_entry = nullptr;
-    Entry* entry = nullptr;
-    for (auto& each : entries_)
-    {
-        if (each.window == window)
-        {
-            entry = &each;
-            break;
-        }
-        if (!each.window && !free_entry)
-        {
-            free_entry = &each;
-        }
-    }
-    if (entry && entry->serial == serial)
-    {
-        return entry->mask;
-    }
-    entry = entry ? entry : free_entry;
-    if (!entry)
-    {
-        return {};
-    }
-    free(const_cast<std::uint8_t*>(entry->mask.pixels));
-    *entry = {window, serial, {}};
-    ok_window_title record{};
-    record.size = sizeof(record);
-    record.window = window;
-    // A window that is gone by now leaves the next scene.
-    if (ioctl(windows, OK_WINDOW_IOC_GET_TITLE, &record) == 0)
-    {
-        record.title[OK_WINDOW_TEXT_CAPACITY - 1] = '\0';
-        entry->mask = draw_title(record.title, widest);
-    }
-    return entry->mask;
-}
-
-void Titles::drop_others(const Scene& scene)
-{
-    for (auto& entry : entries_)
-    {
-        bool shown = false;
-        for (const auto& item : scene.windows())
-        {
-            shown |= item.window == entry.window;
-        }
-        if (entry.window && !shown)
-        {
-            free(const_cast<std::uint8_t*>(entry.mask.pixels));
-            entry = {};
-        }
-    }
 }
 } // namespace ok::screen

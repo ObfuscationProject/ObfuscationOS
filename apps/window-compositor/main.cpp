@@ -14,6 +14,7 @@
 #include <poll.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include <stdio.h>
@@ -35,6 +36,16 @@ struct Options
 {
     printf("OK_WINDOW_COMPOSITOR fail=%s errno=%d\n", step, errno);
     exit(1);
+}
+
+std::uint64_t milliseconds()
+{
+    timespec now{};
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+    {
+        fail("clock");
+    }
+    return static_cast<std::uint64_t>(now.tv_sec) * 1000 + now.tv_nsec / 1000000;
 }
 
 template <typename Record>
@@ -94,32 +105,56 @@ public:
     // Until the lease is taken away.
     void run()
     {
-        bool changed = true;
+        if (!show_scene())
+        {
+            return;
+        }
         for (;;)
         {
-            if (changed && !presenting_)
+            // SCENE coalesces while we wait. A hangup still ends the lease.
+            pollfd sources[] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
+            if (!presenting_)
             {
-                changed = false;
-                if (!show_scene())
-                {
-                    return;
-                }
+                sources[1].events = POLLIN;
             }
-            pollfd sources[] = {{windows_, POLLIN, 0}, {display_, POLLIN, 0}};
-            if (poll(sources, 2, -1) < 0 && errno != EINTR)
+            const int timeout = presenting_ ? -1 : pictures_.timeout(milliseconds());
+            const int ready = poll(sources, 2, timeout);
+            if (ready < 0)
             {
+                if (errno == EINTR)
+                {
+                    continue;
+                }
                 fail("poll");
             }
-            ok_window_event event{};
-            while (read(windows_, &event, sizeof(event)) == static_cast<ssize_t>(sizeof(event)))
-            {
-                changed |= event.type == OK_WINDOW_EVENT_SCENE;
-            }
-            if (errno != EAGAIN && errno != EINTR)
+            if ((sources[0].revents & POLLIN) && !read_display())
             {
                 return;
             }
-            if (!read_display())
+            if ((sources[0].revents | sources[1].revents) & (POLLERR | POLLHUP | POLLNVAL))
+            {
+                return;
+            }
+            if (presenting_)
+            {
+                continue;
+            }
+            bool changed = ready == 0;
+            if (sources[1].revents & POLLIN)
+            {
+                ok_window_event event{};
+                const auto count = read(windows_, &event, sizeof(event));
+                if (count < 0 && (errno == EAGAIN || errno == EINTR))
+                {
+                    continue;
+                }
+                if (count != static_cast<ssize_t>(sizeof(event)))
+                {
+                    return;
+                }
+                changed = event.type == OK_WINDOW_EVENT_SCENE;
+            }
+            if (changed && !show_scene())
             {
                 return;
             }
@@ -207,9 +242,13 @@ private:
         now.pointer_x = record.pointer_x;
         now.pointer_y = record.pointer_y;
         now.count = record.count;
+        const std::span<const ok_window_scene_window> visible{entries, now.count};
+        pictures_.drop_unused(visible);
+        titles_.drop_others(visible);
+        const auto now_ms = milliseconds();
         for (std::size_t i = 0; i < now.count; ++i)
         {
-            now.items[i] = item_of(entries[i], record.serial);
+            now.items[i] = item_of(entries[i], now_ms);
         }
         Damage damage(canvas_.clip);
         if (presents_)
@@ -221,8 +260,6 @@ private:
             damage.add_everything();
         }
         compose(now, canvas_, damage);
-        pictures_.drop_unused(now, record.serial);
-        titles_.drop_others(now);
         // Also when nothing changed: the programs draw as fast as frames are told.
         ok_display_present present{};
         present.handle = handle_;
@@ -246,7 +283,7 @@ private:
         return true;
     }
 
-    Item item_of(const ok_window_scene_window& window, std::uint32_t scene)
+    Item item_of(const ok_window_scene_window& window, std::uint64_t now_ms)
     {
         Item item{};
         item.window = window.window;
@@ -255,7 +292,7 @@ private:
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
         item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
         item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;
-        item.pixels = pictures_.get(windows_, window, scene);
+        item.pixels = pictures_.get(windows_, window, now_ms);
         item.pitch = static_cast<int>(window.pitch / 4);
         if (item.framed)
         {

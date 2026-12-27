@@ -94,6 +94,21 @@ Item window(std::uint32_t number, int x, int y, const Picture& picture)
     return item;
 }
 
+// Clang diagnoses the temporary pointer before the first row in a constant expression.
+static_assert(
+    []
+    {
+        std::uint32_t row[8]{};
+        constexpr std::uint32_t pixels[]{1, 2, 3};
+        constexpr std::uint8_t mask[]{0, 255, 0};
+        const Canvas canvas{row, 8, {5, 0, 2, 1}};
+        constexpr Rect area{4, 0, 3, 1};
+        draw(canvas, pixels, 3, false, area);
+        draw_mask(canvas, 7, mask, 3, area);
+        return row[4] == 0 && row[5] == 7 && row[6] == 3;
+    }()
+);
+
 void damage_rectangles()
 {
     Damage damage(screen);
@@ -219,6 +234,27 @@ void what_is_drawn()
     }
 }
 
+void missing_picture()
+{
+    Picture red(200, 100, 0xffcc0000);
+    auto scene = std::make_unique<Scene>();
+    scene->items[0] = window(1, 50, 60, red);
+    scene->items[0].pixels = nullptr;
+    scene->count = 1;
+    scene->pointer_x = 75;
+    scene->pointer_y = 85;
+    Frame partly, whole;
+    partly.draw_all(*scene);
+    auto before = std::make_unique<Scene>(*scene);
+    scene->pointer_x += 50;
+    Damage damage(screen);
+    difference(*before, *scene, damage);
+    compose(*scene, partly.canvas(), damage);
+    whole.draw_all(*scene);
+    CHECK(partly.at(75, 85) == OK_THEME_INK);
+    CHECK(partly.memory == whole.memory);
+}
+
 void titles_decode()
 {
     const auto decode = [](const char* text)
@@ -313,6 +349,10 @@ void random_changes(unsigned seed)
                 auto item = window(++number, below(360) - 40, below(280) - 40, *picture);
                 item.alpha = alpha;
                 item.framed = below(4) != 0;
+                if (below(5) == 0)
+                {
+                    item.pixels = nullptr;
+                }
                 now->items[now->count++] = item;
             }
             else if (what == 2 && now->count)
@@ -354,7 +394,7 @@ void random_changes(unsigned seed)
             {
                 // The program draws a part anew.
                 auto& item = now->items[any()];
-                if (item.damage_count < item.damage.size())
+                if (item.pixels && item.damage_count < item.damage.size())
                 {
                     Rect part{below(item.content.width), below(item.content.height), 0, 0};
                     part.width = 1 + below(item.content.width - part.x);
@@ -394,8 +434,12 @@ void random_changes(unsigned seed)
 }
 } // namespace
 
+void service_tests();
+
 int main()
 {
+    service_tests();
+    missing_picture();
     damage_rectangles();
     what_is_drawn();
     titles_decode();

@@ -146,7 +146,7 @@ void draw_window(const Canvas& canvas, const Item& item)
         fill_round(canvas, OK_THEME_SHADOW, under, OK_THEME_RADIUS_WINDOW, false);
     }
     // Under a picture that covers it, a frame shows only around it.
-    if (item.framed && (item.alpha || !item.content.contains(canvas.clip)))
+    if (item.framed && (!item.pixels || item.alpha || !item.content.contains(canvas.clip)))
     {
         draw_frame(canvas, item);
     }
@@ -237,7 +237,9 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
             damage.add(extent(item));
             continue;
         }
-        if (item.framed && (old->focused != item.focused || old->title_serial != item.title_serial))
+        if (item.framed
+            && (old->focused != item.focused || old->title_serial != item.title_serial
+                || !old->title.pixels != !item.title.pixels))
         {
             const auto frame = outline(item);
             damage.add({frame.x, frame.y, frame.width, OK_THEME_TITLE_HEIGHT});

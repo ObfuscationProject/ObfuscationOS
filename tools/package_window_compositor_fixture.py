@@ -17,12 +17,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 from build_compositor import digest  # noqa: E402
 from build_window_compositor import admit  # noqa: E402
+import kernel_sdk  # noqa: E402
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--arch", required=True)
     parser.add_argument("--mode", required=True)
+    parser.add_argument("--kernel-sdk", type=Path, required=True)
     parser.add_argument("--window-compositor-build", type=Path, required=True)
     parser.add_argument("--window-compositor-manifest-sha256", required=True)
     parser.add_argument("--objcopy", type=Path, required=True)
@@ -30,6 +32,10 @@ def main() -> int:
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     build = admit(args.window_compositor_build, args.window_compositor_manifest_sha256, args.arch, args.mode)
+    kernel_sdk.validate_sdk(args.kernel_sdk, args.arch, args.mode)
+    sdk_digest = digest(args.kernel_sdk / "manifest.json")
+    if build.get("kernel_sdk_manifest_sha256") != sdk_digest:
+        raise ValueError("window compositor was built with a different kernel SDK manifest")
     if not args.objcopy.is_file():
         raise SystemExit(f"missing objcopy: {args.objcopy}")
     if not (args.rescue_root / "init").is_file():
@@ -59,6 +65,7 @@ def main() -> int:
     subprocess.run([sys.executable, "-B", str(ROOT / "tools/mkarchive.py"), "--root", str(root), "--out", str(archive)],
                    check=True)
     manifest = {"schema": 1, "fixture": "window-compositor", "architecture": args.arch, "mode": args.mode,
+                "kernel_sdk_manifest_sha256": sdk_digest,
                 "window_compositor_manifest_sha256": args.window_compositor_manifest_sha256,
                 "admitted_files": build["files"], "staged": staged, "objcopy_sha256": digest(args.objcopy),
                 "archive_sha256": digest(archive)}

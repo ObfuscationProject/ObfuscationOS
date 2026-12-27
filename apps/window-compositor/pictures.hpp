@@ -1,6 +1,4 @@
-// The programs' pictures, mapped read only from /dev/windows. A program draws
-// into two or three in turn, so a mapping is kept for the next time; a picture's
-// number names no other one as long as it is mapped.
+// The current scene's pictures, mapped read only from /dev/windows.
 #pragma once
 
 #include "scene.hpp"
@@ -10,26 +8,30 @@ namespace ok::screen
 class Pictures
 {
 public:
-    // Null when it cannot be mapped even after giving up every mapping that
-    // this scene does not use: its window then shows an empty frame.
-    const std::uint32_t* get(int windows, const ok_window_scene_window& window, std::uint32_t scene);
+    // Release old mappings before competing for slots in the new scene.
+    void drop_unused(std::span<const ok_window_scene_window> scene);
 
-    // Gives up what the scene's windows will not need again.
-    void drop_unused(const Scene& now, std::uint32_t scene);
+    // A missing picture leaves an empty frame until its next attempt.
+    const std::uint32_t* get(int windows, const ok_window_scene_window& window, std::uint64_t now_ms);
+
+    // Milliseconds to the next attempt, or -1 for an indefinite poll.
+    [[nodiscard]] int timeout(std::uint64_t now_ms) const;
 
 private:
     struct Entry
     {
         std::uint32_t window{};
         std::uint32_t picture{};
-        int width{};
-        int height{};
         std::uint64_t length{};
         const std::uint32_t* pixels{};
-        std::uint32_t used{}; // The newest scene with it.
-    };
+        std::uint64_t retry_ms{};
+        int delay_ms{};
 
-    static void drop(Entry& entry);
+        [[nodiscard]] bool matches(const ok_window_scene_window& item) const
+        {
+            return window == item.window && picture == item.picture;
+        }
+    };
 
     std::array<Entry, OK_WINDOW_MAX_DESKTOP_WINDOWS> entries_{};
 };

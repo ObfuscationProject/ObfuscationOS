@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Build and run the window compositor's drawing model (tests/window_compositor/scene_tests.cpp)
+"""Build and run the window compositor's drawing and service models
 with the host compiler. scope=model: no kernel, no guest.
 
   test_window_compositor_model.py --include DIR [--cxx CXX] [--sanitize]
 
 --include is the include directory of a Kernel SDK or of a kernel checkout; the
-model takes ok/uapi/window.h from it.
+models take the window, display and input UAPI headers from it.
 """
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCES = ("tests/window_compositor/scene_tests.cpp", "apps/window-compositor/scene.cpp")
+SOURCES = ("tests/window_compositor/scene_tests.cpp", "tests/window_compositor/service_tests.cpp",
+           "apps/window-compositor/scene.cpp")
 MARKER = re.compile(r"^WINDOW_COMPOSITOR_MODEL_PASS checks=\d+ guest=0$", re.M)
 
 
