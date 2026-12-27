@@ -1012,16 +1012,13 @@ static void compositor_line(const struct cp_message* m)
             {
                 finish_start("display");
             }
+            if (m->kind == CP_STATUS_REPLY && m->active && m->ready)
+            {
+                mapped(m->active);
+            }
             if (s && login.phase == LAUNCH_CHECKING)
             {
-                if (m->kind == CP_STATUS_REPLY && m->active == id && m->ready)
-                {
-                    mapped(id);
-                }
-                else
-                {
-                    end_session(s, "first-map-timeout");
-                }
+                end_session(s, "first-map-timeout");
             }
             /* A session this sessiond does not know: its processes are gone with
              * the guard of the one before; close what is left of it. */

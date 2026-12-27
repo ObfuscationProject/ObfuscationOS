@@ -26,7 +26,8 @@ static void check_launch(const char* scenario)
     int lost = !strcmp(scenario, "lost");
     int unmapped = !strcmp(scenario, "unmapped");
     int timeout = unmapped || !strcmp(scenario, "mapped");
-    int success = !strcmp(scenario, "success") || timeout;
+    int replay = !strcmp(scenario, "replay");
+    int success = !strcmp(scenario, "success") || timeout || replay;
     int client[2], compositor[2], records[2];
     extern int host_pipe_transport;
     host_pipe_transport = 1;
@@ -94,7 +95,15 @@ static void check_launch(const char* scenario)
         assert(!strcmp(reply, "OKSESS1 CREATED id=1\n"));
         struct ss_session* s = ss_find_graphical(&table);
         assert(s && s->id == 1);
-        if (timeout)
+        if (replay)
+        {
+            assert(login.phase == LAUNCH_RUNNING);
+            assert(!control_send(CP_STATUS, 0, 0));
+            compositor_line(&(struct cp_message){.kind = CP_STATUS_REPLY, .active = s->id, .ready = 1});
+            assert(login.phase == LAUNCH_SHOWING && !login.deadline);
+            compositor_line(&(struct cp_message){.kind = CP_READY, .id = s->id});
+        }
+        else if (timeout)
         {
             uint32_t id;
             now = login.deadline;

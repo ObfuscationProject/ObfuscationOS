@@ -215,7 +215,9 @@ in the child after use; no record or error contains one.
    when the session's first surface is shown (`EVENT ready`). After 30 s
    without that event, sessiond keeps the greeter while checking `STATUS`.
    If the active session is still unmapped, or confirmation times out,
-   sessiond ends the session and restores the login greeter.
+   sessiond ends the session and restores the login greeter. Every
+   reconnect also restores a missed first map from the active ID and
+   `ready` bit in `STATUS`. A duplicate event has no effect.
 4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.
