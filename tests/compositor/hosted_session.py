@@ -246,9 +246,28 @@ def expect(got, wanted, what: str) -> None:
         raise AssertionError(f"{what}: {got!r}, expected {wanted!r}")
 
 
+def check_idle_timers(pid: int) -> None:
+    # The initial vblank disarms the present watchdog.
+    info = Path(f"/proc/{pid}/fdinfo")
+    if not info.is_dir():
+        return
+    for _ in range(50):
+        try:
+            timers = [line for fd in info.iterdir() for line in fd.read_text().splitlines()
+                      if line.startswith("it_value:")]
+        except FileNotFoundError:  # a descriptor closed during the scan
+            timers = []
+        if timers and all(line.endswith("(0, 0)") for line in timers):
+            return
+        time.sleep(0.01)
+    raise AssertionError(f"timer still armed without a user session: {timers}")
+
+
 def scenario_sessions(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
     peer = Hosted(work, bin_dir, xkb_root)
     try:
+        peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0")
+        check_idle_timers(peer.process.pid)
         result = run_scenario(peer)
         result["late_vblank"] = lock_waits_for_the_vblank(peer)
         code = peer.finish()

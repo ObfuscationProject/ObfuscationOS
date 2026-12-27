@@ -428,6 +428,11 @@ void comp_session_update_shown(struct comp_server* server)
     server->seat.buttons_down = 0;
     server->shown = next;
     server->last_input_ms = comp_now_ms();
+    if (server->idle_timer)
+    {
+        int delay = next && next == server->active ? (int)server->idle_period_ms : 0;
+        wl_event_source_timer_update(server->idle_timer, delay);
+    }
     comp_damage_all(server);
     comp_log("OK_COMPOSITOR shown=%s id=%u\n", next ? kind_name(next) : "none", next ? next->id : 0);
     comp_focus_update(server);
@@ -450,15 +455,15 @@ static int idle_tick(void* data)
 {
     struct comp_server* server = data;
     uint32_t period = server->idle_period_ms, idle = comp_now_ms() - server->last_input_ms;
-    if (server->shown && server->shown == server->active && idle >= period)
+    if (!server->shown || server->shown != server->active)
+    {
+        return 0;
+    }
+    if (idle >= period)
     {
         comp_control_idle(server, idle / period * (period / 1000u));
-        wl_event_source_timer_update(server->idle_timer, (int)(period - idle % period));
     }
-    else
-    {
-        wl_event_source_timer_update(server->idle_timer, (int)(idle < period ? period - idle : period));
-    }
+    wl_event_source_timer_update(server->idle_timer, (int)(period - idle % period));
     return 0;
 }
 
@@ -478,7 +483,6 @@ int comp_session_init(struct comp_server* server)
     {
         return -1;
     }
-    wl_event_source_timer_update(server->idle_timer, (int)server->idle_period_ms);
     return 0;
 }
 

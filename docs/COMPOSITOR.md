@@ -84,7 +84,9 @@ It never traces keys typed into the greeter.
   and while it is unlocked, the greeter otherwise. Composition, hit testing,
   focus, input and frame callbacks look at the shown session only, so a
   locked session cannot be drawn or typed into by a forgotten check. A client
-  gets the release of a key only if it got the press.
+  gets the release of a key only if it got the press. The idle timer runs
+  only while the active user session is shown. Showing it again starts a
+  fresh idle period.
 - `control.c`: OKCOMP1. `LOCK` hides the session and answers when a frame
   composed afterwards was presented (never for one already on its way, and
   not for a lost vblank); without the lease it answers at once. Losing the

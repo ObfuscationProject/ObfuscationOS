@@ -1,5 +1,7 @@
 #include "seat_broker.h"
 
+#include "../lib/poll_deadline.h"
+
 #include <errno.h>
 
 #include <string.h>
@@ -179,14 +181,13 @@ int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t gen
 
 int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now, struct sb_actions* actions)
 {
-    (void)now;
     if (slot < 0 || slot >= SB_CLIENTS)
     {
         errno = EINVAL;
         return -1;
     }
     struct sb_client* client = &broker->clients[slot];
-    if (client->state != SB_DISABLING || client->grant != grant)
+    if (client->state != SB_DISABLING || client->grant != grant || now >= client->deadline)
     {
         errno = ESTALE;
         return -1;
@@ -300,6 +301,25 @@ int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions
         disable(broker, broker->active, now, actions);
     }
     return 0;
+}
+
+int sb_timeout(const struct sb_broker* broker, uint64_t now)
+{
+    int timeout = -1;
+    for (int slot = 0; slot < SB_CLIENTS; ++slot)
+    {
+        const struct sb_client* client = &broker->clients[slot];
+        if (client->state == SB_DISABLING || client->state == SB_KILLING)
+        {
+            timeout = poll_until(timeout, now, client->deadline);
+            /* Only a dying holder needs a kill(pid, 0) probe. */
+            if (client->state == SB_KILLING && timeout > 50)
+            {
+                timeout = 50;
+            }
+        }
+    }
+    return timeout;
 }
 
 void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)

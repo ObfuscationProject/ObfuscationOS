@@ -17,6 +17,7 @@
  *   OK_SEATD acquired id=N grant=G generation=L | acquire_failed id=N grant=G errno=E
  *   OK_SEATD control=STATUS|SWITCH|REVOKE pid=P uid=U result=ok|CODE
  */
+#include "../lib/server_wait.h"
 #include "../login/system_users.h"
 #include "../seat/seat_broker.h"
 #include "../seat/seat_text.h"
@@ -34,8 +35,7 @@ enum
 {
     CONNECTIONS = SB_CLIENTS + 2,
     OUTPUT = 1024,
-    CONTROL_MS = 1000,
-    TICK_MS = 50
+    CONTROL_MS = 1000
 };
 
 struct connection
@@ -105,6 +105,10 @@ static struct connection* for_slot(int slot)
 
 static int queue_text(struct connection* c, const char* text, size_t size)
 {
+    if (c->closing)
+    {
+        return -1;
+    }
     if (c->queued + size > OUTPUT)
     {
         /* A client that does not read its events loses the connection. */
@@ -165,6 +169,11 @@ static void apply(struct sb_actions* actions)
                 text_add(&t, "\n");
                 text_emit(1, &t);
             }
+        }
+        else if (c && broker.clients[a->slot].state == SB_FREE)
+        {
+            /* An inherited socket can outlive the killed holder. */
+            reset(c);
         }
     }
     actions->count = 0;
@@ -361,52 +370,81 @@ static void drop(struct connection* c, uint64_t now)
     }
 }
 
-static void service_input(struct connection* c, uint64_t now)
+static int check_deadlines(uint64_t* now)
 {
+    if (st_clock(now) < 0)
+    {
+        return -1;
+    }
+    struct sb_actions actions = {0};
+    sb_tick(&broker, *now, &actions);
+    apply(&actions);
+    return 0;
+}
+
+static int service_input(struct connection* c, uint64_t* now, int terminal)
+{
+    if (terminal)
+    {
+        /* A departing holder must not be enabled again on release. */
+        broker.clients[c->slot].connected = 0;
+        c->queued = c->sent = 0;
+    }
+    /* One receive per pass lets other clients and deadlines run. */
+    ssize_t count = st_receive(c->fd, c->input + c->used, sizeof(c->input) - c->used);
+    int error = errno;
+    if (check_deadlines(now) < 0)
+    {
+        return -1;
+    }
+    if (c->fd < 0)
+    {
+        return 0;
+    }
+    if ((c->deadline && *now >= c->deadline) || !count
+        || (count < 0 && error != EINTR && (terminal || error != EAGAIN)))
+    {
+        drop(c, *now);
+        return 0;
+    }
+    if (count < 0)
+    {
+        return 0;
+    }
+    c->used += (size_t)count;
     for (;;)
     {
-        ssize_t count = st_receive(c->fd, c->input + c->used, sizeof(c->input) - c->used);
-        if (count > 0)
+        int length = sp_line(c->input, c->used);
+        if (length < 0)
         {
-            c->used += (size_t)count;
+            drop(c, *now);
+            return 0;
         }
-        else if (count == 0 || (errno != EAGAIN && errno != EINTR))
+        if (!length)
         {
-            drop(c, now);
-            return;
+            break;
         }
-        for (;;)
+        struct sp_message m;
+        int parsed = sp_parse(c->input, (size_t)length, &m);
+        memmove(c->input, c->input + length, c->used - (size_t)length);
+        c->used -= (size_t)length;
+        if (parsed < 0)
         {
-            int length = sp_line(c->input, c->used);
-            if (length < 0)
-            {
-                drop(c, now);
-                return;
-            }
-            if (!length)
-            {
-                break;
-            }
-            struct sp_message m;
-            int parsed = sp_parse(c->input, (size_t)length, &m);
-            memmove(c->input, c->input + length, c->used - (size_t)length);
-            c->used -= (size_t)length;
-            if (parsed < 0)
-            {
-                drop(c, now);
-                return;
-            }
-            handle(c, &m, now);
-            if (c->fd < 0)
-            {
-                return;
-            }
+            drop(c, *now);
+            return 0;
         }
-        if (count <= 0 || c->used == sizeof(c->input))
+        handle(c, &m, *now);
+        if (c->fd < 0 || c->closing)
         {
-            return;
+            break;
         }
     }
+    /* A final DISABLED may span more than one receive. */
+    if (terminal && c->fd >= 0 && (c->closing || broker.clients[c->slot].state != SB_DISABLING))
+    {
+        drop(c, *now);
+    }
+    return 0;
 }
 
 static void service_output(struct connection* c, uint64_t now)
@@ -433,7 +471,7 @@ static void service_output(struct connection* c, uint64_t now)
     }
 }
 
-static void accept_one(int listener, uint64_t now)
+static void accept_one(int listener)
 {
     int fd = ok_accept4(listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
     if (fd < 0)
@@ -449,7 +487,8 @@ static void accept_one(int listener, uint64_t now)
         }
         reset(c);
         c->fd = fd;
-        if (st_peer(fd, &c->peer) < 0)
+        uint64_t now;
+        if (st_clock(&now) < 0 || st_peer(fd, &c->peer) < 0)
         {
             reset(c);
             return;
@@ -458,6 +497,20 @@ static void accept_one(int listener, uint64_t now)
         return;
     }
     close(fd); /* full: the client sees EOF */
+}
+
+static int wait_timeout(uint64_t now)
+{
+    int timeout = sb_timeout(&broker, now);
+    for (int i = 0; i < CONNECTIONS; ++i)
+    {
+        const struct connection* c = &connections[i];
+        if (c->fd >= 0 && c->deadline)
+        {
+            timeout = poll_until(timeout, now, c->deadline);
+        }
+    }
+    return timeout;
 }
 
 int main(int argc, char** argv, char** environment)
@@ -503,27 +556,53 @@ int main(int argc, char** argv, char** environment)
     text_emit(1, &t);
     for (;;)
     {
-        struct pollfd wait[1 + CONNECTIONS];
-        wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
-        for (int i = 0; i < CONNECTIONS; ++i)
-        {
-            struct connection* c = &connections[i];
-            wait[1 + i] = (struct pollfd){.fd = c->fd, .events = (short)(POLLIN | (c->queued ? POLLOUT : 0))};
-        }
-        if (poll(wait, 1 + CONNECTIONS, TICK_MS) < 0 && errno != EINTR)
-        {
-            perror("seatd: poll");
-            return 1;
-        }
         uint64_t now;
         if (st_clock(&now) < 0)
         {
             perror("seatd: clock");
             return 1;
         }
-        if (wait[0].revents & POLLIN)
+        /* Dropping a holder may queue an event for an earlier slot. */
+        for (int i = 0; i < CONNECTIONS;)
         {
-            accept_one(listener, now);
+            struct connection* c = &connections[i];
+            if (c->fd >= 0 && c->closing && !c->queued)
+            {
+                drop(c, now);
+                i = 0;
+                continue;
+            }
+            ++i;
+        }
+        struct pollfd wait[1 + CONNECTIONS];
+        wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
+        for (int i = 0; i < CONNECTIONS; ++i)
+        {
+            struct connection* c = &connections[i];
+            wait[1 + i] =
+                (struct pollfd){.fd = c->fd, .events = (short)((c->closing ? 0 : POLLIN) | (c->queued ? POLLOUT : 0))};
+        }
+        if (poll(wait, 1 + CONNECTIONS, wait_timeout(now)) < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            if ((errno != ENOMEM && errno != EAGAIN) || st_clock(&now) < 0 || server_backoff(wait_timeout(now)) < 0)
+            {
+                perror("seatd: poll");
+                return 1;
+            }
+            /* Probe nonblocking sockets even under sustained pressure. */
+            for (int i = 0; i <= CONNECTIONS; ++i)
+            {
+                wait[i].revents = wait[i].events;
+            }
+        }
+        if (check_deadlines(&now) < 0)
+        {
+            perror("seatd: clock");
+            return 1;
         }
         for (int i = 0; i < CONNECTIONS; ++i)
         {
@@ -532,26 +611,34 @@ int main(int argc, char** argv, char** environment)
             {
                 continue;
             }
-            if (wait[1 + i].revents & (POLLIN | POLLHUP | POLLERR))
+            short events = wait[1 + i].revents;
+            int terminal = events & (POLLERR | POLLHUP);
+            if ((events & POLLNVAL) || (c->deadline && now >= c->deadline)
+                || (terminal && (c->slot < 0 || c->closing || !(events & POLLIN))))
             {
-                service_input(c, now);
+                drop(c, now);
+                continue;
+            }
+            if (!c->closing && (events & POLLIN) && service_input(c, &now, terminal) < 0)
+            {
+                perror("seatd: clock");
+                return 1;
             }
             if (c->fd >= 0 && c->queued)
             {
                 service_output(c, now);
             }
-            if (c->fd >= 0 && c->slot < 0 && c->deadline && now >= c->deadline)
-            {
-                drop(c, now);
-            }
         }
-        struct sb_actions actions = {0};
-        sb_tick(&broker, now, &actions);
-        apply(&actions);
+        /* Consume old events before accept can reuse a retired descriptor. */
+        if (wait[0].revents & POLLIN)
+        {
+            accept_one(listener);
+        }
         for (int slot = 0; slot < SB_CLIENTS; ++slot)
         {
             if (broker.clients[slot].state == SB_KILLING && !alive(broker.clients[slot].pid))
             {
+                struct sb_actions actions = {0};
                 sb_gone(&broker, slot, now, &actions);
                 apply(&actions);
             }

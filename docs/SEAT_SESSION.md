@@ -85,10 +85,28 @@ it retries a display still retiring from a previous lease. On `EAGAIN` the
 tools wait 25, 50, 100, 200 and 400 ms before successive attempts, leaving
 time for the seatd reply. Only a successful present can supply a vblank.
 
+The broker waits for socket traffic or the next registration or disable
+deadline. It checks the clock after waking and again after each receive.
+Expiry wins over OPEN or DISABLED even if only the final byte arrives at
+the deadline. Each connection gets one receive per pass. When a socket
+reports both input and a terminal error, the broker reads a buffered
+DISABLED before disconnecting. A departing client cannot register or
+regain the seat during handover. A terminal error with no input closes
+the connection immediately. On poll `ENOMEM` or `EAGAIN`, the broker sleeps for
+up to 50 ms, capped by the remaining time to the next deadline, then
+tries nonblocking I/O.
+Only a holder already sent SIGKILL needs a liveness check every
+50 ms, up to its exit deadline. Before waiting, the broker drops closing
+connections with no pending output. This includes invalid first requests
+and clients whose output queue overflowed. A queued control reply drains
+before the connection closes.
+
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
 still succeeds. After 3 s seatd hands the seat on anyway and logs
 `exit-unconfirmed`; the kernel already ended the lease at exit, so the next
-ACQUIRE succeeds (and would report EBUSY if it had not).
+ACQUIRE succeeds (and would report EBUSY if it had not). Whether the broker
+observes exit or reaches the exit deadline, it closes any inherited connection
+before reusing the registration slot.
 
 ## sessiond
 

@@ -115,6 +115,7 @@ static void handover(void)
     assert(sb_acquired(&b, one, g1 + 1, 5, 0) < 0 && errno == ESTALE); /* stale grant */
     int two = sb_open(&b, 200, 1001, 1001, 1, &a);
     assert(two >= 0 && a.count == 0 && b.clients[two].state == SB_IDLE);
+    assert(sb_timeout(&b, 1) == -1);
     /* Switch: DISABLE the holder, nothing enabled before it acknowledged. */
     assert(sb_switch(&b, b.clients[two].id, 10, &a, &error) == 0);
     assert(has(&a, SB_SEND_DISABLE, one) && !has(&a, SB_SEND_ENABLE, two));
@@ -131,8 +132,12 @@ static void handover(void)
     /* Unresponsive holder: killed at the deadline, seat handed on only once it is gone. */
     assert(sb_switch(&b, b.clients[one].id, 100, &a, &error) == 0 && has(&a, SB_SEND_DISABLE, two));
     a.count = 0;
+    assert(sb_timeout(&b, 100) == SB_DISABLE_MS);
+    assert(sb_timeout(&b, 100 + SB_DISABLE_MS - 1) == 1);
+    assert(sb_timeout(&b, 100 + SB_DISABLE_MS) == 0);
     sb_tick(&b, 100 + SB_DISABLE_MS - 1, &a);
     assert(a.count == 0);
+    assert(sb_disabled(&b, two, g2, 100 + SB_DISABLE_MS, &a) < 0 && errno == ESTALE && !a.count);
     sb_tick(&b, 100 + SB_DISABLE_MS, &a);
     assert(has(&a, SB_KILL, two) && a.items[0].pid == 200 && b.clients[two].state == SB_KILLING && b.forced == 1);
     assert(!has(&a, SB_SEND_ENABLE, one));
@@ -140,7 +145,9 @@ static void handover(void)
     /* Its socket closes as it dies: still no ENABLE until it is gone. */
     sb_closed(&b, two, 1, 2200, &a);
     assert(a.count == 0 && b.clients[two].state == SB_KILLING);
+    assert(sb_timeout(&b, 2200) == 50 && sb_timeout(&b, 100 + SB_DISABLE_MS + SB_EXIT_MS - 1) == 1);
     sb_gone(&b, two, 2300, &a);
+    assert(sb_timeout(&b, 2300) == -1);
     assert(has(&a, SB_SEND_ENABLE, one) && b.active == one && b.clients[two].state == SB_FREE);
     a.count = 0;
     /* REVOKE leaves the seat free, and no auto-enable until a SWITCH. */

@@ -112,6 +112,7 @@ int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_act
 /* Control: take the seat from the active client and keep it free. */
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error);
 /* Deadlines. */
+int sb_timeout(const struct sb_broker* broker, uint64_t now);
 void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
 
 const char* sb_state_name(enum sb_state state);

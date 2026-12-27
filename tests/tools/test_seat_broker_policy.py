@@ -9,6 +9,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class SeatBrokerTests(unittest.TestCase):
+    def test_closing_connections(self):
+        sdk = Path(os.environ['OK_TEST_KERNEL_SDK']).resolve()
+        with tempfile.TemporaryDirectory(prefix='ok-seatd-') as temporary:
+            binary = Path(temporary) / 'seatd'
+            subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
+                            '-fsanitize=address,undefined', '-fno-omit-frame-pointer', '-fno-pie', '-no-pie',
+                            '-I', str(ROOT / 'lib/okcrt/include'), '-I', str(sdk / 'include'),
+                            str(ROOT / 'tests/seatd_tests.c'), str(ROOT / 'apps/seat/seat_broker.c'),
+                            str(ROOT / 'apps/seat/seat_protocol.c'), '-o', str(binary)], check=True)
+            subprocess.run([str(binary)], check=True, env=dict(os.environ, ASAN_OPTIONS='detect_leaks=0'),
+                           capture_output=True, timeout=10)
+
     def test_policy_and_protocol(self):
         with tempfile.TemporaryDirectory(prefix='ok-seat-broker-') as temporary:
             binary = Path(temporary) / 'seat-broker'
