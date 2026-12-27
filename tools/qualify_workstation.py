@@ -15,7 +15,7 @@ parser.add_argument('--toolchain-root', type=Path)
 parser.add_argument('--out', type=Path, required=True)
 parser.add_argument('--arches', default='x86_64,i386,mips,aarch64,arm32,rv64,rv32,loongarch64,mips64,ppc')
 parser.add_argument('--modes', default='debug,release')
-parser.add_argument('--musl-probes', type=Path, help='Explicit directory containing ARCH/manifest.json and bootstrap.elf')
+parser.add_argument('--musl-probes', type=Path, help='Probe builds under ARCH/MODE, or ARCH for a single mode')
 parser.add_argument('--jbd2-fixture', type=Path, help='Explicit Linux-created recovery fixture for SDK-only actual-device replay')
 parser.add_argument('--jbd2-runtime-binding', action='store_true', help='Require device-derived internal-journal ownership and mapping')
 parser.add_argument('--jbd2-preview', action='store_true', help='Require read-only final journal view and unchanged-device rejection probes')
@@ -232,6 +232,8 @@ try:
                 run(osrepo,'musl-native-runner',['xmake','-y','-r','-b','app-musl-test-runner'])
                 runner=osrepo/'build'/arch/mode/'apps/musl-test-runner.elf'
                 probe=a.musl_probes.resolve()/arch
+                if (probe/mode).is_dir():
+                    probe=probe/mode
                 artifact(runner)
                 artifact(probe/'manifest.json')
                 artifact(probe/'bootstrap.elf')

@@ -1,4 +1,5 @@
 from pathlib import Path
+import hashlib
 import subprocess
 import sys
 import tempfile
@@ -6,7 +7,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'tools'))
-from build_musl_probe import (probe_limits, capture_compile_dependencies, compile_dependency_names,
+from build_musl_probe import (probe_contract, capture_compile_dependencies, compile_dependency_names,
                               verify_compile_dependencies)
 
 
@@ -19,13 +20,15 @@ class CompileDependencyTests(unittest.TestCase):
         for probe in ('bootstrap.c', 'process.c', 'paths.c', 'fds.c'):
             source = ROOT / 'tests/musl' / probe
             with self.subTest(probe=probe):
-                self.assertEqual(probe_limits(source, model.sdk, 'x86_64', 'debug'),
-                                 {'OK_SDK_MAX_PROCESSES': fixture.PROCESS_CAPACITY,
-                                  'OK_SDK_MAX_PROCESS_FDS': fixture.DESCRIPTOR_CAPACITY})
+                self.assertEqual(probe_contract(source, model.sdk, 'x86_64', 'debug'),
+                                 {'kernel_sdk_manifest_sha256': hashlib.sha256(
+                                      (model.sdk / 'manifest.json').read_bytes()).hexdigest(),
+                                  'scheduler_limits': {'OK_SDK_MAX_PROCESSES': fixture.PROCESS_CAPACITY,
+                                                       'OK_SDK_MAX_PROCESS_FDS': fixture.DESCRIPTOR_CAPACITY}})
                 for sdk in (None, model.sdk):
                     with self.assertRaises(ValueError):
-                        probe_limits(source, sdk, 'i386', 'debug')
-        self.assertEqual(probe_limits(ROOT / 'tests/musl/udp.c', None, 'i386', 'debug'), {})
+                        probe_contract(source, sdk, 'i386', 'debug')
+        self.assertEqual(probe_contract(ROOT / 'tests/musl/udp.c', None, 'i386', 'debug'), {})
 
     def test_make_escaped_names_and_occurrences(self):
         text = 'musl-probe-object: /a\\ b /a\\#b /a$$b \\\n /back\\\\slash /again /again\n'

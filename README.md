@@ -63,8 +63,14 @@ still reserves descriptors 3 through 31 for the readiness writer.
 
 Pass `--kernel-sdk=DIR` to `xmake musl-bootstrap-probe` or
 `tools/build_musl_probe.py` for the bootstrap, process, paths and fds probes.
-Their build records the matching scheduler limits in the probe manifest.
-The process gate checks child counts against that build's capacity.
+Their manifests record the validated SDK manifest SHA-256 and scheduler
+limits. The distribution build embeds these values, architecture and mode
+after the boot archive, outside its extent. Assembly verifies that record.
+`scripts/test_musl_userland.py` checks the retained kernel bytes against the
+probe before boot. Rebuild both for the same export. For multi-mode
+qualification, place probes under `ARCH/MODE` in the `--musl-probes` tree.
+The process gate accepts a positive count below that capacity on either
+`EAGAIN` or early `ENOMEM`.
 The descriptor probe checks local `EMFILE` with duplicates. It then uses
 holders with separate descriptor tables until the guest reports `ENFILE`,
 checks allocation before copyout, releases and reaps every holder, and

@@ -19,7 +19,7 @@ from qemu_distro import command_for
 TOOLS = Path(__file__).resolve().parents[1] / "tools"
 sys.path.insert(0, str(TOOLS))
 from musl_source import VERSION, inspect_elf
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import ARCH_TRIPLES, verify_image_sdk
 from realtime_evidence import fixture_seconds, validate_realtime
 from mkdir_evidence import GROUP_ID, check_metadata, creation_slots, qualify_disk
 
@@ -339,7 +339,8 @@ def main():
         args.require_files = True
         args.require_heap = True
     args.require_files = args.require_files or args.require_file_private
-    manifest = json.loads((args.probe / "manifest.json").read_text())
+    manifest_bytes = (args.probe / "manifest.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
     executable = args.probe / "bootstrap.elf"
     if (manifest.get("architecture") != args.arch or manifest.get("musl") != VERSION or
             manifest.get("status") != "built-not-executed" or
@@ -357,6 +358,8 @@ def main():
         destination = root / "bin" / name
         shutil.copy2(source, destination)
         destination.chmod(0o755)
+    if digest(root / "bin/musl-bootstrap") != manifest["elf_sha256"]:
+        raise RuntimeError("probe changed during staging")
     if args.require_files:
         link = root / "home/musl-link"
         if link.exists() or link.is_symlink():
@@ -390,7 +393,14 @@ def main():
     shutil.copyfile(args.kernel, kernel_input)
     if digest(kernel_input) != record["inputs"][str(args.kernel.resolve())]:
         raise RuntimeError("kernel changed while preserving guest input")
-    shutil.copyfile(args.probe / "manifest.json", output / "probe-manifest.json")
+    if hashlib.sha256(manifest_bytes).hexdigest() != record["inputs"][str((args.probe / "manifest.json").resolve())]:
+        raise RuntimeError("probe manifest changed during staging")
+    (output / "probe-manifest.json").write_bytes(manifest_bytes)
+    if args.require_process or "scheduler_limits" in manifest:
+        verify_image_sdk(kernel_input, args.arch, manifest.get("mode"), manifest)
+        record["kernel_sdk_manifest_sha256"] = manifest["kernel_sdk_manifest_sha256"]
+        record["scheduler_limits"] = manifest["scheduler_limits"]
+        record["mode"] = manifest["mode"]
     # The guest mutates disk. Preserve its fully prepared input separately so
     # later audits can verify both ends without reconstructing host fixtures.
     initial_disk = output / ("rootfs-input." + args.fs + ".img")

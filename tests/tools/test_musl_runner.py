@@ -1,4 +1,6 @@
 import sys
+import subprocess
+import tempfile
 from functools import partial
 from pathlib import Path
 import unittest
@@ -16,6 +18,36 @@ PRIVATE = (b"OK_MUSL_FILE_PRIVATE scope=hardware offset=pass short_length=pass "
            b"tail_zero=pass errno=pass close=pass unlink=pass private_write=pass fork=pass syscall=")
 
 class MuslEvidenceTests(unittest.TestCase):
+    def test_capacity_contract_in_linked_archive_section(self):
+        from kernel_sdk import image_sdk_identity, verify_image_sdk
+        limits = {"OK_SDK_MAX_PROCESSES": 64, "OK_SDK_MAX_PROCESS_FDS": 64}
+        contract = {"kernel_sdk_manifest_sha256": "a" * 64, "scheduler_limits": limits}
+        identity = image_sdk_identity("x86_64", "debug", contract)
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            include = root / "archive.inc"
+            include.write_text(".byte 1, 2, 3\n")
+            image = root / "kernel.bin"
+            archive = Path(__file__).resolve().parents[2] / "modules/boot/archive.S"
+            subprocess.run(["cc", "-nostdlib", "-no-pie", "-Wl,--build-id=none", "-Wl,-e,ok_archive_begin",
+                            "-Wl,--oformat=binary", str(archive), f'-DOK_BOOT_ARCHIVE_INCLUDE="{include}"',
+                            f'-DOK_DISTRO_SDK_ID="{identity}"', "-o", str(image)], check=True)
+            self.assertEqual(image.read_bytes(), b"\1\2\3\0" + identity.encode() + b"\0")
+            verify_image_sdk(image, "x86_64", "debug", contract)
+            for bad in ({}, dict(contract, kernel_sdk_manifest_sha256="b" * 64),
+                        dict(contract, scheduler_limits=dict(limits, OK_SDK_MAX_PROCESSES=128)),
+                        dict(contract, scheduler_limits=dict(limits, OK_SDK_MAX_PROCESS_FDS=32)),
+                        dict(contract, scheduler_limits=dict(limits, OK_SDK_MAX_PROCESS_FDS=True))):
+                with self.subTest(bad=bad), self.assertRaises(ValueError):
+                    verify_image_sdk(image, "x86_64", "debug", bad)
+            for arch, mode in (("i386", "debug"), ("x86_64", "release")):
+                with self.assertRaises(ValueError):
+                    verify_image_sdk(image, arch, mode, contract)
+            for data in (image.read_bytes() * 2, b"untagged"):
+                image.write_bytes(data)
+                with self.assertRaises(ValueError):
+                    verify_image_sdk(image, "x86_64", "debug", contract)
+
     def test_file_private_requires_one_exact_record_per_native_execution(self):
         mmap2 = {"i386", "arm32", "rv32", "mips", "ppc"}
         for arch in ("x86_64", "i386", "aarch64", "arm32", "rv64", "rv32",

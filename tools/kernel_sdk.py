@@ -1687,6 +1687,37 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     return manifest
 
 
+def capacity_contract(sdk: Path, manifest: dict) -> dict:
+    """Record the exact validated export and the limits compiled into consumers."""
+    data = (sdk / "manifest.json").read_bytes()
+    if json.loads(data) != manifest:
+        raise ValueError("kernel SDK manifest changed after validation")
+    return {"kernel_sdk_manifest_sha256": hashlib.sha256(data).hexdigest(),
+            "scheduler_limits": scheduler_limits(sdk / "include", manifest["files"])}
+
+
+IMAGE_SDK_PREFIX = "OK_DISTRO_SDK_V1:"
+
+
+def image_sdk_identity(arch: str, mode: str, contract: dict) -> str:
+    digest = contract.get("kernel_sdk_manifest_sha256")
+    limits = contract.get("scheduler_limits")
+    keys = ("OK_SDK_MAX_PROCESSES", "OK_SDK_MAX_PROCESS_FDS")
+    if (arch not in ARCH_TRIPLES or mode not in ("debug", "release") or
+            not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest) or
+            not isinstance(limits, dict) or set(limits) != set(keys) or
+            any(type(limits[key]) is not int or not 0 < limits[key] < 2**31 for key in keys)):
+        raise ValueError("missing or invalid scheduler capacity provenance")
+    return IMAGE_SDK_PREFIX + ":".join([arch, mode, digest, *(str(limits[key]) for key in keys)])
+
+
+def verify_image_sdk(image: Path, arch: str, mode: str, contract: dict) -> None:
+    expected = image_sdk_identity(arch, mode, contract).encode("ascii")
+    data = image.read_bytes()
+    if data.count(b"\0" + IMAGE_SDK_PREFIX.encode("ascii")) != 1 or b"\0" + expected + b"\0" not in data:
+        raise ValueError("distribution image SDK identity or scheduler limits mismatch")
+
+
 def assemble_image(elf: Path, output: Path, sdk: Path, image_format: str, objcopy: Path | None) -> None:
     if image_format not in {"bios-disk", "elf", "linux-image", "arm32-linux-image"}:
         raise ValueError(f"unsupported kernel image format: {image_format}")
@@ -1851,12 +1882,13 @@ def require_fat_filesystem(manifest: dict) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("validate", "assemble", "module", "limits"))
+    parser.add_argument("command", choices=("validate", "assemble", "module", "limits", "identity"))
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--arch", required=True)
     parser.add_argument("--mode", required=True)
     parser.add_argument("--compiler", type=Path)
     parser.add_argument("--require-fat-filesystem", action="store_true")
+    parser.add_argument("--verify-image-sdk", action="store_true")
     parser.add_argument("--elf", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--objcopy", type=Path)
@@ -1867,6 +1899,9 @@ def main() -> None:
         manifest = validate_sdk(args.sdk, args.arch, args.mode, args.compiler)
         if args.require_fat_filesystem:
             require_fat_filesystem(manifest)
+        if args.command == "identity":
+            print(image_sdk_identity(args.arch, args.mode, capacity_contract(args.sdk, manifest)))
+            return
         if args.command == "limits":
             limits = scheduler_limits(args.sdk / "include", manifest["files"])
             print(" ".join(f"{name}={value}" for name, value in limits.items()))
@@ -1875,6 +1910,8 @@ def main() -> None:
             if args.elf is None or args.out is None:
                 parser.error("assemble requires --elf and --out")
             assemble_image(args.elf, args.out, args.sdk, manifest["image_format"], args.objcopy)
+            if args.verify_image_sdk:
+                verify_image_sdk(args.out, args.arch, args.mode, capacity_contract(args.sdk, manifest))
         if args.command == "module":
             if args.compiler is None or args.name is None or args.out is None or not args.object:
                 parser.error("module requires --compiler, --name, --out and at least one --object")

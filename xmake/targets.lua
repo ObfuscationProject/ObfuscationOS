@@ -958,8 +958,9 @@ target_end()
 -- are immutable inputs supplied by the selected kernel SDK.
 local function add_kernel_sdk_flags(target)
     import("core.base.json")
-    os.execv("python3", {path.join(project, "tools", "kernel_sdk.py"), "validate",
-        "--sdk", sdk, "--arch", arch, "--mode", mode})
+    local identity = os.iorunv("python3", {path.join(project, "tools", "kernel_sdk.py"), "identity",
+        "--sdk", sdk, "--arch", arch, "--mode", mode}):trim()
+    target:add("defines", 'OK_DISTRO_SDK_ID="' .. identity .. '"')
     local manifest = json.loadfile(path.join(sdk, "manifest.json"))
     add_sdk_identity(target)
     target:add("includedirs", path.join(sdk, "include"))
@@ -1084,7 +1085,7 @@ local function distribution_image(name, directory, prelinked_desktop)
     after_build(function (target)
         os.execv("python3", {path.join(project, "tools", "kernel_sdk.py"), "assemble",
             "--sdk", sdk, "--arch", arch, "--mode", mode,
-            "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
+            "--verify-image-sdk", "--elf", target:targetfile(), "--out", path.join(target:targetdir(), "kernel.bin"),
             "--objcopy", path.join(path.directory(target:tool("cxx")), arch_spec.triple .. "-objcopy")})
     end)
     target_end()
