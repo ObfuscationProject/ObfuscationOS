@@ -1,8 +1,11 @@
 import sys
+from functools import partial
 from pathlib import Path
 import unittest
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
-from test_musl_userland import validate_execution, validate_file_private, failure_line
+from test_musl_userland import validate_execution as check_execution, validate_file_private, failure_line
+
+validate_execution = partial(check_execution, process_capacity=96)
 
 BOOT = b"OK_MUSL_NATIVE scope=hardware libc=musl-1.2.5 startup=pass tls=pass errno=pass clock=pass\n"
 PARENT = b"OK_MUSL_PARENT scope=hardware native=pass exec=pass wait=pass exit=pass repeat=pass\n"
@@ -74,13 +77,16 @@ class MuslProcessEvidenceTests(unittest.TestCase):
     def test_combined_process_evidence(self):
         run = BOOT + FILES + HEAP + HEAP_VM + PROCESS + CAPACITY + LIMIT
         validate_execution(run * 2 + PARENT, require_process=True)
+        validate_execution(run.replace(b"children=16", b"children=95") * 2 + PARENT, require_process=True)
+        with self.assertRaises(RuntimeError):
+            check_execution(run * 2 + PARENT, require_process=True)
         validate_execution(run.replace(b"errno=EAGAIN", b"errno=ENOMEM") * 2 + PARENT, require_process=True)
         for marker in (HEAP, HEAP_VM, PROCESS, CAPACITY, LIMIT):
             with self.subTest(marker=marker), self.assertRaises(RuntimeError):
                 validate_execution(run + run.replace(marker, b"") + PARENT, require_process=True)
     def test_process_limits_are_bounded_and_explicit(self):
         run = BOOT + FILES + HEAP + HEAP_VM + PROCESS + CAPACITY + LIMIT
-        for invalid in (b"children=0", b"children=64", b"children=-1", b"children=abc"):
+        for invalid in (b"children=0", b"children=96", b"children=-1", b"children=abc"):
             with self.subTest(invalid=invalid), self.assertRaises(RuntimeError):
                 validate_execution(run.replace(b"children=16", invalid) * 2 + PARENT, require_process=True)
         with self.assertRaises(RuntimeError):

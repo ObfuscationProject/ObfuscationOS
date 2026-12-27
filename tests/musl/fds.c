@@ -138,7 +138,7 @@ static int musl_file_tests(void)
     fd = openat(directory, "musl-link", O_RDONLY);
     REQUIRE(fd >= 0 && read(fd, buffer, sizeof buffer) == 6 && memcmp(buffer, "abcdef", 6) == 0 && close(fd) == 0, 36);
 
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -360,9 +360,9 @@ static int process_probe_main(int argc, char** argv, char** envp)
     REQUIRE(waitpid(child, &status, 0) == -1 && errno == ECHILD, 102);
     /* Reap every child before retrying; a full native page/table pool may
        report ENOMEM before the common child/process limit reports EAGAIN. */
-    pid_t children[64];
+    pid_t children[OK_SDK_MAX_PROCESSES];
     unsigned child_count = 0;
-    for (; child_count < 64; ++child_count)
+    for (; child_count < OK_SDK_MAX_PROCESSES; ++child_count)
     {
         errno = 0;
         pid_t next = fork();
@@ -376,7 +376,7 @@ static int process_probe_main(int argc, char** argv, char** envp)
         }
         children[child_count] = next;
     }
-    if (!(child_count > 0 && child_count < 64 && (errno == EAGAIN || errno == ENOMEM)))
+    if (!(child_count > 0 && child_count < OK_SDK_MAX_PROCESSES && (errno == EAGAIN || errno == ENOMEM)))
     {
         return failure(104, (int)child_count);
     }
@@ -536,7 +536,7 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
     errno = 0;
     REQUIRE(dup2(-1, copied) == -1 && errno == EBADF && fcntl(copied, F_GETFD) == 0, 164);
     errno = 0;
-    REQUIRE(fcntl(fd, F_DUPFD, 32) == -1 && errno == EINVAL, 165);
+    REQUIRE(fcntl(fd, F_DUPFD, OK_SDK_MAX_PROCESS_FDS) == -1 && errno == EINVAL, 165);
 #if __SIZEOF_LONG__ == 8
     REQUIRE(syscall(DESCRIPTOR_SYSCALL, (1UL << 32) | fd, (1UL << 32) | F_GETFD, 0) == FD_CLOEXEC, 186);
     REQUIRE(syscall(DESCRIPTOR_SYSCALL, fd, F_DUPFD_CLOEXEC, (1UL << 32) | 27) == 27 && close(27) == 0, 187);
@@ -552,7 +552,7 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
     int status = -1;
     REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 37, 167);
     REQUIRE(fcntl(25, F_GETFD) == FD_CLOEXEC && fcntl(26, F_GETFD) == FD_CLOEXEC, 168);
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
     for (; count < sizeof opened / sizeof opened[0]; ++count)
     {
@@ -562,7 +562,7 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
             break;
         }
     }
-    REQUIRE(count > 0 && count < 64 && errno == EMFILE, 169);
+    REQUIRE(count > 0 && count < OK_SDK_MAX_PROCESS_FDS && errno == EMFILE, 169);
     errno = 0;
     REQUIRE(fcntl(fd, F_DUPFD_CLOEXEC, 0) == -1 && errno == EMFILE, 170);
     REQUIRE(dup2(fd, copied) == copied, 171);
@@ -704,10 +704,22 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     REQUIRE(read(fd[0], &byte, 1) == 1 && byte == 'e', 221);
     REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 52, 222);
     REQUIRE(read(fd[0], &byte, 1) == 0 && close(fd[0]) == 0, 223);
-    int held[14][2];
-    for (unsigned i = 0; i < 14; ++i)
+
+    enum
+    {
+        held_pipes = 14,
+        first_duplicate = 3 + 2 * held_pipes
+    };
+
+    int held[held_pipes][2];
+    for (unsigned i = 0; i < held_pipes; ++i)
     {
         REQUIRE(pipe(held[i]) == 0, 224);
+    }
+    /* Leave one free slot without consuming any more global pipes. */
+    for (int i = first_duplicate; i < OK_SDK_MAX_PROCESS_FDS - 1; ++i)
+    {
+        REQUIRE(dup(held[0][0]) == i, 224);
     }
     errno = 0;
     REQUIRE(pipe(fd) == -1 && errno == EMFILE, 225);
@@ -717,7 +729,7 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     REQUIRE(child >= 0, 242);
     if (!child)
     {
-        for (unsigned i = 0; i < 14; ++i)
+        for (unsigned i = 0; i < held_pipes; ++i)
         {
             if (i != 1 && close(held[i][0]))
             {
@@ -751,7 +763,11 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     );
     errno = 0;
     REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == EMFILE, 250);
-    for (unsigned i = 0; i < 14; ++i)
+    for (int i = first_duplicate; i < OK_SDK_MAX_PROCESS_FDS - 1; ++i)
+    {
+        REQUIRE(close(i) == 0, 226);
+    }
+    for (unsigned i = 0; i < held_pipes; ++i)
     {
         REQUIRE(close(held[i][0]) == 0 && close(held[i][1]) == 0, 226);
     }
@@ -1027,21 +1043,21 @@ static int raw_poll_checks(long number, int wide)
         legacy[1] = 0;
     }
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, time, 0, 0) == -1 && errno == EINVAL, 501);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, time, 0, 0) == -1 && errno == EINVAL, 501);
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, (void*)-1, (void*)-1, 0) == -1 && errno == EFAULT, 502);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, (void*)-1, (void*)-1, 0) == -1 && errno == EFAULT, 502);
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, 0, (void*)-1, 1) == -1 && errno == EINVAL, 503);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, (void*)-1, 1) == -1 && errno == EINVAL, 503);
 #if defined(__mips__)
     const long mask_size = 16;
 #else
     const long mask_size = 8;
 #endif
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, 0, (void*)-1, mask_size) == -1 && errno == EFAULT, 504);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, (void*)-1, mask_size) == -1 && errno == EFAULT, 504);
     unsigned char mask[16] = {0};
     errno = 0;
-    REQUIRE(syscall(number, 0, 33, 0, mask, mask_size) == -1 && errno == ENOSYS, 505);
+    REQUIRE(syscall(number, 0, OK_SDK_MAX_PROCESS_FDS + 1, 0, mask, mask_size) == -1 && errno == ENOSYS, 505);
     if (wide)
     {
         wide_time[0] = 0;
@@ -1254,9 +1270,9 @@ int open_probe_main(int argc, char** argv, char** envp)
 #endif
     errno = 0;
     REQUIRE(open("musl-open", O_CREAT | O_EXCL | O_WRONLY, 0600) == -1 && errno == EEXIST, 573);
-    int opened[64];
+    int opened[OK_SDK_MAX_PROCESS_FDS];
     unsigned count = 0;
-    for (; count < 64; ++count)
+    for (; count < OK_SDK_MAX_PROCESS_FDS; ++count)
     {
         opened[count] = open("musl-open", O_RDONLY);
         if (opened[count] < 0)
@@ -1264,7 +1280,7 @@ int open_probe_main(int argc, char** argv, char** envp)
             break;
         }
     }
-    REQUIRE(count > 0 && count < 64 && errno == EMFILE, 574);
+    REQUIRE(count > 0 && count < OK_SDK_MAX_PROCESS_FDS && errno == EMFILE, 574);
     errno = 0;
     REQUIRE(creat("musl-open", 0600) == -1 && errno == EMFILE, 575);
     errno = 0;

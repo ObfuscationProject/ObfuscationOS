@@ -9,7 +9,7 @@ from pathlib import Path
 import stat
 import subprocess
 
-from kernel_sdk import ARCH_TRIPLES
+from kernel_sdk import ARCH_TRIPLES, scheduler_limits, validate_sdk
 from musl_source import FLAGS, VERSION, digest, inspect_elf, ppc_frontend, source_pin, musl_inputs
 from plan_ledger import load_json
 from mips64_softfp import admit as admit_softfp
@@ -109,6 +109,16 @@ def admit_musl_build(build: Path, arch: str) -> dict:
     return manifest
 
 
+def probe_limits(source: Path, sdk: Path | None, arch: str, mode: str) -> dict[str, int]:
+    if source.parent != Path(__file__).resolve().parents[1] / 'tests/musl' or source.name not in (
+            'bootstrap.c', 'process.c', 'paths.c', 'fds.c'):
+        return {}
+    if sdk is None:
+        raise ValueError('capacity probes require --kernel-sdk for the matching scheduler limits')
+    manifest = validate_sdk(sdk, arch, mode)
+    return scheduler_limits(sdk / 'include', manifest['files'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arch', choices=ARCH_TRIPLES, required=True)
@@ -162,6 +172,8 @@ def main():
     uapi = args.kernel_sdk.resolve() / 'include' if args.kernel_sdk else None
     if uapi and not (uapi / 'ok/uapi/syscall.h').is_file():
         raise ValueError('kernel SDK lacks its public UAPI headers')
+    limits = probe_limits(source, args.kernel_sdk, args.arch, manifest['mode'])
+    compile_command.extend(f'-D{name}={value}' for name, value in limits.items())
     commands = [compile_command + ['-nostdinc', '-isystem', str(sysroot / 'include'),
                                    *(['-isystem', str(uapi)] if uapi else []), '-c', str(source),
                                    '-o', str(output / 'bootstrap.o')],
@@ -179,6 +191,7 @@ def main():
               'source_version': manifest['version'], 'source_mode': manifest['mode'], 'mode': manifest['mode'],
               'source_manifest_sha256': digest(build / 'manifest.json'), 'probe_sha256': digest(source),
               'probe_sources': {str(source): digest(source)},
+              **({'scheduler_limits': limits} if limits else {}),
               'kernel_uapi_sha256': {path.name: digest(path) for path in sorted((uapi / 'ok/uapi').glob('*.h'))}
               if uapi else None,
               'linker_script_sha256': digest(linker_script),

@@ -181,10 +181,11 @@ task("musl-source-check")
 
 -- C userland probe compilation stays separate from the native C++ Kernel SDK.
 task("musl-bootstrap-probe")
-    set_menu {usage = "xmake musl-bootstrap-probe --arch=ARCH --musl-build=DIR --toolchain=DIR --out=DIR",
+    set_menu {usage = "xmake musl-bootstrap-probe --arch=ARCH --musl-build=DIR --kernel-sdk=DIR --toolchain=DIR --out=DIR",
         description = "Build a pinned static-musl startup/TLS/errno/clock probe; does not execute it",
         options = {
             {nil, "arch", "kv", nil, "Retained architecture profile"},
+            {nil, "kernel-sdk", "kv", nil, "Matching exported Kernel SDK"},
             {nil, "musl-build", "kv", nil, "Explicit audited musl build directory"},
             {nil, "toolchain", "kv", nil, "Explicit cross toolchain directory"},
             {nil, "out", "kv", nil, "New output directory"},
@@ -195,10 +196,10 @@ task("musl-bootstrap-probe")
     on_run(function ()
         import("core.base.option")
         local args = {path.join(os.projectdir(), "tools/build_musl_probe.py")}
-        for _, name in ipairs({"arch", "musl-build", "toolchain", "out"}) do
+        for _, name in ipairs({"arch", "musl-build", "kernel-sdk", "toolchain", "out"}) do
             assert(option.get(name), "musl-bootstrap-probe requires --%s", name)
         end
-        for _, name in ipairs({"arch", "musl-build", "toolchain", "out", "ppc-clang", "softfp-build", "softfp-manifest-sha256"}) do
+        for _, name in ipairs({"arch", "musl-build", "kernel-sdk", "toolchain", "out", "ppc-clang", "softfp-build", "softfp-manifest-sha256"}) do
             if option.get(name) then
                 table.insert(args, "--" .. name)
                 table.insert(args, option.get(name))

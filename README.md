@@ -52,6 +52,11 @@ and `OK_SDK_MAX_PROCESS_FDS` to its consumers. These bounds cover shutdown
 sweeps, session membership and descriptor cleanup. The notify protocol
 still reserves descriptors 3 through 31 for the readiness writer.
 
+Pass `--kernel-sdk=DIR` to `xmake musl-bootstrap-probe` or
+`tools/build_musl_probe.py` for the bootstrap, process, paths and fds probes.
+Their build records the matching scheduler limits in the probe manifest.
+The process gate checks child counts against that build's capacity.
+
 The `distro_image` target links the OS boot, storage and driver-module
 support and distribution extension with the SDK archives. Only the separate
 `system-gui-fixture-image` target links the former `modules/system-gui`
