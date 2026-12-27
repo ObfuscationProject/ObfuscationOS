@@ -102,7 +102,9 @@ void draw_frame(const Canvas& canvas, const Item& item)
         fill(canvas, OK_THEME_INK, {frame.x + frame.width - border, frame.y + below, border, bar_height - below});
     }
     const int line = item.focused ? OK_THEME_FOCUS_LINE : border;
-    const std::uint32_t bar = item.focused ? OK_THEME_AGED : OK_THEME_TITLE_INACTIVE;
+    const std::uint32_t bar = item.unresponsive ? OK_THEME_GAMBOGE
+                              : item.focused    ? OK_THEME_AGED
+                                                : OK_THEME_TITLE_INACTIVE;
     fill_round(
         canvas,
         bar,
@@ -239,8 +241,8 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
             continue;
         }
         if (item.framed
-            && (old->focused != item.focused || old->title_serial != item.title_serial
-                || !old->title.pixels != !item.title.pixels))
+            && (old->focused != item.focused || old->unresponsive != item.unresponsive
+                || old->title_serial != item.title_serial || !old->title.pixels != !item.title.pixels))
         {
             const auto frame = outline(item);
             damage.add({frame.x, frame.y, frame.width, OK_THEME_TITLE_HEIGHT});

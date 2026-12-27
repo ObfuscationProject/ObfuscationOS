@@ -32,8 +32,8 @@ A later compositor finds every window where it was.
    immediately unmaps pictures absent from the new scene, even when the same
    window has another of the same size.
 3. Each new picture is mapped read only at the offset supplied by the service.
-   If mapping fails, the compositor draws the empty frame, including its ink
-   interior on partial redraws. It retries that picture after 25 ms, doubling
+   If mapping fails, no display or frame completion is submitted. The
+   compositor keeps full damage and retries after 25 ms, doubling
    the delay up to 1 s. The earliest retry wakes an idle compositor to take a
    fresh scene. New scenes, including a lock, never wait for a mapping retry. A picture
    leaving the scene loses its retry along with its place in the cache.
@@ -48,10 +48,10 @@ A later compositor finds every window where it was.
    pictures leave what is below them visible. With more than 24 pieces to
    track, the remaining work can fall back to bottom-up drawing.
 6. The compositor presents the buffer and answers its vblank with `FRAME_DONE`,
-   even for an unchanged scene or a missing picture. This completes the whole
-   scene, releases buffers and lets a lock finish. `FRAME` tells a program
-   to draw its next picture. It does not prove that the previous picture was
-   visible. It can arrive while that picture still awaits a mapping.
+   even for an unchanged scene. Only the exact vblank sequence completes
+   the accepted scene. A failed scene copy forces a full repaint. A window
+   FRAME paces drawing and does not prove visibility or physical scanout.
+
 
 On the version 3 connection every display `PRESENT` carries the serial returned
 by the corresponding `GET_SCENE`.
@@ -163,7 +163,10 @@ package and replaces it only after the archive and manifest are complete.
 
 ## Limits
 
-- One display; the mode is the one that is active at the start.
+- One display. A mode change cancels the pending flip, replaces the
+  scanout buffer, updates SET_SCREEN and repaints. If the new size cannot
+  be admitted, the compositor reports set-screen failure and exits.
+  Select an affordable mode before restarting it.
 - A process may have 128 windows and half of its desktop's picture memory. A
   desktop holds 256 windows, all of which this program can map at once. A window
   takes two or three mappings of its program's 1,024 (ObfuscationKernel
@@ -171,4 +174,4 @@ package and replaces it only after the archive and manifest are complete.
   descriptor per window ends at the 64 files of a process.
 - Composition is done by the CPU.
 - The [native shell](DESKTOP_SHELL.md#native-windows) draws wallpaper and
-  panel in one toplevel. Version 1 has no compositor-visible layer kind.
+  panel on separate layers. An amber title bar marks an unresponsive window.

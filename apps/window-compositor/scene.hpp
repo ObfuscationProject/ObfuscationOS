@@ -34,6 +34,7 @@ struct Item
     Rect content{};
     bool framed{};
     bool focused{};
+    bool unresponsive{};
     bool maximized{};
     bool alpha{};
     std::uint32_t title_serial{};

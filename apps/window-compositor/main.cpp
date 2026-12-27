@@ -122,20 +122,9 @@ public:
             }
             fail("connect");
         }
-        ok_window_screen screen{};
-        screen.width = static_cast<std::uint32_t>(canvas_.clip.width);
-        screen.height = static_cast<std::uint32_t>(canvas_.clip.height);
-        screen.title = title_height;
-        screen.button = button_width;
-        screen.border = border;
-        screen.grip = grip;
-        if (request(windows_, OK_WINDOW_IOC_SET_SCREEN, screen) != 0)
+        if (!set_screen())
         {
-            if (errno == ENXIO)
-            {
-                return false;
-            }
-            fail("set-screen");
+            return false;
         }
         const int fonts = titles_.open_fonts(options_.fonts);
         printf(
@@ -192,7 +181,7 @@ public:
             {
                 continue;
             }
-            bool changed = ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
+            bool changed = redraw_ || ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
             if (sources[1].revents & POLLIN)
             {
                 ok_window_event event{};
@@ -205,8 +194,9 @@ public:
                 {
                     return;
                 }
-                changed = event.type == OK_WINDOW_EVENT_SCENE;
+                changed |= event.type == OK_WINDOW_EVENT_SCENE;
             }
+            redraw_ = false;
             if (changed && !show_scene())
             {
                 return;
@@ -214,7 +204,95 @@ public:
         }
     }
 
+    void release_views()
+    {
+        pictures_.drop_unused({});
+        titles_.drop_others({});
+        if (length_)
+        {
+            munmap(canvas_.pixels, length_);
+            length_ = 0;
+        }
+    }
+
 private:
+    bool set_screen()
+    {
+        ok_window_screen screen{};
+        screen.width = static_cast<std::uint32_t>(canvas_.clip.width);
+        screen.height = static_cast<std::uint32_t>(canvas_.clip.height);
+        screen.title = title_height;
+        screen.button = button_width;
+        screen.border = border;
+        screen.grip = grip;
+        if (request(windows_, OK_WINDOW_IOC_SET_SCREEN, screen) != 0)
+        {
+            if (errno == ENXIO)
+            {
+                return false;
+            }
+            fail("set-screen");
+        }
+        return true;
+    }
+
+    void scanout(const ok_display_info& info)
+    {
+        const auto& mode = info.modes[info.active_mode];
+        ok_display_buffer_request buffer{};
+        buffer.width = mode.width;
+        buffer.height = mode.height;
+        buffer.format = OK_DISPLAY_FORMAT_XRGB8888;
+        if (request(display_, OK_DISPLAY_IOC_CREATE_BUFFER, buffer) != 0)
+        {
+            fail("create-buffer");
+        }
+        void* const pixels = mmap(
+            nullptr,
+            static_cast<std::size_t>(buffer.length),
+            PROT_READ | PROT_WRITE,
+            MAP_SHARED,
+            display_,
+            static_cast<off_t>(buffer.offset)
+        );
+        if (pixels == MAP_FAILED)
+        {
+            fail("map-buffer");
+        }
+        snprintf(display_name_, sizeof(display_name_), "%s", info.name);
+        handle_ = buffer.handle;
+        length_ = static_cast<std::size_t>(buffer.length);
+        canvas_ = {
+            static_cast<std::uint32_t*>(pixels),
+            static_cast<int>(buffer.pitch / 4),
+            {0, 0, static_cast<int>(mode.width), static_cast<int>(mode.height)}
+        };
+    }
+
+    bool mode_changed()
+    {
+        // The old flip has no completion after a mode change.
+        presenting_ = false;
+        ok_display_info info{};
+        if (request(display_, OK_DISPLAY_IOC_GET_INFO, info) || info.active_mode >= info.mode_count
+            || info.mode_count > OK_DISPLAY_MAX_MODES)
+        {
+            return false;
+        }
+        munmap(canvas_.pixels, length_);
+        length_ = 0;
+        if (ioctl(display_, OK_DISPLAY_IOC_DESTROY_BUFFER, static_cast<unsigned long>(handle_)))
+        {
+            return false;
+        }
+        scanout(info);
+        damage_ = Damage(canvas_.clip);
+        damage_.add_everything();
+        scene_retry_ = {};
+        redraw_ = true;
+        return set_screen();
+    }
+
     void open_display()
     {
         for (unsigned index = 0; index < OK_DISPLAY_MAX_DEVICES; ++index)
@@ -239,34 +317,7 @@ private:
                 close(display_);
                 continue;
             }
-            const auto& mode = info.modes[info.active_mode];
-            ok_display_buffer_request buffer{};
-            buffer.width = mode.width;
-            buffer.height = mode.height;
-            buffer.format = OK_DISPLAY_FORMAT_XRGB8888;
-            if (request(display_, OK_DISPLAY_IOC_CREATE_BUFFER, buffer) != 0)
-            {
-                fail("create-buffer");
-            }
-            void* const pixels = mmap(
-                nullptr,
-                static_cast<std::size_t>(buffer.length),
-                PROT_READ | PROT_WRITE,
-                MAP_SHARED,
-                display_,
-                static_cast<off_t>(buffer.offset)
-            );
-            if (pixels == MAP_FAILED)
-            {
-                fail("map-buffer");
-            }
-            snprintf(display_name_, sizeof(display_name_), "%s", info.name);
-            handle_ = buffer.handle;
-            canvas_ = {
-                static_cast<std::uint32_t*>(pixels),
-                static_cast<int>(buffer.pitch / 4),
-                {0, 0, static_cast<int>(mode.width), static_cast<int>(mode.height)}
-            };
+            scanout(info);
             return;
         }
         errno = ENODEV;
@@ -276,6 +327,7 @@ private:
     // False when the service has ended this connection with the lease.
     bool show_scene()
     {
+        static_assert(sizeof(ok_window_scene_window) == 336);
         static ok_window_scene_window entries[OK_WINDOW_MAX_DESKTOP_WINDOWS];
         ok_window_scene record{};
         for (;;)
@@ -295,6 +347,12 @@ private:
                 }
                 continue;
             }
+            if (errno == EFAULT)
+            {
+                damage_.add_everything();
+                scene_retry_.schedule(milliseconds());
+                return true;
+            }
             if (errno == ENOMEM)
             {
                 // The desktop may have shrunk by the next attempt.
@@ -306,6 +364,10 @@ private:
             {
                 fail("get-scene");
             }
+            return false;
+        }
+        if (!record.serial || record.count > record.capacity)
+        {
             return false;
         }
         auto& now = scenes_[newest_ ^ 1];
@@ -321,6 +383,10 @@ private:
         const auto now_ms = milliseconds();
         for (std::size_t i = 0; i < now.count; ++i)
         {
+            if (entries[i].size != sizeof(entries[i]))
+            {
+                return false;
+            }
             now.items[i] = item_of(entries[i], now_ms);
         }
         if (titles_.needs_retry())
@@ -334,6 +400,16 @@ private:
         // GET_SCENE consumes damage even when the display refuses the result.
         // Keep every overwritten area until the display accepts a frame.
         difference(before, now, damage_);
+        for (const auto& item : now.windows())
+        {
+            if (!item.pixels)
+            {
+                // FRAME_DONE would also acknowledge the omitted picture.
+                damage_.add_everything();
+                scene_retry_ = {};
+                return true;
+            }
+        }
         compose(now, canvas_, damage_);
         // Also when nothing changed: the programs draw as fast as frames are told.
         ok_display_present present{};
@@ -347,7 +423,7 @@ private:
                 scene_retry_.schedule(milliseconds());
                 return true;
             }
-            if (errno != EACCES)
+            if (errno != EACCES && errno != ENXIO)
             {
                 fail("present");
             }
@@ -373,6 +449,7 @@ private:
         item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
         item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
         item.framed = item.framed && !(window.flags & OK_WINDOW_SCENE_UNDECORATED);
+        item.unresponsive = window.flags & OK_WINDOW_SCENE_UNRESPONSIVE;
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
         item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
         item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;
@@ -415,7 +492,15 @@ private:
             {
                 return false;
             }
-            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence < sequence_)
+            if (event.type == OK_DISPLAY_EVENT_MODE_CHANGED)
+            {
+                if (!mode_changed())
+                {
+                    return false;
+                }
+                continue;
+            }
+            if (event.type != OK_DISPLAY_EVENT_VBLANK || !presenting_ || event.sequence != sequence_)
             {
                 continue;
             }
@@ -475,6 +560,8 @@ private:
     int windows_{-1};
     char display_name_[OK_DISPLAY_NAME_CAPACITY]{};
     std::uint32_t handle_{};
+    std::size_t length_{};
+    bool redraw_{};
     Canvas canvas_{};
     Pictures pictures_{};
     Titles titles_{};
@@ -520,6 +607,7 @@ int run(int argc, char** argv)
     {
         compositor.run();
     }
+    compositor.release_views();
     printf("OK_WINDOW_COMPOSITOR end=lease\n");
     return 0;
 }
