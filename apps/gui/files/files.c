@@ -14,7 +14,7 @@
 
 #define ROW 32
 
-static void set_message(files_app* app, const char* message)
+static int set_message(files_app* app, const char* message)
 {
     if (app->quit_after_write)
     {
@@ -24,7 +24,7 @@ static void set_message(files_app* app, const char* message)
         );
     }
     snprintf(app->message, sizeof(app->message), "%s", message);
-    gui_set_text(app->status, app->message);
+    return gui_set_text(app->status, app->message);
 }
 
 int files_join(char* out, size_t capacity, const char* directory, const char* name)
@@ -437,14 +437,14 @@ static void delete_selected(files_app* app)
     }
     if (app->confirm_delete != app->list->selected)
     {
-        app->confirm_delete = app->list->selected;
         snprintf(
             message,
             sizeof(message),
             gui_text("Delete %s? Press Delete again", "删除 %s？再按一次“删除”"),
             entry->name
         );
-        set_message(app, message);
+        /* Only a question that is on the screen is answered. */
+        app->confirm_delete = set_message(app, message) ? -1 : app->list->selected;
         return;
     }
     app->confirm_delete = -1;
@@ -538,7 +538,8 @@ int files_init(files_app* app, gui_fontset* fonts, gui_chrome* chrome, const fil
     app->folder_button = gui_button(ui, x + 4 * step, actions, w, 26, gui_text("Folder", "文件夹"), folder_action, app);
     app->status =
         gui_label(ui, left, height - GUI_CONTENT_X - OK_THEME_STATUS_HEIGHT, right - left, OK_THEME_STATUS_HEIGHT, "");
-    if (!app->status || !app->folder_button)
+    if (!app->up_button || !app->path_entry || !app->list || !app->name_entry || !app->open_button || !app->copy_button
+        || !app->rename_button || !app->delete_button || !app->folder_button || !app->status)
     {
         return -1;
     }

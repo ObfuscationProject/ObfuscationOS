@@ -176,15 +176,13 @@ static int real_rename(void* context, const char* from, const char* to)
 static int real_remove(void* context, const char* path, int directory)
 {
     (void)context;
-    int error = (directory ? rmdir(path) : unlink(path)) ? errno : gui_sync_parent(path);
-    return error;
+    return gui_remove(path, directory);
 }
 
 static int real_mkdir(void* context, const char* path)
 {
     (void)context;
-    int error = mkdir(path, 0755) ? errno : gui_sync_parent(path);
-    return error;
+    return gui_make_directory(path);
 }
 
 static int real_open(void* context, const char* path)
