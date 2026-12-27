@@ -629,7 +629,7 @@ class HostedPackages(unittest.TestCase):
         (rescue / "tmp").mkdir()
         (rescue / "tmp").chmod(0o1777)
         tree = self.work / "recovery"
-        recovery_repo.stage(ARCH, build, pin, rescue, tree)
+        recovery_repo.stage(ARCH, build, pin, rescue, tree, mode="debug")
         keys = tree / "etc/pkg/keys"
         self.assertIn("OK_PKG op=bootstrap name=base version=0.1.0",
                       self.run_pkg("bootstrap", repo=tree / "srv/recovery", keys=keys).stdout)
@@ -732,7 +732,7 @@ def fake_e2fsprogs_build(base: Path) -> tuple[Path, str]:
         elf[program] = inspect_elf(build / "stage/bin" / program, ARCH)
     files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in (build / "stage").rglob("*") if p.is_file()}
-    manifest = {"schema_version": 1, "name": "e2fsprogs", "version": port["version"], "archive_sha256": port["sha256"],
+    manifest = {**ports.configure_inputs(port), "schema_version": 1, "name": "e2fsprogs", "version": port["version"], "archive_sha256": port["sha256"],
                 "architecture": ARCH, "mode": "debug", "status": "built-not-executed", "executed": False,
                 "programs": sorted(port["build"]["programs"]), "elf": elf, "files": files}
     (build / "manifest.json").write_text(json.dumps(manifest))
@@ -775,7 +775,7 @@ class RecoveryTree(unittest.TestCase):
     def test_recovery_tree_and_repository(self):
         import recovery_repo
         out = self.base / "recovery"
-        result = recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out)
+        result = recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, mode="debug")
         self.assertGreater(result["base_bytes"], 0)
         for relative in ("init", "bin/oksh", "bin/pkg", f"etc/pkg/keys/{okpkg.key_id(okpkg.public_key(self.secret))}.pub"):
             self.assertTrue((out / relative).is_file(), relative)
@@ -801,23 +801,44 @@ class RecoveryTree(unittest.TestCase):
         e2fs, e2fs_pin = fake_e2fsprogs_build(self.base)
         self.assertEqual(ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")["programs"], ["e2fsck", "mke2fs"])
         out = self.base / "recovery"
-        recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, e2fs, e2fs_pin)
+        recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, out, e2fs, e2fs_pin, mode="debug")
         for relative in ("bin/mke2fs", "bin/e2fsck", "share/licenses/e2fsprogs/NOTICE"):
             self.assertTrue((out / relative).is_file(), relative)
         self.assertTrue((out / "disk").is_dir())
         base = okpkg.parse((out / "srv/recovery/base-0.1.0.okpkg").read_bytes())
         self.assertNotIn("bin/mke2fs", {e["path"] for e in base["entries"]})
         with self.assertRaisesRegex(ValueError, "together"):
-            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None)
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r2", e2fs, None, mode="debug")
         (e2fs / "stage/bin/mke2fs").write_bytes(minimal_exec(osabi=0))
         with self.assertRaisesRegex(ValueError, "mismatch"):
             ports.admit_programs(e2fs, e2fs_pin, ARCH, "e2fsprogs")
+
+    def test_mode_and_configure_inputs(self):
+        import json
+        import ports
+        import recovery_repo
+        with self.assertRaisesRegex(ValueError, "profile"):
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "r", mode="release")
+        build, pin = fake_e2fsprogs_build(self.base)
+        with self.assertRaisesRegex(ValueError, "profile"):
+            recovery_repo.add_e2fsprogs(self.rescue, build, pin, ARCH, "release")
+        extra = build / "stage/extra"
+        extra.touch()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            ports.admit_programs(build, pin, ARCH, "e2fsprogs", "debug")
+        extra.unlink()
+        path = build / "manifest.json"
+        manifest = json.loads(path.read_text())
+        for key in ("patches", "shims", "driver_sha256", "descriptor_sha256", "linker_script_sha256"):
+            path.write_text(json.dumps({**manifest, key: "stale"}))
+            with self.assertRaisesRegex(ValueError, key):
+                ports.admit_programs(build, hashlib.sha256(path.read_bytes()).hexdigest(), ARCH, "e2fsprogs", "debug")
 
     def test_signing_key_must_match(self):
         import recovery_repo
         (self.build / "key/signing.key").write_text(bytes(32).hex() + "\n")
         with self.assertRaisesRegex(ValueError, "signing key"):
-            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "recovery")
+            recovery_repo.stage(ARCH, self.build, self.pin, self.rescue, self.base / "recovery", mode="debug")
 
 
 if __name__ == "__main__":

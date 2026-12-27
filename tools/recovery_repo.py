@@ -2,7 +2,7 @@
 """Stage the WT3.4 recovery tree: the boot archive root of the recovery image
 (docs/PACKAGES.md, decision 0005); never executes target code.
 
-  recovery_repo.py --arch ARCH --packages-build DIR --packages-manifest-sha256 HEX
+  recovery_repo.py --arch ARCH --mode MODE --packages-build DIR --packages-manifest-sha256 HEX
                    --rescue-root DIR [--e2fsprogs-build DIR --e2fsprogs-manifest-sha256 HEX]
                    --out NEW_DIR
 
@@ -36,6 +36,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import okpkg  # noqa: E402
 from build_packages import admit  # noqa: E402
+from stage_rootfs import copy_admitted  # noqa: E402
 
 BASE_NAME = "base"
 BASE_VERSION = "0.1.0"
@@ -61,39 +62,36 @@ def copy_tree(source: Path, destination: Path) -> None:
 def add_package_manager(tree: Path, build: Path, manifest: dict) -> None:
     if (tree / "bin/pkg").exists():
         raise ValueError("the rescue tree already holds bin/pkg")
-    shutil.copyfile(build / "stage/bin/pkg", tree / "bin/pkg")
-    (tree / "bin/pkg").chmod(0o755)
+    copy_admitted(build, manifest, "stage/bin/pkg", tree / "bin/pkg", 0o755)
     for relative in ("etc/pkg", "etc/pkg/keys"):
         (tree / relative).mkdir()
         (tree / relative).chmod(0o755)
     key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
-    shutil.copyfile(build / "stage" / key, tree / key)
-    (tree / key).chmod(0o644)
+    copy_admitted(build, manifest, f"stage/{key}", tree / key, 0o644)
 
 
-def add_e2fsprogs(tree: Path, build: Path, pin: str, arch: str) -> dict:
+def add_e2fsprogs(tree: Path, build: Path, pin: str, arch: str, mode: str) -> dict:
     from ports import admit_programs
-    manifest = admit_programs(build, pin, arch, "e2fsprogs")
+    manifest = admit_programs(build, pin, arch, "e2fsprogs", mode)
     for program in manifest["programs"]:
         if (tree / "bin" / program).exists():
             raise ValueError(f"the recovery tree already holds bin/{program}")
-        shutil.copyfile(build / "stage/bin" / program, tree / "bin" / program)
-        (tree / "bin" / program).chmod(0o755)
+        copy_admitted(build, manifest, f"stage/bin/{program}", tree / "bin" / program, 0o755)
     licenses = tree / "share/licenses/e2fsprogs"
     for relative in ("share", "share/licenses", "share/licenses/e2fsprogs"):
         (tree / relative).mkdir(exist_ok=True)
         (tree / relative).chmod(0o755)
-    for item in sorted((build / "stage/share/licenses/e2fsprogs").iterdir()):
-        shutil.copyfile(item, licenses / item.name)
-        (licenses / item.name).chmod(0o644)
+    for name in manifest["files"]:
+        if name.startswith("stage/share/licenses/e2fsprogs/"):
+            copy_admitted(build, manifest, name, licenses / Path(name).name, 0o644)
     return manifest
 
 
 def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: Path | None = None,
-          e2fsprogs_pin: str | None = None) -> dict:
+          e2fsprogs_pin: str | None = None, *, mode: str) -> dict:
     if bool(e2fsprogs) != bool(e2fsprogs_pin):
         raise ValueError("the e2fsprogs build and its manifest hash must be supplied together")
-    manifest = admit(build, pin, arch)
+    manifest = admit(build, pin, arch, mode)
     secret = okpkg.read_secret(build / "key/signing.key")
     if okpkg.public_key(secret).hex() != manifest["key"]["public"]:
         raise ValueError("the packages build signing key differs from its trusted key")
@@ -108,7 +106,7 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
     copy_tree(rescue, out)
     add_package_manager(out, build, manifest)
     if e2fsprogs:
-        add_e2fsprogs(out, e2fsprogs, e2fsprogs_pin, arch)
+        add_e2fsprogs(out, e2fsprogs, e2fsprogs_pin, arch, mode)
     for relative in ("target", "disk", "srv", "srv/recovery"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
@@ -121,7 +119,8 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
         from musl_source import digest
         if digest(package) != info["sha256"]:
             raise ValueError(f"{name}: package differs from the packages build manifest")
-        shutil.copyfile(package, repo / package.name)
+        copy_admitted(build, {"files": {f"packages/{package.name}": info["sha256"]}},
+                      f"packages/{package.name}", repo / package.name, 0o644)
     result = okpkg.write_index(repo, arch, SERIAL, secret)
     okpkg.verify_repo(repo, okpkg.public_key(secret))
     for path in repo.iterdir():
@@ -132,6 +131,7 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--arch", choices=okpkg.ARCHES, required=True)
+    parser.add_argument("--mode", choices=("debug", "release"), required=True)
     parser.add_argument("--packages-build", type=Path, required=True)
     parser.add_argument("--packages-manifest-sha256", required=True)
     parser.add_argument("--rescue-root", type=Path, required=True)
@@ -143,7 +143,7 @@ def main() -> int:
         result = stage(args.arch, args.packages_build.resolve(), args.packages_manifest_sha256,
                        args.rescue_root.resolve(), args.out.resolve(),
                        args.e2fsprogs_build.resolve() if args.e2fsprogs_build else None,
-                       args.e2fsprogs_manifest_sha256)
+                       args.e2fsprogs_manifest_sha256, mode=args.mode)
     except (ValueError, OSError) as error:
         print(f"recovery_repo: {error}", file=sys.stderr)
         return 1

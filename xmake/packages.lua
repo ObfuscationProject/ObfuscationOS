@@ -73,7 +73,7 @@ target("recovery-archive")
         local build = get_config("packages_build")
         local pin = get_config("packages_manifest_sha256")
         assert(build and pin, "the recovery image requires --packages_build and --packages_manifest_sha256")
-        local args = {"--arch", recovery_arch, "--packages-build", path.absolute(build),
+        local args = {"--arch", recovery_arch, "--mode", recovery_mode, "--packages-build", path.absolute(build),
             "--packages-manifest-sha256", pin,
             "--rescue-root", path.join(recovery_build, "rootfs-rescue"), "--out", recovery_tree}
         -- The guest e2fsprogs port lets the installer format a blank disk.
