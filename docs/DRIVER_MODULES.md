@@ -181,7 +181,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   The kernel rescue console scans out through the same device and points it
   back when the lease ends or is revoked. The driver orders the DMA request
   before the doorbell and waits up to one monotonic second. A timed-out
-  descriptor stays unavailable until the firmware releases it.
+  descriptor stays unavailable until the firmware releases it. A module
+  timer checks abandoned writes and restores the boot firmware record
+  after a late success, blocking activation until restoration completes.
 - `virtio-input`: up to four Virtio input devices that nobody has claimed;
   the kernel rescue console keeps the first keyboard and mouse of a virt
   board (a claimed device has a nonzero status). Events are evdev numbered

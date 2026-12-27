@@ -12,9 +12,11 @@
 // LoongArch virt boards (MMIO); Malta and ppce500 have none, and the module
 // reports its device absent there.
 
-#include <ok/core/module_abi.hpp>
+#include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../virtio/transport.hpp"
+
+#include <atomic>
 
 namespace
 {
@@ -136,45 +138,96 @@ void write_dma_address(uptr address)
     }
 }
 
-template <typename Notify>
-Status submit_dma(DmaAccess& dma, u16 selector, const Config& config, Notify notify)
+// Firmware has no cancel command. A late successful write needs a second
+// write, even if no lease holder ever calls activate again.
+struct Activation
 {
-    constexpr u64 timeout_ns = 1'000'000'000;
-    auto started = arch::monotonic_nanoseconds();
-    if (!started)
+    alignas(16) DmaAccess dma{};
+    Config rescue{};
+    u16 selector{};
+    std::atomic<u32> pending{};
+    bool restoring{};
+    NativeModuleContext context{};
+    KernelTimer timer{retry, this};
+
+    template <class Notify>
+    void submit(const Config& config, Notify notify)
     {
-        return started.status();
+        barrier();
+        dma.control = bswap32((u32{selector} << 16) | dma_select | dma_write);
+        dma.length = bswap32(config_bytes);
+        dma.address = bswap64(reinterpret_cast<uptr>(&config));
+        barrier();
+        notify(reinterpret_cast<uptr>(&dma));
+        barrier();
     }
-    if (bswap32(dma.control) & ~dma_error)
+
+    void schedule()
     {
-        return Status::busy("fw_cfg DMA is still outstanding");
+        auto now = arch::monotonic_nanoseconds();
+        native_module_timer_arm(context, timer, (now ? now.value() : timer.deadline) + 10'000'000);
     }
-    barrier();
-    dma.control = bswap32((u32{selector} << 16) | dma_select | dma_write);
-    dma.length = bswap32(config_bytes);
-    dma.address = bswap64(reinterpret_cast<uptr>(&config));
-    barrier();
-    notify(reinterpret_cast<uptr>(&dma));
-    barrier();
-    for (;;)
+
+    static void retry(KernelTimer* timer)
+    {
+        auto& self = *static_cast<Activation*>(timer->data);
+        if (!self.recover(write_dma_address))
+        {
+            self.schedule();
+        }
+    }
+
+    template <class Notify>
+    bool recover(Notify notify)
     {
         const u32 control = bswap32(dma.control);
-        if (!(control & ~dma_error))
+        if (control & ~dma_error)
         {
-            barrier();
-            return control ? Status::io_error("fw_cfg refused the ramfb configuration") : Status::success();
+            return false;
         }
-        auto now = arch::monotonic_nanoseconds();
-        if (!now)
+        barrier();
+        if (restoring ? control == 0 : control == dma_error)
         {
-            return now.status();
+            restoring = false;
+            pending.store(0, std::memory_order_release);
+            return true;
         }
-        if (now.value() - started.value() >= timeout_ns)
+        restoring = true;
+        submit(rescue, notify);
+        return false;
+    }
+
+    template <class Notify>
+    Status activate(const Config& config, Notify notify)
+    {
+        if (pending.load(std::memory_order_acquire))
         {
-            return Status::io_error("fw_cfg DMA did not complete");
+            return Status::busy("ramfb rescue pending");
+        }
+        auto started = arch::monotonic_nanoseconds();
+        if (!started)
+        {
+            return started.status();
+        }
+        submit(config, notify);
+        for (;;)
+        {
+            const u32 control = bswap32(dma.control);
+            if (!(control & ~dma_error))
+            {
+                barrier();
+                return control ? Status::io_error("fw_cfg refused the ramfb configuration") : Status::success();
+            }
+            auto now = arch::monotonic_nanoseconds();
+            if (!now || now.value() - started.value() >= 1'000'000'000)
+            {
+                pending.store(1, std::memory_order_release);
+                schedule();
+                return now ? Status::io_error("fw_cfg DMA did not complete") : now.status();
+            }
         }
     }
-}
+};
 #endif
 
 // At namespace scope so it stays in .bss, not in the module file.
@@ -183,7 +236,7 @@ alignas(4096) u32 framebuffer_[width * height]{};
 class RamFb final : public display::ScanoutDevice
 {
 public:
-    Status initialize()
+    Status initialize([[maybe_unused]] const NativeModuleContext& context)
     {
 #if defined(OS_RAMFB_ABSENT)
         return Status::not_found("this board has no fw_cfg");
@@ -212,7 +265,14 @@ public:
             }
             if (match)
             {
-                selector_ = file;
+                activation_.context = context;
+                activation_.selector = file;
+                select(file);
+                auto* bytes = reinterpret_cast<u8*>(&activation_.rescue);
+                for (usize i = 0; i < config_bytes; ++i)
+                {
+                    bytes[i] = read8();
+                }
                 config_ = {
                     bswap64(reinterpret_cast<uptr>(framebuffer_)),
                     bswap32(u32{'X'} | u32{'R'} << 8 | u32{'2'} << 16 | u32{'4'} << 24),
@@ -243,7 +303,7 @@ public:
 #if defined(OS_RAMFB_ABSENT)
         return Status::no_device("no ramfb");
 #else
-        return submit_dma(dma_, selector_, config_, write_dma_address);
+        return activation_.activate(config_, write_dma_address);
 #endif
     }
 
@@ -257,10 +317,18 @@ public:
         return Status::success();
     }
 
+    bool pending() const
+    {
+#if defined(OS_RAMFB_ABSENT)
+        return false;
+#else
+        return activation_.pending.load(std::memory_order_acquire);
+#endif
+    }
+
 private:
 #if !defined(OS_RAMFB_ABSENT)
-    u16 selector_{0};
-    alignas(16) DmaAccess dma_{};
+    Activation activation_{};
     alignas(16) Config config_{};
 #endif
 };
@@ -270,7 +338,7 @@ constexpr std::string_view device_name{"ramfb0"};
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = ramfb.initialize(); !status)
+    if (auto status = ramfb.initialize(context); !status)
     {
         return status;
     }
@@ -285,6 +353,10 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
+    if (ramfb.pending())
+    {
+        return Status::busy("ramfb rescue pending");
+    }
     return native_module_withdraw_device(context, device_name);
 }
 } // namespace
