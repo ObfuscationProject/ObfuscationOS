@@ -44,3 +44,17 @@ class FetchOutput(unittest.TestCase):
                 self.assertEqual(dest.stat().st_mode & 0o7777, mode if mode is not None else 0o600)
                 self.assertEqual(dest.read_bytes(), b"new")
                 self.assertEqual(set(base.iterdir()), {dest, binary, base / "data"})
+
+            for prefix in (240, 242, 246, 247):
+                parent = base
+                while prefix - len(os.fsencode(parent)) - 1 > 32:
+                    parent /= "long-path"
+                parent /= "p" * (prefix - len(os.fsencode(parent)) - 2)
+                parent.mkdir(parents=True, exist_ok=True)
+                dest = parent / "x"
+                dest.write_bytes(b"old")
+                result = subprocess.run([binary, "-o", dest, URL + "/data"], capture_output=True,
+                                        env=dict(os.environ, HTTP_PEER=work))
+                self.assertEqual(result.returncode, int(prefix > 246), result)
+                self.assertEqual(dest.read_bytes(), b"old" if prefix > 246 else b"new")
+                self.assertEqual(list(parent.iterdir()), [dest])

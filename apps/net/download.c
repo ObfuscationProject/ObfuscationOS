@@ -211,7 +211,7 @@ int net_download(
     }
     struct sink sink = {.fd = -1, .left = limit};
     np_sha256_init(&sink.hash);
-    char directory[512], temporary[512];
+    char directory[256], temporary[256];
     if (output)
     {
         const char* slash = strrchr(output, '/');
@@ -234,19 +234,20 @@ int net_download(
             close(fd);
             return 1;
         }
-        if (prefix + sizeof(".fetch-XXXXXX/body") > sizeof(temporary))
+        if (strlen(output) >= sizeof(temporary) || prefix + sizeof(".XXXXXX/b") > sizeof(temporary))
         {
+            error_line(output, ENAMETOOLONG);
             close(fd);
             return 1;
         }
         /* Keep the partial file private even when the final mode is public. */
         memcpy(directory, output, prefix);
-        strcpy(directory + prefix, ".fetch-XXXXXX");
+        strcpy(directory + prefix, ".XXXXXX");
         mode_t mask = umask(0);
         if (mkdtemp(directory))
         {
             strcpy(temporary, directory);
-            strcat(temporary, "/body");
+            strcat(temporary, "/b");
             sink.fd = open(temporary, O_CREAT | O_EXCL | O_WRONLY | O_CLOEXEC, mode);
             if (sink.fd < 0)
             {
