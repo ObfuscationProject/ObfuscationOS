@@ -20,9 +20,10 @@ PROMPT = b"\033[33m$ \033[0m"
 
 
 class Session:
-    def __init__(self, case, home, *argv, graphical=False, file_limit=None, cols=20):
+    def __init__(self, case, home, *argv, graphical=False, file_limit=None, cols=20, memory_limit=None):
         master, slave = os.openpty()
         self.master = master
+        self.original_mode = termios.tcgetattr(slave)
         self.output = b""
         case.addCleanup(os.close, master)
         termios.tcsetwinsize(slave, (12, cols))
@@ -34,6 +35,8 @@ class Session:
             if file_limit is not None:
                 signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
                 resource.setrlimit(resource.RLIMIT_FSIZE, (file_limit, file_limit))
+            if memory_limit is not None:
+                resource.setrlimit(resource.RLIMIT_AS, (memory_limit, memory_limit))
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
 
@@ -337,6 +340,14 @@ class Interactive(unittest.TestCase):
         self.vi_edit("aèéèb", "fè;x", "aèéb")
         self.vi_edit("aèéèb", "2fè,x", "aéèb")
         self.vi_edit("a𠀀𠀁z", "df𠀁", "z")
+
+    def test_vi_out_of_memory(self):
+        with (self.home / "big").open("wb") as file:
+            file.truncate(32 * 1024 * 1024)
+        vi = Session(self, self.home, "vi", "big", memory_limit=20 * 1024 * 1024)
+        vi.expect(b"out of memory")
+        self.assertGreater(vi.child.wait(timeout=5), 0)
+        self.assertEqual(termios.tcgetattr(vi.master), vi.original_mode)
 
     def test_vi_unicode(self):
         path = self.home / "note"

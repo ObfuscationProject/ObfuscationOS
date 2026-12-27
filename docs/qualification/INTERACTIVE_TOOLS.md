@@ -65,6 +65,10 @@ ideographs form one word. `E` still uses whitespace as the delimiter.
 
 ## vi write errors
 
+While editing, fatal BusyBox errors restore the saved terminal mode.
+The hosted check opens a sparse file larger than the address space limit
+and compares the PTY settings before and after vi exits.
+
 A hosted file-size limit forces a short write. Check that `:wq` reports the
 failure, the old tail remains and `:q` still warns. The port checks truncate,
 file sync and close, and defers Ctrl+C until the descriptor is closed.

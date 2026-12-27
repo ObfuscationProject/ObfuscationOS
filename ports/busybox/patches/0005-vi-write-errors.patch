@@ -1,7 +1,8 @@
 SPDX-License-Identifier: GPL-2.0-only
 
 Keep :wq in the editor on short writes and delayed errors. Defer the
-SIGINT handler's jump until the descriptor has been closed.
+SIGINT handler's jump until the descriptor has been closed. Restore
+the terminal on fatal errors, including allocation failure.
 
 --- a/editors/vi.c
 +++ b/editors/vi.c
@@ -40,3 +41,9 @@ SIGINT handler's jump until the descriptor has been closed.
 +		errno = failure;
 +		return -1;
 +	}
+@@ -5041,0 +5069,1 @@
++	void (*saved_die)(void) = die_func;
+@@ -5047,0 +5076,1 @@
++	die_func = cookmode;
+@@ -5166,0 +5196,1 @@
++	die_func = saved_die;
