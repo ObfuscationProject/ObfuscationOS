@@ -51,7 +51,8 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
-    bool stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
+    unsigned frozen_reads{};
+    bool frozen{}, stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
         refill_race{};
     bool outstanding[6]{};
     std::vector<u32> commands;
@@ -346,6 +347,11 @@ Result<u64> arch::monotonic_nanoseconds()
     {
         model.reply();
     }
+    if (model.frozen)
+    {
+        assert(++model.frozen_reads < 3'000'000);
+        return now;
+    }
     now += 100'000'000;
     return now;
 }
@@ -365,7 +371,7 @@ Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModule
 
 Status native_module_dma_free_coherent(const DmaCoherentBuffer& buffer)
 {
-    assert(model.charged && !model.bound && !model.status && model.resets == 2 && !model.timer);
+    assert(model.charged && !model.bound && !model.status && model.resets >= 2 && !model.timer);
     assert(buffer.cpu == storage && buffer.bus == bus_address);
     model.charged = false;
     return {};
@@ -803,6 +809,14 @@ void invalid_completions()
 
 void teardown()
 {
+    model.clear();
+    Device silent;
+    model.frozen = model.stuck = true;
+    model.fault = Fault::timeout;
+    assert(!silent.load({}) && model.charged && model.resets == 2);
+    model.stuck = false;
+    assert(silent.reset() && !model.charged);
+
     model.clear();
     Device missing;
     assert(missing.load({}) && missing.configure(audio::playback_format));

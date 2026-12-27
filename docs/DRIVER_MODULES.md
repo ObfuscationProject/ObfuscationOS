@@ -203,7 +203,8 @@ refill sees EPIPE before publication. If the last period may have finished
 during publication, the driver latches an underrun even without hardware
 XRUN support. Without a bound line or with virtio_polling enabled, the
 kernel polls on each pass.
-The five-second control deadline is independent of user dispatch. A one-shot
+Control and reset waits have a five-second deadline. They also stop on
+a backwards clock or after 2²⁰ consecutive unchanged clock samples. A one-shot
 timer posts if a running TX head stops making progress on a bound device.
 Like other module timers, it runs at the next servicing opportunity.
 

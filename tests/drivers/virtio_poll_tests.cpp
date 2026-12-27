@@ -93,6 +93,26 @@ int main()
     auto awake = [] { return false; };
     assert(wait_until(block_request, [&] { return count == 6; }, always, healthy, 0, 10, awake));
     assert(wait_until(block_request, [] { return false; }, always, bad, 0, 10, sleeper).code() == StatusCode::io_error);
+    // A clock can regress while remaining ahead of the start.
+    count = 0;
+    auto backwards = [&]() -> Result<u64> { return ++count == 1 ? 5
+                                                   : count == 2 ? 4
+                                                                : 10; };
+    assert(poll_until(block_request, never, backwards, 0, 10).message() == block_request.regressed);
+    count = 0;
+    assert(wait_until(block_request, never, never, backwards, 0, 10, awake).message() == block_request.regressed);
+    auto frozen = [&]() -> Result<u64>
+    {
+        assert(++count <= (1u << 20));
+        return 0;
+    };
+    count = 0;
+    assert(!poll_until(block_request, never, frozen, 0, 10));
+    const auto limit = count;
+    count = 0;
+    assert(poll_until(block_request, [&] { return count == limit; }, frozen, 0, 10));
+    count = 0;
+    assert(!wait_until(block_request, never, never, frozen, 0, 10, sleeper));
     // A host stall: QEMU waits on a host fdatasync while the guest clock
     // (host time under TCG) runs on, and the vCPU resumes before the device
     // completes. The block request deadline outlasts the stall, which the

@@ -76,13 +76,17 @@ static int play(int fd, struct ok_audio_lease* lease)
     }
     unsigned sent = 0;
     int started = 0, draining = 0;
-    for (;;)
+    struct timespec previous = begin;
+    /* Bound retries even on a frozen clock or repeated spurious wakes. */
+    for (unsigned pass = 0; pass < 128; ++pass)
     {
         struct timespec now;
-        if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec < begin.tv_sec || now.tv_sec - begin.tv_sec >= 15)
+        if (clock_gettime(CLOCK_MONOTONIC, &now) || now.tv_sec < previous.tv_sec
+            || (now.tv_sec == previous.tv_sec && now.tv_nsec < previous.tv_nsec) || now.tv_sec - begin.tv_sec >= 15)
         {
             return 1;
         }
+        previous = now;
         struct ok_audio_status status = {
             .size = sizeof(status),
             .version = OK_AUDIO_UAPI_VERSION,
@@ -135,12 +139,13 @@ static int play(int fd, struct ok_audio_lease* lease)
             draining = 1;
         }
         struct pollfd wait = {fd, draining ? POLLIN : POLLIN | POLLOUT, 0};
-        int result = poll(&wait, 1, 1000);
+        int result = poll(&wait, 1, 125);
         if ((result < 0 && errno != EINTR) || (result > 0 && (wait.revents & (POLLHUP | POLLERR | POLLNVAL))))
         {
             return 1;
         }
     }
+    return 1;
 }
 
 static int probe(int controller)

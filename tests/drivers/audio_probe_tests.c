@@ -21,6 +21,8 @@ enum failure
     refused,
     short_write,
     stalled,
+    frozen,
+    backwards,
     disconnected,
     xrun,
     incomplete
@@ -199,7 +201,7 @@ int model_poll(struct pollfd* fds, nfds_t count, int timeout)
         fds->revents = POLLHUP;
         return 1;
     }
-    if (fault == stalled)
+    if (fault == stalled || fault == frozen)
     {
         return 0;
     }
@@ -226,7 +228,11 @@ int model_poll(struct pollfd* fds, nfds_t count, int timeout)
 int model_time(clockid_t clock, struct timespec* ts)
 {
     assert(clock == CLOCK_MONOTONIC);
-    *ts = (struct timespec){waits, 0};
+    *ts = (struct timespec){fault == frozen ? 0 : waits, 0};
+    if (fault == backwards && waits == 2)
+    {
+        ts->tv_sec = 0;
+    }
     return 0;
 }
 
