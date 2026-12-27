@@ -158,20 +158,19 @@ static void handover(void)
     assert(switched(&b, two, 10, &a));
     assert(has(&a, SB_SEND_DISABLE, one) && !has(&a, SB_SEND_ENABLE, two));
     assert(sb_find(&b, one)->state == SB_DISABLING && b.target == two);
-    assert(!sb_switch_result(&b, two, g1 + 1));
-    assert(sb_switch_result(&b, one, g1) < 0);
+    uint64_t handoff = b.handoff;
+    assert(!sb_switch_result(&b, handoff) && sb_switch_result(&b, handoff + 1) < 0);
     a.count = 0;
     assert(disabled(&b, one, g1 + 7, 20, &a) < 0 && errno == ESTALE && a.count == 0);
     assert(disabled(&b, one, g1, 20, &a) == 0 && has(&a, SB_SEND_ENABLE, two));
     uint64_t g2 = grant_of(&a, SB_SEND_ENABLE, two);
     assert(g2 > g1 && b.active == two && sb_find(&b, one)->state == SB_IDLE && !b.target);
     a.count = 0;
-    assert(!sb_switch_result(&b, two, g2));
-    assert(sb_acquired(&b, two, g1, 7, 0) < 0 && !sb_switch_result(&b, two, g2));
-    assert(sb_acquired(&b, two, g2, 7, 0) == 0 && sb_switch_result(&b, two, g2) == 1);
-    assert(sb_switch_result(&b, two, g1) < 0);
-    /* The active client answers with the grant it has; an unknown one is refused. */
-    assert(switched(&b, two, 30, &a) == g2 && a.count == 0 && b.switches == 1);
+    assert(!sb_switch_result(&b, handoff));
+    assert(sb_acquired(&b, two, g1, 7, 0) < 0 && !sb_switch_result(&b, handoff));
+    assert(sb_acquired(&b, two, g2, 7, 0) == 0 && sb_switch_result(&b, handoff) == 1);
+    /* An old picture is no answer to a new SWITCH, and an unknown client is refused. */
+    assert(!switched(&b, two, 30, &a) && errno == EALREADY && a.count == 0 && b.switches == 1);
     assert(!switched(&b, 999, 30, &a) && errno == ENOENT);
     /* Unresponsive holder: killed at the deadline, seat handed on only once it is gone. */
     assert(switched(&b, one, 100, &a) && has(&a, SB_SEND_DISABLE, two));
@@ -224,10 +223,11 @@ static void departures(void)
     a.count = 0;
     /* A pending switch target that leaves before the handover is dropped. */
     uint32_t four = opened(&b, 40, 0, 0, 10, &a);
-    assert(switched(&b, four, 20, &a) && b.target == four);
+    uint64_t handoff = switched(&b, four, 20, &a);
+    assert(handoff && b.target == four);
     uint64_t g = sb_find(&b, three)->grant;
     closed(&b, four, 0, 25, &a);
-    assert(sb_switch_result(&b, four, g + 1) < 0);
+    assert(sb_switch_result(&b, handoff) < 0);
     a.count = 0;
     assert(disabled(&b, three, g, 30, &a) == 0);
     /* No target and the only idle client is the one that just released: it gets it back. */
@@ -239,7 +239,7 @@ static void departures(void)
     assert(!sb_revoked(&b, three, g));
     a.count = 0;
     sb_tick(&b, 10000, &a);
-    assert(!a.count && b.hold && sb_switch_result(&b, three, g) < 0);
+    assert(!a.count && b.hold && !switched(&b, three, 10000, &a) && errno == EBUSY && b.hold);
     assert(!sb_revoke(&b, 10001, &a) && has(&a, SB_SEND_DISABLE, three));
     assert(!disabled(&b, three, g, 10002, &a) && !b.active);
     /* Table limit. */
@@ -274,7 +274,8 @@ static void handback(void)
         assert(switched(&b, owner, 1, &a));
         assert(!disabled(&b, oldest, 1, 2, &a));
         assert(!sb_acquired(&b, owner, 2, 9, 0));
-        assert(switched(&b, target, 3, &a));
+        uint64_t handoff = switched(&b, target, 3, &a);
+        assert(handoff == 2);
         a.count = 0;
         if (path == 4)
         {
@@ -311,7 +312,7 @@ static void handback(void)
             continue;
         }
         assert(sb_find(&b, b.active)->grant == 4 && !sb_find(&b, b.active)->generation);
-        assert(sb_switch_result(&b, target, 3) < 0);
+        assert(sb_switch_result(&b, handoff) < 0);
     }
 }
 
@@ -351,7 +352,7 @@ static void vacant_seat(void)
             /* It has shown its picture before; another client came and went. */
             assert(!sb_acquired(&b, client, 1, 7, 0));
             uint32_t other = opened(&b, 11, 71, 71, 0, &a);
-            assert(switched(&b, other, 0, &a) == 2 && !disabled(&b, client, 1, 0, &a));
+            assert(switched(&b, other, 0, &a) && !disabled(&b, client, 1, 0, &a));
             closed(&b, other, 0, 0, &a);
         }
         fail_grant(&b, client, 1, &a);
@@ -419,11 +420,12 @@ static void after_hold(void)
     uint32_t one = opened(&b, 10, 71, 71, 0, &a);
     uint32_t two = opened(&b, 11, 71, 71, 0, &a);
     assert(!sb_revoked(&b, one, 1) && b.hold);
-    assert(switched(&b, two, 1, &a) == 2 && !b.hold);
-    assert(!sb_revoked(&b, one, 1) && b.hold && sb_switch_result(&b, two, 2) < 0);
+    uint64_t handoff = switched(&b, two, 1, &a);
+    assert(handoff && !b.hold);
+    assert(!sb_revoked(&b, one, 1) && b.hold && sb_switch_result(&b, handoff) < 0);
     /* The recovery the documents name: the client may still be releasing. */
-    assert(switched(&b, one, 2, &a) == 2 && !disabled(&b, one, 1, 3, &a));
-    assert(b.active == one && switched(&b, two, 4, &a) == 3 && !disabled(&b, one, 2, 5, &a));
+    assert(switched(&b, one, 2, &a) && !disabled(&b, one, 1, 3, &a));
+    assert(b.active == one && switched(&b, two, 4, &a) && !disabled(&b, one, 2, 5, &a));
     closed(&b, two, 0, 6, &a);
     assert(b.active == one);
 }
@@ -443,6 +445,28 @@ static void reused_slot(void)
     gone(&b, one, 5001, &a);
     assert(sb_acquired(&b, one, 2, 1, 0) < 0 && sb_revoked(&b, one, 2) < 0 && disabled(&b, one, 2, 5001, &a) < 0);
     assert(b.active == two && !b.hold);
+}
+
+/* A handoff answers those who asked for it, and nobody who asked for an earlier one. */
+static void handoffs(void)
+{
+    struct sb_broker b;
+    struct sb_actions a = {0};
+    sb_init(&b);
+    uint32_t one = opened(&b, 10, 71, 71, 0, &a);
+    uint32_t two = opened(&b, 11, 71, 71, 0, &a);
+    /* A SWITCH joins the grant that is under way. */
+    uint64_t first = switched(&b, one, 1, &a);
+    assert(first && first == switched(&b, one, 2, &a) && !sb_switch_result(&b, first));
+    assert(!sb_acquired(&b, one, 1, 7, 0) && sb_switch_result(&b, first) == 1);
+    uint64_t second = switched(&b, two, 3, &a);
+    assert(second != first && sb_switch_result(&b, first) < 0 && second == switched(&b, two, 4, &a));
+    /* The chord cancels it; the next SWITCH arrives before anybody has looked. */
+    assert(!sb_revoked(&b, one, 1) && !sb_disabled(&b, one, 1, &a));
+    uint64_t third = switched(&b, two, 5, &a);
+    assert(third != second && sb_switch_result(&b, second) < 0 && !sb_switch_result(&b, third));
+    assert(b.active == two && !sb_acquired(&b, two, 2, 8, 0));
+    assert(sb_switch_result(&b, second) < 0 && sb_switch_result(&b, third) == 1);
 }
 
 /* Nobody is enabled before all that a pass has read is known. */
@@ -472,6 +496,7 @@ static void whole_pass(void)
 
 int main(void)
 {
+    handoffs();
     whole_pass();
     vacant_seat();
     after_hold();

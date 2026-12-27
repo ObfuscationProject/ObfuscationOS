@@ -36,6 +36,9 @@
 #ifndef EPROTO
 #define EPROTO 71
 #endif
+#ifndef EALREADY
+#define EALREADY 114
+#endif
 #ifndef ETIMEDOUT
 #define ETIMEDOUT 110
 #endif

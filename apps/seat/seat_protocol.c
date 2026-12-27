@@ -296,6 +296,8 @@ const char* sp_errno_code(int error)
             return "no-client";
         case ETIMEDOUT:
             return "timeout";
+        case EALREADY:
+            return "already-active";
         case EBUSY:
             return "busy";
         case EINVAL:

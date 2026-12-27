@@ -1078,7 +1078,9 @@ static uint32_t check_status(void)
 
 static void check_switch(struct process* p)
 {
-    if (strcmp(ask(SP_SWITCH, p->id), "OKSEAT1 OK\n"))
+    const int shown = holder == p && p->standing == ACQUIRED;
+    const char* answer = ask(SP_SWITCH, p->id);
+    if (strcmp(answer, shown ? "OKSEAT1 ERROR code=already-active\n" : "OKSEAT1 OK\n"))
     {
         /* Only a client under the chord needs its grant retired first. */
         CHECK(broker.hold && p->standing == REVOKED, "a switch to a healthy client fails");

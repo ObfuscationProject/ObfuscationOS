@@ -22,7 +22,8 @@ static void rescue_before_presentation(void)
         sb_tick(&broker, 0, &actions);
         assert(!sb_acquired(&broker, first, 1, 8, 0));
         uint32_t second = sb_open(&broker, 102, 71, 71);
-        assert(sb_switch(&broker, second, 2, &actions));
+        uint64_t handoff = sb_switch(&broker, second, 2, &actions);
+        assert(handoff);
         assert(!sb_disabled(&broker, first, 1, &actions));
         sb_tick(&broker, 3, &actions);
         assert(!sb_find(&broker, second)->generation);
@@ -54,7 +55,7 @@ static void rescue_before_presentation(void)
             assert(sb_find(&broker, second)->state == SB_KILLING);
         }
         handle(&c, &m, now);
-        assert(broker.hold == !!rescue && sb_switch_result(&broker, second, 2) < 0);
+        assert(broker.hold == !!rescue && sb_switch_result(&broker, handoff) < 0);
         if (rescue == 4)
         {
             sb_gone(&broker, second, &actions);
@@ -80,11 +81,12 @@ int main(void)
     rescue_before_presentation();
     /* The reply of a pending SWITCH leaves in the pass that settles it. */
     struct connection* c = &connections[0];
-    *c = (struct connection){.fd = 103, .target = 1, .grant = broker.next_grant + 1, .deadline = 6000};
+    *c = (struct connection){.fd = 103, .handoff = 1, .deadline = 6000};
     broker.clients[0] = (struct sb_client){.state = SB_IDLE, .id = 1};
     broker.target = 1;
+    broker.handoff = 1;
     settle(c, 5999);
-    assert(c->fd == 103 && c->target && !sent[0]);
+    assert(c->fd == 103 && c->handoff && !sent[0]);
     settle(c, 6000);
     assert(c->fd < 0 && !strcmp(sent, "OKSEAT1 ERROR code=timeout\n"));
     /* So does the end of a peer that never asked. */

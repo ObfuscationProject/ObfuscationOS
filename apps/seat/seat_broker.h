@@ -74,7 +74,7 @@ struct sb_client
     uint32_t id; /* nonzero, unique for the broker's lifetime */
     int32_t pid; /* SO_PEERCRED at connect */
     uint32_t uid, gid;
-    int automatic;       /* no SWITCH asked for its grant */
+    uint64_t handoff;    /* the handoff its grant answers, 0: no SWITCH asked for it */
     uint64_t grant;      /* the ENABLE this client holds or held last */
     uint64_t generation; /* kernel lease generation it reported, 0 if none */
     int acquire_error;   /* errno it reported for a failed ACQUIRE */
@@ -92,6 +92,7 @@ struct sb_broker
     uint32_t target;   /* the client a SWITCH asked for, until its grant */
     uint32_t previous; /* last confirmed client */
     int hold;          /* after REVOKE or the chord: enable nobody until a SWITCH */
+    uint64_t handoff;  /* the last one a SWITCH began; never used twice */
     uint64_t target_deadline;
     uint32_t next_id;
     uint64_t next_grant;
@@ -115,11 +116,12 @@ int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, struct sb
 void sb_closed(struct sb_broker* broker, uint32_t id, int alive, uint64_t now, struct sb_actions* actions);
 /* A killed client's process is gone. */
 void sb_gone(struct sb_broker* broker, uint32_t id, struct sb_actions* actions);
-/* Control: give the seat to client `id`. Returns the grant that answers it
- * (an enabled client keeps the one it has), or 0 (ENOENT). */
+/* Control: give the seat to client `id`. Returns the handoff that will answer,
+ * shared with an earlier SWITCH to the same client that is still under way, or
+ * 0 (ENOENT, EALREADY: it has shown its picture, EBUSY: suspended by the chord). */
 uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions);
-/* 1 after ACQUIRED for this grant, 0 while pending, -1 on failure or supersession. */
-int sb_switch_result(struct sb_broker* broker, uint32_t id, uint64_t grant);
+/* 1 once its client has shown a picture, 0 while pending, -1 after failure, cancellation or supersession. */
+int sb_switch_result(const struct sb_broker* broker, uint64_t handoff);
 /* Control: take the seat from the active client and keep it free. */
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
 /* Deadlines, then the one place that grants a vacant seat. */

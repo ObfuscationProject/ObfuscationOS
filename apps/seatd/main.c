@@ -45,8 +45,7 @@ struct connection
     uint32_t client;   /* broker id once OPENed, else 0 */
     int closing;       /* answered, refused or broken */
     uint64_t deadline; /* first request or pending switch */
-    uint32_t target;
-    uint64_t grant;
+    uint64_t handoff;  /* the pending SWITCH, else 0 */
     char input[2 * SP_LINE];
     size_t used;
     char output[OUTPUT];
@@ -177,7 +176,7 @@ static void status_reply(struct connection* c)
     const struct sb_client* active = sb_find(&broker, broker.active);
     text_reset(&t);
     text_add(&t, "OKSEAT1 STATUS");
-    text_kv(&t, "active", active && sb_switch_result(&broker, active->id, active->grant) == 1 ? active->id : 0);
+    text_kv(&t, "active", active && active->state == SB_ACTIVE && active->generation ? active->id : 0);
     text_kv(&t, "enables", broker.enables);
     text_kv(&t, "switches", broker.switches);
     text_kv(&t, "revocations", broker.revocations);
@@ -267,7 +266,7 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
     struct sb_actions actions = {0};
     if (!c->client)
     {
-        if (c->closing || c->target)
+        if (c->closing || c->handoff)
         {
             return;
         }
@@ -314,10 +313,9 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 }
                 else if (!c->peer.uid)
                 {
-                    c->grant = sb_switch(&broker, (uint32_t)m->id, now, &actions);
-                    if (c->grant)
+                    c->handoff = sb_switch(&broker, (uint32_t)m->id, now, &actions);
+                    if (c->handoff)
                     {
-                        c->target = (uint32_t)m->id;
                         c->deadline = now + SB_SWITCH_MS;
                         apply(&actions);
                         return;
@@ -415,7 +413,7 @@ static void service_input(struct connection* c, uint64_t now)
             return;
         }
         /* A control peer gets one request, so it cannot keep seatd reading. */
-    } while (more && (c->client || !(c->closing || c->target)));
+    } while (more && (c->client || !(c->closing || c->handoff)));
     if (!open || (c->client && c->closing))
     {
         drop(c, now);
@@ -450,11 +448,11 @@ static void service_output(struct connection* c)
 static void settle(struct connection* c, uint64_t now)
 {
     int late = c->deadline && now >= c->deadline;
-    int result = c->target ? sb_switch_result(&broker, c->target, c->grant) : 0;
-    if (c->target && (result || late))
+    int result = c->handoff ? sb_switch_result(&broker, c->handoff) : 0;
+    if (c->handoff && (result || late))
     {
         control_result(c, "SWITCH", result > 0 ? 0 : late ? ETIMEDOUT : EBUSY);
-        c->target = 0;
+        c->handoff = 0;
         c->deadline = 0;
         c->closing = 1;
     }

@@ -1677,7 +1677,7 @@ static void activation_step(void)
             }
             struct sp_message reply;
             int valid = !sp_parse(activation.buffer, activation.used, &reply);
-            if (valid && reply.kind == SP_OK)
+            if (valid && (reply.kind == SP_OK || (reply.kind == SP_ERROR && !strcmp(reply.code, "already-active"))))
             {
                 code = 0;
             }

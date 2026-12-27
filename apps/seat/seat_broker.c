@@ -58,13 +58,13 @@ static void enable(
     struct sb_broker* broker,
     struct sb_client* client,
     uint64_t deadline,
-    int automatic,
+    uint64_t handoff,
     struct sb_actions* actions
 )
 {
     client->state = SB_ACTIVE;
     client->grant = ++broker->next_grant;
-    client->automatic = automatic;
+    client->handoff = handoff;
     client->acquire_error = 0;
     client->retry_at = 0;
     client->deadline = deadline;
@@ -128,7 +128,7 @@ static void grant_vacant(struct sb_broker* broker, uint64_t now, struct sb_actio
     broker->target = 0;
     if (next && now < broker->target_deadline)
     {
-        enable(broker, next, broker->target_deadline, 0, actions);
+        enable(broker, next, broker->target_deadline, broker->handoff, actions);
         return;
     }
     if (next)
@@ -139,7 +139,7 @@ static void grant_vacant(struct sb_broker* broker, uint64_t now, struct sb_actio
     next = waiting(broker, now);
     if (next)
     {
-        enable(broker, next, now + SB_SWITCH_MS, 1, actions);
+        enable(broker, next, now + SB_SWITCH_MS, 0, actions);
     }
 }
 
@@ -235,6 +235,10 @@ void sb_closed(struct sb_broker* broker, uint32_t id, int alive, uint64_t now, s
     {
         return;
     }
+    if (broker->target == id)
+    {
+        broker->target = 0;
+    }
     if (client->state == SB_IDLE)
     {
         memset(client, 0, sizeof(*client));
@@ -269,33 +273,43 @@ uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct s
     }
     if (client->state == SB_ACTIVE)
     {
-        return client->grant;
+        if (client->generation || client->acquire_error)
+        {
+            errno = client->generation ? EALREADY : EBUSY;
+            return 0;
+        }
+        /* It is no automatic grant any more. */
+        client->handoff = client->handoff ? client->handoff : ++broker->handoff;
+        return client->handoff;
     }
     struct sb_client* holder = sb_find(broker, broker->active);
-    const uint64_t grant = broker->next_grant + 1;
     broker->hold = 0;
     ++broker->switches;
+    broker->handoff += broker->target != id;
     broker->target = id;
     broker->target_deadline = now + SB_SWITCH_MS;
     if (holder && holder->state == SB_ACTIVE)
     {
         disable(holder, now, actions);
     }
-    return grant;
+    return broker->handoff;
 }
 
-int sb_switch_result(struct sb_broker* broker, uint32_t id, uint64_t grant)
+int sb_switch_result(const struct sb_broker* broker, uint64_t handoff)
 {
-    const struct sb_client* client = sb_find(broker, id);
-    if (client && id == broker->target && grant == broker->next_grant + 1)
+    if (broker->target && handoff == broker->handoff)
     {
         return 0;
     }
-    if (!client || client->state != SB_ACTIVE || client->grant != grant || client->acquire_error)
+    for (int slot = 0; slot < SB_CLIENTS; ++slot)
     {
-        return -1;
+        const struct sb_client* client = &broker->clients[slot];
+        if (client->state == SB_ACTIVE && client->handoff == handoff && !client->acquire_error)
+        {
+            return client->generation != 0;
+        }
     }
-    return client->generation != 0;
+    return -1;
 }
 
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
@@ -335,7 +349,7 @@ static void check_holder(struct sb_broker* broker, struct sb_client* holder, uin
         {
             holder->retry_ms = holder->retry_ms ? 2 * holder->retry_ms : SB_RETRY_MS;
         }
-        holder->retry_at = holder->automatic ? now + holder->retry_ms : SB_NEVER;
+        holder->retry_at = holder->handoff ? SB_NEVER : now + holder->retry_ms;
         disable(holder, now, actions);
     }
     else if (now < holder->deadline)
