@@ -40,6 +40,8 @@ enum
     PROCESSES = 1024,
     SOCKETS = 32,
     SOCKET_BYTES = 2048,
+    PASS_BYTES = 70000, /* more than seatd reads from one client before it looks at the others */
+    CONTROLS = 3,
     STEP_MS = 250,
     CALM_MS = 45000,   /* more than a grant, its retirement and the longest backoff */
     STARTUP_MS = 30000 /* PID1's limit without startup progress */
@@ -89,8 +91,13 @@ struct process
     uint32_t id;
     enum standing standing;
     uint64_t grant;
-    int retiring;      /* that grant has been taken back */
-    int wanted, asked; /* a SWITCH named it: since its last grant, for that grant */
+    int retiring;               /* that grant has been taken back */
+    int confirmed;              /* seatd has read ACQUIRED for it */
+    int granted;                /* it has got an ENABLE, and seatd no DISABLED for it */
+    int named, barred;          /* a SWITCH asked for that grant; it did and the grant failed */
+    uint64_t failed, failed_at; /* the last grant that failed, and when seatd knew */
+    size_t flood;               /* bytes of nonsense it goes on sending */
+    int wanted, asked;          /* a SWITCH named it: since its last grant, for that grant */
 };
 
 struct pipe
@@ -107,6 +114,18 @@ struct socket
     struct process* owner;
     struct pipe sent[2], consumed;
     size_t stale; /* unread when seatd last took the time */
+    size_t taken; /* read since then */
+    int finished; /* the client's end is shut down for writing */
+
+    struct
+    {
+        enum sp_kind kind;
+        struct process* target;
+        int read;    /* by seatd */
+        int live;    /* accepted, and nothing has cancelled or replaced it */
+        int won;     /* its target has shown a picture meanwhile */
+        int answers; /* what seatd has sent */
+    } request;       /* of an administrator */
 };
 
 struct task
@@ -116,7 +135,7 @@ struct task
 };
 
 static struct process processes[PROCESSES], *actors[ACTORS], outsider, administrator;
-static struct socket sockets[SOCKETS];
+static struct socket sockets[SOCKETS], *spoken; /* where the line comes from that is looked at */
 static int backlog[SOCKETS];
 static unsigned process_count, waiting_count, passes;
 static struct task seatd_task, native_tasks[ACTORS];
@@ -130,6 +149,7 @@ static int stalled, calm, collecting;
 
 /* --- What must hold (declared here, told by the machine) --- */
 
+static struct process* sought;        /* the last SWITCH named it and it has not been enabled since */
 static struct process* suspended;     /* reported a chord that no SWITCH has answered */
 static int report_unread, last_words; /* not read by seatd yet; said after its SIGKILL */
 static int collected;                 /* it was reaped when seatd last took the time */
@@ -228,6 +248,7 @@ static void client_said(struct process* p, const struct sp_message* m)
 }
 
 static uint64_t newest_grant(void);
+static uint32_t broker_next_id(void);
 
 /* seatd waits so long for the exit of a process it killed, and no longer. */
 static int given_up(const struct process* p)
@@ -253,45 +274,139 @@ static void forget_switches(void)
     }
 }
 
+/* The grant failed, as far as seatd can know by now. */
+static void grant_failed(struct process* p)
+{
+    if (p->failed != p->grant)
+    {
+        p->failed = p->grant;
+        p->failed_at = seatd_ms;
+        p->barred = p->named;
+    }
+}
+
+/* Whoever has a grant loses it, except for the client that a SWITCH names. */
+static void grants_end(const struct process* target)
+{
+    for (unsigned i = 0; i < process_count; ++i)
+    {
+        processes[i].retiring |= &processes[i] != target;
+    }
+    for (int i = 0; i < SOCKETS; ++i)
+    {
+        sockets[i].request.live &= sockets[i].request.target == target;
+    }
+}
+
+static void switch_read(struct process* target)
+{
+    const int known = target && connected(target);
+    if (known)
+    {
+        target->wanted = 1;
+        if (!report_unread && (target != suspended || target->retiring))
+        {
+            suspended = NULL;
+        }
+    }
+    if (!known || target->doomed || (!target->retiring && (target->confirmed || target->standing == REVOKED)))
+    {
+        return; /* It is refused and changes nothing. */
+    }
+    grants_end(target);
+    spoken->request.live = 1;
+    spoken->request.target = target;
+    if (target->granted && !target->retiring)
+    {
+        target->named = 1;
+    }
+    else
+    {
+        sought = target;
+    }
+}
+
 /* seatd has read a line. */
 static void seatd_read(struct process* p, const struct sp_message* m)
 {
-    if (m->kind == SP_REVOKED && p == suspended)
+    const int current = m->grant == p->grant;
+    spoken->request.read = 1;
+    if (m->kind == SP_OPEN)
     {
-        report_unread = 0;
-        forget_switches();
+        p->id = broker_next_id(); /* A SWITCH in the same pass may name it before OPENED is sent. */
+    }
+    else if (m->kind == SP_REVOKED && current)
+    {
+        if (p == suspended)
+        {
+            report_unread = 0;
+            forget_switches();
+        }
+        p->confirmed = 0;
+        sought = NULL;
+        for (int i = 0; i < SOCKETS; ++i)
+        {
+            sockets[i].request.live = 0;
+        }
     }
     else if (m->kind == SP_REVOKE)
     {
         hold_cause = newest_grant();
         forget_switches();
-        if (suspended)
-        {
-            suspended->retiring = 1;
-        }
+        grants_end(NULL);
+        sought = NULL;
     }
     else if (m->kind == SP_SWITCH)
     {
-        struct process* target = find_client((uint32_t)m->id);
-        if (target && connected(target))
+        switch_read(find_client((uint32_t)m->id));
+    }
+    else if (m->kind == SP_ACQUIRE_FAILED && current)
+    {
+        grant_failed(p);
+        p->retiring = 1;
+    }
+    else if (m->kind == SP_ACQUIRED && current && !p->retiring)
+    {
+        p->confirmed = 1;
+        for (int i = 0; i < SOCKETS; ++i)
         {
-            target->wanted = 1;
-            if (!report_unread && (target != suspended || target->retiring))
-            {
-                suspended = NULL;
-            }
+            sockets[i].request.won |= sockets[i].request.live && sockets[i].request.target == p;
         }
     }
+    else if (m->kind == SP_DISABLED && current)
+    {
+        p->granted = 0;
+    }
+}
+
+/* seatd answers an administrator. */
+static void seatd_answered(struct process* p, const struct sp_message* m)
+{
+    (void)p;
+    CHECK(++spoken->request.answers == 1, "a request is answered twice");
+    CHECK(
+        spoken->request.kind != SP_SWITCH || m->kind != SP_OK || spoken->request.won,
+        "a SWITCH is confirmed without a picture of its own"
+    );
 }
 
 /* seatd tells a client. */
 static void seatd_said(struct process* p, const struct sp_message* m)
 {
-    if (m->kind == SP_OPENED)
+    if (m->kind == SP_OPENED || m->kind == SP_ERROR)
     {
+        CHECK(m->kind == SP_ERROR || m->id == p->id, "a client is opened under another ID");
         p->id = (uint32_t)m->id;
     }
-    p->retiring |= m->kind == SP_DISABLE;
+    if (m->kind == SP_DISABLE)
+    {
+        if (!p->retiring && !p->confirmed)
+        {
+            grant_failed(p); /* Nothing else ended it: its time is over. */
+        }
+        p->retiring = 1;
+        p->confirmed = 0;
+    }
     if (m->kind != SP_ENABLE)
     {
         return;
@@ -306,9 +421,16 @@ static void seatd_said(struct process* p, const struct sp_message* m)
             "two clients are enabled"
         );
     }
+    p->named = sought == p;
+    CHECK(p->named || !p->barred, "a client whose SWITCH failed comes back without one");
+    CHECK(p->named || !p->failed || seatd_ms - p->failed_at >= 1000, "a client that failed is asked again at once");
+    sought = p->named ? NULL : sought;
+    p->barred = 0;
+    p->failed = 0;
     p->standing = ENABLED;
     p->grant = m->grant;
-    p->retiring = 0;
+    p->granted = 1;
+    p->retiring = p->confirmed = 0;
     p->asked = p->wanted;
     p->wanted = 0;
 }
@@ -428,6 +550,7 @@ static int model_kill(int pid, int signal)
                 "SIGKILL before its report is read"
             );
         }
+        CHECK(p->granted, "a client is killed for a grant that it never got");
         trace("sigkill", pid, "", 0);
         p->doomed = 1;
         p->killed_at = seatd_ms;
@@ -454,6 +577,9 @@ int model_connect(void)
             *s = (struct socket){.open = {1, 1}, .owner = self};
             backlog[waiting_count++] = i;
             self->standing = NOTHING;
+            self->barred = self->confirmed = 0; /* To seatd it is a new client. */
+            self->failed = self->id = 0;
+            sought = sought == self ? NULL : sought;
             return 2 * i + 1;
         }
     }
@@ -474,6 +600,7 @@ void model_close(int fd)
     struct socket* s = socket_of(fd, &end);
     CHECK(s, "a closed socket is closed");
     s->open[end] = 0;
+    CHECK(end || !s->open[1] || !s->request.read || !s->request.kind || s->request.answers, "a request gets no answer");
     if (!end && s->owner == suspended)
     {
         excuse_last_words();
@@ -486,6 +613,18 @@ void model_close(int fd)
     }
 }
 
+/* A client on another processor that sends as fast as seatd reads. */
+static void more_nonsense(struct process* p, struct pipe* pipe)
+{
+    static const char line[] = "OKSEAT1 DISABLED grant=18446744073709551615\n";
+    while (p->flood && p->life == RUNNING && !pipe->part && pipe->size + sizeof(line) < SOCKET_BYTES / 2)
+    {
+        memcpy(pipe->bytes + pipe->size, line, sizeof(line) - 1);
+        pipe->size += sizeof(line) - 1;
+        p->flood -= p->flood < sizeof(line) ? p->flood : sizeof(line);
+    }
+}
+
 static ssize_t model_receive(int fd, void* data, size_t size)
 {
     int end;
@@ -494,14 +633,14 @@ static ssize_t model_receive(int fd, void* data, size_t size)
     CHECK(s, "a read from a closed socket");
     if (running && !calm && !model_random(16))
     {
-        errno = EINTR;
+        errno = model_random(2) ? EINTR : EBUSY; /* The latter when the peer sent more meanwhile. */
         return -1;
     }
     struct pipe* pipe = &s->sent[!end];
     if (!pipe->size)
     {
         errno = EAGAIN;
-        return s->open[!end] ? -1 : 0;
+        return s->open[!end] && (end || !s->finished) ? -1 : 0;
     }
     if (size > pipe->size)
     {
@@ -517,6 +656,10 @@ static ssize_t model_receive(int fd, void* data, size_t size)
     if (!end)
     {
         s->stale -= size < s->stale ? size : s->stale;
+        s->taken += size;
+        CHECK(s->taken < PASS_BYTES, "one client keeps seatd reading");
+        more_nonsense(s->owner, pipe);
+        spoken = s;
         observe(&s->consumed, data, size, s->owner, seatd_read, "seatd<");
     }
     return (ssize_t)size;
@@ -541,9 +684,17 @@ static ssize_t model_transmit(int fd, const void* data, size_t size)
     CHECK(pipe->size + size <= sizeof(pipe->bytes), "a socket is full");
     memcpy(pipe->bytes + pipe->size, data, size);
     pipe->size += size;
-    if (end || s->owner != &administrator)
+    spoken = s;
+    if (s->request.kind == SP_STATUS && !end)
     {
-        observe(pipe, data, size, s->owner, end ? client_said : seatd_said, end ? "client>" : "seatd>");
+        s->request.answers = 1; /* Its lines are longer; check_status() reads them. */
+    }
+    else
+    {
+        void (*tell)(struct process*, const struct sp_message*) = end               ? client_said
+                                                                  : s->request.kind ? seatd_answered
+                                                                                    : seatd_said;
+        observe(pipe, data, size, s->owner, tell, end ? "client>" : "seatd>");
     }
     return (ssize_t)size;
 }
@@ -564,7 +715,7 @@ int model_readable(int fd)
     }
     struct socket* s = socket_of(fd, &end);
     CHECK(s, "a poll of a closed socket");
-    return s->sent[!end].size || !s->open[!end];
+    return s->sent[!end].size || !s->open[!end] || (!end && s->finished);
 }
 
 int model_ioctl(int fd, unsigned long request, void* data)
@@ -687,6 +838,7 @@ static int model_clock(struct timespec* now)
         for (int i = 0; i < SOCKETS; ++i)
         {
             sockets[i].stale = sockets[i].sent[1].size;
+            sockets[i].taken = 0;
         }
     }
     return 0;
@@ -786,6 +938,11 @@ static uint64_t newest_grant(void)
     return broker.next_grant;
 }
 
+static uint32_t broker_next_id(void)
+{
+    return broker.next_id + 1;
+}
+
 static void seatd_entry(void)
 {
     seatd_main(1, NULL, NULL);
@@ -803,32 +960,44 @@ static void native_entry(void)
 
 /* --- The administrator --- */
 
-static int control = -1;
+static int control = -1, others[CONTROLS]; /* the one whose answer is read, and more at the same time */
 static char reply[SOCKET_BYTES];
 static size_t reply_size;
 
-static void control_close(void)
+static void control_close(int* fd)
 {
-    if (control >= 0)
+    if (*fd >= 0)
     {
-        model_close(control);
-        control = -1;
+        model_close(*fd);
+        *fd = -1;
     }
 }
 
-static void control_send(enum sp_kind kind, uint32_t id)
+static void control_send(int* fd, enum sp_kind kind, uint32_t id)
 {
     char line[SP_LINE + 1];
     size_t size = sp_encode(&(struct sp_message){.kind = kind, .id = id}, line, sizeof(line));
-    control_close();
+    control_close(fd);
     self = &administrator;
-    control = model_connect();
-    reply_size = 0;
-    if (control >= 0)
+    *fd = model_connect();
+    if (*fd >= 0)
     {
-        assert(model_transmit(control, line, size) == (ssize_t)size);
+        sockets[*fd / 2].request.kind = kind;
+        assert(model_transmit(*fd, line, size) == (ssize_t)size);
+        sockets[*fd / 2].finished = !model_random(4);
     }
     self = NULL;
+}
+
+/* After a long quiet time nobody is still waiting. */
+static void check_others(void)
+{
+    for (int i = 0; i < CONTROLS; ++i)
+    {
+        const struct socket* s = &sockets[others[i] / 2];
+        CHECK(others[i] < 0 || s->request.answers || !s->open[0], "a control peer waits for ever");
+        control_close(&others[i]);
+    }
 }
 
 /* --- The scheduler --- */
@@ -978,13 +1147,21 @@ static void random_event(void)
             }
             break;
         case 13:
-            control_send(model_random(4) ? SP_SWITCH : SP_REVOKE, p && p->id ? p->id : 1);
+            control_send(
+                &others[model_random(CONTROLS)],
+                model_random(4) ? SP_SWITCH : SP_REVOKE,
+                p && p->id ? p->id : 1
+            );
             break;
         case 14:
-            control_close();
+            control_close(&others[model_random(CONTROLS)]);
             break;
         case 15:
             model_no_source = !model_random(4);
+            if (p && !model_random(16))
+            {
+                p->flood = 2 * PASS_BYTES;
+            }
             break;
         case 16:
         case 17:
@@ -1046,7 +1223,8 @@ static void settle_all(void)
 
 static const char* ask(enum sp_kind kind, uint32_t id)
 {
-    control_send(kind, id);
+    control_send(&control, kind, id);
+    reply_size = 0;
     for (int i = 0; i < 40; ++i)
     {
         ssize_t count;
@@ -1057,7 +1235,7 @@ static const char* ask(enum sp_kind kind, uint32_t id)
             reply_size += (size_t)count;
             if (!count)
             {
-                control_close();
+                control_close(&control);
             }
         }
         reply[reply_size] = 0;
@@ -1120,13 +1298,14 @@ void model_seat_calm(void)
     collecting = model_random(4) > 0;
     stalled = model_no_source = 0;
     holder = holder == &outsider ? NULL : holder;
-    control_close();
     while (time_ms < end)
     {
         spawn(COMPOSITOR);
         settle_all();
         pass_time(STEP_MS);
     }
+    settle_all();
+    check_others();
     settle_all();
     check_status();
     struct process* compositor = actors[COMPOSITOR];
@@ -1153,7 +1332,8 @@ void model_seat_start(uint32_t seed)
     memset(sockets, 0, sizeof(sockets));
     memset(actors, 0, sizeof(actors));
     process_count = waiting_count = 0;
-    holder = suspended = probed = NULL;
+    holder = suspended = sought = probed = NULL;
+    memset(others, -1, sizeof(others));
     self = NULL;
     control = -1;
     stalled = calm = report_unread = last_words = model_no_source = 0;
