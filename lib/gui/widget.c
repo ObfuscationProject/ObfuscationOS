@@ -1296,6 +1296,17 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
     {
         return 0;
     }
+    /* Retire the previous press before any release path can return. */
+    gui_widget* owner = NULL;
+    for (int index = 0; index < ui->count; ++index)
+    {
+        if (ui->widgets[index].pressed)
+        {
+            owner = &ui->widgets[index];
+            owner->pressed = 0;
+            ui->dirty = 1;
+        }
+    }
     if (ui->drag >= 0)
     {
         gui_widget* widget = &ui->widgets[ui->drag];
@@ -1339,7 +1350,7 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         {
             continue;
         }
-        if (!pressed && (widget->kind != GUI_BUTTON || !widget->pressed))
+        if (!pressed && widget != owner)
         {
             return 1;
         }
@@ -1354,9 +1365,8 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
                 {
                     widget->pressed = 1;
                 }
-                else if (widget->pressed)
+                else
                 {
-                    widget->pressed = 0;
                     activate(ui, widget, 0);
                 }
                 break;
@@ -1405,12 +1415,6 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         }
         ui->dirty = 1;
         return 1;
-    }
-    /* A release outside the pressed button cancels it. */
-    for (int index = 0; index < ui->count; ++index)
-    {
-        ui->dirty |= ui->widgets[index].pressed;
-        ui->widgets[index].pressed = 0;
     }
     return 0;
 }

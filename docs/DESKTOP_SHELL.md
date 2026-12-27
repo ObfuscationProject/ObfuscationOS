@@ -105,6 +105,8 @@ wallpaper.
 
 Only [replay runs](DESKTOP_APPS.md#markers-and-the-reference-renderer)
 request frame markers. Password frames skip the digest even then.
+A button activates only when the left press and release hit the same button.
+Releasing elsewhere cancels the press and repaints it.
 A minute change repaints the panel clock when its bounds stay fixed.
 If the date moves neighbouring controls the whole panel is repainted.
 The greeter updates both old and new clock bounds and clips field edits

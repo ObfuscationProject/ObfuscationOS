@@ -573,6 +573,15 @@ static void test_panel(const gui_font_data* data, const char* directory)
     /* The confirmation never says yes to a bare Enter. */
     dk_confirm confirm;
     CHECK(dk_confirm_open(&confirm, &fonts, DK_SHUTDOWN, 2) == 0);
+    gui_widget *no = &confirm.ui.widgets[0], *yes = &confirm.ui.widgets[1];
+    dk_confirm_button(&confirm, yes->x + 5, yes->y + 5, 0x110, 1);
+    confirm.ui.dirty = 0;
+    dk_confirm_button(&confirm, no->x + 5, no->y + 5, 0x110, 0);
+    CHECK(confirm.ui.dirty && !yes->pressed && !confirm.answer);
+    dk_confirm_button(&confirm, no->x + 5, no->y + 5, 0x110, 1);
+    confirm.ui.dirty = 0;
+    dk_confirm_button(&confirm, yes->x + 5, yes->y + 5, 0x110, 0);
+    CHECK(confirm.ui.dirty && !no->pressed && !confirm.answer);
     dk_confirm_key(&confirm, &enter);
     CHECK(confirm.answer == -1);
     confirm.answer = 0;
