@@ -52,14 +52,16 @@ void picture_damage(struct picture* picture, gui_rect area)
     gui_native_damage(&picture->native, area);
 }
 
-static void compose(struct comp_surface* surface, pixman_image_t* target, gui_rect region, int dx, int dy)
+/* A null target measures the same clipped operations before touching the slot. */
+static uint64_t compose(struct comp_surface* surface, pixman_image_t* target, gui_rect region, int dx, int dy)
 {
+    uint64_t bytes = 0;
     struct comp_subsurface* child;
     wl_list_for_each(child, &surface->children, link)
     {
         if (!child->above && child->surface->mapped)
         {
-            compose(child->surface, target, region, dx, dy);
+            bytes += compose(child->surface, target, region, dx, dy);
         }
     }
     int x = larger(surface->x, region.x), y = larger(surface->y, region.y);
@@ -67,28 +69,33 @@ static void compose(struct comp_surface* surface, pixman_image_t* target, gui_re
     int bottom = smaller(surface->y + surface->height, region.y + region.height);
     if (x < right && y < bottom)
     {
-        pixman_image_composite32(
-            PIXMAN_OP_OVER,
-            surface->image,
-            NULL,
-            target,
-            x - surface->x,
-            y - surface->y,
-            0,
-            0,
-            x - dx,
-            y - dy,
-            right - x,
-            bottom - y
-        );
+        bytes += (uint64_t)(right - x) * (bottom - y) * 4;
+        if (target)
+        {
+            pixman_image_composite32(
+                PIXMAN_OP_OVER,
+                surface->image,
+                NULL,
+                target,
+                x - surface->x,
+                y - surface->y,
+                0,
+                0,
+                x - dx,
+                y - dy,
+                right - x,
+                bottom - y
+            );
+        }
     }
     wl_list_for_each(child, &surface->children, link)
     {
         if (child->above && child->surface->mapped)
         {
-            compose(child->surface, target, region, dx, dy);
+            bytes += compose(child->surface, target, region, dx, dy);
         }
     }
+    return bytes;
 }
 
 static void unmap_slot(struct picture* picture, unsigned slot)
@@ -176,7 +183,7 @@ static int prepare_slot(struct picture* picture, int slot, int fd)
     return 0;
 }
 
-int picture_present(struct picture* picture, struct comp_surface* root, int fd, uint32_t now)
+int picture_present(struct picture* picture, struct comp_surface* root, int fd, uint32_t now, size_t* used)
 {
     struct gui_native* native = &picture->native;
     int slot = gui_native_slot(native);
@@ -195,6 +202,25 @@ int picture_present(struct picture* picture, struct comp_surface* root, int fd, 
         gui_damage_add(&age->missed, native->width, native->height, (gui_rect){0, 0, native->width, native->height});
         age->valid = 1;
     }
+    uint64_t work = 0;
+    for (int i = 0; i < age->missed.count; ++i)
+    {
+        gui_rect r = age->missed.rects[i];
+        work += (uint64_t)r.width * r.height * 4; /* clear */
+        r.x += picture->x;
+        r.y += picture->y;
+        work += compose(root, NULL, r, picture->x, picture->y);
+    }
+    if (work > BRIDGE_WORK_LIMIT)
+    {
+        errno = E2BIG;
+        return -1;
+    }
+    if (work > BRIDGE_WORK_LIMIT - *used)
+    {
+        return PICTURE_DEFERRED;
+    }
+    *used += (size_t)work;
     for (int i = 0; i < age->missed.count; ++i)
     {
         gui_rect r = age->missed.rects[i];

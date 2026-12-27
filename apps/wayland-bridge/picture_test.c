@@ -142,15 +142,28 @@ int main(void)
         base[y][x] = next(256);
         picture_damage(&p, (gui_rect){x, y, 1, 1});
         unsigned old = last.buffer;
+        size_t work = 0;
+        if (!step)
+        {
+            work = BRIDGE_WORK_LIMIT - 16 * 12 * 4;
+            assert(picture_present(&p, &root, fd, now, &work) == PICTURE_DEFERRED);
+            assert(work == BRIDGE_WORK_LIMIT - 16 * 12 * 4 && !last.buffer);
+            work = 0;
+        }
         if (!step || !next(8))
         {
             refuse = EAGAIN;
-            assert(!picture_present(&p, &root, fd, now));
+            assert(!picture_present(&p, &root, fd, now, &work));
             refuse = 0;
-            assert(!picture_present(&p, &root, fd, now + 24));
+            assert(!picture_present(&p, &root, fd, now + 24, &work));
             now += 25;
         }
-        assert(picture_present(&p, &root, fd, now) == 1);
+        assert(picture_present(&p, &root, fd, now, &work) == 1);
+        if (!step)
+        {
+            /* Clear, root, overlapping child. Retry reuses the painted slot. */
+            assert(work == (2 * 16 * 12 + 7 * 5) * 4);
+        }
         if (step == 2)
         {
             assert(last.damage_count == 1 && last.damage[0].width == 1 && last.damage[0].height == 1);

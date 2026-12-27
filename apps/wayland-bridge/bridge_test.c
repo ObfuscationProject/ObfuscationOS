@@ -1217,6 +1217,20 @@ static void drop_globals(struct wl_registry* registry)
     wl_proxy_destroy((struct wl_proxy*)registry);
 }
 
+static void merge_work(void)
+{
+    struct comp_surface surface = {.server = &peer->server, .width = 8, .height = 8};
+    surface.image = pixman_image_create_bits(PIXMAN_a8r8g8b8, 8, 8, NULL, 0);
+    surface.cached_image = pixman_image_create_bits(PIXMAN_a8r8g8b8, 8, 8, NULL, 0);
+    pixman_region32_init_rect(&surface.cached_damage, 1, 1, 2, 3);
+    pixman_region32_union_rect(&surface.cached_damage, &surface.cached_damage, 5, 2, 1, 1);
+    size_t before = peer->copied;
+    bridge_merge_cache(&surface);
+    assert(peer->copied == before + 7 * 4 && surface.cached_image == surface.image);
+    pixman_region32_fini(&surface.cached_damage);
+    pixman_image_unref(surface.image);
+}
+
 static void region_storage(void)
 {
     size_t base = peer->bytes, total = bridge.bytes;
@@ -1524,6 +1538,7 @@ int main(int argc, char** argv)
     top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     surfaces(buffer, memory);
+    merge_work();
     region_storage();
     child_order(pool, memory);
     random_commits(pool, buffer, memory);

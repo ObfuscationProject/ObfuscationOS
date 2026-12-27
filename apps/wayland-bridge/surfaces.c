@@ -7,7 +7,6 @@
 
 #define IMAGE_LIMIT (8u << 20)
 #define PROCESS_LIMIT (12u << 20)
-#define WORK_LIMIT (32u << 20)
 
 int bridge_reserve(struct bridge_peer* peer, size_t size)
 {
@@ -48,14 +47,14 @@ pixman_image_t* bridge_image(struct comp_surface* surface, pixman_format_code_t 
 {
     struct bridge_peer* peer = peer_of(surface->server);
     size_t size = (size_t)width * height * 4;
-    if (size > WORK_LIMIT - peer->copied || !bridge_reserve(peer, size))
+    if (size > BRIDGE_WORK_LIMIT - peer->copied || !bridge_reserve(peer, size))
     {
         return NULL;
     }
-    peer->copied += size;
     pixman_image_t* image = pixman_image_create_bits(code, width, height, NULL, 0);
     if (image)
     {
+        peer->copied += size;
         pixman_image_set_destroy_function(image, refund, peer);
     }
     else
@@ -98,18 +97,21 @@ int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width,
 int bridge_budget(struct comp_surface* surface, pixman_region32_t* damage)
 {
     struct bridge_peer* peer = peer_of(surface->server);
+    size_t work = 0;
     int count;
     pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
     for (int i = 0; i < count; ++i)
     {
         size_t size = (size_t)(boxes[i].x2 - boxes[i].x1) * (boxes[i].y2 - boxes[i].y1) * 4;
-        if (size > WORK_LIMIT - peer->copied)
+        if (size > BRIDGE_WORK_LIMIT - peer->copied - work)
         {
             wl_client_post_implementation_error(peer->client, "too much damage in one dispatch");
+            bridge_fail(peer);
             return 0;
         }
-        peer->copied += size;
+        work += size;
     }
+    peer->copied += work;
     return 1;
 }
 
@@ -120,6 +122,12 @@ void bridge_merge_cache(struct comp_surface* surface)
         || pixman_image_get_height(delta) != surface->height
         || pixman_image_get_format(delta) != pixman_image_get_format(surface->image))
     {
+        return;
+    }
+    if (!bridge_budget(surface, &surface->cached_damage))
+    {
+        pixman_image_unref(delta);
+        surface->cached_image = surface->image;
         return;
     }
     int count;
@@ -780,28 +788,27 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         {
             gui_native_damage(&picture->native, (gui_rect){0, 0, 1, 1});
         }
-        if (gui_native_slot(&picture->native) >= 0 && gui_native_timeout(&picture->native, now) <= 0)
-        {
-            size_t work = (size_t)box.width * box.height * 4;
-            if (work > WORK_LIMIT - peer->copied)
-            {
-                timeout = 0;
-                continue;
-            }
-            peer->copied += work;
-        }
-        int result = picture_present(picture, root, peer->fd, now);
+        int result = picture_present(picture, root, peer->fd, now, &peer->copied);
         if (result < 0 && (errno == ENOSPC || errno == ENOMEM))
         {
             if (reclaim(peer->bridge))
             {
-                result = picture_present(picture, root, peer->fd, now);
+                result = picture_present(picture, root, peer->fd, now, &peer->copied);
             }
             if (result < 0 && (errno == ENOSPC || errno == ENOMEM))
             {
                 gui_native_retry(&picture->native, gui_native_slot(&picture->native), now);
                 result = 0;
             }
+        }
+        if (result == PICTURE_DEFERRED)
+        {
+            timeout = 0;
+            continue;
+        }
+        if (result < 0 && errno == E2BIG)
+        {
+            wl_client_post_implementation_error(peer->client, "too much work in one picture");
         }
         if (result < 0 && root->xdg->popup && (errno == ENXIO || errno == EINVAL))
         {
