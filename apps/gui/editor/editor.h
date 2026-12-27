@@ -55,6 +55,8 @@ typedef struct editor
     gui_document* target;
     int pending, edited_during_load, saving_at, queued_at, quit_after_save;
     struct editor_input *first_input, *last_input;
+    struct editor_input* spare; /* for closing when there is no memory for it */
+    int forcible;               /* Ctrl+Shift+Q was offered */
     size_t input_bytes;
     int applying, write_error;
     uint64_t requested;
