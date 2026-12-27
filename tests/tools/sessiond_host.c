@@ -343,6 +343,20 @@ int ok_account_store_commit(struct ok_account_store* store, const struct ok_acco
     return 0;
 }
 
+int ok_account_store_confirm(struct ok_account_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-account-sync", base());
+    return store->account.state == OK_ACCOUNT_ACTIVE && access(path, F_OK) < 0 ? 0 : -1;
+}
+
+int ok_users_store_confirm(struct ok_users_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-users-sync", base());
+    return store->observed.count && access(path, F_OK) < 0 ? 0 : -1;
+}
+
 int ok_account_store_recover(struct ok_account_store* store)
 {
     (void)store;

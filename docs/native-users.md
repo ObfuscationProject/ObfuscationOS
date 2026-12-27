@@ -54,7 +54,10 @@ requires the caller to have already prepared and persisted the home.
 
 Both files must be root:root, mode 0600, regular, single-link files beneath
 checked root-owned directories. Symlinks, FIFOs and wrong metadata fail.
-Inspection reads both names without forcing a sync. Mutation and recovery
+Inspection reads both names without forcing a sync. After authentication,
+login using a published user rechecks and syncs the observed database and
+its directory under lock. A visible rename alone cannot establish that the
+last publication completed its barriers. Mutation and recovery
 require persistent sync before changing either name and retain the file
 and directory barriers. Mutation checks the retained predecessor,
 creates staging exclusively, writes the full canonical successor, synchronizes

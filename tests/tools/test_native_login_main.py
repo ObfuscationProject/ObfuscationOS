@@ -399,6 +399,16 @@ int ok_account_store_commit(struct ok_account_store *store, const struct ok_acco
  }
  store->observed = store->account = *next; return 0;
 }
+int ok_account_store_confirm(struct ok_account_store *store)
+{
+ check(lock_held && store_live && store->ready && !store->recovering && verify_calls);
+ return user_failures & 512 ? -1 : 0;
+}
+int ok_users_store_confirm(struct ok_users_store *store)
+{
+ check(lock_held && users_live && store->ready && verify_calls);
+ return user_failures & 1024 ? -1 : 0;
+}
 int ok_account_store_recover(struct ok_account_store *store)
 {
  event('r'); ++recoveries; check(lock_held && store_live && store->ready && store->recovering);
@@ -673,16 +683,24 @@ class NativeLoginMainTests(unittest.TestCase):
                 self.assertNotIn(b'X', events)
                 self.assertIn(b'The first account exists already. Log in with it.', self.lib.login_main_output())
 
+    def test_login_requires_durable_publication(self):
+        for name, fault in ((b'chosen_admin', 512), (b'alice', 1024)):
+            result, events = self.run_login(user_mode=1, user_failures=fault, lines=[name, b'secret'])
+            self.assertEqual(result, 1)
+            self.assertIn(b'V', events)
+            self.assertNotIn(b'X', events)
+            self.assertEqual(self.lib.login_main_registrations(), 0)
+
     def test_store_transactions_hold_the_account_lock_and_prompts_do_not(self):
         # The stand-in stores and prompts check it; here: how often it is taken, and that no failure is ignored.
         useradd = [b':useradd', b'chosen_admin', b'secret', b'carol', b'new-secret', b'new-secret']
         user_rotation = [b':passwd', b'alice', b'secret', b'new-secret', b'new-secret']
         for name, count, forbidden, arguments in (
-                ('login', 1, b'O', {}), ('enroll', 5, b'paX', dict(state=0)),
+                ('login', 2, b'X', {}), ('enroll', 5, b'paX', dict(state=0)),
                 ('activate', 2, b'aX', dict(state=1)), ('recover', 2, b'rX', dict(recovering=True)),
-                ('rotate', 2, b'RX', dict(lines=self.rotation_lines())),
-                ('useradd', 2, b'TBYX', dict(user_mode=1, lines=useradd)),
-                ('user-rotate', 2, b'UX', dict(user_mode=1, lines=user_rotation)),
+                ('rotate', 3, b'RX', dict(lines=self.rotation_lines())),
+                ('useradd', 3, b'TBYX', dict(user_mode=1, lines=useradd)),
+                ('user-rotate', 3, b'UX', dict(user_mode=1, lines=user_rotation)),
                 ('staged-add', 2, b'BYX', dict(user_mode=2))):
             with self.subTest(name=name):
                 result, _ = self.run_login(**arguments)

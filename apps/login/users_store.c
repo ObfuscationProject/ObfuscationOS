@@ -366,6 +366,23 @@ uncertain:
     return OK_USERS_STORE_UNCERTAIN;
 }
 
+int ok_users_store_confirm(struct ok_users_store* store)
+{
+    if (!store || !store->ready || !store->observed_present)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* A visible rename may still lack its directory barrier. */
+    if (protected_directory(store->directory) < 0 || current_matches(store) < 0
+        || ok_sync_persistent(store->directory) < 0)
+    {
+        store->ready = 0;
+        return -1;
+    }
+    return 0;
+}
+
 int ok_users_store_recover(struct ok_users_store* store)
 {
     if (!store || !store->ready || !store->recovering)

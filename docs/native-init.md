@@ -526,6 +526,9 @@ from native account authentication.
 The internal store validates root-owned directory descriptors, a single-link
 0600 database and a 0700 `/root`, refusing symlinks. Inspection, including
 console enrollment checks and staged reads, does no persistent sync.
+After authentication, a login using a published administrator record
+rechecks it under lock and syncs the database and its directory. This
+completes the barriers even if an earlier rename returned an uncertain result.
 Commit, rotation and recovery require persistent sync before mutation and
 retain the file and directory barriers through publication.
 It writes an exclusive same-directory staging file, completes file persistent

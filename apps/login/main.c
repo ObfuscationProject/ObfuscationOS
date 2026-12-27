@@ -575,9 +575,8 @@ static int login_authenticate(
             goto done;
         }
     }
-    /* Publishing what an interrupted login left staged is one transaction. */
-    if (((selected < 0 && (store->recovering || store->account.state == OK_ACCOUNT_PENDING)) || users->recovering)
-        && ok_account_lock(&lock, LOGIN_LOCK_MS) < 0)
+    /* Confirm the selected publication or finish the interrupted transaction. */
+    if (ok_account_lock(&lock, LOGIN_LOCK_MS) < 0)
     {
         goto done;
     }
@@ -585,6 +584,10 @@ static int login_authenticate(
     {
         /* Legacy staged administrator credentials retain their authenticated
          * publication and activation order. */
+        if (!store->recovering && store->account.state == OK_ACCOUNT_ACTIVE && ok_account_store_confirm(store) < 0)
+        {
+            goto done;
+        }
         if (store->recovering && ok_account_store_recover(store) < 0)
         {
             goto done;
@@ -625,8 +628,9 @@ static int login_authenticate(
     }
     else
     {
-        if (users->recovering && users->recovery_kind == OK_USERS_ROTATE && users->change_index == (uint32_t)selected
-            && ok_users_store_recover(users) < 0)
+        int rotating =
+            users->recovering && users->recovery_kind == OK_USERS_ROTATE && users->change_index == (uint32_t)selected;
+        if ((rotating ? ok_users_store_recover(users) : ok_users_store_confirm(users)) < 0)
         {
             goto done;
         }

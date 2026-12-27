@@ -309,6 +309,23 @@ uncertain:
     return OK_ACCOUNT_STORE_UNCERTAIN;
 }
 
+int ok_account_store_confirm(struct ok_account_store* store)
+{
+    if (!store || !store->ready || store->recovering || store->observed.state != OK_ACCOUNT_ACTIVE)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* A visible rename may still lack its directory barrier. */
+    if (protected_directory(store->directory, 0) < 0 || current_matches(store) < 0
+        || ok_sync_persistent(store->directory) < 0)
+    {
+        store->ready = 0;
+        return -1;
+    }
+    return 0;
+}
+
 int ok_account_store_recover(struct ok_account_store* store)
 {
     if (!store || !store->ready || !store->recovering)

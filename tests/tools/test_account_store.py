@@ -197,6 +197,31 @@ class AccountStoreTests(unittest.TestCase):
         self.assertFalse(store.recovering)
         self.close(store)
 
+    def test_confirm_after_uncertain_rename(self):
+        for fault in (False, True):
+            self.reset(configured(b"pending"), configured())
+            store = self.open()
+            self.lib.account_test_fault(0, errno.EIO)
+            self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), 0)
+            trace = self.lib.account_test_trace().decode().splitlines()
+            self.close(store)
+            self.reset(configured(b"pending"), configured())
+            store = self.open()
+            self.lib.account_test_fault(trace.index('rename:accounts.db') + 2, errno.EIO)
+            self.assertEqual(self.lib.ok_account_store_recover(ctypes.byref(store)), -2)
+            self.close(store)
+            self.lib.account_test_fault(0, errno.EIO)
+            store = self.open()
+            self.assertFalse(store.recovering)
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            self.lib.account_test_options(0, 0, int(fault), 0, 0, 0)
+            self.assertEqual(self.lib.ok_account_store_confirm(ctypes.byref(store)), -1 if fault else 0)
+            self.assertEqual(store.ready, int(not fault))
+            if not fault:
+                self.assertEqual([op for op in self.lib.account_test_trace().splitlines() if op.startswith(b'sync:')],
+                                 [b'sync:accounts.db', b'sync:etc'])
+            self.close(store)
+
     def test_inspection_does_not_sync_but_commit_and_recovery_require_it(self):
         for stage in (None, configured(b'pending')):
             self.reset(SEED, stage)

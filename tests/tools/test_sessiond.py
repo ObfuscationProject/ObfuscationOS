@@ -307,6 +307,15 @@ class SessiondTests(unittest.TestCase):
                                 env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
         self.assertEqual(result.returncode, expected)
 
+    def test_login_requires_durable_publication(self):
+        self.worker('enroll')
+        for name, password, store in [('ada', 'hi', 'account'), ('bob', 'yo', 'users')]:
+            fault = self.base / f'fail-{store}-sync'
+            fault.touch()
+            self.worker('login', name, password, expected=1)
+            fault.unlink()
+            self.worker('login', name, password)
+
     def test_recovery_sync_precedes_home(self):
         self.worker('enroll')
         staged, fault = self.base / 'staged-add', self.base / 'fail-stage'

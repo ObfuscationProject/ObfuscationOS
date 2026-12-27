@@ -146,8 +146,10 @@ generic `accounts` error and never returns names.
 PBKDF2 with 600000 rounds takes seconds on real hardware and many under
 emulation, so a child does it (one at a time; a second request is `busy`).
 It closes every inherited descriptor, opens the console login's stores under
-their writer lock (`apps/login/lock.h`), releases the lock, derives, and
-writes one result into a pipe. A check that ends without a result is
+their writer lock (`apps/login/lock.h`), releases the lock and derives.
+After a match it takes the lock again, rechecks the selection and completes
+recovery or syncs the selected database and its directory before granting
+access. It writes one result into a pipe. A check that ends without a result is
 `failed`, never granted. A denial is reported a second after the check, and an
 unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same

@@ -140,26 +140,26 @@ static int select_account(const char* name, struct candidate* c)
     return AC_GRANTED;
 }
 
-/* Finish what an interrupted console login left staged, now that its owner is
- * authenticated: the order of apps/login/main.c. */
-static int publish(const char* name, const struct candidate* checked)
+/* Recheck under lock after derivation, including when no rename is needed. */
+static int finish_login(const char* name, const struct candidate* checked)
 {
     struct candidate c;
     int result = -1;
-    if (select_account(name, &c) == AC_GRANTED && c.known && c.index == checked->index
-        && !memcmp(c.verifier, checked->verifier, sizeof(c.verifier)) && !memcmp(c.salt, checked->salt, sizeof(c.salt)))
+    if (select_account(name, &c) == AC_GRANTED && c.known && c.index == checked->index && c.uid == checked->uid
+        && c.gid == checked->gid && !memcmp(c.verifier, checked->verifier, sizeof(c.verifier))
+        && !memcmp(c.salt, checked->salt, sizeof(c.salt)))
     {
-        result = 0;
-        if (c.publish && !c.administrator)
+        if (!c.publish)
+        {
+            result = c.administrator ? ok_account_store_confirm(&store) : ok_users_store_confirm(&users);
+        }
+        else if (!c.administrator)
         {
             result = ok_users_store_recover(&users);
         }
-        else if (c.publish)
+        else
         {
-            if (store.recovering)
-            {
-                result = ok_account_store_recover(&store);
-            }
+            result = store.recovering ? ok_account_store_recover(&store) : 0;
             if (!result && store.account.state == OK_ACCOUNT_PENDING)
             {
                 struct ok_account active = store.account;
@@ -198,9 +198,9 @@ static int authenticate(const char* name, const unsigned char* secret, size_t si
     }
     int verified = ok_password_verify(secret, size, c.salt, c.verifier);
     verdict = verified < 0 ? AC_FAILED : verified == 1 && c.known ? AC_GRANTED : AC_DENIED;
-    if (verdict == AC_GRANTED && c.publish)
+    if (verdict == AC_GRANTED)
     {
-        if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0 || publish(name, &c) < 0)
+        if (ok_account_lock(&lock, WORKER_LOCK_MS) < 0 || finish_login(name, &c) < 0)
         {
             verdict = AC_FAILED;
         }

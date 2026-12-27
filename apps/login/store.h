@@ -31,6 +31,8 @@ int ok_account_store_open(struct ok_account_store* store);
 /* The caller authenticates account before recovering a staged transaction.
  * Unconfigured state has no recovery transaction. */
 int ok_account_store_recover(struct ok_account_store* store);
+/* Confirm the published database under lock after authentication. */
+int ok_account_store_confirm(struct ok_account_store* store);
 /* Only unconfigured -> pending and same-identity pending -> active are legal. */
 int ok_account_store_commit(struct ok_account_store* store, const struct ok_account* next);
 /* The caller authenticates the current account before selecting new credentials.

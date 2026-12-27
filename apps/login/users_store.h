@@ -41,6 +41,8 @@ int ok_users_store_sync_add(struct ok_users_store* store);
 /* Caller authenticates the administrator for ADD, or the selected staged user
  * at users.entries[change_index] for ROTATE, before recovery publication. */
 int ok_users_store_recover(struct ok_users_store* store);
+/* Confirm the published database under lock after authentication. */
+int ok_users_store_confirm(struct ok_users_store* store);
 /* Caller authenticates the administrator before adding exactly one prepared
  * record whose home is already prepared and persisted, or the current selected
  * user before rotating that same principal.

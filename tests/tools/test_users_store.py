@@ -431,6 +431,31 @@ class UsersStoreTests(unittest.TestCase):
                         path.unlink(); os.mkfifo(path, 0o600)
                     self.open(-1)
 
+    def test_confirm_after_uncertain_rename(self):
+        for fault in (False, True):
+            self.reset(BASE, CHANGED)
+            store = self.open()
+            self.lib.account_test_fault(0, errno.EIO)
+            self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), 0)
+            trace = self.lib.account_test_trace().decode().splitlines()
+            self.close(store)
+            self.reset(BASE, CHANGED)
+            store = self.open()
+            self.lib.account_test_fault(trace.index('rename:users.db') + 2, errno.EIO)
+            self.assertEqual(self.lib.ok_users_store_recover(ctypes.byref(store)), -2)
+            self.close(store)
+            self.lib.account_test_fault(0, errno.EIO)
+            store = self.open()
+            self.assertFalse(store.recovering)
+            self.assertNotIn(b'sync:', self.lib.account_test_trace())
+            self.lib.account_test_options(0, 0, int(fault), 0, 0, 0)
+            self.assertEqual(self.lib.ok_users_store_confirm(ctypes.byref(store)), -1 if fault else 0)
+            self.assertEqual(store.ready, int(not fault))
+            if not fault:
+                self.assertEqual([op for op in self.lib.account_test_trace().splitlines() if op.startswith(b'sync:')],
+                                 [b'sync:users.db', b'sync:etc'])
+            self.close(store)
+
     def test_inspection_does_not_sync_but_add_and_recovery_require_it(self):
         for stage in (None, CHANGED):
             self.reset(BASE, stage)
