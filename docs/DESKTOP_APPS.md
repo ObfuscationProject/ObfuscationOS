@@ -169,7 +169,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
   hold a code point, width (1, 2, or 0 for the right half of a wide
   character), colours and attributes; writing over either half of a wide
-  character clears both; a wide character at the last column wraps whole;
+  character clears both. Insertion before a wide character moves both
+  cells. Inserting between them clears the pair. A wide character at the
+  last column wraps whole;
   autowrap uses the pending-wrap rule. 256 lines of scrollback
   (Shift+PageUp/PageDown, the wheel) and an alternate screen.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by

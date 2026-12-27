@@ -173,6 +173,13 @@ static void test_vt_wide(void)
 {
     vt term;
     CHECK(vt_init(&term, 6, 3) == 0);
+    /* Inserting before the first pair pushes the final pair over the edge. */
+    feed(&term, "中AB文\r\033[@");
+    CHECK(term.screen[1].width == 2 && term.screen[2].width == 0);
+    CHECK(term.screen[5].width == 1 && !strcmp(row(&term, 0), " 中AB"));
+    feed(&term, "\033[3G\033[@");
+    CHECK(term.screen[1].width == 1 && term.screen[3].width == 1 && !strcmp(row(&term, 0), "    AB"));
+    feed(&term, "\033c");
     feed(
         &term,
         "\xe4\xb8\xad\xe6\x96\x87"

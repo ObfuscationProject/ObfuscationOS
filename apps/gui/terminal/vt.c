@@ -254,7 +254,11 @@ static void insert_blanks(vt* term, int count)
 {
     vt_cell* line = row_of(term, term->y);
     count = clamp(count, 1, term->cols - term->x);
-    break_wide(term, line, term->x);
+    /* Inserting before a lead shifts both halves. Only a split pair breaks. */
+    if (line[term->x].width == 0)
+    {
+        line[term->x - 1] = line[term->x] = blank(term);
+    }
     memmove(line + term->x + count, line + term->x, (size_t)(term->cols - term->x - count) * sizeof(vt_cell));
     for (int col = term->x; col < term->x + count; ++col)
     {
@@ -583,6 +587,7 @@ static void csi_dispatch(vt* term, char final)
     {
         case '@':
             insert_blanks(term, n);
+            term->wrap_pending = 0;
             break;
         case 'A':
             move_to(term, term->x, term->y - n);
