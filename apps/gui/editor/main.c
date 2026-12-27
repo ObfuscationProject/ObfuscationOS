@@ -364,6 +364,7 @@ static void close_request(void* user)
 int main(int argc, char** argv)
 {
     static struct app app;
+    gui_best_effort_messages();
     int width = 560, height = 400 + GUI_CONTENT_Y, size = 15;
     const char *font_dir = NULL, *path = NULL;
     for (int index = 1; index < argc; ++index)

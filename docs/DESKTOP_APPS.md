@@ -76,7 +76,11 @@ After shutdown drains the writes, the last requested write determines
 exit status (0 for success, 1 for failure), even on display loss. Without
 a write the display loop supplies the status. The session can still kill a program after
 its logout grace period. If the display connection breaks, the program
-reports the wait and its PID on the console. Send SIGQUIT to that PID
+tries to report the wait and its PID. Editor and Files make one
+nonblocking attempt per console message. A full pipe can drop diagnostics
+and replay markers. Signal handlers are installed before the first file
+job. When no exit pipe can be watched, the window checks a lock-free
+flag every 100 ms. Send SIGQUIT to the waiting PID
 to force termination. There is no automatic deadline that discards work.
 
 Local editor keystrokes repaint the text viewport and any changed status

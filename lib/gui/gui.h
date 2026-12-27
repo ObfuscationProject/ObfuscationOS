@@ -731,6 +731,8 @@ extern "C"
      * the compositor and its clients on the shared serial console do not
      * interleave. Lines longer than 32768 bytes are cut. */
     void gui_message(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    /* File clients must keep dispatching completions even with a full console pipe. */
+    void gui_best_effort_messages(void);
     /* Keep expensive arguments out of ordinary frames. Failures use gui_message directly. */
     int gui_reporting(void);
     void gui_operation_error(const char* marker, const char* operation, int error);

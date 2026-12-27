@@ -3,6 +3,8 @@
 #include "reports.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <poll.h>
 #include <unistd.h>
 
 #include <stdarg.h>
@@ -41,6 +43,33 @@ uint32_t gui_frame_digest(const gui_canvas* canvas, int secret)
     return !secret && gui_reporting() ? gui_canvas_digest(canvas) : 0;
 }
 
+static int best_effort;
+
+void gui_best_effort_messages(void)
+{
+    best_effort = 1;
+}
+
+static void try_message(const char* line, size_t length)
+{
+    struct pollfd output = {.fd = STDOUT_FILENO, .events = POLLOUT};
+    if (poll(&output, 1, 0) != 1 || !(output.revents & POLLOUT))
+    {
+        return;
+    }
+    /* Another client can fill a shared pipe between poll and write. */
+    int flags = fcntl(output.fd, F_GETFL);
+    if (flags < 0 || (!(flags & O_NONBLOCK) && fcntl(output.fd, F_SETFL, flags | O_NONBLOCK)))
+    {
+        return;
+    }
+    (void)!write(output.fd, line, length);
+    if (!(flags & O_NONBLOCK))
+    {
+        fcntl(output.fd, F_SETFL, flags);
+    }
+}
+
 void gui_message(const char* format, ...)
 {
     static char line[32769];
@@ -56,6 +85,13 @@ void gui_message(const char* format, ...)
     {
         length = (int)sizeof(line) - 1;
         line[length - 1] = '\n';
+    }
+    if (best_effort)
+    {
+        int saved = errno;
+        try_message(line, (size_t)length);
+        errno = saved;
+        return;
     }
     size_t done = 0;
     while (done < (size_t)length)

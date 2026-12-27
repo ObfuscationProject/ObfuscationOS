@@ -307,6 +307,19 @@ int test_run(gui_window* window)
     return 1;
 }
 
+static void block_console(void)
+{
+    int fds[2];
+    assert(!pipe2(fds, O_NONBLOCK));
+    char block[4096] = {0};
+    while (write(fds[1], block, sizeof(block)) > 0)
+    {
+    }
+    assert(errno == EAGAIN && !fcntl(fds[1], F_SETFL, 0));
+    assert(dup2(fds[1], STDOUT_FILENO) == STDOUT_FILENO);
+    close(fds[1]);
+}
+
 static void test_shutdown(char* fonts)
 {
     for (logout = 0; logout <= FAILED_DRAIN; ++logout)
@@ -322,6 +335,10 @@ static void test_shutdown(char* fonts)
             alarm(10);
             exits = 0;
             assert(!pipe(gate));
+            if (logout == DISCONNECT || logout == FAILED_FIRST)
+            {
+                block_console();
+            }
             char* args[] = {"wledit", "--font-dir", fonts, path, NULL};
             _exit(editor_main(4, args));
         }
