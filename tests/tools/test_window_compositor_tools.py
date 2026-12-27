@@ -116,7 +116,8 @@ class ScreenTests(unittest.TestCase):
 
     def test_exact_screen(self):
         # All but the pointer's square and the frame with its shadow.
-        self.assertEqual(self.check(), 640 * 480 - 32 * 32 - ((60 + 4 + 5) * (50 + 30 + 4 + 5) - 60 * 50))
+        width, height = gate.MODE
+        self.assertEqual(self.check(), width * height - 32 * 32 - ((60 + 4 + 5) * (50 + 30 + 4 + 5) - 60 * 50))
 
     def test_frame_and_pointer_are_not_compared(self):
         self.put(99, 120, 0)
@@ -124,7 +125,8 @@ class ScreenTests(unittest.TestCase):
         self.check()
 
     def test_every_other_pixel_is(self):
-        for x, y in ((0, 0), (639, 479), (100, 100), (159, 149), (0, 95), (29, 119), (170, 100)):
+        last = (gate.MODE[0] - 1, gate.MODE[1] - 1)
+        for x, y in ((0, 0), last, (100, 100), (159, 149), (0, 95), (29, 119), (170, 100)):
             with self.subTest(x=x, y=y):
                 self.setUp()
                 self.put(x, y, 0x123456)

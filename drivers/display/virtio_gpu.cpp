@@ -2,9 +2,10 @@
 // only, polled). The framebuffer is module memory attached to the host
 // resource as its backing; flush transfers the changed rectangle and flushes
 // it. Modes 640x480, 800x600 and 1024x768 switch by creating a resource of
-// the new size over the same memory; it starts in the largest mode the host's
-// display has room for (QEMU: xres= and yres=). It is published as "virtio-gpu0" with the kernel's scanout interface
-// (ok/display/device.hpp) and attached to seat0 by the boot glue.
+// the new size over the same memory; it starts in the mode preferred_mode()
+// takes from the host's size (QEMU: xres= and yres=). It is published as
+// "virtio-gpu0" with the kernel's scanout interface (ok/display/device.hpp)
+// and attached to seat0 by the boot glue.
 //
 // Virtio 1.2 section 5.7. virtio-gpu has no vblank; the kernel's software
 // vblank paces presents.
@@ -312,8 +313,10 @@ public:
     }
 
 private:
-    // From the get_display_info response in memory_: the host's size of
-    // scanout 0. The smallest mode without one, or when nothing fits.
+    // From the get_display_info response in memory_: the largest mode that fits
+    // the host's size of scanout 0. A size that not even 800x600 fits is taken
+    // for no size at all: a GTK window of QEMU reports the 640x480 it opens
+    // with in place of xres= and yres=, and then follows the guest's mode.
     usize preferred_mode() const
     {
         DisplayInfo info{};
@@ -324,11 +327,7 @@ private:
         }
         const auto& host = info.modes[0];
         usize best = 0;
-        if (!vio::little(host.enabled))
-        {
-            return best;
-        }
-        for (usize index = 1; index < mode_total; ++index)
+        for (usize index = 1; index < mode_total && vio::little(host.enabled); ++index)
         {
             if (modes[index].width <= vio::little(host.rect.width)
                 && modes[index].height <= vio::little(host.rect.height))
@@ -336,7 +335,7 @@ private:
                 best = index;
             }
         }
-        return best;
+        return best ? best : mode_total - 1;
     }
 
     Status create_resource(u32 id, Mode mode)

@@ -23,8 +23,8 @@ import sys
 from qemu_distro import command_for, normalize_arch
 from test_display_input import MMIO, seat_devices
 
-# The sizes the virtio-gpu driver offers (drivers/display/virtio_gpu.cpp).
-SIZES = ("640x480", "800x600", "1024x768")
+# The sizes the virtio-gpu driver starts in (drivers/display/virtio_gpu.cpp).
+SIZES = ("800x600", "1024x768")
 
 
 def network_card(arch: str, backend: str) -> list[str]:
@@ -50,6 +50,9 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
             command[index] += ",snapshot=on"
         elif item.startswith("rng-random,"):
             command[index] = "rng-builtin," + item.split(",")[1]
+    if "-vga" not in command:
+        # A board's own card would be the first screen, the one a window shows.
+        command += ["-vga", "none"]
     if memory:
         command[command.index("-m") + 1] = memory
     if "ramfb" in command:

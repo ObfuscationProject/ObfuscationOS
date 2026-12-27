@@ -38,6 +38,12 @@ class QemuDesktopTests(unittest.TestCase):
                     self.assertLess(command.index(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"),
                                     command.index("virtio-keyboard-device"))
 
+    def test_no_board_brings_a_second_screen(self):
+        for arch in ARCHES:
+            command = self.command(arch)
+            self.assertEqual(command.count("-vga"), 1, arch)
+            self.assertEqual(command[command.index("-vga") + 1], "none", arch)
+
     def test_workflow_uses_the_launchers_machine(self):
         import test_desktop_workflow as workflow
         for arch in ARCHES:
