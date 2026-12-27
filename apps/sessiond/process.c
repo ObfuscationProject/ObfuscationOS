@@ -35,15 +35,22 @@ struct guard_record
     int32_t sid, add;
 };
 
-void pr_close_from(int keep)
+static int proc_fd = -1;
+
+static void close_except(int keep, int other)
 {
     for (int fd = 3; fd < OK_SDK_MAX_PROCESS_FDS; ++fd)
     {
-        if (fd != keep)
+        if (fd != keep && fd != other)
         {
             close(fd);
         }
     }
+}
+
+void pr_close_from(int keep)
+{
+    close_except(keep, -1);
 }
 
 /* Children */
@@ -468,12 +475,7 @@ static int scan(struct pr_kill* k, uint64_t now, int sig)
     {
         return 0;
     }
-    int directory = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    k->retry = directory < 0 || discover(k, directory, sig) < 0;
-    if (directory >= 0)
-    {
-        close(directory);
-    }
+    k->retry = lseek(proc_fd, 0, SEEK_SET) < 0 || discover(k, proc_fd, sig) < 0;
     k->probed = now;
     return k->retry ? -1 : 0;
 }
@@ -598,18 +600,30 @@ static void guard_main(int input)
 
 int pr_guard_start(pid_t* pid)
 {
+    /* Reserve before admission. A dup would share the directory cursor. */
+    int flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC;
+    if (proc_fd < 0 && (proc_fd = open("/proc", flags)) < 0)
+    {
+        return -1;
+    }
     int channel[2];
     if (pipe2(channel, O_CLOEXEC) < 0)
     {
         return -1;
     }
-    *pid = fork();
+    int directory = open("/proc", flags);
+    *pid = directory < 0 ? -1 : fork();
     if (!*pid)
     {
-        pr_close_from(channel[0]);
+        proc_fd = directory;
+        close_except(channel[0], proc_fd);
         guard_main(channel[0]);
     }
     int error = errno;
+    if (directory >= 0)
+    {
+        close(directory);
+    }
     close(channel[0]);
     if (*pid < 0)
     {

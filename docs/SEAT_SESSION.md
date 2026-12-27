@@ -208,7 +208,9 @@ in the child after use; no record or error contains one.
    then SIGTERM and after 3.5 s SIGKILL to every process of the kernel session
    (the desktop gives its programs 2 s and then exits by itself).
    Both sessiond and its guard enumerate `/proc` and check `getsid()` across
-   process groups, even with no free process slot. A failed or incomplete
+   process groups. Before admission each reserves an independently positioned
+   directory description. Neither waits for a process slot or a fresh open
+   description to signal the programs holding those resources. A failed or incomplete
    scan keeps the session registered for another pass. Only a complete
    empty scan allows cleanup. A zombie is no longer alive, even when its
    parent never waits. Discovery and cached checks exclude a confirmed

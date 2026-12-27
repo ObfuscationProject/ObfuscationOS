@@ -47,7 +47,17 @@ static _Noreturn void guard_exit(int status)
 #define read guard_read
 #define nanosleep guard_pause
 
-static int fail_open, fail_read, member, sent, listed, forks;
+static int fail_open, fail_read, member, sent, listed, forks, opens, rewinds;
+
+static inline off_t proc_seek(int fd, off_t offset, int whence)
+{
+    assert(fd >= 0 && offset == 0 && whence == SEEK_SET);
+    ++rewinds;
+    listed = 0;
+    return 0;
+}
+
+#define lseek proc_seek
 
 static int proc_open(const char* path, int flags, ...)
 {
@@ -61,7 +71,7 @@ static int proc_open(const char* path, int flags, ...)
         return state_fd = host_open("/dev/null", flags);
     }
     assert(!strcmp(path, "/proc"));
-    listed = 0;
+    ++opens;
     if (fail_open)
     {
         errno = ENFILE;
@@ -142,13 +152,20 @@ static void guard_faults(void)
 
 int main(void)
 {
+    pid_t pid;
+    fail_open = 1;
+    assert(pr_guard_start(&pid) < 0 && !forks);
+    fail_open = opens = 0;
+    assert(pr_guard_start(&pid) < 0 && forks == 1 && opens == 2);
+    forks = 0;
     guard_faults();
     struct pr_kill sweep;
     unsigned left;
-    member = fail_open = 1;
+    member = fail_open = no_state = 1;
     pr_kill_begin(&sweep, 42, 0);
     assert(!pr_kill_step(&sweep, 100, &left) && sweep.sid == 42);
-    fail_open = 0;
+    assert(sent == SIGTERM && rewinds && opens == 2);
+    fail_open = no_state = 0;
     assert(!pr_kill_step(&sweep, 200, &left) && sent == SIGTERM && !left);
     assert(!pr_kill_step(&sweep, PR_TERM_MS, &left) && sent == SIGKILL);
     assert(!pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS, &left) && left == 1 && sweep.sid == 42);
