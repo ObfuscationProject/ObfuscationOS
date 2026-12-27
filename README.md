@@ -65,6 +65,10 @@ Pass `--kernel-sdk=DIR` to `xmake musl-bootstrap-probe` or
 `tools/build_musl_probe.py` for the bootstrap, process, paths and fds probes.
 Their build records the matching scheduler limits in the probe manifest.
 The process gate checks child counts against that build's capacity.
+The descriptor probe checks local `EMFILE` with duplicates. It then uses
+holders with separate descriptor tables until the guest reports `ENFILE`,
+checks allocation before copyout, releases and reaps every holder, and
+retries allocation.
 The cumulative descriptor probe ignores SIGPIPE for the broken-pipe
 errno check and restores the original disposition immediately afterwards.
 The poll and select gates require `mask=pass` for admission of an empty

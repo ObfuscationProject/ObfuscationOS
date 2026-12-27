@@ -110,3 +110,70 @@ int main(void)
     assert(!close(fd));
 }
 ''')
+
+    def test_global_pipe_pressure_releases_holders(self):
+        self.run_model(r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <errno.h>
+#include <sys/mman.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+/* Allocations are serialized by each holder's report. */
+static int *used, limit, error;
+static int limited_pipe(int pair[2])
+{
+    if (limit && *used == limit)
+    {
+        errno = error;
+        return -1;
+    }
+    int result = pipe(pair);
+    if (!result)
+        ++*used;
+    return result;
+}
+
+static long limited_syscall(long number, ...);
+#define main guest_main
+#define OK_SDK_MAX_PROCESSES 64
+#define OK_SDK_MAX_PROCESS_FDS 32
+#define pipe limited_pipe
+#define syscall limited_syscall
+#include "tests/musl/fds.c"
+#undef main
+#undef pipe
+#undef syscall
+
+static long limited_syscall(long number, ...)
+{
+    if (limit == 0)
+        return syscall(number, (void*)-1, 0);
+    assert(number == SYS_pipe2 && *used == limit);
+    errno = ENFILE;
+    return -1;
+}
+
+int main(void)
+{
+    struct rlimit table = {32, 32};
+    assert(!setrlimit(RLIMIT_NOFILE, &table));
+    used = mmap(0, sizeof(*used), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(used != MAP_FAILED);
+    assert(!local_pipe_pressure());
+    for (limit = 96; limit <= 128; limit += 32)
+    {
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            *used = 0;
+            error = pass ? ENOMEM : ENFILE;
+            assert(global_pipe_pressure() == (pass ? 246 : 0));
+            assert(*used == limit && waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
+            int pair[2];
+            assert(!pipe(pair) && pair[0] == 3 && pair[1] == 4);
+            assert(!close(pair[0]) && !close(pair[1]));
+        }
+    }
+}
+''')

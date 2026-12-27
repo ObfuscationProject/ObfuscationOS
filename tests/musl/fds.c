@@ -601,6 +601,164 @@ static int broken_pipe_errno(int fd)
     return 0;
 }
 
+static int local_pipe_pressure(void)
+{
+    /* Leave one descriptor free without holding any pipes. */
+    int next = 3, result = 0, pair[2];
+    while (next < OK_SDK_MAX_PROCESS_FDS - 1)
+    {
+        int fd = dup(1);
+        if (fd != next)
+        {
+            if (fd >= 0)
+            {
+                close(fd);
+            }
+            result = 224;
+            break;
+        }
+        ++next;
+    }
+    if (!result)
+    {
+        if (!pipe(pair))
+        {
+            close(pair[0]);
+            close(pair[1]);
+            result = 225;
+        }
+        else if (errno != EMFILE)
+        {
+            result = 225;
+        }
+        else if (syscall(SYS_pipe2, (void*)-1, 0) != -1 || errno != EMFILE)
+        {
+            result = 241;
+        }
+    }
+    while (next > 3)
+    {
+        if (close(--next))
+        {
+            result = 226;
+        }
+    }
+    return result;
+}
+
+/* Each holder keeps one end per pipe until the parent releases them all. */
+static void hold_pipes(int gate, int report)
+{
+    int pair[2];
+    for (unsigned i = 0; i < OK_SDK_MAX_PROCESS_FDS; ++i)
+    {
+        if (pipe(pair) < 0)
+        {
+            int error = errno;
+            char byte;
+            if (write(report, &error, sizeof(error)) != sizeof(error))
+            {
+                _exit(243);
+            }
+            ssize_t n;
+            do
+            {
+                n = read(gate, &byte, 1);
+            } while (n < 0 && errno == EINTR);
+            _exit(n == 0 ? 53 : 245);
+        }
+        if (close(pair[1]))
+        {
+            _exit(244);
+        }
+    }
+    _exit(244);
+}
+
+static int global_pipe_pressure(void)
+{
+    int gate[2], pair[2];
+    pid_t holders[OK_SDK_MAX_PROCESSES];
+    unsigned count = 0;
+    int error = EMFILE, result = 0;
+    REQUIRE(pipe(gate) == 0, 242);
+    while (error == EMFILE && count < OK_SDK_MAX_PROCESSES)
+    {
+        /* Private reply pipe so a failed holder also wakes the parent. */
+        int report[2];
+        if (pipe(report) < 0)
+        {
+            error = errno;
+            break;
+        }
+        pid_t pid = fork();
+        if (!pid)
+        {
+            if (close(gate[1]) || close(report[0]))
+            {
+                _exit(243);
+            }
+            hold_pipes(gate[0], report[1]);
+        }
+        close(report[1]);
+        if (pid < 0)
+        {
+            close(report[0]);
+            result = 242;
+            break;
+        }
+        holders[count++] = pid;
+        ssize_t n;
+        do
+        {
+            n = read(report[0], &error, sizeof(error));
+        } while (n < 0 && errno == EINTR);
+        close(report[0]);
+        if (n != sizeof(error))
+        {
+            result = 246;
+            break;
+        }
+    }
+    if (!result)
+    {
+        if (!count || error != ENFILE)
+        {
+            result = 246;
+        }
+        else if (pipe(pair) == 0)
+        {
+            close(pair[0]);
+            close(pair[1]);
+            result = 247;
+        }
+        else if (errno != ENFILE)
+        {
+            result = 247;
+        }
+        else if (syscall(SYS_pipe2, (void*)-1, 0) != -1 || errno != ENFILE)
+        {
+            result = 248;
+        }
+    }
+    close(gate[1]);
+    close(gate[0]);
+    while (count)
+    {
+        int status;
+        pid_t pid = holders[--count], done;
+        do
+        {
+            done = waitpid(pid, &status, 0);
+        } while (done < 0 && errno == EINTR);
+        if (done != pid || !WIFEXITED(status) || WEXITSTATUS(status) != 53)
+        {
+            result = 249;
+        }
+    }
+    return result;
+}
+
 static int pipes_probe_main(int argc, char** argv, char** envp)
 {
     if (argc == 2 && !strcmp(argv[1], "pipe-exec"))
@@ -719,72 +877,10 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 52, 222);
     REQUIRE(read(fd[0], &byte, 1) == 0 && close(fd[0]) == 0, 223);
 
-    enum
-    {
-        held_pipes = 14,
-        first_duplicate = 3 + 2 * held_pipes
-    };
-
-    int held[held_pipes][2];
-    for (unsigned i = 0; i < held_pipes; ++i)
-    {
-        REQUIRE(pipe(held[i]) == 0, 224);
-    }
-    /* Leave one free slot without consuming any more global pipes. */
-    for (int i = first_duplicate; i < OK_SDK_MAX_PROCESS_FDS - 1; ++i)
-    {
-        REQUIRE(dup(held[0][0]) == i, 224);
-    }
-    errno = 0;
-    REQUIRE(pipe(fd) == -1 && errno == EMFILE, 225);
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == EMFILE, 241);
-    child = fork();
-    REQUIRE(child >= 0, 242);
-    if (!child)
-    {
-        for (unsigned i = 0; i < held_pipes; ++i)
-        {
-            if (i != 1 && close(held[i][0]))
-            {
-                _exit(243);
-            }
-            if (i != 0 && close(held[i][1]))
-            {
-                _exit(243);
-            }
-        }
-        int extra[2][2];
-        if (pipe(extra[0]) || pipe(extra[1]))
-        {
-            _exit(244);
-        }
-        if (write(held[0][1], "g", 1) != 1 || read(held[1][0], &byte, 1) != 1 || byte != 'a')
-        {
-            _exit(245);
-        }
-        _exit(53); // Teardown releases the two globally retained pipes.
-    }
-    REQUIRE(read(held[0][0], &byte, 1) == 1 && byte == 'g', 246);
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, fd, 0) == -1 && errno == ENFILE, 247);
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == ENFILE, 248);
-    REQUIRE(
-        write(held[1][1], "a", 1) == 1 && waitpid(child, &status, 0) == child && WIFEXITED(status)
-            && WEXITSTATUS(status) == 53,
-        249
-    );
-    errno = 0;
-    REQUIRE(syscall(SYS_pipe2, (void*)-1, 0) == -1 && errno == EMFILE, 250);
-    for (int i = first_duplicate; i < OK_SDK_MAX_PROCESS_FDS - 1; ++i)
-    {
-        REQUIRE(close(i) == 0, 226);
-    }
-    for (unsigned i = 0; i < held_pipes; ++i)
-    {
-        REQUIRE(close(held[i][0]) == 0 && close(held[i][1]) == 0, 226);
-    }
+    result = local_pipe_pressure();
+    REQUIRE(!result, result);
+    result = global_pipe_pressure();
+    REQUIRE(!result, result);
     REQUIRE(pipe(fd) == 0 && fd[0] == 3 && fd[1] == 4 && close(fd[0]) == 0 && close(fd[1]) == 0, 227);
     static const char marker[] = "OK_MUSL_PIPES pipe=pass pipe2=pass io=pass nonblock=pass eof=pass dup=pass fork=pass "
                                  "exec=pass rollback=pass pressure=pass epipe=errno-only\n";
