@@ -81,9 +81,11 @@ struct process
     int doomed;                   /* SIGKILL is on its way: another processor may still run it */
     uint64_t killed_at, progress; /* the last startup progress PID1 heard of */
     int ready;
-    int notice; /* an unread LEASE_REVOKED */
-    int vblank; /* a frame on its way */
-    int idle;   /* waits in poll with nothing to read */
+    int notice;      /* an unread LEASE_REVOKED */
+    uint64_t vblank; /* a frame on its way */
+    int due;         /* its vblank has come */
+    int shown;       /* a frame was shown while it had its present lease */
+    int idle;        /* waits in poll with nothing to read */
     uint32_t id;
     enum standing standing;
     uint64_t grant;
@@ -121,8 +123,8 @@ static struct task seatd_task, native_tasks[ACTORS];
 static ucontext_t driver;
 static struct task* running;
 static struct process *self, *holder;
-static struct process* probed;                 /* seatd is about to ask whether this killed process is gone */
-static uint64_t time_ms, seatd_ms, generation; /* now, and when seatd last looked */
+static struct process* probed;                         /* seatd is about to ask whether this killed process is gone */
+static uint64_t time_ms, seatd_ms, generation, frames; /* now, and when seatd last looked */
 static uint32_t random_state, model_seed;
 static int stalled, calm, collecting;
 
@@ -220,6 +222,7 @@ static void client_said(struct process* p, const struct sp_message* m)
     }
     else
     {
+        CHECK(m->kind != SP_ACQUIRED || p->shown, "ACQUIRED without a picture under the lease");
         p->standing = m->kind == SP_ACQUIRED ? ACQUIRED : FAILED;
     }
 }
@@ -556,7 +559,8 @@ int model_readable(int fd)
     }
     if (fd == MODEL_DISPLAY)
     {
-        return holder != self || self->notice || (self->vblank && !stalled);
+        self->due |= self->vblank && !stalled;
+        return holder != self || self->notice || self->due;
     }
     struct socket* s = socket_of(fd, &end);
     CHECK(s, "a poll of a closed socket");
@@ -574,22 +578,39 @@ int model_ioctl(int fd, unsigned long request, void* data)
         case OK_DISPLAY_IOC_CREATE_BUFFER:
             return 0;
         case OK_DISPLAY_IOC_PRESENT:
-            self->vblank = !running; /* the compositor asks for an event, the others wait here */
-            while (running && stalled && holder == self)
-            {
-                pause_here();
-            }
+        {
+            struct ok_display_present* present = data;
             errno = EACCES;
-            return holder == self ? 0 : -1;
+            if (holder != self)
+            {
+                return -1;
+            }
+            present->sequence = ++frames;
+            self->vblank = present->flags & OK_DISPLAY_PRESENT_EVENT ? frames : 0;
+            if (present->flags & OK_DISPLAY_PRESENT_WAIT_VBLANK)
+            {
+                /* As in the kernel: a sleep, which asks nobody about the lease at its end. */
+                do
+                {
+                    pause_here();
+                } while (stalled);
+                self->shown = holder == self;
+            }
+            return 0;
+        }
         case OK_SEAT_IOC_ACQUIRE:
             if (holder && holder != self)
             {
                 errno = EBUSY;
                 return -1;
             }
-            /* As in the kernel, an unread notice stays. */
+            /* An unread notice stays in some kernels and goes in others. */
+            for (unsigned i = 0; model_seed % 2 && i < process_count; ++i)
+            {
+                processes[i].notice = 0;
+            }
             holder = self;
-            self->vblank = 0;
+            self->vblank = self->due = self->shown = 0;
             ((struct ok_seat_lease*)data)->generation = ++generation;
             trace("acquire", self->pid, "", 0);
             return 0;
@@ -606,7 +627,7 @@ int model_ioctl(int fd, unsigned long request, void* data)
     }
 }
 
-static ssize_t display_event(struct ok_display_event* event)
+static ssize_t read_display(struct ok_display_event* event)
 {
     pause_here();
     if (self->notice)
@@ -616,13 +637,14 @@ static ssize_t display_event(struct ok_display_event* event)
         return sizeof(*event);
     }
     errno = holder == self ? EAGAIN : EACCES;
-    if (holder != self || !self->vblank || stalled)
+    if (holder != self || !self->vblank || (stalled && !self->due))
     {
         CHECK(!running || errno != EAGAIN, "a blocking read of the display");
         return -1;
     }
-    self->vblank = 0;
-    *event = (struct ok_display_event){.type = OK_DISPLAY_EVENT_VBLANK, .sequence = 1};
+    *event = (struct ok_display_event){.type = OK_DISPLAY_EVENT_VBLANK, .sequence = self->vblank};
+    self->vblank = self->due = 0;
+    self->shown = 1;
     return sizeof(*event);
 }
 
@@ -631,7 +653,7 @@ ssize_t model_read(int fd, void* data, size_t size)
     if (fd == MODEL_DISPLAY)
     {
         assert(size == sizeof(struct ok_display_event));
-        return display_event(data);
+        return read_display(data);
     }
     return model_receive(fd, data, size);
 }
