@@ -738,6 +738,7 @@ static void open_menu(gui_ui* ui, gui_widget* menu)
     menu->visible = 1;
     menu->selected = 0;
     ui->menu_open = index_of(ui, menu);
+    ui->menu_pending = ui->menu_managed;
     ui->dirty = 1;
 }
 
@@ -1181,7 +1182,10 @@ int gui_ui_key(gui_ui* ui, const gui_key* key)
             close_menu(ui);
             return 1;
         }
-        rows_key(menu, key, menu->item_count);
+        if (!ui->menu_pending)
+        {
+            rows_key(menu, key, menu->item_count);
+        }
         return 1; /* an open menu takes every key */
     }
     if (key->sym == GUI_KEY_TAB)
@@ -1346,6 +1350,10 @@ int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed
         if (!pressed)
         {
             gui_ui_pointer_cancel(ui);
+            return 1;
+        }
+        if (ui->menu_pending)
+        {
             return 1;
         }
         if (inside(menu, x, y))

@@ -132,6 +132,11 @@ int native_draw(gui_window* window)
     }
     window->digest = gui_frame_digest(&picture->canvas, window->secret && window->secret(window->user));
     int result = gui_native_present(client, window->fd, slot, picture->number, gui_now_ms());
+    gui_window* owner = window->parent ? window->parent : window;
+    if (result > 0 && owner->handlers.widgets && (owner->menu == window || (owner == window && owner->inline_menu)))
+    {
+        owner->handlers.widgets->menu_pending = 0;
+    }
     if (result < 0 && errno == EINVAL && window->parent)
     {
         window->stale = 1;

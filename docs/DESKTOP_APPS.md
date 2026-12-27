@@ -485,6 +485,8 @@ Its popups use that connection and its poll loop.
   separately from toplevel state. A stale present waits for the newer
   size. Earlier queued keys keep their target through dismissal. The
   parent consumes the matching outside press wherever it lands.
+  Menu rows ignore keys and clicks until the popup or inline picture
+  is accepted (committed on Wayland). Escape can still cancel.
   An expired opening press cancels the menu without ending the connection.
   Refusal of a popup slot or first buffer for lack of space selects the
   inline menu. Shell popups and their limits are described

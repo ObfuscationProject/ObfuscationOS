@@ -158,6 +158,7 @@ void native_menu(gui_window* window)
                 popup->closing = 1;
                 window->menu = NULL;
                 ui->menu_popup = 0;
+                ui->menu_pending = 1;
                 window->inline_menu = 1;
                 gui_window_redraw(window);
                 return;

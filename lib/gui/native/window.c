@@ -420,6 +420,10 @@ gui_window* gui_window_open(
         return NULL;
     }
     window->handlers = *handlers;
+    if (handlers->widgets)
+    {
+        handlers->widgets->menu_managed = 1;
+    }
     window->user = user;
     gui_repeat_configure(&window->repeat, 25, 400);
     if (create(window, title, app_id, width, height) < 0)

@@ -581,9 +581,10 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;      /* index or -1 */
-        int menu_open;  /* index of the open menu or -1 */
-        int menu_popup; /* drawn in a separate native window */
+        int focus;                      /* index or -1 */
+        int menu_open;                  /* index of the open menu or -1 */
+        int menu_managed, menu_pending; /* wait for the window to accept the opening picture */
+        int menu_popup;                 /* drawn in a separate native window */
         int dirty;
         int pointer_x, pointer_y;
         gui_clipboard clipboard;

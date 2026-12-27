@@ -120,6 +120,10 @@ static void draw_frame(gui_window* window)
     wl_callback_add_listener(window->frame_callback, &frame_listener, window);
     window->frame_due = 1;
     wl_surface_commit(window->surface);
+    if (window->handlers.widgets)
+    {
+        window->handlers.widgets->menu_pending = 0;
+    }
 }
 
 /* xdg-shell */
@@ -553,6 +557,10 @@ gui_window* gui_window_open(
     window->width = width;
     window->height = height;
     window->handlers = *handlers;
+    if (handlers->widgets)
+    {
+        handlers->widgets->menu_managed = 1;
+    }
     window->user = user;
     window->clip = gui_clip_new(clip_paste, window);
     window->text = gui_text_input_new(handlers->text_state, handlers->text_edit, user);
