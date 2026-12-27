@@ -556,6 +556,8 @@ static int snapshot(const char* path, struct names* names)
     return 0;
 }
 
+/* A tree no link names is garbage. Callers that only want the room back ignore
+ * the result: a directory that cannot be emptied must not hold up the rest. */
 static int remove_tree(const char* path)
 {
     /* Unlink never follows a link and needs no allocation metadata. */
@@ -685,35 +687,34 @@ static enum
 static int check_space(uint64_t bytes, size_t nodes);
 
 /* The accepted serial selects a complete directory. Unselected trees are private. */
-static int clean_unselected(const char* directory)
+static void clean_unselected(const char* directory)
 {
     char cache[PATH_CAPACITY], keep[16];
     struct names names;
     uint32_t seen;
     if (rpath(cache, "%s", directory) || snapshot(cache, &names))
     {
-        return -1;
+        return;
     }
-    int status = names.count ? stored_serial(&seen) : 0;
-    if (!status && names.count)
+    if (names.count && !stored_serial(&seen))
     {
         okpkg_format(keep, sizeof(keep), "%u", seen);
-        for (size_t i = 0; !status && i < names.count; ++i)
+        for (size_t i = 0; i < names.count; ++i)
         {
             char path[PATH_CAPACITY];
-            if (strcmp(names.items[i], keep) && (join(path, cache, names.items[i]) || remove_tree(path)))
+            if (strcmp(names.items[i], keep) && !join(path, cache, names.items[i]))
             {
-                status = -1;
+                (void)remove_tree(path);
             }
         }
     }
     free_names(&names);
-    return status;
 }
 
-static int clean_cache(void)
+static void clean_cache(void)
 {
-    return clean_unselected("/var/pkg/accepted") || clean_unselected("/var/pkg/cache");
+    clean_unselected("/var/pkg/accepted");
+    clean_unselected("/var/pkg/cache");
 }
 
 static int download(const char* name, char* file, uint64_t size, const uint8_t* hash)
@@ -868,7 +869,12 @@ static int publish_cache(void)
         return -1;
     }
     fault("snapshot");
-    return store_serial(index_loaded.serial) || clean_cache();
+    if (store_serial(index_loaded.serial))
+    {
+        return -1;
+    }
+    clean_cache();
+    return 0;
 }
 
 static int compare_accepted(uint32_t serial)
@@ -1494,7 +1500,7 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
     return status;
 }
 
-/* Remove unpacked versions other than cur and prev. */
+/* Remove everything but cur, prev and the versions they name. */
 static int collect_garbage(const char* name)
 {
     char directory_path[PATH_CAPACITY], cur[32], prev[32];
@@ -1512,7 +1518,7 @@ static int collect_garbage(const char* name)
         return -1;
     }
     int status = 0;
-    for (size_t i = 0; !status && i < names.count; ++i)
+    for (size_t i = 0; i < names.count; ++i)
     {
         const char* d = names.items[i];
         if (!strcmp(d, "cur") || !strcmp(d, "prev") || !strcmp(d, cur) || !strcmp(d, prev))
@@ -1749,11 +1755,12 @@ static int point(const char* name, const char* which, const char* version)
         return -1;
     }
     char current[32], temporary[PATH_CAPACITY];
-    if (current_link(name, which, current, sizeof(current)) || rpath(temporary, "/var/pkg/store/%s/%s.tmp", name, which)
-        || clear_link(temporary))
+    if (current_link(name, which, current, sizeof(current))
+        || rpath(temporary, "/var/pkg/store/%s/%s.tmp", name, which))
     {
         return -1;
     }
+    (void)remove_tree(temporary);
     if (!strcmp(current, version))
     {
         return 0;
@@ -1817,10 +1824,11 @@ static int settle_exports(const char* name, const char* version)
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
-    if (publish_previous(t) || settle_exports(t->name, t->to) || collect_garbage(t->name))
+    if (publish_previous(t) || settle_exports(t->name, t->to))
     {
         return -1;
     }
+    (void)collect_garbage(t->name);
     fault("cleanup");
     return clear_transaction(t);
 }
@@ -1828,31 +1836,22 @@ static int finish_switch(const struct transaction* t)
 /* Before the commit point: restore cur/prev, drop what the switch added. */
 static int undo_switch(const struct transaction* t)
 {
-    const int had_package = strcmp(t->from, "-") != 0;
     if (point(t->name, "cur", t->from) || point(t->name, "prev", t->prev_before) || settle_exports(t->name, t->from))
     {
         return -1;
     }
-    char path[PATH_CAPACITY];
-    if (t->fresh)
+    if (strcmp(t->from, "-"))
     {
-        if (rpath(path, "/var/pkg/store/%s/%s", t->name, t->to) || remove_tree(path))
+        (void)collect_garbage(t->name);
+    }
+    else
+    {
+        char path[PATH_CAPACITY];
+        if (rpath(path, "/var/pkg/store/%s", t->name))
         {
             return -1;
         }
-    }
-    /* Older managers staged under VERSION.new. */
-    if (rpath(path, "/var/pkg/store/%s/_", t->name) || remove_tree(path)
-        || rpath(path, "/var/pkg/store/%s/%s.new", t->name, t->to) || remove_tree(path))
-    {
-        return -1;
-    }
-    if (!had_package && !strcmp(t->prev_before, "-") && t->fresh)
-    {
-        if (rpath(path, "/var/pkg/store/%s", t->name) || remove_tree(path))
-        {
-            return -1;
-        }
+        (void)remove_tree(path);
     }
     return clear_transaction(t);
 }
@@ -1865,10 +1864,11 @@ static int finish_remove(const struct transaction* t)
     {
         return -1;
     }
-    if (rpath(path, "/var/pkg/store/%s", name) || remove_tree(path))
+    if (rpath(path, "/var/pkg/store/%s", name))
     {
         return -1;
     }
+    (void)remove_tree(path);
     return clear_transaction(t);
 }
 
@@ -1877,14 +1877,20 @@ static int recover(int verbose)
     struct transaction t;
     int present;
     uint32_t seen;
-    if (stored_serial(&seen) || read_transaction(&t, &present) || clean_cache())
+    if (stored_serial(&seen) || read_transaction(&t, &present))
     {
         return -1;
     }
+    clean_cache();
+    static const char* const temporary[] = {"/var/pkg/txn.tmp", "/var/pkg/serial.tmp"};
     char path[PATH_CAPACITY];
-    if (rpath(path, "/var/pkg/txn.tmp") || clear_link(path) || rpath(path, "/var/pkg/serial.tmp") || clear_link(path))
+    for (size_t i = 0; i < sizeof(temporary) / sizeof(temporary[0]); ++i)
     {
-        return -1;
+        if (rpath(path, "%s", temporary[i]))
+        {
+            return -1;
+        }
+        (void)remove_tree(path);
     }
     if (!present)
     {
@@ -2074,7 +2080,7 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
 
 /* Unpack a store package to NAME/_, then rename it into place.
  * An existing NAME/VERSION (the previous version) is reused when its
- * manifest is byte-identical. The transaction already owns staging. */
+ * manifest is byte-identical. */
 static int unpack_store(
     const struct okpkg_manifest* manifest,
     const uint8_t* payload,
@@ -2112,7 +2118,7 @@ static int unpack_store(
     }
     char store[PATH_CAPACITY];
     okpkg_format(store, sizeof(store), "/var/pkg/store/%s", manifest->name);
-    if (make_directories(store) || remove_tree(staging))
+    if (make_directories(store))
     {
         return -1;
     }
@@ -2173,10 +2179,6 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
-    if (!strcmp(cur, "-") && strcmp(prev, "-"))
-    {
-        return error("previous generation without current");
-    }
     const struct okpkg_index_row* row = find_row(name, version, OKPKG_LAYOUT_STORE);
     if (!row)
     {
@@ -2214,19 +2216,17 @@ static int install(const char* name, const char* version, int upgrade_only)
         free(blob);
         return -1;
     }
-    char final[PATH_CAPACITY];
-    struct stat st;
-    if (rpath(final, "/var/pkg/store/%s/%s", name, row->version))
+    /* Without cur nothing is installed. Garbage may be incomplete, so never reuse it. */
+    if ((!strcmp(cur, "-") && point(name, "prev", "-")) || collect_garbage(name))
     {
         free(blob);
         return -1;
     }
-    int fresh = lstat(final, &st) != 0;
-    if ((fresh && (errno != ENOENT || !strcmp(prev, row->version))) || (!fresh && !S_ISDIR(st.st_mode)))
+    if (!strcmp(cur, "-"))
     {
-        free(blob);
-        return error("invalid generation %s", final);
+        okpkg_format(prev, sizeof(prev), "-");
     }
+    const int fresh = strcmp(prev, row->version) != 0;
     struct transaction t = {.op = "switch", .fresh = fresh};
     okpkg_format(t.name, sizeof(t.name), "%s", name);
     okpkg_format(t.from, sizeof(t.from), "%s", cur);
@@ -2379,7 +2379,7 @@ static int command_rollback(const char* name)
     okpkg_format(t.to, sizeof(t.to), "%s", prev);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
-    if (write_transaction(&t))
+    if (collect_garbage(name) || write_transaction(&t))
     {
         return -1;
     }
@@ -3091,9 +3091,9 @@ int main(int argc, char** argv)
     {
         return usage();
     }
-    if (!reader && *origin && !uncertain && clean_cache())
+    if (!reader && *origin && !uncertain)
     {
-        return 1;
+        clean_cache();
     }
     return status ? 1 : 0;
 }

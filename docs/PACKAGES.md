@@ -263,12 +263,30 @@ indexed directory or fragmented file. Installation and verification still
 need those attributes from the SDK. Installed names have no fixed catalogue limit. Each upgrade in
 a batch is its own transaction.
 
+A directory in the store is part of the system only while `cur` or `prev`
+names it, and a cache directory only while the serial names it. Everything
+else is garbage, whatever it contains: an unnamed version, `_`, a `.tmp` name,
+an old snapshot. Two rules follow.
+
+- A switch reclaims the garbage of its package before it records anything and
+  refuses if it cannot. So every name it needs is free, and no incomplete tree
+  is taken for a version. Without `cur` nothing is installed, and a `prev`
+  left behind is garbage too.
+- After the record, and in recovery, reclaiming is a courtesy. A directory
+  that cannot be emptied is reported and left for the next switch. Recovery
+  can only be held up by the serial, the slot, the generation links or the
+  directories leading to them and to the commands.
+
+If `cur` itself is damaged, delete that link from the console and install the
+package again.
+
 Install or upgrade of NAME to V (from cur C, prev P):
 
 1. Recover any pending transaction; verify the index and the package.
 2. Check the export directory chain and enumerate an existing bin directory
    before every switch and removal, even with zero exports. Missing directories
    are allowed. Refuse an export that a foreign file or another package owns.
+   Reclaim what neither link names.
 3. Check free blocks and inodes for the new tree, exports and overhead.
    Read and validate the live manifest before any switch, including
    rollback. If it is unreadable, removal still works without it.
@@ -309,7 +327,7 @@ removing exports and reclaiming the store directory.
 `pkg recover` (also the first step of every mutating command) reads
 `/var/pkg/txn`: if `cur` already names `to`, it completes steps 6–8 (roll
 forward); otherwise it restores `cur` and `prev`, removes exports `from`
-does not have, removes `to` if the transaction created it, and clears the
+does not have, reclaims what neither link names, and clears the
 record (roll back). Only ENOENT denotes an absent link. Recovery validates
 recorded versions and requires both links to match recorded alternatives
 before cleanup. A pre-commit cut discards the prepared link, or removes

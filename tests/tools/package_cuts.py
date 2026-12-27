@@ -99,19 +99,16 @@ def recover_full(case, repo, submit):
 
 
 def explore(case):
-    # A failed first activation cannot reclaim an already unpacked destination.
+    # Without cur nothing is installed. A complete tree nobody names is garbage.
     case.run_pkg("install", "greet", repo=case.repo1)
     store = case.root / "var/pkg/store/greet"
     (store / "cur").unlink()
     (case.root / "usr/pkg/bin/greet").unlink()
-    before = image(case.root)
     result = case.run_pkg("--fault", "journal", "install", "greet", repo=case.repo1, ok=False)
     case.assertEqual(result.returncode, 99)
     case.run_pkg("recover")
-    def without_slot(state):
-        return [row for row in state if row[0].as_posix() != "var/pkg/txn"]
     case.assertFalse(case.pending())
-    case.assertEqual(without_slot(image(case.root)), without_slot(before))
+    case.assertEqual(case.state(), (None, None, [], []))
     restore(case.root, ())
 
     pending = {}

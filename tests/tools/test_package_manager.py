@@ -574,6 +574,68 @@ class HostedPackages(unittest.TestCase):
                 self.run_pkg("remove", "greet")
                 self.assertEqual(self.state()[2], ["greet"] if damage == "command" else [])
 
+    def test_unnamed_trees_never_block(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        state = self.root / "var/pkg"
+        store = state / "store/greet"
+
+        def clutter():
+            # Directories stand where the manager writes. Nobody can empty stuck.
+            for path in (store / "cur.tmp", store / "prev.tmp", store / "_", store / "9", state / "cache/7",
+                         state / "txn.tmp", state / "serial.tmp"):
+                (path / "child").mkdir(parents=True)
+            for path in (state / "cache/stuck/deep", store / "stuck/deep"):
+                path.mkdir(parents=True)
+                path.parent.chmod(0o500)
+
+        def release():
+            for path in (state / "cache/stuck", store / "stuck"):
+                if path.exists():
+                    path.chmod(0o700)
+                    shutil.rmtree(path)
+
+        for command, step, expected in (
+                (("rollback", "greet"), "prev", ("2.0", "1.0")), (("rollback", "greet"), "flip", ("1.0", "2.0")),
+                (("remove", "greet"), "journal", (None, None))):
+            self.run_pkg("--fault", step, *command, ok=False)
+            moved = store / "prev.tmp"
+            prepared = os.readlink(moved) if moved.is_symlink() else None
+            moved.unlink(missing_ok=True)
+            clutter()
+            if prepared:
+                shutil.rmtree(moved)
+                moved.symlink_to(prepared)
+            self.run_pkg("recover")
+            self.assertFalse(self.pending())
+            self.assertEqual(self.state()[:2], expected)
+            self.assertFalse((state / "cache/7").exists())
+            if expected[0]:
+                # A new switch needs the names, so it refuses before it records anything.
+                self.assertEqual(self.run_pkg("--fault", "journal", "rollback", "greet", ok=False).returncode, 1)
+                self.assertFalse(self.pending())
+            release()
+        self.assertEqual({p.name for p in store.iterdir()} if store.exists() else set(), set())
+        clutter()
+        release()
+        self.run_pkg("install", "greet", repo=self.repo2)
+        self.assert_consistent()
+
+    def test_version_left_without_a_link_is_replaced(self):
+        # The tree is incomplete, and prev outlived cur.
+        for lost in (("cur",), ("cur", "prev")):
+            self.root = self.work / lost[-1]
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            self.run_pkg("upgrade", repo=self.repo2)
+            store = self.root / "var/pkg/store/greet"
+            for link in lost:
+                (store / link).unlink()
+            (store / "2.0/info").unlink()
+            self.run_pkg("install", "greet", repo=self.repo2)
+            self.assertEqual(self.state()[:2], ("2.0", None))
+            self.assert_consistent()
+
     def test_export_cleanup_without_stat(self):
         self.run_pkg("install", "greet", repo=self.repo1)
         directory = self.root / "usr/pkg/bin"
