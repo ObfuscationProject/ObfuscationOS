@@ -30,6 +30,16 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
     popup->parent = parent;
     popup->fd = parent->fd;
     popup->client.window = create.window;
+    popup->transparent = 1;
+    gui_native_configure(&popup->client, rect.width, rect.height, 0);
+    if (native_reserve(popup) < 0)
+    {
+        int error = errno;
+        ioctl(parent->fd, OK_WINDOW_IOC_DESTROY_WINDOW, (unsigned long)create.window);
+        free(popup);
+        errno = error;
+        return NULL;
+    }
     popup->handlers = *handlers;
     popup->user = user;
     popup->sibling = parent->popups;
@@ -122,7 +132,6 @@ void native_menu(gui_window* window)
             window->inline_menu = 1; /* Retry on the next opening, not on every event. */
             return;
         }
-        window->menu->transparent = 1;
         window->menu->dismiss = dismiss_menu;
         ui->menu_popup = 1;
         gui_window_redraw(window);

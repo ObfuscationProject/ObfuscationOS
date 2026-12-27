@@ -30,7 +30,7 @@ static gui_layer* keyboard(gui_shell* shell)
 {
     for (gui_layer* layer = shell->overlays; layer; layer = layer->next)
     {
-        if (layer->options.keyboard != GUI_KEYBOARD_NONE)
+        if (layer->options.keyboard != GUI_KEYBOARD_NONE && layer->popup->client.displayed_width)
         {
             return layer;
         }

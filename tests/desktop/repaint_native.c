@@ -273,7 +273,7 @@ static int request(unsigned long command, void* data)
     {
         struct ok_window_create* r = data;
         struct surface* s = lookup(0);
-        if (!s || (editor && s != surfaces && repaint_step == 1))
+        if (!s)
         {
             ++refused;
             errno = ENOSPC;
@@ -338,6 +338,12 @@ static int request(unsigned long command, void* data)
         struct ok_window_buffer* r = data;
         struct surface* s = lookup(r->window);
         assert(s && !s->dismissed && r->size == sizeof(*r) && r->width == s->width && r->height == s->height);
+        if (editor && s != surfaces && repaint_step == 1)
+        {
+            ++refused;
+            errno = ENOSPC;
+            return -1;
+        }
         assert(!r->source && r->format == (s == surfaces ? OK_WINDOW_FORMAT_XRGB8888 : OK_WINDOW_FORMAT_ARGB8888));
         for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
         {

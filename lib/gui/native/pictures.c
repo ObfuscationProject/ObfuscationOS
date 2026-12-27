@@ -57,6 +57,11 @@ static int allocate(gui_window* window, struct picture* picture)
     return 0;
 }
 
+int native_reserve(gui_window* window)
+{
+    return allocate(window, &window->pictures[0]);
+}
+
 static void paint(void* user, gui_canvas* canvas)
 {
     gui_window* window = user;
