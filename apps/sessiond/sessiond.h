@@ -78,12 +78,12 @@ struct pr_kill
     int32_t member[PR_MEMBERS];
     unsigned count;
     uint64_t started, probed;
-    int retry;
+    int retry, reported;
 };
 
 void pr_kill_begin(struct pr_kill* kill, int32_t sid, uint64_t now);
-/* 1 when no process of the session is left (or PR_KILL_MS passed since
- * SIGKILL: *left then says how many), and the state is idle again. */
+/* Only an empty session returns 1. Report survivors once via *left after
+ * PR_KILL_MS and keep sending KILL until they disappear. */
 int pr_kill_step(struct pr_kill* kill, uint64_t now, unsigned* left);
 
 /* The guard outlives sessiond by as long as it takes to end the sessions it

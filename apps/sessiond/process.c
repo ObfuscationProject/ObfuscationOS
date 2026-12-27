@@ -466,9 +466,14 @@ int pr_kill_step(struct pr_kill* k, uint64_t now, unsigned* left)
         return 1;
     }
     int result = scan(k, now, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
-    *left = k->count;
-    if (result < 0 || (k->count && now - k->started < PR_TERM_MS + PR_KILL_MS))
+    *left = 0;
+    if (result < 0 || k->count)
     {
+        if (k->count && !k->reported && now - k->started >= PR_TERM_MS + PR_KILL_MS)
+        {
+            k->reported = 1;
+            *left = k->count;
+        }
         return 0;
     }
     k->sid = 0;

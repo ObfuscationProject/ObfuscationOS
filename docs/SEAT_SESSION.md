@@ -116,8 +116,10 @@ account pipe and compositor. Only `waitpid` collects status. An idle login
 screen needs no timer. Requests, compositor replies and reconnects, the first
 surface, greeter backoff and power retries supply deadlines. While a console
 session or a termination sweep needs checks on nonchildren, sessiond also
-wakes at most 100 ms later. If a sweep times out with members still alive,
-the session stays closed and these checks continue. Poll allocation pressure backs off for up to
+wakes at most 100 ms later. Five seconds after SIGKILL, surviving
+members still keep the session registered. The guard continues its own
+cleanup on sessiond exit. A replacement greeter waits for the old greeter's
+entire session to disappear. Poll allocation pressure backs off for up to
 50 ms within the next deadline.
 
 | Source | Holds |

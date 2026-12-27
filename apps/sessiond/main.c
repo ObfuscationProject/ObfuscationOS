@@ -299,9 +299,9 @@ static int guard_start(void)
     {
         pr_guard_record(guard.fd, s->sid, 1);
     }
-    if (greeter.pid)
+    if (greeter.pid || greeter.kill.sid)
     {
-        pr_guard_record(guard.fd, greeter.pid, 1);
+        pr_guard_record(guard.fd, greeter.pid ? greeter.pid : greeter.kill.sid, 1);
     }
     return 0;
 }
@@ -1594,13 +1594,12 @@ static void graphical_step(void)
         return;
     }
     begin_kill(s);
-    if (!pr_kill_step(&graphical.kill, now, &left))
+    if (!pr_kill_step(&graphical.kill, now, &left) || graphical.leader_alive)
     {
-        return;
-    }
-    if (left || graphical.leader_alive)
-    {
-        event_id("unkillable", s->id);
+        if (left)
+        {
+            event_id("unkillable", s->id);
+        }
         return; /* keeps the session, and so the screen, closed */
     }
     pr_guard_record(guard.fd, s->sid, 0);

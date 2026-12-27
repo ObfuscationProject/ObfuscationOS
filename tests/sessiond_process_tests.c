@@ -70,11 +70,14 @@ int main(void)
     pr_kill_begin(&sweep, 42, 0);
     assert(!pr_kill_step(&sweep, 100, &left) && sweep.sid == 42);
     fail_open = 0;
-    assert(!pr_kill_step(&sweep, 200, &left) && sent == SIGTERM && left == 1);
+    assert(!pr_kill_step(&sweep, 200, &left) && sent == SIGTERM && !left);
     assert(!pr_kill_step(&sweep, PR_TERM_MS, &left) && sent == SIGKILL);
+    assert(!pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS, &left) && left == 1 && sweep.sid == 42);
+    sent = 0;
+    assert(!pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS + 50, &left) && sent == SIGKILL);
     member = 0;
     fail_read = 1;
-    assert(!pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS, &left) && sweep.sid == 42);
+    assert(!pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS + 75, &left) && sweep.sid == 42);
     fail_read = 0;
     assert(pr_kill_step(&sweep, PR_TERM_MS + PR_KILL_MS + 100, &left) && !left && !sweep.sid);
     assert(!forks);
