@@ -121,17 +121,38 @@ int main(void)
 #include <unistd.h>
 
 /* Allocations are serialized by each holder's report. */
-static int *used, limit, error;
+static int limit, error;
+static struct {
+    pid_t owner[128];
+    int used, exhausted;
+} *pool;
+
+static void release(pid_t pid)
+{
+    for (int i = 0; i < limit; ++i)
+    {
+        if (pool->owner[i] == pid)
+        {
+            pool->owner[i] = 0;
+            --pool->used;
+        }
+    }
+}
+
 static int limited_pipe(int pair[2])
 {
-    if (limit && *used == limit)
+    if (limit && pool->used == limit)
     {
+        pool->exhausted = 1;
         errno = error;
         return -1;
     }
     int result = pipe(pair);
-    if (!result)
-        ++*used;
+    if (!result && limit)
+    {
+        assert(pool->used < limit);
+        pool->owner[pool->used++] = getpid();
+    }
     return result;
 }
 
@@ -163,6 +184,7 @@ static pid_t pressure_waitpid(pid_t pid, int* status, int flags)
     pid_t done = waitpid(pid, status, flags);
     if (done == pid)
     {
+        release(pid);
         if (bad_status && !--bad_status)
             *status = 0;
         waiting = 0;
@@ -186,7 +208,7 @@ static long limited_syscall(long number, ...)
 {
     if (limit == 0)
         return syscall(number, (void*)-1, 0);
-    assert(number == SYS_pipe2 && *used == limit);
+    assert(number == SYS_pipe2 && pool->used == limit);
     errno = ENFILE;
     return -1;
 }
@@ -195,22 +217,30 @@ int main(void)
 {
     struct rlimit table = {32, 32};
     assert(!setrlimit(RLIMIT_NOFILE, &table));
-    used = mmap(0, sizeof(*used), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
-    assert(used != MAP_FAILED);
+    pool = mmap(0, sizeof(*pool), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(pool != MAP_FAILED);
     assert(!local_pipe_pressure());
     for (limit = 96; limit <= 128; limit += 32)
     {
         for (int pass = 0; pass < 3; ++pass)
         {
-            *used = 0;
+            pool->exhausted = 0;
             error = pass == 1 ? ENOMEM : ENFILE;
             bad_status = pass == 2 ? 2 : 0;
             assert(global_pipe_pressure() == (pass == 2 ? 249 : pass ? 246 : 0));
             assert(!bad_status);
-            assert(!waiting && *used == limit && waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
+            assert(pool->exhausted);
+            assert(!waiting && waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
+            /* Gate and report ends are gone once the last holder is collected. */
+            for (int fd = 3; fd < 32; ++fd)
+                assert(fcntl(fd, F_GETFD) == -1 && errno == EBADF);
+            release(getpid());
+            assert(!pool->used);
             int pair[2];
-            assert(!pipe(pair) && pair[0] == 3 && pair[1] == 4);
-            assert(!close(pair[0]) && !close(pair[1]));
+            assert(!limited_pipe(pair) && pair[0] == 3 && pair[1] == 4);
+            assert(pool->used == 1 && !close(pair[0]) && !close(pair[1]));
+            release(getpid());
+            assert(!pool->used);
         }
     }
 }

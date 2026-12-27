@@ -92,6 +92,7 @@ static pid_t model_start(
 
 #define ac_start model_start
 static int recovering, refused_start, refused_add, replay, retired, busy;
+static int failures[3];
 
 static int model_record(int fd, int32_t sid, int add)
 {
@@ -187,6 +188,8 @@ static int model_guard(pid_t* pid)
 {
     if (recovering && refused_start)
     {
+        assert(refused_start == ENFILE || refused_start == EAGAIN || refused_start == ENOMEM);
+        ++failures[refused_start == ENFILE ? 0 : refused_start == EAGAIN ? 1 : 2];
         errno = refused_start;
         *pid = -1;
         return -1;
@@ -288,11 +291,15 @@ static void guard_recovery(void)
     table.sessions[0] = (struct ss_session){.id = 2, .phase = SS_ENDING, .sid = 106, .leader = 106};
     int errors[] = {ENFILE, EAGAIN, ENOMEM};
     exited = guard.pid;
+    reap_children();
+    assert(!guard.pid && guard.retry == ticks + BACKOFF_MS);
+    ticks = guard.retry;
     for (unsigned i = 0; i < sizeof(errors) / sizeof(*errors); ++i)
     {
         now = ticks;
         refused_start = errors[i];
         reap_children();
+        assert(failures[i] == 1);
         assert(guard.fd < 0 && !guard.pid && graphical.kill.sid == 106 && greeter.kill.sid == 104);
         struct client c = {.fd = 109};
         request(&c, &(struct ss_message){.kind = SS_CREATE}, &(struct ok_ucred){0});
