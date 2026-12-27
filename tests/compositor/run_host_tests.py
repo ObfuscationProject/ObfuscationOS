@@ -2,13 +2,19 @@
 """Hosted model test of the WT3.2 Wayland stack (scope=model).
 
   run_host_tests.py --archives DIR --output NEW_DIR [--cc CC] [--sanitize]
-                    [--fonts DIR] [--musl-x86_64 BUILD_DIR]
+                    [--fonts DIR] [--musl-x86_64 BUILD_DIR] [--seeds N]
 
 Builds wayland-scanner, libwayland, pixman, libxkbcommon, the compositor
 (linked with the in-memory seat backend, tests/compositor/backend_fake.c),
 wlprobe and wlgrow with the host C compiler, from the pinned archives, stages
 the xkeyboard-config subset, then runs:
 
+  repaint     tests/compositor/repaint_tests.c: random clients, input, locks
+              and task list actions on the compositor in one process; the
+              repaint of the damage must equal a repaint of everything. The
+              seeds are fixed; --seeds N runs N of them (40), and a failed one
+              alone with `repaint_tests XKB_ROOT FONT_DIR --first SEED --seeds 1
+              --trace`;
   session     compositor -> wlprobe with scripted input (KEY_A, motion,
               BTN_LEFT, wheel): the digest chain and the dumped frames for
               patterns A, B and C, then the feature sequence the guest gate
@@ -892,6 +898,16 @@ def scenario_clipboard(work: Path, compositor: Path, probe: Path, program: Path)
     return counts
 
 
+def scenario_repaint(work: Path, program: Path, fonts: Path | None, seeds: int) -> dict:
+    work.mkdir()
+    done = subprocess.run([str(program), str(XKB_ROOT), str(fonts or "-"), "--seeds", str(seeds)],
+                          capture_output=True, text=True, errors="replace")
+    (work / "output.txt").write_text(done.stdout + done.stderr)
+    if done.returncode:
+        raise AssertionError(f"a partial repaint differs from a full one:\n{done.stdout[-2000:]}{done.stderr[-2000:]}")
+    return {"seeds": seeds}
+
+
 # Upstream pixman's colour conversion shifts an 8-bit value into the sign bit
 # of an int (every fill does); gcc defines that. Anything else fails the run.
 KNOWN_REPORT = re.compile(r"pixman/pixman\.c:\d+:\d+: runtime error: left shift of \d+ by 24 places")
@@ -916,6 +932,7 @@ def main() -> int:
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--sanitize", action="store_true")
     parser.add_argument("--fonts", type=Path, help="tools/build_desktop.py fonts output, for the titles in frames")
+    parser.add_argument("--seeds", type=int, default=40, help="random scenarios of the repaint comparison")
     parser.add_argument("--musl-x86_64", type=Path, help="tools/build_compositor.py build output for x86_64 (its clients)")
     args = parser.parse_args()
     out = args.output.resolve()
@@ -935,13 +952,15 @@ def main() -> int:
         XKB_ROOT = out / "build/stage/share/X11/xkb"
         run([str(bin_dir / "state_tests")], log)
         run([str(bin_dir / "render_tests")], log)
+        fonts = args.fonts.resolve() / "share/fonts/okgui" if args.fonts else None
+        result["results"]["repaint"] = scenario_repaint(out / "repaint", bin_dir / "repaint_tests", fonts, args.seeds)
         compositor = bin_dir / "compositor"
         result["results"]["session"] = scenario_session(out / "session", compositor, bin_dir / "wlprobe")
         result["results"]["grow"] = scenario_grow(out / "grow", compositor, bin_dir / "wlgrow")
         result["results"]["tablet"] = scenario_tablet(out / "tablet", compositor, bin_dir / "wlprobe")
         if args.fonts:
             result["results"]["title"] = scenario_title(out / "title", compositor, bin_dir / "wlprobe",
-                                                        args.fonts.resolve() / "share/fonts/okgui")
+                                                        fonts)
         result["results"]["lost"] = scenario_lost_vblank(out / "lost", compositor, bin_dir / "wlgrow")
         result["results"]["revocation"] = scenario_revocation(out / "revocation", compositor, bin_dir / "wlprobe")
         result["results"]["clipboard"] = scenario_clipboard(out / "clipboard", compositor, bin_dir / "wlprobe",

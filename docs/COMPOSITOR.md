@@ -141,6 +141,13 @@ doubling up to 1 s. The timer delays repaint while the event loop continues
 to serve clients and the seat. Only an accepted frame advances the serial,
 records content and starts the vblank watchdog. Suspension cancels the retry.
 
+What damage must cover is checked by comparison:
+`tests/compositor/repaint_tests.c` runs the compositor and random clients in
+one process and compares the output after a repaint of the damage with a
+repaint of everything. `tests/compositor/run_host_tests.py` runs a fixed set
+of seeds; `--seeds N` runs more. After a change of what a window shows, run
+some hundreds.
+
 ## Compositor
 
 `apps/compositor` (C, static musl): one output, software composition with
