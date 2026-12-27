@@ -71,7 +71,10 @@ xmake qemu-desktop
 ```
 
 This builds the kernel and the image if they changed and opens the machine in a
-window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
+window, 1024x768. Use `--size=800x600` for a smaller window or choose
+1280x720, 1280x800, 1366x768, 1600x900 or 1920x1080. GTK can report
+640x480 before its window is sized, which starts the guest at 1024x768.
+The pointer
 follows yours without being captured.
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on

@@ -4,6 +4,7 @@
 #include "../../drivers/virtio/transport.hpp"
 
 #include <cassert>
+#include <cstdlib>
 #include <cstring>
 
 namespace os::drivers::virtio
@@ -12,11 +13,14 @@ struct TestTransport
 {
     u8 status() const
     {
-        return status_driver_ok;
+        return state;
     }
 
-    void status(u8)
+    u8 state{};
+
+    void status(u8 value)
     {
+        state = value;
     }
 
     ok::Status setup(u16, u16, void*, void*, void*)
@@ -46,7 +50,9 @@ ok::Status negotiate(TestTransport&)
 namespace
 {
 u16 posted, acknowledged;
-bool stall, refuse, clock_failed;
+bool stall, refuse, clock_failed, deny_map;
+u32 rejected, host_width = 640, host_height = 480;
+usize live, limit = 9000000, unrefs;
 
 void complete(u32 type)
 {
@@ -65,8 +71,25 @@ void vio::TestTransport::notify(u16)
     assert(little(memory_.control.available.index) == posted);
     if (!stall)
     {
-        const u32 expected = posted == 1 ? response_ok_display_info : response_ok_nodata;
-        complete(refuse ? 0 : expected);
+        Header cmd;
+        std::memcpy(&cmd, memory_.request.data(), sizeof(cmd));
+        auto type = little(cmd.type);
+        if (type == get_display_info)
+        {
+            DisplayInfo info{};
+            info.modes[0].enabled = little(u32{1});
+            info.modes[0].rect = rect(0, 0, host_width, host_height);
+            std::memcpy(memory_.response.data(), &info, sizeof(info));
+        }
+        if (type == resource_unref)
+        {
+            ++unrefs;
+        }
+        complete(
+            refuse || type == rejected ? 0u
+            : type == get_display_info ? response_ok_display_info
+                                       : response_ok_nodata
+        );
     }
 }
 
@@ -77,6 +100,47 @@ void vio::TestTransport::acknowledge()
 
 namespace ok
 {
+void native_module_log(const NativeModuleContext&, std::string_view)
+{
+}
+
+Result<void*> native_module_allocate(const NativeModuleContext&, usize size, AllocationContext)
+{
+    if (size > limit)
+    {
+        return Status::io_error("limit");
+    }
+    live += size;
+    return std::calloc(1, size);
+}
+
+Status native_module_free(const NativeModuleContext&, void* ptr, usize size)
+{
+    assert(size <= live);
+    live -= size;
+    std::free(ptr);
+    return Status::success();
+}
+
+Result<u64> native_module_dma_map(uptr address, usize, DmaDirection, u64)
+{
+    if (deny_map)
+    {
+        return Status::io_error("no mapping");
+    }
+    return u64{address};
+}
+
+Status native_module_dma_unmap(u64, usize, DmaDirection)
+{
+    return Status::success();
+}
+
+Status native_module_dma_sync_for_device(u64, usize, DmaDirection)
+{
+    return Status::success();
+}
+
 Status arch::initialize_clock()
 {
     return Status::success();
@@ -112,7 +176,35 @@ Status native_module_withdraw_device(const NativeModuleContext&, std::string_vie
 
 int main()
 {
-    assert(gpu.initialize());
+    assert(gpu.initialize({}));
+    assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
+    assert(gpu.activate());
+    auto* old = gpu.framebuffer();
+    for (auto type : {resource_create_2d, resource_attach_backing, set_scanout})
+    {
+        rejected = type;
+        const auto before = unrefs;
+        assert(!gpu.set_mode(7));
+        assert(unrefs == before + (type != resource_create_2d));
+        assert(gpu.framebuffer() == old && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
+    }
+    rejected = 0;
+    deny_map = true;
+    assert(!gpu.set_mode(7) && live == 1024 * 768 * 4);
+    deny_map = false;
+    limit = 4000000;
+    assert(!gpu.set_mode(7) && gpu.framebuffer() == old);
+    limit = 9000000;
+    rejected = resource_unref;
+    assert(gpu.set_mode(7) && gpu.mode().width == 1920 && live == (1024 * 768 + 1920 * 1080) * 4);
+    assert(!gpu.set_mode(0) && gpu.active_mode() == 7);
+    rejected = 0;
+    for (usize i = 0; i < 8; ++i)
+    {
+        assert(gpu.set_mode(i));
+        assert(live == gpu.mode().pitch * gpu.mode().height && !gpu.framebuffer()[0]);
+    }
+    assert(gpu.deactivate());
     for (bool broken_clock : {false, true})
     {
         clock_failed = broken_clock;
@@ -143,5 +235,33 @@ int main()
         stall = false;
         assert(gpu.deactivate());
         assert(posted == acknowledged);
+    }
+
+    assert(gpu.reset() && !live);
+    for (auto mode : {Mode{1920, 1080}, Mode{1366, 768}, Mode{1280, 800}, Mode{1600, 900}, Mode{1280, 720}})
+    {
+        host_width = mode.width;
+        host_height = mode.height;
+        posted = acknowledged = 0;
+        VirtioGpu other;
+        assert(other.initialize({}) && other.mode().width == host_width && other.mode().height == host_height);
+        assert(other.reset() && !live);
+    }
+    host_width = 1920;
+    host_height = 1080;
+    for (usize cap : {3200000, 0})
+    {
+        limit = cap;
+        posted = acknowledged = 0;
+        VirtioGpu other;
+        if (cap)
+        {
+            assert(other.initialize({}) && other.active_mode() == 2);
+        }
+        else
+        {
+            assert(!other.initialize({}));
+        }
+        assert(other.reset() && !live);
     }
 }

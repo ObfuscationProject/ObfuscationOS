@@ -184,10 +184,14 @@ retries its blank flush and then its deactivation until each succeeds.
 The probe retries both with the bounded delays used by
 [`seatclient`](SEAT_SESSION.md). A refused present produces no vblank event.
 
-- `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600 and
-  1024x768 over module memory (a host resource per mode, switched in place);
-  it starts in the largest that fits the host's display (QEMU `xres=`,
-  `yres=`), or in the first when the host names none;
+- `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600, 1024x768,
+  1280x720, 1280x800, 1366x768, 1600x900 and 1920x1080. Start with the
+  largest area that fits the host, or 1024x768 if even 800x600 does not
+  fit (including GTK's initial 640x480). Try smaller sizes down to 640x480
+  if resources are short. Each resource uses a zeroed module heap allocation
+  of width × height × 4 bytes with a streaming DMA mapping. A switch keeps
+  the old allocation until the replacement succeeds and the host releases
+  its reference. A refused unref is retried before another switch.
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank. If a command times out or the
   clock fails after submission, new commands fail until the device returns

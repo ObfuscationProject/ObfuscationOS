@@ -1,15 +1,13 @@
 // Native module "virtio-gpu": a 2D virtio-gpu scanout (the control queue
 // only, polled). The framebuffer is module memory attached to the host
 // resource as its backing; flush transfers the changed rectangle and flushes
-// it. Modes 640x480, 800x600 and 1024x768 switch by creating a resource of
-// the new size over the same memory; it starts in the largest mode the host's
-// display has room for (QEMU: xres= and yres=). It is published as "virtio-gpu0" with the kernel's scanout interface
-// (ok/display/device.hpp) and attached to seat0 by the boot glue.
+// it. Only a mode switch needs two allocations. Published as "virtio-gpu0"
+// with the kernel's scanout interface and attached to seat0 by the boot glue.
 //
 // Virtio 1.2 section 5.7. virtio-gpu has no vblank; the kernel's software
 // vblank paces presents.
 
-#include <ok/core/module_abi.hpp>
+#include <ok/core/module_services.hpp>
 #include <ok/display/device.hpp>
 #include "../virtio/transport.hpp"
 
@@ -20,15 +18,16 @@ namespace vio = os::drivers::virtio;
 
 constexpr u32 virtio_gpu_device = 16;
 
-// The modes the driver offers; the framebuffer is sized for the largest.
+// The modes the driver offers, in order of increasing area.
 struct Mode
 {
     u32 width, height;
 };
 
-constexpr Mode modes[]{{640, 480}, {800, 600}, {1024, 768}};
+constexpr Mode
+    modes[]{{640, 480}, {800, 600}, {1024, 768}, {1280, 720}, {1280, 800}, {1366, 768}, {1600, 900}, {1920, 1080}};
 constexpr usize mode_total = sizeof(modes) / sizeof(modes[0]);
-constexpr u32 max_width = 1024, max_height = 768;
+constexpr usize default_mode = 2;
 constexpr u64 command_timeout_ns = 2'000'000'000;
 constexpr u16 queue_size = 8;
 
@@ -133,10 +132,16 @@ struct alignas(4096) Memory
     alignas(64) std::array<std::byte, 512> response{};
 };
 
-// Zero-initialized at namespace scope so they stay in .bss, not in the
-// module file.
 Memory memory_{};
-alignas(4096) u32 framebuffer_[max_width * max_height]{};
+
+struct Resource
+{
+    u32 id{};
+    u32* pixels{};
+    u64 bus{};
+    u32 bytes{};
+    bool mapped{};
+};
 
 Header header(u32 type)
 {
@@ -151,8 +156,9 @@ Rect rect(u32 x, u32 y, u32 w, u32 h)
 class VirtioGpu final : public display::ScanoutDevice
 {
 public:
-    Status initialize()
+    Status initialize(NativeModuleContext context)
     {
+        context_ = context;
         if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status)
         {
             return status;
@@ -185,13 +191,29 @@ public:
         {
             return fail(status);
         }
-        active_ = preferred_mode();
-        if (auto status = create_resource(1, modes[active_]); !status)
+        const usize preferred = preferred_mode();
+        for (usize i = preferred + 1; i; --i)
         {
-            return fail(status);
+            // A shorter widescreen mode may be wider than the host.
+            if (modes[i - 1].width > modes[preferred].width || modes[i - 1].height > modes[preferred].height)
+            {
+                continue;
+            }
+            if (auto status = replace(i - 1); status)
+            {
+                if (i - 1 != preferred)
+                {
+                    native_module_log(context_, "virtio-gpu: resources limited, using a smaller mode");
+                }
+                return status;
+            }
+            else if (i == 1 || spare_.pixels)
+            {
+                reset();
+                return status;
+            }
         }
-        resource_ = 1;
-        return Status::success();
+        return fail(Status::no_device("no usable virtio-gpu mode"));
     }
 
     display::ScanoutMode mode() const override
@@ -218,8 +240,6 @@ public:
         return active_;
     }
 
-    // A new host resource of the new size over the same backing memory; the
-    // scanout moves to it when it is showing, then the old one is released.
     Status set_mode(usize index) override
     {
         if (index >= mode_total)
@@ -234,40 +254,32 @@ public:
         {
             return Status::no_device("virtio-gpu is not ready");
         }
-        const u32 next = resource_ == 1 ? 2 : 1;
-        if (auto status = create_resource(next, modes[index]); !status)
-        {
-            return status;
-        }
-        const auto previous = resource_;
-        resource_ = next;
-        active_ = index;
-        if (showing_)
-        {
-            if (auto status = scanout(resource_); !status)
-            {
-                return status;
-            }
-        }
-        Unref unref{header(resource_unref), vio::little(previous), 0};
-        return submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata);
+        return replace(index);
     }
 
     u32* framebuffer() override
     {
-        return framebuffer_;
+        return current_.pixels;
     }
 
     Status activate() override
     {
+        if (auto status = scanout(current_.id, active_); !status)
+        {
+            return status;
+        }
         showing_ = true;
-        return scanout(resource_);
+        return Status::success();
     }
 
     Status deactivate() override
     {
+        if (auto status = scanout(0, active_); !status)
+        {
+            return status;
+        }
         showing_ = false;
-        return scanout(0);
+        return Status::success();
     }
 
     Status flush(u32 x, u32 y, u32 w, u32 h) override
@@ -289,18 +301,27 @@ public:
         {
             h = height - y;
         }
+        if (auto status = native_module_dma_sync_for_device(
+                current_.bus + u64{y} * pitch + x * 4,
+                (h - 1) * pitch + w * 4,
+                DmaDirection::to_device
+            );
+            !status)
+        {
+            return status;
+        }
         Transfer transfer{
             header(transfer_to_host_2d),
             rect(x, y, w, h),
             vio::little(u64{y} * pitch + u64{x} * 4),
-            vio::little(resource_),
+            vio::little(current_.id),
             0
         };
         if (auto status = submit(&transfer, sizeof(transfer), sizeof(Header), response_ok_nodata); !status)
         {
             return status;
         }
-        Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(resource_), 0};
+        Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(current_.id), 0};
         return submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
     }
 
@@ -308,12 +329,21 @@ public:
     {
         ready_ = false;
         transport_.status(0);
-        return Status::success();
+        if (transport_.status() != 0)
+        {
+            return Status::io_error("virtio-gpu reset incomplete");
+        }
+        showing_ = false;
+        if (auto status = release(spare_); !status)
+        {
+            return status;
+        }
+        return release(current_);
     }
 
 private:
     // From the get_display_info response in memory_: the host's size of
-    // scanout 0. The smallest mode without one, or when nothing fits.
+    // scanout 0. GTK's initial 640x480 is not a size.
     usize preferred_mode() const
     {
         DisplayInfo info{};
@@ -326,7 +356,7 @@ private:
         usize best = 0;
         if (!vio::little(host.enabled))
         {
-            return best;
+            return default_mode;
         }
         for (usize index = 1; index < mode_total; ++index)
         {
@@ -336,11 +366,100 @@ private:
                 best = index;
             }
         }
-        return best;
+        return best ? best : default_mode;
     }
 
-    Status create_resource(u32 id, Mode mode)
+    Status release(Resource& resource)
     {
+        if (resource.mapped)
+        {
+            if (auto status = native_module_dma_unmap(resource.bus, resource.bytes, DmaDirection::to_device); !status)
+            {
+                return status;
+            }
+            resource.mapped = false;
+        }
+        if (resource.pixels)
+        {
+            if (auto status = native_module_free(context_, resource.pixels, resource.bytes); !status)
+            {
+                return status;
+            }
+        }
+        resource = {};
+        return Status::success();
+    }
+
+    // Never recycle backing that the host might still own.
+    Status retire()
+    {
+        if (spare_.id)
+        {
+            if (restore_)
+            {
+                if (auto status = scanout(showing_ ? current_.id : 0, active_); !status)
+                {
+                    return status;
+                }
+                restore_ = false;
+            }
+            Unref unref{header(resource_unref), vio::little(spare_.id), 0};
+            if (auto status = submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata); !status)
+            {
+                return status;
+            }
+            spare_.id = 0;
+        }
+        return release(spare_);
+    }
+
+    Status replace(usize index)
+    {
+        if (auto status = retire(); !status)
+        {
+            return status;
+        }
+        auto status = prepare(index);
+        if (status && showing_)
+        {
+            status = scanout(spare_.id, index);
+            restore_ = used_ != available_;
+        }
+        if (status)
+        {
+            const auto previous = current_;
+            current_ = spare_;
+            spare_ = previous;
+            active_ = index;
+        }
+        // A refused unref after commit cannot undo the visible change.
+        static_cast<void>(retire());
+        return status;
+    }
+
+    Status prepare(usize index)
+    {
+        const auto mode = modes[index];
+        const u32 id = current_.id == 1 ? 2 : 1;
+        spare_.bytes = mode.width * mode.height * 4;
+        auto pixels = native_module_allocate(context_, spare_.bytes);
+        if (!pixels)
+        {
+            return pixels.status();
+        }
+        spare_.pixels = static_cast<u32*>(pixels.value());
+        auto bus = native_module_dma_map(
+            reinterpret_cast<uptr>(spare_.pixels),
+            spare_.bytes,
+            DmaDirection::to_device,
+            native_module_dma_mask(64)
+        );
+        if (!bus)
+        {
+            return bus.status();
+        }
+        spare_.bus = bus.value();
+        spare_.mapped = true;
         Create2d create{
             header(resource_create_2d),
             vio::little(id),
@@ -352,24 +471,25 @@ private:
         {
             return status;
         }
+        spare_.id = id;
         AttachBacking attach{
             header(resource_attach_backing),
             vio::little(id),
             vio::little(u32{1}),
-            vio::little(vio::physical(framebuffer_)),
+            vio::little(spare_.bus),
             vio::little(mode.width * mode.height * 4),
             0
         };
         return submit(&attach, sizeof(attach), sizeof(Header), response_ok_nodata);
     }
 
-    Status scanout(u32 resource)
+    Status scanout(u32 resource, usize index)
     {
         if (!ready_)
         {
             return Status::no_device("virtio-gpu is not ready");
         }
-        const auto width = modes[active_].width, height = modes[active_].height;
+        const auto width = modes[index].width, height = modes[index].height;
         SetScanout command{
             header(set_scanout),
             resource ? rect(0, 0, width, height) : rect(0, 0, 0, 0),
@@ -475,7 +595,9 @@ private:
 
     vio::Transport transport_{};
     u16 available_{0}, used_{0};
-    u32 resource_{0};
+    NativeModuleContext context_{};
+    Resource current_{}, spare_{};
+    bool restore_{};
     usize active_{0};
     bool ready_{false}, showing_{false};
 };
@@ -485,17 +607,22 @@ constexpr std::string_view device_name{"virtio-gpu0"};
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = gpu.initialize(); !status)
+    if (auto status = gpu.initialize(context); !status)
     {
         return status;
     }
-    return native_module_publish_device(
+    auto published = native_module_publish_device(
         context,
         ModuleDeviceClass::display,
         device_name,
         display::scanout_interface,
         static_cast<display::ScanoutDevice*>(&gpu)
     );
+    if (!published)
+    {
+        gpu.reset();
+    }
+    return published;
 }
 
 Status exit(NativeModuleContext& context)
