@@ -586,6 +586,43 @@ class HostedPackages(unittest.TestCase):
         from package_cuts import explore_pairs
         explore_pairs(self)
 
+    def test_unchanged_checks_selected_archive(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        peer = self.work / "peer"
+        peer.mkdir()
+        changed = build_repo(self.work / "changed", self.secret, 4, {"1.0": GREET["2.0"]})
+        for repo in (self.repo2, changed):
+            for path in repo.iterdir():
+                if repo == changed or path.suffix != ".okpkg":
+                    (peer / path.name).write_bytes(response(path.read_bytes()))
+            self.run_pkg("install", "greet=1.0", repo=URL, HTTP_PEER=str(peer), ok=False)
+            self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"1\n")
+            self.assertFalse(list((self.root / "var/pkg/cache").iterdir()))
+        self.run_pkg("upgrade", "greet", repo=changed, ok=False)
+        self.assert_consistent()
+
+    def test_redirected_export_directory(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        directory = self.root / "usr/pkg/bin"
+        directory.rename(self.root / "redirected")
+        directory.symlink_to("../../redirected")
+        self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+        self.run_pkg("upgrade", repo=self.repo2, ok=False)
+
+    def test_unchanged_checks_exports(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        tool = self.root / "usr/pkg/bin/greet"
+        tool.unlink()
+        self.run_pkg("install", "greet", repo=self.repo1, PKG_SYNC="io", ok=False)
+        tool.unlink(missing_ok=True)
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.assertEqual(subprocess.check_output([tool]), b"greet 1.0\n")
+        tool.unlink()
+        tool.symlink_to("other")
+        self.run_pkg("install", "greet=1.0", repo=self.repo2, ok=False)
+        self.assertEqual(os.readlink(tool), "other")
+        self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"1\n")
+
     def test_remote_update_and_offline_reuse(self):
         peer = self.work / "peer"
         peer.mkdir()

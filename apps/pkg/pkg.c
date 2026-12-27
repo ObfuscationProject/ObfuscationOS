@@ -1176,6 +1176,17 @@ static void export_owner(const char* link, char* owner, size_t capacity)
 
 static int check_export_conflicts(const struct okpkg_manifest* manifest)
 {
+    /* Relative export links depend on this directory depth. */
+    static const char* const parents[] = {"/usr", "/usr/pkg", "/usr/pkg/bin"};
+    for (size_t i = 0; manifest->exports && i < sizeof(parents) / sizeof(parents[0]); ++i)
+    {
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "%s", parents[i]) || (lstat(path, &st) ? errno != ENOENT : !S_ISDIR(st.st_mode)))
+        {
+            return error("invalid export directory %s", parents[i]);
+        }
+    }
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
@@ -1855,19 +1866,6 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return error("%s%s%s is not in the repository", name, version ? "=" : "", version ? version : "");
     }
-    if (!strcmp(row->version, cur))
-    {
-        if (load_installed(name, cur, &manifest_new) || verify_generation(&manifest_new))
-        {
-            return -1;
-        }
-        if (publish_cache() || store_serial(index_loaded.serial))
-        {
-            return -1;
-        }
-        out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
-        return 0;
-    }
     if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
     {
         return error("%s %s is older than the installed %s; use rollback", name, row->version, cur);
@@ -1882,6 +1880,18 @@ static int install(const char* name, const char* version, int upgrade_only)
     if (fetch(row, &manifest_new, &blob, &payload, &text_offset, &text_size))
     {
         return -1;
+    }
+    if (!strcmp(row->version, cur))
+    {
+        int mismatch = unpack_store(&manifest_new, payload, blob + text_offset, text_size, 0);
+        free(blob);
+        if (mismatch || verify_generation(&manifest_new) || check_export_conflicts(&manifest_new)
+            || add_exports(&manifest_new) || commit() || publish_cache() || store_serial(index_loaded.serial))
+        {
+            return -1;
+        }
+        out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
+        return 0;
     }
     if (check_export_conflicts(&manifest_new) || publish_cache())
     {
@@ -1977,6 +1987,10 @@ static int upgrade_one(const char* name, void* context)
         return 0;
     }
     const struct okpkg_index_row* row = find_row(name, NULL, OKPKG_LAYOUT_STORE);
+    if (row && !strcmp(row->version, cur))
+    {
+        return install(name, cur, 1);
+    }
     if (!row || okpkg_version_compare(row->version, cur) <= 0)
     {
         return 0;

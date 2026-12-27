@@ -144,7 +144,10 @@ Update fetches only bounded INDEX and INDEX.sig. It checks the installed
 track key, architecture, store layout and serial. Search uses local metadata.
 Install and upgrade fetch missing archives on demand from the saved origin.
 An explicit `-r "$URL" install NAME` checks the archive before accepting
-the new snapshot. Downloads use the OS resolver and HTTP parser, enforce
+the new snapshot. Even for the current version, the selected archive must
+match the installed manifest byte for byte. The manager verifies the tree,
+refuses foreign exports and restores missing links with a checked flush.
+Downloads use the OS resolver and HTTP parser, enforce
 the indexed size and SHA-256 and pass through the same package parser and
 transaction as offline installs. Matching seed files and cached archives
 work offline, even after removal. An update matching the seed serial must match its index bytes
