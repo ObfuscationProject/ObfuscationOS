@@ -285,7 +285,7 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                     c->closing = 1;
                     return;
                 }
-                c->client = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid, now, &actions);
+                c->client = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid);
                 if (!c->client)
                 {
                     control_result(c, "OPEN", errno);
@@ -295,7 +295,6 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 struct sp_message opened = {.kind = SP_OPENED, .id = c->client};
                 queue(c, &opened);
                 log_client("open", c->client, "pid", (uint64_t)c->peer.pid, "uid", c->peer.uid, 0, 0);
-                apply(&actions);
                 return;
             }
             case SP_STATUS:
@@ -357,7 +356,7 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
             }
             return;
         case SP_DISABLED:
-            sb_disabled(&broker, c->client, m->grant, now, &actions);
+            sb_disabled(&broker, c->client, m->grant, &actions);
             apply(&actions);
             return;
         default:
@@ -370,13 +369,16 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
 /* Only after the connection's input: what a client said before it left counts. */
 static void drop(struct connection* c, uint64_t now)
 {
-    uint32_t client = c->client;
+    const struct sb_client* client = sb_find(&broker, c->client);
+    uint32_t id = c->client;
+    /* It cannot act on an ENABLE that we still have, the last word to an enabled client. */
+    int unsent = c->queued && client && client->state == SB_ACTIVE;
     int32_t pid = (int32_t)c->peer.pid;
     reset(c);
     if (client)
     {
         struct sb_actions actions = {0};
-        sb_closed(&broker, client, alive(pid), now, &actions);
+        sb_closed(&broker, id, !unsent && alive(pid), now, &actions);
         apply(&actions);
     }
 }
@@ -434,8 +436,11 @@ static void service_output(struct connection* c)
         {
             return;
         }
-        /* The peer may have reported something before it closed: read first. */
         c->closing = 1;
+        if (c->client)
+        {
+            return; /* It may have reported something before it closed: read first. */
+        }
         break;
     }
     c->queued = c->sent = 0;
@@ -570,7 +575,7 @@ int main(int argc, char** argv, char** environment)
             }
         }
         struct sb_actions actions = {0};
-        sb_gone(&broker, gone, now, &actions);
+        sb_gone(&broker, gone, &actions);
         sb_tick(&broker, now, &actions);
         apply(&actions);
         for (int i = 0; i < CONNECTIONS; ++i)

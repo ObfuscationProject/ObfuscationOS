@@ -18,11 +18,13 @@ static void rescue_before_presentation(void)
     {
         struct sb_actions actions = {0};
         sb_init(&broker);
-        uint32_t first = sb_open(&broker, 101, 71, 71, 0, &actions);
+        uint32_t first = sb_open(&broker, 101, 71, 71);
+        sb_tick(&broker, 0, &actions);
         assert(!sb_acquired(&broker, first, 1, 8, 0));
-        uint32_t second = sb_open(&broker, 102, 71, 71, 1, &actions);
+        uint32_t second = sb_open(&broker, 102, 71, 71);
         assert(sb_switch(&broker, second, 2, &actions));
-        assert(!sb_disabled(&broker, first, 1, 3, &actions));
+        assert(!sb_disabled(&broker, first, 1, &actions));
+        sb_tick(&broker, 3, &actions);
         assert(!sb_find(&broker, second)->generation);
         struct connection c = {.fd = 103, .client = second};
         const char* line = rescue ? "OKSEAT1 REVOKED grant=2\n" : "OKSEAT1 ACQUIRE-FAILED grant=2 errno=13\n";
@@ -55,7 +57,8 @@ static void rescue_before_presentation(void)
         assert(broker.hold == !!rescue && sb_switch_result(&broker, second, 2) < 0);
         if (rescue == 4)
         {
-            sb_gone(&broker, second, now, &actions);
+            sb_gone(&broker, second, &actions);
+            sb_tick(&broker, now, &actions);
             assert(!broker.active && broker.hold);
             continue;
         }
@@ -66,7 +69,7 @@ static void rescue_before_presentation(void)
             assert(!actions.count);
             assert(!sb_revoke(&broker, 6004, &actions));
         }
-        assert(!sb_disabled(&broker, second, 2, 6005, &actions));
+        assert(!sb_disabled(&broker, second, 2, &actions));
         sb_tick(&broker, 20000, &actions);
         assert(broker.active == (rescue ? 0 : first));
     }

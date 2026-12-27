@@ -100,25 +100,21 @@ struct sb_broker
 
 void sb_init(struct sb_broker* broker);
 
-/* Registration of a connected client. Returns its id, or 0 (EBUSY: table full). */
-uint32_t sb_open(
-    struct sb_broker* broker,
-    int32_t pid,
-    uint32_t uid,
-    uint32_t gid,
-    uint64_t now,
-    struct sb_actions* actions
-);
+/* The calls below take what has happened; only sb_tick grants the seat, so the
+ * caller hands in all that a pass has read before anybody is enabled. */
+
+/* Registration of a connected client. Returns its id, or 0 (EBUSY: table full, ENOSPC: no id left). */
+uint32_t sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid);
 /* The client reports the kernel lease it acquired (or the errno of a failed ACQUIRE). */
 int sb_acquired(struct sb_broker* broker, uint32_t id, uint64_t grant, uint64_t generation, int error);
 /* The kernel took the lease, possibly before the first presentation. */
 int sb_revoked(struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* The client released the lease after DISABLE (grant must match). */
-int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, uint64_t now, struct sb_actions* actions);
-/* The client's socket closed. alive: the process still exists. */
+int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, struct sb_actions* actions);
+/* The client's socket closed. alive: its process still exists and may have acted on its grant. */
 void sb_closed(struct sb_broker* broker, uint32_t id, int alive, uint64_t now, struct sb_actions* actions);
 /* A killed client's process is gone. */
-void sb_gone(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions);
+void sb_gone(struct sb_broker* broker, uint32_t id, struct sb_actions* actions);
 /* Control: give the seat to client `id`. Returns the grant that answers it
  * (an enabled client keeps the one it has), or 0 (ENOENT). */
 uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions);
@@ -126,7 +122,7 @@ uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct s
 int sb_switch_result(struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* Control: take the seat from the active client and keep it free. */
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
-/* Deadlines. The caller first hands in every report its clients have sent. */
+/* Deadlines, then the one place that grants a vacant seat. */
 void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions);
 
 const char* sb_state_name(enum sb_state state);

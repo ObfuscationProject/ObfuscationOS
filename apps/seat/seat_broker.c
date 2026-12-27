@@ -144,32 +144,23 @@ static void grant_vacant(struct sb_broker* broker, uint64_t now, struct sb_actio
 }
 
 /* The holder's process is gone, or given up on. */
-static void retire(
-    struct sb_broker* broker,
-    struct sb_client* client,
-    uint64_t now,
-    struct sb_actions* actions,
-    const char* event
-)
+static void retire(struct sb_broker* broker, struct sb_client* client, struct sb_actions* actions, const char* event)
 {
     push(actions, SB_LOG, client, event);
     memset(client, 0, sizeof(*client));
     broker->active = 0;
-    grant_vacant(broker, now, actions);
 }
 
-uint32_t sb_open(
-    struct sb_broker* broker,
-    int32_t pid,
-    uint32_t uid,
-    uint32_t gid,
-    uint64_t now,
-    struct sb_actions* actions
-)
+uint32_t sb_open(struct sb_broker* broker, int32_t pid, uint32_t uid, uint32_t gid)
 {
     if (pid <= 0)
     {
         errno = EINVAL;
+        return 0;
+    }
+    if (broker->next_id == UINT32_MAX)
+    {
+        errno = ENOSPC;
         return 0;
     }
     for (int slot = 0; slot < SB_CLIENTS; ++slot)
@@ -180,7 +171,6 @@ uint32_t sb_open(
             continue;
         }
         *client = (struct sb_client){.state = SB_IDLE, .id = ++broker->next_id, .pid = pid, .uid = uid, .gid = gid};
-        grant_vacant(broker, now, actions);
         return client->id;
     }
     errno = EBUSY;
@@ -223,7 +213,7 @@ int sb_revoked(struct sb_broker* broker, uint32_t id, uint64_t grant)
     return 0;
 }
 
-int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, uint64_t now, struct sb_actions* actions)
+int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, struct sb_actions* actions)
 {
     struct sb_client* client = sb_find(broker, id);
     if (!client || client->state != SB_DISABLING || client->grant != grant)
@@ -235,7 +225,6 @@ int sb_disabled(struct sb_broker* broker, uint32_t id, uint64_t grant, uint64_t 
     client->generation = 0;
     broker->active = 0;
     push(actions, SB_LOG, client, "released");
-    grant_vacant(broker, now, actions);
     return 0;
 }
 
@@ -257,16 +246,16 @@ void sb_closed(struct sb_broker* broker, uint32_t id, int alive, uint64_t now, s
     }
     else
     {
-        retire(broker, client, now, actions, "holder-exited");
+        retire(broker, client, actions, "holder-exited");
     }
 }
 
-void sb_gone(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions)
+void sb_gone(struct sb_broker* broker, uint32_t id, struct sb_actions* actions)
 {
     struct sb_client* client = sb_find(broker, id);
     if (client && client->state == SB_KILLING)
     {
-        retire(broker, client, now, actions, "holder-killed");
+        retire(broker, client, actions, "holder-killed");
     }
 }
 
@@ -292,7 +281,6 @@ uint64_t sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct s
     {
         disable(holder, now, actions);
     }
-    grant_vacant(broker, now, actions);
     return grant;
 }
 
@@ -313,7 +301,7 @@ int sb_switch_result(struct sb_broker* broker, uint32_t id, uint64_t grant)
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
 {
     struct sb_client* holder = sb_find(broker, broker->active);
-    if (!holder && (broker->hold || !waiting(broker, SB_NEVER - 1)))
+    if (!holder && !broker->target && (broker->hold || !waiting(broker, SB_NEVER - 1)))
     {
         errno = ENOENT;
         return -1;
@@ -329,14 +317,9 @@ int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions
     return 0;
 }
 
-void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
+/* What the holder's deadline means. */
+static void check_holder(struct sb_broker* broker, struct sb_client* holder, uint64_t now, struct sb_actions* actions)
 {
-    struct sb_client* holder = sb_find(broker, broker->active);
-    if (!holder)
-    {
-        grant_vacant(broker, now, actions);
-        return;
-    }
     if (holder->state == SB_ACTIVE)
     {
         /* A confirmed grant has no end, and neither has one suspended by the chord. */
@@ -368,6 +351,16 @@ void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
         /* The process did not disappear (it may be an unreaped zombie, whose
          * lease the kernel already ended). Hand the seat on; the next
          * holder's ACQUIRE reports EBUSY if the lease is still held. */
-        retire(broker, holder, now, actions, "exit-unconfirmed");
+        retire(broker, holder, actions, "exit-unconfirmed");
     }
+}
+
+void sb_tick(struct sb_broker* broker, uint64_t now, struct sb_actions* actions)
+{
+    struct sb_client* holder = sb_find(broker, broker->active);
+    if (holder)
+    {
+        check_holder(broker, holder, now, actions);
+    }
+    grant_vacant(broker, now, actions);
 }
