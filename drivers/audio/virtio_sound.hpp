@@ -119,12 +119,14 @@ public:
             {
                 period.pcm[n] = pcm[n];
             }
-            period.result = {};
+            auto& bank = tx_bank_[i];
+            auto& response = period.result[bank];
+            response = {};
             auto& q = queue_[tx];
-            const u16 head = i * 3;
+            const u16 head = (bank * audio::periods + i) * 3;
             q.describe(head, period.stream, vio::descriptor_next);
             q.describe(head + 1, period.pcm, vio::descriptor_next);
-            q.describe(head + 2, period.result, vio::descriptor_write);
+            q.describe(head + 2, response, vio::descriptor_write);
             const u16 pending = q.pending();
             if (state_ == State::running)
             {
@@ -138,6 +140,7 @@ public:
                     return Status::broken_pipe();
                 }
             }
+            bank = (bank + 1) % tx_banks;
             slots_[i] = {token, now.value()};
             epoch_ = token.epoch;
             q.publish(head);
@@ -323,6 +326,7 @@ private:
         {
             return Status::unsupported("invalid Virtio sound configuration");
         }
+        jacks_ = config[0];
         streams_ = config[1];
         auto memory = ok::native_module_dma_allocate_coherent(owner_, sizeof(Buffers), ok::native_module_dma_mask(64));
         if (!memory)
@@ -338,8 +342,9 @@ private:
                 return status;
             }
         }
-        for (u16 i = 0; i < queue_size; ++i)
+        for (u16 i = 0; i < event_depth; ++i)
         {
+            spare_[i] = event_depth + i;
             queue_[events].describe(i, dma_->event[i], vio::descriptor_write);
             queue_[events].publish(i);
         }
@@ -370,14 +375,17 @@ private:
             return false;
         }
         u32 bytes = sizeof(u32);
-        dma_->status = 0;
+        const u16 head = next_control_ * 3;
+        auto& status = dma_->status[next_control_];
+        status = 0;
+        next_control_ = (next_control_ + 1) % control_heads;
         if (code == info)
         {
             dma_->query = {little(u32{info}), 0, little(streams_), little(u32{sizeof(Stream)})};
-            q.describe(0, dma_->query, vio::descriptor_next);
-            q.describe(1, dma_->status, vio::descriptor_next | vio::descriptor_write);
+            q.describe(head, dma_->query, vio::descriptor_next);
+            q.describe(head + 1, status, vio::descriptor_next | vio::descriptor_write);
             const u32 size = streams_ * sizeof(Stream);
-            q.describe(2, dma_->streams, vio::descriptor_write, size);
+            q.describe(head + 2, dma_->streams, vio::descriptor_write, size);
             bytes += size;
         }
         else
@@ -393,10 +401,10 @@ private:
                 hz48000,
                 0
             };
-            q.describe(0, dma_->request, vio::descriptor_next, code == parameters ? sizeof(Parameters) : 8);
-            q.describe(1, dma_->status, vio::descriptor_write);
+            q.describe(head, dma_->request, vio::descriptor_next, code == parameters ? sizeof(Parameters) : 8);
+            q.describe(head + 1, status, vio::descriptor_write);
         }
-        q.publish(0);
+        q.publish(head);
         if (!bus_.notify(control))
         {
             return false;
@@ -411,7 +419,7 @@ private:
         {
             return false;
         }
-        return healthy() && q.take(bytes, [](u16) { return true; }) && !q.pending() && little(dma_->status) == success;
+        return healthy() && q.take(bytes, [](u16) { return true; }) && !q.pending() && little(status) == success;
     }
 
     bool recycle()
@@ -424,8 +432,20 @@ private:
                 [&](u16 head)
                 {
                     const auto& event = dma_->event[head];
-                    if (little(event.code) == xrun && little(event.data) == stream_ && state_ == State::running
-                        && features_)
+                    const auto code = little(event.code);
+                    const auto id = little(event.data);
+                    if (code == 0x1000 || code == 0x1001)
+                    {
+                        if (id >= jacks_)
+                        {
+                            return false;
+                        }
+                    }
+                    else if (code != xrun || id >= streams_)
+                    {
+                        return false;
+                    }
+                    else if (id == stream_ && state_ == State::running)
                     {
                         underrun_ = true;
                         position_.flags |= audio::position_underrun;
@@ -437,11 +457,15 @@ private:
         {
             return false;
         }
-        // Repost only after checking the whole batch for duplicate heads.
+        // Keep returned heads out of circulation for a full event batch.
         for (u16 i = 0; i < count; ++i)
         {
-            dma_->event[heads[i]] = {};
-            q.publish(heads[i]);
+            const auto head = spare_[next_spare_];
+            spare_[next_spare_] = heads[i];
+            next_spare_ = (next_spare_ + 1) % event_depth;
+            dma_->event[head] = {};
+            q.describe(head, dma_->event[head], vio::descriptor_write);
+            q.publish(head);
         }
         return !count || bus_.notify(events);
     }
@@ -459,8 +483,9 @@ private:
                 sizeof(Response),
                 [&](u16 head)
                 {
-                    auto& slot = slots_[head / 3];
-                    const auto& result = dma_->periods[head / 3].result;
+                    const u16 index = head / 3 % audio::periods;
+                    auto& slot = slots_[index];
+                    const auto& result = dma_->periods[index].result[head / 3 / audio::periods];
                     if (little(result.status) != success || (!discard && state_ != State::running))
                     {
                         return false;
@@ -571,7 +596,8 @@ private:
     Buffers* dma_{};
     SplitQueue queue_[queues]{};
     State state_{};
-    u32 streams_{}, stream_{}, features_{};
+    u32 jacks_{}, streams_{}, stream_{}, features_{};
+    u16 next_control_{}, next_spare_{}, spare_[event_depth]{}, tx_bank_[audio::periods]{};
     u64 epoch_{};
     Slot slots_[audio::periods]{};
     audio::Completion results_[audio::periods]{};

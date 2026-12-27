@@ -17,6 +17,10 @@ using vio::little;
 namespace audio = ok::audio;
 
 constexpr u16 queue_size = 64;
+constexpr u16 event_depth = queue_size / 2;
+constexpr u16 control_heads = queue_size / 3;
+constexpr u16 tx_banks = queue_size / (3 * audio::periods);
+static_assert(tx_banks > 1);
 
 enum Queue : u16
 {
@@ -79,11 +83,11 @@ struct Period
 {
     u32 stream;
     std::byte pcm[audio::period_bytes];
-    Response result;
+    Response result[tx_banks];
 };
 
 static_assert(sizeof(Stream) == 32 && sizeof(Query) == 16 && sizeof(Parameters) == 24);
-static_assert(sizeof(Event) == 8 && sizeof(Response) == 8 && sizeof(Period) == 3852);
+static_assert(sizeof(Event) == 8 && sizeof(Response) == 8 && sizeof(Period) == 4 + audio::period_bytes + 8 * tx_banks);
 static_assert(3 * audio::periods <= queue_size);
 
 using Ring = vio::Ring<queue_size>;
@@ -93,7 +97,7 @@ struct Buffers
     Ring rings[queues];
     Query query;
     Parameters request;
-    u32 status;
+    u32 status[control_heads];
     Stream streams[max_streams];
     Event event[queue_size];
     Period periods[audio::periods];

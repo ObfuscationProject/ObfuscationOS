@@ -55,6 +55,8 @@ struct Model
     bool frozen{}, stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
         refill_race{};
     bool outstanding[6]{};
+    u16 tx_head[6]{}, control_head{}, previous_control{};
+    bool repeat_control{};
     bool delayed_consumption{}, newest_first{}, race_tx{};
     u32 xrun_at{};
     std::vector<u32> commands;
@@ -84,8 +86,8 @@ struct Model
     {
         assert(outstanding[slot]);
         outstanding[slot] = false;
-        dma->periods[slot].result = {little(status), little(u32{412})};
-        complete(2, 3 * slot, bytes);
+        dma->periods[slot].result[tx_head[slot] / 18] = {little(status), little(u32{412})};
+        complete(2, tx_head[slot], bytes);
     }
 
     void event(u16 head, u32 code, u32 data, u32 bytes = 8)
@@ -121,6 +123,7 @@ struct Model
         }
         if (command == xrun_at)
         {
+            xrun_at = 0;
             event(1, 0x1101, 2);
         }
         if (command == 0x105 && stop_race)
@@ -143,8 +146,12 @@ struct Model
             }
         }
         const bool inject = !fail_at || fail_at == command;
-        dma->status = little(u32(inject && fault == Fault::error ? 0x8001 : 0x8000));
-        complete(0, inject && fault == Fault::wrong_head ? 1 : 0, bytes - (inject && fault == Fault::short_reply));
+        dma->status[control_head / 3] = little(u32(inject && fault == Fault::error ? 0x8001 : 0x8000));
+        complete(
+            0,
+            inject && fault == Fault::wrong_head ? 1 : control_head,
+            bytes - (inject && fault == Fault::short_reply)
+        );
         command = 0;
     }
 } model;
@@ -202,7 +209,7 @@ struct Bus
         );
         if (value == 15)
         {
-            assert(model.setups == 4 && little(dma->rings[1].available.index) == 64);
+            assert(model.setups == 4 && little(dma->rings[1].available.index) == 32);
         }
         if (value != 11 || model.fault != Fault::negotiation)
         {
@@ -229,6 +236,7 @@ struct Bus
     bool load(u32 offset, std::array<u32, 3>& config)
     {
         assert(!offset && model.status == 11);
+        config[0] = 2;
         config[1] = model.streams;
         return model.fault != Fault::truncated;
     }
@@ -264,24 +272,30 @@ struct Bus
         if (q == 2)
         {
             const u16 head = little(avail.ring[model.submitted++ % 64]);
-            assert(head < 18 && head % 3 == 0 && model.submitted == little(avail.index));
-            const auto& period = dma->periods[head / 3];
+            assert(head < 54 && head % 3 == 0 && model.submitted == little(avail.index));
+            const u16 slot = head / 3 % 6;
+            model.tx_head[slot] = head;
+            const auto& period = dma->periods[slot];
             check(2, head, &period.stream, 4, 1);
             check(2, head + 1, period.pcm, 3840, 1);
-            check(2, head + 2, &period.result, 8, 2);
-            assert(little(period.stream) == 2 && period.result.status == 0 && !model.outstanding[head / 3]);
+            const auto& response = period.result[head / 18];
+            check(2, head + 2, &response, 8, 2);
+            assert(little(period.stream) == 2 && response.status == 0 && !model.outstanding[slot]);
             if (model.refill_race)
             {
                 model.finish(4);
             }
-            model.outstanding[head / 3] = true;
+            model.outstanding[slot] = true;
             if (model.newest_first)
             {
-                model.finish(head / 3);
+                model.finish(slot);
             }
             return model.fault != Fault::notify;
         }
-        assert(q == 0 && !model.command && ++model.controls == little(avail.index) && !dma->status);
+        assert(q == 0 && !model.command && ++model.controls == little(avail.index));
+        model.previous_control = model.control_head;
+        const u16 head = model.control_head = little(avail.ring[(model.controls - 1) % 64]);
+        assert(head < 63 && !(head % 3) && !dma->status[head / 3]);
         if (model.controls == 1)
         {
             const auto& query = dma->query;
@@ -289,9 +303,9 @@ struct Bus
                 little(query.code) == 0x100 && !query.first && little(query.count) == model.streams
                 && little(query.size) == 32
             );
-            check(0, 0, &query, 16, 1);
-            check(0, 1, &dma->status, 4, 3);
-            check(0, 2, dma->streams, 32 * model.streams, 2);
+            check(0, head, &query, 16, 1);
+            check(0, head + 1, &dma->status[head / 3], 4, 3);
+            check(0, head + 2, dma->streams, 32 * model.streams, 2);
             model.command = 0x100;
         }
         else
@@ -299,8 +313,8 @@ struct Bus
             const auto& request = dma->request;
             model.command = little(request.code);
             assert(little(request.stream) == 2);
-            check(0, 0, &request, model.command == 0x101 ? 24 : 8, 1);
-            check(0, 1, &dma->status, 4, 2);
+            check(0, head, &request, model.command == 0x101 ? 24 : 8, 1);
+            check(0, head + 1, &dma->status[head / 3], 4, 2);
             if (model.command == 0x101)
             {
                 assert(little(request.buffer) == 23040 && little(request.period) == 3840);
@@ -312,6 +326,13 @@ struct Bus
         if ((!model.fail_at || model.command == model.fail_at)
             && (model.fault == Fault::timeout || model.fault == Fault::late))
         {
+            return true;
+        }
+        if (model.repeat_control && model.command == 0x102)
+        {
+            dma->status[model.previous_control / 3] = little(u32{0x8000});
+            model.complete(0, model.previous_control, 4);
+            model.command = 0;
             return true;
         }
         if (!model.delay)
@@ -331,7 +352,7 @@ struct Bus
         assert(model.bound);
         if (model.arm_race)
         {
-            model.event(63, 0x1000, 0);
+            model.event(31, 0x1000, 0);
         }
     }
 
@@ -593,13 +614,13 @@ void playback(bool no_line)
         model.fault = Fault::no_bind;
     }
     Device device;
-    assert(device.load({}) && !model.delay && model.events_posted == 64);
+    assert(device.load({}) && !model.delay && model.events_posted == 32);
     assert(model.driven == (!polling && !no_line));
     assert(model.logged == model.driven);
     assert(model.posts == model.bound);
     assert(little(dma->rings[2].available.flags) == !model.bound);
     assert(device.reap(batch).value() == 0);
-    assert(model.events_posted == 64 + unsigned(model.bound));
+    assert(model.events_posted == 32 + unsigned(model.bound));
     assert(device.configure(audio::playback_format));
     prefill(device, 6);
     assert(device.submit({17, 7}, pcm).code() == ok::StatusCode::would_block);
@@ -655,12 +676,12 @@ void service()
         assert(service.start(owner));
         if (!round)
         {
-            for (unsigned i = 0; i < 64; ++i)
+            for (unsigned i = 0; i < 32; ++i)
             {
                 model.event(i, i % 2 ? 0x1101 : 0x1001, 1);
             }
-            assert(service.service() && service.queued() == 5 && model.events_posted == 128);
-            model.event(2, 0x1101, 2);
+            assert(service.service() && service.queued() == 5 && model.events_posted == 64);
+            model.event(34, 0x1101, 2);
             assert(service.service() && service.state() == audio::State::xrun && service.progress().underruns == 1);
             assert(service.write(owner, service.epoch(), pcm).code() == ok::StatusCode::broken_pipe);
             continue;
@@ -926,6 +947,54 @@ void invalid_completions()
     }
 }
 
+void delayed_duplicates()
+{
+    for (unsigned fault = 0; fault < 6; ++fault)
+    {
+        model.clear();
+        Device device;
+        assert(device.load({}));
+        if (!fault)
+        {
+            model.repeat_control = true;
+            assert(!device.configure(audio::playback_format));
+            assert(device.reset());
+            continue;
+        }
+        assert(device.configure(audio::playback_format));
+        prefill(device);
+        assert(device.start());
+        if (fault == 1)
+        {
+            const auto old = model.tx_head[0];
+            model.finish(0);
+            assert(device.reap(batch).value() == 1 && device.submit({17, 6}, pcm));
+            dma->periods[0].result[old / 18].status = little(u32{0x8000});
+            model.complete(2, old, 8);
+        }
+        else if (fault == 2)
+        {
+            model.event(0, 0x1000, 0);
+            assert(!device.reap(batch).value());
+            model.event(0, 0x1000, 0);
+        }
+        else if (fault == 3)
+        {
+            model.complete(1, 0, 8);
+        }
+        else if (fault == 4)
+        {
+            model.event(0, 0x1001, 2);
+        }
+        else
+        {
+            model.event(0, 0x1101, 3);
+        }
+        assert(!device.reap(batch) && model.charged);
+        assert(device.reset() && !model.charged);
+    }
+}
+
 void teardown()
 {
     model.clear();
@@ -980,5 +1049,6 @@ int main()
     refill_fence();
     terminal_events();
     invalid_completions();
+    delayed_duplicates();
     teardown();
 }

@@ -193,6 +193,11 @@ Configuration and prepare happen on the owner's PREPARE. Each of six TX
 chains carries a stream number, 3,840 unmodified PCM bytes and a status.
 The driver tracks tokens outside DMA memory and checks returned heads,
 lengths and status after observing the used index and ordering reads.
+Control and TX rotate descriptor heads and response words. The event
+queue keeps 32 spare heads, validates event type and index, and retires
+on invalid returns. A split-ring entry has no generation. After full
+reuse, a duplicate that also fabricates a valid fresh payload can be
+indistinguishable from a real completion.
 Five periods suffice for START. Latency describes buffering downstream.
 
 Only the kernel playback service consumes used entries. The line handler
