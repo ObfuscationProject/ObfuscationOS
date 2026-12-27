@@ -55,6 +55,20 @@ void configuration()
     write<u32>(base + 256, 0x12345678);
     write<u32>(base + 260, 9);
     assert(config.load(0, values) && values[0] == 0x12345678 && values[1] == 9 && values[2] == 0xaa000000);
+    for (u32 offset : {0, 52, 60, 64, 72})
+    {
+        capability(0x7c, 0, 4, offset, 12);
+        assert(!load());
+    }
+    capability(0x7c, 0, 1, 256, 56);
+    assert(!load());
+    capability(0x7c, 0, 4, 256, 12);
+    capability(0x54, 0x68, 2, 63, 8);
+    assert(!load());
+    capability(0x54, 0x68, 2, 64, 8);
+    space[0x64 / 4] = 3;
+    assert(!load());
+    space[0x64 / 4] = 0;
     capability(0x7c, 0, 4, 504, 12);
     assert(!load());
     capability(0x7c, 0, 4, 256, 12);

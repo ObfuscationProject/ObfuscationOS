@@ -389,6 +389,100 @@ private:
     usize slot_{};
 };
 
+// The transports share the register layout but require different device fields.
+struct PciCapabilities
+{
+    uptr common{}, notify{}, isr{}, device{};
+    u32 multiplier{}, notify_length{}, device_length{};
+
+    template <typename Read>
+    ok::Status load(Read word, const std::array<uptr, 6>& bars, const std::array<u32, 6>& sizes)
+    {
+        auto byte = [&](u16 offset) { return static_cast<u8>(word(offset & 0xfc) >> ((offset & 3) * 8)); };
+
+        struct Region
+        {
+            uptr start{};
+            u32 length{};
+        };
+
+        Region regions[5]{};
+        if (!(word(4) & (1u << 20)))
+        {
+            return ok::Status::unsupported("virtio-pci function lacks capabilities");
+        }
+        std::array<bool, 64> seen{};
+        u8 cap = byte(0x34) & 0xfc;
+        for (usize guard = 0; cap && guard < 48; ++guard)
+        {
+            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
+            {
+                return ok::Status::invalid_argument("invalid virtio-pci capability chain");
+            }
+            seen[cap / 4] = true;
+            const u8 next = byte(cap + 1) & 0xfc;
+            const u8 length = byte(cap + 2);
+            if (byte(cap) == 9)
+            {
+                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
+                {
+                    return ok::Status::invalid_argument("truncated virtio-pci capability");
+                }
+                const auto type = byte(cap + 3);
+                const auto bar = byte(cap + 4);
+                const auto offset = word(cap + 8);
+                const auto size = word(cap + 12);
+                if (type >= 1 && type <= 4)
+                {
+                    if (bar >= 6 || !bars[bar] || offset > sizes[bar] || size > sizes[bar] - offset)
+                    {
+                        return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
+                    }
+                    const auto address = bars[bar] + offset;
+                    if (regions[type].start)
+                    {
+                        return ok::Status::invalid_argument("duplicate virtio-pci capability");
+                    }
+                    for (const auto& other : regions)
+                    {
+                        if (size && other.length
+                            && (address < other.start ? other.start - address < size
+                                                      : address - other.start < other.length))
+                        {
+                            return ok::Status::invalid_argument("overlapping virtio-pci capabilities");
+                        }
+                    }
+                    regions[type] = {address, size};
+                    if (type == 2)
+                    {
+                        if (length < 20)
+                        {
+                            return ok::Status::invalid_argument("short virtio-pci notify capability");
+                        }
+                        multiplier = word(cap + 16);
+                    }
+                }
+            }
+            cap = next;
+        }
+        if (cap || regions[1].length < 56 || regions[2].length < 2 || (regions[3].start && !regions[3].length))
+        {
+            return ok::Status::unsupported("incomplete virtio-pci capabilities");
+        }
+        if ((regions[1].start & 3) || (regions[2].start & 1) || (multiplier & 1))
+        {
+            return ok::Status::invalid_argument("unaligned virtio-pci registers");
+        }
+        common = regions[1].start;
+        notify = regions[2].start;
+        notify_length = regions[2].length;
+        isr = regions[3].start;
+        device = regions[4].start;
+        device_length = regions[4].length;
+        return ok::Status::success();
+    }
+};
+
 class PciTransport
 {
 public:
@@ -743,69 +837,25 @@ private:
     template <typename Read>
     ok::Status load_caps(Read word)
     {
-        auto byte = [&](u16 offset) { return static_cast<u8>(word(offset & 0xfc) >> ((offset & 3) * 8)); };
         common_ = notify_ = isr_ = device_ = 0;
         device_length_ = 0;
         notify_multiplier_ = notify_length_ = 0;
-        if (!(word(4) & (1u << 20)))
+        PciCapabilities caps;
+        if (auto status = caps.load(word, bars_, bar_sizes_); !status)
         {
-            return ok::Status::unsupported("virtio-pci function lacks capabilities");
+            return status;
         }
-        std::array<bool, 64> seen{};
-        u8 cap = byte(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
+        if (!caps.isr)
         {
-            if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
-            {
-                return ok::Status::invalid_argument("invalid virtio-pci capability chain");
-            }
-            seen[cap / 4] = true;
-            const u8 next = byte(cap + 1) & 0xfc;
-            const u8 length = byte(cap + 2);
-            if (byte(cap) == 9)
-            {
-                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
-                {
-                    return ok::Status::invalid_argument("truncated virtio-pci capability");
-                }
-                const auto type = byte(cap + 3);
-                const auto bar = byte(cap + 4);
-                const auto offset = word(cap + 8);
-                const auto size = word(cap + 12);
-                if (type >= 1 && type <= 4)
-                {
-                    if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
-                    {
-                        return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
-                    }
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1 && size >= 56 && !(address & 3))
-                    {
-                        common_ = address;
-                    }
-                    if (type == 2 && size >= 2 && length >= 20)
-                    {
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = word(cap + 16);
-                    }
-                    if (type == 3 && size >= 1)
-                    {
-                        isr_ = address;
-                    }
-                    if (type == 4)
-                    {
-                        device_ = address;
-                        device_length_ = size;
-                    }
-                }
-            }
-            cap = next;
+            return ok::Status::unsupported("incomplete virtio-pci shared capabilities");
         }
-        if (cap || !common_ || !notify_ || !isr_)
-        {
-            return ok::Status::unsupported("incomplete virtio-pci capabilities");
-        }
+        common_ = caps.common;
+        notify_ = caps.notify;
+        notify_length_ = caps.notify_length;
+        notify_multiplier_ = caps.multiplier;
+        isr_ = caps.isr;
+        device_ = caps.device;
+        device_length_ = caps.device_length;
         return ok::Status::success();
     }
 
