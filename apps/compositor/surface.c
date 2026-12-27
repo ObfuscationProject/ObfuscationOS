@@ -384,7 +384,15 @@ static void surface_set_region(struct wl_client* client, struct wl_resource* res
 /* Makes `image` with `damage` (surface coordinates) the surface's current content. */
 static void apply_content(struct comp_surface* surface, pixman_image_t* image, pixman_region32_t* damage, int replaced)
 {
-    if (surface->mapped)
+    int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
+    /* A fixed origin still leaves the old frame and shadow behind. */
+    int outer = surface->mapped && surface->role == COMP_ROLE_TOPLEVEL
+                && (replaced || width != surface->width || height != surface->height);
+    if (outer)
+    {
+        comp_damage_window(surface);
+    }
+    else if (surface->mapped)
     {
         /* The old extent (a shrink exposes what was below) and the new damage. */
         if (replaced)
@@ -413,13 +421,16 @@ static void apply_content(struct comp_surface* surface, pixman_image_t* image, p
         }
         surface->image = image;
     }
-    int width = image ? pixman_image_get_width(image) : 0, height = image ? pixman_image_get_height(image) : 0;
-    if (surface->mapped && (width != surface->width || height != surface->height))
+    if (!outer && surface->mapped && (width != surface->width || height != surface->height))
     {
         surface_damage_output(surface, surface->x, surface->y, width, height);
     }
     surface->width = width;
     surface->height = height;
+    if (outer)
+    {
+        comp_damage_window(surface);
+    }
     if (pixman_region32_not_empty(damage))
     {
         surface->content_changed = 1;

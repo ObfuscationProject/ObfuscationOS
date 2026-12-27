@@ -6,6 +6,7 @@
 #include <assert.h>
 
 void test_buffers(void);
+void test_resize(struct comp_server* server);
 
 static void init_session(struct comp_session* session, struct comp_server* server)
 {
@@ -44,6 +45,7 @@ int main(void)
         assert(server.seat.pointer_x == wl_fixed_from_int((int)i + 1));
     }
     test_buffers();
+    test_resize(&server);
     pixman_region32_fini(&server.damage);
     return 0;
 }

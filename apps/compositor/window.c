@@ -425,6 +425,7 @@ void comp_window_set_maximized(struct comp_surface* surface, int maximized)
     {
         if (!xdg->maximized && surface->mapped)
         {
+            comp_damage_window(surface); /* the shadow goes before the resize arrives */
             xdg->restore[0] = surface->x;
             xdg->restore[1] = surface->y;
             xdg->restore[2] = surface->width;

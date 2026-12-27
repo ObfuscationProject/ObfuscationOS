@@ -112,8 +112,11 @@ Every commit copies only the damaged part of the client's buffer (all of it
 when its size changes) into the surface's image, so the client gets
 `wl_buffer.release` at once, and adds that part at the surface's position to
 the output damage; mapping, unmapping, moving, restacking and focus changes
-add the window's outer box. Even with tracing, greeter frames produce no content,
-damage or scene digests. A repaint composes an offscreen scene image
+add the window's outer box. Resizing damages both outer boxes, including
+the old title bar, border and shadow even if the origin stays fixed.
+Changing format or maximizing also invalidates the shadow.
+Even with tracing, greeter frames produce no content, damage or scene
+digests. A repaint composes an offscreen scene image
 inside the damage only: the background colour, then the shown session's
 background layer, its toplevels and popups bottom to top (hard shadow,
 server-side frame, subsurfaces below, itself, subsurfaces above), and the

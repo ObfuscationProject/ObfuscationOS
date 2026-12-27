@@ -62,3 +62,54 @@ void test_buffers(void)
     pixman_image_unref(image);
     pixman_region32_fini(&damage);
 }
+
+static void check_outer(struct comp_surface* surface)
+{
+    int box[4];
+    comp_window_box(surface, box);
+    pixman_box32_t outer = {box[0], box[1], box[0] + box[2] + COMP_SHADOW, box[1] + box[3] + COMP_SHADOW};
+    assert(pixman_region32_contains_rectangle(&surface->server->damage, &outer) == PIXMAN_REGION_IN);
+}
+
+void test_resize(struct comp_server* server)
+{
+    struct comp_xdg_surface xdg = {.ssd = 1};
+    struct comp_surface window = {
+        .server = server,
+        .session = server->shown,
+        .role = COMP_ROLE_TOPLEVEL,
+        .xdg = &xdg,
+        .mapped = 1,
+        .x = 5,
+        .y = 36,
+        .width = 82,
+        .height = 32
+    };
+    wl_list_init(&window.children);
+    window.image = pixman_image_create_bits(PIXMAN_x8r8g8b8, 82, 32, NULL, 0);
+    const int widths[] = {40, 82, 82, 82};
+    for (unsigned i = 0; i < 4; ++i)
+    {
+        if (i == 2)
+        {
+            xdg.ssd = 0;
+        }
+        struct comp_surface previous = window;
+        pixman_region32_clear(&server->damage);
+        pixman_region32_t damage;
+        pixman_region32_init_rect(&damage, 0, 0, (unsigned)widths[i], 32);
+        pixman_image_t* next =
+            pixman_image_create_bits(i == 2 ? PIXMAN_a8r8g8b8 : PIXMAN_x8r8g8b8, widths[i], 32, NULL, 0);
+        assert(next);
+        apply_content(&window, next, &damage, 1);
+        check_outer(&previous);
+        check_outer(&window);
+        assert(comp_window_shadow(&window) == (i != 2));
+        pixman_region32_fini(&damage);
+    }
+    pixman_region32_clear(&server->damage);
+    comp_window_set_maximized(&window, 1);
+    assert(!comp_window_shadow(&window));
+    check_outer(&window);
+    pixman_image_unref(window.image);
+}
