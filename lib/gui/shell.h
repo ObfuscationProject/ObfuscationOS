@@ -2,7 +2,8 @@
  * okgui's shell client (shell.c): the surfaces of the greeter and the desktop
  * on ok_shell_v1 (protocols/ok-shell-v1.xml). One connection carries any
  * number of layer surfaces, the task list, watched descriptors and a timer.
- * Applications use the window in gui.h instead.
+ * Applications use the window in gui.h instead. The native v1 backend
+ * composes the base layers locally and uses service popups for overlays.
  */
 #ifndef OK_GUI_SHELL_H
 #define OK_GUI_SHELL_H
@@ -83,6 +84,7 @@ typedef struct gui_layer_handlers
      * handler closes the layer. */
     void (*dismissed)(void* user);
     void (*closed)(void* user);
+    gui_ui* widgets; /* content cursor hints */
 } gui_layer_handlers;
 
 /* Connects ($WAYLAND_DISPLAY) and binds the globals; NULL with errno
@@ -91,6 +93,9 @@ gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user);
 /* Disconnects; the layers go with it. */
 void gui_shell_close(gui_shell* shell);
 void gui_shell_output(const gui_shell* shell, int* width, int* height);
+#ifdef OK_GUI_SERVER_FRAME
+int gui_shell_dismissed_press(const gui_shell* shell);
+#endif
 int gui_shell_list_toplevels(gui_shell* shell); /* from now on */
 void gui_shell_activate(gui_shell* shell, uint32_t id);
 void gui_shell_minimize(gui_shell* shell, uint32_t id);

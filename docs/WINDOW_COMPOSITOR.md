@@ -68,20 +68,26 @@ on the display backend. A software vblank alone cannot prevent tearing.
 
 ## Native client
 
-The probe uses `lib/gui/native.h` for the client side of one window. It waits
+The probe and the [native toolkit](DESKTOP_APPS.md#native-programs) use
+`lib/gui/native.h` for each window, including popups. The client waits
 for both a free buffer and the previous frame's completion. Changes accumulate
 while either is missing. Each of the three buffers starts with a full paint
 and keeps the regions it missed until reuse. A resize resets all three ages.
 Only damage since the last accepted picture goes into `PRESENT`, up to 16
 rectangles. An empty change list sends nothing. A refused client present
-(`EAGAIN` or `EBUSY`) retains damage and retries after 25 ms, doubling to
-1 s. After `EAGAIN` the client reuses the painted buffer without drawing
+(`EAGAIN`, `EBUSY`, `ENOSPC` or `ENOMEM`) retains damage and retries after
+25 ms, doubling to 1 s. After `EAGAIN` the client reuses the painted buffer without drawing
 unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
 
 The kernel routes input and handles device loss. The client cancels a held
 left button on `SYNC_LOST` across the connection, loss of focus or pointer
 leave. Only a release matching the press serial changes the probe's mark.
-An unmatched release or cancellation schedules no drawing.
+An unmatched release or cancellation schedules no drawing in the probe.
+Toolkit widgets repaint a cancelled visible press without activating it.
+The service releases held codes when a device disappears. A final key
+release stops repeat. Version 1 gives the same serial and coordinates on
+a device-loss button release as on a physical release. With no leave,
+focus loss or sync loss, clients cannot distinguish the two.
 
 ## Drawing
 
@@ -151,4 +157,5 @@ package and replaces it only after the archive and manifest are complete.
   `docs/modules/window-service.md`, "Limits and memory"). A program with one
   descriptor per window ends at the 64 files of a process.
 - Composition is done by the CPU.
-- No wallpaper, panel or lock layer: these come with step 4.
+- The [native shell](DESKTOP_SHELL.md#native-windows) draws wallpaper and
+  panel in one toplevel. Version 1 has no compositor-visible layer kind.

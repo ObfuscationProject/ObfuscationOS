@@ -23,8 +23,8 @@
  *   shell.c    the shell's Wayland client: several ok_shell_v1 layer
  *              surfaces on one connection and the task list (shell.h)
  *
- * Everything except window.c, textinput.c, clipboard.c, shell.c and shm.c is independent of Wayland, so the hosted
- * model tests (tests/desktop) render the same widgets and terminal grids headless and compare digests with the guest.
+ * native/ replaces the Wayland client at build time for /dev/windows.
+ * The hosted tests render the same widgets and grids headless.
  * Pixels are native-endian uint32 0x00RRGGBB values, the convention of wl_shm XRGB8888 in the compositor
  * (apps/compositor) and its clients.
  */
@@ -581,8 +581,9 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;     /* index or -1 */
-        int menu_open; /* index of the open menu or -1 */
+        int focus;      /* index or -1 */
+        int menu_open;  /* index of the open menu or -1 */
+        int menu_popup; /* drawn in a separate native window */
         int dirty;
         int pointer_x, pointer_y;
         gui_clipboard clipboard;
@@ -654,6 +655,7 @@ extern "C"
     void gui_menu_toggle(gui_ui* ui, gui_widget* menu);
 
     void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
+    void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas);
     /* Returns 0 for an unused key, 1 when consumed, -1 for a failed copy or cut.
      * Tab and Shift+Tab move the focus. */
     int gui_ui_key(gui_ui* ui, const gui_key* key);
@@ -683,7 +685,11 @@ extern "C"
  * window of WxH is (GUI_CONTENT_X, GUI_CONTENT_Y) to (W - GUI_CONTENT_X,
  * H - GUI_CONTENT_X), less the status bar when there is one. */
 #define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
+#ifdef OK_GUI_SERVER_FRAME
+#define GUI_CONTENT_Y 0
+#else
 #define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
+#endif
 
     typedef struct gui_window gui_window;
 
@@ -692,6 +698,7 @@ extern "C"
         gui_fontset* title;  /* bold UI faces, OK_THEME_FONT_TITLE */
         gui_fontset* status; /* UI faces, OK_THEME_FONT_STATUS */
         char name[128];      /* the display name */
+        gui_window* window;  /* server frame with a document title */
         int focused;         /* the keyboard focus: cinnabar line, aged bar */
     } gui_chrome;
 
@@ -705,12 +712,38 @@ extern "C"
 
     int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name);
     void gui_chrome_close(gui_chrome* chrome);
-    /* Title bar and border, drawn last (over the content's edges). */
-    void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
     /* The status bar along the bottom (OK_THEME_STATUS_HEIGHT), 12 px muted. */
     void gui_chrome_status(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* text);
-    /* What a pointer press at (x, y) of a window `width` wide hits. */
-    int gui_chrome_hit(int width, int x, int y);
+#ifdef OK_GUI_SERVER_FRAME
+    /* The native frame and its hit targets lie outside the canvas. */
+    void gui_window_set_document(gui_window* window, const char* name, const char* document);
+
+    static inline void gui_chrome_draw(
+        const gui_chrome* chrome,
+        gui_canvas* canvas,
+        int width,
+        int height,
+        const char* document
+    )
+    {
+        (void)canvas, (void)width, (void)height;
+        if (chrome && chrome->window)
+        {
+            gui_window_set_document(chrome->window, chrome->name, document);
+        }
+    }
+
+    static inline int gui_chrome_hit(int width, int x, int y)
+    {
+        (void)width, (void)x, (void)y;
+        return GUI_CHROME_NONE;
+    }
+#else
+/* Title bar and border, drawn last (over the content's edges). */
+void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);
+/* What a pointer press at (x, y) of a window `width` wide hits. */
+int gui_chrome_hit(int width, int x, int y);
+#endif
 
     /* ---- reports (report.c) ------------------------------------------------ */
 
@@ -828,7 +861,7 @@ extern "C"
     /* One character, or 哄蒙 stacked, centred in a square of `size` pixels. */
     void gui_seal(gui_canvas* canvas, gui_fontset* bold, int x, int y, int size, const char* text, uint32_t rgb);
 
-    /* ---- the Wayland window (window.c) ------------------------------------ */
+    /* ---- the window (window.c) -------------------------------------------- */
 
     typedef struct gui_window_handlers
     {
@@ -853,13 +886,19 @@ extern "C"
         void (*focus)(void* user, int focused);
         /* gui_window_paste's answer: the clipboard's text as its owner sent it
          * (error 0), or an errno value: ENOENT nothing to paste, EFBIG more than
-         * GUI_PASTE_LIMIT, ETIMEDOUT the owner stopped sending. */
+         * GUI_PASTE_LIMIT, ETIMEDOUT the Wayland owner stopped sending,
+         * EPERM the native window lost focus. */
         void (*paste)(void* user, const char* text, size_t length, int error);
         /* The field an input method writes to (0: none) and its edits; both or
          * neither. */
         int (*text_state)(void* user, gui_text_state* out);
         void (*text_edit)(void* user, const gui_text_edit* edit);
+        /* Optional content hints for server frames and menus. */
+        gui_ui* widgets;
+        int text_cursor;
     } gui_window_handlers;
+
+    uint64_t gui_now_ms(void); /* CLOCK_MONOTONIC */
 
     /* Connects, creates the toplevel and waits for its first configure. SIGPIPE
      * at its default action is ignored from here on: a program that starts others
@@ -886,8 +925,8 @@ extern "C"
     int gui_window_run(gui_window* window);
     void gui_window_quit(gui_window* window, int status);
 
-/* The clipboard (clipboard.c). Nothing here blocks: transfers run in the
- * window's loop on non-blocking descriptors with a deadline of
+/* The clipboard (clipboard.c). Native pastes use a bounded GET in the loop.
+ * Wayland transfers run on non-blocking descriptors with a deadline of
  * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
 #define GUI_PASTE_LIMIT (1u << 20)
 #define GUI_CLIPBOARD_TIMEOUT_MS 5000

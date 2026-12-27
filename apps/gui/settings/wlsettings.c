@@ -237,6 +237,7 @@ int main(int argc, char** argv)
     prefs_titles(&app.prefs, fun_title, plain_title);
     app.prefs.retitled = 0; /* the window opens with the title of the stored style */
     gui_window_handlers handlers = {
+        .widgets = &app.prefs.ui,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,

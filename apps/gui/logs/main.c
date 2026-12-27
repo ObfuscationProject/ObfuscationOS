@@ -359,6 +359,7 @@ int main(int argc, char** argv)
         free(hex);
     }
     gui_window_handlers handlers = {
+        .widgets = &app.logs.ui,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
@@ -374,6 +375,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    app.chrome.window = app.window;
     char* title_hex = hex_of(name, strlen(name));
     gui_report(
         "OK_LOGS ready window=%dx%d font=%d files=%s language=%d title=%s\n",

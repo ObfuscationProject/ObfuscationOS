@@ -39,6 +39,7 @@ static inline void gui_native_configure(struct gui_native* client, int width, in
     client->serial = serial;
     if (client->width != width || client->height != height)
     {
+        client->retry_ms = 0;
         client->width = width;
         client->height = height;
         client->pending.count = 0;
@@ -81,6 +82,17 @@ static inline int gui_native_timeout(const struct gui_native* client, uint32_t n
     return elapsed >= (uint32_t)client->retry_ms ? 0 : client->retry_ms - (int)elapsed;
 }
 
+static inline void gui_native_retry(struct gui_native* client, int slot, uint32_t now)
+{
+    client->retry_slot = slot;
+    client->refused_at = now;
+    client->retry_ms = client->retry_ms ? 2 * client->retry_ms : 25;
+    if (client->retry_ms > 1000)
+    {
+        client->retry_ms = 1000;
+    }
+}
+
 /* Send only what changed since acceptance, even after a full buffer repair. */
 static inline int gui_native_present(struct gui_native* client, int fd, int slot, uint32_t buffer, uint32_t now)
 {
@@ -96,9 +108,14 @@ static inline int gui_native_present(struct gui_native* client, int fd, int slot
         }
         record.damage[record.damage_count++] = (struct ok_window_rectangle){r.x, r.y, r.width, r.height};
     }
-    if (ioctl(fd, OK_WINDOW_IOC_PRESENT, &record) != 0)
+    int result;
+    do
     {
-        if (errno != EAGAIN && errno != EBUSY)
+        result = ioctl(fd, OK_WINDOW_IOC_PRESENT, &record);
+    } while (result < 0 && errno == EINTR);
+    if (result != 0)
+    {
+        if (errno != EAGAIN && errno != EBUSY && errno != ENOSPC && errno != ENOMEM)
         {
             return -1;
         }
@@ -106,13 +123,7 @@ static inline int gui_native_present(struct gui_native* client, int fd, int slot
         {
             client->busy[slot] = buffer; /* The service still owns it. */
         }
-        client->retry_slot = slot;
-        client->refused_at = now;
-        client->retry_ms = client->retry_ms ? 2 * client->retry_ms : 25;
-        if (client->retry_ms > 1000)
-        {
-            client->retry_ms = 1000;
-        }
+        gui_native_retry(client, slot, now);
         return 0;
     }
     client->retry_ms = 0;

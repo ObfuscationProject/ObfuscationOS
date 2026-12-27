@@ -44,8 +44,8 @@ task("desktop-fonts")
 task_end()
 
 task("desktop-build")
-    set_menu {usage = "xmake desktop-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR --scanner=DIR --archives=DIR --fonts=DIR --fonts-manifest-sha256=HEX --out=DIR",
-        description = "Build FreeType, HarfBuzz, okgui, wlterm and wledit as static musl programs for one profile without executing them",
+    set_menu {usage = "xmake desktop-build --arch=ARCH --mode=MODE --musl-build=DIR --toolchain=DIR [--backend=wayland --scanner=DIR | --backend=native --kernel-sdk=DIR] --archives=DIR --fonts=DIR --fonts-manifest-sha256=HEX --out=DIR",
+        description = "Build the Wayland or native desktop for one musl profile without executing them",
         options = {
             {nil, "arch", "kv", nil, "Architecture profile"},
             {nil, "mode", "kv", nil, "debug or release"},
@@ -54,6 +54,8 @@ task("desktop-build")
             {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
             {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build (required on mips64)"},
             {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "backend", "kv", "wayland", "Window backend (wayland or native)"},
+            {nil, "kernel-sdk", "kv", nil, "Kernel SDK for the native backend"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build (tools/build_compositor.py scanner)"},
             {nil, "archives", "kv", nil, "Directory with the pinned archives"},
             {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
@@ -62,37 +64,39 @@ task("desktop-build")
         }}
     on_run(function ()
         import("core.base.option")
-        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "scanner", "archives", "fonts",
+        for _, name in ipairs({"arch", "mode", "musl-build", "toolchain", "archives", "fonts",
                                "fonts-manifest-sha256", "out"}) do
             assert(option.get(name), "desktop-build requires --%s", name)
         end
         local absolute = {["musl-build"] = true, toolchain = true, ["ppc-clang"] = true, ["softfp-build"] = true,
-                          scanner = true, archives = true, fonts = true, out = true}
+                          ["kernel-sdk"] = true, scanner = true, archives = true, fonts = true, out = true}
         os.execv("python3", desktop_tool_arguments(option, "tools/build_desktop.py", "build",
             {"arch", "mode", "musl-build", "toolchain", "ppc-clang", "softfp-build", "softfp-manifest-sha256",
-             "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"}, absolute),
+             "backend", "kernel-sdk", "scanner", "archives", "fonts", "fonts-manifest-sha256", "out"}, absolute),
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()
 
 task("desktop-host-test")
-    set_menu {usage = "xmake desktop-host-test --archives=DIR --fonts=DIR --scanner=DIR --output=DIR [--sanitize]",
-        description = "Hosted model test: the toolkit and application unit tests, and wlterm and wledit sessions on the host compositor",
+    set_menu {usage = "xmake desktop-host-test --archives=DIR --fonts=DIR [--backend=wayland --scanner=DIR | --backend=native --kernel-sdk=DIR] --output=DIR [--sanitize]",
+        description = "Run the Wayland desktop tests or the native window service model on the host",
         options = {
             {nil, "archives", "kv", nil, "Directory with the pinned archives"},
             {nil, "fonts", "kv", nil, "Font subsets (xmake desktop-fonts)"},
+            {nil, "backend", "kv", "wayland", "Window backend (wayland or native)"},
+            {nil, "kernel-sdk", "kv", nil, "Kernel SDK for the native backend"},
             {nil, "scanner", "kv", nil, "Host wayland-scanner build"},
             {nil, "output", "kv", nil, "New evidence directory"},
             {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
         }}
     on_run(function ()
         import("core.base.option")
-        for _, name in ipairs({"archives", "fonts", "scanner", "output"}) do
+        for _, name in ipairs({"archives", "fonts", "output"}) do
             assert(option.get(name), "desktop-host-test requires --%s", name)
         end
         os.execv("python3", desktop_tool_arguments(option, "tests/desktop/run_host_tests.py", nil,
-            {"archives", "fonts", "scanner", "output", "sanitize"},
-            {archives = true, fonts = true, scanner = true, output = true}),
+            {"archives", "fonts", "backend", "kernel-sdk", "scanner", "output", "sanitize"},
+            {archives = true, fonts = true, ["kernel-sdk"] = true, scanner = true, output = true}),
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()

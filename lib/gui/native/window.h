@@ -1,0 +1,61 @@
+/* One program connection per toplevel. */
+#ifndef OK_GUI_NATIVE_WINDOW_H
+#define OK_GUI_NATIVE_WINDOW_H
+
+#include "native.h"
+
+#include <poll.h>
+
+#define MAX_WATCHED 64
+
+struct picture
+{
+    uint32_t number;
+    size_t length;
+    gui_canvas canvas;
+};
+
+struct gui_window
+{
+    int fd;
+    gui_window *parent, *popups, *sibling, *menu;
+    uint32_t dismissed, cursor;
+    int closing, transparent, lost, inline_menu;
+    void (*dismiss)(void* user);
+    int (*secret)(void* user);
+    struct gui_native client;
+    uint32_t state;
+    char title[OK_WINDOW_TEXT_CAPACITY];
+    struct picture pictures[OK_WINDOW_MAX_BUFFERS];
+    gui_damage next;
+    int painting, quit, status;
+    unsigned frames;
+    uint32_t digest;
+
+    int focused;
+    uint32_t press, mods;
+    gui_repeat repeat;
+    int x, y, clicks, click_x, click_y;
+    uint32_t click_time, click_button, buttons;
+    int paste_pending, paste_error;
+
+    int interval;
+    uint64_t deadline;
+    struct pollfd watched[MAX_WATCHED];
+    int count;
+    gui_window_handlers handlers;
+    void* user;
+};
+
+gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_handlers* handlers, void* user);
+void native_collect(gui_window* window);
+void native_menu(gui_window* window);
+int native_cursor(gui_window* window, uint32_t cursor);
+int native_maximize(gui_window* window);
+int native_request(gui_window* window, unsigned request, void* record);
+int native_draw(gui_window* window);
+void native_unmap(gui_window* window);
+void native_input(gui_window* window, const struct ok_window_event* event, enum gui_native_action action);
+void native_paste(gui_window* window);
+
+#endif

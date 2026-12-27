@@ -482,6 +482,7 @@ int main(int argc, char** argv)
         return fail("init");
     }
     gui_window_handlers handlers = {
+        .widgets = &app.files.ui,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
@@ -500,6 +501,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    app.chrome.window = app.window;
     app.files.ui.clipboard = gui_window_clipboard(app.window);
     app.files.ui.clipboard.copy = copy_text;
     char *path_hex = hex_of(path, strlen(path)), *title_hex = hex_of(name, strlen(name));

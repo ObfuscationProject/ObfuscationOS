@@ -1,0 +1,146 @@
+/* FRAME paces drawing. Only BUFFER_RELEASED returns a picture for writing. */
+#include "shell.h"
+#include "window.h"
+
+#include <errno.h>
+#include <sys/ioctl.h>
+#include <sys/mman.h>
+
+static int retire(gui_window* window, struct picture* picture)
+{
+    int result;
+    do
+    {
+        result = ioctl(window->fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)picture->number);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0)
+    {
+        return -1;
+    }
+    if (picture->length)
+    {
+        munmap(picture->canvas.pixels, picture->length);
+    }
+    *picture = (struct picture){0};
+    return 0;
+}
+
+static int allocate(gui_window* window, struct picture* picture)
+{
+    struct ok_window_buffer request = {
+        .size = sizeof(request),
+        .window = window->client.window,
+        .width = window->client.width,
+        .height = window->client.height,
+        .format = window->transparent ? OK_WINDOW_FORMAT_ARGB8888 : OK_WINDOW_FORMAT_XRGB8888
+    };
+    if (native_request(window, OK_WINDOW_IOC_CREATE_BUFFER, &request) < 0)
+    {
+        return -1;
+    }
+    picture->number = request.buffer;
+    if (!request.buffer || request.pitch % 4 || request.pitch < request.width * 4
+        || request.length < (uint64_t)request.pitch * request.height || request.length > SIZE_MAX
+        || request.offset > UINT32_MAX)
+    {
+        errno = EPROTO;
+        return -1;
+    }
+    void* pixels =
+        mmap(NULL, (size_t)request.length, PROT_READ | PROT_WRITE, MAP_SHARED, window->fd, (off_t)request.offset);
+    if (pixels == MAP_FAILED)
+    {
+        return -1;
+    }
+    picture->length = (size_t)request.length;
+    gui_canvas_init(&picture->canvas, pixels, window->client.width, window->client.height, request.pitch / 4);
+    return 0;
+}
+
+static void paint(void* user, gui_canvas* canvas)
+{
+    gui_window* window = user;
+    gui_fill(canvas, 0, 0, canvas->width, canvas->height, GUI_CANVAS_BG);
+    if (window->handlers.draw && !window->quit)
+    {
+        window->handlers.draw(window->user, canvas);
+    }
+    if (window->transparent)
+    {
+        gui_rect r = canvas->bounds;
+        for (int y = r.y; y < r.y + r.height; ++y)
+        {
+            uint32_t* row = canvas->pixels + (size_t)y * canvas->stride;
+            for (int x = r.x; x < r.x + r.width; ++x)
+            {
+                row[x] = row[x] == GUI_TRANSPARENT ? 0 : row[x] | 0xff000000u;
+            }
+        }
+    }
+}
+
+int native_draw(gui_window* window)
+{
+    struct gui_native* client = &window->client;
+    int slot = gui_native_slot(client);
+    if (slot < 0 || gui_native_timeout(client, gui_now_ms()) > 0)
+    {
+        return 0;
+    }
+    /* Release all idle old sizes before charging a replacement. */
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        struct picture* old = &window->pictures[i];
+        if (old->number && !client->busy[i]
+            && (old->canvas.width != client->width || old->canvas.height != client->height) && retire(window, old) < 0)
+        {
+            return -1;
+        }
+        /* A release can make another allocation unnecessary during backoff. */
+        if (!window->pictures[slot].number && old->number && !client->busy[i])
+        {
+            slot = (int)i;
+        }
+    }
+    struct picture* picture = &window->pictures[slot];
+    if (!picture->number && allocate(window, picture) < 0)
+    {
+        int error = errno;
+        if (picture->number && retire(window, picture) < 0)
+        {
+            return -1;
+        }
+        if (error != ENOMEM && error != ENOSPC)
+        {
+            errno = error;
+            return -1;
+        }
+        gui_native_retry(client, slot, gui_now_ms());
+        return 0;
+    }
+    window->painting = 1;
+    gui_paint_buffer(&picture->canvas, &client->age[slot], paint, window);
+    window->painting = 0;
+    if (window->quit || window->closing)
+    {
+        return 0;
+    }
+    window->digest = gui_frame_digest(&picture->canvas, window->secret && window->secret(window->user));
+    int result = gui_native_present(client, window->fd, slot, picture->number, gui_now_ms());
+    gui_window_damage(window, &window->next);
+    window->next.count = 0;
+    return result;
+}
+
+void native_unmap(gui_window* window)
+{
+    /* DESTROY_WINDOW retires even the picture still on screen. */
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        struct picture* picture = &window->pictures[i];
+        if (picture->length)
+        {
+            munmap(picture->canvas.pixels, picture->length);
+        }
+    }
+}

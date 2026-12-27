@@ -714,6 +714,12 @@ static void im_send_toggle(struct desktop* d)
 static void panel_button(struct desktop* d, int x, int y, uint32_t button, int pressed)
 {
     int task, was = d->popup_was;
+#ifdef OK_GUI_SERVER_FRAME
+    if (!gui_shell_dismissed_press(d->shell))
+    {
+        was = DK_HIT_NONE;
+    }
+#endif
     enum dk_hit hit = dk_panel_hit(&d->panel, &d->fonts, x, y, &task);
     if (!pressed)
     {
@@ -1240,7 +1246,13 @@ int main(int argc, char** argv)
     gui_shell_output(d.shell, &width, &height);
     d.panel.width = width;
     d.entry_count = dk_entries_load(entries, d.entries, DK_MAX_ENTRIES, &skipped, report_skip);
-    im_listen(&d);
+#ifdef OK_GUI_SERVER_FRAME
+    d.input_method = NULL;
+#endif
+    if (d.input_method)
+    {
+        im_listen(&d);
+    }
     tick(&d); /* the clock, the settings and the network before the first frame */
     const gui_layer_options background = {.layer = GUI_LAYER_BACKGROUND, .anchor = GUI_ANCHOR_ALL, .buffers = 1};
     const gui_layer_options panel = {
@@ -1250,7 +1262,10 @@ int main(int argc, char** argv)
         .exclusive = OK_THEME_PANEL_HEIGHT
     };
     if (open_surface(&d, SURFACE_BACKGROUND, &background) || open_surface(&d, SURFACE_PANEL, &panel)
-        || gui_shell_list_toplevels(d.shell) || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
+#ifndef OK_GUI_SERVER_FRAME
+        || gui_shell_list_toplevels(d.shell)
+#endif
+        || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
     {
         return fail("surfaces");
     }
@@ -1263,7 +1278,7 @@ int main(int argc, char** argv)
         d.session
     );
     gui_shell_set_timer(d.shell, 1000);
-    if (!access(d.input_method, X_OK))
+    if (d.input_method && !access(d.input_method, X_OK))
     {
         start_program(&d, INPUT_METHOD_ENTRY);
     }

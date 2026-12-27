@@ -2,10 +2,36 @@
 
 `wlgreeter`, the login and lock screen, and `wldesktop`, the desktop: the
 wallpaper, the panel with the launcher and the task list, the power menu and
-notices. Both are static musl Wayland clients on okgui (docs/DESKTOP_APPS.md)
+notices. The default builds are static musl Wayland clients on okgui (docs/DESKTOP_APPS.md)
 in the look of docs/design/ART_DIRECTION.md. How they meet the compositor and
 `sessiond` is fixed in docs/plans/DESKTOP_CONTRACT.md. In a fresh install the
 names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
+
+## Native windows
+
+The optional [native build](DESKTOP_APPS.md#native-programs) runs both
+clients as programs on a desktop selected by the manager. The shell asks
+to maximize its toplevel and uses the configured content size for layout.
+It paints wallpaper and panel into the same picture. Panel damage stays
+within the strip along the top. The launcher uses the staged entries and
+their toolkit icons. The launcher, power menu, confirmation and notices
+are separate transparent popups with their own frame and buffer lifetimes.
+The parent routes keys to the active menu. The native desktop does not
+start the input method.
+
+ABI 102 has no shell role, layer requests, work area reservation, window
+icon field or list of other programs' windows. Clicking the desktop can
+raise it over other windows. The panel cannot stay above them or restore
+them. Task list and control calls return `ENOTSUP`. This is separate from
+`wltasks`, which reads the process list. Native applications clear
+minimization until the service provides a restore path.
+
+Run the greeter only on the manager's dedicated greeter desktop. It draws
+the login or unlock form in a maximized window. Only the manager can lock,
+isolate or show a desktop. The greeter window has no exclusive input or
+stacking privilege. The greeter requests the text cursor over password
+fields and suppresses the frame digest when a password is present.
+The session switch and default image remain step 5.
 
 ## Processes
 

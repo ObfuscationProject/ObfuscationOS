@@ -816,6 +816,7 @@ int main(int argc, char** argv)
     gui_damage initial = {0};
     term_view_damage(&terminal.view, &terminal.term, 0, &terminal.select, &terminal.picture, &initial);
     gui_window_handlers handlers = {
+        .text_cursor = 1,
         .draw = draw,
         .key = key,
         .ready = ready,

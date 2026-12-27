@@ -373,6 +373,7 @@ int main(int argc, char** argv)
         return fail("init");
     }
     gui_window_handlers handlers = {
+        .widgets = &app.ed.ui,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
@@ -391,6 +392,7 @@ int main(int argc, char** argv)
     {
         return fail("window");
     }
+    app.chrome.window = app.window;
     app.ed.ui.clipboard = (gui_clipboard){.copy = copy_text, .paste = ask_paste, .context = &app};
     if (gui_reporting())
     {

@@ -22,7 +22,6 @@
 #define _GNU_SOURCE
 #include "greeter.h"
 #include "shell.h"
-#include "wayland.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -385,6 +384,7 @@ int main(int argc, char** argv)
     const gui_layer_options options =
         {.layer = GUI_LAYER_LOCK, .anchor = GUI_ANCHOR_ALL, .keyboard = GUI_KEYBOARD_EXCLUSIVE};
     const gui_layer_handlers layer = {
+        .widgets = &g.app.ui,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,

@@ -703,11 +703,24 @@ void gui_ui_draw(gui_ui* ui, gui_canvas* canvas)
             draw_widget(ui, &ui->widgets[index], canvas);
         }
     }
-    if (ui->menu_open >= 0)
+    if (ui->menu_open >= 0 && !ui->menu_popup)
     {
         draw_widget(ui, &ui->widgets[ui->menu_open], canvas);
     }
     ui->dirty = 0;
+}
+
+void gui_ui_draw_menu(gui_ui* ui, gui_canvas* canvas)
+{
+    if (ui->menu_open >= 0)
+    {
+        gui_widget* menu = &ui->widgets[ui->menu_open];
+        int x = menu->x, y = menu->y;
+        menu->x = menu->y = 0;
+        draw_widget(ui, menu, canvas);
+        menu->x = x;
+        menu->y = y;
+    }
 }
 
 static void close_menu(gui_ui* ui)
