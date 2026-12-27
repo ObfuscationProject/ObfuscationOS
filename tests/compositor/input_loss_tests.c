@@ -20,9 +20,10 @@ static ssize_t report_grant(int fd, const void* bytes, size_t size, int flags)
     return (ssize_t)size;
 }
 
-static void failed_release(struct comp_server* server)
+static int failed_release(struct comp_server* server)
 {
     server->quit = 1;
+    return -1;
 }
 
 #define backend_release failed_release
@@ -261,11 +262,11 @@ int main(int argc, char** argv)
     seat.fd = 1;
     server.ready_fd = fds[1];
     seat.waiting = wl_event_loop_add_timer(server.loop, waiting_for_grant, &server);
+    comp_seat_suspend(&server);
     handle(&server, &(struct sp_message){.kind = SP_OPENED, .id = 1});
     waiting_for_grant(&server);
     char byte;
     assert(read(fds[0], &byte, 1) == 1 && byte == 'W');
-    comp_seat_suspend(&server);
     handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 5});
     assert(!confirmations);
     comp_frame_presented(&server, ++server.frame_serial, 0);
