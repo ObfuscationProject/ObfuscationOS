@@ -504,7 +504,7 @@ static void keymap(void* data, struct wl_keyboard* keyboard, unsigned format, in
 
 static void key(void* data, struct wl_keyboard* keyboard, unsigned serial, unsigned time, unsigned code, unsigned state)
 {
-    assert(code == 30 && state == 1 && time == 123);
+    assert(code == 30 && state == 1 && time == 123 && masks);
     ++keys;
 }
 
@@ -788,7 +788,7 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_WHEEL, 1, 0, 2, 1, 2, 2);
     event(OK_WINDOW_EVENT_BUTTON, 1, 72, 272, 1, 2, 2);
     exchange();
-    assert(keys == 1 && masks && buttons == 1 && axes == 2);
+    assert(keys == 1 && !masks && buttons == 1 && axes == 2);
     xdg_toplevel_move(top, seat, button_serial + 1);
     exchange();
     assert(!action.action);

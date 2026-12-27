@@ -214,12 +214,38 @@ static wl_fixed_t wheel(int64_t steps)
     return wl_fixed_from_int((int)(steps > 800000 ? 800000 : steps < -800000 ? -800000 : steps) * 10);
 }
 
+static int modifier_key(int code)
+{
+    switch (code)
+    {
+        case 29:
+        case 97:
+        case 42:
+        case 54:
+        case 56:
+        case 100:
+        case 125:
+        case 126:
+        case 58:
+        case 69:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event)
 {
     struct comp_server* server = &peer->server;
     struct comp_seat* seat = &server->seat;
     const int32_t* v = event->values;
     uint32_t ms = event->milliseconds;
+    if ((event->type == OK_WINDOW_EVENT_BUTTON || event->type == OK_WINDOW_EVENT_WHEEL
+         || (event->type == OK_WINDOW_EVENT_KEY && !modifier_key(v[0]) && seat->keyboard_focus == root))
+        && modifiers(seat, event->modifiers))
+    {
+        comp_seat_sync_modifiers(server);
+    }
     switch (event->type)
     {
         case OK_WINDOW_EVENT_SYNC_LOST:
