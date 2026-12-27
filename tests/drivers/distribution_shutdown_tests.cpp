@@ -129,6 +129,7 @@ struct Link final : drivers::EthernetDriver
 
     Status stop() override
     {
+        assert(net::service_gate.owned_by_current_cpu());
         ++stops;
         live = false;
         return stop_result;

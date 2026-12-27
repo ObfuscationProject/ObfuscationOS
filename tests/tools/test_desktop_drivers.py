@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "needs OK_TEST_KERNEL_SDK")
 class DesktopDrivers(unittest.TestCase):
-    def run_driver(self, name):
+    def run_driver(self, name, *flags):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / name
@@ -18,7 +18,7 @@ class DesktopDrivers(unittest.TestCase):
                 kernel = Path(directory) / 'ok/core/kernel.hpp'
                 kernel.parent.mkdir(parents=True)
                 kernel.write_text('// Kernel service model in the test translation unit.\n')
-            subprocess.run(['c++', '-std=c++23', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
+            subprocess.run(['c++', '-std=c++23', '-O1', '-Wall', '-Wextra', '-Werror', *flags, '-ffunction-sections',
                             '-fdata-sections', '-Wl,--gc-sections', '-I', directory, '-I', sdk / 'include', '-I', ROOT,
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
@@ -31,6 +31,9 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_poll(self):
         self.run_driver("virtio_poll")
+
+    def test_explicit_polling(self):
+        self.run_driver("virtio_poll", "-DOS_VIRTIO_POLLING=1")
 
     def test_xhci_shutdown(self):
         self.run_driver("xhci_shutdown")

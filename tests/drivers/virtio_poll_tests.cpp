@@ -1,3 +1,4 @@
+#include <ok/net/service_gate.hpp>
 #include "drivers/virtio/net_queue.hpp"
 #include "drivers/virtio/poll.hpp"
 
@@ -9,13 +10,33 @@ using namespace os::drivers::detail;
 
 namespace ok::interrupt
 {
-bool sleep_allowed{}, retired{};
+bool sleep_allowed{}, retired{}, started{}, deny{}, draining{};
+
+bool platform_irqs_started()
+{
+    return started;
+}
+
 usize drains{}, polled{}, driven{};
 
 Status bind_device_irq(DeviceBinding& binding, IrqLine line, IrqTrigger)
 {
+    if (deny)
+    {
+        return Status::denied();
+    }
     binding.line_ = line;
     binding.bound_ = true;
+    return {};
+}
+
+Status unbind_device_irq(DeviceBinding& binding)
+{
+    if (draining)
+    {
+        return Status::busy();
+    }
+    binding.bound_ = false;
     return {};
 }
 
@@ -38,8 +59,65 @@ void count_device_wait(DeviceCompletion& completion)
 }
 } // namespace ok::interrupt
 
+template <interrupt::DeviceWait Kind>
+void check_binding()
+{
+    using namespace ok::interrupt;
+
+    struct Transport
+    {
+        unsigned enabled{};
+
+        Result<PlatformLine> interrupt_line()
+        {
+            assert(!polling_selected);
+            return PlatformLine{7, IrqTrigger::edge};
+        }
+
+        void enable_interrupts()
+        {
+            ++enabled;
+        }
+    } device;
+
+    DeviceIrq<Kind> irq{device, [](void*, IrqLine) {}};
+    auto& gate = [&]() -> auto&
+    {
+        if constexpr (Kind == DeviceWait::transmit)
+        {
+            return net::service_gate;
+        }
+        else
+        {
+            return irq.request_gate();
+        }
+    }();
+    assert(gate.enter());
+    started = false;
+    assert(!attach_device(irq, device));
+    started = deny = true;
+    assert(!attach_device(irq, device) && !irq.bound() && !device.enabled);
+    deny = false;
+    if constexpr (polling_selected)
+    {
+        assert(!attach_device(irq, device) && !irq.bound() && !device.enabled);
+        gate.leave();
+        return;
+    }
+    assert(attach_device(irq, device) && irq.bound() && device.enabled == 1);
+    assert(!attach_device(irq, device) && device.enabled == 1);
+    draining = true;
+    assert(!detach_device(irq) && irq.bound());
+    draining = false;
+    assert(detach_device(irq) && !irq.bound());
+    gate.leave();
+}
+
 int main()
 {
+    check_binding<interrupt::DeviceWait::block>();
+    check_binding<interrupt::DeviceWait::entropy>();
+    check_binding<interrupt::DeviceWait::transmit>();
     {
         interrupt::DeviceBinding::RequestGate gate;
         const auto probe = [&]

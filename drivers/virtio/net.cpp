@@ -608,7 +608,6 @@ VirtioNetDevice* owner{};
 // transmit and posts the kernel's network event source, whose loop then
 // serves the TX ledger and RX queue; it no longer polls them. An interrupt
 // another device raised on a shared line does neither.
-constinit std::atomic<u32> interrupt_attempted{0};
 constinit NetworkEvents network_events{};
 constinit detail::DeviceSignal signalled{};
 // The driver's rings (kernel rank device, class A): the TX and RX ledgers and
@@ -807,23 +806,7 @@ Status VirtioNetDevice::start()
     }
     active_ = true;
     transport.notify(0);
-    // The link binds its line as it starts, so the kernel loop serves the
-    // device only after an interrupt from its first pass on. One post covers
-    // frames the device used while its rings still suppressed interrupts.
-    if (network_events.bound())
-    {
-        // On a start after stop(), discover() set the INTx disable bit again and
-        // the queue setup above set the rings' no-interrupt flags.
-        transport.enable_interrupts();
-        rx.ring.available.flags = 0;
-        tx.ring.available.flags = 0;
-        barrier();
-        network_events.post();
-    }
-    else
-    {
-        attach_interrupt();
-    }
+    attach_interrupt();
     return Status::success();
 }
 
@@ -833,6 +816,11 @@ Status VirtioNetDevice::stop()
     {
         return Status::not_initialized("Virtio net is not owned by this device");
     }
+    if (auto status = detail::detach_device(irq_); !status)
+    {
+        return status;
+    }
+    network_events.clear();
     active_ = false;
     const auto status = reset();
     if (!status)
@@ -912,6 +900,10 @@ Result<usize> VirtioNetDevice::poll_transmit(usize budget)
     {
         return Status::invalid_argument("Virtio net TX reap budget must be between one and eight");
     }
+    if (active_ && owner == this)
+    {
+        attach_interrupt();
+    }
     const DeviceGuard guard(device_lock);
     auto result = poll_transmit_locked(budget);
     if (result && result.value() && !network_events.bound())
@@ -945,25 +937,10 @@ Result<usize> VirtioNetDevice::poll_transmit_locked(usize budget)
 
 void VirtioNetDevice::attach_interrupt()
 {
-    if (interrupt_attempted.load(std::memory_order_relaxed) || !interrupt::platform_irqs_started()
-        || interrupt_attempted.exchange(1, std::memory_order_relaxed))
+    if (!detail::attach_device(irq_, transport))
     {
         return;
     }
-    if (detail::polling_selected)
-    {
-        return;
-    }
-    auto line = transport.interrupt_line();
-    if (!line)
-    {
-        return;
-    }
-    if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
-    {
-        return;
-    }
-    transport.enable_interrupts();
     rx.ring.available.flags = 0;
     tx.ring.available.flags = 0;
     barrier();

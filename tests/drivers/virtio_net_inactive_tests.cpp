@@ -49,6 +49,12 @@ Status bind_device_irq(DeviceBinding&, IrqLine, IrqTrigger)
     return Status::unsupported();
 }
 
+Status unbind_device_irq(DeviceBinding&)
+{
+    ++irq_calls;
+    return Status::unsupported();
+}
+
 usize drain_platform_irqs()
 {
     ++irq_calls;

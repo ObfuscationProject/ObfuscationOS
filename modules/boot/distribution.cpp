@@ -3,6 +3,7 @@
 #include "modules/boot/driver_modules.hpp"
 #include "ok/net/native_tcp_sdk_profile.hpp"
 #include "ok/net/native_udp_sdk_profile.hpp"
+#include "ok/net/service_gate.hpp"
 #include "ok/user/native_futex_wake_operation_sdk_profile.hpp"
 
 extern "C" void ok_platform_console_write_char(char value) __attribute__((weak));
@@ -345,6 +346,7 @@ Status DistributionRuntime::shutdown_stop_producers(Kernel& kernel)
     // retires the NIC's DMA before storage is sealed.
     if (network_started_)
     {
+        const net::ServiceScope service;
         if (auto status = ethernet()->stop(); !status)
         {
             return fail(status);

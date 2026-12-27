@@ -30,6 +30,8 @@ signals a waiting transmit and posts the source, so the kernel reads the RX
 queue and the TX ledger. Without a line or with `virtio_polling`, the
 caller polls. A refused sleep switches only that transmit completion to
 polling against its original deadline. The binding retains ISR ownership.
+A refused IRQ attachment is retried by the next ordinary poll under
+the network gate. Stop removes the binding before resetting the device.
 A reset must acknowledge DMA quiescence before static queue storage is reused.
 
 PREPARE checks ownership and health with TX in flight. COMMIT reaps

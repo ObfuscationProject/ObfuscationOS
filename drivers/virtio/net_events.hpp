@@ -22,6 +22,11 @@ public:
         return bound_.load(std::memory_order_acquire);
     }
 
+    void clear()
+    {
+        bound_.store(0, std::memory_order_release);
+    }
+
     void post() const
     {
         if (bound())

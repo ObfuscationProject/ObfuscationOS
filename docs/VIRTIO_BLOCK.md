@@ -88,7 +88,9 @@ half owns the ISR while bound. A refused sleep falls back to polling with
 the original deadline, leaving the binding intact. An immediately ready
 bound request counts as interrupt driven. Retired IRQs, a missing binding
 and `virtio_polling` count as polling in `OK_IRQ_COMPLETIONS`. This covers
-late storage operations during seal.
+late storage operations during seal. A refused attachment is retried on
+the next ordinary request. A failed removal keeps the IRQ bound and
+prevents reset while the handler may still be running.
 
 It relies on the coherent DMA model and identity/direct mappings of
 these QEMU profiles. Physical board discovery, IOMMU mappings, noncoherent

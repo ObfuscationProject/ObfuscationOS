@@ -845,6 +845,10 @@ public:
         {
             return status;
         }
+        if (auto status = detail::detach_device(irq_); !status)
+        {
+            return status;
+        }
         shutdown_started_ = true;
         ready_ = false;
         auto started = arch::monotonic_nanoseconds();
@@ -909,9 +913,10 @@ private:
         {
             return Status::busy("Virtio block request is already active");
         }
-        if (!interrupt_attempted_ && interrupt::platform_irqs_started())
+        if (detail::attach_device(irq_, transport_))
         {
-            attach_interrupt();
+            queue_.available.flags = 0;
+            barrier();
         }
         auto started = arch::monotonic_nanoseconds();
         if (!started)
@@ -999,31 +1004,6 @@ private:
         return Status::success();
     }
 
-    // Once the kernel's interrupt service runs, completions arrive on the
-    // device's line and the bottom half acknowledges the device and signals
-    // the waiting request; until then, when no line can be bound or when the
-    // build selects polling, requests are polled.
-    void attach_interrupt()
-    {
-        interrupt_attempted_ = true;
-        if (detail::polling_selected)
-        {
-            return;
-        }
-        auto line = transport_.interrupt_line();
-        if (!line)
-        {
-            return;
-        }
-        if (!interrupt::bind_device_irq(irq_, line.value().line, line.value().trigger))
-        {
-            return;
-        }
-        transport_.enable_interrupts();
-        queue_.available.flags = 0;
-        barrier();
-    }
-
     static void serve_interrupt(void* context, interrupt::IrqLine)
     {
         auto& device = *static_cast<VirtioBlock*>(context);
@@ -1035,7 +1015,6 @@ private:
 
     Transport transport_{};
     Queue& queue_;
-    bool interrupt_attempted_{};
     detail::DeviceSignal signalled_{};
     using RequestGate = smp::ServingGate<smp::LockRank::block_request>;
     interrupt::DeviceIrq<interrupt::DeviceWait::block> irq_{*this, &VirtioBlock::serve_interrupt};

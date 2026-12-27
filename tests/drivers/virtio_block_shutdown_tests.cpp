@@ -136,6 +136,19 @@ Status bind_device_irq(DeviceBinding& irq, IrqLine line, IrqTrigger)
     return {};
 }
 
+bool removing{};
+
+Status unbind_device_irq(DeviceBinding& irq)
+{
+    assert(irq.gate_.owned_by_current_cpu() && irq.bound() && binding == &irq);
+    if (removing)
+    {
+        return Status::busy();
+    }
+    irq.bound_ = false;
+    return {};
+}
+
 bool wait_for_line(IrqLine)
 {
     os::drivers::DiskModel::complete();
@@ -179,6 +192,9 @@ int main()
     assert(disk.flush() && polled == 1 && binding->bound() && Model::acknowledgements == 1 && !drains);
     can_sleep = true;
     assert(disk.flush() && driven == 2 && drains == 1);
+    removing = true;
+    assert(!disk.stop_shutdown() && binding->bound() && Model::state == 15);
+    removing = false;
     assert(disk.preflight_shutdown() && disk.stop_shutdown() && !disk.capability_shutdown());
     assert(disk.stop_shutdown() && !disk.flush());
 
@@ -188,6 +204,8 @@ int main()
     Disk fallback(second);
     assert(fallback.initialize() && fallback.flush() && binds == 2 && Model::enabled == 1);
     assert(polled == 2 && Model::acknowledgements == 2);
+    refuse = false;
+    assert(fallback.flush() && binds == 3 && Model::enabled == 2 && binding->bound());
     Model::error = 1;
     assert(!fallback.flush() && !fallback.capability_shutdown());
     Model::error = 0;

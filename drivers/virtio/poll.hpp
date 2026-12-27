@@ -34,6 +34,28 @@ inline constexpr bool polling_selected = false;
 // registers a live device updates at once and keep their own short deadlines.
 inline constexpr ok::u64 request_deadline_ns = 120'000'000'000;
 
+// The device gate serializes attachment. Only a successful binding sticks.
+template <class Transport>
+bool attach_device(ok::interrupt::DeviceBinding& irq, Transport& transport)
+{
+    if (polling_selected || irq.bound() || !ok::interrupt::platform_irqs_started())
+    {
+        return false;
+    }
+    auto line = transport.interrupt_line();
+    if (!line || !ok::interrupt::bind_device_irq(irq, line.value().line, line.value().trigger))
+    {
+        return false;
+    }
+    transport.enable_interrupts();
+    return true;
+}
+
+inline ok::Status detach_device(ok::interrupt::DeviceBinding& irq)
+{
+    return irq.bound() ? ok::interrupt::unbind_device_irq(irq) : ok::Status{};
+}
+
 // PREPARE shares PID 1's retirement deadline with service teardown.
 template <class Probe>
 ok::Status request_capability(ok::interrupt::DeviceBinding::RequestGate& gate, Probe probe)
