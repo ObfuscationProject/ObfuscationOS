@@ -236,6 +236,8 @@ int main()
         Device device;
         Staging<8> staging;
         device.driver_used = 65535;
+        device.driver_available = size - 1;
+        device.ring.available.index = little(device.driver_available);
         device.ring.used.index = little(u16{65535});
         unsigned fences = 0;
         const auto moved = harvest<size>(
@@ -257,7 +259,10 @@ int main()
                 }
                 else if (fences == 3)
                 {
-                    CHECK(little(device.ring.available.ring[0]) == 7 && little(device.ring.available.index) == size);
+                    CHECK(
+                        little(device.ring.available.ring[size - 1]) == 7
+                        && little(device.ring.available.index) == size - 1
+                    );
                 }
             }
         );
@@ -273,6 +278,44 @@ int main()
         device.harvest(staging);
         CHECK(device.driver_used == 1 && !staging.size() && staging.take_loss());
         CHECK(device.driver_available == size + (malformed.id < size));
+    }
+    // Ambiguous ownership retires the queue without returning any credits.
+    for (u16 progress : {u16{2}, u16{size + 1}, u16{65535}})
+    {
+        Device device;
+        Staging<8> staging;
+        device.send(1, 29, 1);
+        device.send(1, 56, 1);
+        device.ring.used.ring[1].id = 0;
+        device.ring.used.index = little(progress);
+        CHECK(!device.harvest(staging) && staging.take_loss() && !staging.size());
+        device.ring.used.index = little(u16{1});
+        CHECK(!device.harvest(staging) && device.driver_available == size && !staging.take_loss());
+    }
+    // A completion arriving after the snapshot waits for another harvest.
+    {
+        Device device;
+        Staging<8> staging;
+        device.send(1, 29, 1);
+        unsigned fences{};
+        CHECK(
+            harvest<size>(
+                device.ring,
+                device.buffers,
+                device.driver_used,
+                device.driver_available,
+                staging,
+                [&]
+                {
+                    if (++fences == 2)
+                    {
+                        device.send(1, 56, 1);
+                    }
+                }
+            )
+            == 1
+        );
+        CHECK(device.harvest(staging) == 1 && staging.size() == 2);
     }
     // More than 2^16 events exercise the u16 ring indices.
     {

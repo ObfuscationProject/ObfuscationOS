@@ -148,8 +148,9 @@ public:
         static_cast<void>(harvest_locked());
         staging_.discard();
         marker_ = false;
+        const bool retired = staging_.retired();
         unlock_queue();
-        return Status::success();
+        return retired ? Status::no_device("Virtio input queue retired") : Status::success();
     }
 
     usize poll(std::span<display::InputRecord> out) override

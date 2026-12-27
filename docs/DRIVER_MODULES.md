@@ -216,7 +216,10 @@ The probe retries both with the bounded delays used by
   or marker from the previous lease interval. Before returning zero,
   poll() checks for completions whose interrupt has yet to run. It
   serializes that harvest with the interrupt handler and drains under
-  the same lock. Overflow discards
+  the same lock. Each harvest validates one batch before publishing
+  reposts. The driver reports loss and retires the queue if progress
+  exceeds the posted credits or descriptor ownership is ambiguous.
+  Overflow discards
   the unread backlog and the lost record, then continues reposting. The
   next poll reports loss to seat0 and returns zero so the seat clears its queue and rescue
   modifiers. On the following poll, SYN_DROPPED carries

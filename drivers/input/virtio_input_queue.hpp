@@ -120,6 +120,17 @@ public:
         lost_ = true;
     }
 
+    void retire()
+    {
+        lose_event();
+        retired_ = true;
+    }
+
+    [[nodiscard]] bool retired() const
+    {
+        return retired_;
+    }
+
     bool take_loss()
     {
         const bool lost = lost_;
@@ -128,19 +139,12 @@ public:
     }
 
 private:
-    bool lost_{};
+    bool lost_{}, retired_{};
     Staged events_[Capacity]{};
     std::atomic<u32> head_{0}, tail_{0}, peak_{0}, dropped_{0};
 };
 
-// Moves completed events from the used ring into `staging` and reposts their
-// buffers to the available ring until the used ring is empty. Only a known
-// buffer can be reposted; an event that finds the
-// staging ring full invalidates the backlog and latches loss.
-// `used` and `available` are the driver's running indices. Returns the
-// number moved; the caller notifies the device when it is not zero. `Ring` is
-// a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
-// orders the ring accesses as the transport's barrier does.
+// Publish the reposts together, only after validating one used snapshot.
 template <u16 Size, typename Ring, usize Capacity, typename Barrier>
 usize harvest(
     Ring& ring,
@@ -151,24 +155,37 @@ usize harvest(
     Barrier&& barrier
 )
 {
-    usize moved = 0;
-    for (;;)
+    if (staging.retired())
     {
-        barrier();
-        if (little(*reinterpret_cast<volatile u16*>(&ring.used.index)) == used)
-        {
-            break;
-        }
-        // The device publishes the element and payload before advancing used.
-        barrier();
+        return 0;
+    }
+    barrier();
+    const u16 end = little(*reinterpret_cast<volatile u16*>(&ring.used.index));
+    const u16 count = static_cast<u16>(end - used);
+    if (!count)
+    {
+        return 0;
+    }
+    const u16 outstanding = static_cast<u16>(available - used);
+    if (count > outstanding || outstanding > Size)
+    {
+        staging.retire();
+        return 0;
+    }
+    // The device publishes the elements and payloads before the index.
+    barrier();
+    bool seen[Size]{};
+    for (u16 index = 0; index < count; ++index)
+    {
         const auto element = ring.used.ring[used % Size];
         ++used;
         const auto id = little(element.id);
-        if (id >= Size)
+        if (id >= Size || seen[id])
         {
-            staging.lose_event();
-            continue;
+            staging.retire();
+            return 0;
         }
+        seen[id] = true;
         if (little(element.length) != sizeof(Event) || staging.full())
         {
             staging.lose_event();
@@ -178,11 +195,11 @@ usize harvest(
             const auto& event = buffers[id];
             staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
         }
-        ring.available.ring[available % Size] = little(static_cast<u16>(id));
-        barrier();
-        *reinterpret_cast<volatile u16*>(&ring.available.index) = little(++available);
-        ++moved;
+        ring.available.ring[(available + index) % Size] = little(static_cast<u16>(id));
     }
-    return moved;
+    available += count;
+    barrier();
+    *reinterpret_cast<volatile u16*>(&ring.available.index) = little(available);
+    return count;
 }
 } // namespace os::drivers::input_detail

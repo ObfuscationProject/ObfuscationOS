@@ -49,6 +49,7 @@ device fails to stop, the loader retains the module and all its queues.
 Exit refuses unload on an IRQ unbind or reset failure.
 
 After observing used-index progress the harvester orders DMA reads before
-loading the element or its eight-byte event. Invalid IDs and short or long
-events signal loss. An unknown ID costs a buffer until reset because the
-driver cannot safely guess which descriptor to repost.
+loading the element or its eight-byte event. Each harvest covers one snapshot
+within the posted credits. Short or long events signal loss. Excess
+progress, duplicate IDs in a batch and unknown IDs signal loss and
+retire the queue without publishing any reposts from that batch.
