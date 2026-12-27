@@ -354,6 +354,9 @@ static int process_probe_main(int argc, char** argv, char** envp)
         }
         children[child_count] = next;
     }
+    int limit_error = errno;
+    REQUIRE(!pressure_reap(children, child_count, 19), 105);
+    errno = limit_error;
     if (!(child_count > 0 && child_count < OK_SDK_MAX_PROCESSES && (errno == EAGAIN || errno == ENOMEM)))
     {
         return failure(104, (int)child_count);
@@ -381,17 +384,13 @@ static int process_probe_main(int argc, char** argv, char** envp)
         line[length++] = '\n';
         REQUIRE(write(1, line, length) == (ssize_t)length, 109);
     }
-    for (unsigned i = 0; i < child_count; ++i)
-    {
-        REQUIRE(waitpid(children[i], &status, 0) == children[i] && WIFEXITED(status) && WEXITSTATUS(status) == 19, 105);
-    }
     child = fork();
     REQUIRE(child >= 0, 106);
     if (!child)
     {
         _exit(23);
     }
-    REQUIRE(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 23, 107);
+    REQUIRE(!pressure_reap(&child, 1, 23), 107);
     static const char capacity_marker[] = "OK_MUSL_PROCESS_CAPACITY bounded=pass reap=pass retry=pass\n";
     REQUIRE(write(1, capacity_marker, sizeof capacity_marker - 1) == sizeof capacity_marker - 1, 108);
     static const char marker[] =

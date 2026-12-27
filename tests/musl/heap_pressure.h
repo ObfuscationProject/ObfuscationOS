@@ -1,8 +1,9 @@
 #ifndef MUSL_HEAP_PRESSURE_H
 #define MUSL_HEAP_PRESSURE_H
 
+#include "pressure_wait.h"
+
 #include <sys/resource.h>
-#include <sys/wait.h>
 
 static int limited_heap(void)
 {
@@ -59,12 +60,7 @@ static int heap_pressure(void)
         _exit(limited_heap());
     }
     int status;
-    pid_t done;
-    do
-    {
-        done = waitpid(child, &status, 0);
-    } while (done < 0 && (errno == EINTR || errno == ENOMEM));
-    REQUIRE(done == child && WIFEXITED(status), 82);
+    REQUIRE(pressure_wait(child, &status) == child && WIFEXITED(status), 82);
     return WEXITSTATUS(status);
 }
 

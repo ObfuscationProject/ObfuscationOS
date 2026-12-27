@@ -77,7 +77,9 @@ The process gate accepts a positive count below that capacity on either
 The descriptor probe checks local `EMFILE` with duplicates. It then uses
 holders with separate descriptor tables until the guest reports `ENFILE`,
 checks allocation before copyout, releases and reaps every holder, and
-retries allocation.
+retries allocation. Both pressure loops collect every child before reporting
+a failure. A failed wait allocation switches to nonblocking collection with
+a 1 ms pause while retaining the same PID.
 The cumulative descriptor probe ignores SIGPIPE for the broken-pipe
 errno check and restores the original disposition immediately afterwards.
 The poll and select gates require `mask=pass` for admission of an empty

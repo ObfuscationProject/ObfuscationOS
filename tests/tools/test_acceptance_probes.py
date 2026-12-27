@@ -135,6 +135,41 @@ static int limited_pipe(int pair[2])
     return result;
 }
 
+#include <sys/wait.h>
+
+static int retries, bad_status;
+static pid_t waiting;
+static pid_t pressure_waitpid(pid_t pid, int* status, int flags)
+{
+    if (!waiting)
+    {
+        waiting = pid;
+        retries = 0;
+    }
+    assert(pid == waiting);
+    if (retries++ == 0)
+    {
+        errno = EINTR;
+        return -1;
+    }
+    if (retries == 2)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    assert(flags == WNOHANG);
+    if (retries == 3)
+        return 0;
+    pid_t done = waitpid(pid, status, flags);
+    if (done == pid)
+    {
+        if (bad_status && !--bad_status)
+            *status = 0;
+        waiting = 0;
+    }
+    return done;
+}
+#define waitpid pressure_waitpid
 static long limited_syscall(long number, ...);
 #define main guest_main
 #define OK_SDK_MAX_PROCESSES 64
@@ -145,6 +180,7 @@ static long limited_syscall(long number, ...);
 #undef main
 #undef pipe
 #undef syscall
+#undef waitpid
 
 static long limited_syscall(long number, ...)
 {
@@ -164,12 +200,14 @@ int main(void)
     assert(!local_pipe_pressure());
     for (limit = 96; limit <= 128; limit += 32)
     {
-        for (int pass = 0; pass < 2; ++pass)
+        for (int pass = 0; pass < 3; ++pass)
         {
             *used = 0;
-            error = pass ? ENOMEM : ENFILE;
-            assert(global_pipe_pressure() == (pass ? 246 : 0));
-            assert(*used == limit && waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
+            error = pass == 1 ? ENOMEM : ENFILE;
+            bad_status = pass == 2 ? 2 : 0;
+            assert(global_pipe_pressure() == (pass == 2 ? 249 : pass ? 246 : 0));
+            assert(!bad_status);
+            assert(!waiting && *used == limit && waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
             int pair[2];
             assert(!pipe(pair) && pair[0] == 3 && pair[1] == 4);
             assert(!close(pair[0]) && !close(pair[1]));
