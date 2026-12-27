@@ -1611,6 +1611,18 @@ void reserved_nodes()
 void boot(std::string_view scenario)
 {
     Model::change(1, tablet);
+    if (scenario == "duplicate")
+    {
+        CHECK(controller.initialize({}) && driver->bind(controller, 3));
+        auto& device = controller.memory_->devices[0];
+        CHECK(device.live && device.interrupt_running);
+        const auto trb = controller.dma(&device.interrupt.trbs[0]);
+        controller.interrupt_complete(device.slot, device.dci, trb, code_success << 24);
+        CHECK(device.ready_count == 1);
+        controller.interrupt_complete(device.slot, device.dci, trb, code_success << 24);
+        CHECK(!device.live && !device.interrupt_running && !device.ready_count);
+        return;
+    }
     if (scenario == "retry")
     {
         Model::hold_descriptor = true;

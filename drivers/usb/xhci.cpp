@@ -107,6 +107,7 @@ struct Device
     alignas(64) Ring control{};
     alignas(64) Ring interrupt{};
     alignas(64) u8 reports[buffers][report_bytes]{};
+    u64 outstanding[buffers]{};
     usize ready_head{0}, ready_count{0}, spare_count{0};
     u8 ready[buffers]{}, ready_length[buffers]{}, spare[spares]{};
     alignas(64) u8 descriptor[256]{};
@@ -521,7 +522,10 @@ public:
         device.ready_head = (device.ready_head + 1) % buffers;
         if (device.ready_count > spares)
         {
-            post(device, buffer);
+            if (!post(device, buffer))
+            {
+                return Status::fault("USB report transfer still owned");
+            }
             ring_doorbell(device.slot, device.dci);
         }
         else
@@ -769,18 +773,33 @@ private:
         return device.info.max_packet < report_bytes ? device.info.max_packet : report_bytes;
     }
 
-    void post(Device& device, u8 buffer)
+    bool post(Device& device, u8 buffer)
     {
-        enqueue(
+        const auto next = dma(&device.interrupt.trbs[device.interrupt.index]);
+        for (auto address : device.outstanding)
+        {
+            if (address == next || device.outstanding[buffer])
+            {
+                reject(device);
+                scan_ = true;
+                return false;
+            }
+        }
+        device.outstanding[buffer] = enqueue(
             device.interrupt,
             dma(device.reports[buffer]),
             static_cast<u32>(packet_length(device)),
             (trb_normal << 10) | (1u << 5) | (1u << 2)
         );
+        return true;
     }
 
     void post_interrupts(Device& device)
     {
+        for (auto& address : device.outstanding)
+        {
+            address = 0;
+        }
         device.spare_count = 0;
         for (u8 i = in_flight; i < buffers; ++i)
         {
@@ -788,7 +807,10 @@ private:
         }
         for (u8 i = 0; i < in_flight; ++i)
         {
-            post(device, i);
+            if (!post(device, i))
+            {
+                return;
+            }
         }
         device.interrupt_running = true;
         ring_doorbell(device.slot, device.dci);
@@ -816,27 +838,21 @@ private:
                 scan_ = true;
                 return;
             }
-            // Which buffer: the completed TRB's parameter names it.
-            u64 buffer = 0;
-            for (const auto& entry : device.interrupt.trbs)
-            {
-                if (dma(&entry) == trb)
-                {
-                    buffer = little(entry.parameter);
-                    break;
-                }
-            }
+            // A ring address identifies a transfer only while it is outstanding.
             u8 index = 0;
-            while (index < buffers && dma(device.reports[index]) != buffer)
+            while (index < buffers && device.outstanding[index] != trb)
             {
                 ++index;
             }
-            if (!buffer || index == buffers || device.ready_count == buffers)
-            {
-                return;
-            }
             const auto length = packet_length(device);
             const auto remaining = status & 0xffffff;
+            if (!trb || index == buffers || device.ready_count == buffers || remaining > length)
+            {
+                reject(device);
+                scan_ = true;
+                return;
+            }
+            device.outstanding[index] = 0;
             if (remaining < length)
             {
                 const auto tail = (device.ready_head + device.ready_count++) % buffers;
@@ -850,7 +866,10 @@ private:
                 }
                 index = device.spare[--device.spare_count];
             }
-            post(device, index);
+            if (!post(device, index))
+            {
+                return;
+            }
             ring_doorbell(device.slot, device.dci);
             return;
         }
