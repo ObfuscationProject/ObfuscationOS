@@ -13,14 +13,16 @@ events that QMP sends there travel xHCI -> usb-hid -> seat0 -> the compositor
   late      a machine that booted without USB devices gets a keyboard and a
             tablet while wledit runs, and both work;
   held      a repeating key, Shift and a tablet button are held while their
-            device is removed: each is released, the key stops repeating, and
-            the replacement types lower case and drags nothing;
+            device is removed: the keys are released, the key stops repeating,
+            the button's press is cancelled and never released, and the
+            replacement types lower case, drags nothing and clicks;
   rounds    twenty rounds of remove and add for each device, half of them
             without a pause, over all four ports: every round's device works
             and as much memory is free afterwards as before;
-  unleased  between two sessions nobody holds the seat; eight keys typed and a
-            tablet moved then do not reach the next session, whose own keys
-            arrive, and whose first click lands where the tablet is;
+  unleased  between two sessions nobody holds the seat; eight keys typed, and
+            a tablet moved and clicked, more than the driver's transfers hold,
+            do not reach the next session, whose own keys arrive, and whose
+            first click lands where the tablet lies;
   second    of two keyboards the first one types, also after the seat was
             released and taken again with keys typed in between; when it is
             removed the second one takes over without its earlier keys;
@@ -56,20 +58,25 @@ from test_tablet_input import EVENT, FRAME, axis_value
 ROUNDS = 20
 # Free memory may be this much less after the rounds than before them.
 MEMORY_SLACK_KIB = 64
-SESSIONS_AFTER = 6
+MEMORY_LEVELS_KIB = 1024  # Two readings further apart are the two levels (case_rounds).
+MEMORY_SESSIONS = 6
 LETTERS = {code: letter for letter, code in ds.EVDEV.items() if len(letter) == 1} | {ds.EVDEV["spc"]: " "}
 EDIT_KEY = re.compile(r"OK_EDIT ev=\d+ key=(\d+) mods=(\d+) pressed=(\d)\n")
 EDIT_BUTTON = re.compile(r"OK_EDIT ev=\d+ button=(\d+) pressed=(\d) ")
 SEAT_KEY = re.compile(r"OK_COMPOSITOR input=key code=(\d+) state=(\d) ")
 SEAT_BUTTON = re.compile(r"OK_COMPOSITOR input=button code=(\d+) state=(\d) ")
 SAVED = re.compile(r"OK_EDIT io=save path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8})\n")
+LOSS = "OK_COMPOSITOR input=loss device=usb-tablet0\n"
+CANCEL = re.compile(r"OK_EDIT ev=\d+ cancel\n")
 MOTION = re.compile(r"OK_EDIT ev=\d+ motion ")
 
 
 def usb_command(qemu: Path, arch: str, kernel: Path, disk: Path, qmp: Path, native_profile: bool,
                 devices: tuple[str, ...]) -> list[str]:
     command = command_for(qemu, arch, kernel, disk, "none", native_profile=native_profile)
-    command = ["ramfb,id=ramfb0" if item == "ramfb" else item for item in command]
+    command = ["ramfb,id=ramfb0" if item == "ramfb" else
+               # A scratch copy: a flush on a busy host must not stop the guest.
+               f"{item},cache=unsafe" if item.endswith(",id=fsdisk") else item for item in command]
     # The guest drives the first GPU only: the second is a console by which QMP
     # names a second keyboard.
     command += ["-device", "virtio-gpu-pci,id=gpu0,xres=640,yres=480", "-device", "virtio-gpu-pci,id=gpu1",
@@ -92,9 +99,14 @@ def typed_text(view: str) -> str:
 def still_down(view: str) -> list[str]:
     """Keys and buttons whose last event, at the compositor or the client, is a press."""
     last = {}
-    for layer, pattern in (("seat", SEAT_KEY), ("seat", SEAT_BUTTON), ("client", EDIT_BUTTON)):
-        last.update({f"{layer}:{code}": state for code, state in pattern.findall(view)})
-    last.update({f"client:{code}": state for code, _, state in EDIT_KEY.findall(view)})
+    for line in view.splitlines(keepends=True):
+        for layer, pattern in (("seat", SEAT_KEY), ("seat", SEAT_BUTTON), ("client", EDIT_KEY),
+                               ("client", EDIT_BUTTON)):
+            for match in pattern.findall(line):
+                last[f"{layer}:{match[0]}"] = match[-1]
+        # A cancelled press has no release: only the lost tablet held buttons.
+        ended = "seat:272" if line == LOSS else "client:272" if CANCEL.fullmatch(line) else None
+        last.pop(ended, None)
     return sorted(name for name, state in last.items() if state != "0")
 
 
@@ -256,6 +268,7 @@ class UsbGuest(desk.Guest):
         """QEMU's view of a failed guest: whether it still runs, and its bus."""
         def ask(line: str) -> str:
             return self.qmp.command("human-monitor-command", **{"command-line": line})
+        self.qmp.deadline = time.monotonic() + 30
         try:
             return {line: ask(line) for line in ("info usb", "info registers", "info pic")}
         except (OSError, RuntimeError) as error:
@@ -283,7 +296,7 @@ def case_boot(guest: UsbGuest) -> dict:
     if not re.search(rb"OK_USB host=xhci0 devices=2 hid=bound", guest.serial):
         raise RuntimeError("the USB host did not configure both devices at boot")
     guest.open("/root/usb-boot.txt")
-    # Present at boot: the first key counts, nothing is repeated.
+    guest.keyboard_works("k")
     guest.expect_text("Usb 42 Keys")
     guest.tablet_works(*guest.inside(97, 171))
     guest.click_at(97, 171)
@@ -292,6 +305,7 @@ def case_boot(guest: UsbGuest) -> dict:
 
 def case_replace(guest: UsbGuest) -> dict:
     guest.open("/root/usb-replace.txt")
+    guest.keyboard_works("k")
     guest.expect_text("before ")
     guest.tablet_works(31, 41)
     guest.unplug("usb-kbd")
@@ -328,7 +342,7 @@ def case_late(guest: UsbGuest) -> dict:
 def case_held(guest: UsbGuest) -> dict:
     code = ds.EVDEV["w"]
     guest.open("/root/usb-held.txt")
-    guest.expect_text("a")
+    guest.keyboard_works("a")
 
     def client_presses(pressed: int) -> int:
         return guest.view().count(f" key={code} mods=0 pressed={pressed}\n")
@@ -360,10 +374,14 @@ def case_held(guest: UsbGuest) -> dict:
     guest.button(True)
     guest.until(lambda: re.search(EVENT.format(down=1, x=97, y=171), guest.view()) is not None, "wledit's button")
     guest.unplug("usb-tablet")
-    guest.until(lambda: released(272, SEAT_BUTTON) and released(272, EDIT_BUTTON), "the removed tablet's button release")
+    guest.until(lambda: LOSS in guest.view() and CANCEL.search(guest.view()) is not None, "the cancelled press")
     drags = len(MOTION.findall(guest.view()))
     guest.plug("usb-tablet")
     guest.tablet_works(*guest.inside(130, 180))
+    presses = [state for _, state in EDIT_BUTTON.findall(guest.view())]
+    if presses != ["1"]:
+        raise RuntimeError(f"the removed tablet's button went on as {presses}")
+    guest.click_at(130, 180)
     guest.caret_to_end()
     guest.expect_text("three")
     text = typed_text(guest.view())
@@ -371,7 +389,7 @@ def case_held(guest: UsbGuest) -> dict:
         raise RuntimeError(f"the released key repeated {client_presses(2) - repeats} more times")
     if len(MOTION.findall(guest.view())) != drags:
         raise RuntimeError("the replaced tablet still drags")
-    if not re.fullmatch(r"aw{4,}k+ one k+ two three", text):
+    if not re.fullmatch(r"a+w{4,}k+ one k+ two three", text):
         raise RuntimeError(f"wledit has {text!r}")
     return {"repeats": repeats} | guest.close()
 
@@ -398,43 +416,55 @@ def case_rounds(guest: UsbGuest) -> dict:
         return {"attempts": attempts} | guest.close()
 
     # Free memory moves between two levels, about 2 MiB apart, from session to
-    # session also without hotplug. What the rounds leaked never comes back; a
-    # low level does within a few sessions.
+    # session also without hotplug. Only high levels compare: sessions run until
+    # both were seen, and after the rounds until the high one is back. A leak
+    # keeps it from coming back.
     session("/root/usb-warm.txt", 2)
-    free = [guest.free_kib()]
-    session("/root/usb-before.txt", 0)
-    free.append(guest.free_kib())
-    wanted = max(free) - MEMORY_SLACK_KIB
+    before = [guest.free_kib()]
+    while max(before) - min(before) < MEMORY_LEVELS_KIB and len(before) < MEMORY_SESSIONS:
+        session(f"/root/usb-before{len(before)}.txt", 0)
+        before.append(guest.free_kib())
     result = session("/root/usb-rounds.txt", ROUNDS)
-    free.append(guest.free_kib())
-    while free[-1] < wanted and len(free) < 3 + SESSIONS_AFTER:
-        session(f"/root/usb-after{len(free)}.txt", 0)
-        free.append(guest.free_kib())
-    result.update(rounds=ROUNDS, free_kib=free)
-    if free[-1] < wanted:
-        raise RuntimeError(f"free memory after each session: {free} KiB; the third had {ROUNDS} rounds")
+    after = [guest.free_kib()]
+    while max(after) < max(before) - MEMORY_SLACK_KIB and len(after) < MEMORY_SESSIONS:
+        session(f"/root/usb-after{len(after)}.txt", 0)
+        after.append(guest.free_kib())
+    result.update(rounds=ROUNDS, free_kib={"before": before, "after": after})
+    if max(after) < max(before) - MEMORY_SLACK_KIB:
+        raise RuntimeError(f"free memory: {before} KiB before {ROUNDS} rounds, {after} KiB after them")
+    if max(after) > max(before) + MEMORY_SLACK_KIB:
+        raise RuntimeError(f"inconclusive: free memory reached {after} KiB, but only {before} KiB before the rounds")
     return result
 
 
 def type_unheld(guest: UsbGuest) -> None:
-    """Without a holder: enough keys that taking the seat resets the keyboard."""
+    """Without a holder: more keys than the driver has transfers posted."""
     for letter in "bcdefghi":
         for down in (True, False):
             guest.key(letter, down)
 
 
+def move_unheld(guest: UsbGuest) -> None:
+    """The same for the tablet, which ends where a session's window has its text."""
+    for step in range(12):
+        guest.point(20 * step, 10 * step)
+        guest.button(step % 2 == 0)
+    guest.point(*guest.inside(97, 171))
+
+
 def case_unleased(guest: UsbGuest) -> dict:
     guest.open("/root/usb-first.txt")
+    guest.keyboard_works("k")
     guest.expect_text("first")
     guest.tablet_works(200, 200)
     first = guest.close()  # the lease is released and the prompt is back
     type_unheld(guest)
-    # Where the second session's window (as the first's) has its text.
-    guest.point(*guest.inside(97, 171))
+    move_unheld(guest)
     guest.open("/root/usb-second.txt")
     stale = [LETTERS.get(int(code), code) for code, state in SEAT_KEY.findall(guest.view()) if state == "1"]
+    stale += [f"button {code}" for code, _ in SEAT_BUTTON.findall(guest.view())]
     if stale:
-        raise RuntimeError(f"the next holder got keys typed without a holder: {stale}")
+        raise RuntimeError(f"the next holder got input made without a holder: {stale}")
     guest.click_at(97, 171)
     guest.keyboard_works("z")
     guest.expect_text(" Second")
@@ -446,7 +476,8 @@ def case_unleased(guest: UsbGuest) -> dict:
 
 def case_second(guest: UsbGuest) -> dict:
     guest.open("/root/usb-second-1.txt")
-    guest.expect_text("one ")
+    guest.keyboard_works("o")
+    guest.expect_text("ne ")
     # The tablet's place, which the driver looks at before the first keyboard's.
     guest.unplug("usb-tablet")
     guest.plug("usb-kbd", console="gpu1")
@@ -456,7 +487,7 @@ def case_second(guest: UsbGuest) -> dict:
     for down in (True, False):
         guest.key("v", down, "gpu1")
     guest.expect_text("still one")
-    if typed_text(guest.view()) != "one still one":
+    if not re.fullmatch("o+ne still one", typed_text(guest.view())):
         raise RuntimeError(f"wledit has {typed_text(guest.view())!r}")
     guest.close()
     type_unheld(guest)

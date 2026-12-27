@@ -1,7 +1,11 @@
 """The USB hotplug guest harness's QEMU command and event checks (no guest runs here)."""
 
 from pathlib import Path
+import socket
+import subprocess
 import sys
+import tempfile
+import threading
 import unittest
 from unittest import mock
 
@@ -70,20 +74,79 @@ class EventTests(unittest.TestCase):
                 guest.reply = lambda text, reply=reply: reply
                 guest.expect_text("one")
 
+    def test_a_cancelled_press_is_not_down(self):
+        press = ("OK_COMPOSITOR input=button code=272 state=1 focus=1 x=3 y=4\n"
+                 "OK_EDIT ev=1 button=272 pressed=1 x=3 y=4\n")
+        self.assertEqual(harness.still_down(press), ["client:272", "seat:272"])
+        self.assertEqual(harness.still_down(press + harness.LOSS + "OK_EDIT ev=2 cancel\n"), [])
+        self.assertEqual(harness.still_down(harness.LOSS + "OK_EDIT ev=2 cancel\n" + press),
+                         ["client:272", "seat:272"])
+
     def test_memory_that_does_not_come_back_is_a_leak(self):
-        for after, passes in (((900, 700, 998), True), ((900,) * 7, False)):
-            readings = iter((800, 1000, *after))
+        for before, after, error in (
+                ((3000, 5000), (4990,), None), ((3000, 5000), (2990, 3000, 4990), None),
+                ((3000,) * 6, (3000,), None), ((3000, 5000), (3000, 4000, 3000, 4000, 3000, 4000), "before 20 rounds"),
+                # Both readings low and a leak of 1 MiB: the high level shows it is not comparable.
+                ((3000,) * 6, (4000,), "inconclusive")):
+            readings = iter((*before, *after))
             guest = mock.Mock(free_kib=lambda: next(readings), close=dict)
-            with self.subTest(after=after):
-                if passes:
-                    self.assertEqual(harness.case_rounds(guest)["free_kib"], [800, 1000, *after])
+            with self.subTest(before=before, after=after):
+                if error is None:
+                    self.assertEqual(harness.case_rounds(guest)["free_kib"],
+                                     {"before": list(before), "after": list(after)})
                 else:
-                    with self.assertRaisesRegex(RuntimeError, "free memory"):
+                    with self.assertRaisesRegex(RuntimeError, error):
                         harness.case_rounds(guest)
+                self.assertEqual(list(readings), [])
 
     def test_no_event_is_sent_for_a_missing_device(self):
         with self.assertRaisesRegex(RuntimeError, "not plugged in"):
             Guest().key("a", True)
+
+
+class QmpTests(unittest.TestCase):
+    """A QEMU that stands still must not hold the test."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.path = Path(directory.name) / "qmp.sock"
+        self.server = socket.socket(socket.AF_UNIX)
+        self.addCleanup(self.server.close)
+        self.server.bind(str(self.path))
+        self.server.listen(1)
+
+    def test_a_missing_answer_ends_the_wait(self):
+        answers = b'{"QMP": {}}\n{"return": {}}\n'
+        for sent, use in ((b"", lambda qmp: None), (answers, lambda qmp: qmp.command("qom-list"))):
+            with self.subTest(sent=sent), mock.patch.object(harness.desk.Qmp, "GRACE_SECONDS", 0.2):
+                held = []
+
+                def serve():
+                    held.append(self.server.accept()[0])
+                    held[0].sendall(sent)
+                thread = threading.Thread(target=serve)
+                thread.start()
+                with self.assertRaisesRegex(RuntimeError, "does not answer"):
+                    use(harness.desk.Qmp(self.path, harness.time.monotonic() + 0.5))
+                thread.join()
+                held[0].close()
+
+    def test_a_guest_without_qmp_is_stopped(self):
+        started = []
+        real = subprocess.Popen
+
+        def start(command, **arguments):
+            started.append(real(["sleep", "600"], **arguments))
+            return started[-1]
+        args = mock.Mock(timeout=0.3)
+        with mock.patch.object(harness.UsbGuest, "machine", lambda *_: ([], ())), \
+                mock.patch.object(harness.desk.subprocess, "Popen", start), \
+                mock.patch.object(harness.desk.Qmp, "GRACE_SECONDS", 0.2), self.assertRaises(RuntimeError):
+            harness.UsbGuest(args, Path("/d"), self.path, self.path.parent, "stuck", ())
+        self.assertIsNotNone(started[0].poll())
+        started[0].stdin.close()
+        started[0].stdout.close()
 
 
 if __name__ == "__main__":
