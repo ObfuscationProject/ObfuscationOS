@@ -17,6 +17,7 @@ static void stop(struct transfer* t)
     {
         wl_event_source_remove(t->watch);
         close(t->fd);
+        bridge_refund(t->owner, OK_WINDOW_MAX_CLIPBOARD + 1);
         free(t->data);
         *t = (struct transfer){0};
     }
@@ -96,14 +97,21 @@ static int watch(struct bridge_peer* peer, struct transfer* t, int fd, uint32_t 
     {
         return -1;
     }
+    if (!bridge_reserve(peer, OK_WINDOW_MAX_CLIPBOARD + 1))
+    {
+        return -1;
+    }
+    t->owner = peer;
     t->data = malloc(OK_WINDOW_MAX_CLIPBOARD + 1);
     if (!t->data)
     {
+        bridge_refund(peer, OK_WINDOW_MAX_CLIPBOARD + 1);
         return -1;
     }
     t->watch = wl_event_loop_add_fd(peer->server.loop, fd, mask, function, peer);
     if (!t->watch)
     {
+        bridge_refund(peer, OK_WINDOW_MAX_CLIPBOARD + 1);
         free(t->data);
         t->data = NULL;
         return -1;

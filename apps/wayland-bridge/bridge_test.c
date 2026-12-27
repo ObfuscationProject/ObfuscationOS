@@ -687,7 +687,7 @@ static void clipboard_test(void)
     assert(writer == -1 && cancelled == 1);
     wl_data_source_destroy(source);
     source = select_item(device, button_serial);
-    assert(writer >= 0 && !offer);
+    assert(writer >= 0 && !offer && peer->bytes > OK_WINDOW_MAX_CLIPBOARD);
     assert(write(writer, "hello", 5) == 5);
     close(writer);
     writer = -1;
@@ -1174,7 +1174,13 @@ int main(int argc, char** argv)
     xdg_wm_base_destroy(wm);
     wl_registry_destroy(registry);
     exchange();
-    assert(!bridge.windows && !peer->bytes && destroyed == windows);
+    assert(!bridge.windows && !peer->bytes && !bridge.bytes && destroyed == windows);
+    struct bridge_peer other = {.bridge = &bridge};
+    assert(bridge_reserve(&other, 8u << 20));
+    struct comp_surface image = {.server = &peer->server};
+    assert(!bridge_image(&image, PIXMAN_a8r8g8b8, 1024, 1025));
+    assert(!peer->bytes && bridge.bytes == (8u << 20));
+    bridge_refund(&other, 8u << 20);
     wl_display_disconnect(display);
     bridge_dispatch(&bridge, 0);
     admission();

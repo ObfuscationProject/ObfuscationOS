@@ -7,11 +7,13 @@ struct bridge
 {
     struct comp_server globals;
     struct wl_list peers;
+    size_t bytes;
     unsigned windows;
 };
 
 struct transfer
 {
+    struct bridge_peer* owner;
     struct wl_event_source* watch;
     int fd;
     uint32_t started;
@@ -66,6 +68,8 @@ static inline struct bridge_peer* peer_of(struct comp_server* server)
     return peer;
 }
 
+int bridge_reserve(struct bridge_peer* peer, size_t size);
+void bridge_refund(struct bridge_peer* peer, size_t size);
 int clipboard_timeout(struct bridge_peer* peer, uint32_t now);
 void clipboard_refresh(struct bridge_peer* peer);
 void clipboard_finish(struct bridge_peer* peer);

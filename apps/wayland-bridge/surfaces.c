@@ -5,25 +5,51 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define IMAGE_LIMIT (128u << 20)
+#define IMAGE_LIMIT (8u << 20)
+#define PROCESS_LIMIT (12u << 20)
+#define WORK_LIMIT (32u << 20)
 
-static void refund(pixman_image_t* image, void* data)
+int bridge_reserve(struct bridge_peer* peer, size_t size)
 {
-    struct bridge_peer* peer = data;
-    peer->bytes -= (size_t)pixman_image_get_stride(image) * pixman_image_get_height(image);
-}
-
-int bridge_charge_image(struct comp_surface* surface, pixman_image_t* image)
-{
-    struct bridge_peer* peer = peer_of(surface->server);
-    size_t size = (size_t)pixman_image_get_stride(image) * pixman_image_get_height(image);
-    if (size > IMAGE_LIMIT - peer->bytes)
+    if (size > IMAGE_LIMIT - peer->bytes || size > PROCESS_LIMIT - peer->bridge->bytes)
     {
         return 0;
     }
     peer->bytes += size;
-    pixman_image_set_destroy_function(image, refund, peer);
+    peer->bridge->bytes += size;
     return 1;
+}
+
+void bridge_refund(struct bridge_peer* peer, size_t size)
+{
+    peer->bytes -= size;
+    peer->bridge->bytes -= size;
+}
+
+static void refund(pixman_image_t* image, void* data)
+{
+    bridge_refund(data, (size_t)pixman_image_get_stride(image) * pixman_image_get_height(image));
+}
+
+pixman_image_t* bridge_image(struct comp_surface* surface, pixman_format_code_t code, int width, int height)
+{
+    struct bridge_peer* peer = peer_of(surface->server);
+    size_t size = (size_t)width * height * 4;
+    if (size > WORK_LIMIT - peer->copied || !bridge_reserve(peer, size))
+    {
+        return NULL;
+    }
+    peer->copied += size;
+    pixman_image_t* image = pixman_image_create_bits(code, width, height, NULL, 0);
+    if (image)
+    {
+        pixman_image_set_destroy_function(image, refund, peer);
+    }
+    else
+    {
+        bridge_refund(peer, size);
+    }
+    return image;
 }
 
 int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm)
@@ -67,12 +93,13 @@ int bridge_budget(struct comp_surface* surface, pixman_region32_t* damage)
     pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
     for (int i = 0; i < count; ++i)
     {
-        peer->copied += (size_t)(boxes[i].x2 - boxes[i].x1) * (boxes[i].y2 - boxes[i].y1) * 4;
-        if (peer->copied > IMAGE_LIMIT)
+        size_t size = (size_t)(boxes[i].x2 - boxes[i].x1) * (boxes[i].y2 - boxes[i].y1) * 4;
+        if (size > WORK_LIMIT - peer->copied)
         {
             wl_client_post_implementation_error(peer->client, "too much damage in one dispatch");
             return 0;
         }
+        peer->copied += size;
     }
     return 1;
 }
@@ -506,6 +533,16 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         if (!picture->native.pending.count && callbacks(root, NULL))
         {
             gui_native_damage(&picture->native, (gui_rect){0, 0, 1, 1});
+        }
+        if (gui_native_slot(&picture->native) >= 0 && gui_native_timeout(&picture->native, now) <= 0)
+        {
+            size_t work = (size_t)box.width * box.height * 4;
+            if (work > WORK_LIMIT - peer->copied)
+            {
+                timeout = 0;
+                continue;
+            }
+            peer->copied += work;
         }
         int result = picture_present(picture, root, peer->fd, now);
         if (result < 0 && (errno == ENOSPC || errno == ENOMEM))

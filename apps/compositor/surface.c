@@ -299,13 +299,10 @@ static int copy_buffer(
 #endif
     const int whole = !*image || pixman_image_get_width(*image) != width || pixman_image_get_height(*image) != height
                       || pixman_image_get_format(*image) != code;
-    pixman_image_t* target = whole ? pixman_image_create_bits(code, width, height, NULL, 0) : *image;
 #ifdef OK_WAYLAND_BRIDGE
-    if (whole && target && !bridge_charge_image(surface, target))
-    {
-        pixman_image_unref(target);
-        target = NULL;
-    }
+    pixman_image_t* target = whole ? bridge_image(surface, code, width, height) : *image;
+#else
+    pixman_image_t* target = whole ? pixman_image_create_bits(code, width, height, NULL, 0) : *image;
 #endif
     pixman_image_t* source =
         target ? pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride) : NULL;

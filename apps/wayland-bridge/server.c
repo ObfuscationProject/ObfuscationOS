@@ -206,6 +206,8 @@ int bridge_init(struct bridge* bridge, const char* xkb_root)
 int bridge_dispatch(struct bridge* bridge, int timeout)
 {
     struct comp_server* globals = &bridge->globals;
+    struct bridge_peer *peer, *next;
+    wl_list_for_each(peer, &bridge->peers, link) peer->copied = 0;
     if (wl_event_loop_dispatch(globals->loop, timeout) < 0 && errno != EINTR)
     {
         return -2;
@@ -214,11 +216,9 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
     {
         return -1;
     }
-    struct bridge_peer *peer, *next;
     int wait = -1;
     wl_list_for_each_safe(peer, next, &bridge->peers, link)
     {
-        peer->copied = 0;
         uint32_t now = comp_now_ms();
         int delay = peer->failed ? -1 : bridge_paint(peer, now);
         if (peer->failed)
