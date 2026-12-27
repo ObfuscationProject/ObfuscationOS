@@ -186,7 +186,7 @@ extern "C"
 
     typedef struct gui_fontset gui_fontset;
 
-    /* Open fonts from files, first match wins per code point (fallback order).
+    /* Load OpenType files in fallback order. Faces open on demand.
      * `pixel_size` is the em size in pixels. Returns NULL and sets errno. */
     gui_fontset* gui_fontset_open(const char* const* paths, int count, int pixel_size);
     /* The same from memory blobs the caller keeps alive (hosted tests). */
@@ -203,7 +203,9 @@ extern "C"
     /* Advance of a code point at its nominal glyph, in pixels (rounded). */
     int gui_fontset_advance(gui_fontset* fonts, uint32_t codepoint);
     /* Which font of the set covers the code point (-1: none, drawn as a box). */
-    int gui_fontset_cover(const gui_fontset* fonts, uint32_t codepoint);
+    int gui_fontset_cover(gui_fontset* fonts, uint32_t codepoint);
+    /* Faces initialized so far for coverage and rasterization. */
+    void gui_fontset_faces(const gui_fontset* fonts, unsigned* shaping, unsigned* raster);
     /* Glyph cache statistics. */
     void gui_fontset_stats(const gui_fontset* fonts, unsigned* glyphs, unsigned* misses);
 

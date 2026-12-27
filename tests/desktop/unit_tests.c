@@ -517,6 +517,38 @@ static void test_entry_selection(gui_fontset* fonts)
     gui_ui_free(&ui);
 }
 
+static void test_lazy_faces(gui_fontset* ui)
+{
+    unsigned char truncated[28] = {0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 'h', 'e', 'a', 'd'};
+    const unsigned char* bytes[] = {truncated};
+    size_t sizes[] = {sizeof(truncated)};
+    truncated[23] = 26;
+    truncated[27] = 54;
+    CHECK(!gui_fontset_open_memory(bytes, sizes, 1, 15) && errno == EINVAL);
+    sizes[0] = 11;
+    CHECK(!gui_fontset_open_memory(bytes, sizes, 1, 15) && errno == EINVAL);
+    unsigned shaping, raster;
+    CHECK(gui_fontset_ascent(ui) == 18 && gui_fontset_descent(ui) == 5);
+    gui_fontset_faces(ui, &shaping, &raster);
+    CHECK(!shaping && !raster);
+    CHECK(gui_text_width(ui, "ABC", 3) > 0);
+    gui_fontset_faces(ui, &shaping, &raster);
+    CHECK(shaping == 1 && !raster);
+    gui_canvas canvas;
+    uint32_t pixels[64 * 32] = {0};
+    gui_canvas_init(&canvas, pixels, 64, 32, 64);
+    gui_draw_text(&canvas, ui, 0, 18, "ABC", 3, GUI_TEXT);
+    gui_fontset_faces(ui, &shaping, &raster);
+    CHECK(shaping == 1 && raster == 1);
+    CHECK(gui_fontset_cover(ui, 0x4e2d) == 1);
+    gui_fontset_faces(ui, &shaping, &raster);
+    CHECK(shaping == 2 && raster == 1);
+    gui_draw_codepoint(&canvas, ui, 0, 18, 15, 0x4e2d, GUI_TEXT);
+    gui_fontset_faces(ui, &shaping, &raster);
+    CHECK(shaping == 2 && raster == 2);
+    CHECK(gui_fontset_ascent(ui) == 18 && gui_fontset_descent(ui) == 5);
+}
+
 static void test_text(gui_fontset* ui, gui_fontset* mono)
 {
     CHECK(gui_fontset_cover(ui, 'A') == 0 && gui_fontset_cover(ui, 0x4e2d) == 1);
@@ -2006,6 +2038,7 @@ int main(int argc, char** argv)
         fprintf(stderr, "unit_tests: fonts: %s\n", strerror(errno));
         return 2;
     }
+    test_lazy_faces(ui);
     test_utf8();
     test_vt_basic();
     test_vt_scroll();
