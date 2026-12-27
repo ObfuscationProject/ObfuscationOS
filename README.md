@@ -54,7 +54,9 @@ SDK exports use decimal literals with the `ULL` suffix.
 The SDK validator reads the process and descriptor limits from the hashed
 scheduler headers. Only an unconditional include selects a split, hashed
 `file_limits.hpp`. The selected limits must agree with the scheduler's
-bitmap assertions and allow PID 1 to adopt the other processes.
+bitmap assertions. The hashed `resources.hpp` must declare one unconditional
+`max_process_children` using the canonical decimal assignment. PID 1 needs
+at least `max_processes - 1` child slots for adoption.
 The sessions, group signal and job control profiles and
 the futex requeue waiter count must agree with the task table.
 The `okcrt` target passes `OK_SDK_MAX_PROCESSES`

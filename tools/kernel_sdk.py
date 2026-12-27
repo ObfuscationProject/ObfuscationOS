@@ -175,9 +175,11 @@ def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
     descriptors = scheduler_limit(selected, "max_process_fds")
     if descriptors < 32:
         raise ValueError("kernel SDK lacks the native readiness descriptor range")
-    if re.search(r"\bmax_process_children\s*=(?!=)", code):
-        if scheduler_limit(resources, "max_process_children") < processes - 1:
-            raise ValueError("kernel SDK child table cannot hold adopted processes")
+    # Only resources.hpp declares the child limit in this SDK layout.
+    if "include/" + RESOURCES_HEADER not in files or len(re.findall(r"\bmax_process_children\b", code)) != 1:
+        raise ValueError("kernel SDK requires one hashed child limit in resources.hpp")
+    if scheduler_limit(resources, "max_process_children") < processes - 1:
+        raise ValueError("kernel SDK child table cannot hold adopted processes")
     # A fixed bitmap can constrain the table independently of its declaration.
     scheduler = shared_file_contract_code((headers / "ok/sched/scheduler.hpp").read_text(),
                                           preserve_strings=False, allow_directives=True)

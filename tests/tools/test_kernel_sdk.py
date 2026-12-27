@@ -736,7 +736,8 @@ class KernelSdkTests(unittest.TestCase):
             content = (bytes(510) + b"\x55\xaa" if name.endswith("boot16.bin") else
                        f"inline constexpr usize max_processes = {PROCESS_CAPACITY};\n".encode()
                        if name == "include/" + TASK_TABLE_HEADER else
-                       f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n".encode()
+                       (f"inline constexpr usize max_process_fds = {DESCRIPTOR_CAPACITY};\n"
+                        f"inline constexpr usize max_process_children = {PROCESS_CAPACITY};\n").encode()
                        if name == "include/" + RESOURCES_HEADER else
                        UAPI_HEADER.encode() if name.endswith("syscall.h") else
                        TERMINATION_HEADER.encode() if name == "include/ok/uapi/signal.h" else
@@ -1335,6 +1336,8 @@ class KernelSdkTests(unittest.TestCase):
 
         headers = self.sdk / "include"
         put(TASK_TABLE_HEADER, "inline constexpr usize max_processes = 128;\n")
+        children = "inline constexpr usize max_process_children = 127;\n"
+        put(RESOURCES_HEADER, children + "inline constexpr usize max_process_fds = 64;\n")
         with self.assertRaisesRegex(ValueError, "futex requeue contract mismatch"):
             validate_sdk(self.sdk, "x86_64", "debug")
         put(FUTEX_REQUEUE_PROFILE_HEADER, FUTEX_REQUEUE_HEADER.replace(f"waiter_capacity = {PROCESS_CAPACITY};",
@@ -1344,7 +1347,7 @@ class KernelSdkTests(unittest.TestCase):
         for profile in (NATIVE_SESSIONS_PROFILE_HEADER, NATIVE_GROUP_SIGNAL_PROFILE_HEADER, NATIVE_JOB_CONTROL_PROFILE_HEADER):
             put(profile, (headers / profile).read_text().replace(f"process_capacity = {PROCESS_CAPACITY};",
                                                                 "process_capacity = 128;"))
-        put(RESOURCES_HEADER, f'#include "{FILE_LIMITS_HEADER}"\n')
+        put(RESOURCES_HEADER, children + f'#include "{FILE_LIMITS_HEADER}"\n')
         with self.assertRaisesRegex(ValueError, "hashed file limits"):
             validate_sdk(self.sdk, "x86_64", "debug")
         put(FILE_LIMITS_HEADER, "#if defined(OK_HOSTED_MAX_PROCESS_FDS) && __STDC_HOSTED__ && "
@@ -1371,27 +1374,47 @@ class KernelSdkTests(unittest.TestCase):
                 validate_sdk(self.sdk, "x86_64", "debug")
             self.manifest["files"][key] = digest
 
+    def test_adoption_bound(self):
+        headers = self.sdk / "include"
+        files = self.manifest["files"]
+        resources = headers / RESOURCES_HEADER
+        direct = "inline constexpr usize max_process_fds = 64;\n"
+        children = "inline constexpr usize max_process_children = 63;\n"
+        brace = "inline constexpr usize max_process_children{16};\n"
+        for source in ("", brace, children + brace, children * 2, children.replace("63", "62"),
+                       "#if 0\n" + children + "#endif\n", "/*\n" + children + "*/\n",
+                       'auto old = R"(\n' + children + ')";\n'):
+            resources.write_text(direct + source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                scheduler_limits(headers, files)
+        resources.write_text(direct + children)
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESSES"], 64)
+        files.pop("include/" + RESOURCES_HEADER)
+        with self.assertRaises(ValueError):
+            scheduler_limits(headers, files)
+
     def test_scheduler_limit_selection_and_layout(self):
         headers = self.sdk / "include"
         files = self.manifest["files"]
+        children = "inline constexpr usize max_process_children = 64;\n"
         split = f'#include "{FILE_LIMITS_HEADER}"\n'
         direct = "inline constexpr usize max_process_fds = 64;\n"
         files["include/" + FILE_LIMITS_HEADER] = "retained"
         (headers / FILE_LIMITS_HEADER).write_text(direct.replace("64", "32"))
         resources = headers / RESOURCES_HEADER
         for decoy in ("/*\n" + split + "*/\n", 'auto old = R"(\n' + split + ')";\n'):
-            resources.write_text(decoy + direct)
+            resources.write_text(children + decoy + direct)
             self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 64)
-        resources.write_text(split + 'auto old = "max_process_fds = 64;";\n')
+        resources.write_text(children + split + 'auto old = "max_process_fds = 64;";\n')
         self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 32)
         for source in ("#if 0\n" + split + "#endif\n", direct + split, split + direct,
                        direct + split.replace("include ", "include"),
                        split + "static_assert(max_process_fds == 64);\n",
                        direct + "inline constexpr usize max_process_children = 16;\n"):
-            resources.write_text(source)
+            resources.write_text(children + source)
             with self.subTest(source=source), self.assertRaises(ValueError):
                 scheduler_limits(headers, files)
-        resources.write_text(direct)
+        resources.write_text(children + direct)
         (headers / "ok/sched/scheduler.hpp").write_text("static_assert(max_processes == 128);\n")
         with self.assertRaises(ValueError):
             scheduler_limits(headers, files)
