@@ -5,7 +5,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
-#include "reset.hpp"
+#include "../module_lifecycle.hpp"
 #include "rng.hpp"
 
 namespace
@@ -64,11 +64,7 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    return os::drivers::virtio::start_module(
+    return os::drivers::DriverModule<shutdown>::load<os::drivers::StartupCharge::provisional>(
         context,
         [&]() -> Status
         {

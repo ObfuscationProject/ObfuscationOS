@@ -18,6 +18,7 @@
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
+#include "../module_lifecycle.hpp"
 #include "../virtio/dma_queue.hpp"
 #include "../virtio/transport.hpp"
 #include "loss.hpp"
@@ -423,50 +424,56 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    if (auto status = arch::initialize_clock(); !status)
-    {
-        return status;
-    }
-    for (usize index = 0; index < max_devices; ++index)
-    {
-        // Each instance takes the next unclaimed device: the ones taken before
-        // it already have a status.
-        auto status = devices[index].initialize(context, 0);
-        if (!status && status.code() == StatusCode::not_found && published)
+    return os::drivers::DriverModule<shutdown>::load(
+        context,
+        [&]() -> Status
         {
-            break;
-        }
-        if (status)
-        {
-            status = native_module_publish_device(
-                context,
-                ModuleDeviceClass::input,
-                names[index],
-                display::input_interface,
-                static_cast<display::InputDevice*>(&devices[index])
-            );
-        }
-        if (!status)
-        {
-            // The loader withdraws what was published; stop every device
-            // before its queue memory is released.
-            for (usize started = 0; started <= index; ++started)
+            if (auto status = arch::initialize_clock(); !status)
             {
-                if (auto reset = devices[started].reset(); !reset)
+                return status;
+            }
+            for (usize index = 0; index < max_devices; ++index)
+            {
+                // Each instance takes the next unclaimed device: the ones taken before
+                // it already have a status.
+                auto status = devices[index].initialize(context, 0);
+                if (!status && status.code() == StatusCode::not_found && published)
                 {
-                    status = reset;
+                    break;
+                }
+                if (status)
+                {
+                    status = native_module_publish_device(
+                        context,
+                        ModuleDeviceClass::input,
+                        names[index],
+                        display::input_interface,
+                        static_cast<display::InputDevice*>(&devices[index])
+                    );
+                }
+                if (!status)
+                {
+                    return status;
+                }
+                ++published;
+            }
+            return Status::success();
+        },
+        []
+        {
+            // The loader withdraws partial publications.
+            Status result{};
+            for (auto& device : devices)
+            {
+                if (auto status = device.reset(); !status && result)
+                {
+                    result = status;
                 }
             }
             published = 0;
-            return status;
+            return result;
         }
-        ++published;
-    }
-    return Status::success();
+    );
 }
 
 Status exit(NativeModuleContext& context)

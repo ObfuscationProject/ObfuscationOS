@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ok/core/fixed.hpp>
+#include "../module_lifecycle.hpp"
 #include "../virtio/dma_queue.hpp"
 #include "virtio_sound_queue.hpp"
 
@@ -48,21 +49,27 @@ public:
             return status;
         }
         claimed_ = true;
-        auto status = initialize();
-        if (status)
+        auto result = start_driver(
+            context,
+            [&]() -> Status
+            {
+                if (auto status = initialize(); !status)
+                {
+                    return status;
+                }
+                return ok::native_module_publish_device(
+                    context,
+                    ok::ModuleDeviceClass::audio,
+                    "virtio-snd0",
+                    audio::playback_interface,
+                    static_cast<audio::PlaybackDevice*>(this)
+                );
+            },
+            [&] { return reset(); }
+        );
+        if (!result)
         {
-            status = ok::native_module_publish_device(
-                context,
-                ok::ModuleDeviceClass::audio,
-                "virtio-snd0",
-                audio::playback_interface,
-                static_cast<audio::PlaybackDevice*>(this)
-            );
-        }
-        if (!status)
-        {
-            auto stopped = reset();
-            return stopped ? status : stopped;
+            return result;
         }
         bind();
         return {};
@@ -712,10 +719,6 @@ Status load_module(const ok::NativeModuleContext& context)
         }
         return Status::unsupported();
     };
-    if (auto status = ok::native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    return Device.load(context);
+    return DriverModule<shutdown>::load(context, [&] { return Device.load(context); });
 }
 } // namespace os::drivers::sound

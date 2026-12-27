@@ -13,6 +13,7 @@
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
+#include "../module_lifecycle.hpp"
 #include "loss.hpp"
 
 namespace
@@ -660,43 +661,41 @@ constexpr std::string_view mouse_name{"ps2-mouse0"};
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    auto rollback = [](Status failure)
-    {
-        auto result = controller.restore();
-        return result ? failure : result;
-    };
-    if (auto status = controller.probe(); !status)
-    {
-        return rollback(status);
-    }
-    if (auto status = native_module_publish_device(
-            context,
-            ModuleDeviceClass::input,
-            keyboard_name,
-            display::input_interface,
-            static_cast<display::InputDevice*>(&keyboard)
-        );
-        !status)
-    {
-        return rollback(status);
-    }
-    auto published = native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::input,
-        mouse_name,
-        display::input_interface,
-        static_cast<display::InputDevice*>(&mouse)
+        [&]() -> Status
+        {
+            if (auto status = controller.probe(); !status)
+            {
+                return status;
+            }
+            if (auto status = native_module_publish_device(
+                    context,
+                    ModuleDeviceClass::input,
+                    keyboard_name,
+                    display::input_interface,
+                    static_cast<display::InputDevice*>(&keyboard)
+                );
+                !status)
+            {
+                return status;
+            }
+            auto published = native_module_publish_device(
+                context,
+                ModuleDeviceClass::input,
+                mouse_name,
+                display::input_interface,
+                static_cast<display::InputDevice*>(&mouse)
+            );
+            if (!published)
+            {
+                auto removed = native_module_withdraw_device(context, keyboard_name);
+                return removed ? published : removed;
+            }
+            return {};
+        },
+        [] { return controller.restore(); }
     );
-    if (!published)
-    {
-        auto removed = native_module_withdraw_device(context, keyboard_name);
-        return rollback(removed ? published : removed);
-    }
-    return {};
 }
 
 Status exit(NativeModuleContext& context)

@@ -149,6 +149,14 @@ this is a runtime device boundary.
 
 ## Boot
 
+Boot finds each module through the same loader and checks its live state.
+The block, entropy, network, input, USB and playback entry points use
+`drivers/module_lifecycle.hpp` to register the phased callback before
+probing. Failed startup invokes the owner's rollback and cannot pass
+inventory, even if it published a device first. Static DMA needs a
+provisional charge. A coherent queue carries its own charge until release.
+Only the kernel walks the registered callbacks.
+
 1. The kernel mounts the boot archive as the root.
 2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`: each
    module is loaded from `/lib/modules/<name>.okmod` and reported as
@@ -383,7 +391,8 @@ The probe retries both with the bounded delays used by
 
   Both PS/2 and virtio-input report staging loss in the input stream as
   SYN_DROPPED (type 0, code 3). Its value is the cumulative driver drop
-  count for the device, including discarded backlog. Both discard staged
+  count for the device, including discarded backlog. Virtio reports the gap
+  to the seat with an empty poll before delivering the marker. Both discard staged
   records preceding the loss and follow the marker with releases of both
   Ctrl and Alt keys so the kernel rescue chord forgets its modifiers.
   The burst probe reports the last observed `driver_dropped` alongside
@@ -399,9 +408,12 @@ The probe retries both with the bounded delays used by
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update
   that preserves latched status. Bus mastering starts only after the module
-  charges coherent memory for the rings and contexts. If halt or reset
-  times out, mastering stays disabled even when the saved firmware
-  command enabled it. Clean probe failures restore that bit too.
+  charges coherent memory for the rings and contexts. A provisional
+  charge covers the earlier PCI writes. The driver verifies DMA enable
+  before exposing any rings. If halt or reset times out, the driver
+  requests and verifies master disable and never restores DMA permission.
+  A rejected disable retains ownership. Clean probe failures restore
+  the firmware command.
   Failed startup or publication disables decoding and bus mastering
   with a readback. Releasing the rings also requires halt and reset.
   An unconfirmed reset retains the allocation and pins the image.
@@ -410,6 +422,11 @@ The probe retries both with the bounded delays used by
   PREPARE checks the controller through MMIO. PCI ownership checks wait
   for drained preflight so live requests can use the configuration ports.
   Once stopped, the host refuses every request and HID polls return nothing.
+  Each posted report buffer owns exactly one interrupt TRB. An unmatched
+  or duplicate return retires the endpoint. Disable Slot fences reuse.
+  HID bounds synchronous setup on both moving and frozen clocks and
+  withdraws earlier nodes when publication fails. Boot skips HID attachment
+  on a failed bind.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device

@@ -29,32 +29,4 @@ ok::Status reset_device(
     return detail::poll_until(subject, stopped, clock, start.value(), timeout);
 }
 
-// The loader cannot see DMA into module .bss. Reserve a charge before exposing
-// any queue so a failed rollback leaves the whole module defunct, even under OOM.
-template <typename Start, typename Stop>
-ok::Status start_module(const ok::NativeModuleContext& context, Start start, Stop stop)
-{
-    auto pin = ok::native_module_allocate(context, 1);
-    if (!pin)
-    {
-        return pin.status();
-    }
-    auto status = start();
-    if (!status)
-    {
-        if (auto reset = stop(); !reset)
-        {
-            return reset;
-        }
-    }
-    if (auto released = ok::native_module_free(context, pin.value(), 1); !released)
-    {
-        if (status)
-        {
-            static_cast<void>(stop());
-        }
-        return released;
-    }
-    return status;
-}
 } // namespace os::drivers::virtio

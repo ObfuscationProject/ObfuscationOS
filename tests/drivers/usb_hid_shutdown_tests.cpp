@@ -147,5 +147,8 @@ int main()
         && out[0].origin == display::InputOrigin::poll
     );
     host.stopped = true;
-    assert(registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3 && !hid.bind(host, 3));
+    assert(
+        registered_shutdown(stop) && registered_shutdown(stop) && !devices[0].poll(out) && host.polls == 3
+        && !hid.bind(host, 3)
+    );
 }

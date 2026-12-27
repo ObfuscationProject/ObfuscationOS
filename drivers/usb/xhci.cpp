@@ -14,9 +14,10 @@
 
 #include <ok/arch/clock.hpp>
 #include <ok/core/module_services.hpp>
+#include "../module_lifecycle.hpp"
 #include "../pci/pci.hpp"
 #include "../virtio/io.hpp"
-#include "../virtio/reset.hpp"
+#include "../virtio/poll.hpp"
 #include "usb.hpp"
 
 #include <new>
@@ -169,7 +170,7 @@ public:
             return status;
         }
         // Charge the PCI transaction until the coherent allocation takes over.
-        auto prepared = vio::start_module(
+        auto prepared = os::drivers::start_driver<os::drivers::StartupCharge::provisional>(
             context,
             [&] { return pci_.configure_bars([&] { return prepare(context); }); },
             [&]
@@ -1400,22 +1401,24 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    if (auto status = host.initialize(context); !status)
-    {
-        return status;
-    }
-    const auto published = native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::generic,
-        os::drivers::usb::host_device,
-        os::drivers::usb::host_interface,
-        static_cast<usb::Host*>(&host)
+        [&]() -> Status
+        {
+            if (auto status = host.initialize(context); !status)
+            {
+                return status;
+            }
+            const auto published = native_module_publish_device(
+                context,
+                ModuleDeviceClass::generic,
+                os::drivers::usb::host_device,
+                os::drivers::usb::host_interface,
+                static_cast<usb::Host*>(&host)
+            );
+            return published ? published : host.unwind(published);
+        }
     );
-    return published ? published : host.unwind(published);
 }
 } // namespace
 

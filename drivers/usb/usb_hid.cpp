@@ -8,6 +8,7 @@
 #include <ok/display/device.hpp>
 #include <ok/uapi/input.h>
 #include "../input/loss.h"
+#include "../module_lifecycle.hpp"
 #include "../virtio/poll.hpp"
 #include "hid_report.hpp"
 #include "usb.hpp"
@@ -895,18 +896,20 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    module_context = context;
-    hid.context_ = &module_context;
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::generic,
-        usb::hid_device,
-        usb::class_interface,
-        static_cast<usb::ClassDriver*>(&hid)
+        [&]() -> Status
+        {
+            module_context = context;
+            hid.context_ = &module_context;
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::generic,
+                usb::hid_device,
+                usb::class_interface,
+                static_cast<usb::ClassDriver*>(&hid)
+            );
+        }
     );
 }
 } // namespace

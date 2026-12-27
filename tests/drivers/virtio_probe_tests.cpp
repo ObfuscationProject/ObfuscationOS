@@ -159,6 +159,7 @@ int main()
                 registered_shutdown = nullptr;
                 assert(!load(context) && registered_shutdown);
                 assert(stopped == 1 && pinned == stuck);
+                assert(!registered_shutdown(ModuleShutdownPhase::capability));
             }
         }
     }

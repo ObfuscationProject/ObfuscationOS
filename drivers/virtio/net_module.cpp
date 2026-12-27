@@ -4,6 +4,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
+#include "../module_lifecycle.hpp"
 #include "net.hpp"
 
 namespace
@@ -100,16 +101,18 @@ Status shutdown(ModuleShutdownPhase phase)
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = native_module_register_shutdown(context, shutdown); !status)
-    {
-        return status;
-    }
-    return native_module_publish_device(
+    return os::drivers::DriverModule<shutdown>::load(
         context,
-        ModuleDeviceClass::network,
-        os::drivers::ethernet_device,
-        os::drivers::ethernet_interface,
-        static_cast<os::drivers::EthernetDriver*>(&ethernet)
+        [&]() -> Status
+        {
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::network,
+                os::drivers::ethernet_device,
+                os::drivers::ethernet_interface,
+                static_cast<os::drivers::EthernetDriver*>(&ethernet)
+            );
+        }
     );
 }
 

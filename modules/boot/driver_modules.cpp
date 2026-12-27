@@ -185,10 +185,14 @@ ok::Status load_driver_module(std::string_view module)
 }
 
 // The end of a module's OK_DRIVER_MODULE line.
-static void report_load(ok::Status status)
+static void report_load(std::string_view module, ok::Status status)
 {
-    report(status ? " state=loaded\n" : absent(status) ? " state=absent\n" : " state=failed");
-    if (status || absent(status))
+    report("OK_DRIVER_MODULE name=");
+    report(module);
+    // Only the sound driver distinguishes a missing file from absent hardware.
+    const bool missing = module == drivers::sound_module ? status.code() == ok::StatusCode::no_device : absent(status);
+    report(status ? " state=loaded\n" : missing ? " state=absent\n" : " state=failed");
+    if (status || missing)
     {
         return;
     }
@@ -204,15 +208,12 @@ static void report_load(ok::Status status)
 
 static void attach_playback()
 {
-    auto status = load_driver_module("virtio-snd");
-    report("OK_DRIVER_MODULE name=virtio-snd");
+    auto status = load_driver_module(drivers::sound_module);
+    report_load(drivers::sound_module, status);
     if (!status)
     {
-        // Archive misses and incompatible devices are probe failures.
-        report(status.code() == ok::StatusCode::no_device ? " state=absent\n" : " state=failed\n");
         return;
     }
-    report_load(status);
     // The kernel registers the node after the distribution boot hooks.
     status = ok::audio::attach_module_playback("virtio-snd0");
     report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
@@ -234,9 +235,7 @@ ok::Status preload_driver_modules()
             }
         }
 #endif
-        report("OK_DRIVER_MODULE name=");
-        report(module);
-        report_load(status);
+        report_load(module, status);
         if (!status && !absent(status))
         {
             return status;
@@ -308,8 +307,7 @@ ok::Status preload_driver_modules()
 
 ok::Status attach_seat_devices()
 {
-    // Optional devices: an absent device is not reported; a driver that
-    // failed is reported and the boot goes on with the rest.
+    // An absent or failed optional driver leaves the others available.
     for (const auto module :
          {drivers::gpu_module,
           drivers::ramfb_module,
@@ -320,9 +318,7 @@ ok::Status attach_seat_devices()
     {
         const auto status = load_driver_module(module);
         remember_host_probe(module, status);
-        report("OK_DRIVER_MODULE name=");
-        report(module);
-        report_load(status);
+        report_load(module, status);
     }
     // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
     // the GPU wherever there is one.

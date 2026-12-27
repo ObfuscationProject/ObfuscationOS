@@ -243,7 +243,6 @@ int main()
         );
     }
     assert(!input.poll(records));
-    assert(!input.poll(records));
     interrupt::busy = true;
     assert(!input.reset() && interrupt::binding && charges && !vio::TestInput::stuck);
     vio::TestInput::stuck = true;
