@@ -1,14 +1,19 @@
 /* Feed one ready descriptor without a Wayland connection. */
+#define _GNU_SOURCE
+#include <sys/wait.h>
+
+static pid_t check_wait(pid_t child, int* status, int flags);
 #define waitpid check_wait
 #define main terminal_main
 #include "../../apps/gui/terminal/main.c"
 #undef main
+#undef waitpid
 
 #include <assert.h>
 
 static int redraws, titles, timer_ms, unwatched, exits, finished;
 
-pid_t check_wait(pid_t child, int* status, int flags)
+static pid_t check_wait(pid_t child, int* status, int flags)
 {
     assert(child == 123 && flags == WNOHANG);
     *status = 0;
@@ -114,6 +119,8 @@ int main(void)
     finished = 1;
     reap_child(&t);
     assert(exits == 1 && !timer_ms && t.child < 0);
+    /* The harness must still be able to wait for real PTY children. */
+    assert(waitpid(getpid(), NULL, WNOHANG) == -1 && errno == ECHILD);
     vt_free(&t.term);
     return 0;
 }
