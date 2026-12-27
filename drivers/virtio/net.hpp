@@ -74,6 +74,6 @@ private:
     static void serve_interrupt(void*, ok::interrupt::IrqLine);
     ok::interrupt::DeviceIrq<ok::interrupt::DeviceWait::transmit> irq_{*this, &VirtioNetDevice::serve_interrupt};
     std::array<ok::u8, 6> mac_{};
-    bool active_{}, retired_{};
+    bool active_{}, retired_{}, restore_only_{};
 };
 } // namespace os::drivers

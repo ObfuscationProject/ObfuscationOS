@@ -219,7 +219,9 @@ or unload restores the window only after acknowledged reset and handler
 removal. An unconfirmed reset keeps the mapping. Sound and input charge
 their coherent storage before discovery. A failed PCI restore retains
 that charge even when queue setup never began. A link whose BAR restore
-failed refuses reactivation and unload without touching stale MMIO.
+failed refuses reactivation and unload. The link and xHCI keep their
+ownership records when PCI restore fails. After an acknowledged reset,
+a retry uses configuration space without touching the old MMIO window.
 One charged coherent allocation holds four 64-entry queues and all device
 buffers. Both transports take bus addresses directly, including when the
 CPU writes through an uncached alias. RX is configured and stays empty.

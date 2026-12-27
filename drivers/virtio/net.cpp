@@ -212,14 +212,15 @@ Status VirtioNetDevice::start()
             return {};
         }
     );
-    // An uncertain reset retains the static queues and the right to stop.
-    if (claimed)
+    // A failed configuration rollback can outlive an acknowledged reset.
+    restore_only_ = !claimed && pci::pending(transport);
+    if (claimed || restore_only_)
     {
         owner = this;
     }
     if (!status)
     {
-        retired_ = claimed || pci::pending(transport);
+        retired_ = owner == this;
         return status;
     }
     active_ = true;
@@ -233,22 +234,25 @@ Status VirtioNetDevice::stop()
     {
         return Status::not_initialized("Virtio net is not owned by this device");
     }
-    if (auto status = detail::detach_device(irq_); !status)
+    if (!restore_only_)
     {
-        return status;
-    }
-    network_events.clear();
-    active_ = false;
-    const auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns);
-    if (!status)
-    {
-        retired_ = true;
-        return status;
+        if (auto status = detail::detach_device(irq_); !status)
+        {
+            return status;
+        }
+        network_events.clear();
+        active_ = false;
+        const auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns);
+        if (!status)
+        {
+            retired_ = true;
+            return status;
+        }
+        restore_only_ = true;
     }
     // The ordered reset acknowledgement closes the last DMA race with preflight.
     const auto completion = inspect_transmit();
     // A partial restore may already have disabled decoding. Never touch MMIO again.
-    owner = nullptr;
     const auto restored = pci::rollback_probe(transport);
     if (!restored)
     {
@@ -262,7 +266,8 @@ Status VirtioNetDevice::stop()
     rx = {};
     tx = {};
     received.reset();
-    retired_ = false;
+    owner = nullptr;
+    restore_only_ = retired_ = false;
     return completion;
 }
 

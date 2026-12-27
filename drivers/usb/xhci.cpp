@@ -237,18 +237,26 @@ public:
         {
             return Status::busy("xHCI rollback unavailable");
         }
-        uncertain_ = true;
-        if (auto status = halt_reset(); !status)
+        // Decode may be off on retry. Retire MMIO before restoring any BAR.
+        if (operational_)
         {
-            return status;
+            if (auto status = halt_reset(); !status)
+            {
+                return status;
+            }
+            operational_ = runtime_ = doorbells_ = 0;
         }
-        if (auto status = pci_.disable(); !status)
+        if (base_)
         {
-            return status;
-        }
-        if (auto status = pci_.restore_window(); !status)
-        {
-            return status;
+            if (auto status = pci_.disable(); !status)
+            {
+                return status;
+            }
+            if (auto status = pci_.restore_window(); !status)
+            {
+                return status;
+            }
+            base_ = 0;
         }
         if (auto status = native_module_dma_free_coherent(buffer_); !status)
         {
@@ -256,7 +264,6 @@ public:
         }
         memory_ = nullptr;
         buffer_ = {};
-        uncertain_ = false;
         return failure.code() == StatusCode::not_found ? Status::io_error("xHCI publication failed") : failure;
     }
 
@@ -277,7 +284,7 @@ public:
         {
             return Status::unsupported("xHCI PCI ownership changed");
         }
-        if (!running_ || !base_ || pci_.bar(0) != base_ || operational_ != base_ + Io::read8(base_)
+        if (!base_ || pci_.bar(0) != base_ || operational_ != base_ + Io::read8(base_)
             || (read32(operational_) & 3) != 1 || (read32(operational_ + 4) & (1 | 4 | (1u << 11) | (1u << 12))))
         {
             return Status::unsupported("xHCI controller is no longer running");

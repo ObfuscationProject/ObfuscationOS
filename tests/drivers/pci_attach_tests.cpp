@@ -130,6 +130,7 @@ namespace ok::arch
 std::array<u32, 64> regs{};
 std::array<u32, 6> masks{};
 unsigned writes{};
+bool reject_restore{};
 u16 last{};
 
 u32 pci_config_read(PciFunction f, u16 offset)
@@ -152,6 +153,10 @@ void pci_config_write(PciFunction f, u16 offset, u32 value)
     assert(!(regs[1] & 7));
     ++writes;
     last = offset;
+    if (reject_restore && offset == 20 && value == 3)
+    {
+        return;
+    }
     regs[offset / 4] = value;
 }
 
@@ -263,7 +268,19 @@ int main()
     assert(!nic.start() && os::drivers::owner == &nic && !nic.start());
     assert((regs[1] & 0x407) == 0x406 && os::drivers::transport.common_);
     os::drivers::virtio::refuse_reset = false;
+    reject_restore = true;
+    assert(!nic.stop() && os::drivers::owner == &nic && !nic.start() && !nic.shutdown_owner());
+    assert(!(regs[1] & 7));
+    reject_restore = false;
+    // A retry can use configuration space only.
+    assert(!mprotect(page, 4096, PROT_NONE));
     assert(nic.stop() && regs == before && !os::drivers::transport.common_);
+    assert(!mprotect(page, 4096, PROT_READ | PROT_WRITE));
+    reject_restore = true;
+    assert(!nic.start() && os::drivers::owner == &nic && !nic.start());
+    reject_restore = false;
+    assert(nic.stop() && regs == before && !os::drivers::owner);
+    assert(nic.start().code() == StatusCode::unsupported && regs == before);
 #endif
     assert(attach() && (regs[1] & 0x407) == 0x406);
     assert(device.common_ == (regs[4] & ~15u));

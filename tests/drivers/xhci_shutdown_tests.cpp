@@ -222,6 +222,11 @@ int main()
         Pci::refuse_restore = i == 1;
         assert(!quarantined.unwind(Status::busy()) && charges == before && !quarantined.initialize(context));
         Pci::refuse_disable = Pci::refuse_restore = false;
+        const auto halted_at = ticks;
+        assert(quarantined.unwind(Status::busy()).code() == StatusCode::busy);
+        assert(charges + 1 == before && ticks == halted_at);
+        assert(quarantined.initialize(context));
+        assert(!quarantined.unwind(Status::busy()) && charges + 1 == before);
     }
     assert(host.service().code() == StatusCode::no_device);
     assert(host.control(0, {}, {}).code() == StatusCode::no_device);
