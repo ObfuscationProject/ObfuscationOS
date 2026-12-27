@@ -76,8 +76,16 @@ static void power_prepare_policy(const struct power_case* test)
         assert(nc_response(reply.bytes, reply.size) == 1 && power_prepared_action == test->action);
         assert(strstr(reply.bytes, i < 2 ? "code=unsupported" : i < 4 ? "code=denied" : "code=busy"));
         assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)) && !power_commits);
+        assert(account_locks == i + 1 && account_unlocks == account_locks);
     }
     power_prepare_error = 0;
+    /* An account is being written: refused before PREPARE, nothing changed. */
+    unsigned before_writer = power_prepares;
+    account_error = ETIMEDOUT;
+    dispatch(&graph, 0, test->request, &reply);
+    assert(strstr(reply.bytes, "code=busy") && power_prepares == before_writer);
+    assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)));
+    account_error = 0;
     power_token = 0;
     dispatch(&graph, 0, test->request, &reply);
     assert(
@@ -107,6 +115,7 @@ static void power_prepare_policy(const struct power_case* test)
     assert(lifecycle.power_operation == test->operation && power_prepared_action == test->action);
     assert(lifecycle.power_token == OK_POWER_TOKEN_MAX && power_prepares == prepares + 1 && !power_commits);
     assert(milliseconds == 41000 && lifecycle.started_ms == milliseconds && lifecycle.deadline_ms == 75000);
+    assert(account_locks == account_unlocks + 1); /* kept: no account writer starts any more */
     before = graph;
     old = lifecycle;
     nc_dispatch(&graph, &lifecycle, 0, test->request, strlen(test->request), 42000, &reply);
@@ -168,6 +177,12 @@ static void power_prepare_policy(const struct power_case* test)
         assert(nc_response(reply.bytes, reply.size) == 1 && !power_prepares);
         assert(!memcmp(&graph, &before, sizeof(graph)) && !memcmp(&lifecycle, &old, sizeof(old)));
     }
+    /* A lock directory that cannot be used does not keep the machine on. */
+    reset();
+    graph = graph_ready();
+    account_error = EROFS;
+    dispatch(&graph, 0, test->request, &reply);
+    assert(!nc_response(reply.bytes, reply.size) && lifecycle.power_requested && power_prepares == 1);
     reset();
     graph = graph_ready();
     before = graph;

@@ -162,7 +162,8 @@ local function define_app(name, login)
             add_files(path.join(project, "apps", "init", "native_supervisor.c"))
             if get_config("native_init_control") then
                 add_defines("OK_NATIVE_INIT_CONTROL=1")
-                add_files(path.join(project, "apps", "init", "native_control.c"))
+                add_files(path.join(project, "apps", "init", "native_control.c"),
+                          path.join(project, "apps", "login", "lock.c"))
             end
             -- The compiled fallback is the console service when /etc/services.conf
             -- is missing: a login PID1 must never fall back to a root oksh.

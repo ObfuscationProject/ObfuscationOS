@@ -3,6 +3,7 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
 #include "../apps/init/native_control_protocol.h"
+#include "../apps/login/lock.h"
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -40,8 +41,36 @@ static unsigned power_prepare_advance_ms;
 static int power_prepare_error, power_commit_error, power_token;
 static uint32_t power_committed_token, power_prepared_action;
 
+static int account_error;
+static unsigned account_locks, account_unlocks;
+
+int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
+{
+    assert(!timeout_ms && account_locks == account_unlocks); /* PID 1 never waits for an account writer */
+    if (account_error)
+    {
+        lock->directory = -1;
+        errno = account_error;
+        return -1;
+    }
+    ++account_locks;
+    lock->directory = 9;
+    return 0;
+}
+
+void ok_account_unlock(struct ok_account_lock* lock)
+{
+    if (lock->directory >= 0)
+    {
+        assert(lock->directory == 9);
+        ++account_unlocks;
+        lock->directory = -1;
+    }
+}
+
 int ok_power_prepare(uint32_t action)
 {
+    assert(account_error || account_locks == account_unlocks + 1);
     assert(action == OK_POWER_HALT || action == OK_POWER_REBOOT || action == OK_POWER_POWEROFF);
     power_prepared_action = action;
     ++power_prepares;
@@ -378,6 +407,8 @@ static void reset(void)
     power_prepare_error = power_commit_error = 0;
     power_prepare_advance_ms = 0;
     power_token = 0x2abc1234;
+    account_error = 0;
+    account_locks = account_unlocks = 0;
     power_committed_token = power_prepared_action = 0;
     for (unsigned i = 0; i < 32; ++i)
     {

@@ -3,6 +3,7 @@
 #include <ok/power.h>
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "../login/lock.h"
 #include "native_supervisor_protocol.h"
 
 #include <errno.h>
@@ -23,6 +24,48 @@ static uint32_t nc_power_action(enum nc_operation operation)
         default:
             return 0;
     }
+}
+
+static int nc_admit_power(
+    struct service_graph* graph,
+    struct nc_lifecycle* lifecycle,
+    enum nc_operation operation,
+    uint32_t action,
+    uint64_t now
+)
+{
+    int token = ok_power_prepare(action);
+    if (token < 0)
+    {
+        return -1;
+    }
+    if (!token || (uint32_t)token > OK_POWER_TOKEN_MAX)
+    {
+        errno = EIO;
+        return -1;
+    }
+    /* Time spent entering PREPARE cannot consume the retirement budget. */
+    struct timespec clock;
+    uint64_t started;
+    if (clock_gettime(CLOCK_MONOTONIC, &clock) < 0)
+    {
+        return -1;
+    }
+    if (ns_clock_value(clock.tv_sec, clock.tv_nsec, &started) || started < now
+        || !sg_time_budget(started, NC_QUIESCE_MS))
+    {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    if (nc_begin_quiesce(graph, lifecycle, started))
+    {
+        errno = EIO;
+        return -1;
+    }
+    lifecycle->power_token = (uint32_t)token;
+    lifecycle->power_operation = operation;
+    lifecycle->power_requested = 1;
+    return 0;
 }
 
 int nc_begin_power(
@@ -58,37 +101,23 @@ int nc_begin_power(
         errno = EBUSY;
         return -1;
     }
-    int token = ok_power_prepare(action);
-    if (token < 0)
+    /* An account being written has staged files, a home directory and a
+     * publication in several steps. Refuse while a writer is at work, the
+     * client asks again; once admitted, keep the lock, so that no writer
+     * starts while its process is about to be ended. A lock that cannot be
+     * taken for any other reason must not keep the machine from going down:
+     * the stores recover from a cut at every step. */
+    struct ok_account_lock accounts = OK_ACCOUNT_LOCK_FREE;
+    if (ok_account_lock(&accounts, 0) < 0 && errno == ETIMEDOUT)
     {
+        errno = EBUSY;
         return -1;
     }
-    if (!token || (uint32_t)token > OK_POWER_TOKEN_MAX)
+    if (nc_admit_power(graph, lifecycle, operation, action, now))
     {
-        errno = EIO;
+        ok_account_unlock(&accounts);
         return -1;
     }
-    /* Time spent entering PREPARE cannot consume the retirement budget. */
-    struct timespec clock;
-    uint64_t started;
-    if (clock_gettime(CLOCK_MONOTONIC, &clock) < 0)
-    {
-        return -1;
-    }
-    if (ns_clock_value(clock.tv_sec, clock.tv_nsec, &started) || started < now
-        || !sg_time_budget(started, NC_QUIESCE_MS))
-    {
-        errno = EOVERFLOW;
-        return -1;
-    }
-    if (nc_begin_quiesce(graph, lifecycle, started))
-    {
-        errno = EIO;
-        return -1;
-    }
-    lifecycle->power_token = (uint32_t)token;
-    lifecycle->power_operation = operation;
-    lifecycle->power_requested = 1;
     return 0;
 }
 

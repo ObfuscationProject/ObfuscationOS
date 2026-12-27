@@ -88,7 +88,13 @@ enrolls and authenticates for the graphical login. The writer lock of
 from the first staging of a transaction to its last publication, never while a
 person types; a store opened before a prompt compares its observed bytes again
 inside the transaction and refuses when they changed, so a first administrator
-enrolled in both places at once is published once. The native personality has
+enrolled in both places at once is published once. The console login opens both
+stores again after a name and password were typed, so what the desktop changed
+meanwhile counts.
+PID 1 takes the same lock, without waiting, before it admits HALT, REBOOT or
+POWEROFF. While an account is being written the request is answered with
+`busy` and the client repeats it; an admitted request keeps the lock, and no
+account write starts any more. The native personality has
 no file lock call: the lock is one claim file per process in
 `/run/accounts.lock`, and a claim whose process is gone is removed, so a killed
 holder never leaves the store locked. Other root writers stay outside this
