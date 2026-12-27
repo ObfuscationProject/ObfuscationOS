@@ -184,7 +184,10 @@ private helpers before changing the public command set. The same rule
 applies to rollback, since shells can run during the switch.
 
 On the product login image, native PID 1 waits for `pkg recover` before
-starting normal services. Failure selects the authenticated getty fallback.
+starting normal services. A missing or inaccessible `/bin/pkg` is reported.
+If the image carries package configuration (`/etc/pkg`) or state (`/var/pkg`),
+absence, a failed directory check or failed recovery selects the authenticated
+getty fallback. Only images without both directories can skip a missing manager.
 Repair the state from the console, then reboot. The maintenance fixture
 keeps explicit recovery for the fault tests.
 

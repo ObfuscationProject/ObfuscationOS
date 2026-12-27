@@ -57,6 +57,19 @@ static int launch(const char* path, char* const argv[])
 }
 #endif
 
+#ifdef OK_NATIVE_CONSOLE_LOGIN
+static int package_directory(const char* path)
+{
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0)
+    {
+        return errno != ENOENT;
+    }
+    close(fd);
+    return 1;
+}
+#endif
+
 int main(void)
 {
 #ifdef OK_USERLAND_SELFTEST
@@ -106,9 +119,11 @@ int main(void)
             char* recover[] = {"pkg", "recover", NULL};
             console_only = launch("/bin/pkg", recover) != 0;
         }
-        else if (errno != ENOENT)
+        else
         {
-            console_only = 1;
+            /* Console fixtures can omit both the manager and package state. */
+            console_only = errno != ENOENT || package_directory("/etc/pkg") || package_directory("/var/pkg");
+            puts("Package manager /bin/pkg unavailable. Recovery did not run.");
         }
         if (console_only)
         {

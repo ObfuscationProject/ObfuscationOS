@@ -14,9 +14,22 @@ pid_t __wrap_getpid(void)
 
 int __wrap_open(const char* path, int flags, ...)
 {
-    if (strcmp(path, "/bin/pkg") || !(flags & O_CLOEXEC))
+    if (!(flags & O_CLOEXEC))
     {
         abort();
+    }
+    if (strcmp(path, "/bin/pkg"))
+    {
+        if (!(flags & O_DIRECTORY) || (strcmp(path, "/etc/pkg") && strcmp(path, "/var/pkg")))
+        {
+            abort();
+        }
+        if (getenv("PRESENT") && !strcmp(path, getenv("PRESENT")))
+        {
+            return dup(0);
+        }
+        errno = getenv("DAMAGED") ? EIO : ENOENT;
+        return -1;
     }
     if (getenv("ABSENT"))
     {

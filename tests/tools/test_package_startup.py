@@ -16,7 +16,12 @@ class PackageStartup(unittest.TestCase):
                             "-Werror", ROOT / "apps/init/main.c", ROOT / "tests/packages/startup.c",
                             "-Wl,--wrap=open,--wrap=execve,--wrap=getpid", "-o", binary], check=True)
             for flags, expected in (({}, ["recover", "normal"]), ({"ABSENT": "1"}, ["normal"]),
+                                    ({"ABSENT": "1", "PRESENT": "/var/pkg"}, ["console"]),
+                                    ({"ABSENT": "1", "PRESENT": "/etc/pkg"}, ["console"]),
+                                    ({"ABSENT": "1", "DAMAGED": "1"}, ["console"]),
                                     ({"FAILED": "1"}, ["recover", "console"])):
                 output = subprocess.check_output([binary], env={**os.environ, **flags}, text=True)
+                if "ABSENT" in flags:
+                    self.assertIn("/bin/pkg unavailable", output)
                 self.assertEqual([line for line in output.splitlines() if line in ("recover", "normal", "console")],
                                  expected)
