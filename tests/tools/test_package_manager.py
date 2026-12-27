@@ -347,6 +347,32 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet", repo=self.repo1, PKG_SYNC="unsupported")
         self.assert_consistent()
 
+    def test_serial_before_publication(self):
+        for step in ("serial", "flip", "cleanup"):
+            self.root = self.work / step
+            self.root.mkdir()
+            self.run_pkg("install", "greet", repo=self.repo1)
+            cut = self.run_pkg("--fault", step, "upgrade", repo=self.repo2, ok=False)
+            self.assertEqual(cut.returncode, 99)
+            self.run_pkg("recover")
+            self.assertEqual(self.state()[0], "1.0" if step == "serial" else "2.0")
+            self.assertEqual((self.root / "var/pkg/serial").read_bytes(), b"2\n")
+            self.run_pkg("remove", "greet")
+            self.run_pkg("install", "greet", repo=self.repo1, ok=False)
+
+    def test_bad_serial(self):
+        serial = self.root / "var/pkg/serial"
+        serial.parent.mkdir(parents=True)
+        for value in (b"", b"1", b"0\n", b"01\n", b"1x\n", b"1\0\n", b"4294967296\n", b"7" * 40):
+            serial.write_bytes(value)
+            self.run_pkg("install", "greet", repo=self.repo2, ok=False)
+        serial.unlink()
+        serial.mkdir()
+        self.run_pkg("install", "greet", repo=self.repo2, ok=False)
+        serial.rmdir()
+        serial.symlink_to("missing")
+        self.run_pkg("install", "greet", repo=self.repo2, ok=False)
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):

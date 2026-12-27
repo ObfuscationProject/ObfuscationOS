@@ -475,27 +475,49 @@ static void sha256(const uint8_t* data, size_t size, uint8_t digest[32])
 
 /* ---- serial ---------------------------------------------------------------- */
 
-static uint32_t stored_serial(void)
+static int stored_serial(uint32_t* result)
 {
     char path[PATH_CAPACITY];
     size_t size;
+    *result = 0;
     if (rpath(path, "/var/pkg/serial"))
     {
-        return 0;
+        return -1;
     }
-    uint8_t* data = read_file(path, 32, &size);
+    struct stat st;
+    if (lstat(path, &st))
+    {
+        return errno == ENOENT ? 0 : error("stat %s: %s", path, strerror(errno));
+    }
+    uint8_t* data = S_ISREG(st.st_mode) ? read_file(path, 11, &size) : NULL;
     if (!data)
     {
-        return 0;
+        return error("cannot read serial %s", path);
     }
-    uint32_t serial = (uint32_t)strtoul((char*)data, NULL, 10);
+    int valid = size >= 2 && data[size - 1] == '\n' && data[0] != '0';
+    uint64_t value = 0;
+    for (size_t i = 0; valid && i + 1 < size; ++i)
+    {
+        valid = data[i] >= '0' && data[i] <= '9';
+        value = value * 10 + (unsigned)(data[i] - '0');
+    }
     free(data);
-    return serial;
+    if (!valid || value > UINT32_MAX)
+    {
+        return error("invalid serial %s", path);
+    }
+    *result = (uint32_t)value;
+    return 0;
 }
 
 static int store_serial(uint32_t serial)
 {
-    if (serial <= stored_serial())
+    uint32_t seen;
+    if (stored_serial(&seen) || serial < seen)
+    {
+        return error("cannot advance accepted serial");
+    }
+    if (serial == seen)
     {
         return 0;
     }
@@ -505,7 +527,12 @@ static int store_serial(uint32_t serial)
         return -1;
     }
     size_t n = okpkg_format(text, sizeof(text), "%u\n", serial);
-    return write_atomic(path, text, n, 0644);
+    if (write_atomic(path, text, n, 0644) || commit())
+    {
+        return -1;
+    }
+    fault("serial");
+    return 0;
 }
 
 /* ---- repository -------------------------------------------------------------- */
@@ -579,7 +606,11 @@ static int load_index(void)
     {
         return error("index is for %s, this system is %s", index_loaded.arch, OKPKG_ARCH);
     }
-    uint32_t seen = stored_serial();
+    uint32_t seen;
+    if (stored_serial(&seen))
+    {
+        return -1;
+    }
     if (index_loaded.serial < seen)
     {
         return error(
@@ -1124,7 +1155,7 @@ static int recover(int verbose)
     return 0;
 }
 
-static int run_switch(const struct transaction* t, const struct okpkg_manifest* target)
+static int run_switch(const struct transaction* t, const struct okpkg_manifest* target, uint32_t serial)
 {
     if (write_transaction(t))
     {
@@ -1141,6 +1172,10 @@ static int run_switch(const struct transaction* t, const struct okpkg_manifest* 
         return -1;
     }
     fault("prev");
+    if (serial && store_serial(serial))
+    {
+        return -1;
+    }
     if (point(t->name, "cur", t->to))
     {
         return -1; /* the commit point */
@@ -1288,8 +1323,12 @@ static int install(const char* name, const char* version, int upgrade_only)
     }
     if (!strcmp(row->version, cur))
     {
+        if (store_serial(index_loaded.serial))
+        {
+            return -1;
+        }
         out("OK_PKG op=%s name=%s version=%s state=unchanged\n", upgrade_only ? "upgrade" : "install", name, cur);
-        return store_serial(index_loaded.serial);
+        return 0;
     }
     if (strcmp(cur, "-") && okpkg_version_compare(row->version, cur) < 0)
     {
@@ -1323,7 +1362,7 @@ static int install(const char* name, const char* version, int upgrade_only)
     okpkg_format(t.to, sizeof(t.to), "%s", row->version);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", strcmp(cur, "-") ? cur : prev);
-    if (run_switch(&t, &manifest_new) || store_serial(index_loaded.serial))
+    if (run_switch(&t, &manifest_new, index_loaded.serial))
     {
         return -1;
     }
@@ -1428,11 +1467,15 @@ static int command_upgrade(const char* name)
     {
         return -1;
     }
+    if (store_serial(index_loaded.serial))
+    {
+        return -1;
+    }
     if (!changed)
     {
         out("OK_PKG op=upgrade state=current serial=%u\n", index_loaded.serial);
     }
-    return store_serial(index_loaded.serial);
+    return 0;
 }
 
 static int command_rollback(const char* name)
@@ -1460,7 +1503,7 @@ static int command_rollback(const char* name)
     okpkg_format(t.to, sizeof(t.to), "%s", prev);
     okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "%s", cur);
-    if (run_switch(&t, &manifest_new))
+    if (run_switch(&t, &manifest_new, 0))
     {
         return -1;
     }

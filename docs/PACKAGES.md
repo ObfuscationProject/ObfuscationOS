@@ -119,7 +119,11 @@ Install or upgrade of NAME to V (from cur C, prev P):
    `V` is new) through a temporary file, fsync and rename; sync.
 5. Add V's export links (they resolve through `cur`).
 6. Point `prev` at C (temporary symlink + rename).
-7. Point `cur` at V (temporary symlink + rename) — **the commit point** — and
+7. Persist the accepted index serial before publishing (rollback skips this).
+   A cut after acceptance can advance the floor even if the switch rolls
+   back. Only an absent serial means zero. Otherwise require a regular file
+   with a positive decimal uint32, no leading zeros and one trailing newline.
+   Point `cur` at V (temporary symlink + rename) — **the commit point** — and
    sync.
 8. Remove exports V does not have, drop unpacked versions other than `cur`
    and `prev`, remove `/var/pkg/txn`, sync.
@@ -135,7 +139,7 @@ does not have, removes `to` if the transaction created it, and clears the
 record (roll back). A removal is always completed. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`
-(extracted, journal, exports, prev, flip, cleanup) stops `pkg` at a step, for
+(extracted, journal, exports, prev, serial, flip, cleanup) stops `pkg` at a step, for
 the hosted tests and the guest gate.
 
 ## Recovery image and installer
