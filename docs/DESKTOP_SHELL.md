@@ -105,6 +105,12 @@ wallpaper.
 
 Only [replay runs](DESKTOP_APPS.md#markers-and-the-reference-renderer)
 request frame markers. Password frames skip the digest even then.
+A minute change repaints the panel clock when its bounds stay fixed.
+If the date moves neighbouring controls the whole panel is repainted.
+The greeter updates both old and new clock bounds and clips field edits
+to the card. Resizing resets both buffers. Layers with a transparency
+key still repaint in full.
+
 Each frame's marker carries the state that determines its pixels, so a test
 redraws any frame on its own, without a replay of events. `OK_GREETER` and
 `OK_DESKTOP` lines are listed at the top of the two `main.c`.

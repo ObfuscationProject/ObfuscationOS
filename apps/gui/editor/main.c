@@ -153,8 +153,16 @@ static void key(void* user, const gui_key* key_event)
         key_event->mods,
         key_event->pressed
     );
-    editor_key(&app->ed, key_event);
-    after_event(app);
+    gui_damage damage = {0};
+    editor_key_damage(&app->ed, key_event, &damage);
+    if (damage.count)
+    {
+        gui_window_damage(app->window, &damage);
+    }
+    else if (!app->ed.ui.dirty || app->ed.quit)
+    {
+        after_event(app);
+    }
 }
 
 static void focus(void* user, int focused)

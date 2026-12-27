@@ -213,6 +213,19 @@ static struct place place_all(const dk_panel* panel, const dk_fonts* fonts)
     return p;
 }
 
+gui_rect dk_panel_clock(dk_panel* panel, const dk_fonts* fonts, const struct tm* now)
+{
+    struct place old = place_all(panel, fonts);
+    panel->now = *now;
+    struct place next = place_all(panel, fonts);
+    /* A wider date also shifts the tasks, network and input method. */
+    if (old.clock_x != next.clock_x)
+    {
+        return (gui_rect){0, 0, panel->width, HEIGHT};
+    }
+    return (gui_rect){next.clock_x, 0, next.clock_width, HEIGHT};
+}
+
 enum dk_hit dk_panel_hit(const dk_panel* panel, const dk_fonts* fonts, int x, int y, int* task)
 {
     struct place p = place_all(panel, fonts);
@@ -363,6 +376,21 @@ void dk_panel_draw(
     struct place p = place_all(panel, fonts);
     char text[64];
     gui_fill(canvas, 0, 0, panel->width, HEIGHT, OK_THEME_DAI);
+    if (canvas->clip_x0 >= p.clock_x && canvas->clip_x1 <= p.power_x)
+    {
+        gui_fill(canvas, 0, HEIGHT - 1, panel->width, 1, OK_THEME_SHADOW);
+        clock_text(&panel->now, panel->width, text, sizeof(text));
+        gui_draw_text(
+            canvas,
+            fonts->ui,
+            p.clock_x + 10,
+            middle(fonts->ui, 0, HEIGHT),
+            text,
+            strlen(text),
+            OK_THEME_PAPER
+        );
+        return;
+    }
     if (panel->open == DK_HIT_MENU)
     {
         gui_fill(canvas, 0, 0, p.menu_width, HEIGHT - 1, OK_THEME_INK);

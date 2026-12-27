@@ -768,6 +768,152 @@ static void ctrl(editor* ed, uint32_t code)
     editor_key(ed, &key);
 }
 
+struct pictures
+{
+    int w, h, slot;
+    gui_buffer_age age[2];
+    uint32_t* pixels;
+};
+
+/* Check both the reused buffer and what a consumer of only the damage sees. */
+static void check_picture(struct pictures* pair, const gui_damage* damage, void (*draw)(void*, gui_canvas*), void* user)
+{
+    int w = pair->w, h = pair->h;
+    size_t count = (size_t)w * (size_t)h;
+    uint32_t* actual = pair->pixels + (size_t)pair->slot * count;
+    uint32_t* shown = pair->pixels + 2 * count;
+    uint32_t* full = shown + count;
+    gui_canvas canvas;
+    if (damage->count)
+    {
+        gui_canvas_init(&canvas, actual, w, h, w);
+        gui_paint(&canvas, pair->age, pair->slot, damage, draw, user);
+        pair->slot ^= 1;
+        for (int i = 0; i < damage->count; ++i)
+        {
+            gui_rect r = damage->rects[i];
+            for (int y = r.y; y < r.y + r.height; ++y)
+            {
+                memcpy(shown + y * w + r.x, actual + y * w + r.x, (size_t)r.width * 4);
+            }
+        }
+    }
+    gui_canvas_init(&canvas, full, w, h, w);
+    draw(user, &canvas);
+    CHECK(!damage->count || !memcmp(full, actual, count * 4));
+    CHECK(!memcmp(full, shown, count * 4));
+}
+
+static void paint_editor(void* user, gui_canvas* canvas)
+{
+    editor_draw(user, canvas);
+}
+
+struct terminal_case
+{
+    vt term;
+    term_view view;
+    term_select selection;
+};
+
+static void paint_terminal(void* user, gui_canvas* canvas)
+{
+    struct terminal_case* t = user;
+    term_view_draw(&t->view, &t->term, 0, &t->selection, canvas, t->term.title);
+}
+
+static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* directory)
+{
+    gui_chrome chrome;
+    CHECK(gui_chrome_open(&chrome, directory, "Test") == 0);
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    struct pictures pair = {.w = 560, .h = 400 + GUI_CONTENT_Y};
+    pair.pixels = calloc((size_t)pair.w * (size_t)pair.h, 16);
+    CHECK(editor_init(&ed, fonts, &chrome, &io, pair.w, pair.h) == 0);
+    editor_open(&ed, "/root/note.txt");
+    gui_damage damage = {0};
+    for (int i = 0; i < 17; ++i)
+    {
+        gui_damage_add(&damage, pair.w, pair.h, (gui_rect){i * 3, 0, 1, 1});
+    }
+    CHECK(damage.count == 1 && damage.rects[0].width == pair.w && damage.rects[0].height == pair.h);
+    damage.count = 0;
+    gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
+    check_picture(&pair, &damage, paint_editor, &ed);
+    const uint32_t codes[] = {30, 30, 42, 48, 105, 28, 30, 103, 108, 14, 111, 107};
+    for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i)
+    {
+        gui_key key;
+        gui_key_translate(codes[i], i == 7 ? GUI_MOD_SHIFT : 0, i != 1, &key);
+        damage.count = 0;
+        editor_key_damage(&ed, &key, &damage);
+        if (i == 1 || i == 2)
+        {
+            CHECK(!damage.count);
+        }
+        if (i == 3 || i == 4)
+        {
+            CHECK(damage.count == 1 && damage.rects[0].height < 50);
+        }
+        check_picture(&pair, &damage, paint_editor, &ed);
+    }
+    editor_free(&ed);
+    free(pair.pixels);
+
+    struct terminal_case t = {0};
+    CHECK(vt_init(&t.term, 80, 18) == 0);
+    term_view_init(&t.view, &chrome, mono, 80, 18);
+    term_picture before = {.cells = calloc(80 * 18, sizeof(vt_cell))};
+    pair = (struct pictures){.w = t.view.width, .h = t.view.height};
+    pair.pixels = calloc((size_t)pair.w * (size_t)pair.h, 16);
+    gui_preedit preedit = {.text = "test", .length = 4};
+    const char* output[] = {
+        "",
+        "a",
+        "b",
+        "\033[31m",
+        ZHONG,
+        "\r\nline",
+        "\033[10;1H",
+        "",
+        "",
+        "",
+        "",
+        "\033]2;test\007",
+        "\033[18;1H\r\n"
+    };
+    for (unsigned i = 0; i < sizeof(output) / sizeof(output[0]); ++i)
+    {
+        feed(&t.term, output[i]);
+        if (i == 7)
+        {
+            term_select_press(&t.selection, &t.term, 0, 0, 0, 0, 2);
+        }
+        if (i == 8)
+        {
+            term_select_clear(&t.selection);
+        }
+        t.view.preedit = i == 9 ? &preedit : NULL;
+        damage.count = 0;
+        term_view_damage(&t.view, &t.term, 0, &t.selection, &before, &damage);
+        if (i == 3)
+        {
+            CHECK(!damage.count);
+        }
+        if (i == 2 || i == 7 || i == 10)
+        {
+            CHECK(damage.count == 1 && damage.rects[0].height < 50);
+        }
+        check_picture(&pair, &damage, paint_terminal, &t);
+    }
+    free(pair.pixels);
+    free(before.cells);
+    vt_free(&t.term);
+    gui_chrome_close(&chrome);
+}
+
 static void test_editor(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
@@ -2112,6 +2258,7 @@ int main(int argc, char** argv)
     test_text(ui, mono);
     test_terminal_view(ui, mono);
     test_terminal_select();
+    test_damage(ui, mono, argv[1]);
     test_editor(ui);
     test_editor_selection(ui);
     test_text_input(ui);

@@ -220,6 +220,10 @@ class ReadTests(unittest.TestCase):
     def test_proc_reads(self):
         self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c")
 
+    def test_terminal_read(self):
+        self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
+                       "apps/gui/terminal/view.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
+
 
 class MarkerTests(unittest.TestCase):
     def test_unchanged_event_waits_for_its_picture(self):

@@ -52,7 +52,19 @@ C11, one header (`gui.h`), no global state:
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank. Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
+most one frame per compositor vblank.
+
+The editor invalidates affected lines and changed status text for local
+keystrokes. Scrolling or changing the document height can invalidate the
+whole view. The terminal compares the visible cells, cursor, selection,
+preedit and title with the previous request. Output with no visible effect
+can advance the byte count without a new picture. Both use the same
+clipped drawing functions as a full render. Each buffer starts with a full
+paint and accumulates the damage it missed while idle or in use by the
+server. Only changes since the last commit go to the compositor. The list
+holds 16 rectangles and falls back to full damage on overflow.
+
+Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
 
@@ -122,12 +134,13 @@ the file into its memory.
 ## wlterm (apps/gui/terminal)
 
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
-default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
+default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 - PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
   master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
   with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
-  polled with the Wayland descriptor. EOF or EIO from the master (the slave
+  polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
+  drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X

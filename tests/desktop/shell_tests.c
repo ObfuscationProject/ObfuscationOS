@@ -453,6 +453,22 @@ static void test_greeter(const gui_font_data* fonts)
     type(&app, "abcdef");
     gr_describe(&app, again, sizeof(again));
     CHECK(gr_filled(&app) && !strcmp(state, again));
+    first.bounds = gr_card_area(&app);
+    gui_canvas_unclip(&first);
+    gr_draw(&app, &first);
+    gr_draw(&app, &second);
+    CHECK(first.bounds.width < 640 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
+    first.bounds = gr_clock_area(&app);
+    ++app.now.tm_min;
+    gui_rect next = gr_clock_area(&app);
+    if (next.width > first.bounds.width)
+    {
+        first.bounds = next;
+    }
+    gui_canvas_unclip(&first);
+    gr_draw(&app, &first);
+    gr_draw(&app, &second);
+    CHECK(first.bounds.height < 240 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
     /* Every card fits the small output too. */
     gr_begin(&app, 0, 0, NULL);
     asks(&app, SC_STATE, &call);
@@ -529,6 +545,13 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_panel_draw(&panel, &fonts, entries, count, &a);
     dk_panel_draw(&copy, &fonts, entries, count, &b);
     CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    struct tm minute = panel.now;
+    ++minute.tm_min;
+    a.bounds = dk_panel_clock(&panel, &fonts, &minute);
+    gui_canvas_unclip(&a);
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    dk_panel_draw(&panel, &fonts, entries, count, &b);
+    CHECK(a.bounds.width < 256 && gui_canvas_digest(&a) == gui_canvas_digest(&b));
     CHECK(dk_panel_restore(&copy, "time=1-1-1-1-1 net=0 im=- open=0 first=0 tasks=2 1:1:61:62") == -1);
     CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
 

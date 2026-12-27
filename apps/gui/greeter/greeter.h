@@ -104,6 +104,8 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds);
 void gr_key(gr_app* app, const gui_key* key);
 void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed);
 void gr_wheel(gr_app* app, int x, int y, int steps);
+gui_rect gr_clock_area(const gr_app* app);
+gui_rect gr_card_area(const gr_app* app);
 void gr_draw(gr_app* app, gui_canvas* canvas);
 
 int gr_filled(const gr_app* app); /* a shown password field is not empty */

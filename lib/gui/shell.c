@@ -53,7 +53,8 @@ struct gui_layer
     int width, height; /* of the pool; 0: not configured */
     int transparent, buffers;
     int redraw, closing;
-    int damage[4]; /* x0, y0, x1, y1 */
+    gui_damage damage;
+    gui_buffer_age age[2];
     unsigned frames;
     uint32_t pending_digest;
     gui_layer_handlers handlers;
@@ -116,7 +117,9 @@ static void draw_layer(gui_layer* layer)
     gui_canvas canvas;
     gui_canvas_init(&canvas, buffer->pixels, layer->width, layer->height, layer->width);
     layer->redraw = 0;
-    layer->handlers.draw(layer->user, &canvas);
+    gui_damage changed = layer->damage;
+    layer->damage.count = 0;
+    gui_paint(&canvas, layer->age, (int)(buffer - layer->pool.buffers), &changed, layer->handlers.draw, layer->user);
     if (layer->transparent)
     {
         size_t count = (size_t)layer->width * (size_t)layer->height;
@@ -128,14 +131,11 @@ static void draw_layer(gui_layer* layer)
     layer->pending_digest = gui_frame_digest(&canvas, layer->handlers.secret && layer->handlers.secret(layer->user));
     buffer->busy = 1;
     wl_surface_attach(layer->surface, buffer->buffer, 0, 0);
-    wl_surface_damage_buffer(
-        layer->surface,
-        layer->damage[0],
-        layer->damage[1],
-        layer->damage[2] - layer->damage[0],
-        layer->damage[3] - layer->damage[1]
-    );
-    layer->damage[0] = layer->damage[1] = layer->damage[2] = layer->damage[3] = 0;
+    for (int i = 0; i < changed.count; ++i)
+    {
+        gui_rect rect = changed.rects[i];
+        wl_surface_damage_buffer(layer->surface, rect.x, rect.y, rect.width, rect.height);
+    }
     layer->frame_callback = wl_surface_frame(layer->surface);
     wl_callback_add_listener(layer->frame_callback, &frame_listener, layer);
     wl_surface_commit(layer->surface);
@@ -143,40 +143,11 @@ static void draw_layer(gui_layer* layer)
 
 void gui_layer_damage(gui_layer* layer, int x, int y, int width, int height)
 {
-    int x1 = x + width, y1 = y + height;
-    if (x < 0)
-    {
-        x = 0;
-    }
-    if (y < 0)
-    {
-        y = 0;
-    }
-    if (x1 > layer->width)
-    {
-        x1 = layer->width;
-    }
-    if (y1 > layer->height)
-    {
-        y1 = layer->height;
-    }
-    if (x1 <= x || y1 <= y)
-    {
-        return;
-    }
-    int* d = layer->damage;
-    if (d[2] <= d[0])
-    {
-        d[0] = x, d[1] = y, d[2] = x1, d[3] = y1;
-    }
-    else
-    {
-        d[0] = x < d[0] ? x : d[0];
-        d[1] = y < d[1] ? y : d[1];
-        d[2] = x1 > d[2] ? x1 : d[2];
-        d[3] = y1 > d[3] ? y1 : d[3];
-    }
-    layer->redraw = 1;
+    /* Transparent layers replace their colour key after painting. */
+    gui_rect rect =
+        layer->transparent ? (gui_rect){0, 0, layer->width, layer->height} : (gui_rect){x, y, width, height};
+    gui_damage_add(&layer->damage, layer->width, layer->height, rect);
+    layer->redraw = layer->damage.count != 0;
 }
 
 void gui_layer_redraw(gui_layer* layer)
@@ -203,6 +174,8 @@ static void layer_configure(
     if ((int)width != layer->width || (int)height != layer->height)
     {
         gui_shm_destroy(&layer->pool);
+        memset(layer->age, 0, sizeof(layer->age));
+        layer->damage.count = 0;
         layer->width = layer->height = 0;
         if (gui_shm_create(
                 &layer->pool,

@@ -1088,10 +1088,15 @@ static void tick(void* user)
     localtime_r(&now, &local);
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
-    d->panel.now = local;
-    if (changed)
+    gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
+    if (changed && panel && d->panel.width > 0)
     {
-        panel_changed(d);
+        gui_rect clock = dk_panel_clock(&d->panel, &d->fonts, &local);
+        gui_layer_damage(panel, clock.x, clock.y, clock.width, clock.height);
+    }
+    else
+    {
+        d->panel.now = local;
     }
     read_settings(d);
     if (d->ticks++ % 5 == 0)

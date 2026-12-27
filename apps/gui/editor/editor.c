@@ -376,7 +376,7 @@ static void draw_text(gui_widget* scroll, gui_canvas* canvas, int origin_x, int 
     {
         size_t end = line_end(ed, start);
         int y = origin_y + TEXT_PAD + line * height;
-        if (line >= first && y < canvas->clip_y1)
+        if (line >= first && y + height + 2 > canvas->clip_y0 && y < canvas->clip_y1)
         {
             size_t a = from < start ? start : from > end ? end : from, b = to > end ? end : to < a ? a : to;
             const int here = focused && ed->caret >= start && ed->caret <= end;
@@ -988,6 +988,54 @@ void editor_key(editor* ed, const gui_key* key)
         return;
     }
     gui_ui_key(&ed->ui, key);
+}
+
+/* Reflow, scrolling and commands can also change the scrollbar or chrome. */
+void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
+{
+    if (!key->pressed || key->sym == GUI_KEY_MODIFIER || key->sym == GUI_KEY_NONE)
+    {
+        return;
+    }
+    int local = gui_focused(&ed->ui) == ed->text && ed->ui.menu_open < 0 && !(key->mods & GUI_MOD_CTRL)
+                && key->sym != GUI_KEY_F10 && key->sym != GUI_KEY_TAB;
+    const int w = ed->width, h = ed->height, offset = ed->text->offset, extent = ed->text->content_height;
+    size_t from, to;
+    editor_selection(ed, &from, &to);
+    int first = local ? line_index(ed, from) : 0;
+    int last = local ? line_index(ed, to) : 0;
+    char status[200];
+    snprintf(status, sizeof(status), "%s", ed->status->text);
+    int pending = ed->ui.dirty;
+    ed->ui.dirty = 0;
+    editor_key(ed, key);
+    int changed = ed->ui.dirty;
+    ed->ui.dirty |= pending;
+    if (!changed)
+    {
+        return;
+    }
+    if (!local || ed->text->offset != offset || ed->text->content_height != extent)
+    {
+        gui_damage_add(damage, w, h, (gui_rect){0, 0, w, h});
+        return;
+    }
+    int caret = line_index(ed, ed->caret);
+    if (caret < first)
+    {
+        first = caret;
+    }
+    if (caret > last)
+    {
+        last = caret;
+    }
+    int height = line_height(ed);
+    int y = ed->text->y + 2 + TEXT_PAD - offset + first * height;
+    gui_damage_add(damage, w, h, (gui_rect){ed->text->x, y - 2, ed->text->width, (last - first + 1) * height + 4});
+    if (strcmp(status, ed->status->text))
+    {
+        gui_damage_add(damage, w, h, (gui_rect){0, h - STATUSBAR, w, STATUSBAR});
+    }
 }
 
 void editor_pointer_button(editor* ed, int x, int y, unsigned button, int pressed)
