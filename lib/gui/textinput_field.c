@@ -1,0 +1,82 @@
+/* ABI 102 has no text fields. Never substitute a program's own number. */
+#include <ok/uapi/window.h>
+#include "textinput_protocol.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/ioctl.h>
+#include <unistd.h>
+
+#include <stdlib.h>
+
+int ti_engine_open(void)
+{
+#ifdef OK_WINDOW_ROLE_INPUT_METHOD
+    const char* desktop = getenv("OK_DESKTOP");
+    char* end;
+    errno = 0;
+    unsigned long number = desktop ? strtoul(desktop, &end, 10) : 0;
+    if (!number || number > UINT32_MAX || errno || *end || desktop[0] < '0' || desktop[0] > '9')
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    struct ok_window_connect role = {
+        .size = sizeof(role),
+        .version = OK_WINDOW_UAPI_VERSION,
+        .role = OK_WINDOW_ROLE_INPUT_METHOD,
+        .desktop = (uint32_t)number
+    };
+    if (fd >= 0 && ioctl(fd, OK_WINDOW_IOC_CONNECT, &role))
+    {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
+#else
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
+uint64_t ti_begin(int windows, uint32_t window)
+{
+#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
+    struct ok_window_text_field record = {.size = sizeof(record), .window = window, .action = OK_WINDOW_FIELD_BEGIN};
+    return ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record) ? 0 : record.field;
+#else
+    (void)windows, (void)window;
+    return 0;
+#endif
+}
+
+void ti_end(int windows, uint32_t window, uint64_t field)
+{
+#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
+    struct ok_window_text_field record =
+        {.size = sizeof(record), .window = window, .field = field, .action = OK_WINDOW_FIELD_END};
+    ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
+#else
+    (void)windows, (void)window, (void)field;
+#endif
+}
+
+int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
+{
+#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
+    struct ok_window_text_field record = {
+        .size = sizeof(record),
+        .window = window,
+        .field = field,
+        .action = OK_WINDOW_FIELD_CHECK,
+        .peer_pid = (uint32_t)peer
+    };
+    return peer > 0 && field && !ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
+#else
+    (void)windows, (void)window, (void)field, (void)peer;
+    return 0;
+#endif
+}

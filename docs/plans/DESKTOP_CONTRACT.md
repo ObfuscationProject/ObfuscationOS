@@ -147,6 +147,9 @@ an error.
 
 ## Input method
 
+This section describes the default Wayland desktop. The native backend
+uses [the field and socket protocol](../NATIVE_IME.md).
+
 Applications use `zwp_text_input_manager_v3` version 1 (wayland-protocols).
 The engine uses `zwp_input_method_manager_v2` and
 `zwp_virtual_keyboard_manager_v1`, upstream XML from wlroots 0.18.2 (MIT),

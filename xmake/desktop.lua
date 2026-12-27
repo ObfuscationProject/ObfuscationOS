@@ -100,3 +100,46 @@ task("desktop-host-test")
             {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 task_end()
+
+task("native-ime-host-test")
+    set_menu {usage = "xmake native-ime-host-test --kernel-sdk=DIR [--sanitize] [--model-sockets]",
+        description = "Hosted native text input tests with a debug x86_64 Kernel SDK",
+        options = {
+            {nil, "kernel-sdk", "kv", nil, "Exported debug x86_64 Kernel SDK"},
+            {nil, "model-sockets", "k", nil, "Model restricted socket calls in a sandbox"},
+            {nil, "sanitize", "k", nil, "Build with ASan and UBSan"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        assert(option.get("kernel-sdk"), "native-ime-host-test requires --kernel-sdk")
+        os.execv("python3", desktop_tool_arguments(option, "tests/desktop/native_ime.py", nil,
+            {"kernel-sdk", "sanitize", "model-sockets"}, {["kernel-sdk"] = true}))
+    end)
+task_end()
+
+task("native-ime-build")
+    set_menu {usage = "xmake native-ime-build --arch=ARCH --mode=MODE --kernel-sdk=DIR --musl-build=DIR --toolchain=DIR --out=DIR",
+        description = "Build the native text input archive and pinyin engine for one musl profile",
+        options = {
+            {nil, "arch", "kv", nil, "Architecture profile"},
+            {nil, "mode", "kv", nil, "debug or release"},
+            {nil, "kernel-sdk", "kv", nil, "Exported Kernel SDK for this profile"},
+            {nil, "musl-build", "kv", nil, "Admitted static musl build"},
+            {nil, "toolchain", "kv", nil, "Toolchain that built musl"},
+            {nil, "ppc-clang", "kv", nil, "Pinned Linux-targeted Clang frontend (ppc)"},
+            {nil, "softfp-build", "kv", nil, "MIPS64 binary128 runtime build"},
+            {nil, "softfp-manifest-sha256", "kv", nil, "Exact soft-fp manifest hash"},
+            {nil, "out", "kv", nil, "New output directory"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        for _, name in ipairs({"arch", "mode", "kernel-sdk", "musl-build", "toolchain", "out"}) do
+            assert(option.get(name), "native-ime-build requires --%s", name)
+        end
+        local absolute = {["kernel-sdk"] = true, ["musl-build"] = true, toolchain = true, out = true,
+                          ["ppc-clang"] = true, ["softfp-build"] = true}
+        os.execv("python3", desktop_tool_arguments(option, "tools/build_native_ime.py", nil,
+            {"arch", "mode", "kernel-sdk", "musl-build", "toolchain", "ppc-clang", "softfp-build",
+             "softfp-manifest-sha256", "out"}, absolute))
+    end)
+task_end()

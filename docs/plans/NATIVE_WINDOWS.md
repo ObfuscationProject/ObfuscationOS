@@ -61,7 +61,7 @@ message:
 | manager | root, one (`sessiond`) | create and end desktops, show, lock and unlock them |
 | compositor | the seat lease holder, one | read the shown desktop's scene, map its buffers read-only, present |
 | shell | the desktop's user, one per desktop | layer windows, the task list, minimize and close others |
-| input method | the desktop's user, one per desktop | receive keys first while a text field is active |
+| input method | the desktop's user, one per desktop | verify the active field of a program on its socket |
 | program | the desktop's user | its own windows |
 
 A *desktop* is one session's set of windows. It has a number and a uid. A
@@ -77,7 +77,7 @@ desktop is the only one with a lock layer.
 | program | `CONNECT`, `CREATE_WINDOW`, `DESTROY_WINDOW`, `SET_WINDOW` (title, limits, state, cursor shape), `CREATE_BUFFER`, `DESTROY_BUFFER`, `PRESENT`, `ACT` (activate, move, resize) |
 | shell | `SET_LAYER`, `ACTIVATE`, `MINIMIZE`, `CLOSE`; list changes arrive as events |
 | clipboard | `SET_CLIPBOARD`, `GET_CLIPBOARD` |
-| input method | `SET_TEXT_FIELD` (program), `RETURN_KEY` (input method) |
+| input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, end, check), requested for step 4 |
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
 Window kinds: `toplevel`, `popup` (bound to a parent, closed by a click
@@ -236,7 +236,9 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    uses a maximized toplevel with local panel and background, and service
    popups. Independent layer stacking, the window list and its controls,
    service window icons and exclusive greeter input need kernel support.
-   Native text input and the input method remain separate work.
+   [Native text input](../NATIVE_IME.md) exchanges text over a socket bound to
+   a kernel field number. Keys stay with the program until a matching reply.
+   ABI 102 lacks the field and engine role, so typing stays local on this SDK.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
    login, network, Chinese input, task manager, lock, log out, shut down).
    libwayland leaves the base image.
@@ -247,13 +249,6 @@ Steps 1 to 3 raise the module ABI and the public UAPI version.
 
 ## Open points
 
-- Text around the caret for the input method: through the kernel in bounded
-  records, or over a socket between `lib/gui` and the engine with the kernel's
-  field number. Bounded records let the service check focus and route edits
-  together but carry text through the kernel. A socket keeps text out of the
-  service but needs peer authentication and a way to invalidate the field on
-  focus change, lock and disconnect. Neither transport is selected. Password
-  fields must stay private with either one.
 - More than one display, scale factors, touch and drag and drop are not in the
   first version. The records leave room for an output number and a scale.
 - What the kernel gains in code must be measured after step 2, together with the

@@ -1,0 +1,208 @@
+/* The native session's pinyin engine. It owns no windows or key grab. */
+#define _GNU_SOURCE
+#include "ime_native.h"
+
+#include <errno.h>
+#include <poll.h>
+#include <signal.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define STREAMS 8
+#define SAVE_MS 2000
+
+static volatile sig_atomic_t stopping;
+
+static void stop(int number)
+{
+    (void)number;
+    stopping = 1;
+}
+
+static void load_words(char path[512], ime_learn* words, const ime_dict* dict)
+{
+    const char* home = getenv("HOME");
+    if (!home || *home != '/' || strlen(home) > 450)
+    {
+        return;
+    }
+    snprintf(path, 512, "%s/.config", home);
+    mkdir(path, 0700);
+    snprintf(path, 512, "%s/.config/okgui", home);
+    mkdir(path, 0700);
+    snprintf(path, 512, "%s/.config/okgui/pinyin-learned", home);
+    size_t size;
+    char* data;
+    int error = gui_read_file(path, IME_LEARNED_FILE + 1, &data, &size);
+    if (!error)
+    {
+        if (ime_learn_parse(words, dict, data, size))
+        {
+            char aside[520];
+            snprintf(aside, sizeof(aside), "%s.bad", path);
+            if (rename(path, aside) || gui_sync_parent(aside))
+            {
+                path[0] = 0;
+            }
+        }
+        free(data);
+    }
+    else if (error != ENOENT)
+    {
+        path[0] = 0;
+    }
+}
+
+static void save_words(const char* path, ime_engine* engine)
+{
+    if (!*path || !engine->learn->changed)
+    {
+        return;
+    }
+    size_t size;
+    char* data = ime_learn_format(engine->learn, engine->dict, &size);
+    if (!data || gui_durable_write(path, data, size))
+    {
+        engine->learn->changed = 1;
+    }
+    free(data);
+}
+
+static int serve(struct ime_service* service, int listener, const char* path)
+{
+    static struct ime_stream streams[STREAMS];
+    int64_t admitted[STREAMS] = {0};
+    struct pollfd fds[STREAMS + 2];
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        fds[i] = (struct pollfd){.fd = -1, .events = POLLIN};
+    }
+    fds[STREAMS] = (struct pollfd){.fd = listener, .events = POLLIN};
+    fds[STREAMS + 1] = (struct pollfd){.fd = service->windows, .events = POLLIN};
+    int64_t save = 0;
+    while (!stopping)
+    {
+        int64_t now = ti_now();
+        if (save && now >= save)
+        {
+            save_words(path, &service->engine);
+            save = 0;
+        }
+        if (!save && *path && service->engine.learn->changed)
+        {
+            save = now + SAVE_MS;
+        }
+        int timeout = save ? (int)(save - now) : SAVE_MS;
+        if (poll(fds, STREAMS + 2, timeout) < 0)
+        {
+            if (errno == EINTR)
+            {
+                continue;
+            }
+            return 1;
+        }
+        if (fds[STREAMS + 1].revents)
+        {
+            break;
+        }
+        now = ti_now();
+        int vacant = -1;
+        for (int i = 0; i < STREAMS; ++i)
+        {
+            struct ime_stream* stream = &streams[i];
+            if (fds[i].fd >= 0
+                && ((!stream->last.field && now - admitted[i] >= SAVE_MS)
+                    || (fds[i].revents && !ime_receive(service, stream, fds[i].fd))
+                    || (stream->last.field
+                        && !ti_current(service->windows, stream->last.window, stream->last.field, stream->peer))))
+            {
+                if (stream->last.field && service->active == stream->last.field)
+                {
+                    ime_engine_reset(&service->engine);
+                }
+                close(fds[i].fd);
+                fds[i].fd = -1;
+                memset(stream, 0, sizeof(*stream));
+            }
+            if (fds[i].fd < 0)
+            {
+                vacant = i;
+            }
+        }
+        if (fds[STREAMS].revents)
+        {
+            int fd = accept4(listener, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            if (fd < 0)
+            {
+                if (errno != EINTR && errno != EAGAIN)
+                {
+                    return 1;
+                }
+                continue;
+            }
+            if (vacant >= 0 && ti_peer(fd, &streams[vacant].peer))
+            {
+                admitted[vacant] = now;
+                fds[vacant].fd = fd;
+            }
+            else
+            {
+                close(fd);
+            }
+        }
+    }
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    const char* dictionary = "/usr/share/okgui/pinyin.dat";
+    if (argc == 3 && !strcmp(argv[1], "--dict"))
+    {
+        dictionary = argv[2];
+    }
+    else if (argc != 1)
+    {
+        return 2;
+    }
+    umask(077);
+    static struct ime_service service;
+    service.windows = ti_engine_open();
+    if (service.windows < 0)
+    {
+        int error = errno;
+        fprintf(stderr, "native input method unavailable (errno %d)\n", error);
+        return error == EBUSY ? 3 : 1;
+    }
+    ime_dict dict;
+    ime_learn learn;
+    size_t size;
+    char* data;
+    if (gui_read_file(dictionary, 4u << 20, &data, &size) || ime_dict_open(&dict, data, size) || ime_learn_init(&learn)
+        || ime_engine_init(&service.engine, &dict, &learn))
+    {
+        return 1;
+    }
+    char path[512] = "";
+    load_words(path, &learn, &dict);
+    struct sigaction action = {.sa_handler = stop};
+    sigaction(SIGTERM, &action, NULL);
+    sigaction(SIGINT, &action, NULL);
+    int listener = ti_socket(1);
+    int result = listener < 0 ? 1 : serve(&service, listener, path);
+    save_words(path, &service.engine);
+    if (listener >= 0)
+    {
+        close(listener);
+    }
+    close(service.windows);
+    ime_engine_free(&service.engine);
+    ime_learn_free(&learn);
+    free(data);
+    return result;
+}
