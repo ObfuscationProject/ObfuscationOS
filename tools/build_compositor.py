@@ -416,6 +416,10 @@ def build_stack(builder: Builder, trees: dict, generated: Path, backend: Path, b
     text = builder.objects("text", [TEXT_CLIENT, generated / "xdg-shell-protocol.c", *text_protocols], app_flags)
     programs["text_client"] = builder.link("text_client", text, [libraries["libwayland-client.a"]], system)
     if builder.host:
+        render = builder.objects("render-tests", [ROOT / "tests/compositor/render_tests.c"],
+                                 app_flags + ["-ffunction-sections"])
+        programs["render_tests"] = builder.link("render_tests", render, [libraries["libwayland-server.a"],
+                                                libraries["libpixman-1.a"]], ["-Wl,--gc-sections", *system])
         clip = builder.objects("clip", [CLIP_CLIENT, generated / "xdg-shell-protocol.c"], app_flags)
         programs["clip_client"] = builder.link("clip_client", clip, [libraries["libwayland-client.a"]], system)
     return {"libraries": libraries, "programs": programs}

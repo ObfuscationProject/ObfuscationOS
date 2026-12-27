@@ -1,0 +1,165 @@
+/* Exercise the actual renderer with memory surfaces, counting clipped pixels. */
+#define _GNU_SOURCE
+#include "compositor.h"
+
+#include <assert.h>
+#include <stdio.h>
+
+static int pixels;
+
+static pixman_bool_t counted_clip(pixman_image_t* image, const pixman_region32_t* clip)
+{
+    if (clip)
+    {
+        int count;
+        const pixman_box32_t* boxes = pixman_region32_rectangles(clip, &count);
+        for (int i = 0; i < count; ++i)
+        {
+            pixels += (boxes[i].x2 - boxes[i].x1) * (boxes[i].y2 - boxes[i].y1);
+        }
+    }
+    return pixman_image_set_clip_region32(image, clip);
+}
+
+#define pixman_image_set_clip_region32 counted_clip
+#include "../../apps/compositor/render.c"
+
+int comp_surface_visible(struct comp_surface* surface)
+{
+    return surface->mapped;
+}
+
+int comp_window_shadow(struct comp_surface* surface)
+{
+    return 0;
+}
+
+void comp_window_box(struct comp_surface* surface, int box[4])
+{
+    assert(0);
+}
+
+int comp_frame_close_x(int width)
+{
+    return 0;
+}
+
+int comp_frame_minimize_x(int width)
+{
+    return 0;
+}
+
+int comp_frame_button_y(void)
+{
+    return 0;
+}
+
+void comp_title_draw(
+    struct comp_server* server,
+    pixman_image_t* target,
+    struct comp_xdg_surface* xdg,
+    int x,
+    int y,
+    int width,
+    uint32_t rgb
+)
+{
+    assert(0);
+}
+
+static pixman_image_t* picture(int width, int height, pixman_format_code_t format, uint32_t colour)
+{
+    pixman_image_t* image = pixman_image_create_bits(format, width, height, NULL, 0);
+    assert(image);
+    for (int i = 0; i < width * height; ++i)
+    {
+        pixman_image_get_data(image)[i] = colour;
+    }
+    return image;
+}
+
+static void damage(struct comp_server* server, int x, int y, unsigned width, unsigned height)
+{
+    pixman_region32_clear(&server->damage);
+    pixman_region32_union_rect(&server->damage, &server->damage, x, y, width, height);
+    pixels = 0;
+}
+
+int main(void)
+{
+    struct comp_session session = {0};
+    struct comp_server server = {.shown = &session, .width = 10, .height = 8};
+    server.scene = picture(10, 8, PIXMAN_x8r8g8b8, 0);
+    server.frame = picture(10, 8, PIXMAN_x8r8g8b8, 0);
+    uint32_t* scene = pixman_image_get_data(server.scene);
+    uint32_t* frame = pixman_image_get_data(server.frame);
+    pixman_region32_init(&server.damage);
+    wl_list_init(&session.stack);
+    wl_list_init(&session.input_popups);
+    for (int i = 0; i < COMP_LAYERS; ++i)
+    {
+        wl_list_init(&session.layers[i]);
+    }
+    struct comp_surface base =
+        {.width = 10, .height = 8, .mapped = 1, .image = picture(10, 8, PIXMAN_x8r8g8b8, 0xff0000ff)};
+    struct comp_surface top =
+        {.width = 6, .height = 8, .mapped = 1, .image = picture(6, 8, PIXMAN_x8r8g8b8, 0xffff0000)};
+    struct comp_surface child =
+        {.width = 2, .height = 2, .mapped = 1, .image = picture(2, 2, PIXMAN_x8r8g8b8, 0xff00ff00)};
+    wl_list_init(&base.children);
+    wl_list_init(&top.children);
+    wl_list_init(&child.children);
+    wl_list_insert(&session.stack, &base.stack_link);
+    wl_list_insert(&base.stack_link, &top.stack_link);
+    struct comp_subsurface sub = {.surface = &child, .parent = &top};
+    wl_list_insert(&top.children, &sub.link);
+    damage(&server, 0, 0, 10, 8);
+    draw_scene(&server);
+    assert(pixels == 80);
+    for (int i = 0; i < 80; ++i)
+    {
+        assert(scene[i] == (i % 10 < 6 ? 0xffff0000 : 0xff0000ff));
+    }
+    sub.above = 1;
+    damage(&server, 0, 0, 2, 2);
+    draw_scene(&server);
+    assert(pixels == 4 && scene[0] == 0xff00ff00 && scene[2] == 0xffff0000);
+    child.mapped = 0;
+    top.x = 4;
+    damage(&server, 0, 0, 10, 8);
+    draw_scene(&server);
+    assert(pixels == 80 && scene[0] == 0xff0000ff && scene[9] == 0xffff0000);
+    pixman_image_unref(top.image);
+    top.image = picture(6, 8, PIXMAN_a8r8g8b8, 0x80800000);
+    damage(&server, 0, 0, 10, 8);
+    draw_scene(&server);
+    assert(pixels == 128 && (scene[9] & 0xffffff) == 0x80007f);
+    server.default_cursor = picture(2, 2, PIXMAN_a8r8g8b8, 0x80008000);
+    server.seat.pointer_x = server.seat.pointer_y = wl_fixed_from_int(1);
+    draw_scanout(&server);
+    uint32_t blended = frame[0];
+    assert(blended != scene[0]);
+    damage(&server, 9, 7, 1, 1);
+    draw_scanout(&server);
+    assert(pixels == 1 && frame[0] == blended);
+    damage(&server, 0, 0, 1, 1);
+    draw_scanout(&server);
+    assert(pixels == 4 && frame[0] == blended && frame[1] == blended);
+    server.seat.pointer_x = wl_fixed_from_int(2);
+    damage(&server, 0, 0, 0, 0);
+    draw_scanout(&server);
+    assert(pixels == 6 && frame[0] == scene[0] && frame[2] == blended);
+    server.seat.cursor_hidden = 1;
+    pixels = 0;
+    draw_scanout(&server);
+    assert(pixels == 4 && !memcmp(frame, scene, 80 * 4));
+    pixman_region32_fini(&server.damage);
+    pixman_image_unref(server.default_cursor);
+    pixman_image_unref(server.scene);
+    pixman_image_unref(server.frame);
+    pixman_image_unref(base.image);
+    pixman_image_unref(top.image);
+    pixman_image_unref(child.image);
+    puts("renderer: opaque, alpha, subsurfaces, movement and cursor passed");
+    return 0;
+}

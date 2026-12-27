@@ -99,7 +99,9 @@ struct comp_surface
     pixman_image_t* image;
     int width, height;
     struct wl_list frames; /* committed callbacks, done at the next vblank */
-    int content_changed;   /* report its content digest after the repaint */
+    /* Scratch clips between the two passes of a repaint. */
+    pixman_region32_t visible_pixels, visible_frame;
+    int content_changed; /* report its content digest after the repaint */
     /* Placement: absolute output position of the surface's origin. */
     int mapped;
     int x, y;

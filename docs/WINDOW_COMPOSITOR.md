@@ -41,8 +41,10 @@ A later compositor finds every window where it was.
    windows that came, went, moved, changed size, order or focus, new titles,
    the pointer and the programs' own damage. A recovered picture redraws its
    whole window. The result is at most 24 rectangles.
-5. `compose()` draws only those, from the topmost picture that covers the
-   rectangle upwards.
+5. `compose()` divides each rectangle into visible parts. Each starts at
+   the highest opaque picture covering it or at the background. Alpha
+   pictures leave what is below them visible. With more than 24 pieces to
+   track, the remaining work can fall back to bottom-up drawing.
 6. The compositor presents the buffer and answers its vblank with `FRAME_DONE`,
    even for an unchanged scene or a missing picture. This completes the whole
    scene, releases buffers and lets a lock finish. `FRAME` tells a program

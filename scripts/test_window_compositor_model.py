@@ -27,8 +27,11 @@ def run(include: Path, cxx: str = "g++", sanitize: bool = False) -> str:
     with tempfile.TemporaryDirectory(prefix="ok-winc-model-") as directory:
         binary = Path(directory) / "scene-tests"
         flags = ["-fsanitize=address,undefined", "-fno-omit-frame-pointer"] if sanitize else []
+        canvas = Path(directory) / "canvas.o"
+        subprocess.run(["cc", "-std=c11", "-O1", *flags, "-c", str(ROOT / "lib/gui/canvas.c"), "-o", str(canvas)],
+                       check=True)
         subprocess.run([cxx, "-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Wpedantic", "-Werror", *flags,
-                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), "-o", str(binary)], check=True)
+                        "-I", str(include), *(str(ROOT / source) for source in SOURCES), str(canvas), "-o", str(binary)], check=True)
         output = subprocess.run([str(binary)], check=True, stdout=subprocess.PIPE, text=True, timeout=600).stdout
     # Only the ninth attempt was accepted. Earlier scenes have no frame record.
     if re.findall(r"^OK_WINDOW_COMPOSITOR frame=(\d+) ", output, re.M) != ["108"]:

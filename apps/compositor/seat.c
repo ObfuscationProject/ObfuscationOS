@@ -657,10 +657,15 @@ static void pointer_move(struct comp_server* server, wl_fixed_t x, wl_fixed_t y,
     {
         return;
     }
+    if (!seat->cursor_hidden
+        && (wl_fixed_to_int(x) != wl_fixed_to_int(seat->pointer_x)
+            || wl_fixed_to_int(y) != wl_fixed_to_int(seat->pointer_y)))
+    {
+        server->cursor_changed = 1;
+        comp_schedule_repaint(server);
+    }
     seat->pointer_x = x;
     seat->pointer_y = y;
-    server->cursor_changed = 1;
-    comp_schedule_repaint(server);
     if (seat->grab != COMP_GRAB_NONE)
     {
         comp_window_grab_motion(server);

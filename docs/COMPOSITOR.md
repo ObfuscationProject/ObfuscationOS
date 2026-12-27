@@ -116,8 +116,12 @@ add the window's outer box. A repaint composes an offscreen scene image
 inside the damage only: the background colour, then the shown session's
 background layer, its toplevels and popups bottom to top (hard shadow,
 server-side frame, subsurfaces below, itself, subsurfaces above), and the
-panel, overlay and lock layers. The damaged part of the scene plus the cursor's old and new
-rectangles is copied to the leased dumb buffer and the cursor drawn on top:
+panel, overlay and lock layers. A reverse pass removes the area covered by
+each XRGB image from lower images, frames, shadows and the background.
+ARGB images keep their underlay. The compositor copies damaged scene
+pixels to the leased dumb buffer. It restores the cursor's old and new
+rectangles and blends the cursor when its shape, position or visibility
+changes or when scene damage touches it:
 a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next

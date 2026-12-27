@@ -73,6 +73,61 @@ struct Scene
 // Adds everything that looks different in `now`.
 void difference(const Scene& before, const Scene& now, Damage& damage);
 
+// Partition a dirty rectangle by its topmost opaque picture. The callback
+// receives the number of windows below and including that picture, or zero
+// where it must start with the background.
+template <class Paint>
+void visible_parts(const Scene& scene, Rect dirty, Paint paint)
+{
+    std::array<Rect, Damage::capacity> left;
+    left[0] = dirty;
+    std::size_t count = 1;
+    for (std::size_t i = scene.count; i && count; --i)
+    {
+        const auto& item = scene.items[i - 1];
+        if (!item.pixels || item.alpha)
+        {
+            continue;
+        }
+        for (std::size_t j = count; j > 0; --j)
+        {
+            const auto part = left[j - 1];
+            const auto cover = part.intersection(item.content);
+            if (cover.empty())
+            {
+                continue;
+            }
+            if (cover != part && count + 3 > left.size())
+            {
+                // Leave fragmented areas to ordinary bottom-up painting.
+                continue;
+            }
+            left[j - 1] = left[--count];
+            paint(cover, i);
+            if (cover == part)
+            {
+                continue;
+            }
+            const auto keep = [&](Rect r)
+            {
+                if (!r.empty())
+                {
+                    left[count++] = r;
+                }
+            };
+            const int bottom = cover.y + cover.height, right = cover.x + cover.width;
+            keep({part.x, part.y, part.width, cover.y - part.y});
+            keep({part.x, bottom, part.width, part.y + part.height - bottom});
+            keep({part.x, cover.y, cover.x - part.x, cover.height});
+            keep({right, cover.y, part.x + part.width - right, cover.height});
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        paint(left[i], 0);
+    }
+}
+
 // Draws the scene into the damaged part of the canvas, whose clip is the screen.
 void compose(const Scene& scene, const Canvas& canvas, const Damage& damage);
 } // namespace ok::screen

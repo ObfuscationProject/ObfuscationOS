@@ -281,28 +281,27 @@ void compose(const Scene& scene, const Canvas& canvas, const Damage& damage)
         {
             continue;
         }
-        // Nothing under a picture that covers all of the part can be seen.
-        std::size_t first = scene.count;
-        while (first
-               && !(
-                   scene.items[first - 1].pixels && !scene.items[first - 1].alpha
-                   && scene.items[first - 1].content.contains(target.clip)
-               ))
-        {
-            --first;
-        }
-        if (first)
-        {
-            --first;
-        }
-        else
-        {
-            fill(target, OK_THEME_INK, target.clip);
-        }
-        for (; first < scene.count; ++first)
-        {
-            draw_window(target, scene.items[first]);
-        }
+        visible_parts(
+            scene,
+            target.clip,
+            [&](Rect area, std::size_t first)
+            {
+                const Canvas piece{target.pixels, target.pitch, area};
+                if (first)
+                {
+                    const auto& base = scene.items[first - 1];
+                    draw(piece, base.pixels, base.pitch, false, base.content);
+                }
+                else
+                {
+                    fill(piece, OK_THEME_INK, area);
+                }
+                for (; first < scene.count; ++first)
+                {
+                    draw_window(piece, scene.items[first]);
+                }
+            }
+        );
         draw_cursor(target, scene);
     }
 }

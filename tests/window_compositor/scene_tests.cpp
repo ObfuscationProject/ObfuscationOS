@@ -4,6 +4,7 @@
 #include "../../apps/window-compositor/cursors.hpp"
 #include "../../apps/window-compositor/scene.hpp"
 #include "../../apps/window-compositor/utf8.hpp"
+#include "../../lib/gui/gui.h"
 
 #include <cstdio>
 #include <cstdlib>
@@ -158,6 +159,56 @@ void damage_rectangles()
             }
         }
     }
+}
+
+void client_damage()
+{
+    auto scene = std::make_unique<Scene>();
+    scene->cursor = OK_WINDOW_CURSOR_HIDDEN;
+    Picture under(200, 120, 0x123456), over(120, 100, 0xabcdef);
+    scene->items[0] = window(1, 10, 40, under);
+    scene->items[1] = window(2, 90, 60, over);
+    scene->count = 2;
+    long long area[3]{};
+    visible_parts(*scene, screen, [&](Rect r, std::size_t first) { area[first] += r.area(); });
+    CHECK(area[2] == 12000 && area[1] == 12000 && area[0] == screen.area() - 24000);
+    Frame partial, full;
+    partial.draw_all(*scene);
+    auto before = std::make_unique<Scene>(*scene);
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, under.pixels.data(), under.width, under.height, under.width);
+    gui_damage dirty{};
+    static_assert(std::size(dirty.rects) <= OK_WINDOW_MAX_DAMAGE);
+    // One line continues under the front window. The status strip is separate.
+    gui_damage_add(&dirty, under.width, under.height, {0, 24, 200, 26});
+    gui_damage_add(&dirty, under.width, under.height, {0, 94, 200, 26});
+    auto& base = scene->items[0];
+    for (int i = 0; i < dirty.count; ++i)
+    {
+        const auto r = dirty.rects[i];
+        gui_fill(&canvas, r.x, r.y, r.width, r.height, 0x55aa33);
+        base.damage[base.damage_count++] = {r.x, r.y, r.width, r.height};
+    }
+    Damage changes(screen);
+    difference(*before, *scene, changes);
+    compose(*scene, partial.canvas(), changes);
+    full.draw_all(*scene);
+    CHECK(partial.memory == full.memory);
+    CHECK(partial.at(30, 70) == 0x55aa33 && partial.at(100, 70) == 0xabcdef);
+    scene->items[1].alpha = true;
+    long long behind = 0;
+    visible_parts(
+        *scene,
+        screen,
+        [&](Rect r, std::size_t first)
+        {
+            if (first == 1)
+            {
+                behind += r.area();
+            }
+        }
+    );
+    CHECK(behind == 24000);
 }
 
 void what_is_drawn()
@@ -441,6 +492,7 @@ int main()
     service_tests();
     missing_picture();
     damage_rectangles();
+    client_damage();
     what_is_drawn();
     titles_decode();
     for (unsigned seed = 1; seed <= 25; ++seed)
