@@ -647,6 +647,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             key_event(30, 1, 33, OK_WINDOW_MODIFIER_SHIFT);
 #if TI_ENABLED
             send_event(OK_WINDOW_EVENT_REPEAT_STOP, 0, 0, 0, 0)->serial = 32;
+            key_event(30, 0, 32, 0); /* This release belongs to an older press. */
 #endif
             return 3;
         case 1:
@@ -1023,8 +1024,8 @@ int main(void)
         int closes = test == DEFAULT_CLOSE || test == RESUME || test == RESUME_MAXIMIZED || test == MAP_FAILED_TEST
                      || test == PRESSURE || test == DAMAGE || test == RECYCLE;
         handlers.close = closes ? NULL : close_request;
-        handlers.text_state = test == DIRECT_INPUT ? text_state : NULL;
-        handlers.text_edit = test == DIRECT_INPUT ? text_edit : NULL;
+        handlers.text_state = test == DIRECT_INPUT || test == SESSION ? text_state : NULL;
+        handlers.text_edit = test == DIRECT_INPUT || test == SESSION ? text_edit : NULL;
         model.window = open_window();
         if (test == DENIED || test == BAD_SIZE || test == NO_WINDOW)
         {

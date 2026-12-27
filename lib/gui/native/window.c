@@ -82,7 +82,10 @@ static int dispatch(gui_window* root, const ti_event* record)
 #endif
     if (root->input && gui_text_input_event(root->input, record))
     {
-        gui_repeat_stop(&root->repeat);
+        if (record->type != OK_WINDOW_EVENT_KEY)
+        {
+            gui_repeat_stop(&root->repeat);
+        }
         return 0;
     }
     /* Only text input uses the extended tail. */
@@ -176,7 +179,7 @@ static int dispatch(gui_window* root, const ti_event* record)
 static int read_events(gui_window* window)
 {
     size_t stride = window->basic_events ? sizeof(struct ok_window_event) : sizeof(ti_event);
-    unsigned char events[16 * sizeof(ti_event)];
+    ti_event events[16];
     ssize_t bytes;
     do
     {
@@ -193,7 +196,7 @@ static int read_events(gui_window* window)
     for (size_t i = 0; i < (size_t)bytes / stride && !window->quit && !window->lost; ++i)
     {
         ti_event record = {0};
-        memcpy(&record, events + i * stride, stride);
+        memcpy(&record, (unsigned char*)events + i * stride, stride);
         if (record.size != stride)
         {
             return protocol_error();
