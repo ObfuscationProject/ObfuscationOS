@@ -327,12 +327,16 @@ static void finish_callbacks(struct wl_list* list, int done, uint32_t time)
 
 static void dismiss(struct comp_surface* root)
 {
+    if (root->xdg->native.dismissed)
+    {
+        return;
+    }
+    root->xdg->native.dismissed = 1;
+    comp_surface_unmap(root);
     if (root->xdg->popup)
     {
         xdg_popup_send_popup_done(root->xdg->popup);
     }
-    comp_surface_unmap(root);
-    root->xdg->native.dismissed = 1;
 }
 
 void comp_surface_unmap(struct comp_surface* surface)
@@ -343,19 +347,26 @@ void comp_surface_unmap(struct comp_surface* surface)
     }
     struct bridge_role* role = &surface->xdg->native;
     struct bridge_window* window = role->window;
-    *role = (struct bridge_role){0};
-    if (!window)
+    if (role->dismissed)
     {
-        return;
+        role->window = NULL;
+    }
+    else
+    {
+        *role = (struct bridge_role){0};
     }
     struct bridge_peer* peer = peer_of(surface->server);
     struct comp_surface* other;
     wl_list_for_each(other, &peer->server.surfaces, link)
     {
-        if (other->mapped && other->xdg && other->xdg->parent == surface)
+        if (other->xdg && other->xdg->popup && other->xdg->parent == surface)
         {
             dismiss(other);
         }
+    }
+    if (!window)
+    {
+        return;
     }
     bridge_forget(surface);
     surface->mapped = 0;
@@ -640,6 +651,12 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
                 gui_native_retry(&picture->native, gui_native_slot(&picture->native), now);
                 result = 0;
             }
+        }
+        if (result < 0 && root->xdg->popup && (errno == ENXIO || errno == EINVAL))
+        {
+            dismiss(root);
+            /* Descendants may have been removed from this iteration too. */
+            return 0;
         }
         if (result < 0)
         {

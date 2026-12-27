@@ -41,7 +41,7 @@ static struct ok_window_create created;
 static struct ok_window_action action;
 static struct ok_window_set attributes;
 static struct ok_window_present present;
-static unsigned pressure, reclaimed;
+static unsigned pressure, reclaimed, refuse_popup;
 static unsigned windows, buffers, presents, destroyed, cursor;
 static uint32_t pixels[1024];
 
@@ -133,6 +133,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         case OK_WINDOW_IOC_PRESENT:
             present = *va_arg(ap, struct ok_window_present*);
+            if (refuse_popup && present.window != 1)
+            {
+                va_end(ap);
+                errno = ENXIO;
+                return -1;
+            }
             assert(pread(fd, pixels, 4096, present.buffer * 4096) == 4096);
             ++presents;
             break;
@@ -282,12 +288,37 @@ static void popup_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_CONFIGURE, created.window, 8, 7, 6, 3, 4);
     exchange();
     assert(config == initial);
+    refuse_popup = 1;
+    event(OK_WINDOW_EVENT_FRAME, created.window, 0, 0, 0, 0, 0);
+    frame(surface);
+    wl_surface_commit(surface);
+    exchange();
+    assert(dismissed == 1 && !peer->failed);
+    refuse_popup = 0;
     event(OK_WINDOW_EVENT_DISMISSED, created.window, 0, 0, 0, 0, 0);
     exchange();
     assert(dismissed == 1 && destroyed == 1);
     wl_surface_commit(surface);
     exchange();
     assert(windows == 2);
+    xdg_popup_destroy(popup);
+    xdg_surface_destroy(child);
+    wl_surface_destroy(surface);
+    surface = wl_compositor_create_surface(compositor);
+    child = xdg_wm_base_get_xdg_surface(wm, surface);
+    xdg_surface_add_listener(child, &xdg_listener, NULL);
+    popup = xdg_surface_get_popup(child, xdg, position);
+    xdg_popup_add_listener(popup, &popup_listener, NULL);
+    wl_surface_commit(surface);
+    exchange();
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 9, 7, 6, 3, 4);
+    exchange();
+    unsigned stale = config;
+    event(OK_WINDOW_EVENT_DISMISSED, created.window, 0, 0, 0, 0, 0);
+    xdg_surface_ack_configure(child, stale);
+    wl_surface_commit(surface);
+    exchange();
+    assert(dismissed == 2 && bridge.windows == 1);
     xdg_popup_destroy(popup);
     xdg_surface_destroy(child);
     xdg_positioner_destroy(position);
