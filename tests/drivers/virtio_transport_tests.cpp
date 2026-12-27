@@ -21,6 +21,68 @@ ok::Status setup(Bus& bus, u16 queue, u16 count = 8)
     return bus.setup(queue, count, ring.descriptors, &ring.available, &ring.used);
 }
 
+void configuration()
+{
+    alignas(8) u8 registers[512]{};
+    const auto base = reinterpret_cast<uptr>(registers);
+    std::array<u32, 64> space{};
+    space[1] = 1u << 20;
+    space[0x34 / 4] = 0x40;
+    auto capability = [&](u8 at, u8 next, u8 type, u32 offset, u32 bytes)
+    {
+        space[at / 4] = 9 | (u32{next} << 8) | (20u << 16) | (u32{type} << 24);
+        space[at / 4 + 2] = offset;
+        space[at / 4 + 3] = bytes;
+    };
+    capability(0x40, 0x54, 1, 0, 56);
+    capability(0x54, 0x68, 2, 64, 8);
+    capability(0x68, 0, 3, 72, 1);
+    PciTransport pci;
+    pci.bars_[0] = base;
+    pci.bar_sizes_[0] = sizeof(registers);
+    auto load = [&] { return pci.load_caps([&](u16 offset) { return space.at(offset / 4); }); };
+    std::array<u32, 3> values{};
+    assert(load());
+    assert(!pci.configuration().load(0, values) && !pci.configuration().write8(0, 1));
+    capability(0x68, 0x7c, 3, 72, 1);
+    capability(0x7c, 0, 4, 256, 11);
+    assert(load() && !pci.configuration().load(0, values));
+    capability(0x7c, 0, 4, 256, 12);
+    assert(load());
+    auto config = pci.configuration();
+    assert(config.write8(11, 0xaa) && !config.write8(12, 0xbb));
+    assert(!config.load(1, values) && !config.load(0xfffffffc, values));
+    write<u32>(base + 256, 0x12345678);
+    write<u32>(base + 260, 9);
+    assert(config.load(0, values) && values[0] == 0x12345678 && values[1] == 9 && values[2] == 0xaa000000);
+    capability(0x7c, 0, 4, 504, 12);
+    assert(!load());
+    capability(0x7c, 0, 4, 256, 12);
+    space[0x7c / 4] = 9 | (12u << 16) | (4u << 24);
+    assert(!load());
+
+    MmioTransport mmio;
+    assert(!mmio.configuration().load(0, values));
+    mmio.base_ = base;
+    config = mmio.configuration();
+    assert(config.load(0, values) && values[0] == 0x12345678);
+    assert(config.load(244, values) && !config.load(248, values));
+    assert(!config.write8(256, 1) && !config.write8(~u32{0}, 1));
+
+    u32 generation{}, samples{}, output{};
+    auto sample = [&]
+    {
+        if (!samples)
+        {
+            ++generation;
+        }
+        return ++samples;
+    };
+    assert(read_stable(output, [&] { return generation; }, sample) && output == 2);
+    assert(!read_stable(output, [&] { return ++generation; }, sample));
+    assert(samples == 10 && output == 2);
+}
+
 void queues()
 {
     alignas(8) u8 registers[512]{};
@@ -83,4 +145,5 @@ void queues()
 int main()
 {
     queues();
+    configuration();
 }

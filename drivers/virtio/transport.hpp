@@ -133,6 +133,69 @@ struct alignas(4096) Ring
 inline constexpr u8 status_acknowledge = 1, status_driver = 2, status_driver_ok = 4, status_features_ok = 8,
                     status_failed = 128;
 
+// Publish a multi-field snapshot only when it belongs to one generation.
+template <typename Values, typename Generation, typename Sample>
+bool read_stable(Values& out, Generation generation, Sample sample)
+{
+    for (usize attempt = 0; attempt < 8; ++attempt)
+    {
+        const auto before = generation();
+        const auto values = sample();
+        if (before == generation())
+        {
+            out = values;
+            return true;
+        }
+    }
+    return false;
+}
+
+struct DeviceConfig
+{
+    uptr address{};
+    u32 length{};
+    uptr generation{};
+    bool mmio{};
+
+    [[nodiscard]] bool contains(u32 offset, usize bytes) const
+    {
+        return address && offset <= length && bytes <= length - offset;
+    }
+
+    [[nodiscard]] bool write8(u32 offset, u8 value) const
+    {
+        if (!contains(offset, 1))
+        {
+            return false;
+        }
+        write<u8>(address + offset, value);
+        return true;
+    }
+
+    template <typename T, usize Count>
+    [[nodiscard]] bool load(u32 offset, std::array<T, Count>& out) const
+    {
+        static_assert(Count && (sizeof(T) == 1 || sizeof(T) == 2 || sizeof(T) == 4));
+        if (!contains(offset, Count * sizeof(T)) || (address + offset) % sizeof(T))
+        {
+            return false;
+        }
+        return read_stable(
+            out,
+            [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); },
+            [&]
+            {
+                std::array<T, Count> values{};
+                for (usize i = 0; i < Count; ++i)
+                {
+                    values[i] = read<T>(address + offset + i * sizeof(T));
+                }
+                return values;
+            }
+        );
+    }
+};
+
 inline constexpr usize queue_capacity = 4;
 
 class MmioTransport
@@ -258,16 +321,10 @@ public:
     {
     }
 
-    [[nodiscard]] u8 config8(u32 offset) const
+    [[nodiscard]] DeviceConfig configuration() const
     {
-        return *reinterpret_cast<volatile u8*>(base_ + 0x100 + offset);
-    }
-
-    void config8(u32 offset, u8 value)
-    {
-        barrier();
-        *reinterpret_cast<volatile u8*>(base_ + 0x100 + offset) = value;
-        barrier();
+        // The smallest platform slot is 512 bytes including the registers.
+        return base_ ? DeviceConfig{base_ + 0x100, 0x100, base_ + 0xfc, true} : DeviceConfig{};
     }
 
 private:
@@ -291,6 +348,7 @@ public:
     ok::Status discover(u16 pci_device_id, usize instance)
     {
         queue_notify_ = {};
+        common_ = device_ = 0;
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         static_cast<void>(pci_device_id);
@@ -428,16 +486,9 @@ public:
         config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
     }
 
-    [[nodiscard]] u8 config8(u32 offset) const
+    [[nodiscard]] DeviceConfig configuration() const
     {
-        return *reinterpret_cast<volatile u8*>(device_ + offset);
-    }
-
-    void config8(u32 offset, u8 value)
-    {
-        barrier();
-        *reinterpret_cast<volatile u8*>(device_ + offset) = value;
-        barrier();
+        return {device_, device_length_, common_ + 21, false};
     }
 
 private:
@@ -631,14 +682,22 @@ private:
 
     ok::Status load_caps()
     {
+        return load_caps([this](u16 offset) { return config32(offset); });
+    }
+
+    template <typename Read>
+    ok::Status load_caps(Read word)
+    {
+        auto byte = [&](u16 offset) { return static_cast<u8>(word(offset & 0xfc) >> ((offset & 3) * 8)); };
         common_ = notify_ = isr_ = device_ = 0;
+        device_length_ = 0;
         notify_multiplier_ = notify_length_ = 0;
-        if (!(config32(4) & (1u << 20)))
+        if (!(word(4) & (1u << 20)))
         {
             return ok::Status::unsupported("virtio-pci function lacks capabilities");
         }
         std::array<bool, 64> seen{};
-        u8 cap = config_byte(0x34) & 0xfc;
+        u8 cap = byte(0x34) & 0xfc;
         for (usize guard = 0; cap && guard < 48; ++guard)
         {
             if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
@@ -646,14 +705,18 @@ private:
                 return ok::Status::invalid_argument("invalid virtio-pci capability chain");
             }
             seen[cap / 4] = true;
-            const u8 next = config_byte(cap + 1) & 0xfc;
-            const u8 length = config_byte(cap + 2);
-            if (config_byte(cap) == 9 && length >= 16 && static_cast<u16>(cap) + length <= 0x100)
+            const u8 next = byte(cap + 1) & 0xfc;
+            const u8 length = byte(cap + 2);
+            if (byte(cap) == 9)
             {
-                const auto type = config_byte(cap + 3);
-                const auto bar = config_byte(cap + 4);
-                const auto offset = config32(cap + 8);
-                const auto size = config32(cap + 12);
+                if (length < 16 || static_cast<u16>(cap) + length > 0x100)
+                {
+                    return ok::Status::invalid_argument("truncated virtio-pci capability");
+                }
+                const auto type = byte(cap + 3);
+                const auto bar = byte(cap + 4);
+                const auto offset = word(cap + 8);
+                const auto size = word(cap + 12);
                 if (type >= 1 && type <= 4)
                 {
                     if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
@@ -661,7 +724,7 @@ private:
                         return ok::Status::invalid_argument("virtio-pci capability exceeds its BAR");
                     }
                     const auto address = bars_[bar] + offset;
-                    if (type == 1 && size >= 56)
+                    if (type == 1 && size >= 56 && !(address & 3))
                     {
                         common_ = address;
                     }
@@ -669,7 +732,7 @@ private:
                     {
                         notify_ = address;
                         notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
+                        notify_multiplier_ = word(cap + 16);
                     }
                     if (type == 3 && size >= 1)
                     {
@@ -678,6 +741,7 @@ private:
                     if (type == 4)
                     {
                         device_ = address;
+                        device_length_ = size;
                     }
                 }
             }
@@ -721,7 +785,7 @@ private:
     std::array<u32, 6> bar_sizes_{};
     uptr common_{}, notify_{}, isr_{}, device_{};
     std::array<uptr, queue_capacity> queue_notify_{};
-    u32 notify_multiplier_{}, notify_length_{};
+    u32 notify_multiplier_{}, notify_length_{}, device_length_{};
 };
 
 #if defined(__aarch64__) || defined(__arm__) || defined(__riscv)

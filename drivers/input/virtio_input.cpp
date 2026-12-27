@@ -73,9 +73,12 @@ public:
         // write after it raises a configuration-change notification).
         for (u16 type = 0; type < 4; ++type)
         {
-            transport_.config8(config_subsel, static_cast<u8>(type));
-            transport_.config8(config_select, select_event_bits);
-            if (transport_.config8(config_size))
+            u8 bytes{};
+            if (!select(select_event_bits, static_cast<u8>(type), bytes))
+            {
+                return fail(Status::fault("invalid Virtio input configuration"));
+            }
+            if (bytes)
             {
                 capabilities_ |= 1u << type;
             }
@@ -84,10 +87,16 @@ public:
         {
             for (u16 code = 0; code < max_axes; ++code)
             {
-                read_axis(code);
+                if (!read_axis(code))
+                {
+                    return fail(Status::fault("invalid Virtio input axis configuration"));
+                }
             }
         }
-        transport_.config8(config_select, 0);
+        if (!transport_.configuration().write8(config_select, 0))
+        {
+            return fail(Status::fault("Virtio input configuration unavailable"));
+        }
         ring_.available.flags = vio::little(u16{1}); // Polled: no interrupts.
         for (u16 index = 0; index < queue_size; ++index)
         {
@@ -191,26 +200,38 @@ public:
     }
 
 private:
-    // struct virtio_input_absinfo: min, max, fuzz, flat, res (le32 each). An
-    // axis the device does not have answers size 0 and stays empty.
-    void read_axis(u16 code)
+    bool select(u8 selector, u8 subsel, u8& bytes)
     {
-        transport_.config8(config_subsel, static_cast<u8>(code));
-        transport_.config8(config_select, select_abs_info);
-        if (transport_.config8(config_size) < 20)
+        const auto config = transport_.configuration();
+        std::array<u8, 1> size{};
+        if (!config.write8(config_subsel, subsel) || !config.write8(config_select, selector)
+            || !config.load(config_size, size))
         {
-            return;
+            return false;
         }
-        auto word = [this](u32 index)
+        bytes = size[0];
+        return !bytes || (bytes <= 128 && config.contains(config_data, bytes));
+    }
+
+    // An absent axis answers size zero. A present one has five le32 fields.
+    bool read_axis(u16 code)
+    {
+        u8 bytes{};
+        if (!select(select_abs_info, static_cast<u8>(code), bytes))
         {
-            u32 value = 0;
-            for (u32 byte = 0; byte < 4; ++byte)
-            {
-                value |= u32{transport_.config8(config_data + index * 4 + byte)} << (8 * byte);
-            }
-            return value;
-        };
-        axes_[code] = {static_cast<i32>(word(0)), static_cast<i32>(word(1)), word(4)};
+            return false;
+        }
+        if (!bytes)
+        {
+            return true;
+        }
+        std::array<u32, 5> words{};
+        if (bytes < 20 || !transport_.configuration().load(config_data, words))
+        {
+            return false;
+        }
+        axes_[code] = {static_cast<i32>(words[0]), static_cast<i32>(words[1]), words[4]};
+        return true;
     }
 
     // Once the kernel's interrupt service runs, a used-buffer notification

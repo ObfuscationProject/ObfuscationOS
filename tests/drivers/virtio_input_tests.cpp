@@ -8,7 +8,7 @@
 namespace os::drivers::virtio
 {
 unsigned claimed, published_count, resets[4], kicks;
-bool pinned;
+bool pinned, missing_config;
 
 struct TestTransport
 {
@@ -29,13 +29,14 @@ struct TestTransport
         resetting = !value;
     }
 
-    void config8(u32, u8)
-    {
-    }
+    alignas(4) u8 config[136]{};
+    u8 generation{};
 
-    u8 config8(u32) const
+    DeviceConfig configuration()
     {
-        return 0;
+        return missing_config
+                   ? DeviceConfig{}
+                   : DeviceConfig{reinterpret_cast<uptr>(config), sizeof(config), reinterpret_cast<uptr>(&generation)};
     }
 
     ok::Status setup(u16, u16, void*, void*, void*)
@@ -197,6 +198,13 @@ int main()
     assert(keyboard.poll(records) == 2 && records[0].code == 31 && records[1].code == 14);
     assert(!keyboard.poll(records) && keyboard.losses == 1);
     vio::claimed = vio::kicks = 0;
+
+    vio::missing_config = true;
+    Queue missing{};
+    VirtioInput absent(missing);
+    assert(!absent.initialize(0) && !vio::kicks);
+    vio::missing_config = false;
+    vio::claimed = 0;
 
     NativeModuleContext context{};
     assert(!init(context));
