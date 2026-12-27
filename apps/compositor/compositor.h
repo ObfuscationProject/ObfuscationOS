@@ -291,6 +291,7 @@ struct comp_seat
     struct comp_surface* pointer_focus;
     wl_fixed_t pointer_x, pointer_y;                     /* output coordinates */
     struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
+    struct comp_pressed pressed;
     uint32_t buttons_down;
     int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
     uint32_t last_button_serial;
@@ -593,6 +594,7 @@ const char* comp_token(const char* text, char* out, size_t capacity);
 
 /* seat.c */
 int comp_seat_init(struct comp_server* server);
+void comp_seat_input_lost(struct comp_server* server, unsigned device);
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,

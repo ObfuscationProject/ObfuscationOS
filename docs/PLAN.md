@@ -371,12 +371,15 @@ Behavior and per-profile device coverage: `docs/DRIVER_MODULES.md`. Status:
   loads them, binds the HID class driver to the USB host and attaches their
   devices to seat0; `apps/seatprobe` (lease, dumb buffers, draw, present,
   vblank wait, events by blocking read and poll, mode switch, isolation of a
-  lease-less child, input from every device, lease revocation by the rescue
+  lease-less child, keyboard and relative input, lease revocation by the rescue
   chord); `scripts/test_display_input.py`, which runs seatprobe in a guest
   and checks QMP screendumps, QMP key and mouse input and the revocation.
   Every profile presents through `virtio-gpu` and reads keys from
   `virtio-input`; ramfb on the seven fw_cfg profiles, PS/2 keyboard and mouse
   on the PC and Malta, USB keyboard and mouse on the six PCI profiles.
+- USB root-port hotplug rebinds HID devices on persistent seat nodes. Physical
+  node removal needs a kernel detach interface and generation-aware open
+  files (see [USB input hotplug](DRIVER_MODULES.md#usb-input-hotplug)).
 - SMP: every seat device (display, input, xHCI, USB HID) is acquired by the
   boot glue under the kernel lock, after the Ethernet driver and before the
   code synchronization check; the kernel keeps seat0 under the lock. The

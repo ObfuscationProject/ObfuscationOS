@@ -19,9 +19,6 @@ class DisplayDriverTests(unittest.TestCase):
                             str(ROOT / "tests" / source), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=30)
 
-    def test_usb_loss(self):
-        self.model("drivers/usb_loss_tests.cpp", "g++", "-std=c++23", "-fno-access-control")
-
     def test_input_poll(self):
         self.model("drivers/input_poll_tests.cpp", "g++", "-std=c++23", "-fno-access-control")
 

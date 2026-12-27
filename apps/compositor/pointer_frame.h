@@ -12,9 +12,30 @@
 #ifndef OK_COMPOSITOR_POINTER_FRAME_H
 #define OK_COMPOSITOR_POINTER_FRAME_H
 
+#include "frame_digest.h"
+
 #include <stdint.h>
+#include <string.h>
 
 #define COMP_FRAME_BUTTONS 8
+
+/* Only the first device down and the last one up change the merged seat. */
+struct comp_pressed
+{
+    uint8_t owners[768]; /* one bit per input device, indexed by evdev code */
+};
+
+static inline int comp_pressed_change(struct comp_pressed* pressed, unsigned device, uint32_t code, int32_t value)
+{
+    if (device >= 8 || code >= sizeof(pressed->owners) || value == 2)
+    {
+        return 0;
+    }
+    uint8_t bit = (uint8_t)(1u << device);
+    uint8_t before = pressed->owners[code];
+    pressed->owners[code] = (uint8_t)(value ? before | bit : before & ~bit);
+    return (before == 0) != (pressed->owners[code] == 0);
+}
 
 /* An absolute axis (OK_INPUT_IOC_GET_AXIS); minimum >= maximum: none. */
 struct comp_abs_axis
@@ -24,6 +45,7 @@ struct comp_abs_axis
 
 struct comp_pointer_frame
 {
+    int discard;
     int32_t dx, dy, wheel;
     int has_abs[2];
     int32_t abs[2]; /* output coordinates in 24.8 fixed point */
@@ -35,6 +57,40 @@ struct comp_pointer_frame
         int32_t value;
     } button[COMP_FRAME_BUTTONS];
 };
+
+/* A missing release cannot be reconstructed from the surviving frames. */
+static inline void comp_input_lost(
+    struct comp_pressed* pressed,
+    struct comp_pointer_frame* pending,
+    unsigned device,
+    void (*release)(void*, uint32_t),
+    void* data
+)
+{
+    memset(pending, 0, sizeof(*pending));
+    pending->discard = 1;
+    for (uint32_t code = 0; code < sizeof(pressed->owners); ++code)
+    {
+        if (comp_pressed_change(pressed, device, code, 0))
+        {
+            release(data, code);
+        }
+    }
+}
+
+/* A surviving button may have lost its position earlier in the frame. */
+static inline int comp_frame_accept(struct comp_pointer_frame* frame, uint32_t type, uint32_t code)
+{
+    if (!frame->discard)
+    {
+        return 1;
+    }
+    if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
+    {
+        frame->discard = 0;
+    }
+    return 0;
+}
 
 /* Position `value` on an axis as an output coordinate, 24.8 fixed point: the
  * axis' maximum - minimum + 1 positions cover `extent` pixels, so the first

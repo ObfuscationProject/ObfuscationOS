@@ -13,7 +13,8 @@
  *                              vblank hold | vblank go (presents complete late: on "go") |
  *                              withhold 0|1 (the clipboard, as a session lock does) |
  *                              retire (refuse the next two presents) |
- *                              lose (the next present's vblank never comes)
+ *                              lose (the next present's vblank never comes) |
+ *                              unplug (the tablet is lost: marker, SYN)
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's;
@@ -149,6 +150,11 @@ static void command(struct comp_server* server, const char* text)
     else if (!strcmp(text, "retire"))
     {
         retiring = 2;
+    }
+    else if (!strcmp(text, "unplug"))
+    {
+        comp_seat_input_lost(server, 1);
+        emit_from(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0);
     }
     else if (!strcmp(text, "lose"))
     {

@@ -16,11 +16,15 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v2"};
+inline constexpr std::string_view host_interface{"os.usb.host.v8"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v1"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v8"};
+// A class driver calls the host it is bound to, and the boot glue compares
+// only names: both change their version together.
+static_assert(class_interface.ends_with(host_interface.substr(host_interface.rfind('.'))));
 
+constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 inline constexpr ok::usize max_devices = 4;
 
 enum class Speed : ok::u8
@@ -36,6 +40,7 @@ enum class Speed : ok::u8
 // the first one with an interrupt IN endpoint.
 struct DeviceInfo
 {
+    ok::u64 generation{0};
     ok::u8 port{0};
     Speed speed{Speed::unknown};
     ok::u16 vendor{0}, product{0};
@@ -58,15 +63,33 @@ struct Setup
 class Host
 {
 public:
+    // Only service adds devices. Indices are sparse in [0, max_devices).
+    // would_block while busy. Otherwise returns the last class request's
+    // result (success if idle) and allows one new submission.
+    virtual ok::Status service() = 0;
+    // Includes enumerations still in progress at an input handover.
+    [[nodiscard]] virtual ok::u64 generation() const = 0;
+    // A failed class request can leave a connected port without a live slot.
+    [[nodiscard]] virtual bool connected_port(ok::u8 port) const = 0;
+    // An input reset retired this port's device, which keeps its place until
+    // it is configured again, disconnects or fails.
+    [[nodiscard]] virtual bool returning(ok::u8 port) const = 0;
+    // Only failed setup needs a retry delay. A device with stale input is
+    // reset, which empties its own queue, and set up again.
+    enum class DiscardReason
+    {
+        failed,
+        stale_input
+    };
+    virtual void discard(ok::usize index, DiscardReason reason = DiscardReason::failed) = 0;
     [[nodiscard]] virtual ok::usize device_count() const = 0;
     [[nodiscard]] virtual const DeviceInfo* device(ok::usize index) const = 0;
-    // A control transfer on the device's default endpoint; `data` is the data
-    // stage (direction from request_type bit 7), empty for none.
+    // Both submissions complete through service(). The class driver keeps
+    // the control data span valid until then (bit 7 selects IN).
     virtual ok::Status control(ok::usize index, const Setup& setup, std::span<ok::u8> data) = 0;
     // Configures the selected interrupt IN endpoint and keeps transfers queued.
     virtual ok::Status start_interrupt(ok::usize index) = 0;
-    // Zero when empty. A confirmed disconnect returns no_device once,
-    // discarding queued transfers; the index then stays empty.
+    // The next completed interrupt transfer's bytes (0 when none yet).
     virtual ok::Result<ok::usize> interrupt(ok::usize index, std::span<ok::u8> report) = 0;
 
 protected:
@@ -77,7 +100,7 @@ class ClassDriver
 {
 public:
     // Takes the devices of its class on `host` and publishes their devices.
-    virtual ok::Status bind(Host& host) = 0;
+    virtual ok::Status bind(Host& host, ok::usize available_inputs) = 0;
 
 protected:
     ~ClassDriver() = default;

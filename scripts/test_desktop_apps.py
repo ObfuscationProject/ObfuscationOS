@@ -88,8 +88,12 @@ class Guest:
                                         stderr=subprocess.STDOUT, pass_fds=inherited)
         self.serial = bytearray()
         self.deadline = time.monotonic() + args.timeout
-        self.qmp = Qmp(qmp_path, self.deadline, self.process)
         self.start = 0
+        try:
+            self.qmp = Qmp(qmp_path, self.deadline, self.process)
+        except BaseException:
+            self.stop()  # The caller has no guest to stop yet.
+            raise
 
     def machine(self, args, disk: Path, qmp_path: Path) -> tuple[list[str], tuple[int, ...]]:
         """The QEMU command and the descriptors it inherits."""

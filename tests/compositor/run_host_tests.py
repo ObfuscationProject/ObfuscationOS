@@ -21,7 +21,8 @@ the xkeyboard-config subset, then runs:
   tablet      an absolute device next to the relative mouse: every position
               hits the pixel its value scales to (the marker's pointer and
               the arrow in the dumped frame), a button reported before the
-              position of its frame lands at that position, the wheel, and
+              position of its frame lands at that position, a press that
+              an unplugged tablet leaves is cancelled, the wheel, and
               relative motion continuing from the tablet's position;
   title       (with --fonts, a tools/build_desktop.py fonts output) the title
               in the server-side frame, in the space between its border and its
@@ -334,6 +335,15 @@ def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
         session.until(r"OK_WL_CLIENT button=272 state=1")
         session.send(f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272 0")
         session.until(r"OK_WL_CLIENT button=272 state=0")
+        # The tablet is unplugged with the button down: the client gets the
+        # pointer taken away, never a release, and the next click is whole.
+        press = f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272"
+        session.send(f"{press} 1", "unplug", f"{press} 0", f"{press} 1", f"{press} 0")
+        session.until(r"OK_COMPOSITOR input=loss device=fake-tablet0\n")
+        session.until(r"(?s)(?:OK_WL_CLIENT button=272 state=1.*){3}OK_WL_CLIENT button=272 state=0")
+        seen = re.findall(r"OK_WL_CLIENT (?:pointer=(enter)|button=272 state=([01]))", session.text())
+        if [enter or state for enter, state in seen][-6:] != ["1", "0", "1", "enter", "1", "0"]:
+            raise AssertionError(f"an unplugged tablet's press ended as {seen}")
         session.send("abswheel -1")
         session.until(r"OK_WL_CLIENT axis=0 value=10")
         # The relative mouse goes on from there, then the tablet takes over again.

@@ -285,6 +285,27 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "zip contains"):
             release.verify_package(made, {}, {})
 
+    def test_compressed_bytes_are_not_read_as_text(self):
+        # Seen in two packages of alpha 1: a drive letter in deflated data.
+        chance = b'\xa2\tM:/L"\xc53'
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "package.zip"
+            with zipfile.ZipFile(path, "w") as archive:
+                archive.writestr("one", chance)
+                archive.writestr("two", b"plain" * 100, compress_type=zipfile.ZIP_DEFLATED)
+            with self.assertRaises(SystemExit):
+                release.check_paths(path.name, path.read_bytes())
+            metadata = release.zip_metadata(path)
+            self.assertEqual(len(metadata), path.stat().st_size)
+            release.check_paths(path.name, metadata)
+            for change in ("name", "comment"):
+                with self.subTest(change=change):
+                    with zipfile.ZipFile(path, "w") as archive:
+                        archive.writestr("/home/user/build" if change == "name" else "one", b"text")
+                        archive.comment = b"/home/user/build" if change == "comment" else b""
+                    with self.assertRaises(SystemExit):
+                        release.check_paths(path.name, release.zip_metadata(path))
+
     def test_source_archive_rejects_host_paths_in_repository_exports(self):
         release.check_paths("sources.tar", b"/home/user/work /media/Guest", source=True)
         for path in (f"{self.mapped}/src".encode(), os.fsencode(Path.home() / "src"), os.fsencode(ROOT)):
