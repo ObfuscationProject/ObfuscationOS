@@ -679,8 +679,14 @@ notification write against its BAR capability. Reset invalidates all four
 destinations before the driver waits for status zero. The register model
 in `tests/drivers/virtio_transport_tests.cpp` exercises these checks.
 
-Device configuration is optional at PCI discovery. The device capability
-must fit the BAR, and each access must fit its advertised length. MMIO
+The shared, block, RNG and network transports check PCI capabilities
+before enabling the function. Operational regions must be distinct and
+nonoverlapping. Common registers require four-byte alignment and every
+notification address must be even. Block capacity needs at least eight
+bytes aligned for two 32-bit reads. Network MAC bytes need no alignment.
+
+Display devices can omit the PCI device configuration. Each capability
+must fit its BAR and each access must fit the advertised length. MMIO
 exposes the 256 bytes common to the Arm and RISC-V apertures. Reads of
 arrays of 8-, 16- or 32-bit fields require natural alignment and return
 host-order values. A change to the PCI byte or MMIO word generation retries

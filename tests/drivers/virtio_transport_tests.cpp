@@ -45,6 +45,37 @@ void configuration()
     assert(load());
     assert(!pci.configuration().load(0, values) && !pci.configuration().write8(0, 1));
     capability(0x68, 0x7c, 3, 72, 1);
+    capability(0x7c, 0, 4, 20, 12);
+    assert(!load());
+    capability(0x7c, 0, 4, 64, 4);
+    assert(!load());
+    capability(0x7c, 0, 4, 72, 4);
+    assert(!load());
+    capability(0x7c, 0, 4, 73, 4);
+    assert(load());
+    capability(0x54, 0x68, 2, 54, 2);
+    assert(!load());
+    capability(0x54, 0x68, 2, 65, 2);
+    assert(!load());
+    capability(0x54, 0x68, 2, 64, 8);
+    space[0x54 / 4 + 4] = 1;
+    assert(!load());
+    space[0x54 / 4 + 4] = 2;
+    capability(0x40, 0x54, 1, 1, 56);
+    assert(!load());
+    capability(0x40, 0x54, 1, 0, 56);
+    auto capacity = [&]
+    {
+        PciCapabilities caps;
+        assert(caps.load([&](u16 offset) { return space.at(offset / 4); }, pci.bars_, pci.bar_sizes_));
+        return caps.has_capacity();
+    };
+    capability(0x7c, 0, 4, 256, 7);
+    assert(!capacity());
+    capability(0x7c, 0, 4, 257, 8);
+    assert(!capacity());
+    capability(0x7c, 0, 4, 256, 8);
+    assert(capacity());
     capability(0x7c, 0, 4, 256, 11);
     assert(load() && !pci.configuration().load(0, values));
     capability(0x7c, 0, 4, 256, 12);

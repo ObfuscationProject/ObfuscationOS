@@ -351,7 +351,7 @@ public:
         }
         write<u16>(common_ + 24, queue_size);
         const u64 offset = u64{read<u16>(common_ + 30)} * notify_multiplier_;
-        if (offset + 2 > notify_length_)
+        if (((notify_ + offset) & 1) || offset > notify_length_ || 2 > notify_length_ - offset)
         {
             return Status::invalid_argument("Virtio notification is outside its PCI capability");
         }
@@ -525,53 +525,21 @@ private:
 
     Status load_caps()
     {
-        if (!(config32(4) & (1u << 20)))
+        virtio::PciCapabilities caps;
+        if (auto status = caps.load([this](u16 offset) { return config32(offset); }, bars_, bar_sizes_); !status)
         {
-            return Status::unsupported("Virtio PCI device lacks modern capabilities");
+            return status;
         }
-        u8 cap = config8(0x34) & 0xfc;
-        for (usize guard = 0; cap && guard < 48; ++guard)
+        if (!caps.has_capacity())
         {
-            if (cap < 0x40 || cap > 0xec)
-            {
-                return Status::invalid_argument("invalid Virtio PCI capability chain");
-            }
-            const u8 length = config8(cap + 2);
-            if (config8(cap) == 9 && length >= 16)
-            {
-                const auto type = config8(cap + 3);
-                const auto bar = config8(cap + 4);
-                const auto offset = config32(cap + 8);
-                const auto size = config32(cap + 12);
-                if (bar < 6 && bars_[bar] && offset <= bar_sizes_[bar] && size <= bar_sizes_[bar] - offset)
-                {
-                    const auto address = bars_[bar] + offset;
-                    if (type == 1 && size >= 56)
-                    {
-                        common_ = address;
-                    }
-                    if (type == 2 && size >= 2 && length >= 20)
-                    {
-                        notify_ = address;
-                        notify_length_ = size;
-                        notify_multiplier_ = config32(cap + 16);
-                    }
-                    if (type == 3 && size >= 1)
-                    {
-                        isr_ = address;
-                    }
-                    if (type == 4 && size >= 8)
-                    {
-                        device_ = address;
-                    }
-                }
-            }
-            cap = config8(cap + 1) & 0xfc;
+            return Status::unsupported("incomplete virtio-pci block capabilities");
         }
-        if (cap || !common_ || !notify_ || !device_)
-        {
-            return Status::unsupported("incomplete Virtio PCI block capabilities");
-        }
+        common_ = caps.common;
+        notify_ = caps.notify;
+        notify_length_ = caps.notify_length;
+        notify_multiplier_ = caps.multiplier;
+        isr_ = caps.isr;
+        device_ = caps.device;
         return Status::success();
     }
 
