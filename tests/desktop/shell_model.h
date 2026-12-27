@@ -75,3 +75,14 @@ struct ok_window_event_v2
     uint64_t field;
 };
 #endif
+
+#ifndef OK_WINDOW_IOC_REPOSITION
+#define OK_WINDOW_IOC_REPOSITION 87
+
+struct ok_window_reposition
+{
+    uint32_t size, window;
+    int32_t x, y;
+    uint32_t width, height;
+};
+#endif

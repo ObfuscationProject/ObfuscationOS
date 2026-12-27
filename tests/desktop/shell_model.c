@@ -12,7 +12,7 @@
 static gui_shell* shell;
 static gui_layer* overlay;
 static int channel[2], queries, created, removed, listed, focused, closed, clicked;
-static unsigned tasks;
+static unsigned tasks, moves;
 
 static void send_event(unsigned type, unsigned window, unsigned serial, int a, int b)
 {
@@ -106,6 +106,13 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             errno = ENXIO;
             return -1;
         }
+        case OK_WINDOW_IOC_REPOSITION:
+        {
+            struct ok_window_reposition* r = va_arg(ap, struct ok_window_reposition*);
+            assert(r->window == 17 && r->x == 61);
+            ++moves;
+            break;
+        }
         case OK_WINDOW_IOC_DESTROY_WINDOW:
             break;
         default:
@@ -153,6 +160,13 @@ static void button(void* user, int x, int y, uint32_t code, int pressed)
 
 int main(void)
 {
+    gui_ui ui = {.menu_open = 0};
+    ui.widgets[0].x = 61;
+    gui_window popup = {.client.window = 17, .popup_x = 13};
+    gui_window parent = {.menu = &popup, .handlers.widgets = &ui};
+    native_menu(&parent);
+    native_menu(&parent);
+    assert(moves == 1 && popup.popup_x == 13);
     setenv("OK_DESKTOP", "7", 1);
     gui_shell_handlers events = {.toplevel = task, .toplevel_removed = gone};
     shell = gui_shell_open(&events, NULL);

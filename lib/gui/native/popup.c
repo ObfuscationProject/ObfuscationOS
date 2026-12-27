@@ -22,11 +22,16 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
         .width = rect.width,
         .height = rect.height
     };
+#ifdef OK_WINDOW_CREATE_GRABBED
+    create.flags = OK_WINDOW_CREATE_GRABBED;
+    create.serial = parent->press;
+#endif
     if (native_request(parent, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
     {
         free(popup);
         return NULL;
     }
+    popup->requested = rect;
     popup->parent = parent;
     popup->fd = parent->fd;
     popup->client.window = create.window;
@@ -121,10 +126,41 @@ void native_menu(gui_window* window)
     {
         return;
     }
+    gui_widget* menu = &ui->widgets[ui->menu_open];
+    gui_rect area = {menu->x, menu->y, menu->width + OK_THEME_SHADOW_BUTTON, menu->height + OK_THEME_SHADOW_BUTTON};
+#ifdef OK_WINDOW_IOC_REPOSITION
+    if (window->menu && !window->menu->dismiss_pending)
+    {
+        gui_window* popup = window->menu;
+        gui_rect old = popup->requested;
+        if (old.x != area.x || old.y != area.y || old.width != area.width || old.height != area.height)
+        {
+            struct ok_window_reposition move = {
+                .size = sizeof(move),
+                .window = popup->client.window,
+                .x = area.x,
+                .y = area.y,
+                .width = area.width,
+                .height = area.height
+            };
+            if (native_request(popup, OK_WINDOW_IOC_REPOSITION, &move) == 0)
+            {
+                popup->requested = area;
+            }
+            else if (errno != ENXIO)
+            {
+                popup->closing = 1;
+                window->menu = NULL;
+                ui->menu_popup = 0;
+                window->inline_menu = 1;
+                gui_window_redraw(window);
+                return;
+            }
+        }
+    }
+#endif
     if (!window->menu)
     {
-        gui_widget* menu = &ui->widgets[ui->menu_open];
-        gui_rect area = {menu->x, menu->y, menu->width + OK_THEME_SHADOW_BUTTON, menu->height + OK_THEME_SHADOW_BUTTON};
         const gui_window_handlers handlers = {.draw = draw_menu, .pointer_button = menu_button};
         window->menu = native_popup(window, area, &handlers, window);
         if (!window->menu)

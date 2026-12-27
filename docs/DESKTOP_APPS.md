@@ -458,9 +458,12 @@ Its popups use that connection and its poll loop.
   button hits. The native application build sets `OK_GUI_SERVER_FRAME` so content starts at
   y = 0 and the client skips its own title drawing and hit tests. Editor,
   Files and Logs send the display name with the current filename, directory
-  or source when the title changes. Until the desktop can restore windows,
-  a client clears the minimized bit on configure and preserves maximization.
-  The draw callback gets the configured size and mapped XRGB8888 stride.
+  or source when the title changes. Only ABI 102 clears minimization
+  on configure. Shell-capable builds use task activation for restore.
+  Program windows budget two pictures of at most 786,432 pixels each.
+  Larger startup requests fail with `E2BIG`. Resizes fit that budget
+  while respecting the initial minimum. The draw callback gets the
+  resulting dimensions and mapped XRGB8888 stride.
   The six application windows set minimum dimensions for their initial
   layouts. Larger canvases show extra background. There is no terminal reflow.
   The terminal uses the text cursor and widgets select text, hand or arrow
@@ -474,11 +477,15 @@ Its popups use that connection and its poll loop.
   and retry after 25 ms, doubling to 1 s. A new size resets that delay.
   A failed mapping releases its buffer. If a suitable buffer comes back
   during the delay, the next attempt can reuse it even at quota.
+  Released obsolete sizes are retired even when there is no damage.
   Input, watched descriptors and timers keep running while drawing waits.
 - The editor's File menu uses a parent-relative popup. Its keys still go
-  to the editor. The press that dismissed the popup on its own button
-  cannot reopen it. When the service refuses a popup slot, the editor
-  draws the menu inline until it closes. Shell popups and their limits are described
+  to the editor. The extended interface grabs with the opening press and
+  repositions when the anchor moves. Popup configures carry position
+  separately from toplevel state. A stale present waits for the newer
+  size. Earlier queued keys keep their target through dismissal. The
+  parent consumes the matching outside press wherever it lands.
+  Refusal of a popup slot or first buffer selects the inline menu. Shell popups and their limits are described
   in [Desktop shell](DESKTOP_SHELL.md#native-windows).
 - The US keymap and repeat code handle direct text entry. Focus loss and
   `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate
@@ -486,8 +493,8 @@ Its popups use that connection and its poll loop.
   release inside supplies the last drag position even after coalesced
   motion. An outside release cancels even if the leave has not arrived.
   The manager alone receives `LOCKED`. The service requires a fresh press
-  for copy and checks focus for paste. Only the latest unanswered paste
-  gets a callback. A failed cut retains its selection. The limit is 1 MiB.
+  for copy and checks focus for paste. Paste completes before later key, button
+  or wheel input. Close waits for the queued input and paste to drain. A failed cut retains its selection. The limit is 1 MiB.
   An ended desktop, hangup or lost toplevel ends dispatch with an error.
   A compositor restart alone leaves the connection open.
 - [Native text input](NATIVE_IME.md) handles the editor, terminal, Files
