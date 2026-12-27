@@ -94,7 +94,7 @@ GREETER_MAIN = ROOT / "apps/gui/greeter/main.c"
 SHELL_CORE = [ROOT / "apps/gui/desktop" / name for name in ("entries.c", "panel.c", "popups.c")]
 SHELL_MAIN = [ROOT / "apps/gui/desktop" / name for name in ("main.c", "programs.c")]
 # The input method (docs/DESKTOP_APPS.md).
-IME_CORE = [ROOT / "apps/gui/ime" / name for name in ("dict.c", "learn.c", "engine.c", "panel.c")]
+IME_CORE = [ROOT / "apps/gui/ime" / name for name in ("dict.c", "learn.c", "engine.c", "panel.c", "store.c")]
 IME_MAIN = ROOT / "apps/gui/ime/main.c"
 PINYIN = [ROOT / "tools/desktop" / name for name in ("pinyin_dict.py", "pinyin_readings.txt", "pinyin_phrases.txt")]
 # Launcher entries, staged as share/applications.
@@ -106,7 +106,7 @@ HEADERS = [ROOT / "lib/gui/gui.h", ROOT / "lib/gui/filejob.h", ROOT / "lib/gui/c
            ROOT / "lib/gui/shell.h", ROOT / "lib/gui/wayland.h", ROOT / "apps/gui/session/client.h",
            ROOT / "apps/gui/greeter/greeter.h", ROOT / "apps/gui/desktop/desktop.h",
            ROOT / "apps/gui/desktop/programs.h",
-           *[ROOT / "apps/gui/ime" / name for name in ("dict.h", "learn.h", "engine.h", "panel.h")]]
+           *[ROOT / "apps/gui/ime" / name for name in ("dict.h", "learn.h", "engine.h", "panel.h", "store.h")]]
 CXX_SHIM = ROOT / "tools/desktop/cxx"
 # libgcc helpers the profile's libgcc cannot supply (tools/desktop/runtime).
 RUNTIME = {"mips64": [ROOT / "tools/desktop/runtime/popcount.c"]}
