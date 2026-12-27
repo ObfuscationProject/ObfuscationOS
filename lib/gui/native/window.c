@@ -40,7 +40,7 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         return protocol_error();
     }
     /* Two 3 MiB pictures leave room for tables and menus at 64 MiB. */
-    if (!window->parent && width * height > 1024 * 768)
+    if ((!window->parent || window->parent->shell) && width * height > 1024 * 768)
     {
         width = width > 1024 ? 1024 : width;
         height = height > 768 ? 768 : height;

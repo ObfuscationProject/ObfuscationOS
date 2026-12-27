@@ -196,6 +196,12 @@ int main(void)
     handlers.focus = focus;
     overlay = gui_layer_open(shell, &options, &handlers, NULL);
     assert(overlay);
+    gui_window connection = {.fd = channel[1], .shell = shell};
+    gui_window layer = {.parent = &connection, .client.window = 7};
+    connection.popups = &layer;
+    send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
+    assert(native_read_events(&connection) == 1);
+    assert(layer.client.width == 1024 && layer.client.height == 768);
     send_event(OK_WINDOW_EVENT_LIST_CHANGED, 0, 0, 0, 0);
     send_event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0);
     send_event(OK_WINDOW_EVENT_CONFIGURE, 1, 1, 800, 34);

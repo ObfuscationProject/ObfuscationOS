@@ -15,7 +15,10 @@ SDK selects one shell connection for each, with shared watches and timer.
 The client subscribes to output changes and waits for a nonzero extent
 before laying out the first form. Each surface waits for its own configure.
 
-The background spans the output. The top panel reserves 34 pixels after
+The background anchors to all four edges. Background and lock pictures
+share the program size ceiling. Above 786,432 pixels the client draws
+a bounded area, so full output coverage needs a suitable manager mode.
+The greeter still requires a separate isolated desktop. The top panel reserves 34 pixels after
 its first accepted picture. Updating the clock repaints only the panel.
 Menus and confirmations use exclusive overlays. Notices leave focus alone.
 An outside press closes the overlay and its serial prevents reopening it
