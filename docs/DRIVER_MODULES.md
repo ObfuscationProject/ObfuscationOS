@@ -17,8 +17,8 @@ into `distro_image` or the fixture images.
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v2` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v1`; `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v3` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v2`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -150,15 +150,16 @@ field fails the run.
 ## Display and input (WT2.6)
 
 After the three Virtio drivers, `preload_driver_modules` loads `virtio-gpu`,
-`ramfb`, `virtio-input`, `ps2`, `xhci` and `usb-hid` (a failure is reported
-`state=failed` but does not stop the boot), binds the HID class driver to the
-xHCI host (`OK_USB host=xhci0 devices=N hid=bound`), and attaches
-`virtio-gpu0`, `ramfb0`, `virtio-input0` to `virtio-input3`, `ps2-keyboard0`,
-`ps2-mouse0`, `usb-keyboard0`, `usb-mouse0` and `usb-tablet0` to the kernel's
-seat0 in that order (seat0 holds eight input devices; a ninth is refused and
-reported), printing `OK_SEAT_DEVICE name=<device> node=<node>`. The attach order
-numbers `/dev/displayN` and `/dev/input/eventN`. User space reaches the
-devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
+`ramfb`, `virtio-input`, `ps2`, `xhci` and `usb-hid`. A load failure reports
+`state=failed` and boot continues. It attaches `virtio-gpu0`, `ramfb0`,
+`virtio-input0` to `virtio-input3`, `ps2-keyboard0` and `ps2-mouse0` in that
+order, then binds HID to xHCI (`OK_USB host=xhci0 devices=N hid=bound`).
+N counts configured USB devices at boot. Within seat0's eight input slots,
+HID publishes nodes for connected kinds first and reserves spare nodes for
+hotplug. The glue attaches published USB nodes in keyboard, mouse, tablet
+order. Each attachment prints `OK_SEAT_DEVICE name=<device> node=<node>`.
+The attach order numbers `/dev/displayN` and `/dev/input/eventN`. User space
+reaches the devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
 kernel `docs/modules/display-input.md`): seat lease, dumb buffers, modes,
 present, vblank, poll and blocking reads, input events, the rescue chord.
 `apps/seatprobe` is the minimal client.
@@ -216,16 +217,87 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v2` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v3` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device
   that is neither but whose report descriptor describes a pointer with
-  absolute X and Y (`usb-tablet`) is `usb-tablet0`: `drivers/usb/hid_report.hpp`
+  absolute X and Y (`usb-tablet`) uses `usb-tablet0`. `drivers/usb/hid_report.hpp`
   parses the descriptor (field offsets, sizes, logical ranges, buttons,
   wheel) and refuses what it cannot represent; its hosted model test is
   `tests/drivers/hid_report_tests.cpp` (`tests/tools/test_hid_report.py`).
+
+### USB input hotplug
+
+Polling any USB input node services the shared xHCI host, including when
+all its ports were empty at boot. Seat0 polls on lease acquisition, during
+service while a lease is held and on reads. With no lease, changes wait for
+the next poll. The host drains Port Status Change events even during command
+and control waits and scans PORTSC outside the event loop. A periodic scan
+(10 ms while polled) covers missed notifications. A latched connection
+change retires the old attachment even if the port already reads connected.
+
+The host supports four configured root devices, one interrupt IN endpoint
+per device and no downstream hubs. Its indices are sparse. Each successful
+enumeration gets a new generation. On removal or failed setup the host stops
+reposting transfers, drops buffered reports and issues Disable Slot. The
+completion on the single event ring fences outstanding transfers before the
+host clears the context pointer and reuses the slot, address and DMA memory.
+A failed disable keeps the storage reserved for retry. A timed-out command
+blocks new commands until its completion arrives. A controller that never
+completes it needs recovery outside this driver.
+
+HID serves the first keyboard, mouse and absolute pointer, one of each.
+Another device of the same kind can take over. Each published logical node
+keeps its name, capabilities and seat reference until shutdown. A replacement
+uses its own kind's node, including when it uses another port. Kinds without
+a reserved seat slot cannot be added later. On detach the driver drops
+undelivered records and releases keys and buttons already sent to seat0,
+followed by SYN_REPORT. Already queued seat events remain readable. An open
+descriptor stays valid and can read a replacement of the same kind. An empty
+node behaves like an idle input device. Tablet axes retain their boot ranges
+(0..32767 if initially absent), with new reports scaled to those ranges
+because the compositor caches them at open. The keyboard and relative motion
+probe skips absolute devices. The tablet guest test exercises absolute input.
+
+`xmake -b usb-hotplug-test` or `tests/tools/test_usb_hotplug.py` with
+`OK_TEST_KERNEL_SDK` runs the hosted MMIO, ring and seat model. It checks
+transfer cancellation, connection changes during setup, rapid replacement,
+sparse slot reuse, delayed and failed commands, an ongoing seat lease and
+1,024 cycles beside a live mouse. It does not exercise guest file descriptors.
+
+#### Kernel contract needed for physical node removal
+
+The current SDK has `display::attach_module_input(name)` and
+`Seat::add_input` only. The reference in kernel `src/core/display_attach.cpp`
+makes `native_module_withdraw_device` return busy. Kernel
+`src/user/runtime/display.cpp` keys waits by node kind and index. Reusing
+that index alone could redirect an old open file to an unrelated device.
+
+For physical nodes the paired kernel SDK would need the following operations
+under the kernel lock, with names below proposed for the new API.
+
+- Export `Result<InputHandle> attach_module_input_live(std::string_view name)`
+  and `Status detach_module_input(InputHandle)` to modules. The handle is
+  `{u32 index, u64 generation}`. Attach takes a counted reference, activates
+  under a current lease, and makes the node discoverable. Roll back on error.
+  Detach rejects a stale handle, prevents new opens and polls of the device,
+  deactivates it, clears its queue and rescue modifiers, and releases the
+  counted reference once driver calls have quiesced. The publisher can then
+  withdraw the object and reuse its name.
+- Capture the handle at open and retain it across dup and fork. Wake blocked
+  reads and poll/select waiters on detach even after the slot becomes empty.
+  Old files return ENODEV on read and ioctl and POLLHUP | POLLERR on poll,
+  including after reuse. Closing an old file must never affect a new holder.
+- Provide a registered host service callback independent of input nodes and
+  leases, e.g. `register_input_service(context, callback, cookie)` with a
+  matching synchronous unregister and a module pin. Run it before seat drain
+  so removal cannot invalidate an active poll. Expose a pollable seat
+  topology generation and per-node generation for clients to rescan, release
+  held state, reopen and refresh capabilities.
+
+### Guest coverage
 
 Device coverage per profile in QEMU (`scripts/test_display_input.py` adds a
 `virtio-gpu`, a seat keyboard bound to the GPU console and, on the PCI

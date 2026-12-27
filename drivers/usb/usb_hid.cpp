@@ -1,14 +1,7 @@
-// Native module "usb-hid": the USB HID boot keyboard, boot mouse and absolute
-// pointer class driver. It publishes "usb-hid" (os.usb.class-driver.v1, drivers/usb/usb.hpp);
-// the boot glue binds it to the xhci module's host. On bind it switches each
-// boot keyboard and mouse interface to the boot protocol, starts its
-// interrupt IN transfers and publishes "usb-keyboard0" and "usb-mouse0" with
-// the kernel's input interface. Reports become evdev events: keyboard usages
-// through the HID usage table (press/release by comparing reports), mouse
-// reports as REL_X, REL_Y, REL_WHEEL and the three buttons. A non-boot HID
-// interface whose report descriptor (hid_report.hpp) describes absolute X and
-// Y (QEMU's usb-tablet) becomes "usb-tablet0": ABS_X and ABS_Y with the
-// descriptor's logical ranges, REL_WHEEL and up to five buttons.
+// Native module "usb-hid". The boot glue binds os.usb.class-driver.v2 to
+// the xHCI host. Seat nodes persist so polling can find the next device
+// even when the last one is gone. Each attachment selects boot protocol
+// for keyboards and mice or reads the absolute pointer report layout.
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
@@ -57,21 +50,51 @@ enum class Kind : u8
     tablet
 };
 
+void service_host();
+
 class HidDevice final : public display::InputDevice
 {
 public:
-    void attach(usb::Host& host, usize index, Kind kind, const usb::hid::PointerReport& layout)
+    void attach(usb::Host& host, usize index, const usb::hid::PointerReport& layout)
     {
         host_ = &host;
         index_ = index;
-        kind_ = kind;
+        generation_ = host.device(index)->generation;
         layout_ = layout;
+    }
+
+    bool attached() const
+    {
+        return host_ != nullptr;
+    }
+
+    void check_connection()
+    {
+        if (host_)
+        {
+            const auto* info = host_->device(index_);
+            if (!info || info->generation != generation_)
+            {
+                detach();
+            }
+        }
+    }
+
+    void prepare(Kind kind)
+    {
+        kind_ = kind;
+        // Readers cache the range when opening a node.
+        if (attached() && kind == Kind::tablet)
+        {
+            axes_[0] = {layout_.x.minimum, layout_.x.maximum, 0};
+            axes_[1] = {layout_.y.minimum, layout_.y.maximum, 0};
+        }
     }
 
     u32 capabilities() const override
     {
         u32 types = (1u << OK_INPUT_TYPE_SYN) | (1u << OK_INPUT_TYPE_KEY);
-        if (kind_ == Kind::mouse || (kind_ == Kind::tablet && layout_.wheel.bits))
+        if (kind_ != Kind::keyboard)
         {
             types |= 1u << OK_INPUT_TYPE_REL;
         }
@@ -88,22 +111,24 @@ public:
         {
             return Status::not_found("the USB HID device has no such absolute axis");
         }
-        const auto& field = code == OK_INPUT_ABS_X ? layout_.x : layout_.y;
-        return display::InputAxis{field.minimum, field.maximum, 0};
+        return axes_[code];
     }
 
     usize poll(std::span<display::InputRecord> out) override
     {
-        if (!host_)
-        {
-            return 0;
-        }
-        // Pull every completed report, then hand out as many records as fit.
+        service_host();
+        // Leave room for eight modifier changes, six releases, six presses and SYN.
+        constexpr usize max_records = 8 + 6 + 6 + 1;
         u8 report[64];
-        for (usize guard = 0; guard < 16; ++guard)
+        for (usize guard = 0; host_ && guard < 16 && queue_.count + max_records <= Queue::capacity; ++guard)
         {
             auto got = host_->interrupt(index_, report);
-            if (!got || !got.value())
+            if (!got)
+            {
+                detach();
+                break;
+            }
+            if (!got.value())
             {
                 break;
             }
@@ -123,7 +148,13 @@ public:
         usize moved = 0;
         while (moved < out.size() && queue_.count)
         {
-            out[moved++] = queue_.records[queue_.head];
+            const auto record = queue_.records[queue_.head];
+            out[moved++] = record;
+            pending_sync_ = record.type != OK_INPUT_TYPE_SYN;
+            if (record.type == OK_INPUT_TYPE_KEY)
+            {
+                down_[record.code] = record.value != 0;
+            }
             queue_.head = (queue_.head + 1) % Queue::capacity;
             --queue_.count;
         }
@@ -131,6 +162,32 @@ public:
     }
 
 private:
+    void detach()
+    {
+        host_ = nullptr;
+        queue_.head = queue_.count = 0;
+        // Only release presses already handed to the seat. A second detach
+        // can interrupt a partially drained batch of releases.
+        for (u16 code = 0; code < std::size(down_); ++code)
+        {
+            if (down_[code])
+            {
+                key(code, false);
+            }
+        }
+        if (queue_.count || pending_sync_)
+        {
+            queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
+        }
+        modifiers_ = buttons_ = 0;
+        for (auto& usage : keys_)
+        {
+            usage = 0;
+        }
+        positioned_ = false;
+        layout_ = {};
+    }
+
     void key(u16 code, bool pressed)
     {
         queue_.push({OK_INPUT_TYPE_KEY, code, pressed ? 1 : 0});
@@ -228,6 +285,18 @@ private:
         queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
     }
 
+    static i32 scale(i32 value, const usb::hid::Field& field, display::InputAxis axis)
+    {
+        if (field.minimum == axis.minimum && field.maximum == axis.maximum)
+        {
+            return value;
+        }
+        const u64 width = i64{field.maximum} - field.minimum;
+        const u64 offset = i64{value} - field.minimum;
+        const u64 range = i64{axis.maximum} - axis.minimum;
+        return static_cast<i32>(axis.minimum + static_cast<i64>((offset * range + width / 2) / width));
+    }
+
     void tablet_report(std::span<const u8> report)
     {
         if (layout_.id)
@@ -242,12 +311,14 @@ private:
         i32 value = 0;
         if (usb::hid::read_field(report, layout_.x, value) && (!positioned_ || value != x_))
         {
-            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, x_ = value});
+            x_ = value;
+            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, scale(value, layout_.x, axes_[0])});
             changed = true;
         }
         if (usb::hid::read_field(report, layout_.y, value) && (!positioned_ || value != y_))
         {
-            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, y_ = value});
+            y_ = value;
+            queue_.push({OK_INPUT_TYPE_ABS, OK_INPUT_ABS_Y, scale(value, layout_.y, axes_[1])});
             changed = true;
         }
         positioned_ = positioned_ || changed;
@@ -281,6 +352,10 @@ private:
 
     usb::Host* host_{nullptr};
     usize index_{0};
+    u64 generation_{0};
+    bool pending_sync_{false};
+    bool down_[OK_INPUT_BTN_LEFT + usb::hid::max_buttons]{};
+    display::InputAxis axes_[2]{{0, 32767, 0}, {0, 32767, 0}};
     Kind kind_{Kind::keyboard};
     usb::hid::PointerReport layout_{};
     i32 x_{0}, y_{0};
@@ -290,23 +365,76 @@ private:
     Queue queue_{};
 };
 
-constexpr usize kinds = 3;
+constexpr usize kinds = std::size(usb::input_devices);
 HidDevice devices[kinds]; // Indexed by Kind: the first device of each.
-constexpr std::string_view device_names[kinds]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 
 class Hid final : public usb::ClassDriver
 {
 public:
-    Status bind(usb::Host& host) override
+    Status bind(usb::Host& host, usize available_inputs) override
     {
-        if (bound_)
+        if (host_)
         {
             return Status::busy("usb-hid is already bound");
         }
-        bound_ = true;
-        for (usize index = 0; index < host.device_count(); ++index)
+        host_ = &host;
+        discover(available_inputs);
+        // Reserve spare nodes only after the devices present at boot.
+        for (bool attached : {true, false})
         {
-            const auto* info = host.device(index);
+            for (usize slot = 0; slot < kinds && available_inputs; ++slot)
+            {
+                auto& device = devices[slot];
+                if (device.attached() != attached)
+                {
+                    continue;
+                }
+                device.prepare(static_cast<Kind>(slot));
+                if (auto status = native_module_publish_device(
+                        *context_,
+                        ModuleDeviceClass::input,
+                        usb::input_devices[slot],
+                        display::input_interface,
+                        static_cast<display::InputDevice*>(&device)
+                    );
+                    !status)
+                {
+                    return status;
+                }
+                published_[slot] = true;
+                --available_inputs;
+            }
+        }
+        return Status::success();
+    }
+
+    void service()
+    {
+        host_->service();
+        for (usize index = 0; index < usb::max_devices; ++index)
+        {
+            const auto* info = host_->device(index);
+            if (seen_[index] != (info ? info->generation : 0))
+            {
+                discover();
+                break;
+            }
+        }
+    }
+
+    NativeModuleContext* context_{nullptr};
+
+private:
+    void discover(usize boot_slots = 0)
+    {
+        for (auto& device : devices)
+        {
+            device.check_connection();
+        }
+        for (usize index = 0; index < usb::max_devices; ++index)
+        {
+            const auto* info = host_->device(index);
+            seen_[index] = info ? info->generation : 0;
             if (!info || info->interface_class != 3 || !info->endpoint)
             {
                 continue;
@@ -321,7 +449,10 @@ public:
             {
                 kind = Kind::mouse;
             }
-            else if (info->interface_subclass != 1 && absolute_pointer(host, index, *info, layout))
+            else if (
+                info->interface_subclass != 1 && !devices[static_cast<usize>(Kind::tablet)].attached()
+                && absolute_pointer(*host_, index, *info, layout)
+            )
             {
                 kind = Kind::tablet;
             }
@@ -330,48 +461,34 @@ public:
                 continue;
             }
             const auto slot = static_cast<usize>(kind);
-            if (have_[slot])
+            auto& device = devices[slot];
+            if (device.attached() || (!published_[slot] && !boot_slots))
             {
                 continue;
             }
-            std::span<u8> none{};
-            // SET_PROTOCOL(boot) for boot interfaces; SET_IDLE(0), reports only on
-            // a change, for everything but the mouse.
-            if (kind != Kind::tablet)
+            // SET_PROTOCOL(boot), then optional SET_IDLE(0) for non-mice.
+            if (kind != Kind::tablet && !host_->control(index, {0x21, 0x0b, 0, info->interface_number}, {}))
             {
-                if (auto status = host.control(index, {0x21, 0x0b, 0, info->interface_number}, none); !status)
-                {
-                    return status;
-                }
+                host_->discard(index);
+                continue;
             }
             if (kind != Kind::mouse)
             {
-                static_cast<void>(host.control(index, {0x21, 0x0a, 0, info->interface_number}, none));
+                static_cast<void>(host_->control(index, {0x21, 0x0a, 0, info->interface_number}, {}));
             }
-            if (auto status = host.start_interrupt(index); !status)
+            if (!host_->start_interrupt(index))
             {
-                return status;
+                host_->discard(index);
+                continue;
             }
-            devices[slot].attach(host, index, kind, layout);
-            if (auto status = native_module_publish_device(
-                    *context_,
-                    ModuleDeviceClass::input,
-                    device_names[slot],
-                    display::input_interface,
-                    static_cast<display::InputDevice*>(&devices[slot])
-                );
-                !status)
+            device.attach(*host_, index, layout);
+            if (boot_slots)
             {
-                return status;
+                --boot_slots;
             }
-            have_[slot] = true;
         }
-        return Status::success();
     }
 
-    NativeModuleContext* context_{nullptr};
-
-private:
     // Reads the interface's report descriptor. A device that refuses it or
     // describes no absolute pointer is left alone.
     static bool absolute_pointer(
@@ -394,11 +511,18 @@ private:
         return usb::hid::parse_pointer(descriptor, layout);
     }
 
-    bool bound_{false};
-    bool have_[kinds]{};
+    usb::Host* host_{nullptr};
+    u64 seen_[usb::max_devices]{};
+    bool published_[kinds]{};
 };
 
 Hid hid;
+
+void service_host()
+{
+    hid.service();
+}
+
 NativeModuleContext module_context{};
 
 Status init(NativeModuleContext& context)

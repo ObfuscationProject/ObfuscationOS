@@ -466,6 +466,23 @@ target("hid-report-test")
     end)
 target_end()
 
+target("usb-hotplug-test")
+    set_kind("phony")
+    set_default(false)
+    add_deps("kernel-sdk-check")
+    on_buildcmd(function (target, batchcmds)
+        local out = path.join(build, "tests", "usb-hotplug")
+        batchcmds:mkdir(path.directory(out))
+        batchcmds:vrunv("c++", {"-std=c++23", "-O1", "-g", "-Wall", "-Wextra", "-Werror",
+            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-fno-pie", "-no-pie",
+            "-I" .. path.join(sdk, "include"), "-I" .. project,
+            path.join(project, "tests/drivers/usb_hotplug_tests.cpp"),
+            path.join(project, "drivers/usb/usb_hid.cpp"), "-o", out})
+        batchcmds:vrunv(out, {})
+        batchcmds:vrunv(out, {"limited"})
+    end)
+target_end()
+
 target("virtio-net-tx-queue-test")
     set_kind("phony")
     set_default(false)

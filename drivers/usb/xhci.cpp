@@ -4,8 +4,9 @@
 // port, enables a slot for each device, addresses it, reads its device and
 // configuration descriptors, selects the first interface with an interrupt IN
 // endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v2, drivers/usb/usb.hpp); class drivers issue their own class
-// requests and start interrupt transfers through it.
+// (os.usb.host.v3, drivers/usb/usb.hpp); class drivers issue their own class
+// requests and start interrupt transfers through it. Their service calls
+// retire disconnected slots and enumerate replacement devices.
 //
 // Limits: root-hub devices only (no hubs), one interrupt IN endpoint per
 // device, 32-bit DMA addresses (module memory), no isochronous or bulk
@@ -37,13 +38,19 @@ enum : u32
     trb_status = 4,
     trb_link = 6,
     trb_enable_slot = 9,
+    trb_disable_slot = 10,
     trb_address_device = 11,
     trb_configure_endpoint = 12,
     trb_transfer_event = 32,
     trb_command_completion = 33,
+    trb_port_change = 34,
 };
 
 constexpr u32 code_success = 1, code_short_packet = 13;
+
+constexpr u32 connected = 1, enabled = 2, reset = 1u << 4, connection_change = 1u << 17, reset_change = 1u << 21;
+constexpr u32 changes = 0x7fu << 17;
+constexpr u32 preserve = (1u << 9) | (3u << 14) | (7u << 25); // Power, indicators and wake enables.
 
 struct Trb
 {
@@ -89,7 +96,8 @@ struct Device
     usb::DeviceInfo info{};
     u8 slot{0};
     u8 dci{0};
-    bool interrupt_running{false};
+    bool live{false}, interrupt_running{false};
+    u64 retry_at{0};
     alignas(64) ContextBlock output{};
     alignas(64) ContextBlock input{};
     alignas(64) Ring control{};
@@ -112,29 +120,46 @@ struct alignas(4096) Memory
 
 Memory memory_{}; // .bss
 
+struct Registers
+{
+    static u8 read8(uptr address)
+    {
+        return *reinterpret_cast<volatile u8*>(address);
+    }
+
+    static u32 read32(uptr address)
+    {
+        return vio::read<u32>(address);
+    }
+
+    static void write32(uptr address, u32 value)
+    {
+        vio::write<u32>(address, value);
+    }
+};
+
+template <typename Io>
 class Xhci final : public usb::Host
 {
-public:
-    Status initialize()
+    static u32 read32(uptr address)
     {
-        if (auto status = pci_.find_class(0x0c, 0x03, 0x30, 0); !status)
-        {
-            return status;
-        }
-        if (auto status = pci_.configure_bars(); !status)
-        {
-            return status;
-        }
-        if (auto status = arch::initialize_clock(); !status)
-        {
-            return status;
-        }
-        base_ = pci_.bar(0);
+        return Io::read32(address);
+    }
+
+    static void write32(uptr address, u32 value)
+    {
+        Io::write32(address, value);
+    }
+
+public:
+    Status initialize(uptr base)
+    {
+        base_ = base;
         if (!base_)
         {
             return Status::unsupported("xHCI BAR0 is not a memory BAR");
         }
-        operational_ = base_ + read8(base_);
+        operational_ = base_ + Io::read8(base_);
         runtime_ = base_ + (read32(base_ + 0x18) & ~u32{0x1f});
         doorbells_ = base_ + (read32(base_ + 0x14) & ~u32{3});
         const auto hcs1 = read32(base_ + 4);
@@ -176,29 +201,99 @@ public:
             return Status::io_error("xHCI did not run");
         }
 
-        for (u8 port = 1; port <= ports_ && count_ < usb::max_devices; ++port)
+        service();
+        return Status::success();
+    }
+
+    void service() override
+    {
+        process_events();
+        // A change event is a hint. CSC survives a disconnect and reconnect
+        // between polls, even when CCS and PED both read as set again.
+        const auto now = now_ns();
+        if (!scan_ && now && now < scan_at_)
         {
-            if (auto status = enumerate(port); !status && status.code() != StatusCode::not_found)
+            return;
+        }
+        scan_ = false;
+        scan_at_ = now + 10'000'000;
+        for (auto& device : memory_.devices)
+        {
+            if (device.live && !present(device))
             {
-                report_failure_ = status;
+                retire(device);
+            }
+            if (!device.live && device.slot && !late_ && now >= device.retry_at)
+            {
+                disable(device);
             }
         }
-        return Status::success();
+        // Remove first so a lower-numbered port can take the last free slot.
+        for (usize number = 1; number <= ports_; ++number)
+        {
+            const auto port = static_cast<u8>(number);
+            const auto reg = port_register(port);
+            const auto state = read32(reg);
+            if (state & changes)
+            {
+                // Acknowledge only sampled changes. Never echo PED or PR.
+                if ((state & connection_change) && occupied(port))
+                {
+                    scan_ = true;
+                    continue;
+                }
+                write32(reg, state & (preserve | changes));
+            }
+            if (!(state & connected) || (state & connection_change))
+            {
+                retry_[port] = 0;
+            }
+            if (!(state & connected) || occupied(port) || late_ || now < retry_[port])
+            {
+                continue;
+            }
+            auto* device = free_device();
+            if (!device)
+            {
+                continue;
+            }
+            if (auto status = enumerate(*device, port); !status || !present(*device))
+            {
+                report_failure_ = status ? Status::no_device("USB port changed during enumeration") : status;
+                reject(*device);
+                continue;
+            }
+            device->info.generation = ++generation_;
+            device->live = true;
+        }
+    }
+
+    void discard(usize index) override
+    {
+        if (device(index))
+        {
+            reject(memory_.devices[index]);
+        }
     }
 
     usize device_count() const override
     {
-        return count_;
+        usize count = 0;
+        for (const auto& device : memory_.devices)
+        {
+            count += device.live;
+        }
+        return count;
     }
 
     const usb::DeviceInfo* device(usize index) const override
     {
-        return index < count_ ? &memory_.devices[index].info : nullptr;
+        return index < usb::max_devices && memory_.devices[index].live ? &memory_.devices[index].info : nullptr;
     }
 
     Status control(usize index, const usb::Setup& setup, std::span<u8> data) override
     {
-        if (index >= count_)
+        if (!this->device(index))
         {
             return Status::invalid_argument("no such USB device");
         }
@@ -207,7 +302,7 @@ public:
 
     Status start_interrupt(usize index) override
     {
-        if (index >= count_)
+        if (!this->device(index))
         {
             return Status::invalid_argument("no such USB device");
         }
@@ -216,7 +311,11 @@ public:
         {
             return Status::success();
         }
-        if (!device.info.endpoint)
+        if (!present(device))
+        {
+            return Status::no_device("USB device disconnected");
+        }
+        if (!(device.info.endpoint & 0x0f) || !device.info.max_packet)
         {
             return Status::unsupported("USB device has no interrupt IN endpoint");
         }
@@ -236,10 +335,15 @@ public:
         endpoint[2] = little(static_cast<u32>(ring));
         endpoint[3] = little(static_cast<u32>(ring >> 32));
         endpoint[4] = little(u32{device.info.max_packet} | (u32{device.info.max_packet} << 16));
-        if (auto status = command(dma(&device.input), 0, (trb_configure_endpoint << 10) | (u32{device.slot} << 24));
+        if (auto status =
+                command(device, dma(&device.input), (trb_configure_endpoint << 10) | (u32{device.slot} << 24));
             !status)
         {
             return status;
+        }
+        if (!present(device))
+        {
+            return Status::no_device("USB device disconnected");
         }
         const usize length = device.info.max_packet < report_bytes ? device.info.max_packet : report_bytes;
         for (auto& buffer : device.buffers)
@@ -258,12 +362,16 @@ public:
 
     Result<usize> interrupt(usize index, std::span<u8> report) override
     {
-        if (index >= count_)
+        if (!this->device(index))
         {
             return Status::invalid_argument("no such USB device");
         }
-        process_events();
         auto& device = memory_.devices[index];
+        if (!present(device))
+        {
+            scan_ = true;
+            return Status::no_device("USB device disconnected");
+        }
         if (!device.ready_count)
         {
             return usize{0};
@@ -287,25 +395,16 @@ public:
 
 private:
     // --- Registers (little-endian MMIO) ---
-    static u8 read8(uptr address)
-    {
-        return *reinterpret_cast<volatile u8*>(address);
-    }
-
-    static u32 read32(uptr address)
-    {
-        return vio::read<u32>(address);
-    }
-
-    static void write32(uptr address, u32 value)
-    {
-        vio::write<u32>(address, value);
-    }
-
     static void write64(uptr address, u64 value)
     {
         write32(address, static_cast<u32>(value));
         write32(address + 4, static_cast<u32>(value >> 32));
+    }
+
+    static u64 now_ns()
+    {
+        const auto now = arch::monotonic_nanoseconds();
+        return now ? now.value() : 0;
     }
 
     template <typename Predicate>
@@ -372,15 +471,15 @@ private:
     // --- Events ---
     struct Completion
     {
+        u32 type{trb_command_completion};
         bool done{false};
         u32 code{0};
         u32 control{0};
         u32 remaining{0};
     };
 
-    // Consumes the event ring. A command completion for `wanted` or a
-    // transfer event for (`slot`, `dci`, `transfer`) is returned through
-    // `completion`; interrupt transfers are queued on their device.
+    // Never enumerate here. Synchronous commands and EP0 waits also drain
+    // the event ring, so port changes are handled by the next service pass.
     void process_events(u64 wanted = 0, Completion* completion = nullptr)
     {
         bool consumed = false;
@@ -393,12 +492,34 @@ private:
             {
                 break;
             }
+            wmb();
             const auto parameter = little(event.parameter);
             const auto status = little(event.status);
             const auto type = (control >> 10) & 0x3f;
-            if (completion && parameter == wanted && (type == trb_command_completion || type == trb_transfer_event))
+            if (type == trb_port_change)
             {
-                *completion = {true, status >> 24, control, status & 0xffffff};
+                scan_ = true;
+            }
+            else if (type == trb_command_completion && late_ && parameter == late_)
+            {
+                // The command ring stays idle until ownership is known.
+                if (status >> 24 == code_success)
+                {
+                    if (late_type_ == trb_enable_slot && (control >> 24) <= slots_)
+                    {
+                        late_device_->slot = static_cast<u8>(control >> 24);
+                    }
+                    else if (late_type_ == trb_disable_slot)
+                    {
+                        release(*late_device_);
+                    }
+                }
+                late_ = 0;
+                scan_ = true;
+            }
+            else if (completion && parameter == wanted && type == completion->type)
+            {
+                *completion = {type, true, status >> 24, control, status & 0xffffff};
             }
             else if (type == trb_transfer_event)
             {
@@ -424,12 +545,17 @@ private:
 
     void interrupt_complete(u8 slot, u8 dci, u64 trb, u32 status)
     {
-        for (usize index = 0; index < count_; ++index)
+        for (auto& device : memory_.devices)
         {
-            auto& device = memory_.devices[index];
             if (device.slot != slot || device.dci != dci || !device.interrupt_running)
             {
                 continue;
+            }
+            if (!present(device))
+            {
+                device.interrupt_running = false;
+                scan_ = true;
+                return;
             }
             const auto code = status >> 24;
             // Which buffer: the completed TRB's parameter names it.
@@ -471,9 +597,13 @@ private:
         }
     }
 
-    Status command(u64 parameter, u32 status, u32 control, u32* slot = nullptr)
+    Status command(Device& device, u64 parameter, u32 control, u32* slot = nullptr)
     {
-        const auto address = enqueue(memory_.command, parameter, status, control);
+        if (late_)
+        {
+            return Status::busy("xHCI command is still pending");
+        }
+        const auto address = enqueue(memory_.command, parameter, 0, control);
         ring_doorbell(0, 0);
         Completion completion{};
         if (!wait(
@@ -484,6 +614,9 @@ private:
                 }
             ))
         {
+            late_ = address;
+            late_device_ = &device;
+            late_type_ = (control >> 10) & 0x3f;
             return Status::io_error("xHCI command timed out");
         }
         if (completion.code != code_success)
@@ -537,6 +670,10 @@ private:
     // --- Control transfers ---
     Status control_transfer(Device& device, const usb::Setup& setup, std::span<u8> data)
     {
+        if (!present(device))
+        {
+            return Status::no_device("USB device disconnected");
+        }
         const bool in = setup.request_type & 0x80;
         if (data.size() > sizeof(device.descriptor))
         {
@@ -565,16 +702,20 @@ private:
         const auto status_trb =
             enqueue(device.control, 0, 0, (trb_status << 10) | (1u << 5) | ((data.empty() || !in) ? 1u << 16 : 0));
         ring_doorbell(device.slot, 1);
-        Completion completion{};
+        Completion completion{trb_transfer_event};
         if (!wait(
                 [&]
                 {
                     process_events(status_trb, &completion);
-                    return completion.done;
+                    return completion.done || !present(device);
                 }
             ))
         {
             return Status::io_error("USB control transfer timed out");
+        }
+        if (!present(device))
+        {
+            return Status::no_device("USB device disconnected");
         }
         if (completion.code != code_success)
         {
@@ -607,33 +748,115 @@ private:
     }
 
     // --- Enumeration ---
-    Status enumerate(u8 port)
+    uptr port_register(u8 port) const
     {
-        const auto portsc = operational_ + 0x400 + 0x10u * (port - 1);
-        if (!(read32(portsc) & 1))
+        return operational_ + 0x400 + 0x10u * (port - 1);
+    }
+
+    bool present(const Device& device) const
+    {
+        const auto state = read32(port_register(device.info.port));
+        return (state & (connected | enabled | connection_change)) == (connected | enabled);
+    }
+
+    bool occupied(u8 port) const
+    {
+        for (const auto& device : memory_.devices)
         {
-            return Status::not_found("port has no device");
+            if (device.slot && device.info.port == port)
+            {
+                return true;
+            }
         }
-        // Reset (USB2 ports need it; USB3 ports are enabled by link training).
-        constexpr u32 neutral =
-            (1u << 0) | (1u << 3) | (0xfu << 10) | (1u << 30) | (0xfu << 5) | (1u << 9) | (3u << 14) | (7u << 25);
-        if (!(read32(portsc) & 2))
+        return false;
+    }
+
+    Device* free_device()
+    {
+        usize used = 0;
+        Device* free = nullptr;
+        for (auto& device : memory_.devices)
         {
-            write32(portsc, (read32(portsc) & neutral) | (1u << 4));
-            if (!wait([&] { return (read32(portsc) & (1u << 21)) != 0; }))
+            if (device.slot)
+            {
+                ++used;
+            }
+            else if (!free)
+            {
+                free = &device;
+            }
+        }
+        return used < slots_ ? free : nullptr;
+    }
+
+    static void retire(Device& device)
+    {
+        device.live = device.interrupt_running = false;
+        device.ready_count = 0;
+    }
+
+    static void release(Device& device)
+    {
+        memory_.dcbaa[device.slot] = 0;
+        device.slot = 0;
+    }
+
+    void disable(Device& device)
+    {
+        // Disable Slot stops every endpoint. Its completion on our single
+        // event ring fences both DMA and earlier transfer events.
+        if (auto status = command(device, 0, (trb_disable_slot << 10) | (u32{device.slot} << 24)); !status)
+        {
+            report_failure_ = status;
+            device.retry_at = now_ns() + timeout_ns;
+            return;
+        }
+        release(device);
+    }
+
+    void reject(Device& device)
+    {
+        retire(device);
+        retry_[device.info.port] = now_ns() + timeout_ns;
+        if (device.slot && !late_)
+        {
+            disable(device);
+        }
+    }
+
+    Status enumerate(Device& device, u8 port)
+    {
+        device = {};
+        device.info.port = port;
+        const auto portsc = port_register(port);
+        auto state = read32(portsc);
+        if ((state & (connected | connection_change)) != connected)
+        {
+            return Status::no_device("USB port changed");
+        }
+        // A retry on an enabled USB2 port must also reset the device address.
+        if (!(state & enabled) || ((state >> 10) & 0xf) < 4)
+        {
+            write32(portsc, (state & preserve) | reset);
+            if (!wait(
+                    [&]
+                    {
+                        state = read32(portsc);
+                        return !(state & connected) || (state & (reset_change | connection_change));
+                    }
+                ))
             {
                 return Status::io_error("USB port reset timed out");
             }
-            write32(portsc, (read32(portsc) & neutral) | (1u << 21) | (1u << 17)); // Clear PRC, CSC.
+            write32(portsc, state & (preserve | reset_change));
         }
-        const auto state = read32(portsc);
-        if (!(state & 2))
+        if ((state & (connected | enabled | connection_change)) != (connected | enabled))
         {
             return Status::io_error("USB port did not enable");
         }
         const auto speed = static_cast<usb::Speed>((state >> 10) & 0xf);
         u32 slot = 0;
-        if (auto status = command(0, 0, trb_enable_slot << 10, &slot); !status)
+        if (auto status = command(device, 0, trb_enable_slot << 10, &slot); !status)
         {
             return status;
         }
@@ -641,10 +864,7 @@ private:
         {
             return Status::io_error("xHCI returned no usable slot");
         }
-        auto& device = memory_.devices[count_];
-        device = {};
         device.slot = static_cast<u8>(slot);
-        device.info.port = port;
         device.info.speed = speed;
         memory_.dcbaa[slot] = little(dma(&device.output));
         init_ring(device.control);
@@ -659,25 +879,19 @@ private:
         ep0[2] = little(static_cast<u32>(ring));
         ep0[3] = little(static_cast<u32>(ring >> 32));
         ep0[4] = little(u32{8});
-        if (auto status = command(dma(&device.input), 0, (trb_address_device << 10) | (slot << 24)); !status)
+        if (auto status = command(device, dma(&device.input), (trb_address_device << 10) | (slot << 24)); !status)
         {
             return status;
         }
-        count_ += 1; // control() works from here on.
-        auto failed = [&](Status status)
-        {
-            --count_;
-            return status;
-        };
         if (auto status = get_descriptor(device, 1, 18); !status)
         {
-            return failed(status);
+            return status;
         }
         device.info.vendor = static_cast<u16>(device.descriptor[8] | device.descriptor[9] << 8);
         device.info.product = static_cast<u16>(device.descriptor[10] | device.descriptor[11] << 8);
         if (auto status = get_descriptor(device, 2, 9); !status)
         {
-            return failed(status);
+            return status;
         }
         u16 total = static_cast<u16>(device.descriptor[2] | device.descriptor[3] << 8);
         if (total > sizeof(device.descriptor))
@@ -686,7 +900,7 @@ private:
         }
         if (auto status = get_descriptor(device, 2, total); !status)
         {
-            return failed(status);
+            return status;
         }
         device.info.configuration = device.descriptor[5];
         // The first interface with an interrupt IN endpoint.
@@ -694,6 +908,10 @@ private:
         for (usize at = 0; at + 2 <= total && device.descriptor[at] >= 2 && !found;)
         {
             const u8 length = device.descriptor[at], type = device.descriptor[at + 1];
+            if (length > total - at)
+            {
+                break;
+            }
             if (type == 4 && length >= 9)
             {
                 device.info.interface_number = device.descriptor[at + 2];
@@ -721,26 +939,43 @@ private:
         std::span<u8> none{};
         if (auto status = control_transfer(device, {0x00, 9, device.info.configuration, 0}, none); !status)
         {
-            return failed(status);
+            return status;
         }
         return Status::success();
     }
 
-    os::drivers::pci::Function pci_{};
     uptr base_{0}, operational_{0}, runtime_{0}, doorbells_{0};
     u8 ports_{0}, slots_{0};
     usize context_words_{8};
     usize event_index_{0};
     u32 event_cycle_{1};
-    usize count_{0};
+    bool scan_{true};
+    u64 scan_at_{0}, generation_{0};
+    u64 retry_[256]{};
+    u64 late_{0};
+    u32 late_type_{0};
+    Device* late_device_{nullptr};
     Status report_failure_{};
 };
 
-Xhci host;
+Xhci<Registers> host;
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = host.initialize(); !status)
+    os::drivers::pci::Function pci{};
+    if (auto status = pci.find_class(0x0c, 0x03, 0x30, 0); !status)
+    {
+        return status;
+    }
+    if (auto status = pci.configure_bars(); !status)
+    {
+        return status;
+    }
+    if (auto status = arch::initialize_clock(); !status)
+    {
+        return status;
+    }
+    if (auto status = host.initialize(pci.bar(0)); !status)
     {
         return status;
     }

@@ -10,7 +10,7 @@
  *     lease, presenting, the parent's buffer, and see POLLERR.
  *  4. Input: a blocking read on the first device until a key arrives, then
  *     poll over every device until each keyboard delivered a key press and
- *     each pointing device a motion (or --input-wait-ms passes).
+ *     each relative pointer a motion (or --input-wait-ms passes).
  *  5. Unless --no-revoke: presents once more and blocks reading the first
  *     display until the kernel's rescue chord revokes the lease; the read
  *     returns OK_DISPLAY_EVENT_LEASE_REVOKED and presenting is then refused.
@@ -372,6 +372,14 @@ static int read_input(long wait_ms)
         if (ioctl(inputs[index].fd, OK_INPUT_IOC_GET_INFO, &inputs[index].info) != 0)
         {
             return fail("input-info");
+        }
+        /* This probe drives only keyboards and relative pointers. A tablet
+         * node may be reserved for a later hotplug. */
+        if (inputs[index].info.capabilities & (1u << OK_INPUT_TYPE_ABS))
+        {
+            close(inputs[index].fd);
+            inputs[index].fd = -1;
+            continue;
         }
         printf(
             "OK_INPUT_CLIENT device=%s node=%s capabilities=0x%x\n",

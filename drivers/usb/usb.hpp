@@ -16,11 +16,12 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v2"};
+inline constexpr std::string_view host_interface{"os.usb.host.v3"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v1"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v2"};
 
+constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 inline constexpr ok::usize max_devices = 4;
 
 enum class Speed : ok::u8
@@ -36,6 +37,7 @@ enum class Speed : ok::u8
 // the first one with an interrupt IN endpoint.
 struct DeviceInfo
 {
+    ok::u64 generation{0};
     ok::u8 port{0};
     Speed speed{Speed::unknown};
     ok::u16 vendor{0}, product{0};
@@ -58,6 +60,10 @@ struct Setup
 class Host
 {
 public:
+    // Only service replaces devices. Indices are sparse in [0, max_devices).
+    virtual void service() = 0;
+    // Retire a device whose class setup failed.
+    virtual void discard(ok::usize index) = 0;
     [[nodiscard]] virtual ok::usize device_count() const = 0;
     [[nodiscard]] virtual const DeviceInfo* device(ok::usize index) const = 0;
     // A control transfer on the device's default endpoint; `data` is the data
@@ -76,7 +82,7 @@ class ClassDriver
 {
 public:
     // Takes the devices of its class on `host` and publishes their devices.
-    virtual ok::Status bind(Host& host) = 0;
+    virtual ok::Status bind(Host& host, ok::usize available_inputs) = 0;
 
 protected:
     ~ClassDriver() = default;
