@@ -81,8 +81,11 @@ suggested by the host window. Choose **Try size**, then **Keep** within
 15 seconds to save it for all users of this disk. Escape or **Revert**
 undoes the change. A saved size takes precedence over the launch size.
 If the compositor stops during the trial, its replacement restores the
-previous size. If memory is too short to restore it, you can try another
-size. At startup the system tries smaller buffers down to 640x480.
+previous size. If the driver lacks memory for that size, the system tries
+again after 10 seconds, then less often. You can choose another size while
+waiting. If the screen switches but the desktop cannot allocate its buffers,
+automatic retries stop to avoid flashing. At startup the system tries
+smaller buffers down to 640x480.
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86

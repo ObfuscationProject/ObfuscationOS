@@ -76,7 +76,7 @@ struct DisplayControls
     Peer* owner{};
     uint32_t desktop{}, previous{};
     uint64_t deadline{}, tick{};
-    bool restoring{};
+    unsigned restore_ms{};
     gui_display_reply reply{};
 
     bool start()

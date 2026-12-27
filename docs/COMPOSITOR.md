@@ -89,11 +89,14 @@ desktop offers this size without overriding a manual choice. Only a client
 of the visible, unlocked user session (or local test session) may request
 a trial. The compositor owns a single 15-second monotonic deadline. Only
 that request object can keep the mode. Losing the object, locking, switching
-sessions or suspending the lease cancels it. A busy device can
-delay restoration. If allocation fails, the compositor leaves the current
-picture alone until another choice or lease acquisition. If a late GPU
-command delays the return to the mapped buffer, the compositor retries
-before presenting it. A new trial can supersede either failure.
+sessions or suspending the lease cancels it. A busy device delays
+restoration by one second. Other refusals before the mode changes, including
+a driver allocation failure, delay the next attempt by 10 seconds, then
+20, 40 and at most 60 seconds. If the mode changed but the compositor
+could not map its buffer, repeating the switch would flash the screen.
+It returns to the mapped buffer and stops the timer. A late GPU command
+can delay that return, which must finish before presentation. A new trial
+can supersede either failure.
 The holder checks the deadline again on Keep, even with a busy event loop.
 
 Before switching, the compositor records the previous dimensions in

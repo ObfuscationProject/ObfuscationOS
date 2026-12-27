@@ -223,7 +223,7 @@ public:
                 }
                 else if (controls_.tick && now >= controls_.tick)
                 {
-                    if (controls_.restoring)
+                    if (controls_.restore_ms)
                     {
                         restore();
                     }
@@ -308,11 +308,11 @@ private:
                 {
                     index = choice;
                 }
-                else if (previous >= 0 && present_retryable(errno))
+                else if (previous >= 0)
                 {
                     controls_.previous = previous;
-                    controls_.restoring = true;
-                    controls_.tick = milliseconds() + 1000;
+                    controls_.restore_ms = display_restore_delay(0, -1, present_retryable(errno));
+                    controls_.tick = milliseconds() + controls_.restore_ms;
                 }
             }
             auto active = index;
@@ -474,40 +474,40 @@ private:
         return set_screen();
     }
 
-    bool change(unsigned index)
+    int change(unsigned index)
     {
         if (frame_.retry_restore)
         {
             errno = EAGAIN;
-            return false;
+            return -1;
         }
         ok_display_info info{};
         if (scanout_info(display_, &info) || (index != info.active_mode && scanout_set(display_, index)))
         {
             lost_ = errno == EACCES;
-            return false;
+            return -1;
         }
         lost_ = !install(info, index);
         if (lost_ || frame_.index != index)
         {
             errno = ENOMEM;
-            return false;
+            return display_unmapped;
         }
-        return true;
+        return 0;
     }
 
     void restore()
     {
         auto& control = controls_;
         control.owner = nullptr;
-        bool restored = change(control.previous);
-        control.restoring = !restored && present_retryable(errno);
-        control.tick = control.restoring ? milliseconds() + 1000 : 0;
-        if (restored)
+        int failed = change(control.previous);
+        control.restore_ms = display_restore_delay(control.restore_ms, failed, present_retryable(errno));
+        control.tick = control.restore_ms ? milliseconds() + control.restore_ms : 0;
+        if (!failed)
         {
             unlink(DISPLAY_ROLLBACK);
         }
-        control.broadcast(restored ? GUI_DISPLAY_REVERTED : GUI_DISPLAY_FAILED, milliseconds());
+        control.broadcast(failed ? GUI_DISPLAY_FAILED : GUI_DISPLAY_REVERTED, milliseconds());
     }
 
     // Authorize against this GET_SCENE, even when a lock raced the request.
@@ -553,7 +553,7 @@ private:
             {
                 const auto previous = frame_.index;
                 int pending = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
-                if (remember_size(DISPLAY_ROLLBACK, sizes_[previous]) || !change(cmd))
+                if (remember_size(DISPLAY_ROLLBACK, sizes_[previous]) || change(cmd))
                 {
                     cancel_size_request(DISPLAY_ROLLBACK, sizes_, pending);
                     control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
@@ -562,7 +562,7 @@ private:
                 control.previous = previous;
                 control.desktop = desktop;
                 control.owner = &peer;
-                control.restoring = false;
+                control.restore_ms = 0;
                 auto now = milliseconds();
                 control.deadline = now + display_trial_ms;
                 control.tick = now + 1000;

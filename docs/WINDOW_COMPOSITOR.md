@@ -55,8 +55,10 @@ Only the requesting connection may confirm a trial, within 15 seconds.
 Disconnect, timeout or a different desktop (including lock) restores the
 previous dimensions. Lease loss leaves the record for the next compositor.
 The countdown runs even when a frame is waiting. A busy device delays
-restoration. A failed allocation leaves the current size usable and allows
-another trial. Keep reports a failed durable save separately.
+restoration by one second. Other refusals of `SET_MODE` delay the retry
+by 10 seconds, doubling up to 60 seconds. Once the screen has switched,
+a failed mapping stops timed retries to avoid flashing. Another trial
+can replace the pending restore. Keep reports a failed durable save separately.
 
 ## A frame
 

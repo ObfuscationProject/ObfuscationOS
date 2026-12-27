@@ -48,6 +48,11 @@ int device_request(int, unsigned long number, unsigned long arg)
 {
     if ((startup || trials) && number == OK_DISPLAY_IOC_SET_MODE)
     {
+        if (trials && phase == 3 && arg == 0)
+        {
+            errno = ENOMEM;
+            return -1;
+        }
         mode = arg;
         return 0;
     }
@@ -359,7 +364,16 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
             sources[0].revents = POLLIN;
             return 1;
         }
-        if (phase == 10)
+        if (phase == 3)
+        {
+            gui_display failed{};
+            assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_FAILED);
+            assert(mode == 1 && !access(DISPLAY_ROLLBACK, F_OK) && timeout == 10000);
+            elapsed += timeout;
+            ++phase;
+            return 0;
+        }
+        if (phase == 11)
         {
             assert(mode == 1 && access(DISPLAY_ROLLBACK, F_OK));
             sources[0].revents = POLLHUP;
@@ -387,33 +401,33 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
                     elapsed += 15000;
                     ++phase;
                     return 0;
-                case 3:
+                case 4:
                     assert(output.status == GUI_DISPLAY_REVERTED && !mode);
                     output.try_mode(output.context, 1);
                     break;
-                case 4:
+                case 5:
                     assert(output.status == GUI_DISPLAY_TRIAL && mode == 1);
                     shown = 8;
                     output.finish(output.context, 1);
                     break;
-                case 5:
+                case 6:
                     assert(output.status == GUI_DISPLAY_REVERTED && !mode && access(DISPLAY_PREFERENCE, F_OK));
                     output.try_mode(output.context, 1);
                     break;
-                case 6:
+                case 7:
                     assert(output.status == GUI_DISPLAY_FAILED && !mode);
                     shown = 7;
                     output.try_mode(output.context, 1);
                     break;
-                case 7:
+                case 8:
                     assert(output.status == GUI_DISPLAY_TRIAL && mode == 1);
                     output.finish(output.context, 1);
                     break;
-                case 8:
+                case 9:
                     assert(output.status == GUI_DISPLAY_SAVED && mode == 1 && !access(DISPLAY_PREFERENCE, F_OK));
                     output.try_mode(output.context, 0);
                     break;
-                case 9:
+                case 10:
                     assert(output.status == GUI_DISPLAY_TRIAL && !mode);
                     close(client.fd);
                     break;
@@ -621,7 +635,7 @@ void service_tests()
     char option[] = "--user-desktop", desktop[] = "7", uid[32];
     snprintf(uid, sizeof(uid), "%u", (unsigned)getuid());
     char* controls[]{name, option, desktop, uid, nullptr};
-    assert(!compositor_main(4, controls) && phase == 10);
+    assert(!compositor_main(4, controls) && phase == 11);
     assert(!unlink(DISPLAY_PREFERENCE));
     mode = frames = drops = 0;
     trials = false;

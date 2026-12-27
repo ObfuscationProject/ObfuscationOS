@@ -12,8 +12,23 @@
 
 enum
 {
-    display_trial_ms = 15000
+    display_trial_ms = 15000,
+    display_unmapped = -2 /* SET_MODE succeeded but the new buffer did not. */
 };
+
+/* Retrying after a visible round trip would flash the screen. */
+static inline unsigned display_restore_delay(unsigned previous, int result, int busy)
+{
+    if (!result || result == display_unmapped)
+    {
+        return 0;
+    }
+    if (busy)
+    {
+        return 1000;
+    }
+    return previous < 10000 ? 10000 : previous >= 30000 ? 60000 : 2 * previous;
+}
 
 struct display_size
 {

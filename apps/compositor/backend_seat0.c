@@ -135,7 +135,7 @@ int backend_mode(struct comp_server* server, unsigned index)
     }
     /* A mapping failure must not repeat this visible round trip on a timer. */
     errno = ENOMEM;
-    return -1;
+    return display_unmapped;
 }
 
 int backend_suggestion(struct comp_server* server)

@@ -82,7 +82,7 @@ int main(void)
     uint32_t pixel = 0;
     seat0.scanout.pixels = &pixel;
     seat0.leased = 1;
-    assert(backend_mode(&server, 1) != 0);
+    assert(backend_mode(&server, 1) == display_unmapped);
     assert(!server.quit && !server.present_pending && server.repaint_needed);
     for (int i = 0; i < 2; ++i)
     {

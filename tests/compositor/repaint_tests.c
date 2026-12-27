@@ -268,20 +268,31 @@ static void trials(void)
     assert(server.modes.owner && server.modes.suggested == 1 && access(path, F_OK));
     refuse_mode = EAGAIN;
     comp_modes_tick(&server, deadline);
-    assert(server.modes.restoring && !server.modes.owner && server.width == 512);
+    assert(!server.modes.owner && server.width == 512);
     refuse_mode = 0;
     comp_modes_tick(&server, deadline + 1000);
     assert(server.width == WIDTH && !server.modes.owner);
     ok_display_v1_try_mode(first, 1);
     exchange();
     refuse_mode = ENOMEM;
-    comp_modes_cancel(&server);
+    deadline = UINT32_MAX - 5000;
+    server.modes.deadline = deadline;
+    comp_modes_tick(&server, deadline);
     int before = mode_calls;
-    for (unsigned second = 1; second <= 60; ++second)
-    {
-        comp_modes_tick(&server, deadline + second * 1000);
-    }
-    assert(mode_calls == before && server.width == 512);
+    assert(!server.modes.owner);
+    comp_modes_tick(&server, deadline + 9999);
+    assert(mode_calls == before);
+    comp_modes_tick(&server, deadline + 10000);
+    comp_modes_tick(&server, deadline + 29999);
+    assert(mode_calls == before + 1 && server.width == 512);
+    refuse_mode = 0;
+    comp_modes_tick(&server, deadline + 30000);
+    assert(mode_calls == before + 2 && server.width == WIDTH && !server.modes.owner);
+    assert(access(server.modes.rollback, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    refuse_mode = ENOMEM;
+    comp_modes_cancel(&server);
     refuse_mode = 0;
     ok_display_v1_try_mode(first, 0);
     exchange();

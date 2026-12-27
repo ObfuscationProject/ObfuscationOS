@@ -331,7 +331,8 @@ struct comp_modes
     char rollback[600];
 
     uint32_t count, active, previous, deadline;
-    int suggested, restoring;
+    unsigned restore_ms;
+    int suggested;
     const char* path;
     struct wl_list clients;
     struct wl_resource* owner;

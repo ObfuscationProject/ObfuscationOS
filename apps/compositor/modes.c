@@ -35,12 +35,14 @@ static void broadcast(struct comp_modes* modes, uint32_t status)
     wl_resource_for_each(resource, &modes->clients) send_state(modes, resource, status, now);
 }
 
-static void restore(struct comp_server* server)
+static void restore(struct comp_server* server, uint32_t now)
 {
     struct comp_modes* modes = &server->modes;
     modes->owner = NULL;
-    int failed = !server->lease_held || backend_mode(server, modes->previous) != 0;
-    modes->restoring = failed && (!server->lease_held || present_retryable(errno));
+    int failed = server->lease_held ? backend_mode(server, modes->previous) : -1;
+    modes->restore_ms =
+        display_restore_delay(modes->restore_ms, failed, !server->lease_held || present_retryable(errno));
+    modes->deadline = now + modes->restore_ms;
     if (!failed)
     {
         unlink(modes->rollback);
@@ -52,7 +54,7 @@ void comp_modes_cancel(struct comp_server* server)
 {
     if (server->modes.owner)
     {
-        restore(server);
+        restore(server, comp_now_ms());
     }
 }
 
@@ -80,11 +82,10 @@ void comp_modes_resume(struct comp_server* server)
     if (previous >= 0)
     {
         modes->previous = (unsigned)previous;
-        modes->restoring = 1;
     }
-    if (modes->restoring)
+    if (previous >= 0 || modes->restore_ms)
     {
-        restore(server);
+        restore(server, comp_now_ms());
         return;
     }
     int saved = read_size(modes->path, modes->sizes, modes->count);
@@ -119,7 +120,7 @@ static void try_mode(struct wl_client* client, struct wl_resource* resource, uin
         send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
         return;
     }
-    modes->restoring = 0;
+    modes->restore_ms = 0;
     modes->previous = previous;
     modes->owner = resource;
     modes->deadline = comp_now_ms() + display_trial_ms;
@@ -137,7 +138,7 @@ static void keep(struct wl_client* client, struct wl_resource* resource)
     }
     if (!allowed(server, client) || (int32_t)(comp_now_ms() - modes->deadline) >= 0)
     {
-        restore(server);
+        restore(server, comp_now_ms());
         return;
     }
     modes->owner = NULL;
@@ -152,7 +153,7 @@ static void revert(struct wl_client* client, struct wl_resource* resource)
     struct comp_server* server = wl_resource_get_user_data(resource);
     if (server->modes.owner == resource)
     {
-        restore(server);
+        restore(server, comp_now_ms());
     }
 }
 
@@ -197,9 +198,9 @@ void comp_modes_tick(struct comp_server* server, uint32_t now)
     {
         return;
     }
-    if (modes->restoring || (modes->owner && (int32_t)(now - modes->deadline) >= 0))
+    if ((modes->restore_ms || modes->owner) && (int32_t)(now - modes->deadline) >= 0)
     {
-        restore(server);
+        restore(server, now);
     }
     else if (modes->owner)
     {
