@@ -312,7 +312,9 @@ the copies again.
   block device in 512-byte sectors, edge sectors read and patched; fixed
   size; fixed timestamps so Linux `stat` answers) and reported as
   `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
-  expose a disk.
+  expose a disk. Recovery refuses disks whose byte length cannot fit in
+  the filesystem size type. On i386, arm32, rv32, mips and ppc the largest
+  supported raw disk is 4 GiB minus one 512-byte sector.
 - `pkg format /disk/vda` rejects `-R` and locks the actual device exclusively.
   The formatter and checker inherit that lock so it survives a manager exit.
   The command runs the guest `mke2fs` (ports/e2fsprogs, staged in

@@ -27,9 +27,9 @@ void report(const char* text)
     }
 }
 
-void report_unsigned(ok::u32 value)
+void report_unsigned(ok::usize value)
 {
-    char digits[11]{};
+    char digits[20]{};
     ok::usize length = 0;
     do
     {
@@ -484,7 +484,7 @@ static ok::Status publish_raw_disk(ok::fs::VirtualFileSystem& vfs, ok::driver::B
     }
     raw_disk_published = true;
     report("OK_RECOVERY target=raw device=/disk/vda sectors=");
-    report_unsigned(static_cast<ok::u32>(raw_disk.sectors()));
+    report_unsigned(static_cast<ok::usize>(raw_disk.sectors()));
     report("\n");
     return {};
 }

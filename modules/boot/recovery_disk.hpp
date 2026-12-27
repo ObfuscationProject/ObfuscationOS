@@ -12,6 +12,7 @@
 
 #include <ok/driver/driver.hpp>
 #include <ok/fs/vfs.hpp>
+#include "recovery_geometry.hpp"
 
 #include <array>
 #include <cstddef>
@@ -25,15 +26,17 @@ namespace os::boot
 class RawDiskFileSystem final
 {
 public:
-    static constexpr ok::usize sector = 512;
+    static constexpr ok::usize sector = raw::sector_size;
     constexpr RawDiskFileSystem() = default;
 
     ok::Status attach(ok::driver::BlockDevice& device)
     {
         const auto geometry = device.geometry();
-        if (geometry.block_size != sector || !geometry.block_count || !geometry.writable)
+        if (geometry.block_size != sector || !raw::fits<ok::usize>(geometry.block_count) || !geometry.writable)
         {
-            return ok::Status::unsupported("the raw recovery disk needs a writable 512-byte-sector device");
+            return ok::Status::unsupported(
+                "raw recovery requires writable 512-byte sectors and a representable byte length"
+            );
         }
         device_ = &device;
         sectors_ = geometry.block_count;
@@ -133,7 +136,7 @@ private:
                 count = static_cast<ok::usize>(size - offset);
             }
             const ok::u64 first = offset / sector;
-            const ok::u64 last = (offset + count + sector - 1) / sector;
+            const ok::u64 last = raw::end_sector(offset, count);
             auto window = std::span<std::byte>(owner_.scratch_).first(static_cast<ok::usize>((last - first) * sector));
             if (auto status = owner_.device_->read_blocks(first, window); !status)
             {
@@ -164,7 +167,7 @@ private:
                 {
                     take = data.size();
                 }
-                const ok::u64 last = (offset + take + sector - 1) / sector;
+                const ok::u64 last = raw::end_sector(offset, take);
                 auto window =
                     std::span<std::byte>(owner_.scratch_).first(static_cast<ok::usize>((last - first) * sector));
                 // Read the partial edge sectors before patching them.
