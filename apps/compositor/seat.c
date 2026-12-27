@@ -685,6 +685,14 @@ static void pointer_move(struct comp_server* server, wl_fixed_t x, wl_fixed_t y,
     }
 }
 
+void comp_seat_resize(struct comp_server* server, uint32_t old_width, uint32_t old_height)
+{
+    struct comp_seat* seat = &server->seat;
+    seat->pointer_x = clamp_fixed((int64_t)seat->pointer_x * server->width / old_width, server->width);
+    seat->pointer_y = clamp_fixed((int64_t)seat->pointer_y * server->height / old_height, server->height);
+    comp_seat_pointer_update(server, comp_now_ms());
+}
+
 static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t detents)
 {
     struct comp_seat* seat = &server->seat;
@@ -715,8 +723,12 @@ static void pointer_frame(struct comp_server* server, unsigned device, uint32_t 
     {
         pointer_move(
             server,
-            (frame.has_abs[0] ? frame.abs[0] : seat->pointer_x) + wl_fixed_from_int(frame.dx),
-            (frame.has_abs[1] ? frame.abs[1] : seat->pointer_y) + wl_fixed_from_int(frame.dy),
+            (frame.has_abs[0] ? comp_abs_scale(&server->device_axes[device][0], frame.abs[0], server->width)
+                              : seat->pointer_x)
+                + wl_fixed_from_int(frame.dx),
+            (frame.has_abs[1] ? comp_abs_scale(&server->device_axes[device][1], frame.abs[1], server->height)
+                              : seat->pointer_y)
+                + wl_fixed_from_int(frame.dy),
             time_ms
         );
     }
@@ -848,7 +860,7 @@ void comp_seat_input(
         {
             return; /* no known range: the position means nothing */
         }
-        pending->abs[code] = comp_abs_scale(axis, value, code == COMP_ABS_X ? server->width : server->height);
+        pending->abs[code] = value;
         pending->has_abs[code] = 1;
     }
     else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)

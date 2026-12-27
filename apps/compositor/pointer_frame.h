@@ -53,7 +53,7 @@ struct comp_pointer_frame
     int started, discard;
     int32_t dx, dy, wheel;
     int has_abs[2];
-    int32_t abs[2]; /* output coordinates in 24.8 fixed point */
+    int32_t abs[2]; /* device units until SYN_REPORT, which may follow a mode change */
     unsigned buttons;
 
     struct

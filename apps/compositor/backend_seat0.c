@@ -9,6 +9,7 @@
 #define _GNU_SOURCE
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/scanout.h"
 #include "compositor.h"
 #include "input_dispatch.h"
 
@@ -25,7 +26,7 @@ static struct
 {
     int seat_fd, display_fd;
     char display_node[24];
-    struct ok_display_buffer_request scanout;
+    struct scanout scanout;
     uint64_t pending_sequence;
     int input_fds[OK_INPUT_MAX_DEVICES];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
@@ -42,6 +43,69 @@ static int fail(const char* step)
 {
     comp_log("OK_COMPOSITOR fail=%s errno=%d\n", step, errno);
     return -1;
+}
+
+static int install(struct comp_server* server, const struct ok_display_info* info, uint32_t index)
+{
+    int fd = seat0.display_fd;
+    if (index != info->active_mode && scanout_set(fd, index) != 0)
+    {
+        return -1;
+    }
+    if (seat0.scanout.pixels && seat0.scanout.index == index)
+    {
+        return 0;
+    }
+    struct scanout next;
+    if (scanout_map(fd, info, index, &next) != 0)
+    {
+        return -1;
+    }
+    if (comp_output_resize(
+            server,
+            next.buffer.width,
+            next.buffer.height,
+            next.buffer.pitch,
+            info->modes[index].refresh_mhz,
+            next.pixels
+        )
+        != 0)
+    {
+        scanout_drop(fd, &next);
+        errno = ENOMEM;
+        return -1;
+    }
+    scanout_drop(fd, &seat0.scanout);
+    seat0.scanout = next;
+    return 0;
+}
+
+static int sync_mode(struct comp_server* server)
+{
+    struct ok_display_info info;
+    if (scanout_info(seat0.display_fd, &info) != 0)
+    {
+        return -1;
+    }
+    if (!install(server, &info, info.active_mode))
+    {
+        return 0;
+    }
+    if (seat0.scanout.pixels && !scanout_set(seat0.display_fd, seat0.scanout.index))
+    {
+        server->present_pending = 0;
+        comp_damage_all(server);
+        return 0;
+    }
+    for (uint32_t i = info.active_mode; i; --i)
+    {
+        if (!install(server, &info, i - 1))
+        {
+            comp_log("OK_COMPOSITOR fallback=%ux%u\n", server->width, server->height);
+            return 0;
+        }
+    }
+    return fail("display-buffer");
 }
 
 static int display_event(int fd, uint32_t mask, void* data)
@@ -75,6 +139,11 @@ static int display_event(int fd, uint32_t mask, void* data)
         {
             seat0.revoked = 1;
             comp_revoked(server);
+            return 0;
+        }
+        if (event.type == OK_DISPLAY_EVENT_MODE_CHANGED && sync_mode(server) != 0)
+        {
+            server->quit = 1;
             return 0;
         }
         if (event.type == OK_DISPLAY_EVENT_VBLANK && server->present_pending
@@ -144,10 +213,7 @@ static int open_display(struct comp_server* server)
             continue;
         }
         struct ok_display_info info;
-        memset(&info, 0, sizeof(info));
-        info.size = sizeof(info);
-        if (ioctl(fd, OK_DISPLAY_IOC_GET_INFO, &info) != 0 || info.version != OK_DISPLAY_UAPI_VERSION
-            || info.mode_count < 1)
+        if (scanout_info(fd, &info) != 0)
         {
             close(fd);
             continue;
@@ -159,35 +225,13 @@ static int open_display(struct comp_server* server)
             continue;
         }
         const struct ok_display_mode* mode = &info.modes[info.active_mode];
-        memset(&seat0.scanout, 0, sizeof(seat0.scanout));
-        seat0.scanout.size = sizeof(seat0.scanout);
-        seat0.scanout.width = mode->width;
-        seat0.scanout.height = mode->height;
-        seat0.scanout.format = OK_DISPLAY_FORMAT_XRGB8888;
-        if (ioctl(fd, OK_DISPLAY_IOC_CREATE_BUFFER, &seat0.scanout) != 0)
-        {
-            return fail("create-buffer");
-        }
-        void* pixels = mmap(
-            NULL,
-            (size_t)seat0.scanout.length,
-            PROT_READ | PROT_WRITE,
-            MAP_SHARED,
-            fd,
-            (off_t)seat0.scanout.offset
-        );
-        if (pixels == MAP_FAILED)
-        {
-            return fail("map-buffer");
-        }
         seat0.display_fd = fd;
         snprintf(seat0.display_node, sizeof(seat0.display_node), "%s", node);
         snprintf(server->output_name, sizeof(server->output_name), "%s", info.name);
         server->width = mode->width;
         server->height = mode->height;
         server->refresh_mhz = mode->refresh_mhz;
-        server->pitch = seat0.scanout.pitch;
-        server->frame_pixels = pixels;
+
         return 0;
     }
     errno = ENODEV;
@@ -258,6 +302,11 @@ int backend_acquire(struct comp_server* server)
     }
     seat0.leased = 1;
     server->lease_generation = lease.generation;
+    if (sync_mode(server) != 0)
+    {
+        backend_release(server);
+        return -1;
+    }
     struct wl_event_source* source =
         wl_event_loop_add_fd(server->loop, seat0.display_fd, WL_EVENT_READABLE, display_event, server);
     if (source)
@@ -300,7 +349,7 @@ int backend_present(struct comp_server* server)
     struct ok_display_present request;
     memset(&request, 0, sizeof(request));
     request.size = sizeof(request);
-    request.handle = seat0.scanout.handle;
+    request.handle = seat0.scanout.buffer.handle;
     request.flags = OK_DISPLAY_PRESENT_EVENT;
     if (ioctl(seat0.display_fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
     {
@@ -335,6 +384,7 @@ void backend_release(struct comp_server* server)
 void backend_close(struct comp_server* server)
 {
     backend_release(server);
+    scanout_drop(seat0.display_fd, &seat0.scanout);
     close(seat0.display_fd);
     for (unsigned index = 0; index < seat0.inputs; ++index)
     {

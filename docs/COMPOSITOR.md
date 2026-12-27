@@ -62,6 +62,25 @@ The seat backend is chosen at link time (`apps/compositor/backend.h`):
 `backend_seat0.c` in the distribution, `tests/compositor/backend_fake.c` (an
 in-memory display and scripted input) in the hosted model test.
 
+## Live output changes
+
+On acquisition and `MODE_CHANGED`, the seat backend reads the active mode
+again. It prepares a new mapped buffer and both pixman images before
+releasing the previous ones. A failed allocation requests the previous
+mode or, at startup, tries smaller modes in order. The compositor cancels
+the old vblank wait and carries frame callbacks to the next full repaint.
+
+Every bound `wl_output` receives the current mode and (since version 2)
+`done`. All sessions, including the greeter and hidden sessions, get new
+layer sizes and positions. The panel reserves its edge again. Maximized
+windows follow the usable area and other windows move back into reach.
+The pointer follows the new proportions. Absolute samples stay in device
+units until SYN_REPORT, including across a resize.
+
+The hosted repaint model switches modes during pending presents, with
+three clients, lock changes, full-width panels and a tablet report split
+by the switch. It compares partial and full repaints at the new size.
+
 ## Sessions
 
 [DESKTOP_CONTRACT](plans/DESKTOP_CONTRACT.md) has the interfaces. Started by

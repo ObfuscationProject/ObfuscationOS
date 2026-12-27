@@ -424,23 +424,15 @@ int main(int argc, char** argv)
     {
         return 1;
     }
-    server.frame = pixman_image_create_bits(
-        PIXMAN_x8r8g8b8,
-        (int)server.width,
-        (int)server.height,
-        server.frame_pixels,
-        (int)server.pitch
-    );
-    server.scene_pixels = calloc((size_t)server.width * server.height, 4);
-    server.scene = server.scene_pixels ? pixman_image_create_bits(
-                                             PIXMAN_x8r8g8b8,
-                                             (int)server.width,
-                                             (int)server.height,
-                                             server.scene_pixels,
-                                             (int)server.width * 4
-                                         )
-                                       : NULL;
-    if (!server.frame || !server.scene)
+    if (server.frame_pixels
+        && comp_output_resize(
+            &server,
+            server.width,
+            server.height,
+            server.pitch,
+            server.refresh_mhz,
+            server.frame_pixels
+        ))
     {
         return fail("frame-image", ENOMEM);
     }
@@ -531,8 +523,14 @@ int main(int argc, char** argv)
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(server.reap_timeout);
     wl_event_source_remove(server.signal_source);
-    pixman_image_unref(server.frame);
-    pixman_image_unref(server.scene);
+    if (server.frame)
+    {
+        pixman_image_unref(server.frame);
+    }
+    if (server.scene)
+    {
+        pixman_image_unref(server.scene);
+    }
     free(server.scene_pixels);
     if (server.default_cursor)
     {

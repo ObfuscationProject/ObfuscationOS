@@ -71,6 +71,7 @@ struct random_client
     struct wl_pointer* pointer;
     uint32_t enter_serial;
     int greeter;
+    int width, height, done;
     struct random_surface surfaces[SURFACES];
     struct wl_shm_pool* pool;
     uint32_t* pixels;
@@ -143,6 +144,47 @@ static void ping(void* data, struct xdg_wm_base* wm_base, uint32_t serial)
 
 static const struct xdg_wm_base_listener wm_base_listener = {.ping = ping};
 
+static void geometry(
+    void* data,
+    struct wl_output* output,
+    int x,
+    int y,
+    int w,
+    int h,
+    int sub,
+    const char* make,
+    const char* model,
+    int transform
+)
+{
+}
+
+static void mode(void* data, struct wl_output* output, uint32_t flags, int w, int h, int rate)
+{
+    struct random_client* client = data;
+    assert(flags & WL_OUTPUT_MODE_CURRENT);
+    client->width = w;
+    client->height = h;
+    client->done = 0;
+}
+
+static void done(void* data, struct wl_output* output)
+{
+    ((struct random_client*)data)->done = 1;
+}
+
+static void scale(void* data, struct wl_output* output, int factor)
+{
+    assert(factor == 1);
+}
+static const struct wl_output_listener output_events =
+    {.geometry = geometry, .mode = mode, .done = done, .scale = scale};
+
+void random_client_check_output(struct random_client* client, int width, int height)
+{
+    assert(client->done && client->width == width && client->height == height);
+}
+
 static void global(void* data, struct wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
 {
     struct random_client* client = data;
@@ -162,6 +204,11 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         {&wl_seat_interface, (void**)&client->seat, 5},
     };
 
+    if (!strcmp(interface, wl_output_interface.name))
+    {
+        struct wl_output* output = wl_registry_bind(registry, name, &wl_output_interface, 3);
+        wl_output_add_listener(output, &output_events, client);
+    }
     for (size_t i = 0; i < sizeof(wanted) / sizeof(wanted[0]); ++i)
     {
         if (!strcmp(interface, wanted[i].interface->name))
@@ -533,6 +580,12 @@ static void new_layer(struct random_client* client, char* what, size_t size)
     {
         ok_layer_surface_v1_set_exclusive_zone(surface->layer, (uint32_t)below(50));
     }
+    if (client->greeter || index == OK_SHELL_V1_LAYER_PANEL)
+    {
+        ok_layer_surface_v1_set_anchor(surface->layer, client->greeter ? 15 : 13);
+        ok_layer_surface_v1_set_exclusive_zone(surface->layer, client->greeter ? 0 : 32);
+        ok_layer_surface_v1_set_size(surface->layer, 0, client->greeter ? 0 : 32);
+    }
     ok_layer_surface_v1_set_keyboard(surface->layer, (uint32_t)below(3));
     wl_surface_commit(surface->surface);
     snprintf(what, size, "a new layer surface on layer %u", index);
@@ -590,9 +643,11 @@ static void change_layer(struct random_surface* surface)
             ok_layer_surface_v1_set_margin(surface->layer, below(40), below(40), below(40), below(40));
             break;
         case 1:
+            ok_layer_surface_v1_set_size(surface->layer, 100, 40);
             ok_layer_surface_v1_set_anchor(surface->layer, 1u << below(4));
             break;
         case 2:
+            ok_layer_surface_v1_set_size(surface->layer, 100, 40);
             ok_layer_surface_v1_set_anchor(surface->layer, 1u << below(4));
             ok_layer_surface_v1_set_exclusive_zone(surface->layer, (uint32_t)below(50));
             break;

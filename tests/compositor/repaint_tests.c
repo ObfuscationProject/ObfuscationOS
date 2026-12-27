@@ -252,20 +252,21 @@ static void step(char* what, size_t size)
 /* Repaints the damage, then everything; the number of pixels that differ. */
 static int compare(int number, const char* what)
 {
-    static uint32_t partial[WIDTH * HEIGHT];
+    static uint32_t partial[600 * 500];
+    const int width = server.width, height = server.height;
     const uint32_t* full = server.frame_pixels;
     repaint();
     assert(!server.repaint_needed);
-    memcpy(partial, full, sizeof(partial));
+    memcpy(partial, full, (size_t)width * height * 4);
     comp_damage_all(&server);
     server.cursor_changed = 1;
     repaint();
-    int count = 0, left = WIDTH, top = HEIGHT, right = 0, bottom = 0;
-    for (int i = 0; i < WIDTH * HEIGHT; ++i)
+    int count = 0, left = width, top = height, right = 0, bottom = 0;
+    for (int i = 0; i < width * height; ++i)
     {
         if ((partial[i] ^ full[i]) & 0xffffffu)
         {
-            const int x = i % WIDTH, y = i / WIDTH;
+            const int x = i % width, y = i / width;
             ++count;
             left = x < left ? x : left;
             right = x > right ? x : right;
@@ -300,6 +301,40 @@ static int run_seed(unsigned seed, int steps, int trace)
     for (int number = 0; number < steps; ++number)
     {
         char what[160] = "";
+        if (number % 37 == 1)
+        {
+            unsigned w = server.width == WIDTH ? 512 : WIDTH, h = w == WIDTH ? HEIGHT : 384;
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, 32767, 0);
+            comp_damage_all(&server);
+            comp_repaint(&server);
+            assert(server.present_pending);
+            uint32_t* old = server.frame_pixels;
+            uint32_t* pixels = calloc((size_t)w * h, 4);
+            assert(pixels && !comp_output_resize(&server, w, h, w * 4, 60000, pixels));
+            free(old);
+            assert(!server.present_pending && server.repaint_needed);
+            comp_seat_input(&server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+            assert(wl_fixed_to_int(server.seat.pointer_x) == (int)w - 1);
+            exchange();
+            for (int i = 0; i < client_count; ++i)
+            {
+                random_client_check_output(clients[i], w, h);
+            }
+            struct comp_surface* surface;
+            wl_list_for_each(surface, &server.surfaces, link)
+            {
+                if (surface->mapped && surface->role == COMP_ROLE_TOPLEVEL && !surface->xdg->maximized)
+                {
+                    assert(surface->x >= 0 && surface->x < (int)w && surface->y >= 0 && surface->y < (int)h);
+                }
+                if (surface->layer && surface->layer->configured_once && !surface->layer->resize_deferred
+                    && !surface->layer->current.width)
+                {
+                    const struct comp_layer_state* layer = &surface->layer->current;
+                    assert(surface->layer->sent_width == (int)w - layer->margin_left - layer->margin_right);
+                }
+            }
+        }
         step(what, sizeof(what));
         exchange();
         if (*what)

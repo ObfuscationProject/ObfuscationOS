@@ -146,6 +146,30 @@ void comp_window_move(struct comp_surface* surface, int x, int y)
     comp_input_popup_place(surface->session);
 }
 
+static void reachable(struct comp_surface* surface, int rect[4])
+{
+    const int* usable = surface->session->usable;
+    const int top = usable[1] + (framed(surface) ? COMP_TITLE_HEIGHT : 0);
+    const int last_x = usable[0] + usable[2] - rect[2];
+    const int last_y = usable[1] + usable[3] - rect[3];
+    if (rect[0] > last_x)
+    {
+        rect[0] = last_x;
+    }
+    if (rect[1] > last_y)
+    {
+        rect[1] = last_y;
+    }
+    if (rect[0] < usable[0])
+    {
+        rect[0] = usable[0];
+    }
+    if (rect[1] < top)
+    {
+        rect[1] = top;
+    }
+}
+
 void comp_session_layout(struct comp_session* session)
 {
     struct comp_server* server = session->server;
@@ -208,10 +232,14 @@ void comp_session_layout(struct comp_session* session)
             comp_xdg_place(surface, rect[2], rect[3], rect[0], rect[1]);
             continue;
         }
-        /* A title bar under a panel could not be reached any more. */
-        const int first = usable[1] + (framed(surface) ? COMP_TITLE_HEIGHT : 0);
-        int x = surface->x < usable[0] ? usable[0] : surface->x;
-        comp_window_move(surface, x, surface->y < first ? first : surface->y);
+        int rect[4] = {surface->x, surface->y, surface->width, surface->height};
+        reachable(surface, rect);
+        if (surface->xdg->place_pending)
+        {
+            surface->xdg->place[0] = rect[0];
+            surface->xdg->place[1] = rect[1];
+        }
+        comp_window_move(surface, rect[0], rect[1]);
     }
 }
 

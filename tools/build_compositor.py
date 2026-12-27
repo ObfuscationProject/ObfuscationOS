@@ -111,7 +111,7 @@ WLGROW = [ROOT / "apps/wlgrow/main.c"]
 WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
                                                               "pointer_frame.h", "input_dispatch.h", "input_batch.h", "text_input.h")] + \
-    [ROOT / "drivers/input/loss.h", ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h"]
+    [ROOT / "apps/seat/scanout.h", ROOT / "drivers/input/loss.h", ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
