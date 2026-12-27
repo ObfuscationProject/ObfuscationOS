@@ -514,7 +514,11 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
     {
         return -1;
     }
-    /* The deadline can pass between exec publication and this read. */
+    /* Even a nonblocking read can return after the startup deadline. */
+    if (ns_quiesce_budget(runtime) < 0)
+    {
+        return -1;
+    }
     sg_settle(&runtime->graph, runtime->now);
     struct sg_service* service = &runtime->graph.services[index];
     if (service->phase != SG_STARTING && service->phase != SG_READY)

@@ -72,7 +72,8 @@ operator restarts: `service-ctl restart` restarts dependents, so
 The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness
 byte (`SG_READY_MS`); then PID1 stops and restarts it.
-PID1 discards a late acknowledgement during retirement. Before readiness,
+PID1 checks the clock again after reading the pipe. An acknowledgement
+received at or after the deadline is discarded during retirement. Before readiness,
 only `/bin/compositor` can renew the timer with `W` while registered and
 waiting for ENABLE. Only `R` releases dependents. The timeout allows for
 mapping buffers and probing the seat under emulation. An orderly shutdown
