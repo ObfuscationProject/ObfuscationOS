@@ -1360,6 +1360,31 @@ class KernelSdkTests(unittest.TestCase):
                     validate_sdk(self.sdk, "x86_64", "debug")
             put(header, good)
 
+    def test_scheduler_limit_selection_and_layout(self):
+        headers = self.sdk / "include"
+        files = self.manifest["files"]
+        split = f'#include "{FILE_LIMITS_HEADER}"\n'
+        direct = "inline constexpr usize max_process_fds = 64;\n"
+        files["include/" + FILE_LIMITS_HEADER] = "retained"
+        (headers / FILE_LIMITS_HEADER).write_text(direct.replace("64", "32"))
+        resources = headers / RESOURCES_HEADER
+        for decoy in ("/*\n" + split + "*/\n", 'auto old = R"(\n' + split + ')";\n'):
+            resources.write_text(decoy + direct)
+            self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 64)
+        resources.write_text(split + 'auto old = "max_process_fds = 64;";\n')
+        self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 32)
+        for source in ("#if 0\n" + split + "#endif\n", direct + split, split + direct,
+                       direct + split.replace("include ", "include"),
+                       split + "static_assert(max_process_fds == 64);\n",
+                       direct + "inline constexpr usize max_process_children = 16;\n"):
+            resources.write_text(source)
+            with self.subTest(source=source), self.assertRaises(ValueError):
+                scheduler_limits(headers, files)
+        resources.write_text(direct)
+        (headers / "ok/sched/scheduler.hpp").write_text("static_assert(max_processes == 128);\n")
+        with self.assertRaises(ValueError):
+            scheduler_limits(headers, files)
+
     def test_child_event_contract(self):
         name = "include/ok/uapi/syscall.h"
         header = self.sdk / name

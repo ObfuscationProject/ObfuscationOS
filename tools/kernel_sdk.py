@@ -131,15 +131,17 @@ def scheduler_limit(header: Path, name: str) -> int:
     """Read one freestanding SDK limit before the architecture-specific code."""
     if not header.is_file():
         raise ValueError("kernel SDK scheduler header missing: " + str(header))
-    source = header.read_text()
+    source = shared_file_contract_code(header.read_text(), preserve_strings=False, allow_directives=True)
     if name == "max_process_fds":
         # The split file limits header also offers a hosted test override.
         source = re.sub(r"^#if defined\(OK_HOSTED_MAX_PROCESS_FDS\) && __STDC_HOSTED__ && "
                         r"!defined\(OK_KERNEL_FREESTANDING\)\n"
-                        r"inline constexpr usize max_process_fds = OK_HOSTED_MAX_PROCESS_FDS;\n#else\n",
-                        "", source, flags=re.MULTILINE)
+                        r"inline constexpr usize max_process_fds = OK_HOSTED_MAX_PROCESS_FDS;\n#else\n"
+                        r"(inline constexpr usize max_process_fds = [1-9][0-9]*;\n)#endif$",
+                        r"\1", source, flags=re.MULTILINE)
     matches = list(re.finditer(rf"^inline constexpr usize {name} = ([1-9][0-9]*);$", source, re.MULTILINE))
-    if len(matches) != 1 or int(matches[0][1]) >= 2**31:
+    assignments = re.findall(rf"\b{name}\s*=(?!=)", source)
+    if len(assignments) != 1 or len(matches) != 1 or int(matches[0][1]) >= 2**31:
         raise ValueError("kernel SDK invalid scheduler limit: " + name)
     # Comments, raw strings and conditional branches cannot supply a limit.
     prefix = shared_file_contract_code(source[:matches[0].end()], preserve_strings=False)
@@ -154,12 +156,36 @@ def process_capacity(headers: Path) -> int:
 
 def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
     resources = headers / RESOURCES_HEADER
-    split = f'#include "{FILE_LIMITS_HEADER}"' in resources.read_text().splitlines()
-    if split and "include/" + FILE_LIMITS_HEADER not in files:
-        raise ValueError("kernel SDK missing hashed file limits header")
-    return {"OK_SDK_MAX_PROCESSES": process_capacity(headers),
-            "OK_SDK_MAX_PROCESS_FDS": scheduler_limit(headers / FILE_LIMITS_HEADER if split else resources,
-                                                       "max_process_fds")}
+    source = shared_file_contract_code(resources.read_text(), allow_directives=True)
+    includes = list(re.finditer(r'^[ \t\v\f]*(?:#|%:)[ \t\v\f]*include[ \t\v\f]*["<]ok/sched/file_limits\.hpp[">].*$',
+                                source, re.MULTILINE))
+    code = shared_file_contract_code(source, preserve_strings=False, allow_directives=True)
+    selected = resources
+    if includes:
+        # Only the canonical unconditional include may switch the source of the limit.
+        if len(includes) != 1 or includes[0][0].strip() != f'#include "{FILE_LIMITS_HEADER}"':
+            raise ValueError("kernel SDK ambiguous file limits include")
+        shared_file_contract_code(source[:includes[0].start()])
+        if "include/" + FILE_LIMITS_HEADER not in files:
+            raise ValueError("kernel SDK missing hashed file limits header")
+        if re.search(r"\bmax_process_fds\s*=(?!=)", code):
+            raise ValueError("kernel SDK conflicting descriptor limits")
+        selected = headers / FILE_LIMITS_HEADER
+    processes = process_capacity(headers)
+    descriptors = scheduler_limit(selected, "max_process_fds")
+    if descriptors < 32:
+        raise ValueError("kernel SDK lacks the native readiness descriptor range")
+    if re.search(r"\bmax_process_children\s*=(?!=)", code):
+        if scheduler_limit(resources, "max_process_children") < processes - 1:
+            raise ValueError("kernel SDK child table cannot hold adopted processes")
+    # A fixed bitmap can constrain the table independently of its declaration.
+    scheduler = shared_file_contract_code((headers / "ok/sched/scheduler.hpp").read_text(),
+                                          preserve_strings=False, allow_directives=True)
+    for layout, name, value in ((code, "max_process_fds", descriptors), (scheduler, "max_processes", processes)):
+        for limit in re.findall(rf"\bstatic_assert\s*\(\s*{name}\s*==\s*([0-9]+)\b", layout):
+            if int(limit) != value:
+                raise ValueError("kernel SDK scheduler layout mismatch: " + name)
+    return {"OK_SDK_MAX_PROCESSES": processes, "OK_SDK_MAX_PROCESS_FDS": descriptors}
 
 
 def validate_native_sessions_profile(headers: Path) -> None:
@@ -1087,7 +1113,7 @@ def validate_futex_requeue_profile(headers: Path, *, waiter_capacity: int = 64) 
             raise ValueError("SDK103 futex requeue contract mismatch: " + name)
 
 
-def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str:
+def shared_file_contract_code(source: str, preserve_strings: bool = True, *, allow_directives: bool = False) -> str:
     """Read unconditional marker code, masking comments and C++ raw literals.
 
     The native marker headers are canonical, unconditional contracts. Do
@@ -1120,6 +1146,12 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
             index = end
             continue
         boundary = index == 0 or not (source[index - 1].isalnum() or source[index - 1] == "_")
+        if allow_directives and boundary and source[index].isdigit():
+            # Scheduler addresses use C++ digit separators.
+            number = re.match(r"[0-9][0-9a-fA-FxX]*(?:'[0-9a-fA-F]+)*", source[index:])
+            output.append(number[0])
+            index += len(number[0])
+            continue
         raw = raw_start.match(source, index) if boundary else None
         if raw:
             end_token = ")" + raw[1] + '"'
@@ -1147,7 +1179,7 @@ def shared_file_contract_code(source: str, preserve_strings: bool = True) -> str
         output.append(source[index])
         index += 1
     code = "".join(output)
-    if re.search(r"^[ \t\v\f]*(?:#|%:)[ \t\v\f]*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", code, re.MULTILINE):
+    if not allow_directives and re.search(r"^[ \t\v\f]*(?:#|%:)[ \t\v\f]*(?:if|ifdef|ifndef|elif|else|endif|define|undef)\b", code, re.MULTILINE):
         raise ValueError("SDK103 contract markers must be unconditional and free of local macros")
     return code
 

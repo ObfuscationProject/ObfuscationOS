@@ -49,7 +49,10 @@ Both UAPI checks pin the child event calls to `poll` 7, `wait4` 61 and
 integer literal. SDK exports use decimal literals with the `ULL` suffix.
 
 The SDK validator reads the process and descriptor limits from the hashed
-scheduler headers. The sessions, group signal and job control profiles and
+scheduler headers. Only an unconditional include selects a split, hashed
+`file_limits.hpp`. The selected limits must agree with the scheduler's
+bitmap assertions and allow PID 1 to adopt the other processes.
+The sessions, group signal and job control profiles and
 the futex requeue waiter count must agree with the task table.
 The `okcrt` target passes `OK_SDK_MAX_PROCESSES`
 and `OK_SDK_MAX_PROCESS_FDS` to its consumers. These bounds cover shutdown
