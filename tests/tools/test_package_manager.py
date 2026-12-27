@@ -188,7 +188,7 @@ class HostedPackages(unittest.TestCase):
         import build_packages
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
-                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
+                        "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=link,--wrap=rename",
                         "-Wl,--wrap=lstat,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
@@ -1105,9 +1105,11 @@ class HostedPackages(unittest.TestCase):
             if repo == self.repo1:
                 self.run_pkg("install", "greet", HTTP_PEER=str(peer))
                 self.run_pkg("remove", "greet")
+                copy = (self.root / "var/pkg/cache/1/greet-1.0.okpkg").stat().st_ino
         self.run_pkg("install", "greet=1.0")
         self.assertEqual(self.greet(), "1.0")
         cache = self.root / "var/pkg/cache"
+        self.assertEqual((cache / "2/greet-1.0.okpkg").stat().st_ino, copy)  # No room for two copies needed.
         self.assertFalse((cache / "1").exists())
         archive = cache / "2/greet-1.0.okpkg"
         archive.write_bytes(b"x" * archive.stat().st_size)

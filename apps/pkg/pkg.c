@@ -924,14 +924,10 @@ static int compare_accepted(uint32_t serial)
     return memcmp(digest, index_hash, sizeof(digest)) ? error("different index at accepted serial") : 0;
 }
 
-/* Stage verified copies while the old serial still selects a complete cache. */
+/* Share verified archives while the old serial still selects a complete cache. */
 static int carry_archives(uint32_t seen, char* destination)
 {
-    char source[PATH_CAPACITY], target[PATH_CAPACITY], temporary[PATH_CAPACITY];
-    if (join(temporary, destination, "carry"))
-    {
-        return -1;
-    }
+    char source[PATH_CAPACITY], target[PATH_CAPACITY];
     for (size_t i = 0; i < index_loaded.count; ++i)
     {
         const struct okpkg_index_row* row = &index_loaded.rows[i];
@@ -960,12 +956,12 @@ static int carry_archives(uint32_t seen, char* destination)
         }
         uint8_t digest[32];
         sha256(data, size, digest);
-        int match = size == row->size && !memcmp(row->sha256, digest, sizeof(digest));
-        int status = match && (directories(destination, CREATE) || write_atomic(temporary, data, size, 0600));
         free(data);
-        if (status || (match && rename(temporary, target)))
+        /* A second name needs no room for a second copy. */
+        if (size == row->size && !memcmp(row->sha256, digest, sizeof(digest))
+            && (directories(destination, CREATE) || link(source, target)))
         {
-            return error("cannot retain %s", row->file);
+            return error("cannot retain %s: %s", row->file, strerror(errno));
         }
     }
     return 0;

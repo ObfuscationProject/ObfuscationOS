@@ -117,4 +117,5 @@ MUTATION(mkdir, (const char* path, mode_t mode), (path, mode), missing(path) ? '
 MUTATION(unlink, (const char* path), (path), 0)
 MUTATION(rmdir, (const char* path), (path), 0)
 MUTATION(symlink, (const char* target, const char* path), (target, path), 'I')
+MUTATION(link, (const char* from, const char* to), (from, to), missing(to) ? 'B' : 0)
 MUTATION(rename, (const char* from, const char* to), (from, to), missing(to) ? 'B' : 0)
