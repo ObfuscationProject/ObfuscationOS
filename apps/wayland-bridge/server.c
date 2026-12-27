@@ -189,8 +189,10 @@ int bridge_init(struct bridge* bridge, const char* xkb_root)
     server->xkb_root = xkb_root;
     server->seat.repeat_rate = 25;
     server->seat.repeat_delay = 400;
+#ifndef OK_WINDOW_IOC_GET_OUTPUT
     server->width = 1024;
     server->height = 768;
+#endif
     server->refresh_mhz = 60000;
     strcpy(server->output_name, "native");
     if (comp_seat_keymap_init(server) || wl_display_init_shm(server->display) || comp_surface_init(server)

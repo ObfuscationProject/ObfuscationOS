@@ -18,3 +18,13 @@ struct test_create
     uint32_t window, flags, serial;
 };
 #endif
+
+#ifndef OK_WINDOW_IOC_GET_OUTPUT
+#define OK_WINDOW_IOC_GET_OUTPUT 101
+#define OK_WINDOW_EVENT_OUTPUT_CHANGED 102
+
+struct ok_window_output
+{
+    uint32_t size, width, height;
+};
+#endif

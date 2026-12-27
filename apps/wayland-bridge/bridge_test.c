@@ -51,6 +51,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(ap, op);
     switch (op)
     {
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+        case OK_WINDOW_IOC_GET_OUTPUT:
+        {
+            struct ok_window_output* o = va_arg(ap, struct ok_window_output*);
+            o->width = 832;
+            o->height = 612;
+            break;
+        }
+#endif
         case OK_WINDOW_IOC_GET_CLIPBOARD:
         {
             struct ok_window_clipboard* get = va_arg(ap, struct ok_window_clipboard*);
@@ -162,6 +171,39 @@ static struct xdg_toplevel* top;
 static struct xdg_surface* xdg;
 static unsigned config, frames, released, closed, dismissed;
 
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+static int modes;
+static struct wl_output* output;
+
+static void mode(void* data, struct wl_output* out, uint32_t flags, int width, int height, int refresh)
+{
+    assert(width == 832 && height == 612);
+    ++modes;
+}
+
+static void geometry(
+    void* data,
+    struct wl_output* out,
+    int x,
+    int y,
+    int w,
+    int h,
+    int sub,
+    const char* make,
+    const char* model,
+    int transform
+)
+{
+}
+
+static void scale(void* data, struct wl_output* out, int factor)
+{
+}
+
+static void output_done(void* data, struct wl_output* out)
+{
+}
+#endif
 static void global(void* data, struct wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
 {
 #define BIND(var, kind)                                                                                                \
@@ -175,6 +217,15 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
     BIND(wm, xdg_wm_base)
     BIND(decorations, zxdg_decoration_manager_v1)
     BIND(seat, wl_seat)
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+    if (!strcmp(interface, wl_output_interface.name))
+    {
+        static const struct wl_output_listener events =
+            {.geometry = geometry, .mode = mode, .done = output_done, .scale = scale};
+        output = wl_registry_bind(registry, name, &wl_output_interface, version);
+        wl_output_add_listener(output, &events, NULL);
+    }
+#endif
     BIND(manager, wl_data_device_manager)
     BIND(text, zwp_text_input_manager_v3)
 #undef BIND
@@ -1250,6 +1301,19 @@ int main(int argc, char** argv)
     wl_registry_add_listener(registry, &registry_listener, NULL);
     exchange();
     assert(compositor && wm && subs && seat && shm && text);
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+    assert(output && !modes);
+    int channel[2];
+    assert(!pipe(channel));
+    struct ok_window_event changed = {.size = sizeof(changed), .type = OK_WINDOW_EVENT_OUTPUT_CHANGED};
+    assert(write(channel[1], &changed, sizeof(changed)) == sizeof(changed));
+    bridge_monitor(channel[0], WL_EVENT_READABLE, &bridge);
+    exchange();
+    assert(!bridge.globals.quit && modes == 1);
+    wl_output_release(output);
+    close(channel[0]);
+    close(channel[1]);
+#endif
     int fd = memfd_create("shm", MFD_CLOEXEC);
     assert(fd >= 0 && !ftruncate(fd, 4096));
     uint32_t* memory = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);

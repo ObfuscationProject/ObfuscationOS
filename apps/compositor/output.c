@@ -17,16 +17,9 @@ static const struct wl_output_interface output_implementation = {
     .release = output_release,
 };
 
-static void bind_output(struct wl_client* client, void* data, uint32_t version, uint32_t id)
+static void send_mode(struct comp_server* server, struct wl_resource* resource)
 {
-    struct comp_server* server = data;
-    struct wl_resource* resource = wl_resource_create(client, &wl_output_interface, version, id);
-    if (!resource)
-    {
-        wl_client_post_no_memory(client);
-        return;
-    }
-    wl_resource_set_implementation(resource, &output_implementation, server, NULL);
+    int version = wl_resource_get_version(resource);
     wl_output_send_geometry(
         resource,
         0,
@@ -55,6 +48,53 @@ static void bind_output(struct wl_client* client, void* data, uint32_t version, 
     }
 }
 
+#ifdef OK_WAYLAND_BRIDGE
+static void unbind_output(struct wl_resource* resource)
+{
+    wl_list_remove(wl_resource_get_link(resource));
+}
+
+void comp_output_resize(struct comp_server* server, unsigned width, unsigned height)
+{
+    if (width == server->width && height == server->height)
+    {
+        return;
+    }
+    server->width = width;
+    server->height = height;
+    if (width && height)
+    {
+        struct wl_resource* resource;
+        wl_resource_for_each(resource, &server->outputs)
+        {
+            send_mode(server, resource);
+        }
+    }
+}
+#endif
+
+static void bind_output(struct wl_client* client, void* data, uint32_t version, uint32_t id)
+{
+    struct comp_server* server = data;
+    struct wl_resource* resource = wl_resource_create(client, &wl_output_interface, version, id);
+    if (!resource)
+    {
+        wl_client_post_no_memory(client);
+        return;
+    }
+#ifdef OK_WAYLAND_BRIDGE
+    wl_resource_set_implementation(resource, &output_implementation, server, unbind_output);
+    wl_list_insert(&server->outputs, wl_resource_get_link(resource));
+    if (!server->width || !server->height)
+    {
+        return;
+    }
+#else
+    wl_resource_set_implementation(resource, &output_implementation, server, NULL);
+#endif
+    send_mode(server, resource);
+}
+
 /* The same timer wakes a refused present or recovers a lost vblank. */
 static int present_watchdog(void* data)
 {
@@ -75,6 +115,9 @@ static int present_watchdog(void* data)
 
 int comp_output_init(struct comp_server* server)
 {
+#ifdef OK_WAYLAND_BRIDGE
+    wl_list_init(&server->outputs);
+#endif
     if (!wl_global_create(server->display, &wl_output_interface, 3, server, bind_output))
     {
         return -1;

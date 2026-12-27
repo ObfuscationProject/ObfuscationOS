@@ -358,6 +358,9 @@ struct comp_server
      * bytes per row) behind `frame`. */
     uint32_t width, height, pitch, refresh_mhz;
     char output_name[32];
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list outputs;
+#endif
     const char* requested_display; /* --display NAME, or NULL: the first display */
     uint64_t lease_generation;
     uint32_t* frame_pixels;
@@ -483,6 +486,9 @@ void comp_seat_client_fini(struct comp_server* server);
 void comp_seat_client_revoked(struct comp_server* server);
 
 /* output.c */
+#ifdef OK_WAYLAND_BRIDGE
+void comp_output_resize(struct comp_server* server, unsigned width, unsigned height);
+#endif
 int comp_output_init(struct comp_server* server); /* wl_output and the present watchdog */
 
 /* launch.c: the `-- CLIENT` mode */
