@@ -37,8 +37,57 @@ void gui_window_quit(gui_window* window, int status)
     assert(0);
 }
 
+static void feed_bytes(vt* term, const char* input)
+{
+    for (; *input; ++input)
+    {
+        vt_write(term, (const uint8_t*)input, 1);
+    }
+}
+
+static void wide_edits(void)
+{
+    vt term;
+    assert(vt_init(&term, 5, 3) == 0);
+    feed_bytes(&term, "界ab\r\033[@");
+    assert(term.screen[1].width == 2 && term.screen[2].width == 0);
+    feed_bytes(&term, "\033[P\033[2G\033[@");
+    assert(term.screen[0].width == 1 && term.screen[2].width == 1);
+
+    feed_bytes(&term, "\033cabc界\xcc\x81");
+    assert(term.wrap_pending && term.x == 4 && term.y == 0);
+    feed_bytes(&term, "e\xcc\x81𠀀XY好");
+    assert(term.y == 2 && term.x == 2);
+    term_select selection = {0};
+    term_select_press(&selection, &term, 0, 0, 0, 0, 1);
+    term_select_drag(&selection, &term, 0, 2, 1, 2);
+    size_t bytes;
+    char* copy = term_select_text(&selection, &term, &bytes);
+    assert(
+        copy
+        && !strcmp(
+            copy,
+            "abc界\xcc\x81"
+            "e\xcc\x81𠀀XY好"
+        )
+    );
+    free(copy);
+
+    feed_bytes(&term, "\033c1234界\xcc\x81\r\033[4hX");
+    assert(term.screen[4].attrs & VT_WRAP_PAD);
+    char text[32];
+    int wide[5], count;
+    vt_row_text(&term, 0, 1, text, sizeof(text), wide, 5, &count);
+    assert(!strcmp(text, "X界\xcc\x81") && count == 1 && wide[0] == 1);
+    feed_bytes(&term, "\033[3G\033[P");
+    vt_row_text(&term, 0, 1, text, sizeof(text), wide, 5, &count);
+    assert(!strcmp(text, "X") && !count);
+    vt_free(&term);
+}
+
 int main(void)
 {
+    wide_edits();
     unsetenv("LANG");
     unsetenv("PS1");
     shell_defaults();

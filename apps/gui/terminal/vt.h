@@ -16,6 +16,9 @@
 #define VT_MAX_COLS 256
 #define VT_MAX_ROWS 128
 #define VT_SCROLLBACK 256
+#define VT_MARKS 2
+#define VT_CELL_BYTES (4 * (1 + VT_MARKS))
+#define VT_ROW_BYTES (VT_MAX_COLS * VT_CELL_BYTES + 1)
 #define VT_DEFAULT 16 /* colour index of the default foreground/background */
 
 enum
@@ -34,7 +37,7 @@ enum
  * of a double-width character. */
 typedef struct vt_cell
 {
-    uint32_t codepoint;
+    uint32_t codepoint, marks[VT_MARKS];
     uint8_t width, fg, bg, attrs;
 } vt_cell;
 
@@ -80,6 +83,8 @@ const vt_cell* vt_view_cell(const vt* term, int view, int row, int col);
  * first one that scrolled off the primary screen; row 0 of the screen is line
  * history_total, so a line keeps its number while it scrolls. */
 const vt_cell* vt_line(const vt* term, long long line);
+/* One leading cell with its zero-width suffix, without a terminator. */
+size_t vt_cell_text(const vt_cell* cell, char out[VT_CELL_BYTES]);
 /* One row as UTF-8 (continuation cells skipped, trailing blanks trimmed);
  * returns its length. `wide` receives the columns of double-width cells
  * (up to `wide_capacity`), *wide_count their number. */

@@ -292,7 +292,7 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
     }
     for (int row = 0; row < rows; ++row)
     {
-        char text[VT_MAX_COLS * 4 + 1], hex[VT_MAX_COLS * 8 + 1];
+        char text[VT_ROW_BYTES], hex[2 * VT_ROW_BYTES];
         int wide[VT_MAX_COLS], wide_count;
         size_t length = vt_row_text(&term, 0, row, text, sizeof(text), wide, VT_MAX_COLS, &wide_count);
         gui_hex(hex, text, length);

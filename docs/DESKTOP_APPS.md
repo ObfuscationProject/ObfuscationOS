@@ -166,10 +166,13 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   modes, `?2004` bracketed paste, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
   first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
   DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
-  hold a code point, width (1, 2, or 0 for the right half of a wide
+  hold a base and up to two trailing zero-width code points shaped together,
+  width (1, 2, or 0 for the right half of a wide
   character), colours and attributes; writing over either half of a wide
-  character clears both; a wide character at the last column wraps whole;
-  autowrap uses the pending-wrap rule. 256 lines of scrollback
+  character clears both. Insertion before a wide character moves both
+  cells. Inserting between them clears the pair. A wide character at the
+  last column wraps whole and its padding is omitted from copied text.
+  Autowrap uses the pending-wrap rule. 256 lines of scrollback
   (Shift+PageUp/PageDown, the wheel) and an alternate screen.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
@@ -181,7 +184,7 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
-- Not yet: combining marks (dropped), 256/true colour (mapped to the
+- Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
   default), mouse reporting, resizing (the compositor ignores it), a primary
   selection.
 
