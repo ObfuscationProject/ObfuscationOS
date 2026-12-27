@@ -337,7 +337,7 @@ def driver_profile(arch: str, musl: Path, manifest: dict, toolchain: dict, front
     roots = {"os": ROOT, "musl": musl, "toolchain": Path(toolchain["bindir"]).parent, "build": work}
     roots.update({f"include{i}": path for i, path in enumerate(extra)})
     maps = [f"-ffile-prefix-map={path.resolve()}=/usr/src/{name}" for name, path in roots.items()]
-    return {"schema_version": 1, "arch": arch, "compiler": toolchain["compiler"], "prefix_maps": maps,
+    return {"schema_version": 1, "arch": arch, "mode": manifest["mode"], "compiler": toolchain["compiler"], "prefix_maps": maps,
             "frontend": None if frontend is None else {
                 "path": frontend["path"], "flags": frontend["flags"],
                 "include": subprocess.check_output([frontend["path"], "-print-resource-dir"], text=True).strip() + "/include"},

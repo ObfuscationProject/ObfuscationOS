@@ -19,6 +19,7 @@ import ports
 from build_compositor import digest
 from kernel_sdk import validate_sdk
 from mkarchive import pack
+from release_paths import check_paths
 from stage_rootfs import ACCEPTANCE_APPS, VERSION
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -27,6 +28,7 @@ ARCHES = {"x86_64": "x86_64", "i386": "i386", "aarch64": "aarch64", "arm32": "ar
 PORTS = ("musl", "busybox", "wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype",
          "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
 SOFTFP = "gcc-mips64-softfp"
+GCC_LICENSE = "GPL-3.0-or-later WITH GCC-exception-3.1"
 BUILDERS = {"busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
             "compositor": build_compositor.build_inputs, "net-services": build_net_services.build_inputs,
             "packages": build_packages.build_inputs}
@@ -64,7 +66,7 @@ def port(name: str) -> dict:
         pin = json.loads((ROOT / "docs/plans/contracts/mips64-softfp.json").read_text())
         return {"name": name, "version": pin["version"], "archive": Path(pin["source_url"]).name,
                 "url": pin["source_url"], "sha256": pin["archive_sha256"],
-                "license": "GPL-3.0-or-later WITH GCC-exception-3.1"}
+                "license": f"LGPL-2.1-or-later with linked-executable permission and {GCC_LICENSE}"}
     return json.loads((ROOT / "ports" / name / "port.json").read_text())
 
 
@@ -142,6 +144,13 @@ def make_disk(command: list[str]) -> None:
     subprocess.run(command, check=True)
 
 
+def compiler_runtime(version: str) -> dict:
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise SystemExit("missing or invalid GCC toolchain version")
+    return {"name": "libgcc", "version": version, "license": GCC_LICENSE,
+            "url": f"https://ftp.gnu.org/gnu/gcc/gcc-{version}/gcc-{version}.tar.xz"}
+
+
 def product(args) -> Path:
     """Only the release build graph supplies these fixed image paths."""
     if args.mode != "release":
@@ -151,6 +160,7 @@ def product(args) -> Path:
     commits = {"os": revision(ROOT), "kernel": identity["kernel"]}
     epoch = int(os.environ.get("SOURCE_DATE_EPOCH", EPOCH))
     inputs = {}
+    runtime = None
     paths = {ROOT, build, sdk}
     for name, expected_hash in args.input:
         directory = Path(name).resolve()
@@ -164,6 +174,10 @@ def product(args) -> Path:
         if data["name"] == "compositor" and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
             raise SystemExit("compositor built against another SDK")
         ports.check_inputs(data, BUILDERS[data["name"]]())
+        current = compiler_runtime(data["toolchain"]["version"])
+        if runtime and runtime != current:
+            raise SystemExit("product inputs disagree on the GCC toolchain version")
+        runtime = current
         inputs[data["name"]] = expected_hash
         paths.update((directory, Path(data["musl_build"]).resolve()))
         # BusyBox and musl compile in temporary siblings of their output.
@@ -195,7 +209,7 @@ def product(args) -> Path:
         command += ["--e2fsprogs", str(args.e2fsprogs), "--e2fsprogs-manifest-sha256", args.e2fsprogs_manifest_sha256]
     make_disk(command)
     record = {"profile": "rootfs-product", "version": VERSION, "arch": args.arch, "mode": args.mode,
-              "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs,
+              "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs, "compiler_runtime": runtime,
               "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "pins": pins(), "protocols": protocols(),
               "images": {"kernel.bin": digest(kernel), "disk.img": digest(disk)},
               "local": {"sdk": str(sdk), "paths": sorted(map(str, paths))}}
@@ -220,9 +234,12 @@ def check_record(record: dict, expected: str | None) -> None:
         raise SystemExit("inconsistent product record or SDK")
     if record["pins"] != pins() or record["protocols"] != protocols():
         raise SystemExit("product source pins changed")
+    runtime = record.get("compiler_runtime", {})
+    if not isinstance(runtime, dict) or runtime != compiler_runtime(runtime.get("version")):
+        raise SystemExit("inconsistent compiler runtime record")
 
 
-def checked(args) -> tuple[dict, dict]:
+def checked(args) -> tuple[dict, dict, set]:
     record = json.loads(args.record.read_bytes())
     local = record.pop("local")
     check_record(record, args.arch)
@@ -232,15 +249,15 @@ def checked(args) -> tuple[dict, dict]:
             (args.kernel_commit and commits["kernel"] != args.kernel_commit) or
             (args.os_commit and commits["os"] != args.os_commit)):
         raise SystemExit("product SDK or source revision mismatch")
+    paths = {*local["paths"], ROOT, args.record.resolve().parent, args.archives.resolve(), args.out.resolve()}
     images = {}
     for name, path in (("kernel.bin", args.kernel or args.record.parent / "distro/kernel.bin"),
                        ("disk.img", args.rootfs or args.record.parent / "rootfs.product.img")):
         data = path.read_bytes()
         if sha(data) != record["images"][name]:
             raise SystemExit(f"{name} does not match the product build")
-        if any(os.fsencode(prefix) in data for prefix in {*local["paths"], str(ROOT), str(args.record.resolve().parent)}):
-            raise SystemExit(f"{name} contains a build directory path")
+        check_paths(name, data, paths)
         images[name] = data
-    return record, images
+    return record, images, paths
 
 

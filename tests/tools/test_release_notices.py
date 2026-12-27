@@ -10,7 +10,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 # Count distinct blocks and their source occurrences, including shared notices.
 REVIEWED = {"busybox": (22, 34), "musl": (54, 132), "freetype": (22, 23), "harfbuzz": (109, 253),
-            "pixman": (26, 36), "wayland": (8, 16), "libxkbcommon": (38, 82)}
+            "pixman": (26, 36), "wayland": (8, 16), "libxkbcommon": (38, 82), "xkeyboard-config": (3, 3)}
 
 
 class NoticeTests(unittest.TestCase):

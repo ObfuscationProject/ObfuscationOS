@@ -1,0 +1,18 @@
+xkeyboard-config-xkeyboard-config-2.43.tar.gz
+SHA256 460cd2fd1e880a6f223951a6cbafb67a99569f7556360151e49b43e4e60601e9
+
+== symbols/inet:1-6 ==
+// EAK (Easy Access keyboards: Internet, Multimedia, PDA)
+// Copyright (C) 2002 Stanislav Brabec <sbrabec@suse.cz>
+//
+// Based on the LinEAK project.
+// LinEAK - Linux support for Easy Access and Internets
+// Copyright (C) 2001, 2002 Mark Smulders <Mark@PIRnet.nl>
+
+== symbols/us:550-551 ==
+// programmer Dvorak, by Roland Kaufmann <rlndkfmn at gmail dot com>
+// License: BSD, available at <http://www.kaufmann.no/roland/dvorak/license.html>
+
+== symbols/keypad:506-507 ==
+// Hexadecimal Numpad, by Roland Kaufmann <rlndkfmn at gmail dot com>
+// License: BSD (also covers variant with ATM digit order)

@@ -24,8 +24,9 @@ Start
      QEMU="/path/to/@QEMU@" sh ./start.sh
 3. A window opens. The first start asks for a name and a password, twice. The
    name takes 1 to 31 characters. Start with a-z or _ and continue with
-   a-z, 0-9, _ or -. The desktop uses a US keyboard layout. Passwords use
-   1 to 128 ASCII characters without pinyin input. Check punctuation if
+   a-z, 0-9, _ or -. The names display and greeter are reserved.
+   The desktop uses a US keyboard layout. Passwords use 1 to 128 ASCII
+   characters without pinyin input. Check punctuation if
    your keyboard has another layout. Ctrl+U clears the password field.
    The lower-left button switches to Chinese. Account creation can take
    several minutes under emulation. After creation the serial console
@@ -79,11 +80,14 @@ Licences and source
 
 The kernel, the desktop and the system's own programs are free software under
 the GNU General Public License, version 3 (LICENSES/ObfuscationOS). LICENSES
-holds the licences of the other software in this package and SOURCES.txt lists
-it. The complete source is in the file ObfuscationOS-@VERSION@-sources.tar, which
-is published beside this package, and was built from:
+holds the third-party notices. ObfuscationOS-@VERSION@-sources.tar, published
+beside this package, contains the third-party inputs listed as included in
+SOURCES.txt and the two repositories at these commits:
 
   @KERNEL@
   @OS@
+
+The toolchain supplies libgcc separately. Its source is outside this archive.
+See SOURCES.txt for its GCC version, terms and source URL.
 
 There is no warranty.

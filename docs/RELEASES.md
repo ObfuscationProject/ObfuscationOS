@@ -46,8 +46,12 @@ throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, the scanner,
 desktop, network programs and any optional packages using the matching SDK,
 compiler ABI and pins. Each builder records its current inputs. Admission
 recomputes the complete inventory, including recipes, linker script, driver,
-configuration and patches. Staging verifies the copies and strips only private
-verified executables. Use the real desktop session without fixtures or
+configuration and patches. Release userland links discard debug sections and
+local symbols before hashing because libgcc can carry absolute paths in
+both debug information and ELF file symbols. The musl driver
+marks and verifies the Linux personality after linking. Staging verifies the
+copies and strips symbols from private copies of desktop executables.
+Use the real desktop session without fixtures or
 startup acceptance. Keep `--journal_root=durable --net_probe=n --virtio_polling=n`.
 The mounted-metadata qualification writer requires 1 KiB blocks and cannot
 mount the product's 4 KiB filesystem. Supply `--kernel_sdk="$SDK"` during
@@ -56,6 +60,16 @@ and `e2fsprogs_manifest_sha256` as in [Storage](STORAGE.md). Put every
 upstream archive in `$A`, including `gcc-14.3.0.tar.xz` from the
 [MIPS64 supplement pin](plans/contracts/mips64-softfp.json), even when
 packaging another architecture. The source set is common to all ten.
+
+The source tar covers the two recorded revisions and the listed upstream
+inputs. The compiler supplies libgcc separately. All input manifests must
+agree on the GCC version reported by the toolchain. Each ZIP's
+`SOURCES.txt` gives the corresponding GNU source URL and
+`GPL-3.0-or-later WITH GCC-exception-3.1` terms. For the MIPS64 supplement,
+the arithmetic files and `longlong.h` carry LGPL 2.1 or later with additional
+permission for linked executables. The MIPS machine header carries GPL 3 or
+later with the GCC Runtime Library Exception. The ZIP includes the original
+notices for every pinned C source and header and both sets of terms.
 
 ```sh
 export SOURCE_DATE_EPOCH=1767225600
@@ -71,7 +85,7 @@ instructions. A missing executable `/init` is fatal too. The development
 
 Keep `$B/product.json` with `$B/distro/kernel.bin` and
 `$B/rootfs.product.img`. It records both commits, profile, mode, architecture,
-SDK identity, input manifest hashes, source pins, epoch and final image hashes.
+SDK identity, input manifest hashes, source pins, compiler runtime, epoch and final image hashes.
 Its local section records paths for validation and stays out of the ZIP.
 Keep the original images pristine.
 
@@ -90,8 +104,13 @@ python3 tools/build_release.py sums --archives "$A" --kernel-repo ../Obfuscation
 (cd release && sha256sum -c SHA256SUMS)
 ```
 
-The package and source commands revalidate the SDK, revisions, pins and image hashes and reject
-recorded build paths in either image. For relocated files use `--sdk`,
+The package and source commands revalidate the SDK, revisions, pins and image hashes.
+They check both images, every ZIP member and the generated archives for
+recorded build and worktree directories, home and media paths and Windows
+drive paths. The Git exports are uncompressed. Pinned upstream archives are
+checked as supplied. `tools/release_paths.py` lists the allowed guest strings
+and source examples. A kernel path failure requires a corrected kernel input.
+For relocated files use `--sdk`,
 `--kernel` and `--rootfs`. Optional `--os-commit` and `--kernel-commit`
 assert expected revisions. Run `sources` and `sums` from the OS Git checkout
 with both Git histories available. The ZIP records the qualified QEMU version
@@ -102,7 +121,9 @@ Each `ports/COMPONENT/NOTICES` groups identical blocks by upstream path and
 inclusive line range. On a pin, configuration or source list change, review
 the BusyBox target objects (including libbb and bundled compression code),
 musl sources across the ten profiles and the desktop libraries' compilation
-units and included files. Use the build logs and compiler dependency lists.
+units and included files. Check the staged keyboard sections against the
+full upstream keymap and retain the notices for the source-only layouts.
+Use the build logs and compiler dependency lists.
 Preserve the original bytes. Update the reviewed inventory in
 `tests/tools/test_release_notices.py` and run the archive comparison with
 
@@ -115,7 +136,7 @@ output directory for a new build. Checksums require the source and all ten
 profiles by default. Before writing checksums, `sums` compares both inner
 archives with fresh Git exports and all upstream archives with the pins.
 It regenerates each ZIP's file list, modes, notices, launchers, README and
-source list, checks the public record and verifies both image hashes.
+source list, checks the public record, repeats the path scan and verifies both image hashes.
 Repeat `--arch` on `sums` for a trial subset. Other files
 in the output directory are excluded.
 

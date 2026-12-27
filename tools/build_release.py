@@ -26,17 +26,20 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tools")]
 from qemu_desktop import desktop_command  # noqa: E402
+from mips64_softfp import PIN as SOFTFP_PIN  # noqa: E402
 import release_records as records  # noqa: E402
+from release_paths import check_paths  # noqa: E402
 from release_records import (ARCHES, EPOCH, PREFIX, SOFTFP, VERSION, checked, check_record, commit, digest,
                              encoded, pins, protocols, publishing, sha)
 
-NOTICES = ("busybox", "musl", "freetype", "harfbuzz", "pixman", "wayland", "libxkbcommon")
+NOTICES = ("busybox", "musl", "freetype", "harfbuzz", "pixman", "wayland", "libxkbcommon", "xkeyboard-config")
 PROTOCOLS = {"wayland": ("protocol/wayland.xml",),
              "wayland-protocols": ("stable/xdg-shell/xdg-shell.xml", "unstable/text-input/text-input-unstable-v3.xml",
                                    "unstable/xdg-decoration/xdg-decoration-unstable-v1.xml")}
 REPOSITORIES = {"kernel": "https://github.com/ObfuscationProject/ObfuscationKernel",
                 "os": "https://github.com/ObfuscationProject/ObfuscationOS"}
 NOTICE = re.compile(r"(COPYING|COPYRIGHT|LICENSE)[^/]*")
+SOFTFP_SOURCES = {path for path in json.loads(SOFTFP_PIN.read_bytes())["files"] if path.endswith((".c", ".h"))}
 
 
 def pinned(archives: Path, pin: dict) -> bytes:
@@ -69,7 +72,9 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
             continue
         required = set(PROTOCOLS.get(name, ()))
         if name == SOFTFP:
-            required.update(("COPYING3", "COPYING.RUNTIME"))
+            required.update(("COPYING.LIB", "COPYING3", "COPYING.RUNTIME"))
+            required.update(SOFTFP_SOURCES)
+            headers = {}
         if name == "freetype":
             required.add("docs/FTL.TXT")
         with tarfile.open(fileobj=io.BytesIO(data), mode="r|*") as archive:
@@ -82,7 +87,12 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
                     raise SystemExit(f"empty notice: {member.name}")
                 required.discard(relative)
                 key = f"{name}/{Path(relative).name}"
-                if relative.endswith(".xml"):
+                if name == SOFTFP and relative in SOFTFP_SOURCES:
+                    header, end, _ = content.partition(b"*/")
+                    if not header.startswith(b"/*") or not end or b"Copyright" not in header:
+                        raise SystemExit(f"missing GCC notice: {relative}")
+                    headers[relative] = header + end + b"\n"
+                elif relative.endswith(".xml"):
                     found[key + ".txt"] = copyright_text(content, relative)
                 else:
                     found[key] = content
@@ -90,12 +100,21 @@ def licences(archives: Path, records: dict) -> dict[str, bytes]:
                     break
         if required or not any(item.startswith(name + "/") and not item.endswith((".xml.txt", "/NOTICES")) for item in found):
             raise SystemExit(f"no licence or missing notices for {name}: {sorted(required)}")
+        if name == SOFTFP:
+            found[f"{name}/NOTICES"] = b"\n".join(f"== {path} ==\n".encode() + headers[path] for path in sorted(headers))
     return found
 
 
-def sources_list(records: dict) -> str:
-    rows = ["Third-party inputs (see ports/ for patches and build recipes).",
-            "The MIPS64 binary128 supplement uses GCC soft-fp. See COPYING.RUNTIME for the GCC Runtime Library Exception.",
+def sources_list(records: dict, runtime: dict) -> str:
+    rows = ["Separate compiler runtime (source not included in the release source archive)",
+            f"libgcc from GCC {runtime['version']} ({runtime['license']})", f"  Source: {runtime['url']}", "",
+            "Third-party inputs in the source archive (see ports/ for patches and build recipes).",
+            "The MIPS64 binary128 supplement uses libgcc/soft-fp and include/longlong.h under",
+            "LGPL-2.1-or-later with additional permission to link and distribute the combined executable.",
+            "libgcc/config/mips/sfp-machine.h uses GPL-3.0-or-later WITH GCC-exception-3.1.",
+            f"See LICENSES/{SOFTFP}/NOTICES, COPYING.LIB, COPYING3 and COPYING.RUNTIME.",
+            "The keyboard subset omits the BSD-labelled Programmer Dvorak and hexadecimal/ATM keypad",
+            "layouts. See the full upstream source and LICENSES/xkeyboard-config/NOTICES for their notices.",
             "Portions of this software are copyright © 2026 The FreeType Project (https://freetype.org). All rights reserved.", ""]
     for record in records.values():
         rows += [f"{record['name']} {record['version']} ({record['license']})", f"  {record['url']}",
@@ -166,7 +185,7 @@ def package_files(record: dict, notices: dict) -> dict:
     return {"BUILD.json": encoded(record),
             "README.txt": readme(arch, record["commits"], record["qemu_version"]).encode(),
             "start.sh": start_sh(arch).encode(), "start.cmd": start_cmd(arch).encode(),
-            "SOURCES.txt": sources_list(record["pins"]).encode(),
+            "SOURCES.txt": sources_list(record["pins"], record["compiler_runtime"]).encode(),
             **{f"LICENSES/{name}": value for name, value in notices.items()}}
 
 
@@ -177,7 +196,8 @@ def zip_entry(top: str, name: str) -> zipfile.ZipInfo:
     return entry
 
 
-def verify_package(path: Path, record: dict, files: dict) -> None:
+def verify_package(path: Path, record: dict, files: dict, paths=()) -> None:
+    check_paths(path.name, path.read_bytes(), paths)
     with zipfile.ZipFile(path) as archive:
         names = sorted([*files, *record["images"]])
         expected = [zip_entry(path.stem, name) for name in names]
@@ -188,10 +208,11 @@ def verify_package(path: Path, record: dict, files: dict) -> None:
             matches = data == files[name] if name in files else sha(data) == record["images"][name]
             if not matches or entry.external_attr != actual.external_attr:
                 raise SystemExit(f"ZIP mismatch in {path.name}: {name}")
+            check_paths(name, data, paths)
 
 
 def package(args) -> Path:
-    record, images = checked(args)
+    record, images, paths = checked(args)
     record["qemu_version"] = args.qemu_version
     files = package_files(record, licences(args.archives, record["pins"]))
     out = args.out / f"{PREFIX}-{record['arch']}.zip"
@@ -199,7 +220,7 @@ def package(args) -> Path:
         with zipfile.ZipFile(temporary, "x") as archive:
             for name, data in sorted((files | images).items()):
                 archive.writestr(zip_entry(out.stem, name), data, compress_type=zipfile.ZIP_DEFLATED, compresslevel=9)
-        verify_package(temporary, record, files)
+        verify_package(temporary, record, files, paths)
     return out
 
 
@@ -214,7 +235,7 @@ def source_files(commits: dict, kernel_repo: Path, archives: Path) -> dict:
     return members
 
 
-def verify_sources(path: Path, members: dict) -> None:
+def verify_sources(path: Path, members: dict, paths=()) -> None:
     with tarfile.open(path) as archive:
         if archive.getnames() != [f"{path.stem}/{name}" for name in sorted(members)]:
             raise SystemExit("unexpected source inventory")
@@ -222,10 +243,12 @@ def verify_sources(path: Path, members: dict) -> None:
             entry = archive.getmember(f"{path.stem}/{name}")
             if not entry.isfile() or archive.extractfile(entry).read() != data:
                 raise SystemExit(f"source archive mismatch: {name}")
+    # Both the outer tar and the Git exports are uncompressed.
+    check_paths(path.name, path.read_bytes(), paths, source=True)
 
 
 def sources(args) -> Path:
-    record, images = checked(args)
+    record, images, paths = checked(args)
     del images
     top = f"{PREFIX}-sources"
     out = args.out / f"{top}.tar"
@@ -236,7 +259,7 @@ def sources(args) -> Path:
                 entry = tarfile.TarInfo(f"{top}/{name}")
                 entry.size, entry.mode, entry.mtime = len(data), 0o644, EPOCH
                 archive.addfile(entry, io.BytesIO(data))
-        verify_sources(temporary, members)
+        verify_sources(temporary, members, paths | {args.kernel_repo.resolve()})
     return out
 
 
@@ -246,6 +269,7 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES) -> P
     if any(path.is_symlink() or not path.is_file() for path in files):
         raise SystemExit("incomplete release: require the source tar and every selected ZIP")
     os_revision = records.revision(ROOT)
+    paths = {directory.resolve(), kernel_repo.resolve(), archives.resolve()}
     notices = licences(archives, pins())
     commits = None
     for arch, path in zip(arches, files[1:]):
@@ -254,13 +278,14 @@ def sums(directory: Path, kernel_repo: Path, archives: Path, arches=ARCHES) -> P
         check_record(record, arch)
         if commits is None:
             commits = record["commits"]
-            verify_sources(source, source_files(commits, kernel_repo, archives))
+            verify_sources(source, source_files(commits, kernel_repo, archives), paths)
         if record["commits"] != commits or commits["os"] != os_revision or "local" in record:
             raise SystemExit(f"{path.name} differs from the release set")
-        verify_package(path, record, package_files(record, notices))
+        verify_package(path, record, package_files(record, notices), paths)
     out = directory / "SHA256SUMS"
     with publishing(out, replace=True) as temporary:
         temporary.write_text("".join(f"{digest(path)}  {path.name}\n" for path in sorted(files)))
+        check_paths(out.name, temporary.read_bytes(), paths)
     return out
 
 

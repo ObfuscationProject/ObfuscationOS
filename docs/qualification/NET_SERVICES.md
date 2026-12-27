@@ -33,7 +33,9 @@ floating point reaches the link and MIPS64 needs no binary128 runtime.
   --toolchain=DIR [--ppc-clang=FILE] --out=NEW` (`tools/build_net_services.py`)
   compiles through `tools/musl_cc.py` with the driver profile of the ports and
   records `manifest.json` (sources, toolchain, commands, ELF identities, file
-  hashes); `admit()` rechecks it. ppc compiles with the pinned clang 18
+  hashes). Release links discard debug information and local file symbols
+  before the driver sets and verifies the Linux ELF marker. The manifest
+  hashes those final bytes and `admit()` rechecks them. ppc compiles with the pinned clang 18
   frontend, as the ports do.
 - **Images**: `xmake f --net_services_build=DIR
   --net_services_manifest_sha256=HEX` adds the programs to `/bin` and
