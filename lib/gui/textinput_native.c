@@ -188,7 +188,7 @@ static int send_packet(struct gui_text_input* input, uint32_t kind, uint32_t ser
         return 0;
     }
     struct ti_request packet = {0};
-    if (kind == TI_CONTEXT_READY || kind == TI_POINTER_ACCEPTED || kind == TI_POINTER_REJECTED)
+    if (kind == TI_REFRESH || kind == TI_CONTEXT_READY || kind == TI_POINTER_ACCEPTED || kind == TI_POINTER_REJECTED)
     {
         gui_text_state state = {0};
         if (!geometry(input, &state))
@@ -270,6 +270,13 @@ static int receive(struct gui_text_input* input)
         return 1;
     }
     input->used = 0;
+    /* A repeat can cross a proposal based on the preceding context. */
+    if (input->tag.kind == TI_REFRESH && r->tag.kind == TI_PROPOSAL && r->tag.sequence < input->tag.sequence)
+    {
+        struct ti_tag old = input->tag;
+        old.sequence = r->tag.sequence;
+        return old.sequence && ti_reply_valid(r, &old);
+    }
     if (!ti_reply_valid(r, &input->tag) || !same(input) || !current(input))
     {
         return 0;
@@ -293,6 +300,33 @@ static int receive(struct gui_text_input* input)
     return 1;
 }
 #endif
+
+int gui_text_input_can_repeat(struct gui_text_input* input)
+{
+#if TI_ENABLED
+    if (input && input->tag.field)
+    {
+        return !input->pending && !input->dispatch && !input->used && !input->composing && same(input)
+               && current(input);
+    }
+#else
+    (void)input;
+#endif
+    return 1;
+}
+
+void gui_text_input_repeated(struct gui_text_input* input)
+{
+#if TI_ENABLED
+    if (input && input->tag.field && !send_packet(input, TI_REFRESH, 0))
+    {
+        disconnect(input);
+        input->retry = ti_now() + 1000;
+    }
+#else
+    (void)input;
+#endif
+}
 
 int gui_text_input_timeout(struct gui_text_input* input)
 {

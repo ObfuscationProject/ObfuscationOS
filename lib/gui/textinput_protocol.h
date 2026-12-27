@@ -34,7 +34,8 @@ enum ti_kind
     TI_PROPOSAL,
     TI_POINTER,
     TI_POINTER_ACCEPTED,
-    TI_POINTER_REJECTED
+    TI_POINTER_REJECTED,
+    TI_REFRESH
 };
 
 struct ti_tag

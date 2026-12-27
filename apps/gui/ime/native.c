@@ -287,6 +287,15 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
         s->owner = stream;
         s->claimed = 1;
     }
+    if (s->owner == stream && tag.kind == TI_REFRESH && (s->ready || s->waiting))
+    {
+        /* The old proposal was never staged. Re-evaluate the held press. */
+        stream->last = tag;
+        s->context = *r;
+        s->waiting = s->tentative = 0;
+        s->ready = 1;
+        return 1;
+    }
     if (s->owner != stream || tag.serial != s->proposal.tag.serial)
     {
         return 0;

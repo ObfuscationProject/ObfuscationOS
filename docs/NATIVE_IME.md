@@ -119,7 +119,10 @@ replacement start. Punctuation examines the digit before that edge.
    KEY_DISPATCHED if still in the field. Otherwise END the old field.
    Never acknowledge a direct key, recovery or release. Track releases
    by press serial. REPEAT_STOP cancels that timer without delivering a
-   release. Drain queued releases before firing repeat.
+   release. Drain queued releases before firing repeat. Suppress repeats
+   during composition and staging. Each local repeat sends REFRESH with
+   serial zero. If it crosses an unacknowledged proposal the client ignores
+   the old sequence and the engine recomputes the held key.
 5. Tab, owner buttons and wheels retire interception in service order.
    Process the entire input batch before the next BEGIN. Focus loss,
    replacement, sync loss and lock cancel composition. Discard stale

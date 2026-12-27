@@ -788,7 +788,11 @@ static int run(gui_window* window)
             {
                 if (!target->closing && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
                 {
-                    native_key(target, &key);
+                    if (gui_text_input_can_repeat(target->input))
+                    {
+                        native_key(target, &key);
+                        gui_text_input_repeated(target->input);
+                    }
                     gui_wipe(&key, sizeof(key));
                 }
             }
