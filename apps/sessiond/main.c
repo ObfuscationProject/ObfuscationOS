@@ -140,12 +140,15 @@ static struct
     unsigned count;
 } control = {.fd = -1};
 
-/* An authenticated user whose session waits for its socket. */
+/* An authenticated user waiting for the session socket or desktop exec. */
 static struct
 {
     uint32_t id, uid, gid;
     char name[SS_NAME];
     struct client* enrolling;
+    pid_t pid;
+    int exec_fd, mapped;
+    uint64_t deadline;
 } login;
 
 static struct
@@ -300,6 +303,10 @@ static int guard_start(void)
     {
         pr_guard_record(guard.fd, s->sid, 1);
     }
+    if (login.pid)
+    {
+        pr_guard_record(guard.fd, login.pid, 1);
+    }
     if (greeter.pid)
     {
         pr_guard_record(guard.fd, greeter.pid, 1);
@@ -390,6 +397,16 @@ static int control_open(pid_t* pid)
 
 static void end_session(struct ss_session* s, const char* reason);
 
+static void cancel_launch(void)
+{
+    if (login.pid)
+    {
+        close(login.exec_fd);
+        kill(login.pid, SIGKILL);
+        pr_guard_record(guard.fd, login.pid, 0);
+    }
+}
+
 /* Nothing it showed or guarded exists any more. */
 static void compositor_dead(void)
 {
@@ -401,6 +418,7 @@ static void compositor_dead(void)
     control.pid = 0;
     if (login.id)
     {
+        cancel_launch();
         ok_password_clear(&login, sizeof(login));
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
@@ -420,6 +438,7 @@ static void resume(void)
     {
         /* Whether START was carried out is unknown: take it back. */
         control_send(CP_END, login.id, 0);
+        cancel_launch();
         ok_password_clear(&login, sizeof(login));
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
@@ -561,12 +580,66 @@ static void refused(pid_t pid, const char* code, const char* step, int error)
     emit(&t);
 }
 
+static void finish_start(const char* code)
+{
+    struct ss_session* s = 0;
+    if (!code)
+    {
+        s = ss_create_graphical(&table, login.id, login.uid, login.gid, login.pid, login.name);
+        if (!s)
+        {
+            code = "failed";
+        }
+    }
+    if (!s)
+    {
+        cancel_launch();
+        control_send(CP_END, login.id, 0);
+    }
+    else
+    {
+        close(login.exec_fd);
+        memset(&graphical, 0, sizeof(graphical));
+        graphical.leader_alive = 1;
+        graphical.mapped_by = now + READY_MS;
+        graphical.mapped = login.mapped;
+        table.active = s->id;
+        created(s);
+        if (graphical.mapped)
+        {
+            event_id("ready", s->id);
+        }
+    }
+    answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
+    ok_password_clear(&login, sizeof(login));
+}
+
+/* Wait for close-on-exec without stalling the control loop. */
+static void launch_step(void)
+{
+    if (!login.pid)
+    {
+        return;
+    }
+    if (power.operation || (login.enrolling && login.enrolling->state != WAIT_START))
+    {
+        finish_start("cancelled");
+        return;
+    }
+    int error;
+    ssize_t count = read(login.exec_fd, &error, sizeof(error));
+    if (count < 0 && (errno == EAGAIN || errno == EINTR) && now < login.deadline)
+    {
+        return;
+    }
+    finish_start(count == 0 ? 0 : "failed");
+}
+
 /* START was answered with the session's socket. */
 static void start_session(const char* display)
 {
     char home[sizeof("/home/") + SS_NAME] = "/root";
     const char *code = 0, *step = 0;
-    struct ss_session* s = 0;
     if (login.uid)
     {
         memcpy(home, "/home/", 6);
@@ -596,26 +669,16 @@ static void start_session(const char* display)
             .gid = login.gid,
             .session = login.id
         };
-        pid_t pid = pr_spawn(&launch, guard.fd);
-        if (pid < 0 || !(s = ss_create_graphical(&table, login.id, login.uid, login.gid, (int32_t)pid, login.name)))
+        login.pid = pr_spawn(&launch, guard.fd, &login.exec_fd);
+        if (login.pid > 0)
         {
-            code = "failed";
+            login.deadline = now + READY_MS;
+            return;
         }
+        login.pid = 0;
+        code = "failed";
     }
-    if (!s)
-    {
-        control_send(CP_END, login.id, 0);
-    }
-    else
-    {
-        memset(&graphical, 0, sizeof(graphical));
-        graphical.leader_alive = 1;
-        graphical.mapped_by = now + READY_MS;
-        table.active = s->id;
-        created(s);
-    }
-    answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
-    ok_password_clear(&login, sizeof(login));
+    finish_start(code);
 }
 
 static void lock_session(struct ss_session* s)
@@ -719,7 +782,7 @@ static void start_greeter(const char* display)
         .mode = s ? "lock" : "login",
         .user = s ? s->name : 0
     };
-    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_spawn(&launch, guard.fd);
+    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_spawn(&launch, guard.fd, 0);
     if (pid < 0)
     {
         refused(0, "greeter", step ? step : "fork", errno);
@@ -775,6 +838,10 @@ static void compositor_line(const struct cp_message* m)
     struct ss_session* s = ss_find_graphical(&table);
     if (m->kind == CP_READY)
     {
+        if (login.pid && login.id == m->id)
+        {
+            login.mapped = 1; /* The first surface can race the pipe. */
+        }
         if (s && s->id == m->id && !graphical.mapped)
         {
             graphical.mapped = 1;
@@ -1584,6 +1651,13 @@ static void reap_children(void)
         {
             greeter_exited(status);
         }
+        else if (pid == login.pid)
+        {
+            close(login.exec_fd);
+            pr_guard_record(guard.fd, pid, 0);
+            login.pid = 0;
+            finish_start("failed");
+        }
         else if (pid == guard.pid)
         {
             close(guard.fd);
@@ -1794,7 +1868,7 @@ int main(int argc, char** argv, char** environment)
     emit(&t);
     for (;;)
     {
-        struct pollfd wait[3 + CLIENTS];
+        struct pollfd wait[4 + CLIENTS];
         struct client* owner[CLIENTS];
         unsigned count = 0;
         wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
@@ -1809,6 +1883,10 @@ int main(int argc, char** argv, char** environment)
         {
             worker_at = used;
             wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN};
+        }
+        if (login.pid)
+        {
+            wait[used++] = (struct pollfd){.fd = login.exec_fd, .events = POLLIN};
         }
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)
@@ -1853,6 +1931,7 @@ int main(int argc, char** argv, char** environment)
             }
         }
         reap_children();
+        launch_step();
         console_sessions();
         compositor_step();
         graphical_step();

@@ -86,13 +86,16 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `STATE` | any | `OKSESS1 STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` (empty means unconfigured, errors never imply an empty list) |
 | `ENROLL user=NAME secret=HEX` | greeter, only while unconfigured | `OK` |
-| `ENROLL_LOGIN user=NAME secret=HEX` | greeter, only while unconfigured | `CREATED id=N` after both commits and session launch |
+| `ENROLL_LOGIN user=NAME secret=HEX` | greeter, only while unconfigured | `CREATED id=N` after both commits and desktop exec |
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
 | `LOGOUT id=N` | the session's uid or root | `OK` |
 | `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
 | `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
+
+For graphical login, `CREATED` follows desktop exec. Setup or exec failure
+returns `ERROR code=failed`. The first surface is a separate compositor event.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
 answered when the compositor confirmed the lock and `LOGOUT` at once. Error

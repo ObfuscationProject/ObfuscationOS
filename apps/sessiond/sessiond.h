@@ -53,8 +53,9 @@ struct pr_launch
     const char* user; /* the greeter's: whose session is locked, or 0 */
 };
 
-/* A new kernel session led by program as uid, registered with the guard. */
-pid_t pr_spawn(const struct pr_launch* launch, int guard);
+/* A new kernel session led by program as uid, registered with the guard.
+ * Optional exec_fd receives a nonblocking pipe: errno on failure, EOF at exec. */
+pid_t pr_spawn(const struct pr_launch* launch, int guard, int* exec_fd);
 /* The runtime directory /run/user/UID (0700, the user's). */
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step);
 /* With everything in it. */

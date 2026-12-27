@@ -50,6 +50,8 @@ void pr_close_from(int keep)
 
 /* Children */
 
+static int launch_error = -1; /* Only the child keeps the write end until exec. */
+
 static void child_failed(const char* program, const char* step)
 {
     struct text_line t;
@@ -61,6 +63,14 @@ static void child_failed(const char* program, const char* step)
     text_kv(&t, "errno", (uint64_t)error);
     text_add(&t, "\n");
     text_emit(STDOUT_FILENO, &t);
+    if (launch_error >= 0)
+    {
+        ssize_t count;
+        do
+        {
+            count = write(launch_error, &error, sizeof(error));
+        } while (count < 0 && errno == EINTR);
+    }
     _Exit(127);
 }
 
@@ -127,15 +137,39 @@ static void runtime_path(char out[24], uint32_t uid)
     number(out + 10, uid);
 }
 
-pid_t pr_spawn(const struct pr_launch* l, int guard)
+pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
 {
     static const int defaults[] =
         {SIGHUP, SIGINT, SIGQUIT, SIGTERM, SIGCHLD, SIGCONT, SIGTSTP, SIGTTIN, SIGTTOU, SIGPIPE};
     static struct environment e;
+    int channel[2];
+    if (exec_fd && pipe2(channel, O_CLOEXEC | O_NONBLOCK) < 0)
+    {
+        return -1;
+    }
     pid_t pid = fork();
     if (pid)
     {
+        if (exec_fd)
+        {
+            int saved = errno;
+            close(channel[1]);
+            if (pid < 0)
+            {
+                close(channel[0]);
+            }
+            else
+            {
+                *exec_fd = channel[0];
+            }
+            errno = saved;
+        }
         return pid;
+    }
+    if (exec_fd)
+    {
+        close(channel[0]);
+        launch_error = channel[1];
     }
     for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); ++i)
     {
@@ -158,7 +192,7 @@ pid_t pr_spawn(const struct pr_launch* l, int guard)
     {
         child_failed(l->program, "stdin");
     }
-    pr_close_from(-1);
+    pr_close_from(launch_error);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */

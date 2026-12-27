@@ -231,10 +231,16 @@ int ok_getsockopt(int fd, int level, int option, void* value, ok_socklen_t* leng
     return 0;
 }
 
+int host_pipe_transport;
+
 ssize_t ok_sendmsg(int fd, const struct ok_msghdr* m, int flags)
 {
     const struct ok_iovec* v = (const struct ok_iovec*)m->vectors;
     (void)flags;
+    if (host_pipe_transport)
+    {
+        return write(fd, (const void*)v->base, v->length);
+    }
     return send(fd, (const void*)v->base, v->length, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 

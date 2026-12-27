@@ -307,6 +307,25 @@ class SessiondTests(unittest.TestCase):
                                 env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
         self.assertEqual(result.returncode, expected)
 
+    def test_created_requires_desktop_exec(self):
+        desktop = self.base / 'root/bin/wldesktop'
+        desktop.unlink()
+        for case in ('exec', 'home', 'success'):
+            with self.subTest(case=case):
+                if case == 'home':
+                    desktop.write_text('#!/bin/sh\nexec /bin/sleep 10\n')
+                    desktop.chmod(0o755)
+                    (self.base / 'root/root').rmdir()
+                elif case == 'success':
+                    (self.base / 'root/root').mkdir()
+                result = subprocess.run([self.program, 'launch', str(int(case == 'success'))],
+                                        env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'},
+                                        capture_output=True, timeout=12)
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                if case != 'success':
+                    self.assertIn(f'step={case}'.encode(), result.stdout)
+                    self.assertNotIn(b'event=created', result.stdout)
+
     def test_login_requires_durable_publication(self):
         self.worker('enroll')
         for name, password, store in [('ada', 'hi', 'account'), ('bob', 'yo', 'users')]:
