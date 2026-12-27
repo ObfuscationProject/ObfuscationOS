@@ -834,46 +834,59 @@ void editor_open(editor* ed, const char* path)
     size_t length = 0;
     char copy[sizeof(ed->path)];
     snprintf(copy, sizeof(copy), "%s", path); /* path may be ed->path or the entry's text */
-    memcpy(ed->path, copy, sizeof(copy));
-    path = ed->path;
-    gui_set_text(ed->path_entry, ed->path);
-    ed->path_entry->caret = ed->path_entry->length;
-    int error = ed->io.load(ed->io.context, path, &data, &length);
+    int error = ed->io.load(ed->io.context, copy, &data, &length);
     char message[sizeof(ed->message)];
-    gui_ui_text_reset(&ed->ui);
-    ed->measured = 0;
-    free(ed->data);
-    ed->data = NULL;
-    ed->length = ed->capacity = 0;
-    if (error == 0 && length <= EDITOR_MAX_DOCUMENT)
+    int missing = error == ENOENT;
+    if (missing)
     {
-        ed->data = data;
-        ed->length = length;
-        ed->capacity = length;
-        reserve(ed, 1);
-        snprintf(message, sizeof(message), gui_text("Opened %lu bytes", "已打开，%lu 字节"), (unsigned long)length);
+        data = malloc(1);
+        length = 0;
+        error = data ? 0 : ENOMEM;
     }
-    else
+    if (!error && length > EDITOR_MAX_DOCUMENT)
     {
-        free(data);
-        reserve(ed, 64);
-        if (error == ENOENT)
+        error = EFBIG;
+    }
+    if (!error && !missing)
+    {
+        char* next = realloc(data, length + 1);
+        if (next)
         {
-            snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
+            data = next;
         }
         else
         {
-            snprintf(
-                message,
-                sizeof(message),
-                gui_text("Open failed (errno %d)", "打开失败（错误 %d）"),
-                error ? error : EFBIG
-            );
+            error = ENOMEM;
         }
     }
-    if (ed->data)
+    if (!error && gui_set_text(ed->path_entry, copy))
     {
-        ed->data[ed->length] = 0;
+        error = ENOMEM;
+    }
+    if (error)
+    {
+        free(data);
+        snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error);
+        set_message(ed, message);
+        update_status(ed);
+        return;
+    }
+    strcpy(ed->path, copy);
+    ed->path_entry->caret = ed->path_entry->length;
+    gui_ui_text_reset(&ed->ui);
+    ed->measured = 0;
+    free(ed->data);
+    ed->data = data;
+    ed->length = length;
+    ed->capacity = length + 1;
+    data[length] = 0;
+    if (missing)
+    {
+        snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
+    }
+    else
+    {
+        snprintf(message, sizeof(message), gui_text("Opened %lu bytes", "已打开，%lu 字节"), (unsigned long)length);
     }
     ed->caret = ed->press_from = ed->press_to = 0;
     ed->marked = 0;

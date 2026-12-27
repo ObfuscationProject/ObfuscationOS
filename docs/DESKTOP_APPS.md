@@ -187,6 +187,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 ## wledit (apps/gui/editor)
 
+Documents up to and including 1 MiB can be saved and reopened. A missing
+path starts a new file. Other read failures preserve the current document,
+save destination and undo history.
+
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses

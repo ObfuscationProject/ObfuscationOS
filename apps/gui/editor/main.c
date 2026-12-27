@@ -74,7 +74,12 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
     report_path(path_hex, path);
     char* buffer = NULL;
     size_t used = 0;
-    int error = gui_read_file(path, EDITOR_MAX_DOCUMENT, &buffer, &used);
+    int error = gui_read_file(path, EDITOR_MAX_DOCUMENT + 1, &buffer, &used);
+    if (!error && used > EDITOR_MAX_DOCUMENT)
+    {
+        free(buffer);
+        error = EFBIG;
+    }
     if (error)
     {
         gui_operation_error("OK_EDIT", "load", error);
