@@ -1,0 +1,95 @@
+"""Device arguments, guest evidence and sample comparison without launching QEMU."""
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+import wave
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+import test_audio_playback as gate
+
+
+class GuestTests(unittest.TestCase):
+    def test_boot_arguments(self):
+        for arch in ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"):
+            for backend in ("none", "wav", "absent"):
+                cpus = 2 if arch in ("x86_64", "aarch64", "rv64") else 1
+                command = gate.guest_command(Path("q"), arch, Path("k.bin"), Path("d"), backend, Path("out"), cpus)
+                self.assertIn("file=d,format=raw,if=none,id=fsdisk,snapshot=on", command)
+                self.assertIn("none", command)
+                self.assertNotIn("-netdev", command)
+                if cpus == 2:
+                    self.assertEqual(command[command.index("-smp") + 1], "2")
+                self.assertEqual("-audiodev" in command, backend != "absent")
+                if backend == "wav":
+                    self.assertIn("path=out/playback.wav,", command[command.index("-audiodev") + 1])
+        with self.assertRaises(ValueError):
+            gate.guest_command(Path("q"), "ppc", Path("k"), Path("d"), "wav", Path("out"), 2)
+
+    boot = (b"OK_DRIVER_MODULE name=virtio-snd state=loaded\r\n"
+            b"OK_AUDIO device=virtio-snd0 node=/dev/audio0\r\n"
+            b"OK_DRIVER_MODULE code_sync=pass online_cpus=1\r\n"
+            b"OK_DISTRIBUTION boot=complete\r\noksh> ")
+    probe = b"/bin/audio-probe\r\n" + gate.PLAYED + b"\r\n"
+    irq = b"OK_IRQ_EVENTS scope=hardware console=1:1:1:0 audio=1:17:14:0 wakes=thread:5\n"
+    prompt = b"oksh> "
+
+    def test_mode_requires_fresh_counters(self):
+        raw = self.boot + self.probe
+        self.assertEqual(gate.verify(raw + self.prompt, len(self.boot), "wav", "auto", 1), "unreported")
+        self.assertEqual(gate.verify(raw + self.irq + self.prompt, len(self.boot), "wav", "irq", 1), "irq")
+        poll = self.irq.replace(b"1:17:14:0", b"0:0:0:859")
+        self.assertEqual(gate.verify(raw + poll + self.prompt, len(self.boot), "none", "poll", 1), "poll")
+        for response in (self.irq, self.probe, self.irq + self.probe, self.probe + poll,
+                         self.probe + self.irq.replace(b"17:14", b"17:0"),
+                         self.probe + self.irq + b"OK_SMP_KERNEL_ASSERT cpu=1\n"):
+            with self.assertRaises(RuntimeError):
+                gate.verify(self.boot + response + self.prompt, len(self.boot), "wav", "irq", 1)
+
+    def test_absence_requires_both_guest_and_boot(self):
+        boot = self.boot.replace(gate.NODE, b"").replace(b"loaded", b"absent")
+        response = gate.ABSENT + b"\n" + self.prompt
+        self.assertEqual(gate.verify(boot + response, len(boot), "absent", "auto", 1), "absent")
+        for control in (self.boot, self.boot.replace(b"loaded", b"absent"), boot.replace(b"absent", b"failed")):
+            with self.assertRaises(RuntimeError):
+                gate.verify(control + response, len(control), "absent", "auto", 1)
+
+
+class WaveTests(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.path = Path(work.name) / "playback.wav"
+        self.tone = b"".join(struct.pack("<hh", *gate.expected(i)) for i in range(19200))
+
+    def check(self, data, rate=48000, channels=2):
+        with wave.open(str(self.path), "wb") as wav:
+            wav.setnchannels(channels)
+            wav.setsampwidth(2)
+            wav.setframerate(rate)
+            wav.writeframes(data)
+        return gate.compare_wav(self.path)
+
+    def test_silence_and_rounding(self):
+        self.assertEqual(self.check(bytes(84) + self.tone + bytes(160)), 21)
+        self.assertEqual(self.check(struct.pack("<hh", -7199, -6401) + self.tone[4:]), 0)
+
+    def test_format_swaps_signedness_short_and_repeated_periods(self):
+        with self.assertRaises(ValueError):
+            self.check(self.tone, rate=44100)
+        with self.assertRaises(ValueError):
+            self.check(self.tone, channels=1)
+        for damaged in (b"", bytes(len(self.tone)), self.tone[:-4], self.tone[4:],
+                        self.tone[:3840] + self.tone[:3840] + self.tone[7680:],
+                        self.tone + self.tone[:4], self.tone[:1000] + bytes(4) + self.tone[1000:],
+                        struct.pack("<hh", -6400, -7200) + self.tone[4:],
+                        struct.pack(">hh", -7200, -6400) + self.tone[4:],
+                        struct.pack("<HH", 32768-7200, 32768-6400) + self.tone[4:]):
+            with self.assertRaises(ValueError):
+                self.check(damaged)
+
+
+if __name__ == "__main__":
+    unittest.main()

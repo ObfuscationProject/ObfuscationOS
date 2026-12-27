@@ -2,10 +2,15 @@
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
+import wave
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "scripts"))
+from test_audio_playback import compare_wav
+
 INCLUDE = Path(os.environ.get("OK_TEST_KERNEL_SDK", "")) / "include"
 
 
@@ -33,6 +38,11 @@ class ProbeTests(unittest.TestCase):
             samples = capture.read_bytes()
             self.assertEqual(len(samples), 24000 * 4)
             self.assertEqual(samples[-5 * 3840:], bytes(5 * 3840))
+            path = Path(directory) / "probe.wav"
+            with wave.open(str(path), "wb") as wav:
+                wav.setparams((2, 2, 48000, 0, "NONE", ""))
+                wav.writeframes(samples)
+            self.assertEqual(compare_wav(path), 0)
 
 
 if __name__ == "__main__":

@@ -40,3 +40,51 @@ The first twenty periods carry 500 Hz on the left and 750 Hz on the right.
 Each period changes the two gains in opposite directions. The final five
 periods are silent to allow for downstream buffering. Control records use
 native byte order. Samples are always interleaved S16LE.
+
+## Guest gate
+
+Run `python3 -B tests/tools/test_qemu_sound.py` and
+`python3 -B tests/tools/test_audio_playback_harness.py` for command lines,
+serial evidence and deliberate waveform faults without an emulator.
+
+For guest checks use QEMU 8.2 or newer with the model and backend installed.
+The test uses the launcher's desktop devices, a maintenance root in snapshot
+mode and no NIC. Leave both rescue input devices in place. The two RISC-V
+boards have room for exactly eight MMIO devices with this configuration.
+Run each row with 8.2 and 10.2 where available.
+
+| Profiles | Machine | Transport |
+| --- | --- | --- |
+| i386, x86_64 | pc | PCI |
+| aarch64, arm32 | virt | MMIO |
+| rv64, rv32 | virt | MMIO |
+| loongarch64 | virt | PCI |
+| mips, mips64 | malta | PCI |
+| ppc | ppce500, native single CPU | PCI |
+
+For example, with `D=build/x86_64/debug`, `QEMU` set to the executable and
+`OUT` outside the OS tree, use fresh output directories.
+
+```sh
+python3 -B scripts/test_audio_playback.py --qemu "$QEMU" --arch x86_64 \
+  --kernel "$D/distro/kernel.bin" --rootfs "$D/rootfs.ext4.img" --out "$OUT/wav"
+python3 -B scripts/test_audio_playback.py --qemu "$QEMU" --arch x86_64 \
+  --kernel "$D/distro/kernel.bin" --rootfs "$D/rootfs.ext4.img" --backend absent --out "$OUT/absent"
+```
+
+The default WAV gate checks the boot and user markers, shell return and
+all 19,200 non-padding frames against an independent sample generator. It
+allows leading and trailing silence and one unit of mixer rounding. Keep
+`serial.log` and `playback.wav` together. Use `--backend none` for progress
+without a waveform. The absent control requires both an absent module
+report and a missing node.
+
+Use an SDK built with `--native_exit_reports=y` to require `--expect irq`
+or `--expect poll`. Rebuild with OS `--virtio_polling=y` for the forced
+poll run. Check actual line routing and delivery separately from the
+coalesced audio post counters. Without exit reports the default gate
+reports `events=unreported`. Repeat on x86_64, aarch64 and rv64 with
+`--smp 2` and lock diagnostics. Check code publication, controller errors
+and clean shutdown. Verify the ordinary networked desktop still boots
+without sound on all ten profiles. A captured file says nothing about
+physical speakers, scheduler latency under load or session policy.
