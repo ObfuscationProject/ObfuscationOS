@@ -116,6 +116,13 @@ int main(void)
     char aside[520];
     snprintf(aside, sizeof(aside), "%s.bad", path);
     assert(!stat(aside, &st) && st.st_size == 7);
+    assert(!gui_durable_write(path, "x", 1));
+    assert(!truncate(path, IME_LEARNED_FILE + 1));
+    load_words(path, &learn, &dictionary);
+    assert(*path && !stat(aside, &st) && st.st_size == IME_LEARNED_FILE + 1);
+    assert(!mkdir(path, 0700));
+    load_words(path, &learn, &dictionary);
+    assert(!*path && !stat(aside, &st) && st.st_size == IME_LEARNED_FILE + 1);
     ime_learn_free(&learn);
     puts("native IME session passed");
 }

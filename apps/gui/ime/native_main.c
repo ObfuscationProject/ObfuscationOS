@@ -39,21 +39,21 @@ static void load_words(char path[512], ime_learn* words, const ime_dict* dict)
     size_t size;
     char* data;
     int error = gui_read_file(path, IME_LEARNED_FILE + 1, &data, &size);
+    int damaged = error == EFBIG;
     if (!error)
     {
-        if (ime_learn_parse(words, dict, data, size))
-        {
-            char aside[520];
-            snprintf(aside, sizeof(aside), "%s.bad", path);
-            if (rename(path, aside) || gui_sync_parent(aside))
-            {
-                path[0] = 0;
-            }
-        }
+        damaged = ime_learn_parse(words, dict, data, size);
         free(data);
     }
-    else if (error != ENOENT)
+    if (damaged)
     {
+        char aside[520];
+        snprintf(aside, sizeof(aside), "%s.bad", path);
+        error = rename(path, aside) ? errno : gui_sync_parent(aside);
+    }
+    if (error && (damaged || error != ENOENT))
+    {
+        fprintf(stderr, "cannot load learned words, persistence disabled (errno %d)\n", error);
         path[0] = 0;
     }
 }
