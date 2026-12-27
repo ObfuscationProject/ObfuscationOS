@@ -167,7 +167,9 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   it starts in the largest that fits the host's display (QEMU `xres=`,
   `yres=`), or in the first when the host names none;
   `set_scanout` on activate, transfer and flush per present, scanout
-  disabled on deactivate. No hardware vblank.
+  disabled on deactivate. No hardware vblank. A two-second command timeout
+  or clock failure after submission retires the queue, including for lease
+  cleanup. Only a confirmed transport reset allows reuse.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it

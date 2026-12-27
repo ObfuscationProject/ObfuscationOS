@@ -153,10 +153,15 @@ class VirtioGpu final : public display::ScanoutDevice
 public:
     Status initialize()
     {
+        if (claimed_)
+        {
+            return Status::busy("virtio-gpu needs a confirmed reset");
+        }
         if (auto status = vio::discover(transport_, virtio_gpu_device, 0); !status)
         {
             return status;
         }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
@@ -226,13 +231,13 @@ public:
         {
             return Status::invalid_argument("no such virtio-gpu mode");
         }
-        if (index == active_)
-        {
-            return Status::success();
-        }
         if (!ready_)
         {
             return Status::no_device("virtio-gpu is not ready");
+        }
+        if (index == active_)
+        {
+            return Status::success();
         }
         const u32 next = resource_ == 1 ? 2 : 1;
         if (auto status = create_resource(next, modes[index]); !status)
@@ -307,7 +312,24 @@ public:
     Status reset()
     {
         ready_ = false;
+        if (!claimed_)
+        {
+            return Status::success();
+        }
         transport_.status(0);
+        auto start = arch::monotonic_nanoseconds();
+        while (transport_.status())
+        {
+            auto now = arch::monotonic_nanoseconds();
+            if (!start || !now || now.value() - start.value() >= command_timeout_ns)
+            {
+                return Status::io_error("virtio-gpu reset did not complete");
+            }
+        }
+        vio::barrier();
+        memory_.control.available.index = memory_.control.used.index = 0;
+        used_ = available_ = 0;
+        showing_ = claimed_ = false;
         return Status::success();
     }
 
@@ -382,6 +404,10 @@ private:
     // One request/response pair on the control queue, polled to completion.
     Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected)
     {
+        if (!ready_)
+        {
+            return Status::no_device("virtio-gpu is not ready");
+        }
         if (request_bytes > memory_.request.size() || response_bytes > memory_.response.size())
         {
             return Status::invalid_argument("virtio-gpu command exceeds its staging buffer");
@@ -416,7 +442,7 @@ private:
         auto started = arch::monotonic_nanoseconds();
         if (!started)
         {
-            return started.status();
+            return fail(started.status());
         }
         for (;;)
         {
@@ -428,13 +454,14 @@ private:
             auto now = arch::monotonic_nanoseconds();
             if (!now)
             {
-                return now.status();
+                return fail(now.status());
             }
             if (now.value() - started.value() > command_timeout_ns)
             {
-                return Status::io_error("virtio-gpu command timed out");
+                return fail(Status::io_error("virtio-gpu command timed out"));
             }
         }
+        vio::barrier();
         ++used_;
         transport_.acknowledge();
         Header answer{};
@@ -461,7 +488,7 @@ private:
     u16 available_{0}, used_{0};
     u32 resource_{0};
     usize active_{0};
-    bool ready_{false}, showing_{false};
+    bool claimed_{false}, ready_{false}, showing_{false};
 };
 
 VirtioGpu gpu;
@@ -469,17 +496,25 @@ constexpr std::string_view device_name{"virtio-gpu0"};
 
 Status init(NativeModuleContext& context)
 {
-    if (auto status = gpu.initialize(); !status)
+    auto status = gpu.initialize();
+    if (status)
     {
-        return status;
+        status = native_module_publish_device(
+            context,
+            ModuleDeviceClass::display,
+            device_name,
+            display::scanout_interface,
+            static_cast<display::ScanoutDevice*>(&gpu)
+        );
     }
-    return native_module_publish_device(
-        context,
-        ModuleDeviceClass::display,
-        device_name,
-        display::scanout_interface,
-        static_cast<display::ScanoutDevice*>(&gpu)
-    );
+    if (!status)
+    {
+        if (auto reset = gpu.reset(); !reset)
+        {
+            return reset;
+        }
+    }
+    return status;
 }
 
 Status exit(NativeModuleContext& context)
