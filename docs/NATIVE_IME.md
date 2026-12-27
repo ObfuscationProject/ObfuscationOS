@@ -10,7 +10,9 @@ delivers keys to its Wayland clients and does not enroll their fields here.
 The SDK must export module ABI 103, UAPI 0.23.0, window interface version 3
 and scene-aware display presentation. Every connection uses CONNECT version 3
 and the same 56-byte event, including the full 64-bit field. A version
-mismatch fails startup. Direct input remains available without a running engine.
+mismatch fails startup. Native desktop and window compositor build manifests
+record `kernel_sdk_abi` and `window_version`. Admission requires the two
+integer values 103 and 3. Direct input remains available without a running engine.
 
 The native desktop build stages the musl session service from
 `apps/sessiond/native.c` as `/bin/native-session`. After authentication

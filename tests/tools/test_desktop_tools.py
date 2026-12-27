@@ -246,6 +246,7 @@ class BackendTests(unittest.TestCase):
             scanner, sdk, inputs = build_desktop.backend_inputs(args, compiler)
         self.assertIsNone(scanner)
         self.assertEqual(sdk, fixture.sdk.resolve())
+        self.assertEqual((inputs["kernel_sdk_abi"], inputs["window_version"]), (103, 3))
         self.assertEqual(inputs["kernel_sdk_manifest_sha256"], build_desktop.wl.digest(sdk / "manifest.json"))
         with patch("subprocess.check_output", side_effect=[identity[0], "0.0"]), self.assertRaisesRegex(ValueError, "compiler"):
             build_desktop.backend_inputs(args, compiler)
@@ -275,6 +276,7 @@ class AdmissionTests(unittest.TestCase):
             changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
             changes.setdefault("window_header_sha256", "e" * 64)
             changes.setdefault("kernel_sdk_abi", 103)
+            changes.setdefault("window_version", 3)
         manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
@@ -363,6 +365,16 @@ class AdmissionTests(unittest.TestCase):
             (build / "stage/bin/wlsettings").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "artifact mismatch"):
                 build_desktop.admit(build, digest, "x86_64", "debug", "native")
+
+    def test_native_contract(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root, _ = self.build(Path(directory), backend="native", programs=list(build_desktop.NATIVE_PROGRAMS))
+            path = root / "manifest.json"
+            manifest = json.loads(path.read_text())
+            for key, value in (("kernel_sdk_abi", 102), ("window_version", 2), ("window_version", 3.0)):
+                with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "window interface"):
+                    path.write_text(json.dumps({**manifest, key: value}))
+                    build_desktop.admit(root, build_desktop.wl.digest(path), "x86_64", "debug", "native")
 
     def test_native_requires_sdk_and_dictionary(self):
         with tempfile.TemporaryDirectory() as directory:

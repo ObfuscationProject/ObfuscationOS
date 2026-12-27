@@ -56,6 +56,7 @@ sys.path.insert(0, str(ROOT / "tools/desktop"))
 import build_compositor as wl  # noqa: E402
 import build_native_ime as native_ime  # noqa: E402
 import freetype_sources  # noqa: E402
+import kernel_sdk  # noqa: E402
 import pinyin_dict  # noqa: E402
 import ports  # noqa: E402
 
@@ -531,7 +532,6 @@ def backend_inputs(args, compiler: Path | None = None) -> tuple[Path | None, Pat
     if not args.kernel_sdk:
         raise ValueError("the native backend requires --kernel-sdk")
     sdk = args.kernel_sdk.resolve()
-    import kernel_sdk
     if compiler is None:
         # Hosted tests take the same UAPI from any validated profile.
         profile = json.loads((sdk / "manifest.json").read_text())
@@ -543,7 +543,8 @@ def backend_inputs(args, compiler: Path | None = None) -> tuple[Path | None, Pat
         raise ValueError("kernel SDK lacks a hashed window service interface")
     if "include/ok/uapi/input.h" not in manifest["files"]:
         raise ValueError("kernel SDK lacks a hashed input interface")
-    return None, sdk, {"backend": "native", "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
+    return None, sdk, {"backend": "native", "window_version": kernel_sdk.WINDOW_VERSION,
+                       "kernel_sdk_manifest_sha256": wl.digest(sdk / "manifest.json"),
                        "kernel_sdk_abi": manifest["abi_version"], "window_header_sha256": manifest["files"][WINDOW_HEADER]}
 
 
@@ -644,7 +645,8 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if backend == "native":
         if "stage/share/okgui/pinyin.dat" not in files:
             raise ValueError("native desktop lacks the pinyin dictionary")
-        if not all(manifest.get(k) for k in ("kernel_sdk_manifest_sha256", "window_header_sha256", "kernel_sdk_abi")):
+        kernel_sdk.validate_window_build(manifest)
+        if not all(manifest.get(k) for k in ("kernel_sdk_manifest_sha256", "window_header_sha256")):
             raise ValueError("native desktop lacks Kernel SDK identity")
     ports.check_inventory(build_dir, files)
     for name, expected in files.items():

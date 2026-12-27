@@ -152,11 +152,20 @@ class AdmissionTests(unittest.TestCase):
             path.write_bytes(b"\x7fELF\x02\x01\x01\x03" + name.encode())
             files[name] = wl.digest(path)
         self.manifest = {"schema_version": build.SCHEMA, "name": "window-compositor", "architecture": "x86_64",
+                         "kernel_sdk_abi": 103, "window_version": 3,
                          "mode": "debug", "status": "built-not-executed", "files": files, **build.build_inputs()}
 
     def admit(self, arch="x86_64", mode="debug", pin=None):
         (self.root / "manifest.json").write_text(json.dumps(self.manifest))
         return build.admit(self.root, pin, arch, mode)
+
+    def test_window_contract(self):
+        for key, value in (("kernel_sdk_abi", 102), ("window_version", 2), ("window_version", None)):
+            saved = self.manifest[key]
+            self.manifest[key] = value
+            with self.subTest(key=key, value=value), self.assertRaisesRegex(ValueError, "window interface"):
+                self.admit()
+            self.manifest[key] = saved
 
     def test_complete_build(self):
         self.assertEqual(self.admit()["files"], self.manifest["files"])

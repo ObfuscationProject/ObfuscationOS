@@ -1383,8 +1383,18 @@ def validate_arm32_image(payload: bytes) -> None:
         raise ValueError("ARM image entry branch must land after the header inside the emitted image")
 
 
+MODULE_ABI = 103
+WINDOW_VERSION = 3
+
+
+def validate_window_build(manifest: dict) -> None:
+    for key, value in (("kernel_sdk_abi", MODULE_ABI), ("window_version", WINDOW_VERSION)):
+        if type(manifest.get(key)) is not int or manifest[key] != value:
+            raise ValueError(f"window interface mismatch: expected {key} {value}")
+
+
 WINDOW_DEFINES = {
-    "OK_WINDOW_UAPI_VERSION": "3U",
+    "OK_WINDOW_UAPI_VERSION": f"{WINDOW_VERSION}U",
     "OK_WINDOW_MAX_RECORD": "4096U",
     "OK_WINDOW_MAX_DESKTOPS": "9U",
     "OK_WINDOW_MAX_CONNECTIONS": "212U",
@@ -1599,7 +1609,7 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
             raise ValueError(f"kernel SDK {field} must be an integer")
     abi = manifest["abi_version"]
     window = "include/ok/uapi/window.h"
-    if abi != 103:
+    if abi != MODULE_ABI:
         raise ValueError("kernel SDK abi_version mismatch: expected ABI 103")
     expected = {"schema": 1, "abi_version": abi, "arch": arch, "mode": mode, "triple": ARCH_TRIPLES.get(arch)}
     for key, value in expected.items():
