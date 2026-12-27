@@ -79,6 +79,10 @@ void native_paste(gui_window* window)
     }
     if (window->handlers.paste)
     {
+        if (!error && window->input)
+        {
+            gui_text_input_finish(window->input);
+        }
         window->handlers.paste(window->user, error ? "" : data, error ? 0 : item.length, error);
     }
     free(data);

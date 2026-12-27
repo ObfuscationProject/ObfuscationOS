@@ -226,6 +226,20 @@ static void ready(void* user, int fd, short revents)
     gui_layer_redraw(g->layer);
 }
 
+#ifdef OK_GUI_NATIVE
+static int text_state(void* user, gui_text_state* out)
+{
+    return gr_text_state(&((struct greeter*)user)->app, out);
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    struct greeter* g = user;
+    gr_text_edit(&g->app, edit);
+    damage(g, gr_card_area(&g->app));
+}
+#endif
+
 static void key(void* user, const gui_key* event)
 {
     struct greeter* g = user;
@@ -387,6 +401,10 @@ int main(int argc, char** argv)
         .widgets = &g.app.ui,
         .draw = draw,
         .key = key,
+#ifdef OK_GUI_NATIVE
+        .text_state = text_state,
+        .text_edit = text_edit,
+#endif
         .pointer_button = pointer_button,
         .pointer_cancel = pointer_cancel,
         .wheel = wheel,

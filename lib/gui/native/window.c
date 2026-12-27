@@ -55,11 +55,28 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     return 0;
 }
 
+static void sync_input(gui_window* window)
+{
+    gui_ui* ui = window->handlers.widgets;
+    if (ui && window->repeat.held && (ui->text_field != window->repeat_field || ui->menu_open != window->repeat_menu))
+    {
+        gui_repeat_stop(&window->repeat);
+    }
+    if (window->input)
+    {
+        gui_text_input_sync(window->input);
+    }
+}
+
 static int dispatch(gui_window* root, const struct ok_window_event* event)
 {
     if (event->size != sizeof(*event))
     {
         return protocol_error();
+    }
+    if (root->input && gui_text_input_event(root->input, event))
+    {
+        return 0;
     }
     if (event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
     {
@@ -168,6 +185,7 @@ static int read_events(gui_window* window)
         }
         native_menu(window);
         native_collect(window);
+        sync_input(window);
     }
     return (int)((size_t)bytes / sizeof(*events));
 }
@@ -214,6 +232,14 @@ static int create(gui_window* window, uint32_t desktop, const char* title, const
         return -1;
     }
     window->client.window = create.window;
+    if (window->handlers.text_state && window->handlers.text_edit)
+    {
+        window->input = gui_text_input_new(window->handlers.text_state, window->handlers.text_edit, window->user);
+        if (window->input)
+        {
+            gui_text_input_attach(window->input, window->fd, create.window, width, height);
+        }
+    }
     struct ok_window_set set = {
         .size = sizeof(set),
         .window = window->client.window,
@@ -312,6 +338,7 @@ void gui_window_close(gui_window* window)
         child->closing = 1;
     }
     native_collect(window);
+    gui_text_input_free(window->input);
     native_unmap(window);
     if (window->client.window)
     {
@@ -506,6 +533,7 @@ static int run(gui_window* window)
 {
     while (!window->quit && !window->lost)
     {
+        sync_input(window);
         native_menu(window);
         native_collect(window);
         if (!(window->state & OK_WINDOW_STATE_MINIMIZED) && native_draw(window) < 0)
@@ -534,16 +562,25 @@ static int run(gui_window* window)
         {
             break;
         }
-        struct pollfd fds[1 + MAX_WATCHED] = {{.fd = window->fd, .events = POLLIN}};
+        struct pollfd fds[2 + MAX_WATCHED] = {{.fd = window->fd, .events = POLLIN}};
         int count = window->count;
         memcpy(fds + 1, window->watched, count * sizeof(*fds));
-        if (poll(fds, 1 + count, timeout(window)) < 0)
+        int peer = window->input ? gui_text_input_fd(window->input) : -1;
+        if (peer >= 0)
+        {
+            fds[1 + count] = (struct pollfd){.fd = peer, .events = POLLIN};
+        }
+        if (poll(fds, 1 + count + (peer >= 0), timeout(window)) < 0)
         {
             if (errno == EINTR)
             {
                 continue;
             }
             return 1;
+        }
+        if (peer >= 0 && fds[1 + count].revents)
+        {
+            sync_input(window);
         }
         /* Drain queued releases before repeating, even after a slow draw. */
         int received = 0;
@@ -571,9 +608,9 @@ static int run(gui_window* window)
         if (!window->quit && received < (int)OK_WINDOW_MAX_QUEUED)
         {
             gui_key key;
-            if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key) && window->handlers.key)
+            if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key))
             {
-                window->handlers.key(window->user, &key);
+                native_key(window, &key);
             }
             if (!window->quit && window->paste_pending)
             {
@@ -623,6 +660,10 @@ int gui_window_run(gui_window* window)
         }
         errno = error;
         return 1;
+    }
+    if (window->input)
+    {
+        gui_text_input_finish(window->input);
     }
     return status;
 }

@@ -320,7 +320,10 @@ int gui_text_input_event(struct gui_text_input* input, const struct ok_window_ev
             input->width = event->values[0];
             input->height = event->values[1];
         }
-        else if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
+        else if (
+            (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1]) || event->type == OK_WINDOW_EVENT_WHEEL
+            || event->type == OK_WINDOW_EVENT_CLOSE
+        )
         {
             gui_text_input_finish(input);
         }

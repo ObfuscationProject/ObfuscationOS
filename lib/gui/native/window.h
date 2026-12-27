@@ -3,6 +3,7 @@
 #define OK_GUI_NATIVE_WINDOW_H
 
 #include "native.h"
+#include "textinput.h"
 
 #include <poll.h>
 
@@ -35,6 +36,9 @@ struct gui_window
     int focused;
     uint32_t press, mods;
     gui_repeat repeat;
+    unsigned repeat_field;
+    int repeat_menu;
+    struct gui_text_input* input;
     int x, y, clicks, click_x, click_y;
     uint32_t click_time, click_button, buttons;
     int paste_pending, paste_error;
@@ -56,6 +60,7 @@ int native_request(gui_window* window, unsigned request, void* record);
 int native_draw(gui_window* window);
 void native_unmap(gui_window* window);
 void native_input(gui_window* window, const struct ok_window_event* event, enum gui_native_action action);
+void native_key(gui_window* window, const gui_key* key);
 void native_paste(gui_window* window);
 
 #endif

@@ -1,4 +1,4 @@
-/* Direct text input: the service routes evdev keys. It has no field or edit records yet. */
+/* The service routes physical keys. The program owns translation and repeat. */
 #include "window.h"
 
 #include <stdlib.h>
@@ -129,6 +129,18 @@ static void button(gui_window* window, const struct ok_window_event* event)
     }
 }
 
+void native_key(gui_window* window, const gui_key* key)
+{
+    if (window->input && gui_text_input_key(window->input, key))
+    {
+        return;
+    }
+    if (window->handlers.key)
+    {
+        window->handlers.key(window->user, key);
+    }
+}
+
 void native_input(gui_window* window, const struct ok_window_event* event, enum gui_native_action action)
 {
     const int32_t* value = event->values;
@@ -154,10 +166,13 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             window->mods = window->focused ? modifiers(event->modifiers) : 0;
             gui_key_translate(value[0], window->mods, value[1], &key);
             gui_repeat_key(&window->repeat, &key, gui_now_ms());
-            if (window->handlers.key)
+            gui_ui* ui = window->handlers.widgets;
+            if (ui && window->repeat.held && window->repeat.code == key.code)
             {
-                window->handlers.key(window->user, &key);
+                window->repeat_field = ui->text_field;
+                window->repeat_menu = ui->menu_open;
             }
+            native_key(window, &key);
             break;
         }
         case OK_WINDOW_EVENT_BUTTON:

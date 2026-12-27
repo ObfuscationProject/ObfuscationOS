@@ -311,12 +311,21 @@ static void test_greeter(const gui_font_data* fonts)
     /* The first account. */
     reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
+    gui_text_state entry = {0};
+    gui_text_edit name = {.commit = "ann", .commit_length = 3, .preedit = ""};
+    CHECK(gr_text_state(&app, &entry));
     tap(&app, K_ENTER);
+    CHECK(!gr_text_state(&app, &entry));
+    gr_text_edit(&app, &name);
+    CHECK(wiped(&app) && !app.name[0]);
     tap(&app, K_ENTER);
-    CHECK(gui_focused(&app.ui) == app.again_field);
+    CHECK(gui_focused(&app.ui) == app.again_field && !gr_text_state(&app, &entry));
+    gr_text_edit(&app, &name);
+    CHECK(wiped(&app) && !app.name[0]);
     tap(&app, K_ENTER);
     CHECK(app.message == GR_BAD_NAME && !gr_take(&app, &call) && gui_focused(&app.ui) == app.name_entry);
-    type(&app, "ann");
+    gr_text_edit(&app, &name);
+    CHECK(!strcmp(app.name, "ann") && gr_text_state(&app, &entry) && entry.length == 3);
     tap(&app, K_ENTER);
     for (int field = 0; field < 2; ++field)
     {

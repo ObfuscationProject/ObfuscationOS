@@ -2,6 +2,7 @@
 #include <ok/uapi/window.h>
 #include "gui.h"
 #include "shell.h"
+#include "textinput_protocol.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -47,6 +48,7 @@ enum test
     LOST_REQUEST,
     NO_WINDOW,
     HANGUP,
+    COMPOSE,
     DEFAULT_CLOSE
 };
 
@@ -70,6 +72,8 @@ static struct
     unsigned presses, repeats, releases, clicks, ups, motion, wheel, focus_changes;
     unsigned copies, gets, pastes, cancels, restores, failures;
     int backoff;
+    unsigned offers, edits, begins, ends;
+    int hangup;
     int focused, locked, retitled, minimized, inside_key;
     char text[32];
     const char* type;
@@ -105,6 +109,11 @@ int __wrap_open(const char* path, int flags, ...)
 
 int __wrap_close(int fd)
 {
+    if (fd == 42)
+    {
+        CHECK(model.test == COMPOSE && model.begins > model.ends);
+        return 0;
+    }
     CHECK(fd == FD && model.opened && !model.created && !model.closed++);
     CHECK(model.unmapped == model.allocated - (model.test == MAP_FAILED_TEST || model.test == BAD_PITCH));
     return 0;
@@ -407,9 +416,125 @@ static void button_event(int down, uint32_t serial)
     send_event(OK_WINDOW_EVENT_BUTTON, LEFT, down, 13, 9)->serial = serial;
 }
 
+/* Isolate the loop from the socket and field authority. */
+uint64_t ti_begin(int windows, uint32_t window)
+{
+    CHECK(model.test == COMPOSE && windows == FD && window == WINDOW && model.begins == model.ends);
+    return ++model.begins;
+}
+
+void ti_end(int windows, uint32_t window, uint64_t field)
+{
+    CHECK(windows == FD && window == WINDOW && field == ++model.ends);
+}
+
+int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
+{
+    CHECK(windows == FD && window == WINDOW && field == model.begins && peer == 99);
+    return 1;
+}
+
+int __wrap_ti_socket(int listener)
+{
+    CHECK(!listener);
+    return 42;
+}
+
+int __wrap_ti_peer(int fd, pid_t* pid)
+{
+    CHECK(fd == 42);
+    *pid = 99;
+    return 1;
+}
+
+int __wrap_ti_exchange(int fd, const struct ti_request* request, struct ti_reply* reply)
+{
+    CHECK(fd == 42 && request->code == 49 && request->pressed == (model.offers == 1 ? 2u : 1u));
+    ++model.offers;
+    *reply = (struct ti_reply){.tag = request->tag, .taken = 1, .chinese = 1};
+    strcpy(reply->preedit, request->pressed == 2 ? "nn" : "n");
+    return 1;
+}
+
+static int text_state(void* user, gui_text_state* state)
+{
+    CHECK(user == &model);
+    state->text = model.text;
+    state->length = state->caret = state->mark = strlen(model.text);
+    return 1;
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    CHECK(user == &model && strlen(model.text) + edit->commit_length < sizeof(model.text));
+    strcat(model.text, edit->commit);
+    ++model.edits;
+}
+
+static int compose(struct pollfd* fds, nfds_t count, int timeout)
+{
+    if (fds[0].fd == 42)
+    {
+        CHECK(count == 1 && !timeout);
+        return model.hangup;
+    }
+    CHECK(fds[0].fd == FD);
+    fds[0].revents = POLLIN;
+    switch (model.step++)
+    {
+        case 0:
+            send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
+            key_event(49, 1, 1, 0);
+            break;
+        case 1:
+            CHECK(model.edits == 1 && count == 2 && fds[1].fd == 42 && timeout == 400);
+            fds[0].revents = 0;
+            model.clock += timeout;
+            return 0;
+        case 2:
+            CHECK(model.offers == 2 && model.edits == 2 && fds[1].events == POLLIN);
+            fds[0].revents = 0;
+            fds[1].revents = POLLHUP;
+            model.hangup = 1;
+            break;
+        case 3:
+            CHECK(!strcmp(model.text, "nn") && count == 1);
+            model.hangup = 0;
+            key_event(49, 0, 1, 0);
+            key_event(49, 1, 2, 0);
+            send_event(OK_WINDOW_EVENT_FOCUS, 0, 0, 0, 0);
+            key_event(49, 0, 2, 0);
+            break;
+        case 4:
+            CHECK(!strcmp(model.text, "nnn") && timeout == -1 && count == 1);
+            send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
+            key_event(49, 1, 3, 0);
+            key_event(49, 0, 3, 0);
+            break;
+        case 5:
+            CHECK(count == 2 && model.ends == 2);
+            model.type = TEXT;
+            gui_window_paste(model.window);
+            fds[0].revents = 0;
+            return 0;
+        case 6:
+            CHECK(model.pastes == 1 && count == 1);
+            key_event(49, 1, 4, 0);
+            send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+            break;
+        default:
+            CHECK(0);
+    }
+    return 1;
+}
+
 /* Each poll advances the service one step. The clock never sleeps. */
 int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
+    if (model.test == COMPOSE)
+    {
+        return compose(fds, count, timeout);
+    }
     CHECK(fds[0].fd == FD && fds[0].events == POLLIN);
     fds[0].revents = POLLIN;
     if (model.test == MAP_FAILED_TEST)
@@ -749,7 +874,7 @@ static void focus(void* user, int focused)
     model.focused = focused;
     ++model.focus_changes;
     CHECK(gui_window_copy(model.window, "stale", 5) == -1 && errno == ENOTCONN);
-    if (model.focus_changes == 3)
+    if (model.focus_changes == 3 && model.test != COMPOSE)
     {
         gui_window_paste(model.window);
     }
@@ -758,6 +883,7 @@ static void focus(void* user, int focused)
 static void key(void* user, const gui_key* key)
 {
     CHECK(user == &model);
+    CHECK(model.test != COMPOSE);
     model.inside_key = 1;
     if (key->pressed == 2)
     {
@@ -804,6 +930,12 @@ static void paste(void* user, const char* text, size_t length, int error)
 {
     CHECK(user == &model && !model.inside_key && text[length] == 0);
     ++model.pastes;
+    if (model.test == COMPOSE)
+    {
+        CHECK(!error && length == 3 && !strcmp(text, "nnn"));
+        CHECK(!strcmp(model.text, "nnnn") && model.ends == 3);
+        return;
+    }
     if (model.test == LOST_REQUEST)
     {
         CHECK(error == ENXIO && !length);
@@ -879,6 +1011,12 @@ static void timer(void* user)
 static void close_request(void* user)
 {
     CHECK(user == &model);
+    if (model.test == COMPOSE)
+    {
+        CHECK(!strcmp(model.text, "nnnnn") && model.begins == 4 && model.ends == 4);
+        gui_window_quit(model.window, 0);
+        return;
+    }
     gui_window_quit(model.window, 9);
 }
 
@@ -925,6 +1063,8 @@ int main(void)
         int closes = test == DEFAULT_CLOSE || test == RESUME || test == RESUME_MAXIMIZED || test == MAP_FAILED_TEST
                      || test == PRESSURE || test == DAMAGE || test == RECYCLE;
         handlers.close = closes ? NULL : close_request;
+        handlers.text_state = test == COMPOSE ? text_state : NULL;
+        handlers.text_edit = test == COMPOSE ? text_edit : NULL;
         model.window = open_window();
         if (test == DENIED || test == BAD_SIZE || test == NO_WINDOW)
         {
@@ -959,7 +1099,7 @@ int main(void)
                 {
                     gui_window_set_timer(model.window, 1);
                 }
-                CHECK(gui_window_run(model.window) == (closes ? 0 : 1));
+                CHECK(gui_window_run(model.window) == (closes || test == COMPOSE ? 0 : 1));
                 if (test == LOST_REQUEST)
                 {
                     CHECK(errno == ENXIO && model.cancels == 1 && !model.focused && !model.ups);

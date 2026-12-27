@@ -95,6 +95,19 @@ static void key(void* user, const gui_key* event)
     }
 }
 
+static int text_state(void* user, gui_text_state* out)
+{
+    gui_layer* layer = keyboard(user);
+    return layer && layer->handlers.text_state && layer->handlers.text_edit
+           && layer->handlers.text_state(layer->user, out);
+}
+
+static void text_edit(void* user, const gui_text_edit* edit)
+{
+    gui_layer* layer = keyboard(user);
+    layer->handlers.text_edit(layer->user, edit);
+}
+
 static void button(void* user, int x, int y, uint32_t code, int pressed)
 {
     gui_shell* shell = user;
@@ -188,6 +201,8 @@ gui_shell* gui_shell_open(const gui_shell_handlers* handlers, void* user)
     const gui_window_handlers events = {
         .draw = draw,
         .key = key,
+        .text_state = text_state,
+        .text_edit = text_edit,
         .pointer_button = button,
         .pointer_motion = motion,
         .pointer_cancel = cancel,
@@ -347,6 +362,14 @@ gui_layer* gui_layer_open(
             free(layer);
             return NULL;
         }
+        if (options->keyboard != GUI_KEYBOARD_NONE)
+        {
+            gui_repeat_stop(&root->repeat);
+            if (root->input)
+            {
+                gui_text_input_finish(root->input);
+            }
+        }
         layer->popup->dismiss = handlers->dismissed;
         layer->popup->secret = handlers->secret;
         layer->popup->transparent = options->transparent;
@@ -369,6 +392,10 @@ void gui_layer_close(gui_layer* layer)
         return;
     }
     gui_shell* shell = layer->shell;
+    if (layer == keyboard(shell) && shell->root->input)
+    {
+        gui_text_input_finish(shell->root->input);
+    }
     if (shell->grab == layer)
     {
         shell->grab = NULL;

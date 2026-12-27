@@ -54,6 +54,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 sys.path.insert(0, str(ROOT / "tools/desktop"))
 
 import build_compositor as wl  # noqa: E402
+import build_native_ime as native_ime  # noqa: E402
 import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
 import ports  # noqa: E402
@@ -81,6 +82,7 @@ GUI = [ROOT / "lib/gui" / name for name in ("canvas.c", "utf8.c", "edit.c", "tex
                                              "secret.c", "repeat.c", "preedit.c")]
 GUI_WAYLAND = [ROOT / "lib/gui" / name for name in ("window.c", "textinput.c", "clipboard.c", "shell.c", "shm.c", "pace.c")]
 GUI_NATIVE = [ROOT / "lib/gui/native" / name for name in ("window.c", "pictures.c", "popup.c", "input.c", "clipboard.c", "shell.c")]
+GUI_NATIVE += native_ime.CLIENT + native_ime.COMMON
 NATIVE_TEST = ROOT / "tests/desktop/native_tests.c"
 WINDOW_HEADER = "include/ok/uapi/window.h"
 TERMINAL_CORE = [ROOT / "apps/gui/terminal" / name for name in ("vt.c", "select.c", "view.c")]
@@ -238,7 +240,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     gui_flags = APP_CFLAGS + ftinc + hbinc + winc + ["-I" + str(ROOT / "lib/gui")]
     core = builder.objects("okgui", GUI, gui_flags)
     if sdk is not None:
-        gui_flags = gui_flags + ["-I" + str(sdk / "include"), "-DOK_GUI_SERVER_FRAME"]
+        gui_flags = gui_flags + ["-I" + str(sdk / "include"), "-DOK_GUI_SERVER_FRAME", "-DOK_GUI_NATIVE"]
         window = builder.objects("okgui-window", GUI_NATIVE, gui_flags)
     else:
         window = builder.objects("okgui-window", [*GUI_WAYLAND, generated / "xdg-shell-protocol.c",
@@ -297,7 +299,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         if host:
             test = builder.objects("native-tests", [NATIVE_TEST], app_flags)
             wraps = ("open", "close", "read", "ioctl", "mmap", "munmap", "poll", "clock_gettime",
-                     "__read_chk", "__poll_chk")
+                     "__read_chk", "__poll_chk", "ti_socket", "ti_peer", "ti_exchange")
             programs["native_tests"] = builder.link("native_tests", test, toolkit,
                                                     [f"-Wl,--wrap={name}" for name in wraps] + system)
     if host:
@@ -361,7 +363,8 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 
 def source_hashes(native: bool = False) -> dict:
     if native:
-        files = [*GUI, *GUI_NATIVE, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
+        files = [*GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
+                 *[h for h in native_ime.HEADERS if h.parent == native_ime.GUI], ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
                  *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,

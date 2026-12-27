@@ -486,9 +486,11 @@ Its popups use that connection and its poll loop.
   gets a callback. A failed cut retains its selection. The limit is 1 MiB.
   An ended desktop, hangup or lost toplevel ends dispatch with an error.
   A compositor restart alone leaves the connection open.
-- Native text input remains a stub. No surrounding text is sent and no
-  input-method edits are produced. The [transport choice](plans/NATIVE_WINDOWS.md#open-points)
-  remains open.
+- [Native text input](NATIVE_IME.md) handles the editor, terminal, Files
+  and ordinary widget entries. Settings currently contains only choices
+  and buttons. The greeter exposes only its enrollment name, never either
+  password. The service must authorize a field before any socket opens.
+  Without authorization, including on ABI 102, typing stays local.
 
 The native hosted test runs the program and shell units, client tests
 and `tests/desktop/native_tests.c`. The scripted service checks request

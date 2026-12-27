@@ -466,8 +466,10 @@ static gui_widget* dark_button(gr_app* app, int right, const char* text, const c
 static void layout(gr_app* app)
 {
     gui_ui* ui = &app->ui;
+    unsigned generation = ui->text_field;
     gui_ui_free(ui);
     gui_ui_init(ui, app->ui_fonts);
+    ui->text_field = generation + 1;
     ui->bold = app->bold;
     app->name_entry = app->secret_field = app->again_field = app->user_list = NULL;
     const int x = card_x(app) + PAD, width = card_width(app) - 2 * PAD;
@@ -672,6 +674,20 @@ static void sync_fields(gr_app* app)
         app->user = app->user_list->selected;
         gui_secret_clear(&app->secret);
         app->message = GR_NOTHING;
+    }
+}
+
+int gr_text_state(gr_app* app, gui_text_state* out)
+{
+    return !app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry
+           && gui_ui_text_state(&app->ui, out);
+}
+
+void gr_text_edit(gr_app* app, const gui_text_edit* edit)
+{
+    if (!app->busy && app->name_entry && gui_focused(&app->ui) == app->name_entry && gui_ui_text_edit(&app->ui, edit))
+    {
+        sync_fields(app);
     }
 }
 

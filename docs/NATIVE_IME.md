@@ -123,8 +123,13 @@ false field claim and a real request stream. It checks desktop shutdown,
 
 ## lib/gui integration
 
-Build the native window loop with `OK_GUI_NATIVE`. Use the existing
-`gui_text_input_new` callbacks. No callback pair, or a false text_state
+The native desktop build sets `OK_GUI_NATIVE`. The window loop connects
+the existing text callbacks when creating the toplevel. The terminal
+supplies only the cursor position. Settings uses the widget callbacks
+but currently has no text entry. The lock layer forwards the enrollment
+name alone, subject to service authorization. The proposed role excludes
+the greeter desktop, so even this field types locally under that policy.
+Both password controls always stay local. No callback pair, or a false text_state
 result (including GUI_SECRET), means no activation or disclosure. The
 application's field counter can start at zero. Never send it over the wire.
 
@@ -137,7 +142,7 @@ application's field counter can start at zero. Never send it over the wire.
    to their presses, including across focus changes. Stop repeat on focus
    loss, a change of widget and SYNC_LOST.
 3. The event hook finishes pending letters before focus loss, a parent
-   button press, Tab or loss of sync. Tab and Shift+Tab go on to the
+   button press or wheel, Tab, close or loss of sync. Tab and Shift+Tab go on to the
    application to move focus. Call `gui_text_input_finish` **before**
    other operations that can replace a field or move the caret (e.g.
    paste). A callback can edit only the currently named widget. If an

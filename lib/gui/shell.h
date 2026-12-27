@@ -85,6 +85,10 @@ typedef struct gui_layer_handlers
     void (*dismissed)(void* user);
     void (*closed)(void* user);
     gui_ui* widgets; /* content cursor hints */
+#ifdef OK_GUI_NATIVE
+    int (*text_state)(void* user, gui_text_state* out);
+    void (*text_edit)(void* user, const gui_text_edit* edit);
+#endif
 } gui_layer_handlers;
 
 /* Connects ($WAYLAND_DISPLAY) and binds the globals; NULL with errno
