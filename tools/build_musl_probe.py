@@ -10,7 +10,7 @@ import stat
 import subprocess
 
 from kernel_sdk import ARCH_TRIPLES
-from musl_source import FLAGS, VERSION, digest, inspect_elf, ppc_frontend, source_pin
+from musl_source import FLAGS, VERSION, digest, inspect_elf, ppc_frontend, source_pin, musl_inputs
 from plan_ledger import load_json
 from mips64_softfp import admit as admit_softfp
 
@@ -91,6 +91,8 @@ def admit_musl_build(build: Path, arch: str) -> dict:
         raise ValueError('musl build mode must be debug or release')
     if manifest.get('status') != 'built-not-executed' or manifest.get('native_execution') is not False:
         raise ValueError('musl source build must be built-not-executed; failed or partial sysroots are not admitted')
+    if manifest.get('sources') != musl_inputs():
+        raise ValueError('stale musl build inputs')
     files = manifest.get('files')
     if not isinstance(files, dict):
         raise ValueError('musl build lacks audited artifact inventory')

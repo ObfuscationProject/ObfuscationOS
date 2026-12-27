@@ -109,9 +109,10 @@ interrupts. Packaging therefore also refuses a module that defines an `ok::`
 vague-linkage object (`nm` type `V` or `u`) missing from `module/exports.txt`:
 such a copy would stay private to the module.
 
-The rescue tree stages the modules in `/lib/modules`, so the default boot
-archive and every fixture archive built from that tree carry them. SimpleFS
-images omit them.
+The release desktop embeds only `/lib/modules/*.okmod` and their parent
+directories in `boot.product.okar`. The development rescue tree and its
+fixture archives carry the same drivers alongside the rescue programs.
+SimpleFS images omit the modules.
 
 ## Interfaces
 

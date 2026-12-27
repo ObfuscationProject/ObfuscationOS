@@ -27,7 +27,7 @@
  * /usr/share/X11/xkb); clients repeat keys at RATE per second after DELAY ms
  * (default 25,400).
  *
- * Records (scripts/test_compositor*.py and tests/compositor read them). The
+ * Input and content traces require /etc/gui-reports in the guest. The
  * first form writes the ones marked * only with --trace, and never a key that
  * was typed into the greeter:
  *   OK_COMPOSITOR seat lease=pass generation=G display=NAME node=PATH mode=WxH pitch=P refresh_mhz=R inputs=N
@@ -69,6 +69,7 @@
  *   OK_COMPOSITOR fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "../../lib/gui/reports.h"
 #include "../seat/seat_protocol.h"
 #include "compositor.h"
 #include "text_input.h"
@@ -86,6 +87,7 @@
 #include <string.h>
 
 int comp_tracing;
+int comp_reports;
 
 void comp_log(const char* format, ...)
 {
@@ -364,7 +366,22 @@ int main(int argc, char** argv)
     }
     signal(SIGPIPE, SIG_IGN);
     static struct comp_server server;
-    comp_tracing = options.local || options.trace;
+    comp_reports = gui_reports_enabled();
+    if (!comp_reports && options.local && geteuid() == 0)
+    {
+        /* The compositor fixture's root-owned boot archive has no Linux stat. */
+        struct stat marker;
+        if (lstat("/etc/gui-reports", &marker) < 0 && errno == EOPNOTSUPP)
+        {
+            int fd = open("/etc/gui-reports", O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+            if (fd >= 0)
+            {
+                comp_reports = 1;
+                close(fd);
+            }
+        }
+    }
+    comp_tracing = comp_reports && (options.local || options.trace);
     server.background = options.background;
     server.exit_with_client = options.exit_with_client;
     server.requested_display = options.display;

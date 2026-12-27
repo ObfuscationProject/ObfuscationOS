@@ -1,0 +1,263 @@
+"""Bind the SDK, source inputs and product images to their release revisions."""
+from __future__ import annotations
+
+from contextlib import contextmanager
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+import build_compositor
+import build_desktop
+import build_net_services
+import build_packages
+import ports
+from build_compositor import digest
+from kernel_sdk import validate_sdk
+from mkarchive import pack
+from release_paths import check_paths
+from stage_rootfs import ACCEPTANCE_APPS, VERSION
+
+ROOT = Path(__file__).resolve().parents[1]
+ARCHES = {"x86_64": "x86_64", "i386": "i386", "aarch64": "aarch64", "arm32": "arm", "rv64": "riscv64", "rv32": "riscv32",
+          "loongarch64": "loongarch64", "mips": "mips", "mips64": "mips64", "ppc": "ppc"}
+PORTS = ("musl", "busybox", "wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype",
+         "harfbuzz", "noto-sans", "noto-sans-mono-cjk", "unihan", "jieba")
+SOFTFP = "gcc-mips64-softfp"
+GCC_LICENSE = "GPL-3.0-or-later WITH GCC-exception-3.1"
+BUILDERS = {"busybox": lambda: ports.kconfig_inputs(port("busybox")), "desktop-apps": build_desktop.build_inputs,
+            "compositor": build_compositor.build_inputs, "net-services": build_net_services.build_inputs,
+            "packages": build_packages.build_inputs}
+INPUTS = set(BUILDERS) - {"packages"}
+EPOCH = 1767225600
+PREFIX = f"ObfuscationOS-{VERSION}"
+
+
+def encoded(value: dict) -> bytes:
+    return (json.dumps(value, indent=2, sort_keys=True) + "\n").encode()
+
+
+def sha(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+@contextmanager
+def publishing(out: Path, *, replace=False):
+    """Publish only a closed, verified file. Concurrent packagers cannot overwrite one another."""
+    out.parent.mkdir(parents=True, exist_ok=True)
+    if not replace and out.exists():
+        raise FileExistsError(out)
+    with tempfile.TemporaryDirectory(dir=out.parent, prefix=".release-") as directory:
+        temporary = Path(directory) / out.name
+        yield temporary
+        temporary.chmod(0o644)
+        if replace:
+            temporary.replace(out)
+        else:
+            os.link(temporary, out)
+
+
+def port(name: str) -> dict:
+    if name == SOFTFP:
+        pin = json.loads((ROOT / "docs/plans/contracts/mips64-softfp.json").read_text())
+        return {"name": name, "version": pin["version"], "archive": Path(pin["source_url"]).name,
+                "url": pin["source_url"], "sha256": pin["archive_sha256"],
+                "license": f"LGPL-2.1-or-later with linked-executable permission and {GCC_LICENSE}"}
+    return json.loads((ROOT / "ports" / name / "port.json").read_text())
+
+
+def pins() -> dict:
+    return {name: port(name) for name in (*PORTS, SOFTFP)}
+
+
+def protocols() -> dict:
+    records = json.loads((ROOT / "protocols/pins.json").read_text())
+    for name, pin in records.items():
+        if digest(ROOT / "protocols" / name) != pin["sha256"]:
+            raise SystemExit(f"protocol differs from its pin: {name}")
+    return records
+
+
+def commit(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{40}", value):
+        raise ValueError("expected a full commit id")
+    return value
+
+
+def revision(repo: Path) -> str:
+    if not (repo / ".git").exists():
+        return commit((repo / ".head").read_text().strip())
+    git = ["git", "--no-optional-locks", "-C", str(repo)]
+    head = commit(subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip())
+    if subprocess.run([*git, "diff", "--quiet", head, "--"]).returncode:
+        raise SystemExit(f"release requires committed sources: {repo}")
+    # Include ignored files too. An untracked header can affect a build without a glob.
+    roots = ["apps", "compat", "config", "docs", "drivers", "external", "lib", "modules", "ports", "protocols",
+             "scripts", "sdk", "tests", "tools", "xmake", "xmake.lua", "LICENSE", "src", "include"]
+    extra = subprocess.check_output([*git, "ls-files", "-z", "--others", "--exclude=__pycache__/", "--", *roots])
+    if extra:
+        name = os.fsdecode(extra).split("\0", 1)[0]
+        raise SystemExit(f"untracked release input in {repo}: {name}")
+    return head
+
+
+def sdk_record(args) -> Path:
+    manifest = validate_sdk(args.sdk, args.arch, "release")
+    path = args.sdk.with_name(args.sdk.name + ".release.json")
+    record = {"kernel": revision(args.kernel_repo), "manifest_sha256": digest(args.sdk / "manifest.json")}
+    if manifest.get("kernel_commit", record["kernel"]) != record["kernel"]:
+        raise SystemExit("SDK kernel revision differs from export checkout")
+    with publishing(path, replace=True) as temporary:
+        temporary.write_bytes(encoded(record))
+    return path
+
+
+def sdk_identity(sdk: Path, arch: str) -> dict:
+    manifest = validate_sdk(sdk, arch, "release")
+    identity = digest(sdk / "manifest.json")
+    sidecar = sdk.with_name(sdk.name + ".release.json")
+    revisions = set()
+    if sidecar.is_file():
+        export = json.loads(sidecar.read_bytes())
+        if export["manifest_sha256"] != identity:
+            raise SystemExit("SDK differs from the recorded kernel export")
+        revisions.add(commit(export["kernel"]))
+    if "kernel_commit" in manifest:
+        revisions.add(commit(manifest["kernel_commit"]))
+    if sdk.parts[-4:] == ("build", "sdk", arch, "release"):
+        snapshot = sdk.parents[3]
+        if not (snapshot / ".git").exists() and (snapshot / ".head").is_file():
+            revisions.add(revision(snapshot))
+    if not revisions:
+        raise SystemExit("missing SDK revision, run sdk-record at kernel export")
+    if len(revisions) != 1:
+        raise SystemExit("conflicting SDK kernel revisions")
+    return {"manifest_sha256": identity, "abi": manifest["abi_version"], "kernel": revisions.pop(),
+            "arch": manifest["arch"], "mode": manifest["mode"]}
+
+
+def make_disk(command: list[str]) -> None:
+    subprocess.run(command, check=True)
+
+
+def compiler_runtime(version: str) -> dict:
+    if not isinstance(version, str) or not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise SystemExit("missing or invalid GCC toolchain version")
+    return {"name": "libgcc", "version": version, "license": GCC_LICENSE,
+            "url": f"https://ftp.gnu.org/gnu/gcc/gcc-{version}/gcc-{version}.tar.xz"}
+
+
+def product(args) -> Path:
+    """Only the release build graph supplies these fixed image paths."""
+    if args.mode != "release":
+        raise SystemExit("rootfs-product requires release mode")
+    build, sdk = args.build.resolve(), args.sdk.resolve()
+    identity = sdk_identity(sdk, args.arch)
+    commits = {"os": revision(ROOT), "kernel": identity["kernel"]}
+    epoch = int(os.environ.get("SOURCE_DATE_EPOCH", EPOCH))
+    inputs = {}
+    runtime = None
+    paths = {ROOT, build, sdk}
+    for name, expected_hash in args.input:
+        directory = Path(name).resolve()
+        manifest = directory / "manifest.json"
+        payload = manifest.read_bytes()
+        if sha(payload) != expected_hash:
+            raise SystemExit(f"product input manifest changed after staging: {directory}")
+        data = json.loads(payload)
+        if data["mode"] != "release" or data["architecture"] != args.arch:
+            raise SystemExit(f"wrong product input profile: {directory}")
+        if data["name"] == "compositor" and data["kernel_sdk_manifest_sha256"] != identity["manifest_sha256"]:
+            raise SystemExit("compositor built against another SDK")
+        ports.check_inputs(data, BUILDERS[data["name"]]())
+        current = compiler_runtime(data["toolchain"]["version"])
+        if runtime and runtime != current:
+            raise SystemExit("product inputs disagree on the GCC toolchain version")
+        runtime = current
+        inputs[data["name"]] = expected_hash
+        paths.update((directory, Path(data["musl_build"]).resolve()))
+        # BusyBox and musl compile in temporary siblings of their output.
+        if len(directory.parent.parts) > 2:
+            paths.add(directory.parent)
+        profile = directory / ("driver/profile.json" if data["name"] == "busybox" else "driver.json")
+        for flag in json.loads(profile.read_bytes())["prefix_maps"]:
+            paths.add(Path(flag.removeprefix("-ffile-prefix-map=").rsplit("=", 1)[0]))
+    root, disk, kernel = build / "rootfs-product", build / "rootfs.product.img", build / "distro/kernel.bin"
+    required = INPUTS | ({"packages"} if (root / "bin/pkg").is_file() else set())
+    if set(inputs) != required or len(args.input) != len(required):
+        raise SystemExit("incomplete product inputs")
+    if (any((root / "bin" / name).exists() for name in ACCEPTANCE_APPS) or
+            not (root / "bin/wldesktop").is_file() or os.path.lexists(root / "etc/gui-reports") or
+            (root / "etc/services.conf").read_bytes() != (ROOT / "config/services-desktop.conf").read_bytes() or
+            (root / "etc/netd.conf").read_bytes() != (ROOT / "config/netd-product.conf").read_bytes()):
+        raise SystemExit("not a product desktop root")
+    archive = (build / "boot.product.okar").read_bytes()
+    boot = build / "product-boot"
+    modules = set((boot / "lib/modules").glob("*.okmod"))
+    if (not modules or any(not module.is_file() for module in modules) or
+            set(boot.rglob("*")) != {boot / "lib", boot / "lib/modules", *modules} or
+            archive != pack(boot) or archive not in kernel.read_bytes()):
+        raise SystemExit("kernel does not contain the product boot archive")
+    command = [sys.executable, "-B", str(ROOT / "tools/mkext4.py"), "--format", "journalled", "--size", "256M",
+               "--root", str(root), "--out", str(disk), "--source-date-epoch", str(epoch),
+               "--identity", f"{PREFIX}/{args.arch}/{commits['os']}/{commits['kernel']}"]
+    if args.e2fsprogs:
+        command += ["--e2fsprogs", str(args.e2fsprogs), "--e2fsprogs-manifest-sha256", args.e2fsprogs_manifest_sha256]
+    make_disk(command)
+    record = {"profile": "rootfs-product", "version": VERSION, "arch": args.arch, "mode": args.mode,
+              "commits": commits, "sdk": identity, "source_date_epoch": epoch, "inputs": inputs, "compiler_runtime": runtime,
+              "e2fsprogs_manifest_sha256": args.e2fsprogs_manifest_sha256, "pins": pins(), "protocols": protocols(),
+              "images": {"kernel.bin": digest(kernel), "disk.img": digest(disk)},
+              "local": {"sdk": str(sdk), "paths": sorted(map(str, paths))}}
+    out = build / "product.json"
+    with publishing(out, replace=True) as temporary:
+        temporary.write_bytes(encoded(record))
+    return out
+
+
+def check_record(record: dict, expected: str | None) -> None:
+    arch = record["arch"]
+    if (arch not in ARCHES or (expected and expected != arch) or record["profile"] != "rootfs-product" or
+            record["mode"] != "release" or record["version"] != VERSION):
+        raise SystemExit("wrong product architecture, profile, version or mode")
+    sdk = record["sdk"]
+    if (sdk["arch"] != arch or sdk["mode"] != "release" or sdk["kernel"] != record["commits"]["kernel"] or
+            not 0 < record["source_date_epoch"] <= 0x7fffffff or
+            set(record["inputs"]) not in (INPUTS, INPUTS | {"packages"}) or
+            set(record["images"]) != {"kernel.bin", "disk.img"} or
+            any(not re.fullmatch("[a-f0-9]{64}", value) for value in
+                [*record["inputs"].values(), *record["images"].values(), sdk["manifest_sha256"]])):
+        raise SystemExit("inconsistent product record or SDK")
+    if record["pins"] != pins() or record["protocols"] != protocols():
+        raise SystemExit("product source pins changed")
+    runtime = record.get("compiler_runtime", {})
+    if not isinstance(runtime, dict) or runtime != compiler_runtime(runtime.get("version")):
+        raise SystemExit("inconsistent compiler runtime record")
+
+
+def checked(args) -> tuple[dict, dict, set]:
+    record = json.loads(args.record.read_bytes())
+    local = record.pop("local")
+    check_record(record, args.arch)
+    arch, commits = record["arch"], record["commits"]
+    if (record["sdk"] != sdk_identity(args.sdk or Path(local["sdk"]), arch) or
+            commits["os"] != revision(ROOT) or
+            (args.kernel_commit and commits["kernel"] != args.kernel_commit) or
+            (args.os_commit and commits["os"] != args.os_commit)):
+        raise SystemExit("product SDK or source revision mismatch")
+    paths = {*local["paths"], ROOT, args.record.resolve().parent, args.archives.resolve(), args.out.resolve()}
+    images = {}
+    for name, path in (("kernel.bin", args.kernel or args.record.parent / "distro/kernel.bin"),
+                       ("disk.img", args.rootfs or args.record.parent / "rootfs.product.img")):
+        data = path.read_bytes()
+        if sha(data) != record["images"][name]:
+            raise SystemExit(f"{name} does not match the product build")
+        check_paths(name, data, paths)
+        images[name] = data
+    return record, images, paths
+
+

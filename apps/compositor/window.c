@@ -280,7 +280,7 @@ void comp_surface_map(struct comp_surface* surface)
             "decoration=%s\n",
             surface->id,
             comp_tracing ? comp_token(surface->xdg->title, title, sizeof(title)) : "-",
-            comp_token(surface->xdg->app_id, app_id, sizeof(app_id)),
+            comp_reports ? comp_token(surface->xdg->app_id, app_id, sizeof(app_id)) : "-",
             surface->x,
             surface->y,
             surface->width,

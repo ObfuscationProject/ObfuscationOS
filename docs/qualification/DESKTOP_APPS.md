@@ -33,7 +33,7 @@ Both gates passed again on the ten profiles; the table is in
 
 | Source | Version | SHA-256 | Independent check | Licence |
 | --- | --- | --- | --- | --- |
-| `freetype-2.14.3.tar.xz` | 2.14.3 | `36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f` | SHA-512 equals Alpine aports `main/freetype` | FTL or GPL-2.0-or-later (GPL elected) |
+| `freetype-2.14.3.tar.xz` | 2.14.3 | `36bc4f1cc413335368ee656c42afca65c5a3987e8768cc28cf11ba775e785a5f` | SHA-512 equals Alpine aports `main/freetype` | FTL (distribution choice) |
 | `harfbuzz-15.1.0.tar.xz` | 15.1.0 | `0fc7c565443a5f4be7da65ac5ee5bd737d9b158dc908708b7689a0a5796b0c8d` | equals the GitHub release asset digest; SHA-512 equals Alpine aports `main/harfbuzz` | MIT-Modern-Variant |
 | `NotoSans-Regular.ttf` | monthly 2026.12.01 | `478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823` | git blob SHA-1 `f27f4ff5...` equals the tree entry at the tag | OFL-1.1 |
 | `NotoSansMonoCJKsc-Regular.otf` | Sans 2.004 | `ec04cc376b34887cedbdf84074e2e226ed2761eeabdcb9173fc1dd7bfd153ef7` | git blob SHA-1 `5ff7011e...` equals the tree entry at the tag | OFL-1.1 |

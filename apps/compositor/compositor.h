@@ -390,6 +390,7 @@ void comp_log(const char* format, ...) __attribute__((format(printf, 1, 2)));
 /* Records for the gates (every frame, key and focus change): only with --trace
  * or in the `-- CLIENT` mode. A key typed into the greeter is never recorded. */
 extern int comp_tracing;
+extern int comp_reports;
 #define comp_trace(...)                                                                                                \
     do                                                                                                                 \
     {                                                                                                                  \

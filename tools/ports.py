@@ -51,7 +51,7 @@ APPLET = re.compile(r"\[\[?|[a-z0-9][a-z0-9_.+-]*")
 
 def load() -> dict[str, dict]:
     ports = {}
-    for descriptor in sorted(PORTS.glob("*/port.json")):
+    for descriptor in tree_files(PORTS, "*/port.json"):
         data = json.loads(descriptor.read_text())
         ports[descriptor.parent.name] = data
     return ports
@@ -128,6 +128,54 @@ def digest(path: Path) -> str:
         for chunk in iter(lambda: stream.read(1024 * 1024), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def tree_files(directory: Path, pattern: str = "*") -> list[Path]:
+    """Check a source glob against the index, including ignored additions."""
+    files = sorted(directory.glob(pattern))
+    if (ROOT / ".git").exists():
+        relative = directory.relative_to(ROOT)
+        names = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z", "--", str(relative)])
+        tracked = sorted(ROOT / os.fsdecode(name) for name in names.split(b"\0") if name and
+                         Path(os.fsdecode(name)).match(pattern))
+        if files != tracked:
+            raise ValueError(f"untracked or missing build input: {relative}")
+    if any(path.is_symlink() or not path.is_file() for path in files):
+        raise ValueError(f"expected regular build inputs: {directory}")
+    return files
+
+
+def source_hashes(files, names=()) -> dict:
+    paths = set(files)
+    for name in names:
+        descriptor = PORTS / name / "port.json"
+        paths.add(descriptor)
+        recipe = json.loads(descriptor.read_bytes())["build"]
+        paths.update(descriptor.parent / patch for patch in recipe.get("patches", []))
+    return {path.relative_to(ROOT).as_posix(): digest(path) for path in sorted(paths)}
+
+
+def target_inputs(sources: dict) -> dict:
+    from musl_source import musl_inputs
+    common = source_hashes([ROOT / "tools" / name for name in ("ports.py", "mips64_softfp.py", "build_musl_probe.py")] +
+                           [ROOT / "docs/plans/contracts/mips64-softfp.json"])
+    return {"sources": sources | common | musl_inputs(), "driver_sha256": digest(ROOT / "tools/musl_cc.py"),
+            "linker_script_sha256": digest(LINKER_SCRIPT)}
+
+
+def check_inputs(manifest: dict, expected: dict) -> None:
+    for field, value in expected.items():
+        if manifest.get(field) != value:
+            raise ValueError(f"rebuild {manifest['name']}: stale or missing {field}")
+
+
+def kconfig_inputs(port: dict) -> dict:
+    directory = PORTS / port["name"]
+    recipe = port["build"]
+    return {**target_inputs(source_hashes([directory / "NOTICES"])),
+            "archive_sha256": port["sha256"], "descriptor_sha256": digest(directory / "port.json"),
+            "config_fragment_sha256": digest(directory / recipe["config"]),
+            "patches": {f"{port['name']}/{patch}": digest(directory / patch) for patch in recipe.get("patches", [])}}
 
 
 def config_lines(text: str) -> list[str]:
@@ -282,10 +330,14 @@ def fallback_toolchain(toolchain: Path, arch: str) -> dict:
 
 
 def driver_profile(arch: str, musl: Path, manifest: dict, toolchain: dict, frontend: dict | None,
-                   supplements: list[str]) -> dict:
+                   supplements: list[str], work: Path, *extra: Path) -> dict:
     abi = [flag for flag in manifest["cflags"] if flag not in ("-O2", "-g")]
     include = subprocess.check_output([toolchain["compiler"], *abi, "-print-file-name=include"], text=True).strip()
-    return {"schema_version": 1, "arch": arch, "compiler": toolchain["compiler"],
+    # Keep assertion paths out of strings as well as debug information.
+    roots = {"os": ROOT, "musl": musl, "toolchain": Path(toolchain["bindir"]).parent, "build": work}
+    roots.update({f"include{i}": path for i, path in enumerate(extra)})
+    maps = [f"-ffile-prefix-map={path.resolve()}=/usr/src/{name}" for name, path in roots.items()]
+    return {"schema_version": 1, "arch": arch, "mode": manifest["mode"], "compiler": toolchain["compiler"], "prefix_maps": maps,
             "frontend": None if frontend is None else {
                 "path": frontend["path"], "flags": frontend["flags"],
                 "include": subprocess.check_output([frontend["path"], "-print-resource-dir"], text=True).strip() + "/include"},
@@ -330,8 +382,9 @@ def build_kconfig(port: dict, args) -> dict:
         supplements = [str(archive)]
         softfp = {"manifest_sha256": args.softfp_manifest_sha256, "archive_sha256": digest(archive),
                   "profile": runtime["profile"]}
+    inputs = kconfig_inputs(port)
     fragment = PORTS / port["name"] / port["build"]["config"]
-    patches = [PORTS / port["name"] / patch for patch in port["build"].get("patches", [])]
+    patches = [PORTS / patch for patch in inputs["patches"]]
     requested = config_lines(fragment.read_text()) + (["CONFIG_DEBUG=y"] if args.mode == "debug" else [])
     # clang_cflags apply only where the Linux clang frontend compiles the port.
     cflags = PORT_CFLAGS + (port["build"].get("clang_cflags", []) if frontend else [])
@@ -347,13 +400,11 @@ def build_kconfig(port: dict, args) -> dict:
     work = Path(tempfile.mkdtemp(prefix=f".{port['name']}-stage-", dir=output.parent))
     commands: list[list[str]] = []
     manifest = {"schema_version": 1, "name": port["name"], "version": port["version"], "license": port["license"],
-                "archive_sha256": port["sha256"], "descriptor_sha256": digest(PORTS / port["name"] / "port.json"),
+                **inputs,
                 "architecture": args.arch, "mode": args.mode, "toolchain": toolchain, "frontend": frontend,
                 "musl_manifest_sha256": digest(musl / "manifest.json"), "musl_build": str(musl),
-                "compiler_runtime_supplement": softfp, "config_fragment_sha256": digest(fragment),
-                "patches": {patch.relative_to(PORTS).as_posix(): digest(patch) for patch in patches},
+                "compiler_runtime_supplement": softfp,
                 "requested_config": requested, "port_cflags": cflags,
-                "linker_script_sha256": digest(LINKER_SCRIPT), "driver_sha256": digest(Path(musl_cc.__file__)),
                 "host_compiler": {"path": host_cc, "sha256": digest(Path(host_cc))},
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "commands": commands, "status": "building", "executed": False, "files": {}}
@@ -376,7 +427,7 @@ def build_kconfig(port: dict, args) -> dict:
                  "-i", str(patch)], "patch.log")
         driver = work / "driver"
         driver.mkdir()
-        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, work)
         (driver / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
         shim = driver / "cc"
         shim.write_text(f'#!/bin/sh\nexec {sys.executable} -B {musl_cc.__file__} {driver / "profile.json"} "$@"\n')
@@ -409,6 +460,7 @@ def build_kconfig(port: dict, args) -> dict:
         licenses = stage / "share/licenses" / port["name"]
         licenses.mkdir(parents=True)
         shutil.copy2(source / "LICENSE", licenses / "LICENSE")
+        shutil.copyfile(PORTS / port["name"] / "NOTICES", licenses / "NOTICES")
         manifest.update(applets=applets, elf_sha256=digest(program), config_sha256=digest(build / ".config"),
                         status="built-not-executed")
     except (ValueError, OSError, subprocess.CalledProcessError, tarfile.TarError) as exc:
@@ -501,7 +553,7 @@ def build_configure(port: dict, args) -> dict:
                  "-i", str(patch)], "patch.log", work)
         driver = work / "driver"
         driver.mkdir()
-        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+        profile = driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, work)
         (driver / "profile.json").write_text(json.dumps(profile, indent=2) + "\n")
         shim = driver / "cc"
         shim.write_text(f'#!/bin/sh\nexec {sys.executable} -B {musl_cc.__file__} {driver / "profile.json"} "$@"\n')
@@ -584,6 +636,26 @@ def admit_programs(build: Path, manifest_sha256: str, arch: str, name: str, mode
     return manifest
 
 
+def check_inventory(build: Path, files: dict, tree: str = "stage") -> None:
+    """Only regular manifest files and their parent directories may be staged."""
+    root = build / tree
+    if root.is_symlink() or not root.is_dir():
+        raise ValueError(f"invalid stage directory: {root}")
+    parents = {parent for name in files for parent in Path(name).parents}
+    remaining = set(files)
+    for path in root.rglob("*"):
+        name = path.relative_to(build)
+        if path.is_symlink():
+            raise ValueError(f"symlink in stage: {name}")
+        if path.is_dir() and name in parents:
+            continue
+        if not path.is_file() or name.as_posix() not in remaining:
+            raise ValueError(f"unexpected entry in stage inventory: {name}")
+        remaining.remove(name.as_posix())
+    if remaining:
+        raise ValueError(f"stage missing manifest entries: {sorted(remaining)}")
+
+
 def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None) -> dict:
     """Admit one finished kconfig port build for image staging."""
     from musl_source import inspect_elf
@@ -598,10 +670,14 @@ def admit(build: Path, manifest_sha256: str, arch: str, mode: str | None = None)
             (mode is not None and manifest.get("mode") != mode) or port.get("build", {}).get("system") != "kconfig" or
             manifest.get("version") != port.get("version") or manifest.get("archive_sha256") != port.get("sha256")):
         raise ValueError("port build is not a finished build of the pinned descriptor for this profile")
+    check_inputs(manifest, kconfig_inputs(port))
     files = manifest.get("files")
     program = f"stage/bin/{port['build']['program']}"
     if not isinstance(files, dict) or program not in files or files[program] != manifest.get("elf_sha256"):
         raise ValueError("port build lacks its audited program")
+    if files.get(f"stage/share/licenses/{port['name']}/NOTICES") != digest(PORTS / port["name"] / "NOTICES"):
+        raise ValueError("missing or stale port notices")
+    check_inventory(build, files)
     for name, expected in files.items():
         target = build / name
         pure = PurePosixPath(name)

@@ -319,6 +319,12 @@ int test_read_secret(uint32_t epoch, const char *prompt, unsigned char *buffer, 
  if (read_kind_count + 1 < sizeof(read_kinds)) read_kinds[read_kind_count++] = 's';
  return read_line(epoch, prompt, buffer, capacity, length);
 }
+int test_read_enrollment(uint32_t epoch, const char *prompt, unsigned char *buffer, size_t capacity,
+                         size_t *length, int secret, int (*enrolled)(void))
+{
+ if (input_index == input_count && enrolled() == 1) return OK_LOGIN_INPUT_ENROLLED;
+ return (secret ? test_read_secret : test_read_line)(epoch, prompt, buffer, capacity, length);
+}
 static int read_line(uint32_t epoch, const char *prompt, unsigned char *buffer, size_t capacity, size_t *length)
 {
  event('I'); check(!lock_held && epoch == 17 && prompt && buffer && length);
@@ -577,7 +583,7 @@ class NativeLoginMainTests(unittest.TestCase):
             'getrandom': 'test_getrandom', 'execve': 'test_execve', 'ok_syscall1': 'test_syscall1',
             'ok_syscall_ret': 'test_syscall_ret',
             'ok_login_write': 'test_write', 'ok_login_read_line': 'test_read_line',
-            'ok_login_read_secret': 'test_read_secret',
+            'ok_login_read_secret': 'test_read_secret', 'ok_login_read_enrollment': 'test_read_enrollment',
             'ok_password_verify': 'test_password_verify', 'ok_password_derive': 'test_password_derive',
             'ok_password_clear': 'test_password_clear'}
         application = temporary / 'main.o'
@@ -657,7 +663,8 @@ class NativeLoginMainTests(unittest.TestCase):
 
     def test_an_account_made_on_the_display_ends_the_form(self):
         # Seen after the name, however it reads, or after the passwords; then the console starts over.
-        for name, reading, lines in (('name', 1, [b'chosen_admin']), ('invalid', 1, [b'']),
+        for name, reading, lines in (('idle', 1, []), ('idle-password', 2, [b'chosen_admin']),
+                                     ('idle-repeat', 2, [b'chosen_admin', b'secret']), ('name', 1, [b'chosen_admin']), ('invalid', 1, [b'']),
                                      ('second-name', 2, [b'', b'chosen_admin']),
                                      ('passwords', 2, [b'chosen_admin', b'secret', b'secret'])):
             with self.subTest(name=name):

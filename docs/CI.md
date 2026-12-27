@@ -70,7 +70,8 @@ soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 okcrt lane only.
 
 Two jobs cover the Wayland compositor and the desktop applications
-([COMPOSITOR](COMPOSITOR.md), [DESKTOP_APPS](DESKTOP_APPS.md)). Both fetch the
+([COMPOSITOR](COMPOSITOR.md), [DESKTOP_APPS](DESKTOP_APPS.md)). The host job
+also compares the release notice blocks with the pinned archives. Both fetch the
 port archives with `tools/ports.py fetch` into one cache keyed by the port
 descriptors; cached bytes are checked against their SHA-256 pins on every use.
 `desktop-host` (scope=model, no guest) builds the scanner and the font subsets
@@ -81,10 +82,11 @@ SysToolchain package against the downloaded SDK, stages the compositor fixture,
 the full ext4 root and the distribution's desktop image, and runs
 `scripts/test_compositor.py`, `scripts/test_desktop_apps.py` and
 `scripts/test_desktop_workflow.py` in QEMU, and the window compositor's model
-and gate ([WINDOW_COMPOSITOR](WINDOW_COMPOSITOR.md)). The workflow gate boots
-the image that ships to its login screen and works through the first session.
-On x86_64 the `distro` job also boots the frozen renderer fixture
-(`system-gui-fixture-image`, [GUI](GUI.md)), whose model tests run at startup.
+and gate ([WINDOW_COMPOSITOR](WINDOW_COMPOSITOR.md)). The workflow gate enables
+reports on a copy of the debug desktop disk and works through the first session.
+[Release qualification](RELEASES.md) repeats it on the packaged images. On x86_64
+the `distro` job also boots the frozen renderer fixture (`system-gui-fixture-image`,
+[GUI](GUI.md)), whose model tests run at startup.
 `xmake toolchain-dir` gives the steps that need an explicit toolchain the
 configured one. Manifests, serial logs, screendumps and results are uploaded as
 `desktop-<arch>-debug`, including `build/desktop/gate-window-compositor`

@@ -71,9 +71,10 @@ its own (by `fchmod`, which only the owner may do: the kernel does not `stat`
 RAM filesystem nodes for Linux programs), listens on `/run/wayland/control`,
 writes one byte to `OK_SERVICE_READY_FD` and connects to `seatd`. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
-(seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;
-without it no input, frame, title or content record is written, and a key
-typed into the greeter never is).
+(seconds, 60) and `--trace`. Input, frame and content tracing requires
+both this option and the [root-owned report marker](DESKTOP_APPS.md#markers-and-the-reference-renderer).
+Without the marker the compositor hides client titles and application IDs.
+It never traces keys typed into the greeter.
 
 - `session.c`: a session is one socket and everything its clients own:
   windows, layers, the focus, the task list, the clipboard. The peer's
@@ -147,6 +148,11 @@ Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at
 install, and they are not staged) and sent to every keyboard as a memfd.
+The staged symbol files retain only `pc(pc105)`, `us(basic)`, `inet(evdev)`,
+`srvr_ctrl(fkey2vt)`, `keypad(x11)` and `keypad(operators)`. The full upstream
+archive also contains layouts with their own terms. See
+[`ports/xkeyboard-config/NOTICES`](../ports/xkeyboard-config/NOTICES).
+
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
 ABS_X and ABS_Y axes, read with `OK_INPUT_IOC_GET_AXIS` when the device is
@@ -262,7 +268,7 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
 - Guest (scope=hardware, QEMU devices): `scripts/test_compositor.py` boots the
   compositor fixture (`xmake compositor-fixture-image`, the distribution image
   whose boot archive also carries `/bin/compositor`, `/bin/wlprobe`,
-  `/bin/wlgrow` and `/usr/share/X11/xkb`) with a virtio-gpu and a seat
+  `/bin/wlgrow`, `/usr/share/X11/xkb` and its own `/etc/gui-reports`) with a virtio-gpu and a seat
   keyboard and mouse bound to its console and runs two sessions on the
   serial shell: wlprobe (patterns A, B, C with KEY_A, pointer motion and
   BTN_LEFT, then the features) and wlgrow (patterns D, E, F in a pool grown

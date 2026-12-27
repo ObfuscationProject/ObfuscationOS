@@ -388,7 +388,7 @@ extern "C"
     typedef struct gui_secret
     {
         char bytes[GUI_SECRET_MAX];
-        size_t length;
+        size_t length, overflow;
     } gui_secret;
 
     void gui_wipe(void* data, size_t length); /* clear; never optimised away */
@@ -481,11 +481,12 @@ extern "C"
     typedef void (*gui_action)(gui_widget* widget, int index, void* user);
 
     /* The clipboard as the widgets use it (gui_window_clipboard connects a
-     * window's; NULL functions: none). paste() only asks: the text arrives later
+     * window's; NULL functions: none). copy returns 0 on success, -1 on failure.
+     * paste() only asks: the text arrives later
      * through gui_ui_paste, in the widget that asked. */
     typedef struct gui_clipboard
     {
-        void (*copy)(void* context, const char* text, size_t length);
+        int (*copy)(void* context, const char* text, size_t length);
         void (*paste)(void* context);
         void* context;
     } gui_clipboard;
@@ -520,7 +521,7 @@ extern "C"
          * `draw_content` in content coordinates. */
         int content_height, offset;
         void (*draw_content)(gui_widget* scroll, gui_canvas* canvas, int origin_x, int origin_y, void* user);
-        /* scroll view: keys for the content (return 1 when consumed) and a
+        /* scroll view: keys for the content (same result as gui_ui_key) and a
          * click at content coordinates. */
         int (*content_key)(gui_widget* scroll, const gui_key* key, void* user);
         void (*content_click)(gui_widget* scroll, int x, int y, void* user);
@@ -619,7 +620,8 @@ extern "C"
     void gui_menu_toggle(gui_ui* ui, gui_widget* menu);
 
     void gui_ui_draw(gui_ui* ui, gui_canvas* canvas);
-    /* Returns 1 when the UI consumed the key. Tab and Shift+Tab move the focus. */
+    /* Returns 0 for an unused key, 1 when consumed, -1 for a failed copy or cut.
+     * Tab and Shift+Tab move the focus. */
     int gui_ui_key(gui_ui* ui, const gui_key* key);
     /* Pointer: motion, button (BTN_LEFT 0x110) and wheel (positive: down).
      * `pressed` is 0 for a release, else the click count (1, 2 for a double
@@ -627,6 +629,8 @@ extern "C"
      * in a text selects: gui_ui_pointer_motion then returns 1. */
     int gui_ui_pointer_motion(gui_ui* ui, int x, int y);
     int gui_ui_pointer_button(gui_ui* ui, int x, int y, uint32_t button, int pressed);
+    /* End a grab without a click, even over the pressed button. */
+    void gui_ui_pointer_cancel(gui_ui* ui);
     int gui_ui_wheel(gui_ui* ui, int x, int y, int steps);
     /* The clipboard's text for the widget that asked for it. */
     int gui_ui_paste(gui_ui* ui, const char* text, size_t length);
@@ -646,6 +650,8 @@ extern "C"
  * H - GUI_CONTENT_X), less the status bar when there is one. */
 #define GUI_CONTENT_X OK_THEME_BORDER_WINDOW
 #define GUI_CONTENT_Y OK_THEME_TITLE_HEIGHT
+
+    typedef struct gui_window gui_window;
 
     typedef struct gui_chrome
     {
@@ -785,14 +791,14 @@ extern "C"
 
     /* ---- the Wayland window (window.c) ------------------------------------ */
 
-    typedef struct gui_window gui_window;
-
     typedef struct gui_window_handlers
     {
         void (*draw)(void* user, gui_canvas* canvas);
         void (*key)(void* user, const gui_key* key);
         /* `pressed`: 0 for a release, else the click count (1 to 3). */
         void (*pointer_button)(void* user, int x, int y, uint32_t button, int pressed);
+        /* The grab ended without a release. Cancel all presses and drags. */
+        void (*pointer_cancel)(void* user);
         /* Until the last release after a press the coordinates may lie outside
          * the window (the compositor's implicit grab). */
         void (*pointer_motion)(void* user, int x, int y);
@@ -848,7 +854,7 @@ extern "C"
     /* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1
      * with errno (ENOTCONN no clipboard or no input yet, EFBIG, ENOMEM). */
     int gui_window_copy(gui_window* window, const char* text, size_t length);
-    /* Ask for the selection; handlers.paste gets it later, exactly once. */
+    /* Only the latest unanswered request gets a handlers.paste callback. */
     void gui_window_paste(gui_window* window);
     /* The two as a gui_clipboard for a gui_ui's widgets. */
     gui_clipboard gui_window_clipboard(gui_window* window);

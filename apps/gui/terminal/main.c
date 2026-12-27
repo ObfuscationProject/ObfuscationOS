@@ -500,6 +500,16 @@ static void focus(void* user, int focused)
 
 static void close_request(void* user);
 
+static void end_drag(void* user)
+{
+    struct terminal* terminal = user;
+    if (terminal->select.dragging)
+    {
+        term_select_release(&terminal->select, &terminal->term);
+        gui_window_redraw(terminal->window);
+    }
+}
+
 /* The title bar's squares: close asks the shell to hang up, minimise asks
  * the compositor. On the text, a press starts a selection. */
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -511,11 +521,7 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     }
     if (!pressed)
     {
-        if (terminal->select.dragging)
-        {
-            term_select_release(&terminal->select, &terminal->term);
-            gui_window_redraw(terminal->window);
-        }
+        end_drag(user);
         return;
     }
     switch (gui_chrome_hit(terminal->view.width, x, y))
@@ -734,6 +740,7 @@ int main(int argc, char** argv)
         .close = close_request,
         .focus = focus,
         .pointer_button = pointer_button,
+        .pointer_cancel = end_drag,
         .pointer_motion = pointer_motion,
         .wheel = wheel,
         .paste = paste,

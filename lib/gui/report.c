@@ -1,5 +1,6 @@
 /* okgui reports: marker lines for the harnesses (gui.h). */
 #include "gui.h"
+#include "reports.h"
 
 #include <unistd.h>
 
@@ -9,6 +10,10 @@
 
 void gui_report(const char* format, ...)
 {
+    if (!gui_reports_enabled())
+    {
+        return;
+    }
     static char line[32769];
     va_list arguments;
     va_start(arguments, format);
@@ -61,6 +66,10 @@ uint32_t gui_fnv1a(const void* data, size_t length)
 
 void gui_report_text(const char* marker, unsigned event, const gui_text_edit* edit)
 {
+    if (!gui_reports_enabled())
+    {
+        return;
+    }
     char *preedit = malloc(2 * edit->preedit_length + 1), *commit = malloc(2 * edit->commit_length + 1);
     if (preedit && commit)
     {

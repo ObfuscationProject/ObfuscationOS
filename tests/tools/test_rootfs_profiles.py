@@ -3,7 +3,9 @@ import hashlib
 import importlib.util
 import json
 import os
+import shutil
 import stat
+import subprocess
 import struct
 import sys
 import tempfile
@@ -29,7 +31,7 @@ def static_elf() -> bytes:
     return bytes(header)
 
 
-def userland_build(directory: Path, applets=("cat", "ls", "sh", "[")) -> tuple[Path, str]:
+def userland_build(directory: Path, applets=("cat", "ls", "sh", "["), mode="release") -> tuple[Path, str]:
     from musl_source import inspect_elf
     busybox = ports.load()["busybox"]
     build = directory / "busybox-build"
@@ -42,11 +44,12 @@ def userland_build(directory: Path, applets=("cat", "ls", "sh", "[")) -> tuple[P
     (share / "testsuite/runtest").chmod(0o755)
     (share / ".config").write_text("CONFIG_ASH=y\n")
     (build / "stage/share/licenses/busybox").mkdir(parents=True)
+    (build / "stage/share/licenses/busybox/NOTICES").write_bytes((ROOT / "ports/busybox/NOTICES").read_bytes())
     (build / "stage/share/licenses/busybox/LICENSE").write_text("GPL-2.0-only\n")
     files = {path.relative_to(build).as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
              for path in sorted(build.rglob("*")) if path.is_file()}
-    manifest = {"schema_version": 1, "name": "busybox", "version": busybox["version"],
-                "archive_sha256": busybox["sha256"], "architecture": "x86_64", "mode": "debug",
+    manifest = {**ports.kconfig_inputs(busybox), "schema_version": 1, "name": "busybox", "version": busybox["version"],
+                "archive_sha256": busybox["sha256"], "architecture": "x86_64", "mode": mode,
                 "status": "built-not-executed", "executed": False, "applets": sorted(applets),
                 "elf": inspect_elf(program, "x86_64"), "elf_sha256": files["stage/bin/busybox"], "files": files}
     (build / "manifest.json").write_text(json.dumps(manifest))
@@ -165,14 +168,151 @@ class RootfsProfileTests(unittest.TestCase):
             self.assertTrue((ROOT / "tests/userland" / script).is_file(), script)
         self.assertTrue((out / "usr/share/licenses/busybox/LICENSE").is_file())
 
+    def test_release_rejects_debug_artifacts_and_unaudited_licences(self):
+        for kind, (build, pin) in (("userland", userland_build(self.work, mode="debug")),
+                                   ("net-services", self.net_services_build(mode="debug"))):
+            with self.assertRaisesRegex(SystemExit, "profile"):
+                self.run_stage(kind, "--profile", "release", "--arch", "x86_64", f"--{kind}-build", str(build),
+                               f"--{kind}-manifest-sha256", pin)
+        build, pin = userland_build(self.work / "extra")
+        (build / "stage/share/licenses/busybox/backup").touch()
+        with self.assertRaisesRegex(SystemExit, "unexpected"):
+            self.run_stage("extra-file", "--profile", "release", "--arch", "x86_64", "--userland-build", str(build),
+                           "--userland-manifest-sha256", pin)
+
+    def test_product_boot_archive_only_carries_drivers(self):
+        import mkarchive
+        module = self.work / "virtio-blk.okmod"
+        module.write_bytes(b"driver")
+        product = self.run_stage("boot", "--profile", "product-boot", "--driver-module", str(module))
+        self.assertEqual([p.relative_to(product).as_posix() for p in product.rglob("*") if p.is_file()],
+                         ["lib/modules/virtio-blk.okmod"])
+        packed = mkarchive.pack(product)
+        self.assertIn(b"/lib/modules/virtio-blk.okmod", packed)
+        rescue = mkarchive.pack(self.run_stage("rescue", "--profile", "rescue"))
+        for name in (*stage.ACCEPTANCE_APPS, "oksh"):
+            self.assertNotIn(f"/bin/{name}".encode(), packed)
+            self.assertIn(f"/bin/{name}".encode(), rescue)
+
+    def test_product_dependencies_and_root_policy(self):
+        targets = (ROOT / "xmake/targets.lua").read_text()
+        product = targets.split('target("rootfs-product")')[1].split("target_end()")[0]
+        self.assertIn('add_deps("apps", "distro_image")', product)
+        self.assertIn("e2fsprogs_args()", product)
+        for condition in ('get_config("journal_root") == "durable"', 'not get_config("net_probe")',
+                          'not get_config("virtio_polling")'):
+            self.assertIn("assert(" + condition, product)
+        self.assertIn('"build_release.py"', product)
+        self.assertIn('release and "product-boot-archive" or "boot-archive"', targets)
+        self.assertIn('if release then add_defines("OS_PRODUCT_ROOT=1")', targets)
+        storage = (ROOT / "modules/boot/storage.cpp").read_text()
+        self.assertIn('try_stat_absolute("/init"', storage)
+
+    @unittest.skipUnless(shutil.which("g++"), "host C++ compiler required")
+    def test_boot_boundary_never_returns_unsupported_for_a_product(self):
+        storage = (ROOT / "modules/boot/storage.cpp").read_text()
+        start = storage.index('extern "C" ok::Status ok_boot_filesystem(')
+        boundary = storage[start:storage.index("\n}", start) + 2]
+        model = r'''
+#include <cassert>
+#include <optional>
+#include <string>
+#include <string_view>
+namespace ok {
+using u32 = unsigned;
+struct Status {
+    unsigned value;
+    std::string_view reason;
+    bool ok() const { return value == 0; }
+    operator bool() const { return ok(); }
+    unsigned code() const { return value; }
+    std::string_view message() const { return reason; }
+    static Status fault(std::string_view why) { return {11, why}; }
+};
+namespace fs {
+enum class FinalComponent { no_follow };
+enum class NodeType { regular };
+struct Stat { NodeType type; unsigned mode; };
+struct Result : std::optional<Stat> {
+    Status status() const { return {7, "directory read failed"}; }
+};
+struct Lookup { Result result; };
+struct Owner { unsigned uid, gid; };
+struct VirtualFileSystem {
+    Status status;
+    Lookup init;
+    Lookup try_stat_absolute(const char*, Owner, FinalComponent) { return init; }
+};
+}
+}
+std::string log_text;
+void report(const char* text) { log_text += text; }
+void report_unsigned(unsigned value) { log_text += std::to_string(value); }
+void ok_platform_console_write_char(char c) { log_text += c; }
+ok::Status mount_boot_root(ok::fs::VirtualFileSystem& fs) { return fs.status; }
+''' + boundary + r'''
+int main() {
+    ok::fs::VirtualFileSystem fs{};
+    for (unsigned code : {3, 7, 16}) {
+        fs.status = {code, "disk reason"};
+        log_text.clear();
+        auto result = ok_boot_filesystem(fs);
+#ifdef OS_PRODUCT_ROOT
+        assert(!result && result.code() != 7 && result.message() == "disk reason");
+        assert(log_text.contains("disk reason") && log_text.contains("disk.img"));
+#else
+        assert(result.code() == code && log_text.empty());
+#endif
+    }
+#ifdef OS_PRODUCT_ROOT
+    fs.status = {};
+    assert(!ok_boot_filesystem(fs) && log_text.contains("/init"));
+    assert(log_text.contains("directory read failed"));
+    fs.init.result.emplace(ok::fs::NodeType::regular, 0644);
+    assert(!ok_boot_filesystem(fs) && log_text.contains("executable"));
+    fs.init.result->mode = 0755;
+    log_text.clear();
+    assert(ok_boot_filesystem(fs) && log_text.empty());
+#endif
+}
+'''
+        for flags in ([], ["-DOS_PRODUCT_ROOT"]):
+            out = self.work / "boot"
+            subprocess.run(["g++", "-std=c++23", "-x", "c++", *flags, "-", "-o", str(out)],
+                           input=model, text=True, check=True)
+            subprocess.run([str(out)], check=True)
+
     def test_release_profile_ships_userland_without_tests(self):
         build, sha = userland_build(self.work)
         out = self.run_stage("release-userland", "--profile", "release", "--userland-build", str(build),
                              "--userland-manifest-sha256", sha, "--arch", "x86_64")
         self.assertEqual(os.readlink(out / "bin/sh"), "busybox")
         self.assertTrue((out / "usr/share/licenses/busybox/LICENSE").is_file())
+        self.assertEqual((out / "usr/share/licenses/busybox/NOTICES").read_bytes(),
+                         (ROOT / "ports/busybox/NOTICES").read_bytes())
         self.assertFalse((out / "usr/share/busybox").exists())
         self.assertFalse((out / "usr/share/userland-tests").exists())
+
+    def test_busybox_recipe_inputs_must_still_match(self):
+        build, _ = userland_build(self.work)
+        path = build / "manifest.json"
+        original = json.loads(path.read_bytes())
+        for field in ("descriptor_sha256", "config_fragment_sha256", "patches", "driver_sha256",
+                      "linker_script_sha256", "sources"):
+            path.write_text(json.dumps(original | {field: {}}))
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field):
+                ports.admit(build, ports.digest(path), "x86_64")
+
+    def test_replaced_program_after_admission_is_not_staged(self):
+        import build_net_services
+        for kind, module, program, (build, pin) in (
+                ("userland", ports, "busybox", userland_build(self.work)),
+                ("net-services", build_net_services, "netd", self.net_services_build())):
+            manifest = module.admit(build, pin, "x86_64")
+            (build / "stage/bin" / program).write_bytes(b"replacement")
+            with patch.object(module, "admit", return_value=manifest), self.assertRaisesRegex(SystemExit, "changed"):
+                self.run_stage(kind, "--profile", "release", "--arch", "x86_64", f"--{kind}-build", str(build),
+                               f"--{kind}-manifest-sha256", pin)
 
     def test_userland_refusals(self):
         build, sha = userland_build(self.work)
@@ -193,7 +333,7 @@ class RootfsProfileTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "artifact mismatch"):
             self.run_stage("t", "--userland-build", str(build), "--userland-manifest-sha256", sha, "--arch", "x86_64")
 
-    def net_services_build(self, programs=None) -> tuple[Path, str]:
+    def net_services_build(self, programs=None, mode="release") -> tuple[Path, str]:
         import build_net_services
         build = self.work / "net-services-build"
         (build / "stage/bin").mkdir(parents=True)
@@ -201,11 +341,12 @@ class RootfsProfileTests(unittest.TestCase):
         for program in programs or build_net_services.PROGRAMS:
             (build / "stage/bin" / program).write_bytes(static_elf() + program.encode())
             files[f"stage/bin/{program}"] = hashlib.sha256((build / "stage/bin" / program).read_bytes()).hexdigest()
-        manifest = {"schema_version": 1, "name": "net-services", "architecture": "x86_64", "mode": "debug",
+        manifest = {**build_net_services.build_inputs(), "schema_version": 1, "name": "net-services", "architecture": "x86_64", "mode": mode,
                     "programs": list(build_net_services.PROGRAMS), "status": "built-not-executed",
                     "personality": {"elf_osabi": 3, "name": "linux"}, "files": files}
         (build / "manifest.json").write_text(json.dumps(manifest))
-        (self.project / "config/netd.conf").write_text("dhcp yes\n")
+        for name in ("netd.conf", "netd-product.conf"):
+            (self.project / "config" / name).write_bytes((ROOT / "config" / name).read_bytes())
         return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
 
     def test_network_programs_join_full_and_release_bin(self):
@@ -218,7 +359,13 @@ class RootfsProfileTests(unittest.TestCase):
             for program in ("netd", "ip", "resolve", "sntp", "fetch"):
                 self.assertEqual((out / "bin" / program).read_bytes(), static_elf() + program.encode(), program)
                 self.assertEqual(stat.S_IMODE((out / "bin" / program).stat().st_mode), 0o755)
-            self.assertEqual((out / "etc/netd.conf").read_text(), "dhcp yes\n")
+            config = (out / "etc/netd.conf").read_text()
+            self.assertIn("dhcp yes", config)
+            self.assertEqual("192.0.2." in config, profile == "full")
+            if profile == "release":
+                self.assertNotIn("pool.ntp.org", config)
+                self.assertNotRegex(config, r"(?m)^ntp ")
+                self.assertIn("fallback none", config)
             self.assertEqual(stat.S_IMODE((out / "etc/netd.conf").stat().st_mode), 0o644)
             self.assertFalse((out / "etc/resolv.conf").exists())
             self.assertEqual((out / "bin/resolved").read_bytes(), b"okcrt resolved")

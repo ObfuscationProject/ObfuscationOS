@@ -41,7 +41,7 @@ C11, one header (`gui.h`), no global state:
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
-| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press/release, wheel scrolling |
+| `widget.c` | label, button (primary or secondary, hard shadow), text entry, list, scroll view, menu (drawn inside the window: the compositor refuses `xdg_popup`), segmented toggle, password field (no selection, never copied); selection, cut, copy and paste in the entry; keyboard focus with Tab/Shift+Tab, Enter/Space activation, pointer press, release and cancellation, wheel scrolling |
 | `chrome.c` | the client-drawn window chrome: title bar with the cinnabar focus line, "<name> — <document>" title, minimise and close squares, the ink border, the status bar |
 | `theme.h` | the 朱印夜墨 tokens: colours and metrics, dependency-free for the compositor too |
 | `window.c` | the Wayland client: `wl_compositor`, `wl_shm` (one sealed memfd pool, two buffers), `xdg_wm_base`/`xdg_toplevel`, `wl_seat` keyboard and pointer, frame callbacks, and a `poll` loop that also watches application descriptors; the title bar moves the window; double and triple clicks |
@@ -56,6 +56,11 @@ most one frame per compositor vblank. Everything except `window.c`, `textinput.c
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
 
+A cancelled grab clears pressed buttons and ends selection drags without
+activating anything. Keyboard activation and confirmation require a fresh
+press. Text and navigation can repeat, but adding Ctrl or Alt to a held
+character cannot turn it into a shortcut.
+
 ## Selection and clipboard
 
 Every text (entries, wledit, wlterm) selects by mouse: a drag by clusters, a
@@ -67,14 +72,22 @@ emoji, a flag. Ctrl+A/C/X/V, Ctrl+Insert, Shift+Insert and Shift+Delete work
 in both; in wlterm Ctrl+C is the program's, so it copies with Ctrl+Shift+C or
 Ctrl+Insert and pastes with Ctrl+Shift+V or Shift+Insert.
 
-No transfer blocks a window. The descriptors are non-blocking and polled by
-the window's loop; one without progress for 5 seconds ends. A paste over
-1 MiB is refused (EFBIG), as is one that would take a document past 1 MiB; an
-entry takes at most 4 KiB. Pasted text loses every control character but tab
-and line ends, and bytes that are not UTF-8 become U+FFFD. The last copy goes
-with its program: there is no clipboard manager. wlterm queues what it writes
-to its PTY (at most 2 MiB) and polls for room, so a program that does not
-read cannot stop the window.
+A cut removes the selection only if the clipboard accepts the copy.
+A missing clipboard or failed copy leaves the selection in place and
+reports the failure. On Wayland success means the client offered the text.
+The protocol has no acknowledgement of ownership. Each window has one
+outstanding paste. A new request replaces an unanswered one, including
+an undelivered error, and only the latest requester gets the result.
+
+On Wayland the window polls non-blocking transfer descriptors and stops
+a transfer after 5 seconds without progress. The last copy goes with
+its program.
+
+A paste over 1 MiB is refused (EFBIG), as is one that would take a document
+past 1 MiB. An entry takes at most 4 KiB. Pasted text loses every control
+character but tab and line ends, and bytes that are not UTF-8 become U+FFFD.
+wlterm queues what it writes to its PTY (at most 2 MiB) and polls for room,
+so a program that does not read cannot stop the window.
 
 ## Text input (textinput.c, preedit.c)
 
@@ -159,11 +172,12 @@ default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
-the path field, Ctrl+Q quits (asks once more with unsaved changes), F10
-opens the menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes: a run of
-typing or erasing is one step, at most 512 steps or 4 MiB are kept, and going
-back to the saved text clears the modified mark. The core (`editor.c`) is pure; file access goes through
-`editor_io`:
+the path field and Ctrl+Q quits. A window close request uses the same
+confirmation as Ctrl+Q when the document has unsaved changes. F10 opens
+the menu. Losing keyboard focus dismisses it. Ctrl+Z undoes and Ctrl+Y or
+Ctrl+Shift+Z redoes. A run of typing or erasing is one step. The editor
+keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
+modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
 - save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
@@ -214,8 +228,8 @@ keys it does not use go back.
   (Unicode-3.0) and the word frequencies of jieba 0.42.1 (MIT), both pinned
   under `ports/`, with two lists written here: readings of common words with
   polyphonic characters, and everyday phrases.
-- Markers name keys only with `--trace`, which the tests use; without it
-  nothing that was typed is written anywhere but the learned file.
+- The input method names keys only with both `--trace` and the report
+  marker. The learned file has its own policy.
 - An engine that hangs keeps the keys of the focused field until it is
   killed; one that dies gives them back, and the desktop shows a notice.
 
@@ -319,11 +333,25 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
   for the file manager's session to exercise sockets on ext4.
 - Window titles carry display names with spaces and UTF-8 (for example
   "Text Editor", "文本编辑器"); the compositor's `toplevel=mapped title=...`
-  marker prints them as they are, so its readers match up to ` app_id=`.
+  marker prints them in trace mode with reports enabled, so its readers
+  match up to ` app_id=`.
 
 ## Markers and the reference renderer
 
-The clients report what determines their pixels: wlterm every chunk read
+Guest application reports are off by default, including file paths, keys,
+composition, clipboard bytes, terminal output and frame digests. To enable
+them on a disposable disk, as guest root create an empty regular file
+`/etc/gui-reports` before starting the session. Use owner root and mode
+0644 in the root-controlled `/etc`. Each program caches its decision at
+first use. Links, non-root ownership, group or world write permission and
+nonempty files fail the check. An environment variable cannot enable it.
+
+The guest harnesses install this marker with debugfs on their private copy
+before boot. The RAM compositor fixture carries its own marker and the
+hosted test binaries enable reports for reference replay. Treat transcripts
+as private user data. Hex encoding preserves the original content.
+
+With reports enabled the clients describe what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
 file result (`OK_EDIT ev=...`, `OK_EDIT io=...`; a paste with its bytes up to
 8 KiB, pointer motion only while it selects), and both every presented
@@ -339,6 +367,9 @@ compositor's frame dump) equals the reference's frame pixel for pixel.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
 columns of wide cells), which the gates read for the screen contents.
 `scripts/desktop_session.py` holds the parsing shared by both harnesses.
+The replay uses the reported copy result to decide whether a cut changed
+the text. A `cancel` event ends a pointer grab. In the editor, `blur` records
+a menu dismissal on focus loss and `close` records a window close request.
 
 ## Build and tests
 
@@ -364,8 +395,8 @@ xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --ou
 ```
 
 `--desktop_build` stages `/bin/compositor`, `/bin/wlterm` and `/bin/wledit`
-(symbols and debug sections removed with `objcopy --strip-all`; the admitted
-builds keep them) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
+(staging hashes private copies before `objcopy --strip-all` removes symbols
+and debug sections) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
 into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries
 them; default images are unchanged. Model tests (scope=model): the unit tests
 and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan

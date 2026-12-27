@@ -33,7 +33,11 @@ that dies ends its session; `sessiond` sees to both.
 | `names.c` | settings of the system and of the user (below); `gui_text(en, zh)` picks a string by the locale |
 
 A password field (`GUI_SECRET`) draws dots, takes no input method, and offers
-nothing to the clipboard.
+nothing to the clipboard. The keyboard uses the US layout. A password takes
+1–128 ASCII bytes. Extra keystrokes count as overflow and prevent enrolment,
+login and unlocking. Backspace removes excess characters first. Ctrl+U
+clears the field. A first account name takes 1–31 characters, starting with
+`a-z` or `_`, followed by `a-z`, `0-9`, `_` or `-`.
 
 ## wlgreeter (apps/gui/greeter)
 
@@ -79,7 +83,9 @@ digest=-`, because its digest would tell the length.
   in the contract; `apps/gui/entries` holds the entries.
 - **Power menu**: Lock acts at once. Log out, Restart and Shut down ask, say
   how many windows are open, and keep the focus on Cancel, so a bare Enter
-  never ends the session.
+  never ends the session. Confirmation requires a fresh key press or a
+  completed click. Losing the pointer or keyboard focus cancels a held
+  button without activating it.
 - **Notices**: six seconds, at the top right, for a program that did not
   start, failed or was killed, and for a refused request.
 - **Programs** start in the home directory with the session's environment
@@ -127,7 +133,9 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
 
 - `scripts/test_desktop_workflow.py` (scope=hardware): the whole day of a new
   user in the same image, with a network, Chinese input, the clipboard, a
-  runaway program, a second account and a second boot
+  runaway program, a second account and a second boot. Both guest tests
+  enable [private reports](DESKTOP_APPS.md#markers-and-the-reference-renderer)
+  on a disposable disk copy
   ([results](qualification/DESKTOP_SESSION.md)).
 
 ```sh
@@ -145,7 +153,8 @@ python3 tests/desktop/run_shell_tests.py --desktop DESKTOP --compositor COMPOSIT
   the menu is shown, does not reach the menu.
 - Where the kernel cannot read a hardware clock (ppc) the panel and the greeter
   show the time the kernel starts from, the root file system's last write,
-  until the clock is set (`sntp`).
+  until the clock is set. With networking, an administrator can run
+  `sntp SERVER` with a reachable NTP host or use bare `sntp` if DHCP supplied one.
 - The greeter's language button is not saved, and does not carry over into the
   session it opens. There is no good place for it: the system's settings are
   root's, and a file the greeter may write (uid 72) would have to outrank what

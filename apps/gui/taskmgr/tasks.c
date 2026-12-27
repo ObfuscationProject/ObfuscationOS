@@ -963,7 +963,17 @@ void tasks_key(tasks_app* app, const gui_key* key)
         update(app);
         return;
     }
-    gui_ui_key(&app->ui, key);
+    if (gui_ui_key(&app->ui, key) < 0)
+    {
+        if (asking)
+        {
+            leave(app, gui_text("Copy failed", "复制失败"));
+        }
+        else
+        {
+            say(app, gui_text("Copy failed", "复制失败"));
+        }
+    }
     update(app);
 }
 

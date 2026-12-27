@@ -40,6 +40,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -50,6 +51,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import freetype_sources  # noqa: E402
+import ports  # noqa: E402
 
 SCHEMA = 1
 PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype")
@@ -79,10 +81,12 @@ XKBCOMMON_CFLAGS = ["-std=c11", "-O2", "-fvisibility=hidden", "-Wno-unused-param
 # The files the compositor's keymap (seat.c) includes, transitively: what
 # libxkbcommon opened compiling it against the whole tree. The boot archive
 # holds 128 nodes, so the staged subset is exact.
+SYMBOLS = {"pc": ("pc105",), "us": ("basic",), "inet": ("evdev",),
+           "keypad": ("x11", "operators"), "srvr_ctrl": ("fkey2vt",)}
 STAGED_XKB = ["compat/accessx", "compat/basic", "compat/caps", "compat/complete", "compat/iso9995", "compat/ledcaps",
               "compat/lednum", "compat/ledscroll", "compat/level5", "compat/misc", "compat/mousekeys",
-              "compat/xfree86", "keycodes/aliases", "keycodes/evdev", "symbols/inet", "symbols/keypad", "symbols/pc",
-              "symbols/srvr_ctrl", "symbols/us", "types/basic", "types/complete", "types/extra", "types/iso9995",
+              "compat/xfree86", "keycodes/aliases", "keycodes/evdev", *("symbols/" + name for name in SYMBOLS),
+              "types/basic", "types/complete", "types/extra", "types/iso9995",
               "types/level5", "types/mousekeys", "types/numpad", "types/pc"]
 COMPOSITOR = [ROOT / "apps/compositor" / name for name in (
     "main.c", "output.c", "launch.c", "session.c", "control.c", "seat_client.c", "surface.c", "window.c", "render.c",
@@ -107,7 +111,7 @@ WLGROW = [ROOT / "apps/wlgrow/main.c"]
 WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
                                                               "pointer_frame.h", "text_input.h")] + \
-    [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
+    [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/reports.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 
 WAYLAND_CFLAGS = ["-std=c99", "-D_POSIX_C_SOURCE=200809L", "-O2", "-fvisibility=hidden", "-Wno-unused-parameter"]
@@ -124,7 +128,6 @@ def digest(path: Path) -> str:
 
 
 def port_descriptors() -> dict[str, dict]:
-    import ports
     descriptors = ports.load()
     errors = ports.validate(descriptors)
     if errors:
@@ -214,6 +217,21 @@ def bison_version() -> str:
     return subprocess.run(["bison", "--version"], capture_output=True, text=True, check=True).stdout.splitlines()[0]
 
 
+def symbol_subset(source: Path) -> bytes:
+    # In the pinned files only top-level sections close at column zero.
+    data = source.read_bytes()
+    sections = [b"// ObfuscationOS retains only the sections used by the US keymap.\n"]
+    if source.name == "inet":
+        sections.append(data.split(b"\n\n", 1)[0] + b"\n")
+    for name in SYMBOLS[source.name]:
+        pattern = rb'^[a-z0-9_ ]+\nxkb_symbols "' + name.encode() + rb'" \{.*?^\};\n'
+        matches = re.findall(pattern, data, re.M | re.S)
+        if len(matches) != 1:
+            raise ValueError(f"expected one xkb section {source.name}({name})")
+        sections.append(matches[0])
+    return b"\n".join(sections)
+
+
 def stage_xkb(tree: Path, target: Path) -> dict[str, str]:
     """Copy STAGED_XKB from the xkeyboard-config tree; returns their hashes."""
     hashes = {}
@@ -223,7 +241,10 @@ def stage_xkb(tree: Path, target: Path) -> dict[str, str]:
             raise ValueError(f"xkeyboard-config lacks {relative}")
         destination = target / relative
         destination.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, destination)
+        if relative.startswith("symbols/"):
+            destination.write_bytes(symbol_subset(source))
+        else:
+            shutil.copyfile(source, destination)
         hashes[f"stage/share/X11/xkb/{relative}"] = digest(destination)
     return hashes
 
@@ -325,7 +346,7 @@ class Builder:
     def __init__(self, cc: list[str], ar: str, out: Path, log, debug: bool, host: bool, readelf: str | None = None):
         self.cc, self.ar, self.out, self.log, self.debug, self.host = cc, ar, out, log, debug, host
         self.readelf = readelf
-        self.common: list[str] = []  # flags every object of this build takes
+        self.common = ["-DOK_HOSTED_GUI_TEST"] if host else []
         self.link_common: list[str] = []  # and every link
         self.commands: list[list[str]] = []
 
@@ -432,9 +453,16 @@ def new_output(out: Path) -> Path:
 def source_hashes() -> dict:
     files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
-             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
-    return {str(path.relative_to(ROOT)): digest(path) for path in files}
+             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
+    return ports.source_hashes(files, PORT_NAMES)
+
+
+def build_inputs() -> dict:
+    return ports.target_inputs(source_hashes())
+
+
+def scanner_inputs() -> dict:
+    return ports.source_hashes([Path(__file__).resolve()], ("wayland",))
 
 
 def command_scanner(args) -> int:
@@ -462,7 +490,7 @@ def command_scanner(args) -> int:
     if port["version"] not in reported:
         raise ValueError(f"wayland-scanner reports {reported!r}, expected {port['version']}")
     manifest = {"schema_version": SCHEMA, "name": "wayland-scanner", "wayland": port["version"],
-                "archive_sha256": port["sha256"], "host_cc": args.cc,
+                "sources": scanner_inputs(), "archive_sha256": port["sha256"], "host_cc": args.cc,
                 "host_cc_version": subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0],
                 "command": command, "reported": reported,
                 "files": {"bin/wayland-scanner": digest(out / "bin/wayland-scanner")}}
@@ -479,11 +507,11 @@ def admit_scanner(directory: Path) -> Path:
     if (manifest.get("name") != "wayland-scanner" or manifest.get("archive_sha256") != port["sha256"] or
             not scanner.is_file() or digest(scanner) != manifest["files"]["bin/wayland-scanner"]):
         raise ValueError("wayland-scanner build does not match the wayland pin")
+    ports.check_inputs(manifest, {"sources": scanner_inputs()})
     return scanner
 
 
 def command_build(args) -> int:
-    import ports
     from build_musl_probe import admit_musl_build
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
     musl = args.musl_build.resolve()
@@ -510,12 +538,12 @@ def command_build(args) -> int:
     scanner = admit_scanner(args.scanner)
     sdk = args.kernel_sdk.resolve()
     sdk_manifest = json.loads((sdk / "manifest.json").read_text())
-    if sdk_manifest.get("arch") != args.arch or not (sdk / "include/ok/uapi/display.h").is_file() or \
+    if sdk_manifest.get("arch") != args.arch or sdk_manifest.get("mode") != args.mode or not (sdk / "include/ok/uapi/display.h").is_file() or \
             not (sdk / "include/ok/uapi/input.h").is_file():
         raise ValueError("--kernel-sdk is not an SDK for this profile with the seat0 UAPI")
     out = new_output(args.out)
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, sdk)
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
@@ -524,10 +552,8 @@ def command_build(args) -> int:
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "kernel_sdk": str(sdk),
                 "kernel_sdk_manifest_sha256": digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), "sources": source_hashes(),
+                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), **build_inputs(),
                 "bison": bison_version(),
-                "driver_sha256": digest(ROOT / "tools/musl_cc.py"),
-                "linker_script_sha256": digest(ports.LINKER_SCRIPT),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "qualification": "cross-build-only", "status": "building", "executed": False,
                 "files": {}, "elf": {}, "libraries": {}}
@@ -583,6 +609,10 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("compositor build lacks a program")
     files = manifest.get("files", {})
+    ports.check_inventory(build_dir, files)
+    expected = {f"stage/bin/{program}" for program in PROGRAMS} | {f"stage/share/X11/xkb/{p}" for p in STAGED_XKB}
+    if set(files) != expected:
+        raise ValueError("compositor manifest differs from the selected programs and keymap")
     for program in PROGRAMS:
         name = f"stage/bin/{program}"
         target = build_dir / name
@@ -596,6 +626,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         target = build_dir / name
         if name not in files or not target.is_file() or target.is_symlink() or digest(target) != files[name]:
             raise ValueError(f"compositor artifact mismatch: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

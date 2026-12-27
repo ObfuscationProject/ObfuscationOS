@@ -11,7 +11,9 @@
  * absent). -1 configures once and exits; otherwise netd stays to renew the
  * lease at T1 (unicast) and T2 (broadcast), deconfigures an expired or
  * refused lease (falling back to the static configuration) and retries DHCP
- * every dhcp-retry-s. -n exits after that many renewals (a test hook).
+ * every dhcp-retry-s, sooner at first while it has no address at all: a
+ * machine without a network is no reason to exit and be started again.
+ * -n exits after that many renewals (a test hook).
  *
  * The DHCP transport is a UDP socket bound to 0.0.0.0:68 with SO_BROADCAST
  * (root only: port 68 is privileged); while the interface has no address its
@@ -32,6 +34,12 @@
 #include <string.h>
 
 static const char program[] = "netd";
+
+/* The first pause without any address; it doubles up to dhcp-retry-s. */
+enum
+{
+    RETRY_FIRST_S = 5
+};
 
 struct config
 {
@@ -689,20 +697,28 @@ int main(int argc, char** argv)
     struct transport transport = {-1, 0, 0, 0};
     memset(&result, 0, sizeof(result));
     int bound = config.dhcp && run_dhcp(&config, &client, &transport, &result) == 0;
-    if (!bound)
+    const int fallback = config.fallback_static && config.have_address;
+    unsigned retry_s = RETRY_FIRST_S;
+    if (!bound && !fallback)
     {
-        if (!config.fallback_static || !config.have_address)
+        report(&config, &(struct outcome){.method = "none", .dhcp = {0}});
+        fail_line("no lease and no static fallback: ", result.dhcp);
+        if (once)
         {
-            report(&config, &(struct outcome){.method = "none", .dhcp = {0}});
-            fail_line("no lease and no static fallback: ", result.dhcp);
             return 1;
         }
+    }
+    else if (!bound)
+    {
         char dhcp[sizeof(result.dhcp)];
         memcpy(dhcp, result.dhcp, sizeof(dhcp));
         use_static(&config, &result);
         memcpy(result.dhcp, dhcp, sizeof(dhcp));
     }
-    settle(&config, &result);
+    if (bound || fallback)
+    {
+        settle(&config, &result);
+    }
     if (once)
     {
         if (transport.fd >= 0)
@@ -775,7 +791,7 @@ int main(int argc, char** argv)
             /* Expired or refused: stop using the address, then the static
              * configuration if there is one. */
             deconfigure(&config);
-            if (config.fallback_static && config.have_address)
+            if (fallback)
             {
                 memset(&result, 0, sizeof(result));
                 use_static(&config, &result);
@@ -788,7 +804,8 @@ int main(int argc, char** argv)
             close(transport.fd);
             transport.fd = -1;
         }
-        struct timespec pause = {(time_t)config.dhcp_retry_s, 0};
+        const unsigned wait_s = fallback || retry_s > config.dhcp_retry_s ? config.dhcp_retry_s : retry_s;
+        struct timespec pause = {(time_t)wait_s, 0};
         while (nanosleep(&pause, &pause) < 0 && errno == EINTR)
         {
         }
@@ -798,8 +815,10 @@ int main(int argc, char** argv)
         }
         struct outcome next;
         memset(&next, 0, sizeof(next));
+        retry_s = wait_s * 2;
         if (run_dhcp(&config, &client, &transport, &next) == 0)
         {
+            retry_s = RETRY_FIRST_S;
             bound = 1;
             result = next;
             settle(&config, &result);
