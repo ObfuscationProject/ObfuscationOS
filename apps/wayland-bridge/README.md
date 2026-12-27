@@ -133,8 +133,9 @@ input device grant no Wayland serial.
 The hosted test covers both cases and stale and bitmap cursor requests.
 A null cursor with the latest enter serial hides it. A custom bitmap
 uses the native arrow because v1 accepts only shapes. Cursor callbacks
-finish at most once per 17 ms while active. Text-input v3 follows keyboard focus. ABI 102 has no
-native input-method transport, so applications get the keys directly.
+finish at most once per 17 ms while active. Text-input v3 follows keyboard focus. Both SDKs deliver
+keys directly, including while a client has enabled text-input v3. The
+bridge never opens an engine socket or requests a native text field.
 No shell, input-method grab or virtual keyboard is exported.
 
 The in-process client uses socket pairs, real protocol dispatch and
@@ -213,27 +214,3 @@ and floods of callbacks or configures, and end a desktop with live
 windows. An unmodified wlgrow runs as a separate process on WAYLAND_SOCKET
 beside a stalled client. All pixels of patterns D, E and F are checked
 as its unsealed pool grows.
-
-## Bridged composition
-
-On the extended stream a committed non-secret text-input v3 on the
-focused toplevel can begin a field. The caret follows the accepted crop.
-A generation belongs to one input object. A focus change, disable, new
-enable, secret content hint, reset or socket failure retires the binding.
-No text is sent to the service. No surrounding text leaves the bridge.
-
-The program half uses a fresh nonblocking `ime.sock` stream per field.
-Both peers must verify the other's UID and positive socket PID and check
-that PID with FIELD_CHECK for this window and 64-bit generation. See
-`bridge_tag` and `bridge_edit` in bridge.h for the native-endian proposal
-format. Version 2 begins with a 32-byte tag, zero sequence and serial.
-An engine proposal is an 800-byte edit with the next sequence starting
-at one, the offered press serial, and terminated UTF-8 commit and preedit
-strings. Reserved fields are zero. A tag with size 32 acknowledges
-staging. Only the corresponding ordered service decision publishes it.
-A recovered key drops the proposal. There is no socket key injection.
-
-The hosted peer tests this exchange. The current Pinyin binary uses the
-earlier client-offer protocol. Live conversion needs the matching
-designated engine and session manager. With no engine the keyboard
-stays with the application.

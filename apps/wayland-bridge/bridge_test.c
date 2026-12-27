@@ -32,39 +32,6 @@ int __wrap_wl_os_socket_peercred(int fd, uid_t* uid, gid_t* gid, pid_t* pid)
     return 0;
 }
 
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-#define FIELD_ID UINT64_C(0x100000042)
-static int engine[2], starts, updates, ends, edits, acks;
-
-int __wrap_ti_socket(int listen)
-{
-    assert(!listen && !socketpair(AF_UNIX, SOCK_NONBLOCK | SOCK_STREAM, 0, engine));
-    return engine[0];
-}
-
-int __wrap_ti_peer(int fd, pid_t* pid)
-{
-    assert(fd == engine[0]);
-    *pid = 912;
-    return 1;
-}
-
-static void preedit(void* data, struct zwp_text_input_v3* input, const char* text, int begin, int end)
-{
-    assert(!strcmp(text, "ni") && begin == 2 && end == 2);
-}
-
-static void inserted(void* data, struct zwp_text_input_v3* input, const char* text)
-{
-    assert(!strcmp(text, "one"));
-    ++edits;
-}
-
-static void text_done(void* data, struct zwp_text_input_v3* input, uint32_t serial)
-{
-}
-#endif
-
 static unsigned item_id, item_length;
 static char item[OK_WINDOW_MAX_CLIPBOARD];
 static struct wl_data_device_manager* manager;
@@ -93,44 +60,10 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         }
 #endif
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
         case OK_WINDOW_IOC_SET_TEXT_FIELD:
-        {
-            struct ok_window_text_field* field = va_arg(ap, struct ok_window_text_field*);
-            assert(field->window == 1 && field->size == sizeof(*field));
-            if (field->action == OK_WINDOW_FIELD_BEGIN)
-            {
-                assert(!field->field);
-                ++starts;
-                field->field = FIELD_ID;
-            }
-            else
-            {
-                assert(field->field == FIELD_ID);
-                if (field->action == OK_WINDOW_FIELD_UPDATE)
-                {
-                    assert(field->caret.width == 2 && field->caret.height == 3);
-                    ++updates;
-                }
-                else if (field->action == OK_WINDOW_FIELD_CHECK)
-                {
-                    assert(field->peer_pid == 912);
-                }
-                else
-                {
-                    assert(field->action == OK_WINDOW_FIELD_END);
-                    ++ends;
-                }
-            }
-            break;
-        }
         case OK_WINDOW_IOC_RETURN_KEY:
-        {
-            struct ok_window_return_key* key = va_arg(ap, struct ok_window_return_key*);
-            assert(key->action == OK_WINDOW_KEY_DISPATCHED && key->field == FIELD_ID && key->serial == 441);
-            ++acks;
-            break;
-        }
+            assert(0 && "bridge must stay direct");
 #endif
         case OK_WINDOW_IOC_GET_CLIPBOARD:
         {
@@ -1011,11 +944,6 @@ static void input_test(struct wl_buffer* buffer)
     static const struct zwp_text_input_v3_listener text_listener = {
         .enter = text_enter,
         .leave = text_leave,
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-        .preedit_string = preedit,
-        .commit_string = inserted,
-        .done = text_done
-#endif
     };
     struct wl_keyboard* keyboard = wl_seat_get_keyboard(seat);
     struct wl_pointer* pointer = wl_seat_get_pointer(seat);
@@ -1036,42 +964,9 @@ static void input_test(struct wl_buffer* buffer)
     zwp_text_input_v3_commit(input);
     exchange();
     assert(cursor == OK_WINDOW_CURSOR_HIDDEN);
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-    struct bridge_edit proposal = {.commit = "one", .preedit = "ni"};
-    struct bridge_tag* tag = &proposal.tag;
-    assert(starts == 1);
-    assert(peer->field.id == FIELD_ID);
-    assert(read(engine[1], tag, sizeof(*tag)) == sizeof(*tag));
-    assert(tag->field == FIELD_ID && tag->window == 1 && !tag->serial && tag->version == 2);
     zwp_text_input_v3_set_cursor_rectangle(input, 4, 5, 2, 3);
     zwp_text_input_v3_commit(input);
     exchange();
-    assert(updates == 1);
-    tag->sequence = 1;
-    tag->serial = 441;
-    tag->size = sizeof(proposal);
-    assert(write(engine[1], &proposal, sizeof(proposal)) == sizeof(proposal));
-    exchange();
-    assert(!edits && read(engine[1], tag, sizeof(*tag)) == sizeof(*tag) && tag->serial == 441);
-    gui_native_wire decision = {
-        .size = sizeof(decision),
-        .type = OK_WINDOW_EVENT_KEY_CONSUMED,
-        .window = 1,
-        .serial = 441,
-        .field = FIELD_ID,
-        .values = {0, 0, OK_WINDOW_KEY_CONSUME}
-    };
-    bridge_text_event(peer, &decision);
-    exchange();
-    assert(edits == 1 && acks == 1);
-    zwp_text_input_v3_set_content_type(input, 0, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD);
-    zwp_text_input_v3_commit(input);
-    exchange();
-    bridge_text_event(peer, &decision);
-    exchange();
-    assert(ends == 1 && !peer->field.id && edits == 1 && acks == 1);
-    close(engine[1]);
-#endif
     struct wl_surface* bitmap = wl_compositor_create_surface(compositor);
     wl_pointer_set_cursor(pointer, enter_serial, bitmap, 1, 1);
     commit(bitmap, buffer, 0, 0);

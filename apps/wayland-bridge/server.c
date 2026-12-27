@@ -97,12 +97,8 @@ int bridge_read(int fd, uint32_t mask, void* data)
             bridge_fail(peer);
             break;
         }
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-        bridge_text_event(peer, &events[i]);
-#else
         struct ok_window_event event = gui_native_decode(&events[i]);
         bridge_event(peer, &event);
-#endif
         if (peer->failed || peer->bridge->globals.quit)
         {
             break;
@@ -118,9 +114,6 @@ static void peer_destroy(void* data)
     {
         wl_event_source_remove(peer->events);
     }
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-    bridge_text_finish(peer);
-#endif
     clipboard_finish(peer);
     comp_selection_fini(&peer->session.selection);
     wl_list_remove(&peer->link);

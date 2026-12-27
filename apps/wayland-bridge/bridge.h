@@ -30,34 +30,6 @@ struct clipboard
     uint32_t item;
 };
 
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-struct bridge_tag
-{
-    uint64_t field;
-    uint32_t version, size, window, sequence, serial, reserved;
-};
-
-struct bridge_edit
-{
-    struct bridge_tag tag;
-    char commit[512], preedit[256];
-};
-
-struct bridge_field
-{
-    uint64_t id;
-    uint32_t window, pid, sequence;
-    int socket;
-    struct wl_event_source* watch;
-    struct comp_text_input* input;
-    struct bridge_edit edit;
-    size_t used;
-};
-
-void bridge_text_event(struct bridge_peer* peer, const gui_native_wire* event);
-void bridge_text_finish(struct bridge_peer* peer);
-#endif
-
 struct bridge_peer
 {
     struct bridge* bridge;
@@ -74,9 +46,6 @@ struct bridge_peer
     size_t bytes;
     int failed;
     struct clipboard clipboard;
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-    struct bridge_field field;
-#endif
     struct comp_surface *pointer_root, *keyboard_root, *grab;
     uint32_t press, serial;
     uint32_t cursor_frame;

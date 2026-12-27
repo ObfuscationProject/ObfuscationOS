@@ -66,12 +66,6 @@ void bridge_accepted(struct bridge_window* window, uint32_t now)
     int dx = window->picture.x - window->accepted_x, dy = window->picture.y - window->accepted_y;
     window->accepted_x = window->picture.x;
     window->accepted_y = window->picture.y;
-#if OK_WINDOW_INPUT_METHOD_VERSION == 1
-    if ((dx || dy) && peer->keyboard_root == root && peer->field.id)
-    {
-        comp_input_method_update(&peer->session, comp_text_input_active(&peer->session), 0);
-    }
-#endif
     if (peer->pointer_root == root)
     {
         peer->server.seat.pointer_x += wl_fixed_from_int(dx);

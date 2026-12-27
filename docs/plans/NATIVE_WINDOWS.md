@@ -266,7 +266,7 @@ the consumers to qualify against the final shell SDK export.
 | Window list, activation, minimization and close | `native/shell.c` enumerates and controls tasks for `apps/gui/desktop/main.c`. Immediate restore is limited to ABI 102. |
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
 | Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
-| Bridged fields | `apps/wayland-bridge/text.c` binds eligible text-input v3 fields, stages proposals and processes service decisions. The matching engine remains to be integrated. |
+| Bridged fields | Wayland clients receive direct keyboard events on both SDKs. The bridge has no engine exchange. |
 | Session policy | The manager must authorize the engine, isolate the greeter and supply the bridge listener at step 5. No step 4 build changes the image default. |
 
 See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)
