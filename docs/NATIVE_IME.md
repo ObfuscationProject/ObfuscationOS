@@ -148,6 +148,8 @@ and current context. Acceptance publishes pending effects. Rejection keeps
 the old spelling and page. Pointer actions generate no key decision. Dismissal commits nothing.
 Actions received while waiting for context run in order before the next key.
 An unchanged page retains its window. Replaced pages invalidate old clicks.
+Transient drawing failures retry after 16 to 256 ms or on buffer release.
+A retained picture keeps its hit geometry until a replacement is accepted.
 Destroy a replaced page directly. Track withdrawn pictures until
 BUFFER_RELEASED, then destroy the buffer and retired window.
 

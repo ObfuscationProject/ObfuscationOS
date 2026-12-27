@@ -1,6 +1,7 @@
 #include <ok/uapi/input.h>
 #include "native_ime_dict.h"
 
+#include <errno.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -12,6 +13,7 @@
 
 static struct ime_service service;
 static uint32_t id = 100, picture;
+static int pressure;
 static int wide, high, opened, presented, returned, destroyed;
 static uint32_t configure;
 static FILE* file;
@@ -38,6 +40,13 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
             assert(b->window == id && (int)b->width == wide && (int)b->height == high);
+            if (pressure)
+            {
+                va_end(args);
+                errno = pressure;
+                pressure = 0;
+                return -1;
+            }
             b->buffer = ++picture;
             b->pitch = wide * 4 + 8;
             b->length = (uint64_t)high * b->pitch;
@@ -150,6 +159,15 @@ int main(void)
     send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide = 60, high = 35, 0, 0);
     ti_popup_draw(p, service.windows);
     assert(presented == 1);
+    send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide, high, 12, 13);
+    pressure = ENOMEM;
+    ti_popup_draw(p, service.windows);
+    assert(p->visible && p->redraw && presented == 1);
+    assert(ti_popup_timeout(p, 2000) <= 16);
+    p->retry = 1;
+    pressure = ENOSPC;
+    ti_popup_draw(p, service.windows);
+    assert(p->delay == 32 && p->redraw);
     send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide = 50, high = 33, 0, 0);
     ti_popup_draw(p, service.windows);
     assert(presented == 2 && !returned);

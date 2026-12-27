@@ -178,6 +178,9 @@ static int serve(struct ime_service* service, int listener, const char* path)
             save = now + SAVE_MS;
         }
         int timeout = save ? (int)(save - now) : SAVE_MS;
+#ifndef OK_IME_HEADLESS
+        timeout = ti_popup_timeout(&service->popup, timeout);
+#endif
         if (poll(fds, STREAMS + 2, timeout) < 0)
         {
             if (errno == EINTR)

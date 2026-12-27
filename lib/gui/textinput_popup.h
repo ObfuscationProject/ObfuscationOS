@@ -14,12 +14,15 @@ struct ti_popup
     struct ti_page live, retired[OK_WINDOW_MAX_WINDOWS];
     uint32_t serial;
     int width, height, step, rows, redraw, visible;
+    int hit_width, hit_height, hit_rows, delay;
+    int64_t retry;
     struct ti_reply page;
 };
 
 void ti_popup_close(struct ti_popup* popup, int windows);
 void ti_popup_retire(struct ti_popup* popup, int windows);
 void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply);
+int ti_popup_timeout(const struct ti_popup* popup, int timeout);
 void ti_popup_draw(struct ti_popup* popup, int windows);
 int ti_popup_event(struct ti_popup* popup, int windows, const ti_event* event);
 #endif

@@ -4,6 +4,7 @@
 #if TI_ENABLED && !defined(OK_IME_HEADLESS)
 #include <ok/uapi/input.h>
 
+#include <errno.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 
@@ -35,6 +36,7 @@ static int busy(const struct ti_page* page)
 void ti_popup_close(struct ti_popup* popup, int windows)
 {
     destroy(&popup->live, windows);
+    popup->retry = popup->delay = 0;
     popup->redraw = popup->visible = 0;
 }
 
@@ -76,12 +78,43 @@ static void draw(struct ti_popup* popup, gui_canvas* canvas)
     gui_frame(canvas, 0, 0, canvas->width, canvas->height, EDGE, OK_THEME_INK);
 }
 
+int ti_popup_timeout(const struct ti_popup* p, int timeout)
+{
+    if (p->retry && p->redraw)
+    {
+        int64_t wait = p->retry - ti_now();
+        if (wait <= 0)
+        {
+            return 0;
+        }
+        if (wait < timeout || timeout < 0)
+        {
+            return (int)wait;
+        }
+    }
+    return timeout;
+}
+
+static void retry(struct ti_popup* p, int error)
+{
+    if (error == EAGAIN || error == EINTR || error == ENOSPC || error == ENOMEM || error == EBUSY)
+    {
+        p->delay = p->delay == 0 ? 16 : p->delay < 256 ? p->delay * 2 : 256;
+        p->retry = ti_now() + p->delay;
+    }
+    else
+    {
+        p->redraw = 0;
+    }
+}
+
 void ti_popup_draw(struct ti_popup* popup, int windows)
 {
-    if (!popup->redraw || !popup->live.window)
+    if (!popup->redraw || !popup->live.window || (popup->retry && ti_now() < popup->retry))
     {
         return;
     }
+    popup->retry = 0;
     unsigned i = 0;
     while (i < OK_WINDOW_MAX_BUFFERS && popup->live.buffers[i])
     {
@@ -91,7 +124,6 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
     {
         return;
     }
-    popup->redraw = 0;
     struct ok_window_buffer b = {
         .size = sizeof(b),
         .window = popup->live.window,
@@ -101,8 +133,10 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
     };
     if (ioctl(windows, OK_WINDOW_IOC_CREATE_BUFFER, &b))
     {
+        retry(popup, errno);
         return;
     }
+    errno = EPROTO;
     if (b.length <= SIZE_MAX && !(b.pitch % 4) && b.pitch >= b.width * 4 && b.pitch <= OK_WINDOW_MAX_EDGE * 4
         && b.length >= (uint64_t)b.pitch * b.height)
     {
@@ -119,10 +153,15 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
             {
                 popup->live.buffers[i] = b.buffer;
                 popup->visible = 1;
+                popup->hit_width = popup->width;
+                popup->hit_height = popup->height;
+                popup->hit_rows = popup->rows;
+                popup->delay = popup->redraw = 0;
                 return;
             }
         }
     }
+    retry(popup, errno);
     ioctl(windows, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)b.buffer);
 }
 
@@ -193,6 +232,7 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
     }
     if (e->type == OK_WINDOW_EVENT_BUFFER_RELEASED)
     {
+        p->retry = 0;
         if (e->window == p->live.window)
         {
             release(&p->live, windows, e->values[0]);
@@ -222,7 +262,11 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
     }
     else if (e->type == OK_WINDOW_EVENT_CONFIGURE)
     {
-        p->visible = p->redraw = 0;
+        if (v[0] < p->hit_width || v[1] < p->hit_height)
+        {
+            p->visible = 0;
+        }
+        p->retry = p->redraw = 0;
         if (v[0] > 0 && v[1] > 0 && v[0] <= (int)OK_WINDOW_MAX_EDGE && v[1] <= (int)OK_WINDOW_MAX_EDGE)
         {
             p->width = v[0];
@@ -238,11 +282,11 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
     }
     else if (
         p->visible && e->type == OK_WINDOW_EVENT_BUTTON && v[0] == OK_INPUT_BTN_LEFT && v[1] && v[2] >= EDGE
-        && v[2] < p->width - EDGE && v[3] >= EDGE && v[3] < p->height - EDGE
+        && v[2] < p->hit_width - EDGE && v[3] >= EDGE && v[3] < p->hit_height - EDGE
     )
     {
         int row = (v[3] - EDGE) / p->step;
-        if (row < p->rows)
+        if (row < p->hit_rows)
         {
             return row + 1;
         }
