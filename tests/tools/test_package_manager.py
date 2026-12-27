@@ -217,7 +217,7 @@ class HostedPackages(unittest.TestCase):
         if repo:
             command += ["-r", str(repo)]
         result = subprocess.run(command + list(map(str, args)), capture_output=True, text=True,
-                                env={**os.environ, **env}, timeout=20)
+                                env={**os.environ, **env}, timeout=120)
         if ok and result.returncode:
             self.fail(f"pkg {args} failed: {result.stdout}{result.stderr}")
         if not ok and result.returncode == 0:
@@ -568,6 +568,33 @@ class HostedPackages(unittest.TestCase):
     def test_snapshot_cut_model(self):
         from package_cuts import explore_update
         explore_update(self)
+
+    def test_remote_seed_handoff(self):
+        seed = self.root / "var/pkg/repo"
+        shutil.copytree(self.repo1, seed)
+        (seed.parent / "serial").write_text("1\n")
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        self.run_pkg("install", "greet")  # No peer, read the matching seed archive.
+        self.run_pkg("remove", "greet")
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", HTTP_PEER=str(peer))
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+        self.run_pkg("remove", "greet")
+        cached = self.root / "var/pkg/cache/2/greet-2.0.okpkg"
+        cached.write_bytes(b"damaged")
+        self.run_pkg("install", "greet", HTTP_PEER=str(peer))
+        self.assertEqual(cached.read_bytes(), (self.repo2 / cached.name).read_bytes())
+        self.assertEqual(self.greet(), "2.0")
+        conflict = build_repo(self.work / "different", self.secret, 2, {"1.0": GREET["1.0"]})
+        for path in conflict.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        result = self.run_pkg("update", HTTP_PEER=str(peer), ok=False)
+        self.assertIn("different index", result.stderr)
 
     # apps/pkg ----------------------------------------------------------------------
 

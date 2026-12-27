@@ -232,7 +232,7 @@ static uint8_t* read_file(const char* path, size_t limit, size_t* size)
     {
         return NULL;
     }
-    size_t capacity = 4096, used = 0;
+    size_t capacity = limit < 4096 ? limit + 1 : 4096, used = 0;
     uint8_t* data = malloc(capacity + 1);
     while (data)
     {
@@ -245,7 +245,7 @@ static uint8_t* read_file(const char* path, size_t limit, size_t* size)
                 errno = EFBIG;
                 break;
             }
-            capacity *= 2;
+            capacity = capacity > limit / 2 ? limit + 1 : capacity * 2;
             uint8_t* grown = realloc(data, capacity + 1);
             if (!grown)
             {
@@ -742,6 +742,10 @@ static int select_repo(int refresh)
     }
     if (strncmp(repository, "http://", 7))
     {
+        if (refresh)
+        {
+            return error("update needs an HTTP repository");
+        }
         return 0;
     }
     char path[PATH_CAPACITY];
@@ -886,7 +890,8 @@ static int load_index(int refresh)
             {
                 return -1;
             }
-            if (!exists(previous) && rpath(previous, "/var/pkg/repo"))
+            int cached = exists(previous);
+            if (!cached && rpath(previous, "/var/pkg/repo"))
             {
                 return -1;
             }
@@ -908,6 +913,11 @@ static int load_index(int refresh)
                 if (memcmp(digest, index_hash, 32))
                 {
                     return error("different index at accepted serial");
+                }
+                /* Publish the origin even when the seed already has this index. */
+                if (!cached)
+                {
+                    return 0;
                 }
                 if (remove_tree(location))
                 {
@@ -967,6 +977,23 @@ static const struct okpkg_index_row* find_row(const char* name, const char* vers
     return best;
 }
 
+static uint8_t* read_archive(const char* path, const struct okpkg_index_row* row)
+{
+    size_t size;
+    uint8_t* data = read_file(path, (size_t)row->size, &size);
+    if (data)
+    {
+        uint8_t digest[32];
+        sha256(data, size, digest);
+        if (size == row->size && !memcmp(digest, row->sha256, 32))
+        {
+            return data;
+        }
+        free(data);
+    }
+    return NULL;
+}
+
 /* Read a package named by the verified index and check it completely. The
  * caller frees *blob; the manifest text is blob + *text_offset. */
 static int fetch(
@@ -979,30 +1006,34 @@ static int fetch(
 )
 {
     char path[PATH_CAPACITY], err[160];
-    size_t size;
-    uint8_t digest[32];
     if (join(path, repository, row->file))
     {
         return -1;
     }
+    uint8_t* data = read_archive(path, row);
     char incoming[PATH_CAPACITY];
-    int remote = *origin && !exists(path);
-    if (remote && (check_space(row->size, 2) || download(row->file, incoming, row->size, row->sha256)))
+    if (!data && *origin)
     {
-        return -1;
+        if (rpath(incoming, "/var/pkg/repo/%s", row->file))
+        {
+            return -1;
+        }
+        data = read_archive(incoming, row);
     }
-    uint8_t* data = read_file(remote ? incoming : path, (size_t)row->size, &size);
+    int remote = *origin && !data;
+    if (remote)
+    {
+        if (check_space(row->size, 2) || download(row->file, incoming, row->size, row->sha256))
+        {
+            return -1;
+        }
+        data = read_archive(incoming, row);
+    }
     if (!data)
     {
-        return error("read %s: %s", path, strerror(errno));
+        return error("%s missing or differs from the signed index (size or SHA-256)", row->file);
     }
-    sha256(data, size, digest);
-    if (size != row->size || memcmp(digest, row->sha256, 32))
-    {
-        free(data);
-        return error("%s differs from the signed index (size or SHA-256)", row->file);
-    }
-    if (okpkg_parse_package(data, size, manifest, payload, text_offset, text_size, err, sizeof(err)))
+    if (okpkg_parse_package(data, (size_t)row->size, manifest, payload, text_offset, text_size, err, sizeof(err)))
     {
         free(data);
         return error("%s: %s", row->file, err);

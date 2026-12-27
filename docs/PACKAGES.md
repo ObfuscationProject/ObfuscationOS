@@ -146,8 +146,10 @@ Install and upgrade fetch missing archives on demand from the saved origin.
 An explicit `-r "$URL" install NAME` checks the archive before accepting
 the new snapshot. Downloads use the OS resolver and HTTP parser, enforce
 the indexed size and SHA-256 and pass through the same package parser and
-transaction as offline installs. A cached archive works offline, even after
-removal. Rollback needs no index. Bootstrap accepts only local directories.
+transaction as offline installs. Matching seed files and cached archives work offline, even after
+removal. An update matching the seed serial must match its index bytes
+and records the origin for later refreshes. A damaged cache entry can be
+replaced only by a verified download. Rollback needs no index. Bootstrap accepts only local directories.
 
 The accepted serial selects a complete `/var/pkg/cache/SERIAL` directory.
 Its signed index and origin are synced before the serial advances. A cut
