@@ -339,7 +339,7 @@ def main() -> int:
 
     if bool(args.userland_build) != bool(args.userland_manifest_sha256):
         raise SystemExit("userland build and exact manifest hash must be supplied together")
-    if args.audio_probe and (args.profile != "full" or args.console_login or args.desktop_session or args.no_desktop):
+    if args.audio_probe and (args.acceptance or args.profile != "full" or args.console_login or args.desktop_session or args.no_desktop):
         raise SystemExit("the audio probe requires a full maintenance tree")
     if args.driver_module and args.profile not in ("rescue", "product-boot"):
         raise SystemExit("driver modules require the rescue or product-boot tree")

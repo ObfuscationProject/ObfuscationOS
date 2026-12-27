@@ -1,5 +1,4 @@
 // The kernel registers the node once, after the distribution boot hooks.
-#define OS_AUDIO_PLAYBACK 1
 #include <ok/audio/node.hpp>
 #include "modules/boot/driver_modules.cpp"
 

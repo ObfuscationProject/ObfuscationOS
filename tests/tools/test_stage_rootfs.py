@@ -32,7 +32,7 @@ class StageRootfsModeTests(unittest.TestCase):
             with patch.object(sys, "argv", args):
                 self.assertEqual(stage.main(), 0)
             self.assertEqual((root / "bin/audio-probe").read_bytes(), b"app")
-            for options in (["--profile", "release"], ["--profile", "rescue"], ["--console-login"], ["--desktop-session"]):
+            for options in (["--profile", "release"], ["--profile", "rescue"], ["--console-login"], ["--desktop-session"], ["--acceptance"], ["--no-desktop"]):
                 with patch.object(sys, "argv", args + options), self.assertRaisesRegex(SystemExit, "maintenance"):
                     stage.main()
 

@@ -409,3 +409,28 @@ task("notes-save-check")
         os.execv("python3", args, {envs = {PYTHONDONTWRITEBYTECODE = "1"}})
     end)
 
+
+task("audio-contract-test")
+    set_menu {usage = "xmake audio-contract-test --arch=ARCH --mode=MODE --kernel-sdk=DIR --compiler=CXX",
+        description = "Validate the combined SDK and run hosted playback checks",
+        options = {
+            {nil, "arch", "kv", nil, "Architecture profile"},
+            {nil, "mode", "kv", nil, "debug or release"},
+            {nil, "kernel-sdk", "kv", nil, "Exported Kernel SDK"},
+            {nil, "compiler", "kv", nil, "Target C++ compiler"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        local sdk = assert(option.get("kernel-sdk"), "audio-contract-test requires --kernel-sdk")
+        local args = {"-B", path.join(os.projectdir(), "tools/kernel_sdk.py"), "validate", "--sdk", sdk}
+        for _, name in ipairs({"arch", "mode", "compiler"}) do
+            assert(option.get(name), "audio-contract-test requires --%s", name)
+            table.insert(args, "--" .. name)
+            table.insert(args, option.get(name))
+        end
+        os.execv("python3", args)
+        for _, suite in ipairs({"virtio_sound", "audio_probe", "audio_playback_harness"}) do
+            os.execv("python3", {"-B", path.join(os.projectdir(), "tests/tools/test_" .. suite .. ".py")},
+                {envs = {OK_TEST_KERNEL_SDK = sdk}})
+        end
+    end)

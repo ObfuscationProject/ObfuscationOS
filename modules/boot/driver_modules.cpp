@@ -1,11 +1,8 @@
 #include "driver_modules.hpp"
 
-#if defined(OS_AUDIO_PLAYBACK)
-#include <ok/audio/device.hpp>
-#endif
-
 #include <ok/arch/arch.hpp>
 #include <ok/arch/code_publication.hpp>
+#include <ok/audio/device.hpp>
 #include <ok/core/fixed.hpp>
 #include <ok/core/module_loader.hpp>
 #include <ok/display/seat.hpp>
@@ -205,7 +202,6 @@ static void report_load(ok::Status status)
     report("\n");
 }
 
-#if defined(OS_AUDIO_PLAYBACK)
 static void attach_playback()
 {
     auto status = load_driver_module("virtio-snd");
@@ -221,7 +217,6 @@ static void attach_playback()
     status = ok::audio::attach_module_playback("virtio-snd0");
     report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
 }
-#endif
 
 ok::Status preload_driver_modules()
 {
@@ -277,9 +272,7 @@ ok::Status preload_driver_modules()
     {
         return status;
     }
-#if defined(OS_AUDIO_PLAYBACK)
     attach_playback();
-#endif
 #if defined(OS_MODULE_FILES_FIXTURE)
     // The module-files fixture image only (xmake/module_files_fixture.lua):
     // the test module whose character device scripts/test_module_files.py

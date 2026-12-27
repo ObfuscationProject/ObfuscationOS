@@ -439,12 +439,21 @@ int main() {
                                     ("rootfs-rescue-stage", "rescue", "rootfs-rescue"),
                                     ("product-boot-archive", "product-boot", "product-boot")):
             target = targets.split(f'target("{name}")')[1].split("target_end()")[0]
-            self.assertIn('add_rules("os.audio")', target)
-            self.assertIn(f'stage_rootfs(batchcmds, "{profile}", "{tree}", nil, nil, target:data("playback"))', target)
+            self.assertIn(f'stage_rootfs(batchcmds, "{profile}", "{tree}")', target)
+            self.assertEqual('add_deps("app-audio-probe")' in target, profile == "full")
+        self.assertNotIn('os.audio', targets)
+        contracts = (ROOT / "xmake/contracts.lua").read_text()
+        self.assertIn('task("audio-contract-test")', contracts)
+        self.assertIn('"virtio_sound", "audio_probe", "audio_playback_harness"', contracts)
+        self.assertNotIn('OS_AUDIO_PLAYBACK', (ROOT / 'modules/boot/driver_modules.cpp').read_text())
+        self.assertIn('profile == "full" and maintenance and not login and session == nil', targets)
+        self.assertEqual(targets.count('["virtio-snd"] = {"drivers/audio/virtio_sound.cpp"}'), 1)
+        self.assertIn('for name in pairs(driver_module_sources)', targets)
+        self.assertIn('if not fixture_modules[name] then', targets)
         self.assertIn('stage_rootfs(batchcmds, "release", "rootfs-release")', targets)
         simplefs = targets[targets.index('target("rootfs-simplefs")'):targets.index('target("boot-archive")')]
         self.assertIn('add_deps("rootfs-rescue-stage")', simplefs)
-        self.assertIn('target:data("playback") and ",lib_modules_virtio-snd.okmod"', simplefs)
+        self.assertIn('lib_modules_virtio-snd.okmod', targets.split('local simplefs_omit =')[1].split('target(')[0])
         # Only the journalled product image packs the login tree; with
         # native_console_login unset (auto) every other tree keeps the
         # maintenance console, and only y puts login on all of them.

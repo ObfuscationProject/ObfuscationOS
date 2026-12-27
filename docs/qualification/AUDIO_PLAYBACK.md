@@ -29,7 +29,7 @@ emulated hardware.
 
 Build `distro_image` and `rootfs-ext4` with the matching SDK and the maintenance
 console (`--native_console_login=n`). The full maintenance root includes
-`/bin/audio-probe`. Login, desktop, release and rescue trees omit it.
+`/bin/audio-probe`. Login, desktop, startup acceptance, release and rescue trees omit it.
 The probe is a native acceptance program under decision 0001. Run as root
 on an idle node. It refuses an active session. It opens admission, takes a
 fresh writable lease, checks prepare/drop/prepare, prefills five periods,
