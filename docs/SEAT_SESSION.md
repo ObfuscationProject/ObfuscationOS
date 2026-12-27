@@ -70,6 +70,10 @@ canonical decimals:
 | | `OKSEAT1 STATUS active=ID enables=N switches=N revocations=N forced=N`, `CLIENT ...` lines, `END` | status |
 
 Authority comes from `SO_PEERCRED` at connect time, never from a request.
+A connection, a report and a grant belong to a client ID, which is never used
+twice. Nothing refers to a client by its place in the table, so what an old
+connection still says or its end cannot touch the next client.
+
 Policy: the first registered client is enabled while the seat is free; when
 the holder leaves, the pending SWITCH target or else the oldest waiting
 client is enabled; after REVOKE nobody is enabled until a SWITCH. A client
@@ -81,7 +85,8 @@ killed if its process still exists. At most four clients; a fifth gets
 an outstanding grant as `enabled` and only a confirmed lease as active.
 SWITCH waits up to six seconds, including the old holder's disable and exit
 deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
-cannot confirm a switch. Every ENABLE has a deadline, including automatic
+cannot confirm a switch; a SWITCH to the client that is already enabled is
+answered by the grant it has. Every ENABLE has a deadline, including automatic
 grants. On failure or expiry seatd sends DISABLE and waits for retirement
 before trying the last confirmed client, then the oldest eligible waiter.
 A sole client whose first automatic grant fails gets fresh grants until

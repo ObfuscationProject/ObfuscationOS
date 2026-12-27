@@ -39,9 +39,6 @@
 #ifndef ETIMEDOUT
 #define ETIMEDOUT 110
 #endif
-#ifndef EALREADY
-#define EALREADY 114
-#endif
 #ifndef ESTALE
 #define ESTALE 116
 #endif

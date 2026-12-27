@@ -42,7 +42,7 @@ struct connection
 {
     int fd;
     struct ok_ucred peer;
-    int slot;          /* broker slot once OPENed, else -1 */
+    uint32_t client;   /* broker id once OPENed, else 0 */
     int closing;       /* close once the output drained */
     uint64_t deadline; /* first request or pending switch */
     uint32_t target;
@@ -90,14 +90,13 @@ static void reset(struct connection* c)
     }
     memset(c, 0, sizeof(*c));
     c->fd = -1;
-    c->slot = -1;
 }
 
-static struct connection* for_slot(int slot)
+static struct connection* for_client(uint32_t id)
 {
     for (int i = 0; i < CONNECTIONS; ++i)
     {
-        if (connections[i].fd >= 0 && connections[i].slot == slot)
+        if (connections[i].fd >= 0 && connections[i].client == id)
         {
             return &connections[i];
         }
@@ -136,7 +135,7 @@ static void apply(struct sb_actions* actions)
     for (unsigned i = 0; i < actions->count; ++i)
     {
         const struct sb_action* a = &actions->items[i];
-        struct connection* c = for_slot(a->slot);
+        struct connection* c = for_client(a->id);
         struct text_line t;
         text_reset(&t);
         text_add(&t, "OK_SEATD");
@@ -175,7 +174,7 @@ static void apply(struct sb_actions* actions)
 static void status_reply(struct connection* c)
 {
     struct text_line t;
-    const struct sb_client* active = broker.active >= 0 ? &broker.clients[broker.active] : 0;
+    const struct sb_client* active = sb_find(&broker, broker.active);
     text_reset(&t);
     text_add(&t, "OKSEAT1 STATUS");
     text_kv(&t, "active", active && sb_switch_result(&broker, active->id, active->grant) == 1 ? active->id : 0);
@@ -266,12 +265,11 @@ static void control_result(struct connection* c, const char* request, int error)
 static void handle(struct connection* c, const struct sp_message* m, uint64_t now)
 {
     struct sb_actions actions = {0};
-    int error = 0;
     if (c->closing || c->target)
     {
         return;
     }
-    if (c->slot < 0)
+    if (!c->client)
     {
         /* The first request decides what the connection is. */
         c->deadline = 0;
@@ -287,17 +285,16 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                     c->closing = 1;
                     return;
                 }
-                int slot = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid, now, &actions);
-                if (slot < 0)
+                c->client = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid, now, &actions);
+                if (!c->client)
                 {
                     control_result(c, "OPEN", errno);
                     c->closing = 1;
                     return;
                 }
-                c->slot = slot;
-                struct sp_message opened = {.kind = SP_OPENED, .id = broker.clients[slot].id};
+                struct sp_message opened = {.kind = SP_OPENED, .id = c->client};
                 queue(c, &opened);
-                log_client("open", (uint32_t)opened.id, "pid", (uint64_t)c->peer.pid, "uid", c->peer.uid, 0, 0);
+                log_client("open", c->client, "pid", (uint64_t)c->peer.pid, "uid", c->peer.uid, 0, 0);
                 apply(&actions);
                 return;
             }
@@ -308,61 +305,59 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 return;
             case SP_SWITCH:
             case SP_REVOKE:
+            {
+                int accepted = 0;
                 /* Authority comes from SO_PEERCRED, never from the request. */
-                if (c->peer.uid)
+                errno = EPERM;
+                if (!c->peer.uid && m->kind == SP_REVOKE)
                 {
-                    error = EPERM;
+                    accepted = !sb_revoke(&broker, now, &actions);
                 }
-                else if (m->kind == SP_SWITCH)
+                else if (!c->peer.uid)
                 {
-                    uint32_t id = (uint32_t)m->id;
-                    if (!sb_switch(&broker, id, now, &actions, &error) || error == EALREADY)
+                    c->grant = sb_switch(&broker, (uint32_t)m->id, now, &actions);
+                    if (c->grant)
                     {
-                        c->target = id;
-                        c->grant = broker.target >= 0 ? broker.next_grant + 1 : broker.clients[broker.active].grant;
+                        c->target = (uint32_t)m->id;
                         c->deadline = now + SB_SWITCH_MS;
                         apply(&actions);
                         return;
                     }
                 }
-                else
-                {
-                    sb_revoke(&broker, now, &actions, &error);
-                }
-                control_result(c, m->kind == SP_SWITCH ? "SWITCH" : "REVOKE", error);
+                control_result(c, m->kind == SP_SWITCH ? "SWITCH" : "REVOKE", accepted ? 0 : errno);
                 apply(&actions);
                 c->closing = 1;
                 return;
+            }
             default:
                 c->closing = 1;
                 return;
         }
     }
-    const struct sb_client* client = &broker.clients[c->slot];
     switch (m->kind)
     {
         case SP_ACQUIRED:
         case SP_ACQUIRE_FAILED:
-            if (sb_acquired(&broker, c->slot, m->grant, m->generation, (int)m->error) == 0)
+            if (sb_acquired(&broker, c->client, m->grant, m->generation, (int)m->error) == 0)
             {
                 if (m->kind == SP_ACQUIRED)
                 {
-                    log_client("acquired", client->id, "grant", m->grant, "generation", m->generation, 0, 0);
+                    log_client("acquired", c->client, "grant", m->grant, "generation", m->generation, 0, 0);
                 }
                 else
                 {
-                    log_client("acquire_failed", client->id, "grant", m->grant, "errno", m->error, 0, 0);
+                    log_client("acquire_failed", c->client, "grant", m->grant, "errno", m->error, 0, 0);
                 }
             }
             return;
         case SP_REVOKED:
-            if (!sb_revoked(&broker, c->slot, m->grant))
+            if (!sb_revoked(&broker, c->client, m->grant))
             {
-                log_client("revoked", client->id, "grant", m->grant, "errno", EACCES, 0, 0);
+                log_client("revoked", c->client, "grant", m->grant, "errno", EACCES, 0, 0);
             }
             return;
         case SP_DISABLED:
-            sb_disabled(&broker, c->slot, m->grant, now, &actions);
+            sb_disabled(&broker, c->client, m->grant, now, &actions);
             apply(&actions);
             return;
         default:
@@ -374,20 +369,20 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
 
 static void drop(struct connection* c, uint64_t now)
 {
-    int slot = c->slot;
+    uint32_t client = c->client;
     int32_t pid = (int32_t)c->peer.pid;
     reset(c);
-    if (slot >= 0)
+    if (client)
     {
         struct sb_actions actions = {0};
-        sb_closed(&broker, slot, alive(pid), now, &actions);
+        sb_closed(&broker, client, alive(pid), now, &actions);
         apply(&actions);
     }
 }
 
 static void expire_connection(struct connection* c, uint64_t now)
 {
-    if (c->fd < 0 || c->slot >= 0 || !c->deadline || now < c->deadline)
+    if (c->fd < 0 || c->client || !c->deadline || now < c->deadline)
     {
         return;
     }
@@ -590,13 +585,11 @@ int main(int argc, char** argv, char** environment)
         }
         sb_tick(&broker, now, &actions);
         apply(&actions);
-        for (int slot = 0; slot < SB_CLIENTS; ++slot)
+        const struct sb_client* holder = sb_find(&broker, broker.active);
+        if (holder && holder->state == SB_KILLING && !alive(holder->pid))
         {
-            if (broker.clients[slot].state == SB_KILLING && !alive(broker.clients[slot].pid))
-            {
-                sb_gone(&broker, slot, now, &actions);
-                apply(&actions);
-            }
+            sb_gone(&broker, holder->id, now, &actions);
+            apply(&actions);
         }
         /* Flush events queued by actions this pass. */
         for (int i = 0; i < CONNECTIONS; ++i)
@@ -613,9 +606,13 @@ int main(int argc, char** argv, char** environment)
                     c->closing = 1;
                 }
             }
-            if (connections[i].fd >= 0 && connections[i].queued)
+            if (c->fd >= 0 && c->queued)
             {
-                service_output(&connections[i], now);
+                service_output(c, now);
+            }
+            if (c->client && !sb_find(&broker, c->client))
+            {
+                reset(c);
             }
         }
     }

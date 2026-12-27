@@ -9,11 +9,11 @@
 #include <stdio.h>
 #include <string.h>
 
-static int has(const struct sb_actions* a, enum sb_action_kind kind, int slot)
+static int has(const struct sb_actions* a, enum sb_action_kind kind, uint32_t id)
 {
     for (unsigned i = 0; i < a->count; ++i)
     {
-        if (a->items[i].kind == kind && a->items[i].slot == slot)
+        if (a->items[i].kind == kind && a->items[i].id == id)
         {
             return 1;
         }
@@ -21,11 +21,11 @@ static int has(const struct sb_actions* a, enum sb_action_kind kind, int slot)
     return 0;
 }
 
-static uint64_t grant_of(const struct sb_actions* a, enum sb_action_kind kind, int slot)
+static uint64_t grant_of(const struct sb_actions* a, enum sb_action_kind kind, uint32_t id)
 {
     for (unsigned i = 0; i < a->count; ++i)
     {
-        if (a->items[i].kind == kind && a->items[i].slot == slot)
+        if (a->items[i].kind == kind && a->items[i].id == id)
         {
             return a->items[i].grant;
         }
@@ -104,61 +104,60 @@ static void handover(void)
 {
     struct sb_broker b;
     struct sb_actions a = {0};
-    int error = 0;
     sb_init(&b);
     /* The first client gets the seat at once; the second waits. */
-    int one = sb_open(&b, 100, 1000, 1000, 0, &a);
-    assert(one >= 0 && has(&a, SB_SEND_ENABLE, one) && b.active == one);
+    uint32_t one = sb_open(&b, 100, 1000, 1000, 0, &a);
+    assert(one && has(&a, SB_SEND_ENABLE, one) && b.active == one);
     uint64_t g1 = grant_of(&a, SB_SEND_ENABLE, one);
     a.count = 0;
-    assert(sb_acquired(&b, one, g1, 5, 0) == 0 && b.clients[one].generation == 5);
+    assert(sb_acquired(&b, one, g1, 5, 0) == 0 && sb_find(&b, one)->generation == 5);
     assert(sb_acquired(&b, one, g1 + 1, 5, 0) < 0 && errno == ESTALE); /* stale grant */
-    int two = sb_open(&b, 200, 1001, 1001, 1, &a);
-    assert(two >= 0 && a.count == 0 && b.clients[two].state == SB_IDLE);
+    uint32_t two = sb_open(&b, 200, 1001, 1001, 1, &a);
+    assert(two && a.count == 0 && sb_find(&b, two)->state == SB_IDLE);
     /* Switch: DISABLE the holder, nothing enabled before it acknowledged. */
-    assert(sb_switch(&b, b.clients[two].id, 10, &a, &error) == 0);
+    assert(sb_switch(&b, two, 10, &a));
     assert(has(&a, SB_SEND_DISABLE, one) && !has(&a, SB_SEND_ENABLE, two));
-    assert(b.clients[one].state == SB_DISABLING && b.target == two);
-    assert(!sb_switch_result(&b, b.clients[two].id, g1 + 1));
-    assert(sb_switch_result(&b, b.clients[one].id, g1) < 0);
+    assert(sb_find(&b, one)->state == SB_DISABLING && b.target == two);
+    assert(!sb_switch_result(&b, two, g1 + 1));
+    assert(sb_switch_result(&b, one, g1) < 0);
     a.count = 0;
     assert(sb_disabled(&b, one, g1 + 7, 20, &a) < 0 && errno == ESTALE && a.count == 0);
     assert(sb_disabled(&b, one, g1, 20, &a) == 0 && has(&a, SB_SEND_ENABLE, two));
     uint64_t g2 = grant_of(&a, SB_SEND_ENABLE, two);
-    assert(g2 > g1 && b.active == two && b.clients[one].state == SB_IDLE && b.target == -1);
+    assert(g2 > g1 && b.active == two && sb_find(&b, one)->state == SB_IDLE && !b.target);
     a.count = 0;
-    assert(!sb_switch_result(&b, b.clients[two].id, g2));
-    assert(sb_acquired(&b, two, g1, 7, 0) < 0 && !sb_switch_result(&b, b.clients[two].id, g2));
-    assert(sb_acquired(&b, two, g2, 7, 0) == 0 && sb_switch_result(&b, b.clients[two].id, g2) == 1);
-    assert(sb_switch_result(&b, b.clients[two].id, g1) < 0);
-    /* Switching to the active client is refused; to an unknown one too. */
-    assert(sb_switch(&b, b.clients[two].id, 30, &a, &error) < 0 && error == EALREADY && a.count == 0);
-    assert(sb_switch(&b, 999, 30, &a, &error) < 0 && error == ENOENT);
+    assert(!sb_switch_result(&b, two, g2));
+    assert(sb_acquired(&b, two, g1, 7, 0) < 0 && !sb_switch_result(&b, two, g2));
+    assert(sb_acquired(&b, two, g2, 7, 0) == 0 && sb_switch_result(&b, two, g2) == 1);
+    assert(sb_switch_result(&b, two, g1) < 0);
+    /* The active client answers with the grant it has; an unknown one is refused. */
+    assert(sb_switch(&b, two, 30, &a) == g2 && a.count == 0 && b.switches == 1);
+    assert(!sb_switch(&b, 999, 30, &a) && errno == ENOENT);
     /* Unresponsive holder: killed at the deadline, seat handed on only once it is gone. */
-    assert(sb_switch(&b, b.clients[one].id, 100, &a, &error) == 0 && has(&a, SB_SEND_DISABLE, two));
+    assert(sb_switch(&b, one, 100, &a) && has(&a, SB_SEND_DISABLE, two));
     a.count = 0;
     sb_tick(&b, 100 + SB_DISABLE_MS - 1, &a);
     assert(a.count == 0);
     sb_tick(&b, 100 + SB_DISABLE_MS, &a);
-    assert(has(&a, SB_KILL, two) && a.items[0].pid == 200 && b.clients[two].state == SB_KILLING && b.forced == 1);
+    assert(has(&a, SB_KILL, two) && a.items[0].pid == 200 && sb_find(&b, two)->state == SB_KILLING && b.forced == 1);
     assert(!has(&a, SB_SEND_ENABLE, one));
     a.count = 0;
     /* Its socket closes as it dies: still no ENABLE until it is gone. */
     sb_closed(&b, two, 1, 2200, &a);
-    assert(a.count == 0 && b.clients[two].state == SB_KILLING);
+    assert(a.count == 0 && sb_find(&b, two)->state == SB_KILLING);
     sb_gone(&b, two, 2300, &a);
-    assert(has(&a, SB_SEND_ENABLE, one) && b.active == one && b.clients[two].state == SB_FREE);
+    assert(has(&a, SB_SEND_ENABLE, one) && b.active == one && !sb_find(&b, two));
     a.count = 0;
     /* REVOKE leaves the seat free, and no auto-enable until a SWITCH. */
-    uint64_t g3 = b.clients[one].grant;
-    assert(sb_revoke(&b, 3000, &a, &error) == 0 && has(&a, SB_SEND_DISABLE, one));
+    uint64_t g3 = sb_find(&b, one)->grant;
+    assert(sb_revoke(&b, 3000, &a) == 0 && has(&a, SB_SEND_DISABLE, one));
     a.count = 0;
-    assert(sb_disabled(&b, one, g3, 3100, &a) == 0 && !has(&a, SB_SEND_ENABLE, one) && b.active == -1);
+    assert(sb_disabled(&b, one, g3, 3100, &a) == 0 && !has(&a, SB_SEND_ENABLE, one) && !b.active);
     a.count = 0;
-    int three = sb_open(&b, 300, 0, 0, 3200, &a);
-    assert(three >= 0 && a.count == 0);
-    assert(sb_revoke(&b, 3300, &a, &error) < 0 && error == ENOENT);
-    assert(sb_switch(&b, b.clients[three].id, 3400, &a, &error) == 0 && has(&a, SB_SEND_ENABLE, three));
+    uint32_t three = sb_open(&b, 300, 0, 0, 3200, &a);
+    assert(three && a.count == 0);
+    assert(sb_revoke(&b, 3300, &a) < 0 && errno == ENOENT);
+    assert(sb_switch(&b, three, 3400, &a) && has(&a, SB_SEND_ENABLE, three));
     assert(b.switches == 3 && b.revocations == 1);
 }
 
@@ -166,15 +165,14 @@ static void departures(void)
 {
     struct sb_broker b;
     struct sb_actions a = {0};
-    int error = 0;
     sb_init(&b);
-    int one = sb_open(&b, 10, 0, 0, 0, &a);
-    int two = sb_open(&b, 20, 0, 0, 0, &a);
-    int three = sb_open(&b, 30, 0, 0, 0, &a);
+    uint32_t one = sb_open(&b, 10, 0, 0, 0, &a);
+    uint32_t two = sb_open(&b, 20, 0, 0, 0, &a);
+    uint32_t three = sb_open(&b, 30, 0, 0, 0, &a);
     a.count = 0;
     /* The active client exits: its lease ended with it; the oldest waiting client follows. */
     sb_closed(&b, one, 0, 5, &a);
-    assert(has(&a, SB_SEND_ENABLE, two) && b.active == two && b.clients[one].state == SB_FREE);
+    assert(has(&a, SB_SEND_ENABLE, two) && b.active == two && !sb_find(&b, one));
     a.count = 0;
     /* An enabled client that only closes its connection is killed (it may hold the lease). */
     sb_closed(&b, two, 1, 6, &a);
@@ -182,41 +180,43 @@ static void departures(void)
     a.count = 0;
     /* A killed process that never disappears (an unreaped zombie) is given up on. */
     sb_tick(&b, 6 + SB_EXIT_MS, &a);
-    assert(has(&a, SB_SEND_ENABLE, three) && b.clients[two].state == SB_FREE);
+    assert(has(&a, SB_SEND_ENABLE, three) && !sb_find(&b, two));
     a.count = 0;
     /* A pending switch target that leaves before the handover is dropped. */
-    int four = sb_open(&b, 40, 0, 0, 10, &a);
-    assert(sb_switch(&b, b.clients[four].id, 20, &a, &error) == 0 && b.target == four);
-    uint64_t g = b.clients[three].grant;
+    uint32_t four = sb_open(&b, 40, 0, 0, 10, &a);
+    assert(sb_switch(&b, four, 20, &a) && b.target == four);
+    uint64_t g = sb_find(&b, three)->grant;
     sb_closed(&b, four, 0, 25, &a);
-    assert(b.target == -1);
+    assert(sb_switch_result(&b, four, g + 1) < 0);
     a.count = 0;
     assert(sb_disabled(&b, three, g, 30, &a) == 0);
     /* No target and the only idle client is the one that just released: it gets it back. */
     assert(has(&a, SB_SEND_ENABLE, three));
     /* A confirmed client reporting rescue stays suspended until REVOKE. */
-    g = b.clients[three].grant;
+    g = sb_find(&b, three)->grant;
     assert(!sb_acquired(&b, three, g, 7, 0));
     assert(!sb_acquired(&b, three, g, 0, EACCES));
     a.count = 0;
     sb_tick(&b, 10000, &a);
-    assert(!a.count && b.hold && sb_switch_result(&b, b.clients[three].id, g) < 0);
-    assert(!sb_revoke(&b, 10001, &a, &error) && has(&a, SB_SEND_DISABLE, three));
-    assert(!sb_disabled(&b, three, g, 10002, &a) && b.active < 0);
+    assert(!a.count && b.hold && sb_switch_result(&b, three, g) < 0);
+    assert(!sb_revoke(&b, 10001, &a) && has(&a, SB_SEND_DISABLE, three));
+    assert(!sb_disabled(&b, three, g, 10002, &a) && !b.active);
     /* Table limit. */
     sb_init(&b);
     for (int i = 0; i < SB_CLIENTS; ++i)
     {
-        assert(sb_open(&b, 100 + i, 0, 0, 0, &a) >= 0);
+        assert(sb_open(&b, 100 + i, 0, 0, 0, &a));
     }
-    assert(sb_open(&b, 999, 0, 0, 0, &a) < 0 && errno == EBUSY);
-    assert(sb_open(&b, 0, 0, 0, 0, &a) < 0);
+    assert(!sb_open(&b, 999, 0, 0, 0, &a) && errno == EBUSY);
+    assert(!sb_open(&b, 0, 0, 0, 0, &a));
     /* Failed ACQUIRE is recorded, not treated as a lease. */
     sb_init(&b);
     a.count = 0;
     one = sb_open(&b, 7, 0, 0, 0, &a);
     uint64_t g1 = grant_of(&a, SB_SEND_ENABLE, one);
-    assert(sb_acquired(&b, one, g1, 0, 16) == 0 && b.clients[one].acquire_error == 16 && !b.clients[one].generation);
+    assert(
+        sb_acquired(&b, one, g1, 0, 16) == 0 && sb_find(&b, one)->acquire_error == 16 && !sb_find(&b, one)->generation
+    );
     assert(sb_acquired(&b, one, g1, 0, 0) < 0);
 }
 
@@ -226,15 +226,14 @@ static void handback(void)
     {
         struct sb_broker b;
         struct sb_actions a = {0};
-        int error = 0;
         sb_init(&b);
-        int oldest = sb_open(&b, 10, 0, 0, 0, &a);
-        int owner = sb_open(&b, 20, 0, 0, 0, &a);
-        int target = sb_open(&b, 30, 0, 0, 0, &a);
-        assert(!sb_switch(&b, b.clients[owner].id, 1, &a, &error));
+        uint32_t oldest = sb_open(&b, 10, 0, 0, 0, &a);
+        uint32_t owner = sb_open(&b, 20, 0, 0, 0, &a);
+        uint32_t target = sb_open(&b, 30, 0, 0, 0, &a);
+        assert(sb_switch(&b, owner, 1, &a));
         assert(!sb_disabled(&b, oldest, 1, 2, &a));
         assert(!sb_acquired(&b, owner, 2, 9, 0));
-        assert(!sb_switch(&b, b.clients[target].id, 3, &a, &error));
+        assert(sb_switch(&b, target, 3, &a));
         a.count = 0;
         if (path == 4)
         {
@@ -258,20 +257,20 @@ static void handback(void)
         assert(sb_acquired(&b, target, 3, 10, 0) < 0);
         if (path == 2)
         {
-            assert(!sb_switch(&b, b.clients[oldest].id, now, &a, &error));
+            assert(sb_switch(&b, oldest, now, &a));
         }
         if (path == 3)
         {
-            assert(!sb_revoke(&b, now, &a, &error));
+            assert(!sb_revoke(&b, now, &a));
         }
         assert(!sb_disabled(&b, target, 3, now + 1, &a));
-        assert(b.active == (path == 3 ? -1 : path == 2 ? oldest : owner));
+        assert(b.active == (path == 3 ? 0 : path == 2 ? oldest : owner));
         if (path == 3)
         {
             continue;
         }
-        assert(b.clients[b.active].grant == 4 && !b.clients[b.active].generation);
-        assert(sb_switch_result(&b, b.clients[target].id, 3) < 0);
+        assert(sb_find(&b, b.active)->grant == 4 && !sb_find(&b, b.active)->generation);
+        assert(sb_switch_result(&b, target, 3) < 0);
     }
 }
 
@@ -281,9 +280,8 @@ static void startup_retry(void)
     {
         struct sb_broker b;
         struct sb_actions a = {0};
-        int error = 0;
         sb_init(&b);
-        int client = sb_open(&b, 10, 71, 71, 0, &a);
+        uint32_t client = sb_open(&b, 10, 71, 71, 0, &a);
         assert(!sb_acquired(&b, client, 1, 0, EBUSY));
         a.count = 0;
         sb_tick(&b, 1, &a);
@@ -291,14 +289,14 @@ static void startup_retry(void)
         assert(!sb_disabled(&b, client, 1, 2, &a));
         a.count = 0;
         sb_tick(&b, 1001, &a);
-        assert(!a.count && b.active < 0);
+        assert(!a.count && !b.active);
         if (path == 1)
         {
-            assert(!sb_revoke(&b, 1001, &a, &error));
+            assert(!sb_revoke(&b, 1001, &a));
         }
         if (path == 2)
         {
-            assert(!sb_switch(&b, b.clients[client].id, 1001, &a, &error));
+            assert(sb_switch(&b, client, 1001, &a));
         }
         if (path == 3)
         {
@@ -306,15 +304,15 @@ static void startup_retry(void)
         }
         if (path == 4)
         {
-            int other = sb_open(&b, 11, 71, 71, 1001, &a);
-            assert(other >= 0 && b.active == other);
+            uint32_t other = sb_open(&b, 11, 71, 71, 1001, &a);
+            assert(other && b.active == other);
             sb_closed(&b, other, 0, 1001, &a);
             a.count = 0;
         }
         sb_tick(&b, 1002, &a);
         if (path == 1 || path == 3 || path == 4)
         {
-            assert(b.active < 0 && !a.count);
+            assert(!b.active && !a.count);
             continue;
         }
         assert(b.active == client && a.count == 1 && grant_of(&a, SB_SEND_ENABLE, client) == 2);
@@ -325,7 +323,7 @@ static void startup_retry(void)
         if (path == 2)
         {
             sb_tick(&b, 10000, &a);
-            assert(b.active < 0 && b.enables == 2 && !b.retry_at);
+            assert(!b.active && b.enables == 2 && !b.retry_at);
             continue;
         }
         /* A conflict can outlast several grants, including a frame timeout. */
@@ -336,7 +334,7 @@ static void startup_retry(void)
             now += delays[i];
             a.count = 0;
             sb_tick(&b, now - 1, &a);
-            assert(b.active < 0 && !a.count && b.retry_at == now);
+            assert(!b.active && !a.count && b.retry_at == now);
             sb_tick(&b, now, &a);
             uint64_t grant = grant_of(&a, SB_SEND_ENABLE, client);
             assert(b.active == client && grant == 3 + i && !b.retry_at);
@@ -344,7 +342,7 @@ static void startup_retry(void)
             {
                 assert(!sb_acquired(&b, client, grant, 42, 0));
                 sb_tick(&b, now + 60000, &a);
-                assert(b.active == client && b.clients[client].generation == 42 && !b.startup);
+                assert(b.active == client && sb_find(&b, client)->generation == 42 && !b.startup);
                 break;
             }
             if (i == 1)
@@ -367,8 +365,8 @@ static void waiting_startup(void)
     struct sb_broker b;
     struct sb_actions a = {0};
     sb_init(&b);
-    int old = sb_open(&b, 11, 71, 71, 0, &a);
-    int next = sb_open(&b, 12, 71, 71, 1, &a);
+    uint32_t old = sb_open(&b, 11, 71, 71, 0, &a);
+    uint32_t next = sb_open(&b, 12, 71, 71, 1, &a);
     sb_closed(&b, old, 0, 2, &a);
     assert(!sb_acquired(&b, next, 2, 0, EBUSY));
     sb_tick(&b, 3, &a);
@@ -376,10 +374,28 @@ static void waiting_startup(void)
     assert(b.retry_at == 4 + SB_RETRY_MS);
 }
 
+/* A slot is reused; its new client owes nothing to the old one. */
+static void reused_slot(void)
+{
+    struct sb_broker b;
+    struct sb_actions a = {0};
+    sb_init(&b);
+    uint32_t one = sb_open(&b, 10, 71, 71, 0, &a);
+    sb_closed(&b, one, 1, 1, &a);
+    sb_tick(&b, 1 + SB_EXIT_MS, &a);
+    uint32_t two = sb_open(&b, 11, 71, 71, 5000, &a);
+    assert(b.clients[0].id == two && b.active == two);
+    sb_closed(&b, one, 0, 5001, &a);
+    sb_gone(&b, one, 5001, &a);
+    assert(sb_acquired(&b, one, 2, 1, 0) < 0 && sb_revoked(&b, one, 2) < 0 && sb_disabled(&b, one, 2, 5001, &a) < 0);
+    assert(b.active == two && !b.hold);
+}
+
 int main(void)
 {
     startup_retry();
     waiting_startup();
+    reused_slot();
     handback();
     protocol();
     handover();

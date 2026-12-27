@@ -294,8 +294,6 @@ const char* sp_errno_code(int error)
             return "permission";
         case ENOENT:
             return "no-client";
-        case EALREADY:
-            return "already-active";
         case ETIMEDOUT:
             return "timeout";
         case EBUSY:
