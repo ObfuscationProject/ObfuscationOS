@@ -226,6 +226,13 @@ class Interactive(unittest.TestCase):
         self.vi_edit("éàx", "d ", "àx")
         self.vi_edit("e\u0301àx", "dl", "àx")
 
+    def test_vi_word_end(self):
+        self.vi_edit("éab bar", "ex", "éa bar")
+        self.vi_edit("éab bar", "de", " bar")
+        self.vi_edit("éab bar", "cetea\033", "tea bar")
+        self.vi_edit("café bar foo", "2Ex", "café ba foo")
+        self.vi_edit("界文 a", "Ex", "界 a")
+
     def test_vi_unicode(self):
         path = self.home / "note"
         path.write_text("a界é𠀀z\n")
