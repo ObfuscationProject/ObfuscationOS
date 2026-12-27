@@ -583,7 +583,14 @@ static void text_leave(void* data, struct zwp_text_input_v3* input, struct wl_su
 
 static void key_enter(void* data, struct wl_keyboard* k, unsigned s, struct wl_surface* surface, struct wl_array* held)
 {
-    assert(!held->size);
+    if (data)
+    {
+        assert(held->size == sizeof(uint32_t) && *(uint32_t*)held->data == 30);
+    }
+    else
+    {
+        assert(!held->size);
+    }
 }
 
 static void key_leave(void* data, struct wl_keyboard* k, unsigned s, struct wl_surface* surface)
@@ -789,6 +796,11 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 72, 272, 1, 2, 2);
     exchange();
     assert(keys == 1 && !masks && buttons == 1 && axes == 2);
+    struct wl_keyboard* second = wl_seat_get_keyboard(seat);
+    wl_keyboard_add_listener(second, &keyboard_listener, second);
+    exchange();
+    assert(keymaps == 2);
+    wl_keyboard_release(second);
     xdg_toplevel_move(top, seat, button_serial + 1);
     exchange();
     assert(!action.action);

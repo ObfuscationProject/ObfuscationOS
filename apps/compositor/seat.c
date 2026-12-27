@@ -199,6 +199,20 @@ static void keyboard_send_enter(struct wl_resource* keyboard, struct comp_server
 {
     struct wl_array keys;
     wl_array_init(&keys);
+    for (unsigned code = 0; code < sizeof(server->seat.keys_sent) * 8; ++code)
+    {
+        if (server->seat.keys_sent[code / 8] & (1u << (code % 8)))
+        {
+            uint32_t* held = wl_array_add(&keys, sizeof(*held));
+            if (!held)
+            {
+                wl_array_release(&keys);
+                wl_resource_post_no_memory(keyboard);
+                return;
+            }
+            *held = code;
+        }
+    }
     uint32_t serial = input_serial(server, surface);
     wl_keyboard_send_enter(keyboard, serial, surface->resource, &keys);
     wl_array_release(&keys);
