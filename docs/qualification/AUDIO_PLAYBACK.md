@@ -89,9 +89,30 @@ count between START and STOP. Shared-line traffic and configuration
 interrupts alone cannot qualify. The driver reports timer callbacks and
 checks that saw ready TX after a tick without a new queue interrupt.
 Such recovery counts as `events=recovered` and fails `--expect irq`.
-Counters describe the run as a whole, not the cause of each completion. Without exit reports the default gate
-reports `events=unreported`. Repeat on x86_64, aarch64 and rv64 with
+These counters describe the run as a whole. Without exit reports the
+default gate reports `events=unreported`. Repeat on x86_64, aarch64 and rv64 with
 `--smp 2` and lock diagnostics. Check code publication, controller errors
 and clean shutdown. Verify the ordinary networked desktop still boots
 without sound on all ten profiles. A captured file says nothing about
 physical speakers, scheduler latency under load or session policy.
+
+
+The serial deadline also limits empty polls. A stalled clock with continuous
+input or a backwards clock aborts the run. Both termination and kill have
+bounded waits. Emulator termination finalizes the capture and does not
+test guest shutdown.
+
+## Integration checks
+
+On each profile verify standalone kernel boot, matching SDK export,
+distribution linkage, rootfs contents and a normal networked desktop boot
+without sound. Require a positive discovery miss on the absent control.
+Collect big-endian captures and use real 32-bit builds.
+
+With fault injection, delay completions across STOP and verify the lower
+bound and uncertainty flag, then verify a fresh exact stream. Race an XRUN
+with the final drain completion, duplicate replies, withhold queue interrupts
+and fail reset on a shared line. Check other devices still make progress.
+On SMP race close, exec and revocation with drain under lock diagnostics.
+Test committed guest shutdown separately during playback and after failed
+probe. A retained DMA owner must prevent a clean shutdown.

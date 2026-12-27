@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import math
 import os
 from pathlib import Path
 import re
@@ -143,16 +144,27 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
 
 
 def run(command: list[str], args: argparse.Namespace) -> tuple[bytes, int]:
-    deadline = time.monotonic() + args.timeout
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        raise ValueError("timeout must be positive and finite")
+    previous = time.monotonic()
+    deadline = previous + args.timeout
+    idle_polls = math.ceil(args.timeout / 0.2)
+    stalled = 0
     serial = bytearray()
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     assert process.stdin and process.stdout
 
     def receive(begin: int, marker: bytes) -> None:
+        nonlocal previous, idle_polls, stalled
         while True:
-            if time.monotonic() >= deadline:
+            now = time.monotonic()
+            # Bound a frozen clock even with a continuously readable pipe.
+            stalled = stalled + 1 if now == previous else 0
+            if now < previous or now >= deadline or not idle_polls or stalled >= 4096:
                 raise RuntimeError(f"timeout waiting for {marker!r}")
+            previous = now
             if not select.select([process.stdout], [], [], 0.2)[0]:
+                idle_polls -= 1
                 continue
             chunk = os.read(process.stdout.fileno(), 8192)
             if not chunk:
@@ -173,12 +185,16 @@ def run(command: list[str], args: argparse.Namespace) -> tuple[bytes, int]:
         receive(start, ABSENT if absent else PLAYED)
     finally:
         # QEMU finalizes the WAV lengths on orderly termination.
+        tail = b""
         process.terminate()
         try:
             tail, _ = process.communicate(timeout=15)
         except subprocess.TimeoutExpired:
             process.kill()
-            tail, _ = process.communicate()
+            try:
+                tail, _ = process.communicate(timeout=15)
+            except subprocess.TimeoutExpired as exc:
+                tail = exc.output or b""
             raise RuntimeError("emulator did not shut down cleanly") from None
         finally:
             serial.extend(tail)

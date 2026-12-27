@@ -4,6 +4,7 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 import wave
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -12,6 +13,27 @@ import test_audio_playback as gate
 
 
 class GuestTests(unittest.TestCase):
+    def test_frozen_clock_and_stuck_exit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            args = gate.argparse.Namespace(timeout=1, out=Path(directory))
+            proc = Mock()
+            proc.communicate.return_value = (b"tail", None)
+            with patch.object(gate.subprocess, "Popen", return_value=proc), \
+                 patch.object(gate.time, "monotonic", return_value=1), \
+                 patch.object(gate.select, "select", side_effect=[([], [], [])] * 8):
+                with self.assertRaisesRegex(RuntimeError, "timeout"):
+                    gate.run(["unused"], args)
+            self.assertEqual((args.out / "serial.log").read_bytes(), b"tail")
+
+            proc.communicate.side_effect = [gate.subprocess.TimeoutExpired("unused", 15), (b"done", None)]
+            with patch.object(gate.subprocess, "Popen", return_value=proc), \
+                 patch.object(gate.select, "select", return_value=([proc.stdout], [], [])), \
+                 patch.object(gate.os, "read", return_value=b""):
+                with self.assertRaisesRegex(RuntimeError, "shut down"):
+                    gate.run(["unused"], args)
+            proc.kill.assert_called_once()
+            self.assertGreater(proc.communicate.call_args.kwargs["timeout"], 0)
+
     def test_boot_arguments(self):
         for arch in ("i386", "x86_64", "aarch64", "arm32", "rv64", "rv32", "loongarch64", "mips", "mips64", "ppc"):
             for backend in ("none", "wav", "absent"):
