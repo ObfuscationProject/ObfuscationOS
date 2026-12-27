@@ -76,7 +76,7 @@ static void resource_created(struct wl_listener* listener, void* data)
 int bridge_read(int fd, uint32_t mask, void* data)
 {
     struct bridge_peer* peer = data;
-    gui_native_wire events[64];
+    struct ok_window_event events[64];
     ssize_t bytes = read(fd, events, sizeof(events));
     if (bytes < 0 && (errno == EINTR || errno == EAGAIN) && !(mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)))
     {
@@ -98,8 +98,7 @@ int bridge_read(int fd, uint32_t mask, void* data)
             bridge_fail(peer);
             break;
         }
-        struct ok_window_event event = gui_native_decode(&events[i]);
-        bridge_event(peer, &event);
+        bridge_event(peer, &events[i]);
         if (peer->failed || peer->bridge->globals.quit)
         {
             break;
@@ -192,10 +191,6 @@ int bridge_init(struct bridge* bridge, const char* xkb_root)
     server->xkb_root = xkb_root;
     server->seat.repeat_rate = 25;
     server->seat.repeat_delay = 400;
-#ifndef OK_WINDOW_IOC_GET_OUTPUT
-    server->width = 1024;
-    server->height = 768;
-#endif
     server->refresh_mhz = 60000;
     strcpy(server->output_name, "native");
     if (comp_seat_keymap_init(server) || wl_display_init_shm(server->display) || comp_surface_init(server)

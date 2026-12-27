@@ -1,4 +1,4 @@
-/* ABI 102 has no text fields. Never substitute a program's own number. */
+/* Field numbers belong to the window service. */
 #include <ok/uapi/window.h>
 #include "textinput_protocol.h"
 #include "textinput_start.h"
@@ -29,7 +29,6 @@ int ti_engine_ready(void)
 
 int ti_engine_open(void)
 {
-#if TI_ENABLED
     const char* desktop = getenv("OK_DESKTOP");
     char* end;
     errno = 0;
@@ -74,7 +73,7 @@ int ti_engine_open(void)
     }
     struct ok_window_connect role = {
         .size = sizeof(role),
-        .version = TI_WINDOW_VERSION,
+        .version = OK_WINDOW_UAPI_VERSION,
         .role = OK_WINDOW_ROLE_INPUT_METHOD,
         .desktop = (uint32_t)number
     };
@@ -94,37 +93,23 @@ int ti_engine_open(void)
     }
     startup_fd = (int)channel;
     return fd;
-#else
-    errno = ENOTSUP;
-    return -1;
-#endif
 }
 
 uint64_t ti_begin(int windows, uint32_t window)
 {
-#if TI_ENABLED
     struct ok_window_text_field record = {.size = sizeof(record), .window = window, .action = OK_WINDOW_FIELD_BEGIN};
     return ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record) ? 0 : record.field;
-#else
-    (void)windows, (void)window;
-    return 0;
-#endif
 }
 
 void ti_end(int windows, uint32_t window, uint64_t field)
 {
-#if TI_ENABLED
     struct ok_window_text_field record =
         {.size = sizeof(record), .window = window, .field = field, .action = OK_WINDOW_FIELD_END};
     ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
-#else
-    (void)windows, (void)window, (void)field;
-#endif
 }
 
 int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
 {
-#if TI_ENABLED
     struct ok_window_text_field record = {
         .size = sizeof(record),
         .window = window,
@@ -133,13 +118,8 @@ int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer)
         .peer_pid = (uint32_t)peer
     };
     return peer > 0 && field && !ioctl(windows, OK_WINDOW_IOC_SET_TEXT_FIELD, &record);
-#else
-    (void)windows, (void)window, (void)field, (void)peer;
-    return 0;
-#endif
 }
 
-#if TI_ENABLED
 int ti_update(int windows, uint32_t window, uint64_t field, struct ok_window_rectangle caret)
 {
     struct ok_window_text_field record =
@@ -152,4 +132,3 @@ int ti_return(int windows, uint64_t field, uint32_t serial, uint32_t action)
     struct ok_window_return_key record = {.size = sizeof(record), .field = field, .serial = serial, .action = action};
     return !ioctl(windows, OK_WINDOW_IOC_RETURN_KEY, &record);
 }
-#endif

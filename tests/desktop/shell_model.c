@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 /* A shell with delayed output, independent surfaces and reused task slots. */
 #include "native/window.h"
 #include "shell.h"
@@ -40,7 +41,7 @@ static void complete(void* user)
 
 static void send_event(unsigned type, unsigned window, unsigned serial, int a, int b)
 {
-    gui_native_wire event =
+    struct ok_window_event event =
         {.size = sizeof(event), .type = type, .window = window, .serial = serial, .values = {a, b, 0, 0}};
     assert(write(channel[0], &event, sizeof(event)) == sizeof(event));
 }
@@ -60,14 +61,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_CONNECT:
         {
             struct ok_window_connect* connect = va_arg(ap, struct ok_window_connect*);
-            assert(connect->role == OK_WINDOW_ROLE_SHELL && connect->version == 2);
+            assert(connect->role == OK_WINDOW_ROLE_SHELL && connect->version == 3);
         }
         break;
-#ifdef OK_WINDOW_IOC_GET_BUDGET
         case OK_WINDOW_IOC_GET_BUDGET:
             va_arg(ap, struct ok_window_budget*)->max_pixels = 1022 * 1024;
             break;
-#endif
         case OK_WINDOW_IOC_GET_OUTPUT:
         {
             struct ok_window_output* o = va_arg(ap, struct ok_window_output*);
@@ -242,12 +241,12 @@ int main(void)
     handlers.focus = focus;
     overlay = gui_layer_open(shell, &options, &handlers, NULL);
     assert(overlay);
-    gui_window connection = {.fd = channel[1], .shell = shell};
+    gui_window connection = {.fd = channel[1], .shell = shell, .max_pixels = 1024 * 1024};
     gui_window layer = {.parent = &connection, .client.window = 7};
     connection.popups = &layer;
     send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
     assert(native_read_events(&connection) == 1);
-    assert(layer.client.width == 1024 && layer.client.height == 768);
+    assert(layer.client.width * layer.client.height <= 786432 && layer.client.height > 768);
     layer.pictures[1].number = 77;
     layer.client.busy[1] = 77;
     layer.state = OK_WINDOW_STATE_MINIMIZED;

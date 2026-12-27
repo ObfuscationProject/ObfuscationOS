@@ -495,20 +495,16 @@ static int create_window(struct bridge_window* window, int fd, gui_rect box)
             return -1;
         }
         request.kind = OK_WINDOW_KIND_POPUP;
-#ifdef OK_WINDOW_CREATE_GRABBED
         request.serial = xdg->native.grab_serial;
         request.flags = request.serial ? OK_WINDOW_CREATE_GRABBED : OK_WINDOW_CREATE_PASSIVE;
-#endif
         request.parent = xdg->parent->xdg->native.window->picture.native.window;
         request.x = xdg->popup_x;
         request.y = xdg->popup_y;
     }
-#ifdef OK_WINDOW_CREATE_UNDECORATED
     else if (!xdg->ssd)
     {
         request.flags = OK_WINDOW_CREATE_UNDECORATED;
     }
-#endif
     if (ioctl(fd, OK_WINDOW_IOC_CREATE_WINDOW, &request))
     {
         return -1;
@@ -528,7 +524,6 @@ void bridge_grab(struct comp_xdg_surface* xdg, struct wl_resource* seat, uint32_
         wl_resource_post_error(xdg->popup, XDG_POPUP_ERROR_INVALID_GRAB, "popup already committed or grabbed");
         return;
     }
-#ifdef OK_WINDOW_CREATE_GRABBED
     struct bridge_peer* peer = peer_of(xdg->surface->server);
     if (wl_resource_get_user_data(seat) == xdg->surface->server && serial == peer->serial && peer->press
         && xdg->parent == (peer->grab ? peer->grab : peer->keyboard_root))
@@ -536,7 +531,6 @@ void bridge_grab(struct comp_xdg_surface* xdg, struct wl_resource* seat, uint32_
         xdg->native.grab_serial = peer->press;
         return;
     }
-#endif
     dismiss(xdg->surface);
 }
 
@@ -609,9 +603,7 @@ static int attributes(struct bridge_window* window, int fd)
 
 void comp_window_minimize(struct comp_surface* surface)
 {
-#ifdef OK_WINDOW_ROLE_SHELL
     surface->xdg->minimized = 1;
-#endif
 }
 
 void comp_window_set_maximized(struct comp_surface* surface, int maximized)
@@ -974,9 +966,7 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                 {
                     window->attributes.state = event->values[2];
                     xdg->maximized = !!(event->values[2] & OK_WINDOW_STATE_MAXIMIZED);
-#ifdef OK_WINDOW_ROLE_SHELL
                     xdg->minimized = !!(event->values[2] & OK_WINDOW_STATE_MINIMIZED);
-#endif
                     picture_reclaim(&window->picture, peer->fd, xdg->minimized);
                     window->refused_size = 0;
                     gui_rect offer = {0, 0, event->values[0], event->values[1]};
@@ -990,11 +980,7 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                 }
                 else if (xdg->popup)
                 {
-                    int x = xdg->popup_x, y = xdg->popup_y;
-#ifdef OK_WINDOW_CREATE_GRABBED
-                    x = event->values[2];
-                    y = event->values[3];
-#endif
+                    int x = event->values[2], y = event->values[3];
                     if (xdg->configured_once)
                     {
                         if (x != xdg->popup_x || y != xdg->popup_y || xdg->positioner.width != event->values[0]

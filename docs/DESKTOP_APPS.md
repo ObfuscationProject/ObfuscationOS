@@ -470,9 +470,8 @@ Its popups use that connection and its poll loop.
   button hits. The native application build sets `OK_GUI_SERVER_FRAME` so content starts at
   y = 0 and the client skips its own title drawing and hit tests. Editor,
   Files and Logs send the display name with the current filename, directory
-  or source when the title changes. V1 clears minimization on configure. V2 uses task activation for restore.
-  Startup requests above 786,432 pixels fail with `E2BIG`. V1 resizes
-  retain that cap. V2 fits drawable sizes to GET_BUDGET and reduces them
+  or source when the title changes. Use task activation to restore minimized windows.
+  The backend fits drawable sizes to GET_BUDGET and reduces them
   again if a permanent allocation limit changes. The draw callback gets the
   resulting dimensions and mapped XRGB8888 stride.
   The six application windows set minimum dimensions for their initial
@@ -492,7 +491,7 @@ Its popups use that connection and its poll loop.
   Allocation pressure also trims spare pictures across the connection.
   Input, watched descriptors and timers keep running while drawing waits.
 - The editor's File menu uses a parent-relative popup. Its keys still go
-  to the editor. The extended interface grabs with the opening press and
+  to the editor. The toolkit grabs with the opening press and
   repositions when the anchor moves. Popup configures carry position
   separately from toplevel state. A stale present waits for the newer
   size. Earlier queued keys keep their target through dismissal. The
@@ -520,7 +519,6 @@ Its popups use that connection and its poll loop.
   rejected choice nor a cancelled proposal teaches the engine a word.
   The supervisor starts a replacement only after reaping the old engine.
   An inherited file lock covers any surviving learning snapshot.
-  ABI 102 uses direct typing throughout.
 
 The native hosted test runs the program and shell units, client tests
 and `tests/desktop/native_tests.c`. The scripted service checks request

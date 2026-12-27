@@ -16,7 +16,6 @@ import build_native_ime as native  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--kernel-sdk", type=Path, required=True)
-    parser.add_argument("--window-include", type=Path, help="Hosted v1 tests only, directory containing ok/uapi/window.h")
     parser.add_argument("--sanitize", action="store_true")
     parser.add_argument("--model-sockets", action="store_true", help="Model restricted socket calls in a sandbox")
     args = parser.parse_args()
@@ -84,19 +83,7 @@ def main():
         if result.returncode != 1 or b"unavailable" not in result.stderr:
             raise AssertionError("an engine without a window role must fail closed")
 
-        include = args.window_include.resolve() if args.window_include else sdk / "include"
-        flags[flags.index("-I" + str(sdk / "include"))] = "-I" + str(include)
         flags += ["-DOK_GUI_NATIVE", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
-        if args.window_include:
-            run(build("designation", ["tests/desktop/native_ime_admission.c", *field], "-DTI_START_MS=250", "-Wl,--wrap=open,--wrap=ioctl"))
-        else:
-            check = build("capability", ["tests/desktop/native_ime_capability.c", *native.CLIENT, *field,
-                                         *protocol, "lib/gui/widget.c", "lib/gui/preedit.c", "lib/gui/edit.c"])
-            result = subprocess.run([check], check=False)
-            if result.returncode == 77:
-                print("Direct input only. Supply --window-include for hosted v1 checks.")
-                return
-            result.check_returncode()
         run(build("manager", ["tests/desktop/native_ime_manager.c", *field], "-DTI_START_MS=800",
                   "-Wl,--wrap=open,--wrap=ioctl,--wrap=setgroups"))
         engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]

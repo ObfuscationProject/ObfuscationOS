@@ -242,18 +242,16 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    Randomized request sequences run in the hosted tests with sanitizers. (Built:
    module ABI 101, UAPI 0.21.0.)
 3. **Compositor.** The native scene, frames and damage; restart without losing
-   windows. (Built: module ABI 102, UAPI 0.22.0,
-   [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).)
+   windows. See [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).
 4. **lib/gui.** The [native program backend](../DESKTOP_APPS.md#native-programs)
    builds the terminal, files, editor, settings, tasks, logs, desktop,
    greeter, settings helper and pinyin engine with
    `xmake desktop-build --backend=native --kernel-sdk=SDK`.
-   ABI 102 uses local shell composition. With the paired ABI 103 shell
+   With the paired ABI 103 shell
    contract the [native shell](../DESKTOP_SHELL.md#native-windows) uses
-   layers, task controls and the extended event stream.
+   layers, task controls and the version 3 event stream.
    [Native text input](../NATIVE_IME.md) exchanges text over a socket bound to
    a kernel field number. The kernel orders decisions, dispatch and recovery.
-   ABI 102 lacks the field and engine role, so typing stays local on this SDK.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
    login, network, Chinese input, task manager, lock, log out, shut down).
    libwayland leaves the base image.
@@ -274,7 +272,7 @@ the consumers to qualify against the final shell SDK export.
 | Service feature | Consumer |
 | --- | --- |
 | Shell role, panel, background, lock, exclusive zones, output and work area | `lib/gui/native/shell.c` opens layers and reports the output. `native/window.c` connects the role and dispatches events. |
-| Window list, activation, minimization and close | `native/shell.c` enumerates and controls tasks for `apps/gui/desktop/main.c`. Immediate restore is limited to ABI 102. |
+| Window list, activation, minimization and close | `native/shell.c` enumerates and controls tasks for `apps/gui/desktop/main.c`. Task activation restores minimized windows. |
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
 | Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
 | Bridged fields | Wayland clients receive direct keyboard events on both SDKs. The bridge has no engine exchange. |

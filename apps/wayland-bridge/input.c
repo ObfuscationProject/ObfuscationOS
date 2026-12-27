@@ -403,7 +403,6 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             {
                 break;
             }
-#ifdef OK_WINDOW_RELEASE_CANCELLED
             if (!v[1] && (event->flags & OK_WINDOW_RELEASE_CANCELLED))
             {
                 /* A leave ends the client's grab without a click. */
@@ -419,7 +418,6 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
                 }
                 break;
             }
-#endif
             if (!v[1]
                 && ((unsigned)v[0] >= sizeof(peer->buttons) * 8
                     || !(peer->buttons[(unsigned)v[0] / 8] & (1u << (v[0] % 8)))))

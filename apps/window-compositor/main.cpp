@@ -107,11 +107,7 @@ public:
         damage_.add_everything();
         windows_ = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
         ok_window_connect connect{};
-#ifdef OK_WINDOW_UAPI_VERSION_2
-        connect.version = OK_WINDOW_UAPI_VERSION_2;
-#else
         connect.version = OK_WINDOW_UAPI_VERSION;
-#endif
         connect.role = OK_WINDOW_ROLE_COMPOSITOR;
         if (windows_ < 0)
         {
@@ -199,11 +195,7 @@ public:
             bool changed = ready == 0 || (scene_retry_.due && milliseconds() >= scene_retry_.due);
             if (sources[1].revents & POLLIN)
             {
-#ifdef OK_WINDOW_UAPI_VERSION_2
-                ok_window_event_v2 event{};
-#else
                 ok_window_event event{};
-#endif
                 const auto count = read(windows_, &event, sizeof(event));
                 if (count < 0 && (errno == EAGAIN || errno == EINTR))
                 {
@@ -347,9 +339,7 @@ private:
         ok_display_present present{};
         present.handle = handle_;
         present.flags = OK_DISPLAY_PRESENT_EVENT;
-#ifdef OK_WINDOW_UAPI_VERSION_2
         present.scene = record.serial;
-#endif
         if (request(display_, OK_DISPLAY_IOC_PRESENT, present) != 0)
         {
             if (errno == EAGAIN)
@@ -382,9 +372,7 @@ private:
         item.window = window.window;
         item.content = {window.x, window.y, static_cast<int>(window.width), static_cast<int>(window.height)};
         item.framed = window.kind == OK_WINDOW_KIND_TOPLEVEL;
-#ifdef OK_WINDOW_SCENE_UNDECORATED
         item.framed = item.framed && !(window.flags & OK_WINDOW_SCENE_UNDECORATED);
-#endif
         item.focused = window.flags & OK_WINDOW_SCENE_FOCUSED;
         item.maximized = window.state & OK_WINDOW_STATE_MAXIMIZED;
         item.alpha = window.format == OK_WINDOW_FORMAT_ARGB8888;

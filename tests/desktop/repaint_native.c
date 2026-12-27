@@ -123,9 +123,9 @@ ssize_t repaint_read(void* data, size_t size)
                 .values = {
                     s->width,
                     s->height,
-                    i && !layers && TI_ENABLED ? 603
-                    : s->serial > 1            ? OK_WINDOW_STATE_MAXIMIZED
-                                               : 0
+                    i && !layers    ? 603
+                    : s->serial > 1 ? OK_WINDOW_STATE_MAXIMIZED
+                                    : 0
                 }
             };
             return sizeof(*out);
@@ -287,23 +287,18 @@ static int request(unsigned long command, void* data)
     if (command == OK_WINDOW_IOC_CONNECT)
     {
         struct ok_window_connect* r = data;
-        assert(!connected && r->size == sizeof(*r) && r->version == TI_WINDOW_VERSION);
-#ifdef OK_WINDOW_ROLE_SHELL
+        assert(!connected && r->size == sizeof(*r) && r->version == OK_WINDOW_UAPI_VERSION);
         layers = desktop = r->role == OK_WINDOW_ROLE_SHELL;
-#endif
         assert((layers || r->role == OK_WINDOW_ROLE_PROGRAM) && r->desktop == 7);
         connected = 1;
         return 0;
     }
     assert(connected);
-#ifdef OK_WINDOW_IOC_GET_BUDGET
     if (command == OK_WINDOW_IOC_GET_BUDGET)
     {
         ((struct ok_window_budget*)data)->max_pixels = 1022 * 1024;
         return 0;
     }
-#endif
-#ifdef OK_WINDOW_ROLE_SHELL
     if (command == OK_WINDOW_IOC_GET_OUTPUT)
     {
         struct ok_window_output* o = data;
@@ -329,7 +324,6 @@ static int request(unsigned long command, void* data)
         s->configure = 1;
         return 0;
     }
-#endif
     if (command == OK_WINDOW_IOC_CREATE_WINDOW)
     {
         struct ok_window_create* r = data;
@@ -340,14 +334,12 @@ static int request(unsigned long command, void* data)
             errno = ENOSPC;
             return -1;
         }
-#ifdef OK_WINDOW_ROLE_SHELL
         if (layers)
         {
             assert(r->kind == OK_WINDOW_KIND_LAYER && !r->width && !r->height);
             r->window = s->id = ++last_window;
             return 0;
         }
-#endif
         assert(
             r->size == sizeof(*r) && r->width && r->height && r->width <= OK_WINDOW_MAX_EDGE
             && r->height <= OK_WINDOW_MAX_EDGE
@@ -414,7 +406,7 @@ static int request(unsigned long command, void* data)
             return -1;
         }
         assert(
-            !r->source
+            !r->flags
             && r->format
                    == ((layers ? owner(s)->transparent : s != surfaces) ? OK_WINDOW_FORMAT_ARGB8888
                                                                         : OK_WINDOW_FORMAT_XRGB8888)

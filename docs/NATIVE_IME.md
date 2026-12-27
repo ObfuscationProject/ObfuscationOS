@@ -7,14 +7,10 @@ delivers keys to its Wayland clients and does not enroll their fields here.
 
 ## Interface and session startup
 
-Use the Kernel window service's **Text fields and keys** contract.
-`lib/gui/textinput_protocol.h` selects the whole interface with
-`OK_WINDOW_INPUT_METHOD_VERSION == 1` and `OK_WINDOW_UAPI_VERSION_2`.
-ABI 103 (UAPI 0.23.0) requires hashed window and display headers with
-the complete event, field, manager, picture budget and presentation records. An exported SDK such as ABI 102
-without it builds direct input and an unavailable engine. Both endpoints
-request CONNECT version 2 for 56-byte events. A program can retry version
-1 for direct input on EINVAL. The engine requires version 2.
+The SDK must export module ABI 103, UAPI 0.23.0, window interface version 3
+and scene-aware display presentation. Every connection uses CONNECT version 3
+and the same 56-byte event, including the full 64-bit field. A version
+mismatch fails startup. Direct input remains available without a running engine.
 
 The native desktop build stages `/bin/native-session`. After authentication,
 a root launcher runs `native-session UID GID USER HOME [DESKTOP]` for one
@@ -23,9 +19,9 @@ starts its shell and engine, shows the desktop when the shell is present
 and READY, and ends it on shutdown. Supplying an existing desktop number
 requires a matching owner. Adoption never shows, unlocks or ends that
 desktop. A greeter is ineligible. This supervisor does not implement login
-or change the default Wayland image. ABI 102 reports it unavailable.
+or change the default Wayland image.
 
-The manager reads whole v2 records, drains through EAGAIN and refreshes
+The manager reads whole v3 records, drains through EAGAIN and refreshes
 GET_DESKTOPS after changes and on a supervision timer. It uses the observed
 64-bit generation for RETIRE_SHELL when a shell is unresponsive. A stale
 retirement triggers a fresh query. It reaps exited children before replacement
@@ -51,7 +47,7 @@ GID and UID before exec. Shell programs inherit the desktop number and
    On the root manager's own connected `OK_WINDOW_ROLE_MANAGER` fd call
 
 ```c
-struct ok_window_input_method method = {
+struct ok_window_designate method = {
     .size = sizeof(method),
     .desktop = desktop,
     .pid = (uint32_t)child
@@ -196,12 +192,11 @@ the words dirty for another attempt.
 
 ```sh
 xmake native-ime-host-test --kernel-sdk=SDK --sanitize
-xmake native-ime-host-test --kernel-sdk=SDK --window-include=KERNEL/include --sanitize --model-sockets
+xmake native-ime-host-test --kernel-sdk=SDK --sanitize --model-sockets
 ```
 
 Use an exported debug x86_64 SDK and writable TMPDIR. The second command
-adds hosted tests against the new contract until its SDK is available.
-Only these tests accept a header override. The admission and manager
+models restricted socket operations. The admission and manager
 tests exercise real fork and exec, withheld grants, interrupted ioctls,
 startup failure, reaping, replacement and stale shell retirement. The model substitutes restricted
 socket operations and tests both peer checks, stale bindings, partial
@@ -218,11 +213,10 @@ xmake native-session-host-test --desktop=NATIVE_HOST_OUTPUT/build \
 ```
 
 The model runs eight application entry points, a bridge with unmodified
-`wlgrow` and, on a capable build, a separate engine. It models the seat,
+`wlgrow` and a separate engine. It models the seat,
 admission, credentials and delivery with real streams and mapped pictures.
 It exercises editor and Files conversion, direct terminal and password
 input, focus changes, suspension, recovery, engine exit and program closure.
-ABI 102 exercises the same programs with direct keys.
 
 ## Build and guest gate
 
@@ -240,7 +234,7 @@ Match SDK, musl, compiler, architecture and mode across all ten profiles.
 Supply `--ppc-clang` for ppc and `--softfp-build` with
 `--softfp-manifest-sha256` for mips64. Validate the new SDK export before
 enabling distribution builds. Check image linkage, rootfs staging and
-direct typing on ABI 102. On a capable guest check the real designation,
+direct typing without an engine. Check the real designation,
 wrong peers, greeter denial, lock and restart. Convert `nihao` in the
 editor, click and resize candidates, change focus while holding keys and
 exercise both passwords and a PTY with echo off. Stop and kill the engine

@@ -7,18 +7,16 @@
 
 #include <sys/types.h>
 
-#if defined(OK_WINDOW_UAPI_VERSION_2) && OK_WINDOW_INPUT_METHOD_VERSION == 1
-#define TI_ENABLED 1
-typedef struct ok_window_event_v2 ti_event;
-#define TI_WINDOW_VERSION OK_WINDOW_UAPI_VERSION_2
-_Static_assert(sizeof(ti_event) == 56 && sizeof(struct ok_window_event) == 48, "window events");
-_Static_assert(sizeof(((ti_event*)0)->field) == 8 && sizeof(struct ok_window_create) == 48, "window records");
-_Static_assert(sizeof(struct ok_window_text_field) == 40 && sizeof(struct ok_window_return_key) == 24, "field records");
-#else
-#define TI_ENABLED 0
+#include <stddef.h>
+
 typedef struct ok_window_event ti_event;
-#define TI_WINDOW_VERSION OK_WINDOW_UAPI_VERSION
-#endif
+_Static_assert(OK_WINDOW_UAPI_VERSION == 3 && sizeof(ti_event) == 56, "window interface");
+_Static_assert(
+    offsetof(ti_event, flags) == 40 && offsetof(ti_event, token) == 44 && offsetof(ti_event, field) == 48,
+    "window event"
+);
+_Static_assert(sizeof(struct ok_window_create) == 48, "window creation");
+_Static_assert(sizeof(struct ok_window_text_field) == 40 && sizeof(struct ok_window_return_key) == 24, "field records");
 
 #define TI_VERSION 3u
 #define TI_CONTEXT 1536
@@ -77,10 +75,8 @@ int ti_send(int fd, const void* packet, size_t length);
 int ti_engine_open(void);
 int ti_engine_ready(void);
 uint64_t ti_begin(int windows, uint32_t window);
-#if TI_ENABLED
 int ti_update(int windows, uint32_t window, uint64_t field, struct ok_window_rectangle caret);
 int ti_return(int windows, uint64_t field, uint32_t serial, uint32_t action);
-#endif
 void ti_end(int windows, uint32_t window, uint64_t field);
 int ti_current(int windows, uint32_t window, uint64_t field, pid_t peer);
 

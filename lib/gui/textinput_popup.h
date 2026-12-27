@@ -2,7 +2,7 @@
 #define OK_GUI_TEXTINPUT_POPUP_H
 #include "textinput_protocol.h"
 
-#if TI_ENABLED && !defined(OK_IME_HEADLESS)
+#ifndef OK_IME_HEADLESS
 struct ti_page
 {
     uint32_t window, buffers[OK_WINDOW_MAX_BUFFERS];

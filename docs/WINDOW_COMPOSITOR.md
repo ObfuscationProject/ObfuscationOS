@@ -53,8 +53,8 @@ A later compositor finds every window where it was.
    to draw its next picture. It does not prove that the previous picture was
    visible. It can arrive while that picture still awaits a mapping.
 
-On the v2 connection every display `PRESENT` carries the serial returned
-by the corresponding `GET_SCENE`. ABI 102 leaves that word reserved.
+On the version 3 connection every display `PRESENT` carries the serial returned
+by the corresponding `GET_SCENE`.
 
 If `PRESENT` returns `EAGAIN`, the compositor waits 25 ms, doubling up to
 1 s, then gets a fresh scene. Each `GET_SCENE` consumes its picture damage.
@@ -96,11 +96,8 @@ fits at (10, 10) inside the border and every animation step has damage.
 An unmatched release or cancellation schedules no drawing in the probe.
 Toolkit widgets repaint a cancelled visible press without activating it.
 The service releases held codes when a device disappears. A final key
-release stops repeat even when marked cancelled. When the SDK defines
-`OK_WINDOW_RELEASE_CANCELLED`, a flagged button release cancels the press
-in queue order. ABI 102 gives the same serial and coordinates on
-a device-loss button release as on a physical release. With no leave,
-focus loss or sync loss, clients cannot distinguish the two.
+release stops repeat even when marked cancelled. A button release flagged
+`OK_WINDOW_RELEASE_CANCELLED` cancels the press in queue order.
 
 ## Drawing
 

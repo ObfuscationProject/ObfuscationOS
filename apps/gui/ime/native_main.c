@@ -141,7 +141,6 @@ static void schedule_write(struct ime_service* service, const char* path, struct
     }
 }
 
-#if TI_ENABLED
 static int drain(struct ime_service* service)
 {
     for (;;)
@@ -165,11 +164,9 @@ static int drain(struct ime_service* service)
         }
     }
 }
-#endif
 
 static int serve(struct ime_service* service, int listener, const char* path)
 {
-#if TI_ENABLED
     static struct ime_stream streams[STREAMS];
     int64_t admitted[STREAMS] = {0};
     struct pollfd fds[STREAMS + 2];
@@ -266,13 +263,6 @@ static int serve(struct ime_service* service, int listener, const char* path)
         }
     }
     return 0;
-#else
-    (void)service;
-    (void)listener;
-    (void)path;
-    (void)schedule_write;
-    return 1;
-#endif
 }
 
 int main(int argc, char** argv)
@@ -319,7 +309,7 @@ int main(int argc, char** argv)
     {
         close(listener);
     }
-#if TI_ENABLED && !defined(OK_IME_HEADLESS)
+#ifndef OK_IME_HEADLESS
     ti_popup_close(&service.popup, service.windows);
     gui_fontset_close(service.popup.fonts);
 #endif

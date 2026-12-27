@@ -1,7 +1,7 @@
 /* Candidate pages belong to the engine. A window number identifies the choices. */
 #include "textinput_popup.h"
 
-#if TI_ENABLED && !defined(OK_IME_HEADLESS)
+#ifndef OK_IME_HEADLESS
 #include <ok/uapi/input.h>
 #include "native.h"
 

@@ -17,7 +17,6 @@ struct gui_text_input
     const gui_text_recipient* recipient;
     int windows, socket, focused;
     uint32_t window;
-#if TI_ENABLED
     pid_t peer;
     const void* owner;
     unsigned local;
@@ -28,7 +27,6 @@ struct gui_text_input
     size_t used;
     uint32_t pending, dispatch, pressed[768];
     int rejected, composing;
-#endif
 };
 
 struct gui_text_input* gui_text_input_new(
@@ -37,10 +35,6 @@ struct gui_text_input* gui_text_input_new(
     void* user
 )
 {
-    if (!TI_ENABLED)
-    {
-        return NULL;
-    }
     struct gui_text_input* input = calloc(1, sizeof(*input));
     if (input)
     {
@@ -72,7 +66,6 @@ int gui_text_input_fd(const struct gui_text_input* input)
     return input->socket;
 }
 
-#if TI_ENABLED
 static const void* target(struct gui_text_input* input)
 {
     gui_ui* ui = input->ui;
@@ -335,38 +328,28 @@ static int receive(struct gui_text_input* input)
     input->pending = r->tag.serial;
     return 1;
 }
-#endif
 
 int gui_text_input_can_repeat(struct gui_text_input* input)
 {
-#if TI_ENABLED
     if (input && input->tag.field)
     {
         return !input->pending && !input->dispatch && !input->used && !input->composing && same(input)
                && current(input);
     }
-#else
-    (void)input;
-#endif
     return 1;
 }
 
 void gui_text_input_repeated(struct gui_text_input* input)
 {
-#if TI_ENABLED
     if (input && input->tag.field && !send_packet(input, TI_REFRESH, 0))
     {
         disconnect(input);
         input->retry = ti_now() + 1000;
     }
-#else
-    (void)input;
-#endif
 }
 
 int gui_text_input_timeout(struct gui_text_input* input)
 {
-#if TI_ENABLED
     if (input && input->socket < 0 && !input->tag.field && target(input))
     {
         int64_t now = ti_now();
@@ -375,15 +358,11 @@ int gui_text_input_timeout(struct gui_text_input* input)
             return input->retry > now ? (int)(input->retry - now) : 0;
         }
     }
-#else
-    (void)input;
-#endif
     return -1;
 }
 
 void gui_text_input_sync(struct gui_text_input* input)
 {
-#if TI_ENABLED
     const void* owner = target(input);
     if (input->owner && !same(input))
     {
@@ -418,23 +397,15 @@ void gui_text_input_sync(struct gui_text_input* input)
     {
         retire(input);
     }
-#else
-    (void)input;
-#endif
 }
 
 void gui_text_input_finish(struct gui_text_input* input)
 {
-#if TI_ENABLED
     retire(input);
-#else
-    (void)input;
-#endif
 }
 
 int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
 {
-#if TI_ENABLED
     if (event->type == OK_WINDOW_EVENT_TEXT_FIELD || event->type == OK_WINDOW_EVENT_SYNC_LOST
         || event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
     {
@@ -549,16 +520,10 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
         input->pressed[code] = event->serial;
     }
     return consumed;
-#else
-    (void)input;
-    (void)event;
-    return 0;
-#endif
 }
 
 void gui_text_input_dispatched(struct gui_text_input* input)
 {
-#if TI_ENABLED
     if (!input->tag.field)
     {
         return;
@@ -582,9 +547,6 @@ void gui_text_input_dispatched(struct gui_text_input* input)
             retire(input);
         }
     }
-#else
-    (void)input;
-#endif
 }
 
 void gui_text_input_free(struct gui_text_input* input)

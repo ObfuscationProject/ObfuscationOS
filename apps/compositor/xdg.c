@@ -1125,11 +1125,7 @@ static void decoration_set_mode(struct wl_client* client, struct wl_resource* re
         wl_resource_post_error(resource, ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "unknown decoration mode");
         return;
     }
-#if defined(OK_WAYLAND_BRIDGE) && !defined(OK_WINDOW_CREATE_UNDECORATED)
-    int ssd = 1;
-#else
     int ssd = mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
-#endif
 #ifdef OK_WAYLAND_BRIDGE
     if (xdg->native.window)
     {

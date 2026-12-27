@@ -159,9 +159,5 @@ int main(void)
 #endif
     assert(!chmod(getenv("XDG_RUNTIME_DIR"), 0755));
     assert(ti_socket(1) < 0);
-#if !TI_ENABLED
-    assert(ti_engine_open() == -1 && errno == ENOTSUP);
-    assert(!ti_begin(1, 1) && !ti_current(1, 1, 1, getpid()));
-#endif
     puts("native IME protocol passed");
 }

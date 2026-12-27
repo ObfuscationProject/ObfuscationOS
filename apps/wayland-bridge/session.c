@@ -43,8 +43,12 @@ uint32_t bridge_number(const char* value)
 
 static int program(uint32_t desktop)
 {
-    struct ok_window_connect request =
-        {.size = sizeof(request), .version = GUI_NATIVE_VERSION, .role = OK_WINDOW_ROLE_PROGRAM, .desktop = desktop};
+    struct ok_window_connect request = {
+        .size = sizeof(request),
+        .version = OK_WINDOW_UAPI_VERSION,
+        .role = OK_WINDOW_ROLE_PROGRAM,
+        .desktop = desktop
+    };
     int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (fd >= 0 && ioctl(fd, OK_WINDOW_IOC_CONNECT, &request))
     {
@@ -97,7 +101,6 @@ static int accept_peer(int fd, uint32_t mask, void* data)
 
 static int output(struct bridge* bridge, int fd)
 {
-#ifdef OK_WINDOW_IOC_GET_OUTPUT
     struct ok_window_output info = {.size = sizeof(info)};
     int result;
     do
@@ -109,7 +112,6 @@ static int output(struct bridge* bridge, int fd)
         return -1;
     }
     comp_output_resize(&bridge->globals, info.width, info.height);
-#endif
     return 0;
 }
 
@@ -121,7 +123,7 @@ int bridge_monitor(int fd, uint32_t mask, void* data)
         bridge->globals.quit = 1;
         return 0;
     }
-    gui_native_wire event;
+    struct ok_window_event event;
     ssize_t n = read(fd, &event, sizeof(event));
     if (n < 0 && (errno == EINTR || errno == EAGAIN))
     {
@@ -131,12 +133,10 @@ int bridge_monitor(int fd, uint32_t mask, void* data)
     {
         bridge->globals.quit = 1;
     }
-#ifdef OK_WINDOW_IOC_GET_OUTPUT
     else if (event.type == OK_WINDOW_EVENT_OUTPUT_CHANGED && output(bridge, fd))
     {
         bridge->globals.quit = 1;
     }
-#endif
     return 0;
 }
 

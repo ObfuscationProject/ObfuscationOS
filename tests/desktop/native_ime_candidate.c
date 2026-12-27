@@ -25,7 +25,6 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(args, op);
     switch (op)
     {
-#ifdef OK_WINDOW_IOC_GET_BUDGET
         case OK_WINDOW_IOC_GET_BUDGET:
         {
             struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
@@ -33,7 +32,6 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             b->max_pixels = 65536;
             break;
         }
-#endif
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* c = va_arg(args, struct ok_window_create*);

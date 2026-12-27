@@ -42,7 +42,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     int result = 0;
     if (op == OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD)
     {
-        struct ok_window_input_method* r = va_arg(args, struct ok_window_input_method*);
+        struct ok_window_designate* r = va_arg(args, struct ok_window_designate*);
         assert(r->desktop == 42 && r->size == sizeof(*r));
         if (!r->pid)
         {
@@ -60,12 +60,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     else if (op == OK_WINDOW_IOC_CONNECT)
     {
         struct ok_window_connect* r = va_arg(args, struct ok_window_connect*);
-        assert(r->role == OK_WINDOW_ROLE_INPUT_METHOD && r->desktop == 42 && r->version == 2);
+        assert(r->role == OK_WINDOW_ROLE_INPUT_METHOD && r->desktop == 42 && r->version == 3);
     }
     else if (op == OK_WINDOW_IOC_GET_DESKTOPS)
     {
         struct ok_window_desktops* list = va_arg(args, struct ok_window_desktops*);
-        assert(list->size == 296);
+        assert(list->size == 368);
         list->count = 2;
         list->entries[0].desktop = 41;
         list->entries[1] =

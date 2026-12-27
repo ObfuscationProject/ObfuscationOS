@@ -155,11 +155,9 @@ uint64_t ti_begin(int fd, uint32_t window)
     assert(binding);
     binding = 0;
     seat->field = ++seat->next;
-#if TI_ENABLED
     ti_event active =
         {.size = sizeof(active), .type = OK_WINDOW_EVENT_TEXT_FIELD, .window = window, .field = seat->field};
     put(control[1], &active, sizeof(active));
-#endif
     return seat->field;
 }
 
@@ -183,7 +181,6 @@ int ti_current(int fd, uint32_t window, uint64_t field, pid_t peer)
                           : self == seat->focus && fd == windows && peer == seat->app[ENGINE].pid;
 }
 
-#if TI_ENABLED
 int ti_update(int fd, uint32_t window, uint64_t field, struct ok_window_rectangle caret)
 {
     return caret.height && ti_current(fd, window, field, seat->app[ENGINE].pid);
@@ -208,7 +205,6 @@ int ti_return(int fd, uint64_t field, uint32_t number, uint32_t action)
     }
     return 1;
 }
-#endif
 
 int __wrap_ti_socket(int listening)
 {
@@ -292,7 +288,6 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     struct client* c = &seat->app[self];
     switch (op)
     {
-#ifdef OK_WINDOW_IOC_GET_BUDGET
         case OK_WINDOW_IOC_GET_BUDGET:
         {
             struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
@@ -300,21 +295,17 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             b->max_pixels = 800000;
             break;
         }
-#endif
         case OK_WINDOW_IOC_CONNECT:
         {
             struct ok_window_connect* r = va_arg(args, struct ok_window_connect*);
             unsigned role = OK_WINDOW_ROLE_PROGRAM;
-#ifdef OK_WINDOW_ROLE_SHELL
             if (self == DESKTOP || self == GREETER)
             {
                 role = OK_WINDOW_ROLE_SHELL;
             }
-#endif
-            assert(r->version == TI_WINDOW_VERSION && r->role == role && r->desktop == 7);
+            assert(r->version == OK_WINDOW_UAPI_VERSION && r->role == role && r->desktop == 7);
             break;
         }
-#ifdef OK_WINDOW_ROLE_SHELL
         case OK_WINDOW_IOC_GET_OUTPUT:
         {
             struct ok_window_output* o = va_arg(args, struct ok_window_output*);
@@ -345,18 +336,14 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             put(c->events[1], &e, sizeof(e));
             break;
         }
-#endif
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* r = va_arg(args, struct ok_window_create*);
             r->window = ++next_window;
-#ifdef OK_WINDOW_ROLE_SHELL
             if (r->kind == OK_WINDOW_KIND_LAYER)
             {
                 break;
             }
-#endif
-#if TI_ENABLED
             if (self == ENGINE)
             {
                 assert(r->kind == OK_WINDOW_KIND_CANDIDATE && r->field && !r->parent);
@@ -383,9 +370,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
                 };
                 put(control[1], &configure, sizeof(configure));
             }
-            else
-#endif
-                if (r->kind == OK_WINDOW_KIND_TOPLEVEL)
+            else if (r->kind == OK_WINDOW_KIND_TOPLEVEL)
             {
                 assert(!c->root);
                 c->root = r->window;
@@ -729,20 +714,15 @@ static void deliver(enum app id, ti_event e, int closing)
     {
         assert(id == seat->focus);
         e.values[1] = 0;
-#if TI_ENABLED
         e.field = 0;
         e.values[2] = 0;
-#endif
         batch[count++] = e;
     }
     if (id == BRIDGE)
     {
         for (int i = 0; i < count; ++i)
         {
-            struct ok_window_event base;
-            memcpy(&base, &batch[i], sizeof(base));
-            base.size = sizeof(base);
-            wayland_event(&base);
+            wayland_event(&batch[i]);
         }
         return;
     }
@@ -761,13 +741,11 @@ static void deliver(enum app id, ti_event e, int closing)
 static void focus(enum app id)
 {
     enum app old = seat->focus;
-#if TI_ENABLED
     if (seat->field && seat->online)
     {
         ti_event reset = event(OK_WINDOW_EVENT_TEXT_FIELD, 0, 0);
         put(control[1], &reset, sizeof(reset));
     }
-#endif
     seat->field = 0;
     seat->focus = id;
     if (old)
@@ -786,7 +764,6 @@ static void key(int code, unsigned modifiers)
     ti_event e = event(OK_WINDOW_EVENT_KEY, code, 1);
     e.modifiers = modifiers;
     e.serial = ++serial;
-#if TI_ENABLED
     if (seat->field && code != 15)
     {
         e.window = seat->app[seat->focus].root;
@@ -802,7 +779,6 @@ static void key(int code, unsigned modifiers)
             e.values[0] = e.values[1] = 0;
         }
     }
-#endif
     deliver(seat->focus, e, 0);
     if (code == 15)
     {
@@ -835,10 +811,7 @@ int main(int argc, char** argv)
     fonts = argv[1];
     seat = mmap(NULL, sizeof(*seat), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
     assert(seat != MAP_FAILED);
-    if (TI_ENABLED)
-    {
-        engine(argv[2]);
-    }
+    engine(argv[2]);
     start(DESKTOP, session_wldesktop, "--entries", "entries");
     start(GREETER, session_wlgreeter, NULL, NULL);
     start(EDITOR, session_wledit, "document", NULL);
@@ -856,25 +829,19 @@ int main(int argc, char** argv)
     struct client* gr = &seat->app[GREETER];
     struct client* files = &seat->app[FILES];
     focus(EDITOR);
-    if (TI_ENABLED)
-    {
-        seat->paste = 1;
-        key(47, OK_WINDOW_MODIFIER_CONTROL);
-        assert(!seat->paste && !strcmp(ed->text, "p"));
-        key(44, OK_WINDOW_MODIFIER_CONTROL);
-        assert(!ed->text[0]);
-        key(57, OK_WINDOW_MODIFIER_CONTROL);
-    }
+    seat->paste = 1;
+    key(47, OK_WINDOW_MODIFIER_CONTROL);
+    assert(!seat->paste && !strcmp(ed->text, "p"));
+    key(44, OK_WINDOW_MODIFIER_CONTROL);
+    assert(!ed->text[0]);
+    key(57, OK_WINDOW_MODIFIER_CONTROL);
     ni();
-    if (TI_ENABLED)
-    {
-        assert(!ed->text[0] && ed->preedit[0]);
-        key(57, 0);
-        assert(!strcmp(ed->text, "你") && !ed->preedit[0]);
-        key(49, 0);
-    }
+    assert(!ed->text[0] && ed->preedit[0]);
+    key(57, 0);
+    assert(!strcmp(ed->text, "你") && !ed->preedit[0]);
+    key(49, 0);
     focus(BRIDGE);
-    assert(!strcmp(ed->text, TI_ENABLED ? "你" : "ni") && !ed->preedit[0]);
+    assert(!strcmp(ed->text, "你") && !ed->preedit[0]);
     key(57, 0);
     bridge_frame(2);
 
@@ -887,7 +854,7 @@ int main(int argc, char** argv)
     assert(files->active);
     ni();
     key(57, 0);
-    assert(!strcmp(files->text, TI_ENABLED ? "你" : "ni "));
+    assert(!strcmp(files->text, "你"));
     focus(GREETER);
     assert(gr->active);
     key(49, 0);
@@ -907,7 +874,6 @@ int main(int argc, char** argv)
     assert(!seat->app[SETTINGS].active && seat->next == before);
 
     focus(EDITOR);
-#if TI_ENABLED
     key(49, 0);
     assert(ed->preedit[0] && seat->field);
     pid_t pid = seat->app[ENGINE].pid;
@@ -926,12 +892,10 @@ int main(int argc, char** argv)
     deliver(EDITOR, reset, 0);
     assert(!strcmp(ed->text, "你i") && !ed->preedit[0]);
     assert(!kill(pid, SIGCONT));
-#endif
     focus(BRIDGE);
     key(57, 0);
     bridge_frame(3);
     focus(FILES);
-#if TI_ENABLED
     ni();
     seat->online = 0;
     seat->field = 0;
@@ -940,9 +904,8 @@ int main(int argc, char** argv)
     joined(pid, 0);
     deliver(FILES, reset, 0);
     assert(!strcmp(files->text, "你") && !files->preedit[0]);
-#endif
     key(30, 0);
-    assert(!strcmp(files->text, TI_ENABLED ? "你a" : "ni a"));
+    assert(!strcmp(files->text, "你a"));
     focus(BRIDGE);
     key(1, 0);
     wayland_finish();
@@ -950,7 +913,7 @@ int main(int argc, char** argv)
     seat->focus = NONE;
     focus(EDITOR);
     deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
-    assert(ed->root && !strcmp(ed->text, TI_ENABLED ? "你i" : "ni"));
+    assert(ed->root && !strcmp(ed->text, "你i"));
     deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
     assert(ed->root);
     for (enum app id = DESKTOP; id < BRIDGE; ++id)
@@ -982,8 +945,5 @@ int main(int argc, char** argv)
             deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
         }
     }
-    puts(
-        TI_ENABLED ? "PASS native session with pinyin, Wayland, recovery and close"
-                   : "PASS direct native session with Wayland and close"
-    );
+    puts("PASS native session with pinyin, Wayland, recovery and close");
 }

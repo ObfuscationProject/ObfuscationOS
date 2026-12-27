@@ -51,7 +51,6 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(ap, op);
     switch (op)
     {
-#ifdef OK_WINDOW_IOC_GET_OUTPUT
         case OK_WINDOW_IOC_GET_OUTPUT:
         {
             struct ok_window_output* o = va_arg(ap, struct ok_window_output*);
@@ -59,12 +58,9 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             o->height = 612;
             break;
         }
-#endif
-#ifdef OK_WINDOW_IOC_SET_TEXT_FIELD
         case OK_WINDOW_IOC_SET_TEXT_FIELD:
         case OK_WINDOW_IOC_RETURN_KEY:
             assert(0 && "bridge must stay direct");
-#endif
         case OK_WINDOW_IOC_GET_CLIPBOARD:
         {
             struct ok_window_clipboard* get = va_arg(ap, struct ok_window_clipboard*);
@@ -91,7 +87,6 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             set->item = ++item_id;
             break;
         }
-#ifdef OK_WINDOW_IOC_GET_BUDGET
         case OK_WINDOW_IOC_GET_BUDGET:
         {
             struct ok_window_budget* b = va_arg(ap, struct ok_window_budget*);
@@ -99,7 +94,6 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             b->max_pixels = 1022 * 1024;
             break;
         }
-#endif
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* c = va_arg(ap, struct ok_window_create*);
@@ -185,7 +179,6 @@ static struct xdg_toplevel* top;
 static struct xdg_surface* xdg;
 static unsigned config, frames, released, closed, dismissed;
 
-#ifdef OK_WINDOW_IOC_GET_OUTPUT
 static int modes;
 static struct wl_output* output;
 
@@ -217,7 +210,7 @@ static void scale(void* data, struct wl_output* out, int factor)
 static void output_done(void* data, struct wl_output* out)
 {
 }
-#endif
+
 static void global(void* data, struct wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
 {
 #define BIND(var, kind)                                                                                                \
@@ -231,7 +224,6 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
     BIND(wm, xdg_wm_base)
     BIND(decorations, zxdg_decoration_manager_v1)
     BIND(seat, wl_seat)
-#ifdef OK_WINDOW_IOC_GET_OUTPUT
     if (!strcmp(interface, wl_output_interface.name))
     {
         static const struct wl_output_listener events =
@@ -239,7 +231,6 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
         output = wl_registry_bind(registry, name, &wl_output_interface, version);
         wl_output_add_listener(output, &events, NULL);
     }
-#endif
     BIND(manager, wl_data_device_manager)
     BIND(text, zwp_text_input_manager_v3)
 #undef BIND
@@ -312,11 +303,7 @@ static void size_top(void* data, struct xdg_toplevel* object, int width, int hei
 
 static void size_popup(void* data, struct xdg_popup* object, int x, int y, int width, int height)
 {
-#ifdef OK_WINDOW_CREATE_GRABBED
     assert(x == 3 && y == 4);
-#else
-    assert(x == 2 && y == 5);
-#endif
     assert(width == 7 && height == 6);
 }
 static const struct xdg_surface_listener xdg_listener = {.configure = configure};
@@ -416,11 +403,7 @@ static void commit(struct wl_surface* surface, struct wl_buffer* buffer, int x, 
 
 static void decoration_mode(void* data, struct zxdg_toplevel_decoration_v1* object, uint32_t mode)
 {
-#ifdef OK_WINDOW_CREATE_UNDECORATED
     assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
-#else
-    assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
-#endif
 }
 
 static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
@@ -441,9 +424,7 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     frame(root);
     commit(root, buffer, 0, 0);
     exchange();
-#ifdef OK_WINDOW_CREATE_UNDECORATED
     assert(created.flags == OK_WINDOW_CREATE_UNDECORATED);
-#endif
     assert(windows == 1 && created.width == 6 && created.height == 5 && presents == 1 && !present.serial);
     assert(
         !strcmp(attributes.title, "one") && !strcmp(attributes.application, "app") && attributes.minimum_height == 3
@@ -1075,7 +1056,6 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 0, -1, 2);
     exchange();
     assert(buttons == before + 3 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
-#ifdef OK_WINDOW_RELEASE_CANCELLED
     event(OK_WINDOW_EVENT_BUTTON, 1, 88, 272, 1, 2, 2);
     bridge_event(
         peer,
@@ -1090,7 +1070,6 @@ static void input_test(struct wl_buffer* buffer)
     );
     exchange();
     assert(buttons == before + 4 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
-#endif
     wl_pointer_release(pointer);
     wl_keyboard_release(keyboard);
     zwp_text_input_v3_destroy(input);
@@ -1347,12 +1326,10 @@ static void admission(void)
     picture_damage(picture, (gui_rect){0, 0, 1, 1});
     bridge_dispatch(&bridge, 0);
     event(OK_WINDOW_EVENT_BUFFER_RELEASED, picture->native.window, 0, old, 0, 0, 0);
-#ifdef OK_WINDOW_IOC_GET_BUDGET
     assert(bridge.max_pixels == 1022 * 1024);
     bridge.max_pixels = 400000;
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
     bridge.max_pixels = 1022 * 1024;
-#endif
     assert(bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 1024}));
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 990}));
@@ -1445,7 +1422,7 @@ static void end_desktop(void)
     display = fill(2, 0);
     int fds[2];
     assert(!pipe2(fds, O_CLOEXEC | O_NONBLOCK));
-    gui_native_wire end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
+    struct ok_window_event end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
     assert(write(fds[1], &end, sizeof(end)) == sizeof(end));
     bridge_read(fds[0], WL_EVENT_READABLE, peer);
     assert(bridge.globals.quit);
@@ -1469,11 +1446,10 @@ int main(int argc, char** argv)
     wl_registry_add_listener(registry, &registry_listener, NULL);
     exchange();
     assert(compositor && wm && subs && seat && shm && text);
-#ifdef OK_WINDOW_IOC_GET_OUTPUT
     assert(output && !modes);
     int channel[2];
     assert(!pipe(channel));
-    gui_native_wire changed = {.size = sizeof(changed), .type = OK_WINDOW_EVENT_OUTPUT_CHANGED};
+    struct ok_window_event changed = {.size = sizeof(changed), .type = OK_WINDOW_EVENT_OUTPUT_CHANGED};
     assert(write(channel[1], &changed, sizeof(changed)) == sizeof(changed));
     bridge_monitor(channel[0], WL_EVENT_READABLE, &bridge);
     exchange();
@@ -1481,7 +1457,6 @@ int main(int argc, char** argv)
     wl_output_release(output);
     close(channel[0]);
     close(channel[1]);
-#endif
     int fd = memfd_create("shm", MFD_CLOEXEC);
     assert(fd >= 0 && !ftruncate(fd, 4096));
     uint32_t* memory = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -1532,16 +1507,9 @@ int main(int argc, char** argv)
     wl_buffer_destroy(wider);
     xdg_toplevel_set_minimized(top);
     exchange();
-#ifdef OK_WINDOW_ROLE_SHELL
     assert(mapped->xdg->minimized && (attributes.state & OK_WINDOW_STATE_MINIMIZED));
-#else
-    assert(!mapped->xdg->minimized && !(attributes.state & OK_WINDOW_STATE_MINIMIZED));
-#endif
     event(OK_WINDOW_EVENT_CONFIGURE, 1, 31, 8, 8, OK_WINDOW_STATE_MINIMIZED, 0);
     exchange();
-#ifndef OK_WINDOW_ROLE_SHELL
-    assert(!mapped->xdg->minimized && !(attributes.state & OK_WINDOW_STATE_MINIMIZED));
-#endif
     event(OK_WINDOW_EVENT_CONFIGURE, 1, 32, 8, 8, 0, 0);
     exchange();
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
@@ -1557,15 +1525,12 @@ int main(int argc, char** argv)
     xdg_surface_add_listener(role, &xdg_listener, NULL);
     struct xdg_popup* pending = xdg_surface_get_popup(role, xdg, pos);
     xdg_popup_add_listener(pending, &popup_listener, NULL);
-#ifdef OK_WINDOW_CREATE_GRABBED
     peer->press = 919;
     peer->serial = 81;
     xdg_popup_grab(pending, seat, 81);
-#endif
     wl_surface_commit(child);
     exchange();
     assert(bridge.windows == 2);
-#ifdef OK_WINDOW_CREATE_GRABBED
     assert(created.flags == OK_WINDOW_CREATE_GRABBED && created.serial == 919);
     event(OK_WINDOW_EVENT_CONFIGURE, created.window, 17, 7, 6, 3, 4);
     exchange();
@@ -1587,7 +1552,6 @@ int main(int argc, char** argv)
         !peer->grab && peer->server.seat.keyboard_focus == mapped && !peer->press
         && !peer->server.seat.keys_sent[28 / 8]
     );
-#endif
     event(OK_WINDOW_EVENT_CONFIGURE, 1, 313, 10, 10, 0, 0);
     exchange();
     unsigned crossing = config;

@@ -22,13 +22,8 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
         .width = rect.width,
         .height = rect.height
     };
-#ifdef OK_WINDOW_CREATE_GRABBED
-    if (!parent->basic_events)
-    {
-        create.flags = OK_WINDOW_CREATE_GRABBED;
-        create.serial = parent->press;
-    }
-#endif
+    create.flags = OK_WINDOW_CREATE_GRABBED;
+    create.serial = parent->press;
     /* The opening press can expire between reservation and publication. */
     int result;
     do
@@ -139,8 +134,7 @@ void native_menu(gui_window* window)
     }
     gui_widget* menu = &ui->widgets[ui->menu_open];
     gui_rect area = {menu->x, menu->y, menu->width + OK_THEME_SHADOW_BUTTON, menu->height + OK_THEME_SHADOW_BUTTON};
-#ifdef OK_WINDOW_IOC_REPOSITION
-    if (!window->basic_events && window->menu && !window->menu->positioning && !window->menu->dismiss_pending)
+    if (window->menu && !window->menu->positioning && !window->menu->dismiss_pending)
     {
         gui_window* popup = window->menu;
         gui_rect old = popup->requested;
@@ -171,7 +165,6 @@ void native_menu(gui_window* window)
             }
         }
     }
-#endif
     if (!window->menu)
     {
         const gui_window_handlers handlers = {.draw = draw_menu, .pointer_button = menu_button};

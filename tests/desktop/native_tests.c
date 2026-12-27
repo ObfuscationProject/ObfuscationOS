@@ -37,6 +37,7 @@ enum test
 {
     SESSION,
     DENIED,
+    WRONG_VERSION,
     BAD_SIZE,
     MAP_FAILED_TEST,
     BAD_PITCH,
@@ -123,11 +124,7 @@ ssize_t __wrap_read(int fd, void* out, size_t size)
         return fail(EAGAIN);
     }
     /* A backlog can span reads even when there is room for more. */
-    size_t bytes = model.test == DIRECT_INPUT ? sizeof(struct ok_window_event) : sizeof(ti_event);
-    if (model.test == DIRECT_INPUT)
-    {
-        model.queue[model.head].size = bytes;
-    }
+    size_t bytes = sizeof(ti_event);
     memcpy(out, &model.queue[model.head++], bytes);
     return bytes;
 }
@@ -222,34 +219,24 @@ static int request(unsigned long command, void* argument)
 {
     switch (command)
     {
-#ifdef OK_WINDOW_IOC_GET_BUDGET
         case OK_WINDOW_IOC_GET_BUDGET:
         {
             struct ok_window_budget* b = argument;
-            CHECK(model.test != DIRECT_INPUT && b->size == sizeof(*b));
+            CHECK(b->size == sizeof(*b));
             b->max_pixels = model.queries++ ? 400000 : 700000;
             return 0;
         }
-#endif
         case OK_WINDOW_IOC_CONNECT:
         {
             struct ok_window_connect* r = argument;
             struct ok_window_connect wanted = {
                 .size = sizeof(wanted),
-                .version = TI_WINDOW_VERSION,
+                .version = OK_WINDOW_UAPI_VERSION,
                 .role = OK_WINDOW_ROLE_PROGRAM,
                 .desktop = 4294967295u
             };
-            if (model.test == DIRECT_INPUT && TI_ENABLED)
-            {
-                if (r->version == TI_WINDOW_VERSION)
-                {
-                    return fail(EINVAL);
-                }
-                wanted.version = OK_WINDOW_UAPI_VERSION;
-            }
             CHECK(!memcmp(r, &wanted, sizeof(wanted)) && !model.connected++);
-            return model.test == DENIED ? fail(EPERM) : 0;
+            return model.test == DENIED ? fail(EPERM) : model.test == WRONG_VERSION ? fail(EOPNOTSUPP) : 0;
         }
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
@@ -314,7 +301,7 @@ static int request(unsigned long command, void* argument)
         {
             struct ok_window_buffer* r = argument;
             CHECK(model.allocated < 3 && model.created && r->window == WINDOW && r->size == sizeof(*r));
-            CHECK(!r->source && r->format == OK_WINDOW_FORMAT_XRGB8888);
+            CHECK(!r->flags && r->format == OK_WINDOW_FORMAT_XRGB8888);
             if (model.test == RECYCLE && model.allocated == 2)
             {
                 ++model.failures;
@@ -322,20 +309,13 @@ static int request(unsigned long command, void* argument)
             }
             if (model.test == PRESSURE && r->width != 80)
             {
-                if (TI_ENABLED)
+                unsigned pixels = r->width * r->height;
+                if (model.queries == 1)
                 {
-                    unsigned pixels = r->width * r->height;
-                    if (model.queries == 1)
-                    {
-                        CHECK(pixels <= 700000 && pixels > 600000);
-                        return fail(EOVERFLOW);
-                    }
-                    CHECK(model.queries == 2 && pixels <= 400000 && pixels > 300000);
+                    CHECK(pixels <= 700000 && pixels > 600000);
+                    return fail(EOVERFLOW);
                 }
-                else
-                {
-                    CHECK(r->width == 1024 && r->height == 768);
-                }
+                CHECK(model.queries == 2 && pixels <= 400000 && pixels > 300000);
                 CHECK(model.allocated == 1 && picture(71)->busy && picture(71)->digest == digest(picture(71)));
                 return fail(++model.failures % 2 ? ENOSPC : ENOMEM);
             }
@@ -612,7 +592,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
                 send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
                 break;
             case 1:
-                CHECK(model.draws == 1 && timeout == -1 && model.restores == !TI_ENABLED);
+                CHECK(model.draws == 1 && timeout == -1 && !model.restores);
                 send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, state, 0)->serial = 19;
                 break;
             case 2:
@@ -675,10 +655,8 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
             model.serial = 33;
             key_event(30, 1, 33, OK_WINDOW_MODIFIER_SHIFT);
-#if TI_ENABLED
             send_event(OK_WINDOW_EVENT_REPEAT_STOP, 0, 0, 0, 0)->serial = 32;
             key_event(30, 0, 32, 0); /* This release belongs to an older press. */
-#endif
             key_event(42, 0, 32, OK_WINDOW_MODIFIER_SHIFT);
             return 3;
         case 1:
@@ -701,18 +679,14 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             CHECK(model.repeats == 1 && timeout == 40);
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             model.clock += 50;
-#if TI_ENABLED
             send_event(OK_WINDOW_EVENT_REPEAT_STOP, 0, 0, 0, 0)->serial = 33;
             model.step = 100;
             break;
         case 100:
             CHECK(timeout == -1 && model.repeats == 1 && !model.releases);
             model.step = 5;
-#endif
             key_event(30, 0, 33, 0); /* Last keyboard unplugged after repeat was due. */
-#ifdef OK_WINDOW_RELEASE_CANCELLED
             model.queue[model.tail - 1].flags = OK_WINDOW_RELEASE_CANCELLED;
-#endif
             break;
         case 5:
             CHECK(model.frames == 1 && model.presents == 2 && model.repeats == 1 && timeout == -1);
@@ -738,12 +712,8 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_BUTTON, LEFT, 0, 25, 18)->serial = 39;
             model.serial = 40;
             button_event(1, 40);
-#ifdef OK_WINDOW_RELEASE_CANCELLED
             button_event(0, 40);
             model.queue[model.tail - 1].flags = OK_WINDOW_RELEASE_CANCELLED;
-#else
-            send_event(OK_WINDOW_EVENT_BUTTON, LEFT, 0, -3, 12)->serial = 40;
-#endif
             send_event(OK_WINDOW_EVENT_WHEEL, 3, 0, 10, 17);
             break;
         case 9:
@@ -1063,10 +1033,14 @@ int main(void)
         int closes = test == DEFAULT_CLOSE || test == RESUME || test == RESUME_MAXIMIZED || test == MAP_FAILED_TEST
                      || test == PRESSURE || test == DAMAGE || test == RECYCLE;
         handlers.close = closes ? NULL : close_request;
-        handlers.text_state = test == DIRECT_INPUT || test == SESSION ? text_state : NULL;
-        handlers.text_edit = test == DIRECT_INPUT || test == SESSION ? text_edit : NULL;
+        handlers.text_state = test == SESSION ? text_state : NULL;
+        handlers.text_edit = test == SESSION ? text_edit : NULL;
         model.window = open_window();
-        if (test == DENIED || test == BAD_SIZE || test == NO_WINDOW)
+        if (test == WRONG_VERSION)
+        {
+            CHECK(!model.window && errno == EOPNOTSUPP && model.connected == 1 && model.closed);
+        }
+        else if (test == DENIED || test == BAD_SIZE || test == NO_WINDOW)
         {
             CHECK(!model.window && errno == (test == DENIED ? EPERM : test == NO_WINDOW ? ENOSPC : EPROTO));
         }
@@ -1078,15 +1052,13 @@ int main(void)
                 gui_window child = {.parent = model.window, .requested = {7, 9, 30, 40}};
                 child.client.window = WINDOW + 1;
                 model.window->popups = &child;
-                int extended = TI_ENABLED && test != DIRECT_INPUT;
-                ti_event* cfg = send_event(OK_WINDOW_EVENT_CONFIGURE, 27, 38, extended ? 603 : 0, extended ? -4 : 0);
+                ti_event* cfg = send_event(OK_WINDOW_EVENT_CONFIGURE, 27, 38, 603, -4);
                 cfg->window = child.client.window;
                 cfg->serial = 21;
                 CHECK(native_read_events(model.window) > 0);
-                CHECK(child.popup_x == (extended ? 603 : 7) && child.popup_y == (extended ? -4 : 9));
+                CHECK(child.popup_x == 603 && child.popup_y == -4);
                 CHECK(child.client.serial == 21 && child.client.width == 27 && child.state == 0 && !model.restores);
                 model.window->popups = NULL;
-                if (extended)
                 {
                     int width = 4096, height = 240;
                     gui_window fixed = {.max_pixels = 700000, .minimum_width = 400, .minimum_height = 240};

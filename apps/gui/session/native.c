@@ -12,7 +12,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(OK_WINDOW_IOC_RETIRE_SHELL) && defined(OK_WINDOW_UAPI_VERSION_2)
 struct session
 {
     int manager;
@@ -60,7 +59,7 @@ static int observe(struct session* s, struct ok_window_desktop_info* info)
 
 static int designate(struct session* s, pid_t pid)
 {
-    struct ok_window_input_method r = {.size = sizeof(r), .desktop = s->desktop, .pid = (uint32_t)pid};
+    struct ok_window_designate r = {.size = sizeof(r), .desktop = s->desktop, .pid = (uint32_t)pid};
     return request(s->manager, OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &r);
 }
 
@@ -216,7 +215,7 @@ static int supervise_shell(struct session* s, const struct ok_window_desktop_inf
 /* A notification invalidates the snapshot. Always query again after draining. */
 static int changes(int fd)
 {
-    struct ok_window_event_v2 batch[16];
+    struct ok_window_event batch[16];
     for (;;)
     {
         ssize_t n = read(fd, batch, sizeof(batch));
@@ -346,7 +345,7 @@ int main(int argc, char** argv)
     signal(SIGCHLD, SIG_DFL);
     s.manager = open("/dev/windows", O_RDWR | O_NONBLOCK | O_CLOEXEC);
     struct ok_window_connect connect =
-        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION_2, .role = OK_WINDOW_ROLE_MANAGER};
+        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = OK_WINDOW_ROLE_MANAGER};
     if (s.manager < 0 || request(s.manager, OK_WINDOW_IOC_CONNECT, &connect))
     {
         return 1;
@@ -382,10 +381,3 @@ int main(int argc, char** argv)
     close(s.manager);
     return result;
 }
-#else
-int main(void)
-{
-    fprintf(stderr, "native session management unavailable on this SDK\n");
-    return 1;
-}
-#endif

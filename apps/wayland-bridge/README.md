@@ -77,7 +77,7 @@ descriptors become readable in the opposite order. Only the keymap and
 display are common. The bridge never takes a seat lease.
 
 For a toplevel the initial empty commit gets an xdg configure. A popup
-waits for the service to constrain its extent and, on the extended stream,
+waits for the service to constrain its extent and
 resolve its parent-relative coordinates. It gets one xdg-shell v1 offer.
 A later incompatible placement dismisses it. The opening Wayland serial
 maps to the native press on a grabbed popup. An unavailable or invalid
@@ -85,7 +85,7 @@ grab gets popup_done. A grab takes keyboard focus on the first accepted
 native picture. Older keys keep their recipient up to the matching outside
 press, which is consumed. Without a serial, ambiguous presses are dropped
 until the connection drains. Nested grabs follow the popup parent chain. Ordinary
-popups are passive on the extended service.
+popups are passive.
 
 Outstanding configures pair Wayland serials with native offers.
 An acknowledgement consumes the entry and all earlier entries. Unknown
@@ -105,9 +105,7 @@ at commit. Each maximization request gets a configure even if unchanged.
 With the shell SDK, the monitor connection subscribes to the real output
 extent. Bound outputs receive mode changes, with the initial mode deferred
 until there is a nonzero size. Client decorations suppress the native
-frame. Frame choice lasts for the mapping. ABI 102 reports a nominal
-1024 × 768 mode and requires native frames. It ignores minimize requests
-and clears reported minimization because it has no task switcher. Both paths report 60 Hz.
+frame. Frame choice lasts for the mapping. Outputs report 60 Hz.
 
 The bridge snapshots only damaged shm pixels before releasing the buffer,
 including for synchronized children. Size and format changes take a fresh
@@ -120,8 +118,7 @@ detachment and destruction return storage as each owner releases it.
 Under native buffer pressure the bridge retires idle slots across peers
 before retrying. Size changes and late releases retire obsolete slots
 immediately, including on minimized windows. Busy pictures stay mapped.
-Native picture admission uses the v2 GET_BUDGET ceiling for two pictures
-or 2048 pages on ABI 102. It includes page tables and space to replace
+Native picture admission uses the GET_BUDGET ceiling for two pictures. It includes page tables and space to replace
 the largest picture. A popup that cannot fit is dismissed. An oversized first toplevel is a resource failure.
 For an existing toplevel the bridge checks both snapshot overlap and
 native picture space before offering a size and again on attachment.
@@ -143,13 +140,13 @@ Unmapping that child cancels its grab. Its accepted region remains
 inert until replacement, even if the child is destroyed. Its release cannot click the
 parent. Outside motion and the last real release precede pointer
 leave. A release flagged `OK_WINDOW_RELEASE_CANCELLED` cancels the grab
-without a click. ABI 102 cannot flag an unplug. Presses without a bound
+without a click. Presses without a bound
 input device grant no Wayland serial. The seat still tracks physical
 releases between keyboard bindings.
 The hosted test covers both cases and stale and bitmap cursor requests.
 A null cursor with the latest enter serial hides it. A custom bitmap
-uses the native arrow because v1 accepts only shapes. Cursor callbacks
-finish at most once per 17 ms while active. Text-input v3 follows keyboard focus. Both SDKs deliver
+uses the native arrow because native cursors use shapes. Cursor callbacks
+finish at most once per 17 ms while active. Text-input v3 follows keyboard focus. The bridge delivers
 keys directly, including while a client has enabled text-input v3. The
 bridge never opens an engine socket or requests a native text field.
 No shell, input-method grab or virtual keyboard is exported.

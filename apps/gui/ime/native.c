@@ -6,7 +6,6 @@
 _Static_assert(IME_PAGE == TI_ROWS && IME_INPUT == TI_LETTERS, "pinyin limits");
 _Static_assert(IME_TEXT <= TI_CANDIDATE && IME_COMMIT <= sizeof(((struct ti_reply*)0)->commit), "pinyin strings");
 
-#if TI_ENABLED
 static void fill_page(ime_engine* engine, struct ti_reply* reply)
 {
     reply->chinese = engine->chinese;
@@ -345,4 +344,3 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
 #endif
     return 1;
 }
-#endif

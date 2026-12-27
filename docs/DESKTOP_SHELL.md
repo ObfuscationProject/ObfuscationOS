@@ -10,14 +10,13 @@ names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
 ## Native windows
 
 The [native build](DESKTOP_APPS.md#native-programs) uses a manager-selected
-desktop. The greeter runs only on its dedicated desktop. A shell-capable
-SDK selects one shell connection for each, with shared watches and timer.
+desktop. The greeter runs only on its dedicated desktop. The manager selects one shell connection for each, with shared watches and timer.
 The client subscribes to output changes and waits for a nonzero extent
 before laying out the first form. Each surface waits for its own configure.
 
 The background anchors to all four edges. Background and lock pictures
-use three quarters of the v2 GET_BUDGET picture ceiling to leave
-space for the panel and overlays. ABI 102 uses 786,432 pixels.
+use three quarters of the GET_BUDGET picture ceiling to leave
+space for the panel and overlays.
 Full output coverage needs a suitable manager mode.
 The greeter still requires a separate isolated desktop. The top panel reserves 34 pixels after
 its first accepted picture. Updating the clock repaints only the panel.
@@ -34,12 +33,6 @@ minimization and close use the geometry, full ID and state of the last
 completed panel frame. Clicks on vanished tasks do nothing. Focus, minimized state and
 unresponsive status come from the service. Process inspection in
 `wltasks` is separate.
-
-With ABI 102 the shell uses one maximized program window for the panel
-and wallpaper or the greeter. The launcher, confirmations and notices
-use transparent popups. The parent routes menu keys only after a picture
-is accepted. There is no exclusive stacking or task enumeration. Task
-requests return `ENOTSUP` and programs clear minimization.
 
 The native build stages Pinyin. Session management owns its startup and
 authorization. The greeter suppresses password frame digests. Passwords
@@ -65,8 +58,7 @@ five seconds, a separate warning offers Force exit with Cancel selected.
 Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 A frame callback cannot establish physical scanout. Only an explicit
-force decision accepts loss of unsaved work. On ABI 102
-the list is always unknown. Save and close programs manually there.
+force decision accepts loss of unsaved work.
 Sessiond accepts ordinary logout and power requests for a graphical
 session only from its leader. A lock greeter must unlock first.
 An administrator ending a session, service loss or a fatal signal can

@@ -75,62 +75,18 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     {
         return protocol_error();
     }
-    gui_window* root = window->parent ? window->parent : window;
-    if (root->max_pixels)
-    {
-        native_fit(window, &width, &height);
-    }
-    /* Leave room for tables and menus on the old 64 MiB profile. */
-    else if ((!window->parent || window->parent->shell) && width * height > 1024 * 768)
-    {
-        width = width > 1024 ? 1024 : width;
-        height = height > 768 ? 768 : height;
-        if (width < window->minimum_width)
-        {
-            width = window->minimum_width;
-        }
-        if (height < window->minimum_height)
-        {
-            height = window->minimum_height;
-        }
-        if (width * height > 1024 * 768)
-        {
-            if (width > window->minimum_width)
-            {
-                width = 1024 * 768 / height;
-            }
-            else
-            {
-                height = 1024 * 768 / width;
-            }
-        }
-    }
+    native_fit(window, &width, &height);
     gui_native_configure(&window->client, width, height, event->serial);
-    if (window->parent)
+    if (window->parent && !window->parent->shell)
     {
-        window->popup_x = window->parent->basic_events ? window->requested.x : event->values[2];
-        window->popup_y = window->parent->basic_events ? window->requested.y : event->values[3];
+        window->popup_x = event->values[2];
+        window->popup_y = event->values[3];
         window->positioning = 0;
         window->stale = 0;
         return native_trim(window, 0);
     }
     window->state = event->values[2];
-    if (native_trim(window, 0) < 0)
-    {
-        return -1;
-    }
-    if (window->basic_events && (window->state & OK_WINDOW_STATE_MINIMIZED))
-    {
-        /* No task list yet. Wait for the service's restored configure. */
-        struct ok_window_set set = {
-            .size = sizeof(set),
-            .window = window->client.window,
-            .fields = OK_WINDOW_SET_STATE,
-            .state = window->state & ~OK_WINDOW_STATE_MINIMIZED
-        };
-        return native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
-    }
-    return 0;
+    return native_trim(window, 0);
 }
 
 static void sync_input(gui_window* window)
@@ -174,7 +130,6 @@ static int dispatch(gui_window* root, const ti_event* record)
             return 0;
         }
     }
-#if TI_ENABLED
     if (record->type == OK_WINDOW_EVENT_REPEAT_STOP)
     {
         if (record->serial == root->repeat_serial)
@@ -183,7 +138,6 @@ static int dispatch(gui_window* root, const ti_event* record)
         }
         return 0;
     }
-#endif
     if (root->input && gui_text_input_event(root->input, record))
     {
         if (record->type != OK_WINDOW_EVENT_KEY)
@@ -192,11 +146,7 @@ static int dispatch(gui_window* root, const ti_event* record)
         }
         return 0;
     }
-    /* Only text input uses the extended tail. */
-    struct ok_window_event base;
-    memcpy(&base, record, sizeof(base));
-    base.size = sizeof(base);
-    const struct ok_window_event* event = &base;
+    const ti_event* event = record;
     if (event->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
     {
         errno = ENXIO;
@@ -297,36 +247,32 @@ static int dispatch(gui_window* root, const ti_event* record)
 
 int native_read_events(gui_window* window)
 {
-    size_t stride = window->basic_events ? sizeof(struct ok_window_event) : sizeof(ti_event);
     ti_event events[16];
     ssize_t bytes;
     do
     {
-        bytes = read(window->fd, events, 16 * stride);
+        bytes = read(window->fd, events, sizeof(events));
     } while (bytes < 0 && errno == EINTR);
     if (bytes < 0)
     {
         return errno == EAGAIN ? 0 : -1;
     }
-    if (!bytes || bytes % stride)
+    if (!bytes || bytes % sizeof(*events))
     {
         gui_wipe(events, sizeof(events));
         return protocol_error();
     }
-    for (size_t i = 0; i < (size_t)bytes / stride && !window->quit && !window->lost; ++i)
+    for (size_t i = 0; i < (size_t)bytes / sizeof(*events) && !window->quit && !window->lost; ++i)
     {
-        ti_event record = {0};
-        memcpy(&record, (unsigned char*)events + i * stride, stride);
-        int status = record.size == stride ? dispatch(window, &record) : protocol_error();
-#if TI_ENABLED
+        const ti_event* record = &events[i];
+        int status = record->size == sizeof(*record) ? dispatch(window, record) : protocol_error();
         /* A successful paste ends interception while this dispatch still protects later keys. */
-        if (!status && !window->lost && !window->quit && record.field && record.type == OK_WINDOW_EVENT_KEY
-            && record.values[1] && window->paste.pending)
+        if (!status && !window->lost && !window->quit && record->field && record->type == OK_WINDOW_EVENT_KEY
+            && record->values[1] && window->paste.pending)
         {
             gui_paste_before_input(window, &window->paste, native_paste);
         }
-#endif
-        gui_wipe(&record, sizeof(record));
+        gui_wipe(&events[i], sizeof(events[i]));
         if (status < 0)
         {
             gui_wipe(events, sizeof(events));
@@ -341,7 +287,7 @@ int native_read_events(gui_window* window)
         }
     }
     gui_wipe(events, sizeof(events));
-    return (int)((size_t)bytes / stride);
+    return (int)((size_t)bytes / sizeof(*events));
 }
 
 /* A document name may contain controls or end in the middle of a scalar. */
@@ -390,17 +336,10 @@ gui_window* native_connect(uint32_t role)
     {
         return NULL;
     }
-    window->basic_events = GUI_NATIVE_VERSION == OK_WINDOW_UAPI_VERSION;
     window->fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     struct ok_window_connect connect =
-        {.size = sizeof(connect), .version = GUI_NATIVE_VERSION, .role = role, .desktop = (uint32_t)desktop};
+        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = role, .desktop = (uint32_t)desktop};
     int status = window->fd < 0 ? -1 : native_request(window, OK_WINDOW_IOC_CONNECT, &connect);
-    if (status < 0 && window->fd >= 0 && TI_ENABLED && role == OK_WINDOW_ROLE_PROGRAM && errno == EINVAL)
-    {
-        connect.version = OK_WINDOW_UAPI_VERSION;
-        status = native_request(window, OK_WINDOW_IOC_CONNECT, &connect);
-        window->basic_events = 1;
-    }
     if (status < 0)
     {
         int saved = errno;
@@ -408,10 +347,7 @@ gui_window* native_connect(uint32_t role)
         errno = saved;
         return NULL;
     }
-    if (!window->basic_events)
-    {
-        window->max_pixels = gui_native_budget(window->fd);
-    }
+    window->max_pixels = gui_native_budget(window->fd);
     struct sigaction action;
     if (!sigaction(SIGPIPE, NULL, &action) && action.sa_handler == SIG_DFL)
     {
@@ -429,7 +365,7 @@ static int create(gui_window* window, const char* title, const char* app_id, int
         return -1;
     }
     window->client.window = create.window;
-    if (!window->basic_events && window->handlers.text_state && window->handlers.text_edit)
+    if (window->handlers.text_state && window->handlers.text_edit)
     {
         window->input = gui_text_input_new(window->handlers.text_state, window->handlers.text_edit, window->user);
         if (window->input)

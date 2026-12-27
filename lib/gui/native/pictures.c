@@ -38,7 +38,7 @@ static int allocate(gui_window* window, struct picture* picture)
     {
         gui_window* root = window->parent ? window->parent : window;
         uint32_t pixels = request.width * request.height;
-        if (errno != EOVERFLOW || root->basic_events || pixels <= 1)
+        if (errno != EOVERFLOW || pixels <= 1)
         {
             return -1;
         }

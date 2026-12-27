@@ -144,7 +144,6 @@ static void check_client(void)
         send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 0);
         assert(!program.mark && !show());
     }
-#ifdef OK_WINDOW_RELEASE_CANCELLED
     send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
     struct ok_window_event unplug = {
         .type = OK_WINDOW_EVENT_BUTTON,
@@ -155,7 +154,6 @@ static void check_client(void)
     };
     handle(&unplug);
     assert(!client->left_down && !program.mark && !show());
-#endif
     // BUTTON is queued ahead of the coalesced POINTER leave.
     const int edges[][2] = {{-1, 0}, {0, -1}, {80, 59}, {79, 60}};
     for (unsigned i = 0; i < sizeof(edges) / sizeof(*edges); ++i)

@@ -78,14 +78,10 @@ def main():
     libs.append(host / "lib/libxkbcommon.a")
     package_test(host, args.out, arch, cc, sources, libs)
     binary = args.out / "bridge-test"
-    models = [[]]
-    if manifest["abi_version"] == 102:
-        models.append(["-include", ROOT / "tests/desktop/shell_model.h"])
-    for flags in models:
-        subprocess.run([*cc, *flags, "-DOK_HOSTED_GUI_TEST", *sources, HERE / "bridge_test.c",
+    subprocess.run([*cc, "-DOK_HOSTED_GUI_TEST", *sources, HERE / "bridge_test.c",
                         "-Wl,--gc-sections,--wrap=ioctl,--wrap=wl_os_socket_peercred", *libs,
                         host / "lib/libwayland-client.a", "-lm", "-o", binary], check=True)
-        subprocess.run([binary, host / "stage/share/X11/xkb", host / "stage/bin/wlgrow"], check=True, timeout=60)
+    subprocess.run([binary, host / "stage/share/X11/xkb", host / "stage/bin/wlgrow"], check=True, timeout=60)
 
 
 

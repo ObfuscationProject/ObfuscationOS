@@ -15,7 +15,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#if TI_ENABLED
 static int calls[2], allow_designation, success;
 static uint32_t child;
 static struct ok_window_text_field expected;
@@ -40,9 +39,9 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(args, op);
     if (op == OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD)
     {
-        struct ok_window_input_method* r = va_arg(args, struct ok_window_input_method*);
+        struct ok_window_designate* r = va_arg(args, struct ok_window_designate*);
         va_end(args);
-        assert(fd == calls[0] && r->size == 16 && r->desktop == 42 && !r->reserved && r->pid == child);
+        assert(fd == calls[0] && r->size == 16 && r->desktop == 42 && !r->flags && r->pid == child);
         return allow_designation ? 0 : -1;
     }
     if (op == OK_WINDOW_IOC_SET_TEXT_FIELD)
@@ -73,7 +72,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     struct ok_window_connect* role = va_arg(args, struct ok_window_connect*);
     va_end(args);
     assert(op == OK_WINDOW_IOC_CONNECT && role->size == sizeof(*role) && role->role == OK_WINDOW_ROLE_INPUT_METHOD);
-    assert(role->version == TI_WINDOW_VERSION && role->desktop == 42);
+    assert(role->version == OK_WINDOW_UAPI_VERSION && role->desktop == 42);
     assert(write(fd, "C", 1) == 1);
     return 0;
 }
@@ -105,7 +104,7 @@ static void admission(int allow)
     char c;
     assert(read(pair[0], &c, 1) == 1 && c == 'R');
     assert(read(calls[0], &c, 1) == 1 && c == 'O');
-    struct ok_window_input_method designation = {.size = sizeof(designation), .desktop = 42, .pid = (uint32_t)pid};
+    struct ok_window_designate designation = {.size = sizeof(designation), .desktop = 42, .pid = (uint32_t)pid};
     child = (uint32_t)pid;
     allow_designation = allow;
     if (!ioctl(calls[0], OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &designation))
@@ -140,12 +139,11 @@ static void admission(int allow)
     }
     close(calls[0]);
 }
-#endif
+
 int main(void)
 {
     setenv("OK_DESKTOP", "42", 1);
     unsetenv("OK_IME_START_FD");
-#if TI_ENABLED
     assert(ti_engine_open() == -1 && errno == EINVAL);
     admission(0);
     admission(1);
@@ -170,8 +168,5 @@ int main(void)
     expected.caret = (struct ok_window_rectangle){0};
     ti_end(70, 6, field);
     assert(ended == 1);
-#else
-    assert(ti_engine_open() == -1 && errno == ENOTSUP);
-#endif
     puts("native IME admission passed");
 }

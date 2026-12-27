@@ -19,7 +19,7 @@ struct picture
 
 struct gui_window
 {
-    int fd, basic_events;
+    int fd;
     uint32_t max_pixels;
     gui_window *parent, *popups, *sibling, *menu;
     uint32_t dismissed, cursor;
