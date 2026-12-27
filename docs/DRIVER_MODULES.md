@@ -477,12 +477,16 @@ hold descriptors. The distribution resets it once and the module verifies
 it stopped. A corrupt completion, unhealthy device or missing reset
 acknowledgement prevents a clean storage seal.
 
-Run `scripts/test_halt_after_udp.py` with `--nic virtio --expect clean`
-for a draining backend and `--nic stalled --workload send-close --expect
-drain-timeout` for a backend holding frames. Both explicit NICs require
-socket success and a successful close. The send workload must accept
-four bytes. A timeout requires a positive count of abandoned frames
-and stages followed by the unclean halt verdict.
+Run `scripts/test_halt_after_udp.py --workload send-close --expect clean`
+with `--nic virtio` for a draining backend and `--nic stalled` for a
+backend holding frames. Both require socket success, a four-byte send
+and successful close. The virtio host sink checks the Ethernet, IPv4
+and UDP headers, checksums and exact `HALT` payload to 192.0.2.1:12345.
+The stalled run requires positive abandoned frames and zero abandoned
+stages. Both require a sealed root, clean halt, no journal recovery
+and a successful `e2fsck -fn`. With an injected corrupt TX completion
+or NIC reset timeout use `--expect nic-fault` to require the specific
+unclean failure with abandoned stages and no seal.
 
 ## Limits
 

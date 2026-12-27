@@ -3,7 +3,7 @@
 
   test_halt_after_udp.py --arch A --qemu QEMU --kernel distro/kernel.bin --rootfs rootfs.ext4.img
                          --nic default|virtio|stalled|none [--workload open-close|send-close|none]
-                         [--expect clean|refused|drain-timeout] [--settle S]
+                         [--expect clean|refused|nic-fault] [--settle S]
                          --out DIR [--timeout T]
 
 The journalled `rootfs-ext4` root boots to the serial shell. Workload
@@ -17,11 +17,12 @@ and leaves it configured; without one the socket is refused. Then
   recovery and pass `e2fsck -fn`.
 - refused: PREPARE is refused with EOPNOTSUPP (OK_INIT_CONTROL 1 ERROR
   code=unsupported) and nothing is sealed.
-- drain-timeout: the device keeps its TX descriptors through the bounded
-  drain. The kernel reports abandoned frames and stages, then dispatches
-  the halt with clean=0. No storage seal may appear.
+- nic-fault: for an injected corrupt completion or reset timeout, require
+  the matching clean=0 failure and abandoned stages without a storage seal.
 Explicit virtio and stalled workloads must open and close the socket and
-report the requested send length.
+report the requested send length. With virtio, send-close must also deliver
+the HALT datagram to the host. A clean stalled run with a workload must
+report abandoned frames and zero abandoned stages.
 --settle waits that many seconds between the workload and the halt.
 
 --nic default keeps the QEMU command of scripts/qemu_distro.command_for (the
@@ -34,7 +35,7 @@ elsewhere) on a socket netdev whose host end this script drains, so the
 device completes every transmit. stalled puts the same device on a QEMU hub
 without a peer: QEMU then holds a transmitted frame and its descriptor stays
 in flight. A default NIC without a backend behaves the same once the kernel
-configures the link (its neighbour and router solicitations), so it can also time out.
+configures the link (its neighbour and router solicitations).
 none is `-nic none`.
 """
 from __future__ import annotations
@@ -50,18 +51,25 @@ import subprocess
 import sys
 import socket
 import tempfile
-import threading
 import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from qemu_distro import command_for  # noqa: E402
+import static_udp_peer as udp  # noqa: E402
 
 PROMPT = b"oksh> "
 MMIO = {"aarch64", "arm32", "rv64", "rv32"}
 STORAGE = re.compile(rb"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable")
 SEAL = b"OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable"
 CLEAN = b"OK_SHUTDOWN clean=1 action=halt"
+CLEAN_LINE = re.compile(CLEAN + rb"\r?\n")
+NIC_FAULTS = {
+    b"Virtio net reset timed out",
+    b"Virtio net TX used length is not zero",
+    b"Virtio net TX used index exceeds published work",
+    b"Virtio net completion violates descriptor ownership",
+}
 FAILURE = re.compile(rb"OK_SHUTDOWN clean=0 failed=([^\r\n]*)\r?\n")
 REFUSAL = re.compile(rb"OK_INIT_CONTROL 1 ERROR code=([a-z]+)\r?\n")
 PROBE = re.compile(rb"OK_NATIVE_UDP mode=([a-z-]+) socket=(\S+)(?: sent=(-?\d+) close=(-?\d+))?\r?\n")
@@ -81,13 +89,9 @@ def probe_ok(nic: str, workload: str, probe: re.Match | None) -> bool:
 
 
 def halt_result(tail: bytes) -> str | None:
-    failure = FAILURE.search(tail)
-    if failure:
-        loss = LOSS.search(tail, 0, failure.start())
-        if failure[1] == b"NIC transmit drain timed out" and loss and int(loss[1]) and int(loss[2]):
-            return "drain-timeout"
+    if FAILURE.search(tail):
         return "shutdown-failed"
-    if CLEAN in tail:
+    if CLEAN_LINE.search(tail):
         return "clean-halt"
     refusal = REFUSAL.search(tail)
     return f"refused-{refusal[1].decode()}" if refusal else None
@@ -106,13 +110,26 @@ def nic_args(arch: str, nic: str, fd: int | None = None) -> list[str]:
     return argv
 
 
-def drain(sink: socket.socket) -> None:
-    """The host end of the virtio netdev: take every frame until QEMU exits."""
+def probe_frame(frame: bytes) -> bool:
+    # Only the ephemeral source port and IPv4 identification vary between runs.
+    if len(frame) != 60:
+        return False
+    port = int.from_bytes(frame[34:36], "big")
+    ident = int.from_bytes(frame[18:20], "big")
+    return port >= 49152 and frame == udp.datagram(
+        udp.LOCAL_MAC, udp.PEER_MAC, udp.LOCAL_IP, udp.PEER_IP, port, 12345, ident, b"HALT")
+
+
+def drain(sink: socket.socket) -> bool:
+    """Drain queued frames, including any left when the guest exits."""
+    received = False
     try:
-        while sink.recv(65536):
-            pass
-    except OSError:
+        while frame := sink.recv(65536, socket.MSG_DONTWAIT):
+            if probe_frame(frame):
+                received = True
+    except BlockingIOError:
         pass
+    return received
 
 
 def main() -> int:
@@ -123,7 +140,7 @@ def main() -> int:
     parser.add_argument("--rootfs", required=True, type=Path)
     parser.add_argument("--nic", choices=("default", "virtio", "stalled", "none"), required=True)
     parser.add_argument("--workload", choices=("open-close", "send-close", "none"), default="open-close")
-    parser.add_argument("--expect", choices=("clean", "refused", "drain-timeout"), default="clean")
+    parser.add_argument("--expect", choices=("clean", "refused", "nic-fault"), default="clean")
     parser.add_argument("--settle", type=float, default=0)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--timeout", type=float, default=240)
@@ -145,16 +162,19 @@ def main() -> int:
         process = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    pass_fds=(peer.fileno(),))
         peer.close()
-        threading.Thread(target=drain, args=(sink,), daemon=True).start()
+        record["frame_received"] = False
         serial = bytearray()
 
-        def wait_for(predicate) -> bool:
-            deadline = time.monotonic() + args.timeout
+        def wait_for(predicate, timeout=args.timeout) -> bool:
+            deadline = time.monotonic() + timeout
             while not predicate():
-                if time.monotonic() >= deadline or process.poll() is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
                     return bool(predicate())
-                readable, _, _ = select.select([process.stdout], [], [], 0.1)
-                if readable:
+                readable, _, _ = select.select([process.stdout, sink], [], [], min(remaining, 0.1))
+                if sink in readable:
+                    record["frame_received"] |= probe_frame(sink.recv(65536))
+                if process.stdout in readable:
                     chunk = os.read(process.stdout.fileno(), 65536)
                     if not chunk:
                         return bool(predicate())
@@ -174,6 +194,7 @@ def main() -> int:
                 raise RuntimeError("guest did not mount the journalled root with the durable writer")
             probe = None
             if args.workload != "none":
+                record["frame_received"] = False
                 start = send(f"udp-probe {args.workload}")
                 if not wait_for(lambda: PROBE.search(serial[start:]) and PROMPT in serial[start:]):
                     raise RuntimeError(f"udp-probe {args.workload} did not report")
@@ -183,21 +204,13 @@ def main() -> int:
                 record["close"] = int(probe[4]) if probe[4] else None
             record["probe_ok"] = probe_ok(args.nic, args.workload, probe)
 
-            def halt() -> tuple[str, bool]:
-                start = send("service-ctl halt")
-                wait_for(lambda: halt_result(serial[start:]) is not None)
-                tail = bytes(serial[start:])
-                loss = LOSS.search(tail)
-                if loss:
-                    record["abandoned_frames"] = int(loss[1])
-                    record["abandoned_stages"] = int(loss[2])
-                return halt_result(tail) or "timeout", SEAL in tail
-
-            time.sleep(args.settle)
-            record["result"], record["sealed"] = halt()
+            wait_for(lambda: False, args.settle)
+            start = send("service-ctl halt")
+            wait_for(lambda: halt_result(serial[start:]) is not None)
         finally:
             process.send_signal(signal.SIGKILL)
             process.wait()
+            record["frame_received"] |= drain(sink)
             sink.close()
             try:
                 while chunk := os.read(process.stdout.fileno(), 65536):
@@ -205,28 +218,47 @@ def main() -> int:
             except OSError:
                 pass
             (args.out / "serial.log").write_bytes(bytes(serial))
+        tail = bytes(serial[start:])
+        record["result"] = halt_result(tail) or "timeout"
+        record["sealed"] = SEAL in tail
+        losses = list(LOSS.finditer(tail))
+        loss = losses[0] if losses else None
+        if loss:
+            record["abandoned_frames"] = int(loss[1])
+            record["abandoned_stages"] = int(loss[2])
         checks = [dict(token.split(b"=", 1) for token in line.split()[2:] if b"=" in token)
                   for line in CHECKS.findall(serial)]
         record["lock_violations"] = max((int(c.get(b"lock_violations", b"0")) for c in checks), default=None)
         record["bkl_asserts"] = max((int(c.get(b"bkl_asserts", b"0")) for c in checks), default=None)
-        header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True).stdout
-        record["needs_recovery"] = "needs_recovery" in header
+        header = subprocess.run(["dumpe2fs", "-h", str(disk)], capture_output=True, text=True)
+        record["needs_recovery"] = "needs_recovery" in header.stdout
         record["fsck_clean"] = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True).returncode == 0
         problems = []
+        if len(losses) > 1:
+            problems.append("multiple shutdown loss reports")
         if not record["probe_ok"]:
             problems.append("UDP probe did not complete the requested workload")
+        if args.nic == "virtio" and args.workload == "send-close" and not record["frame_received"]:
+            problems.append("host did not receive the HALT datagram")
         if record["lock_violations"]:
             problems.append(f"lock_violations={record['lock_violations']}")
         if record["bkl_asserts"]:
             problems.append(f"bkl_asserts={record['bkl_asserts']}")
-        if expect == "drain-timeout":
-            if record["result"] != expect or SEAL in serial or CLEAN in serial:
-                problems.append("expected a TX drain timeout without a seal")
+        if expect == "nic-fault":
+            failure = FAILURE.search(tail)
+            if (not failure or failure[1] not in NIC_FAULTS or not loss or not int(loss[2])
+                    or loss.end() > failure.start() or SEAL in serial or CLEAN in serial):
+                problems.append("expected a NIC fault and abandoned stages without a seal")
         elif expect == "clean":
-            if record["result"] != "clean-halt" or not record["sealed"]:
+            clean = CLEAN_LINE.search(tail)
+            if record["result"] != "clean-halt" or not clean or SEAL not in tail[:clean.start()]:
                 problems.append(f"halt was {record['result']} sealed={record['sealed']}")
-            if record["needs_recovery"] or not record["fsck_clean"]:
-                problems.append("sealed volume needs recovery or fails e2fsck -fn")
+            if loss and (int(loss[2]) or not clean or loss.end() > clean.start()):
+                problems.append("invalid shutdown loss report for a clean halt")
+            if args.nic == "stalled" and args.workload != "none" and (not loss or not int(loss[1])):
+                problems.append("stalled NIC did not report abandoned frames")
+            if header.returncode or record["needs_recovery"] or not record["fsck_clean"]:
+                problems.append("sealed volume failed dumpe2fs, needs recovery or fails e2fsck -fn")
         elif record["result"] != "refused-unsupported" or record["sealed"]:
             problems.append(f"expected refused-unsupported, got {record['result']} sealed={record['sealed']}")
         record["status"] = "fail" if problems else "pass"
