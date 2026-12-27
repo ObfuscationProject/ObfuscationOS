@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import struct
 import subprocess
 import sys
 import tarfile
@@ -196,8 +197,22 @@ def zip_entry(top: str, name: str) -> zipfile.ZipInfo:
     return entry
 
 
+def zip_metadata(path: Path) -> bytes:
+    """The container with its compressed data blanked: those bytes are no text
+    and can look like a path by chance. Members are checked after unpacking."""
+    data = bytearray(path.read_bytes())
+    with zipfile.ZipFile(path) as archive:
+        for entry in archive.infolist():
+            start = entry.header_offset
+            if data[start:start + 4] != b"PK\3\4":
+                raise SystemExit(f"no local header in {path.name}: {entry.filename}")
+            start += 30 + sum(struct.unpack_from("<HH", data, start + 26))
+            data[start:start + entry.compress_size] = bytes(entry.compress_size)
+    return bytes(data)
+
+
 def verify_package(path: Path, record: dict, files: dict, paths=()) -> None:
-    check_paths(path.name, path.read_bytes(), paths)
+    check_paths(path.name, zip_metadata(path), paths)
     with zipfile.ZipFile(path) as archive:
         names = sorted([*files, *record["images"]])
         expected = [zip_entry(path.stem, name) for name in names]
