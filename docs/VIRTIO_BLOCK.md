@@ -96,14 +96,19 @@ past it, and the mounted ext4 then failed every later write with EIO (OS
 `docs/qualification/SMP_STRESS.md`). The Virtio RNG driver, whose request
 waits on the host's random backend, uses the same request deadline and, like
 this driver, retires its single static queue when a request outlives it. A
+successful partial entropy reply consumes one head. Each subsequent request
+rotates to a different head and buffer. An unexpected completion before
+submission or a mismatched return retires the source. The device must
+return a descriptor only once, even across a full rotation. A block
 device is writable only when it also supports FLUSH. The driver does not
 format a disk.
 
 One typed block IRQ binding owns the request gate. Requests on any CPU
 serialize the shared queue and bounce buffer with the shutdown health
 snapshot. PREPARE returns busy immediately if a block or entropy request
-owns its gate. Otherwise it checks the original writable disk, FLUSH support, status,
-capacity and errors. Only drained preflight requires idle queue indices.
+owns its gate. Otherwise it checks the original writable disk and negotiated
+FLUSH support. Drained preflight verifies live status, capacity, errors and
+idle queue indices.
 
 Block and RNG requests use a fresh completion per descriptor. The bottom
 half owns the ISR while bound. A refused sleep falls back to polling with

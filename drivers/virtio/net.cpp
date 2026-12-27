@@ -164,76 +164,65 @@ Status VirtioNetDevice::start()
     {
         return Status::invalid_argument("Virtio net storage is active or quarantined");
     }
-    if (auto status = transport.discover(); !status)
-    {
-        if (pci::pending(transport))
+    bool claimed = false;
+    auto status = detail::probe_device(
+        transport,
+        claimed,
+        detail::network_reset,
+        reset_timeout_ns,
+        [&]() -> Status
         {
-            retired_ = true;
+            // Device reset acknowledges DMA quiescence before queue memory reuse.
+            rx = {};
+            tx = {};
+            received.reset();
+            if (auto features = virtio::negotiate_features(transport, mac_feature, mac_feature); !features)
+            {
+                return features.status();
+            }
+            if (!transport.configuration().load(0, mac_) || (mac_[0] & 1) || mac_ == std::array<u8, 6>{})
+            {
+                return Status::fault("Virtio net MAC is unstable or invalid");
+            }
+            if (auto status = transport.setup(0, rx.ring); !status)
+            {
+                return status;
+            }
+            if (auto status = transport.setup(1, tx.ring); !status)
+            {
+                return status;
+            }
+            rx.ring.available.flags = little(u16{1});
+            tx.ring.available.flags = little(u16{1});
+            for (u16 id = 0; id < queue_size; ++id)
+            {
+                if (auto status = publish(rx, id, true); !status)
+                {
+                    return status;
+                }
+            }
+            if (!virtio::start_device(transport))
+            {
+                return Status::fault("Virtio net failed DRIVER_OK");
+            }
+            if (!transport.notify(0))
+            {
+                return Status::fault("Virtio net RX notification unavailable");
+            }
+            return {};
         }
+    );
+    // An uncertain reset retains the static queues and the right to stop.
+    if (claimed)
+    {
+        owner = this;
+    }
+    if (!status)
+    {
+        retired_ = claimed || pci::pending(transport);
         return status;
-    }
-    owner = this;
-    if (auto status = detail::reset_device(transport, detail::network_reset, reset_timeout_ns); !status)
-    {
-        retired_ = true;
-        return status;
-    }
-    // Device reset acknowledges DMA quiescence before queue memory reuse.
-    rx = {};
-    tx = {};
-    received.reset();
-    transport.status(1);
-    transport.status(3);
-    if (!(transport.features(0) & mac_feature))
-    {
-        (void)stop();
-        return Status::unsupported("Virtio net has no stable MAC feature");
-    }
-    if (!(transport.features(1) & 1))
-    {
-        (void)stop();
-        return Status::unsupported("Virtio net has no VERSION_1 feature");
-    }
-    transport.features(0, mac_feature);
-    transport.features(1, 1);
-    transport.status(11);
-    if (!(transport.status() & 8))
-    {
-        (void)stop();
-        return Status::unsupported("Virtio net rejected feature negotiation");
-    }
-    if (!transport.configuration().load(0, mac_) || (mac_[0] & 1) || mac_ == std::array<u8, 6>{})
-    {
-        (void)stop();
-        return Status::fault("Virtio net MAC is unstable or invalid");
-    }
-    if (auto status = transport.setup(0, rx.ring); !status)
-    {
-        (void)stop();
-        return status;
-    }
-    if (auto status = transport.setup(1, tx.ring); !status)
-    {
-        (void)stop();
-        return status;
-    }
-    rx.ring.available.flags = little(u16{1});
-    tx.ring.available.flags = little(u16{1});
-    for (u16 id = 0; id < queue_size; ++id)
-    {
-        if (auto status = publish(rx, id, true); !status)
-        {
-            (void)stop();
-            return status;
-        }
-    }
-    if (!virtio::start_device(transport))
-    {
-        (void)stop();
-        return Status::fault("Virtio net failed DRIVER_OK");
     }
     active_ = true;
-    transport.notify(0);
     attach_interrupt();
     return Status::success();
 }
@@ -320,7 +309,12 @@ Result<u16> VirtioNetDevice::submit_transmit_locked(std::span<const std::byte> f
         retired_ = true;
         return status;
     }
-    transport.notify(1);
+    if (!transport.notify(1))
+    {
+        active_ = false;
+        retired_ = true;
+        return Status::fault("Virtio net notification unavailable");
+    }
     return id;
 }
 
@@ -608,7 +602,12 @@ Result<usize> VirtioNetDevice::receive(std::span<std::byte> frame)
         retired_ = true;
         return Status::fault("Virtio net copied RX release lost descriptor identity");
     }
-    transport.notify(0);
+    if (!transport.notify(0))
+    {
+        active_ = false;
+        retired_ = true;
+        return Status::fault("Virtio net notification unavailable");
+    }
     return copied.value();
 }
 

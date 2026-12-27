@@ -1,6 +1,7 @@
 #pragma once
 
 #include <ok/core/types.hpp>
+#include "io.hpp"
 
 #include <array>
 #include <cstddef>
@@ -10,25 +11,7 @@ namespace os::drivers::net_detail
 using namespace ok;
 inline constexpr usize queue_size = 8;
 
-template <typename T>
-constexpr T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return __builtin_bswap16(value);
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return __builtin_bswap32(value);
-    }
-    if constexpr (sizeof(T) == 8)
-    {
-        return __builtin_bswap64(value);
-    }
-#endif
-    return value;
-}
+using virtio::little;
 
 struct Descriptor
 {

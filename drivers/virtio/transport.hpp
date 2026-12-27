@@ -817,14 +817,11 @@ struct StaticTransport : Bus
     }
 };
 
-// Reset, acknowledge and negotiate VIRTIO_F_VERSION_1 and nothing else.
-template <typename Bus>
-ok::Status negotiate(Bus& transport)
+// One handshake after the caller's acknowledged reset. Only legacy block
+// omits the high feature bank and FEATURES_OK.
+template <class Bus>
+ok::Result<u32> negotiate_features(Bus& transport, u32 supported = 0, u32 required = 0, bool legacy = false)
 {
-    if (auto status = reset_device(transport); !status)
-    {
-        return status;
-    }
     transport.status(status_acknowledge);
     if (transport.status() != status_acknowledge)
     {
@@ -835,7 +832,20 @@ ok::Status negotiate(Bus& transport)
     {
         return ok::Status::fault("Virtio driver status rejected");
     }
-    transport.features(0, 0);
+    const u32 selected = supported ? (transport.features(0) & supported) : 0;
+    if ((selected & required) != required)
+    {
+        return ok::Status::unsupported("Virtio required feature missing");
+    }
+    transport.features(0, selected);
+    if (legacy)
+    {
+        if (transport.status() != (status_acknowledge | status_driver))
+        {
+            return ok::Status::fault("Legacy Virtio status changed");
+        }
+        return selected;
+    }
     if (!(transport.features(1) & 1))
     {
         return ok::Status::unsupported("Virtio device does not offer VERSION_1");
@@ -850,7 +860,17 @@ ok::Status negotiate(Bus& transport)
     {
         return ok::Status::unsupported("Virtio feature negotiation failed");
     }
-    return ok::Status::success();
+    return selected;
+}
+
+template <class Bus>
+ok::Status negotiate(Bus& transport)
+{
+    if (auto status = reset_device(transport); !status)
+    {
+        return status;
+    }
+    return negotiate_features(transport).status();
 }
 
 } // namespace os::drivers::virtio

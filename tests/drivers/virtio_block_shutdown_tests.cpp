@@ -10,7 +10,7 @@ struct DiskModel
     inline static u8 state{}, error{};
     inline static u32 offered = feature_flush;
     inline static u64 sectors = 2048;
-    inline static bool old{}, stuck{}, defer{};
+    inline static bool old{}, stuck{}, defer{}, changed{};
     inline static unsigned acknowledgements{}, enabled{};
     inline static Queue* queue{};
 
@@ -44,6 +44,10 @@ struct DiskModel
 
     void features(u32, u32)
     {
+        if (changed)
+        {
+            state |= 64;
+        }
     }
 
     u64 capacity() const
@@ -81,12 +85,13 @@ struct DiskModel
         used.index = queue->available.index;
     }
 
-    void notify()
+    bool notify()
     {
         if (!defer)
         {
             complete();
         }
+        return true;
     }
 };
 } // namespace os::drivers
@@ -186,6 +191,15 @@ int main()
     using namespace ok::interrupt;
     using Disk = VirtioBlock<DiskModel>;
     using Model = DiskModel;
+    for (bool legacy_mode : {false, true})
+    {
+        Queue test{};
+        Disk invalid(test);
+        Model::old = legacy_mode;
+        Model::changed = true;
+        assert(!invalid.initialize() && !Model::state);
+    }
+    Model::old = Model::changed = false;
     Queue ring{};
     Disk disk(ring);
     assert(disk.initialize() && disk.capability_shutdown());

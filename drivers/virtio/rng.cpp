@@ -104,26 +104,9 @@ private:
 
     Status start()
     {
-        transport_.status(1);
-        if (transport_.status() != 1)
+        if (auto features = virtio::negotiate_features(transport_); !features)
         {
-            return fail("Virtio acknowledgement rejected");
-        }
-        transport_.status(3);
-        if (transport_.status() != 3)
-        {
-            return fail("Virtio driver status rejected");
-        }
-        transport_.features(0, 0);
-        if (!(transport_.features(1) & 1))
-        {
-            return fail("Virtio RNG does not offer VERSION_1");
-        }
-        transport_.features(1, 1);
-        transport_.status(11);
-        if (transport_.status() != 11)
-        {
-            return fail("Virtio RNG feature negotiation failed");
+            return fail(features.status().message());
         }
         queue_.available.flags = little(u16{1}); // Polling, no device interrupt.
         if (auto status = transport_.setup(0, queue_); !status)
@@ -201,7 +184,11 @@ public:
             barrier();
             *reinterpret_cast<volatile u16*>(&queue_.available.index) = little(++available_);
             barrier();
-            transport_.notify(0);
+            if (!transport_.notify(0))
+            {
+                busy_ = false;
+                return fail("Virtio notification unavailable");
+            }
             const auto ready = [&]
             {
                 barrier();
@@ -332,13 +319,7 @@ public:
             return status;
         }
         shutdown_started_ = true;
-        shutdown_status_ = detail::reset_device(transport_, detail::entropy_reset, io_timeout_ns);
-        ready_ = false;
-        if (shutdown_status_)
-        {
-            claimed_ = false;
-            shutdown_status_ = pci::rollback_probe(transport_).status();
-        }
+        shutdown_status_ = abort_probe();
         shutdown_finished_ = true;
         return shutdown_status_;
     }

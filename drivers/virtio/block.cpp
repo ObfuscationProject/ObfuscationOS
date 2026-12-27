@@ -114,33 +114,14 @@ private:
 
     Status start()
     {
-        transport_.status(1);
-        if (transport_.status() != 1)
+        auto features =
+            virtio::negotiate_features(transport_, feature_readonly | feature_flush, 0, transport_.legacy());
+        if (!features)
         {
-            return fail("Virtio acknowledgement rejected");
+            return fail(features.status().message());
         }
-        transport_.status(3);
-        if (transport_.status() != 3)
-        {
-            return fail("Virtio driver status rejected");
-        }
-        const auto offered = transport_.features(0);
-        flush_ = offered & feature_flush;
-        writable_ = !(offered & feature_readonly) && flush_;
-        transport_.features(0, offered & (feature_readonly | feature_flush));
-        if (!transport_.legacy())
-        {
-            if (!(transport_.features(1) & 1))
-            {
-                return fail("Virtio block does not offer VERSION_1");
-            }
-            transport_.features(1, 1);
-            transport_.status(11);
-            if (transport_.status() != 11)
-            {
-                return fail("Virtio block feature negotiation failed");
-            }
-        }
+        flush_ = features.value() & feature_flush;
+        writable_ = !(features.value() & feature_readonly) && flush_;
         capacity_ = transport_.capacity();
         if (!capacity_)
         {
@@ -331,14 +312,7 @@ public:
         }
         shutdown_started_ = true;
         ready_ = false;
-        shutdown_status_ = detail::reset_device(transport_, detail::block_reset, io_timeout_ns);
-        // A failed or uncertain reset is terminal. Static queue memory cannot
-        // be reused even when the device has not acknowledged the reset.
-        if (shutdown_status_)
-        {
-            claimed_ = false;
-            shutdown_status_ = pci::rollback_probe(transport_).status();
-        }
+        shutdown_status_ = abort_probe();
         shutdown_finished_ = true;
         return shutdown_status_;
     }
@@ -413,7 +387,11 @@ private:
         barrier();
         *reinterpret_cast<volatile u16*>(&queue_.available.index) = little(++available_);
         barrier();
-        transport_.notify();
+        if (!transport_.notify())
+        {
+            busy_ = false;
+            return fail("Virtio notification unavailable");
+        }
         const auto ready = [&]
         {
             barrier();

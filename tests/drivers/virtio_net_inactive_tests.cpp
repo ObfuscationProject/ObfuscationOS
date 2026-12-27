@@ -41,6 +41,11 @@ void pci_config_update(PciFunction, u16, u32, u32)
     std::abort();
 }
 
+Status initialize_clock()
+{
+    std::abort();
+}
+
 Result<u64> monotonic_nanoseconds()
 {
     ++clock_calls;

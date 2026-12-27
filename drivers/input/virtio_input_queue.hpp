@@ -13,6 +13,7 @@
 // share a lock so a loss can invalidate the entire unread backlog.
 
 #include <ok/display/device.hpp>
+#include "../virtio/io.hpp"
 
 #include <atomic>
 #include <cstddef>
@@ -21,21 +22,7 @@ namespace os::drivers::input_detail
 {
 using namespace ok;
 
-template <typename T>
-constexpr T little(T value)
-{
-#if __BYTE_ORDER__ == __ORDER_BIG_ENDIAN__
-    if constexpr (sizeof(T) == 2)
-    {
-        return __builtin_bswap16(value);
-    }
-    if constexpr (sizeof(T) == 4)
-    {
-        return __builtin_bswap32(value);
-    }
-#endif
-    return value;
-}
+using virtio::little;
 
 // One event as the device writes it (little-endian evdev type/code/value).
 struct Event
