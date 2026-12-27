@@ -519,6 +519,24 @@ static void test_greeter(const gui_font_data* fonts)
     reply(&app, "END");
     CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
 
+    /* The accounts arrive while the screen asks whether to switch off: the
+     * question stays, and the answer to it is not given to another form. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_USERS, &call));
+    app.confirm = SC_SHUTDOWN;
+    app.ui.dirty = 0;
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "END");
+    CHECK(app.mode == GR_STARTING && app.confirm == SC_SHUTDOWN && !app.user_count && !app.loading);
+    gr_tick(&app, &now, 0);
+    CHECK(app.confirm == SC_SHUTDOWN && !gr_take(&app, &call));
+    app.confirm = 0;
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN && app.user_count == 1);
+
     /* Login with several users, a wrong and then a good password. */
     gr_begin(&app, 0, 0, NULL);
     CHECK(asks(&app, SC_USERS, &call));

@@ -185,18 +185,16 @@ static void apply_users(gr_app* app)
         failed(app, GR_NO_SERVICE);
         return;
     }
-    if (app->mode != GR_STARTING)
+    const int starting = app->mode == GR_STARTING;
+    if (app->confirm || (!starting && !idle_form(app)))
     {
-        if (!idle_form(app))
-        {
-            app->retry_users = 1;
-            return;
-        }
-        if (app->pending_users == app->user_count
-            && !memcmp(app->users, app->snapshot, (size_t)app->user_count * SC_NAME))
-        {
-            return;
-        }
+        app->retry_users = 1;
+        return;
+    }
+    if (!starting && app->pending_users == app->user_count
+        && !memcmp(app->users, app->snapshot, (size_t)app->user_count * SC_NAME))
+    {
+        return;
     }
     int selected = 0;
     for (int i = 0; i < app->pending_users; ++i)
