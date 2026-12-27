@@ -275,6 +275,10 @@ kernel requests reset. Probe and publication failures also reset.
 Teardown verifies the PCI function's INTx mask before synchronizing handler
 removal. If masking fails or is unavailable the handler stays bound until
 reset is acknowledged. Other handlers on the line remain active.
+A busy IRQ snapshot keeps the handler, mapping and charge. After IRQ
+retirement the playback service can retry once at committed shutdown.
+An acknowledged reset stays complete during that retry. A lost stream
+cannot resume.
 Module initialization registers shutdown before discovery. Capability
 and preflight leave the device untouched. Committed stop resets even an
 unattached device, and is harmless after service reset. Without reset

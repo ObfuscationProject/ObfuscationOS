@@ -296,7 +296,7 @@ public:
         state_ = State::retired;
         position_.available = 0;
         cancel();
-        if (irq_.bound() && bus_.mask_interrupts())
+        if (claimed_ && irq_.bound() && bus_.mask_interrupts())
         {
             if (auto status = ok::interrupt::unbind_device_irq(irq_); !status)
             {
@@ -309,15 +309,16 @@ public:
             {
                 return status;
             }
-            // Without a verified mask the handler must survive a failed reset.
-            if (irq_.bound())
-            {
-                if (auto status = ok::interrupt::unbind_device_irq(irq_); !status)
-                {
-                    return status;
-                }
-            }
             claimed_ = false;
+        }
+        // With no mask, synchronize only after reset. A busy snapshot
+        // leaves just the binding and mapping to retire on retry.
+        if (irq_.bound())
+        {
+            if (auto status = ok::interrupt::unbind_device_irq(irq_); !status)
+            {
+                return status;
+            }
         }
         return dma_.restore(bus_);
     }

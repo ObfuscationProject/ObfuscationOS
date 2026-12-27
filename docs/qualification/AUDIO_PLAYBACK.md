@@ -18,10 +18,12 @@ python3 -B tests/tools/test_kernel_sdk.py KernelSdkTests.test_playback_requires_
 ```
 
 The model substitutes a device and module services under the playback driver.
-It checks a delayed response, permanent silence, short or invalid returns,
+It checks status-only and full-length PCM_INFO replies, missing records
+in a poisoned buffer, a delayed response, permanent silence, invalid returns,
 duplicate and reordered heads, rollover, IRQ posts and polling, restart, delayed XRUN events,
 a refill racing the last completion, STOP accounting and failed reset
-with a late DMA write. Byte swaps use the host ABI.
+with a late DMA write. The attached service retries a busy IRQ removal at
+shutdown with and without a working source mask. Byte swaps use the host ABI.
 The node model captures the C probe's PCM bytes. These tests exercise no
 emulated hardware.
 
@@ -112,7 +114,9 @@ distribution linkage, rootfs contents and a normal networked desktop boot
 without sound. Require a positive discovery miss on the absent control.
 Collect big-endian captures and use real 32-bit builds.
 
-With fault injection, delay completions across STOP and verify the lower
+With fault injection, hold a remote handler snapshot during device loss.
+Verify that committed shutdown completes removal without restarting
+playback. Delay completions across STOP and verify the lower
 bound and uncertainty flag, then verify a fresh exact stream. Race an XRUN
 with the final drain completion and inject another after the next START.
 Neither should terminate playback. Duplicate replies, withhold queue interrupts

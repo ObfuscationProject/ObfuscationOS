@@ -32,6 +32,7 @@ enum class Fault
     publish,
     no_bind,
     no_unbind,
+    busy_unbind,
     no_clock,
     short_reply,
     long_reply,
@@ -265,6 +266,10 @@ struct Bus
         auto& ring = dma->rings[q];
         assert(address(ring.descriptors) == desc && address(&ring.available) == avail && address(&ring.used) == used);
         assert(little(ring.available.flags) == 1);
+        if (q == 3)
+        {
+            std::memset(dma->streams, 0xa5, sizeof(dma->streams));
+        }
         if (q == 3 && model.needs_reset == 12)
         {
             model.status |= 64;
@@ -324,6 +329,11 @@ struct Bus
             check(0, head, &query, 16, 1);
             check(0, head + 1, &dma->status[head / 3], 4, 3);
             check(0, head + 2, dma->streams, 32 * model.streams, 2);
+            for (u32 i = 0; i < model.streams; ++i)
+            {
+                const Stream empty{};
+                assert(!std::memcmp(&dma->streams[i], &empty, sizeof(empty)));
+            }
             model.command = 0x100;
         }
         else
@@ -466,7 +476,6 @@ Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModule
     }
     std::memset(storage, 0, sizeof(storage));
     dma = reinterpret_cast<Buffers*>(storage);
-    std::memset(dma->streams, 0xa5, sizeof(dma->streams));
     model.charged = true;
     return DmaCoherentBuffer{storage, bus_address, {}, size};
 }
@@ -562,6 +571,10 @@ Status unbind_device_irq(DeviceBinding& binding)
     assert(binding.bound() && binding.line() == 7 && binding.kind() == DeviceWait::audio);
     assert(model.handler == binding.handler_ && model.context == binding.device_ && model.bound);
     assert(model.masked || !model.status);
+    if (model.fault == Fault::busy_unbind)
+    {
+        return Status::busy("remote IRQ snapshot");
+    }
     if (model.fault == Fault::no_unbind)
     {
         return Status::io_error();
@@ -1211,6 +1224,39 @@ void inventory()
     assert(model.shutdown(Phase::stop) && !model.charged);
 }
 
+void deferred_removal()
+{
+    if (polling)
+    {
+        return;
+    }
+    for (bool refused_mask : {false, true})
+    {
+        model.clear();
+        Device device;
+        audio::Service service;
+        assert(device.load({}) && service.attach(device, "virtio-snd0"));
+        assert(service.change_session(1, true));
+        const auto owner = service.offer(&device, 7, 1).value();
+        assert(service.acquire(owner, 1) && service.configure(owner, audio::playback_format) && service.prepare(owner));
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            assert(service.write(owner, service.epoch(), pcm));
+        }
+        assert(service.start(owner) && service.drain(owner));
+        model.mask_fails = refused_mask;
+        model.fault = Fault::busy_unbind;
+        model.finish(0, 7);
+        assert(!service.service() && service.state() == audio::State::lost && !service.present());
+        assert(model.bound && model.mapped && model.charged && model.resets == 1 + unsigned(refused_mask));
+        model.fire();
+        model.fault = Fault::none;
+        assert(service.shutdown() && service.shutdown() && !service.present());
+        assert(!model.bound && !model.mapped && !model.charged && model.resets == 2);
+        assert(!device.configure(audio::playback_format));
+    }
+}
+
 void shared_line()
 {
     if (polling)
@@ -1288,6 +1334,7 @@ int main()
     invalid_completions();
     delayed_duplicates();
     inventory();
+    deferred_removal();
     shared_line();
     teardown();
 }
