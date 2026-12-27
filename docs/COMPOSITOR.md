@@ -31,7 +31,9 @@ Increments:
 ## Input dispatch
 
 Each level-triggered input callback reads at most four batches of 16 events.
-A readable descriptor returns on the next loop pass. A driver SYN_DROPPED
+A readable descriptor returns on the next loop pass. A change in the drop
+count during a read discards the ambiguous batch. Only events after the last
+loss marker in a batch can be dispatched. A driver SYN_DROPPED
 marker or a change in the seat drop count resets held keys, pointer frames
 and grabs, renews focus and logs both counts for the device.
 

@@ -15,7 +15,7 @@ static struct comp_server server;
 static void comp_input_lost(struct comp_server* s, unsigned device, uint32_t driver, uint32_t seat)
 {
     assert(s == &server && device == 2);
-    assert(driver == (s->resets ? 9u : 0u) && seat == 4);
+    assert(driver == (s->resets ? 9u : 0u) && seat == (s->resets < 2 ? 4u : 5u));
     ++s->resets;
 }
 
@@ -45,7 +45,7 @@ static ssize_t replenish(int fd, void* data, size_t bytes)
     }
     if (server.calls == 2)
     {
-        events[0] = (struct ok_input_event){.type = OK_INPUT_TYPE_SYN, .code = 3, .value = 9};
+        events[3] = (struct ok_input_event){.type = OK_INPUT_TYPE_SYN, .code = 3, .value = 9};
     }
     return (ssize_t)bytes;
 }
@@ -53,7 +53,7 @@ static ssize_t replenish(int fd, void* data, size_t bytes)
 static int get_info(int fd, unsigned request, struct ok_input_device_info* out)
 {
     assert(fd == 5 && request == OK_INPUT_IOC_GET_INFO);
-    out->dropped = 4;
+    out->dropped = server.calls >= 3 ? 5 : 4;
     return 0;
 }
 
@@ -65,7 +65,7 @@ int main(void)
 {
     struct input_losses lost = {0};
     dispatch_input(&server, 2, 5, &lost);
-    assert(server.calls == 4 && server.events == 63 && server.resets == 2);
+    assert(server.calls == 4 && server.events == 44 && server.resets == 3);
     dispatch_input(&server, 2, 5, &lost);
-    assert(server.calls == 8 && server.events == 127 && server.resets == 2);
+    assert(server.calls == 8 && server.events == 108 && server.resets == 3);
 }
