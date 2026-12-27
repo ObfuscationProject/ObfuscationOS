@@ -93,7 +93,9 @@ connection. Pointer coordinates include the crop origin. Popup offsets
 are relative to parent geometry, with anchor, gravity and offset. The
 service limits each offset to ±8192. Program connections cannot see the
 screen or absolute positions, so output is nominal 1024 × 768 at 60 Hz
-and slide adjustment is unavailable. Native frames are mandatory. Clients
+and slide adjustment is unavailable. Native frames are mandatory. Title and
+focus changes need no picture damage. The test requests client decoration
+and checks server decoration and a title change without PRESENT. Clients
 without xdg-decoration can draw another frame inside. Maximization and
 limits go to the service. Fullscreen is declined as on today's desktop.
 

@@ -224,7 +224,7 @@ void bridge_damage(struct comp_surface* surface, int x, int y, int width, int he
 
 void comp_damage_window(struct comp_surface* surface)
 {
-    bridge_damage(surface, surface->x, surface->y, surface->width, surface->height);
+    /* Frame changes belong to the native compositor. */
 }
 
 void comp_surface_map(struct comp_surface* root)

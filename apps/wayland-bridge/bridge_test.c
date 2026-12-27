@@ -3,6 +3,7 @@
 #include "bridge.h"
 #include "pattern.h"
 #include "text-input-unstable-v3-client-protocol.h"
+#include "xdg-decoration-unstable-v1-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
 #include <fcntl.h>
@@ -139,6 +140,7 @@ static struct wl_compositor* compositor;
 static struct wl_subcompositor* subs;
 static struct wl_shm* shm;
 static struct xdg_wm_base* wm;
+static struct zxdg_decoration_manager_v1* decorations;
 static struct wl_seat* seat;
 static struct zwp_text_input_manager_v3* text;
 static struct wl_surface* root;
@@ -157,6 +159,7 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
     BIND(subs, wl_subcompositor)
     BIND(shm, wl_shm)
     BIND(wm, xdg_wm_base)
+    BIND(decorations, zxdg_decoration_manager_v1)
     BIND(seat, wl_seat)
     BIND(manager, wl_data_device_manager)
     BIND(text, zwp_text_input_manager_v3)
@@ -282,8 +285,18 @@ static void commit(struct wl_surface* surface, struct wl_buffer* buffer, int x, 
     wl_surface_commit(surface);
 }
 
+static void decoration_mode(void* data, struct zxdg_toplevel_decoration_v1* object, uint32_t mode)
+{
+    assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+}
+
 static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
 {
+    static const struct zxdg_toplevel_decoration_v1_listener listener = {.configure = decoration_mode};
+    struct zxdg_toplevel_decoration_v1* decoration =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(decorations, top);
+    zxdg_toplevel_decoration_v1_add_listener(decoration, &listener, NULL);
+    zxdg_toplevel_decoration_v1_set_mode(decoration, ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
     xdg_toplevel_set_title(top, "one");
     xdg_toplevel_set_app_id(top, "app");
     xdg_toplevel_set_min_size(top, 4, 3);
@@ -332,6 +345,14 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
     exchange();
     assert(frames == 3);
+    unsigned before = presents;
+    xdg_toplevel_set_title(top, "two");
+    exchange();
+    assert(!strcmp(attributes.title, "two") && presents == before);
+    zxdg_toplevel_decoration_v1_destroy(decoration);
+    zxdg_decoration_manager_v1_destroy(decorations);
+    exchange();
+    assert(presents == before);
 }
 
 static void child_frame(unsigned* previous)
@@ -781,6 +802,7 @@ static int socket_peer(void)
 
 static void drop_globals(struct wl_registry* registry)
 {
+    wl_proxy_destroy((struct wl_proxy*)decorations);
     wl_proxy_destroy((struct wl_proxy*)manager);
     wl_proxy_destroy((struct wl_proxy*)text);
     wl_proxy_destroy((struct wl_proxy*)seat);

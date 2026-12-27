@@ -461,6 +461,15 @@ static void surface_set_region(struct wl_client* client, struct wl_resource* res
     (void)client, (void)resource, (void)region;
 }
 
+static void damage_extent(struct comp_surface* surface)
+{
+#ifdef OK_WAYLAND_BRIDGE
+    surface_damage_output(surface, surface->x, surface->y, surface->width, surface->height);
+#else
+    comp_damage_window(surface);
+#endif
+}
+
 /* Makes `image` with `damage` (surface coordinates) the surface's current content. */
 static void apply_content(struct comp_surface* surface, pixman_image_t* image, pixman_region32_t* damage, int replaced)
 {
@@ -470,7 +479,7 @@ static void apply_content(struct comp_surface* surface, pixman_image_t* image, p
                 && (replaced || width != surface->width || height != surface->height);
     if (outer)
     {
-        comp_damage_window(surface);
+        damage_extent(surface);
     }
     else if (surface->mapped)
     {
@@ -509,7 +518,7 @@ static void apply_content(struct comp_surface* surface, pixman_image_t* image, p
     surface->height = height;
     if (outer)
     {
-        comp_damage_window(surface);
+        damage_extent(surface);
     }
     if (pixman_region32_not_empty(damage))
     {
@@ -704,7 +713,7 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
         {
             if (surface->mapped)
             {
-                comp_damage_window(surface); /* while its size still tells the frame's */
+                damage_extent(surface); /* while its size still tells the frame's */
             }
             pixman_image_unref(surface->image);
             surface->image = NULL;
