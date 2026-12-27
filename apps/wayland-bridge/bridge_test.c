@@ -1,6 +1,7 @@
 /* Real libwayland on both ends. The kernel and socket credentials are modeled. */
 #define _GNU_SOURCE
 #include "bridge.h"
+#include "pattern.h"
 #include "text-input-unstable-v3-client-protocol.h"
 #include "xdg-shell-client-protocol.h"
 
@@ -8,19 +9,23 @@
 #include <poll.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <wayland-client.h>
 #include <xkbcommon/xkbcommon.h>
 
+static unsigned wrong_uid, outside;
+
 /* The sandbox permits socket pairs but refuses SO_PEERCRED. */
 int __wrap_wl_os_socket_peercred(int fd, uid_t* uid, gid_t* gid, pid_t* pid)
 {
-    *uid = getuid();
+    *uid = getuid() + wrong_uid;
     *gid = getgid();
     *pid = getpid();
     return 0;
@@ -74,6 +79,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_create* c = va_arg(ap, struct ok_window_create*);
             assert(c->size == sizeof(*c));
+            if (windows - destroyed + outside >= OK_WINDOW_MAX_DESKTOP_WINDOWS)
+            {
+                va_end(ap);
+                errno = ENOSPC;
+                return -1;
+            }
             c->window = ++windows;
             created = *c;
             break;
@@ -693,9 +704,222 @@ static void input_test(void)
     exchange();
 }
 
+static int socket_peer(void)
+{
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+    peer = bridge_add(&bridge, pair[0], memfd_create("windows", MFD_CLOEXEC));
+    return pair[1];
+}
+
+static void drop_globals(struct wl_registry* registry)
+{
+    wl_proxy_destroy((struct wl_proxy*)manager);
+    wl_proxy_destroy((struct wl_proxy*)text);
+    wl_proxy_destroy((struct wl_proxy*)seat);
+    wl_proxy_destroy((struct wl_proxy*)wm);
+    wl_proxy_destroy((struct wl_proxy*)compositor);
+    wl_proxy_destroy((struct wl_proxy*)subs);
+    wl_proxy_destroy((struct wl_proxy*)shm);
+    wl_proxy_destroy((struct wl_proxy*)registry);
+}
+
+static void rejected_requests(int flood)
+{
+    int fd = socket_peer();
+    assert(peer);
+    display = wl_display_connect_to_fd(fd);
+    static const struct wl_registry_listener listener = {.global = global};
+    struct wl_registry* registry = wl_display_get_registry(display);
+    wl_registry_add_listener(registry, &listener, NULL);
+    exchange();
+    root = wl_compositor_create_surface(compositor);
+    xdg = xdg_wm_base_get_xdg_surface(wm, root);
+    xdg_surface_add_listener(xdg, &xdg_listener, NULL);
+    top = xdg_surface_get_toplevel(xdg);
+    xdg_toplevel_add_listener(top, &top_listener, NULL);
+    wl_surface_commit(root);
+    exchange();
+    if (flood)
+    {
+        for (int i = 0; i < 1024; ++i)
+        {
+            wl_callback_destroy(wl_surface_frame(root));
+        }
+    }
+    else
+    {
+        xdg_surface_ack_configure(xdg, config);
+        xdg_surface_ack_configure(xdg, config);
+    }
+    assert(wl_display_flush(display) >= 0);
+    for (int i = 0; i < 8; ++i)
+    {
+        bridge_dispatch(&bridge, 0);
+    }
+    assert(wl_list_empty(&bridge.peers));
+    wl_proxy_destroy((struct wl_proxy*)top);
+    wl_proxy_destroy((struct wl_proxy*)xdg);
+    wl_proxy_destroy((struct wl_proxy*)root);
+    drop_globals(registry);
+    wl_display_disconnect(display);
+}
+
+/* Keep the connection alive without reading any more replies. */
+static struct wl_display* fill(unsigned count, int refused)
+{
+    int fd = socket_peer();
+    assert(peer);
+    display = wl_display_connect_to_fd(fd);
+    static const struct wl_registry_listener listener = {.global = global};
+    struct wl_registry* registry = wl_display_get_registry(display);
+    wl_registry_add_listener(registry, &listener, NULL);
+    exchange();
+    int file = memfd_create("pixel", MFD_CLOEXEC);
+    assert(file >= 0 && !ftruncate(file, 4096));
+    struct wl_shm_pool* pool = wl_shm_create_pool(shm, file, 4096);
+    close(file);
+    struct wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, 1, 1, 4, WL_SHM_FORMAT_XRGB8888);
+    for (unsigned i = 0; i < count; ++i)
+    {
+        root = wl_compositor_create_surface(compositor);
+        xdg = xdg_wm_base_get_xdg_surface(wm, root);
+        xdg_surface_add_listener(xdg, &xdg_listener, NULL);
+        top = xdg_surface_get_toplevel(xdg);
+        xdg_toplevel_add_listener(top, &top_listener, NULL);
+        wl_surface_commit(root);
+        exchange();
+        xdg_surface_ack_configure(xdg, config);
+        commit(root, buffer, 0, 0);
+        assert(wl_display_flush(display) >= 0);
+        bridge_dispatch(&bridge, 0);
+        if (i + 1 < count || !refused)
+        {
+            assert(peer->windows == i + 1);
+        }
+        wl_proxy_destroy((struct wl_proxy*)top);
+        wl_proxy_destroy((struct wl_proxy*)xdg);
+        wl_proxy_destroy((struct wl_proxy*)root);
+    }
+    wl_proxy_destroy((struct wl_proxy*)buffer);
+    wl_proxy_destroy((struct wl_proxy*)pool);
+    drop_globals(registry);
+    return display;
+}
+
+static void admission(void)
+{
+    assert(!bridge_number(NULL) && !bridge_number("") && !bridge_number("-1") && !bridge_number("10a"));
+    assert(bridge_number("4294967295") == UINT32_MAX && !bridge_number("4294967296"));
+    wrong_uid = 1;
+    int fd = socket_peer();
+    assert(!peer);
+    close(fd);
+    wrong_uid = 0;
+    rejected_requests(0);
+    rejected_requests(1);
+    wl_display_disconnect(fill(65, 1));
+    assert(!bridge.windows && wl_list_empty(&bridge.peers));
+    struct wl_display* a = fill(64, 0);
+    struct wl_display* b = fill(64, 0);
+    assert(bridge.windows == 128);
+    wl_display_disconnect(fill(1, 1));
+    assert(bridge.windows == 128 && wl_list_length(&bridge.peers) == 2);
+    wl_display_disconnect(a);
+    bridge_dispatch(&bridge, 0);
+    assert(bridge.windows == 64);
+    outside = 192;
+    wl_display_disconnect(fill(1, 1));
+    assert(bridge.windows == 64 && wl_list_length(&bridge.peers) == 1);
+    outside = 0;
+    wl_display_disconnect(b);
+    bridge_dispatch(&bridge, 0);
+    assert(!bridge.windows && destroyed == windows);
+    display = fill(1, 0);
+    for (int i = 0; i < 65; ++i)
+    {
+        event(OK_WINDOW_EVENT_CONFIGURE, windows, i + 1, 1, 1, 0, 0);
+    }
+    bridge_dispatch(&bridge, 0);
+    wl_display_disconnect(display);
+    assert(!bridge.windows && destroyed == windows);
+}
+
+static void foreign_client(const char* path)
+{
+    struct wl_display* stalled = fill(1, 0);
+    int fd = socket_peer();
+    assert(peer);
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid)
+    {
+        char value[24];
+        snprintf(value, sizeof(value), "%d", fd);
+        assert(!fcntl(fd, F_SETFD, 0) && !setenv("WAYLAND_SOCKET", value, 1));
+        execl(path, path, "--size", "16x16", (char*)NULL);
+        _exit(1);
+    }
+    close(fd);
+    unsigned before = presents, steps = 0, last = 0;
+    for (int i = 0; i < 200 && wl_list_length(&bridge.peers) > 1; ++i)
+    {
+        bridge_dispatch(&bridge, 25);
+        if (presents != before)
+        {
+            assert(presents == before + 1 && steps < 3);
+            ++before;
+            for (int y = 0; y < 16; ++y)
+            {
+                for (int x = 0; x < 16; ++x)
+                {
+                    assert(pixels[y * 16 + x] == (0xff000000 | pattern_pixel(PATTERN_D + steps, x, y, 16, 16)));
+                }
+            }
+            if (!steps)
+            {
+                event(OK_WINDOW_EVENT_FOCUS, windows, 0, 1, 0, 0, 0);
+            }
+            if (last)
+            {
+                event(OK_WINDOW_EVENT_BUFFER_RELEASED, windows, 0, last, 0, 0, 0);
+            }
+            last = present.buffer;
+            event(OK_WINDOW_EVENT_FRAME, windows, 0, 0, 0, 0, 0);
+            int code = steps == 2 ? 1 : 57;
+            ++steps;
+            event(OK_WINDOW_EVENT_KEY, windows, steps, code, 1, 0, 0);
+            event(OK_WINDOW_EVENT_KEY, windows, steps, code, 0, 0, 0);
+            wl_display_flush_clients(bridge.globals.display);
+        }
+    }
+    assert(steps == 3 && wl_list_length(&bridge.peers) == 1);
+    int status;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
+    wl_display_disconnect(stalled);
+    bridge_dispatch(&bridge, 0);
+    assert(!bridge.windows);
+}
+
+static void end_desktop(void)
+{
+    display = fill(2, 0);
+    int fds[2];
+    assert(!pipe2(fds, O_CLOEXEC | O_NONBLOCK));
+    struct ok_window_event end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
+    assert(write(fds[1], &end, sizeof(end)) == sizeof(end));
+    bridge_read(fds[0], WL_EVENT_READABLE, peer);
+    assert(bridge.globals.quit);
+    close(fds[0]);
+    close(fds[1]);
+    bridge_finish(&bridge);
+    wl_display_disconnect(display);
+    assert(!bridge.windows && windows == destroyed);
+}
+
 int main(int argc, char** argv)
 {
-    assert(argc == 2 && !bridge_init(&bridge, argv[1]));
+    assert(argc == 3 && !bridge_init(&bridge, argv[1]));
     int pair[2];
     assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
     peer = bridge_add(&bridge, pair[0], memfd_create("windows", MFD_CLOEXEC));
@@ -746,7 +970,10 @@ int main(int argc, char** argv)
     exchange();
     assert(!bridge.windows && !peer->bytes && destroyed == windows);
     wl_display_disconnect(display);
-    bridge_finish(&bridge);
+    bridge_dispatch(&bridge, 0);
+    admission();
+    foreign_client(argv[2]);
+    end_desktop();
     assert(wl_list_empty(&bridge.peers));
     puts("bridge: real Wayland requests passed");
 }

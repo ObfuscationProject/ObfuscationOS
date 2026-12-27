@@ -112,3 +112,50 @@ Replacement, lost focus, client exit and shutdown close outstanding pipes.
 Drag and drop is cancelled. The hosted client exercises both directions,
 an expired offer, an invalid serial, owner exit, timeout and one byte
 over the limit.
+
+## Session and limits
+
+Run one process as the logged-in user with matching nonzero real and
+effective uid. OK_DESKTOP is a nonzero decimal desktop number and
+XDG_RUNTIME_DIR is the session's private absolute directory. Set clients'
+WAYLAND_DISPLAY to wayland-N, replacing N with the decimal desktop number.
+The standalone invocation binds that socket under the runtime directory.
+For on-demand startup the session launcher can listen there and exec
+`wayland-bridge --listen-fd FD` on the first connection. The launcher
+owns the pathname in this mode. Both modes hold the same per-desktop
+file lock. The launcher must not use that lock for its own socket.
+
+The service checks the desktop uid at CONNECT. Libwayland reads
+SO_PEERCRED and a different uid is disconnected before request dispatch.
+A separate windowless program connection detects desktop end even with
+no peers. DESKTOP_ENDED, loss of that connection and SIGTERM end the
+bridge. Shutdown stops accepting, destroys clients and windows, unmaps
+all pictures and closes all descriptors. The standalone socket goes away.
+Suspension or locking leaves the process running. The service controls
+visibility and input and checks clipboard access.
+
+One dispatch reads at most 64 native events per ready connection and
+uses the pinned libwayland's default 4096-byte connection buffers.
+Requests cannot queue an unbounded history of paints. Each window has
+one picture in flight and accumulates damage for the next. A stalled
+client waits on its own socket. Output errors, more than 64 outstanding
+configures per role, more than 1024 live protocol resources or 128
+surfaces, excessive damage fragmentation or over 128 MiB copied per
+dispatch can disconnect that client. A stall without outstanding work
+has no deadline. There is no per-process CPU isolation within the bridge.
+
+At most 20 clients are admitted, subject to the process's descriptor
+limit. Each peer costs two descriptors before temporary files and pipes.
+All native windows, including hidden ones and popups, count towards 64
+per connection and 128 across this bridge's PID. The service counts 256
+across the whole desktop including independent native programs, and
+enforces memory quotas. A rejected creation or permanent present failure
+ends only the offending connection and releases its share. Subsurfaces
+and cursor images use no window slots.
+
+Tests fill both bridge limits and model 192 unrelated native windows,
+reuse the freed slots, reject another uid, duplicate acknowledgements
+and floods of callbacks or configures, and end a desktop with live
+windows. An unmodified wlgrow runs as a separate process on WAYLAND_SOCKET
+beside a stalled client. All pixels of patterns D, E and F are checked
+as its unsealed pool grows.

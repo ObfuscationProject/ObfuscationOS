@@ -60,6 +60,23 @@ int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width,
     return *width > 0 && *height > 0;
 }
 
+int bridge_budget(struct comp_surface* surface, pixman_region32_t* damage)
+{
+    struct bridge_peer* peer = peer_of(surface->server);
+    int count;
+    pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
+    for (int i = 0; i < count; ++i)
+    {
+        peer->copied += (size_t)(boxes[i].x2 - boxes[i].x1) * (boxes[i].y2 - boxes[i].y1) * 4;
+        if (peer->copied > IMAGE_LIMIT)
+        {
+            wl_client_post_implementation_error(peer->client, "too much damage in one dispatch");
+            return 0;
+        }
+    }
+    return 1;
+}
+
 void bridge_merge_cache(struct comp_surface* surface)
 {
     pixman_image_t* delta = surface->cached_image;

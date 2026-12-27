@@ -40,5 +40,6 @@ void bridge_damage(struct comp_surface* surface, int x, int y, int width, int he
 int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm);
 int bridge_charge_image(struct comp_surface* surface, pixman_image_t* image);
 int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width, int* height);
+int bridge_budget(struct comp_surface* surface, pixman_region32_t* damage);
 void bridge_merge_cache(struct comp_surface* surface);
 #endif

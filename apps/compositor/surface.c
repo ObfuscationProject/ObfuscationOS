@@ -340,6 +340,13 @@ static int copy_buffer(
     {
         pixman_region32_intersect_rect(damage, damage, 0, 0, (unsigned)width, (unsigned)height);
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (!bridge_budget(surface, damage))
+    {
+        pixman_image_unref(source);
+        return 0; /* The client is leaving. Keep the new image's ownership. */
+    }
+#endif
     wl_shm_buffer_begin_access(shm);
     if (pixman_image_set_clip_region32(target, damage))
     {
