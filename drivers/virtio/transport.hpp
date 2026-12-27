@@ -237,6 +237,16 @@ public:
     {
     }
 
+    [[nodiscard]] u32 device_read32(u32 offset) const
+    {
+        return read<u32>(base_ + 0x100 + offset);
+    }
+
+    void device_write32(u32 offset, u32 value)
+    {
+        write<u32>(base_ + 0x100 + offset, value);
+    }
+
     [[nodiscard]] u8 config8(u32 offset) const
     {
         return *reinterpret_cast<volatile u8*>(base_ + 0x100 + offset);
@@ -390,6 +400,19 @@ public:
     void enable_interrupts()
     {
         config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
+    }
+
+    [[nodiscard]] u32 device_read32(u32 offset) const
+    {
+        return device_ && device_size_ >= offset + 4 ? read<u32>(device_ + offset) : 0;
+    }
+
+    void device_write32(u32 offset, u32 value)
+    {
+        if (device_ && device_size_ >= offset + 4)
+        {
+            write<u32>(device_ + offset, value);
+        }
     }
 
     [[nodiscard]] u8 config8(u32 offset) const
@@ -642,6 +665,7 @@ private:
                     if (type == 4)
                     {
                         device_ = address;
+                        device_size_ = size;
                     }
                 }
             }
@@ -683,6 +707,7 @@ private:
     u8 slot_{}, function_{};
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> bar_sizes_{};
+    u32 device_size_{};
     uptr common_{}, notify_{}, isr_{}, device_{};
     std::array<uptr, 2> queue_notify_{};
     u32 notify_multiplier_{}, notify_length_{};

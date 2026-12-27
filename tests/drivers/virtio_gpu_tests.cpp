@@ -9,6 +9,8 @@
 
 namespace os::drivers::virtio
 {
+u32 events;
+
 struct TestTransport
 {
     u8 status() const
@@ -26,6 +28,18 @@ struct TestTransport
     ok::Status setup(u16, u16, void*, void*, void*)
     {
         return ok::Status::success();
+    }
+
+    u32 device_read32(u32 offset)
+    {
+        assert(!offset);
+        return events;
+    }
+
+    void device_write32(u32 offset, u32 bits)
+    {
+        assert(offset == 4 && bits == 1);
+        events &= ~bits;
     }
 
     void notify(u16);
@@ -100,6 +114,35 @@ void vio::TestTransport::acknowledge()
 
 namespace ok
 {
+Result<ModuleCharRegion*> native_module_register_chrdev(
+    const NativeModuleContext&,
+    u32,
+    u32,
+    u32,
+    std::string_view,
+    ModuleFileOperations&,
+    void*
+)
+{
+    return Status::unsupported("model");
+}
+
+Status native_module_chrdev_add_node(const NativeModuleContext&, ModuleCharRegion*, u32, std::string_view, u32)
+{
+    return Status::success();
+}
+
+Status native_module_unregister_chrdev(const NativeModuleContext&, ModuleCharRegion*)
+{
+    return Status::success();
+}
+
+Status native_module_copy_to_user(const ModuleCall&, uptr address, const void* source, usize size)
+{
+    std::memcpy(reinterpret_cast<void*>(address), source, size);
+    return Status::success();
+}
+
 void native_module_log(const NativeModuleContext&, std::string_view)
 {
 }
@@ -180,6 +223,23 @@ int main()
     assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
     assert(gpu.activate());
     auto* old = gpu.framebuffer();
+    host_width = 1700;
+    host_height = 950;
+    vio::events = 3;
+    rejected = get_display_info;
+    assert(gpu.mode_count() == 8 && vio::events == 2 && !host_size.suggestion);
+    rejected = 0;
+    assert(gpu.mode_count() == 8 && host_size.suggestion == 6 && gpu.framebuffer() == old && gpu.active_mode() == 2);
+    ModuleFile file{};
+    u64 pos{};
+    u32 hint{};
+    assert(host_size.read(file, {}, reinterpret_cast<uptr>(&hint), 4, pos) == 4 && hint == 6);
+    host_width = 640;
+    host_height = 480;
+    vio::events = 1;
+    assert(gpu.mode_count() == 8 && !host_size.suggestion && !vio::events);
+    const auto idle = posted;
+    assert(gpu.mode_count() == 8 && posted == idle);
     for (auto type : {resource_create_2d, resource_attach_backing, set_scanout})
     {
         rejected = type;

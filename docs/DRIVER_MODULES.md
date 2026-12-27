@@ -197,6 +197,13 @@ The probe retries both with the bounded delays used by
   clock fails after submission, new commands fail until the device returns
   the descriptor chain. The driver consumes the late completion before
   reusing the command buffers. Each retry needs its own completion.
+  On `GET_INFO` the seat also polls the virtio display event. It clears
+  bit 0 before asking again for the size of scanout 0, retrying failed
+  queries. ABI 102 has no preferred-mode field. The optional read-only
+  `/dev/virtio-gpu-size` returns one native-endian uint32 per open, the
+  latest suggested mode index, zero for no usable hint. A reader gets an
+  atomic snapshot and never touches the control queue. Only the lease
+  holder can change the mode, through the regular `SET_MODE`.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it

@@ -134,6 +134,39 @@ struct alignas(4096) Memory
 
 Memory memory_{};
 
+// File operations run outside the seat lock. Only the seat touches the queue.
+class HostSize final : public ModuleFileOperations
+{
+public:
+    std::atomic<u32> suggestion{};
+
+    void release(ModuleFile&) override
+    {
+    }
+
+    i64 read(ModuleFile&, const ModuleCall& call, uptr destination, usize size, u64& position) override
+    {
+        if (position)
+        {
+            return 0;
+        }
+        const u32 value = suggestion.load();
+        if (size < sizeof(value))
+        {
+            return -22;
+        }
+        if (!native_module_copy_to_user(call, destination, &value, sizeof(value)))
+        {
+            return -14;
+        }
+        position += sizeof(value);
+        return sizeof(value);
+    }
+};
+
+HostSize host_size;
+ModuleCharRegion* region{};
+
 struct Resource
 {
     u32 id{};
@@ -191,7 +224,8 @@ public:
         {
             return fail(status);
         }
-        const usize preferred = preferred_mode();
+        const usize hint = preferred_mode();
+        const usize preferred = hint ? hint : default_mode;
         for (usize i = preferred + 1; i; --i)
         {
             // A shorter widescreen mode may be wider than the host.
@@ -223,6 +257,17 @@ public:
 
     usize mode_count() const override
     {
+        // GET_INFO provides an idle polling point even without presents.
+        if (ready_ && (refresh_ || (transport_.device_read32(0) & 1u)))
+        {
+            transport_.device_write32(4, 1);
+            auto request = header(get_display_info);
+            refresh_ = !submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info);
+            if (!refresh_)
+            {
+                host_size.suggestion.store(static_cast<u32>(preferred_mode()));
+            }
+        }
         return mode_total;
     }
 
@@ -356,7 +401,7 @@ private:
         usize best = 0;
         if (!vio::little(host.enabled))
         {
-            return default_mode;
+            return 0;
         }
         for (usize index = 1; index < mode_total; ++index)
         {
@@ -366,7 +411,7 @@ private:
                 best = index;
             }
         }
-        return best ? best : default_mode;
+        return best;
     }
 
     Status release(Resource& resource)
@@ -500,7 +545,7 @@ private:
     }
 
     // The device owns both buffers until it returns chain 0.
-    bool reclaim()
+    bool reclaim() const
     {
         auto& used = memory_.control.used;
         if (vio::little(*reinterpret_cast<volatile u16*>(&used.index)) != available_)
@@ -518,7 +563,7 @@ private:
     }
 
     // One request/response pair on the control queue, polled to completion.
-    Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected)
+    Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected) const
     {
         if (request_bytes > memory_.request.size() || response_bytes > memory_.response.size())
         {
@@ -593,8 +638,9 @@ private:
         return status;
     }
 
-    vio::Transport transport_{};
-    u16 available_{0}, used_{0};
+    mutable bool refresh_{};
+    mutable vio::Transport transport_{};
+    mutable u16 available_{0}, used_{0};
     NativeModuleContext context_{};
     Resource current_{}, spare_{};
     bool restore_{};
@@ -611,6 +657,16 @@ Status init(NativeModuleContext& context)
     {
         return status;
     }
+    auto node = native_module_register_chrdev(context, 0, 0, 1, "virtio-gpu-size", host_size, nullptr);
+    if (node)
+    {
+        region = node.value();
+        if (!native_module_chrdev_add_node(context, region, 0, "virtio-gpu-size", 0444))
+        {
+            static_cast<void>(native_module_unregister_chrdev(context, region));
+            region = nullptr;
+        }
+    }
     auto published = native_module_publish_device(
         context,
         ModuleDeviceClass::display,
@@ -620,6 +676,10 @@ Status init(NativeModuleContext& context)
     );
     if (!published)
     {
+        if (region)
+        {
+            static_cast<void>(native_module_unregister_chrdev(context, region));
+        }
         gpu.reset();
     }
     return published;
@@ -630,6 +690,13 @@ Status exit(NativeModuleContext& context)
     if (auto status = native_module_withdraw_device(context, device_name); !status)
     {
         return status;
+    }
+    if (region)
+    {
+        if (auto status = native_module_unregister_chrdev(context, region); !status)
+        {
+            return status;
+        }
     }
     return gpu.reset();
 }
