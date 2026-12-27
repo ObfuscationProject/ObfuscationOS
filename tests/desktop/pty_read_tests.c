@@ -4,6 +4,8 @@
 #undef main
 
 #include <assert.h>
+#include <locale.h>
+#include <wchar.h>
 
 static int redraws, titles;
 
@@ -87,6 +89,15 @@ static void wide_edits(void)
 
 int main(void)
 {
+    assert(gui_wcwidth(0x754c) == 2 && gui_wcwidth(0x0301) == 0);
+    assert(setlocale(LC_CTYPE, "C.UTF-8"));
+    for (uint32_t c = 0; c <= 0x10ffff; ++c)
+    {
+        if (c < 0xd800 || c > 0xdfff)
+        {
+            assert(gui_wcwidth(c) == wcwidth((wchar_t)c));
+        }
+    }
     wide_edits();
     unsetenv("LANG");
     unsetenv("PS1");

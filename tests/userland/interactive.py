@@ -233,6 +233,23 @@ class Interactive(unittest.TestCase):
         self.vi_edit("café bar foo", "2Ex", "café ba foo")
         self.vi_edit("界文 a", "Ex", "界 a")
 
+    def test_libc_widths(self):
+        # Musl 1.2.5 counts these as 1, 0, 2 and 0 cells respectively.
+        text = "\U0001f972\u2de0\U00030000\U000e0100"
+        sh = Session(self, self.home, "sh", "-i")
+        sh.expect(b"$ ")
+        sh.send("echo " + text + "z")
+        sh.expect(("echo " + text + "z").encode())
+        sh.send("\033[D\033[DX\r")
+        sh.expect("\r\n\U0001f972\u2de0X\U00030000\U000e0100z\r\n".encode())
+        sh.exit("exit\r")
+        (self.home / "note").write_text(text + "z\n")
+        vi = Session(self, self.home, "vi", "note")
+        vi.expect((text + "z").encode())
+        vi.send("$")
+        vi.expect(b"\033[1;4H")
+        vi.exit(":q\r")
+
     def test_vi_word_class(self):
         self.vi_edit("café bar", "dw", "bar")
         self.vi_edit("Straße xy", "cwtea\033", "tea xy")

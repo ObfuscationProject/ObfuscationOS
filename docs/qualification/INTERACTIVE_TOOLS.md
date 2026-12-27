@@ -36,6 +36,15 @@ as in [the Linux personality gate](LINUX_PERSONALITY_GATE.md).
   volume and interruption during a save. Check the error, unsaved buffer,
   on-disk bytes and terminal state before retrying.
 
+## Cell widths
+
+wlterm, vi and the ash line editor all use musl's `wcwidth`. Check U+1F972
+(one cell on musl 1.2.5) and U+2DE0 (zero) as well as U+1F600 (two).
+The BusyBox port also passes characters above U+2FFFF to libc, including
+U+30000 and the supplementary variation selectors.
+Hosted renderers use their linked libc, whose Unicode version can differ.
+Run the desktop PTY model against musl to check the distribution tables.
+
 ## vi character boundaries
 
 The port patch keeps file and undo offsets in bytes. It uses musl to decode

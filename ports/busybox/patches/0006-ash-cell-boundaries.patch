@@ -4,6 +4,13 @@ BusyBox 1.37.0: on a wide wrap, the insertion point before the glyph
 is still on the previous row. Keep zero-width suffixes with the base.
 Use the same fit rule when redrawing after a window size change.
 
+Let libc measure the entire Unicode range, including CJK plane 3.
+
+--- a/include/unicode.h
++++ b/include/unicode.h
+@@ -36,1 +36,1 @@
+-#  define CONFIG_LAST_SUPPORTED_WCHAR 0x2ffff
++#  define CONFIG_LAST_SUPPORTED_WCHAR 0x10ffff
 --- a/libbb/lineedit.c
 +++ b/libbb/lineedit.c
 @@ -412,0 +413,19 @@
