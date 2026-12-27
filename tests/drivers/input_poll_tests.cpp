@@ -95,6 +95,7 @@ int main()
     device.transport_.queue_notify_[0] = reinterpret_cast<uptr>(registers);
     device.transport_.isr_ = reinterpret_cast<uptr>(registers);
 #endif
+    device.available_ = queue_size; // As after activation.
     // Completed, but the IRQ is still pending.
     queue.events[0] = {vio::little(u16{1}), vio::little(u16{30}), vio::little(u32{1})};
     queue.ring.used.ring[0] = {0, vio::little(u32{sizeof(Event)})};
