@@ -1,6 +1,7 @@
 /* The lease holder owns the trial, the clock and the machine preference.
  * A client may disappear while its new size is unusable. */
 #define _GNU_SOURCE
+#include "../seat/present.h"
 #include "compositor.h"
 #include "ok-shell-v1-server-protocol.h"
 
@@ -43,12 +44,13 @@ static void restore(struct comp_server* server)
 {
     struct comp_modes* modes = &server->modes;
     modes->owner = NULL;
-    modes->restoring = !server->lease_held || backend_mode(server, modes->previous) != 0;
-    if (!modes->restoring)
+    int failed = !server->lease_held || backend_mode(server, modes->previous) != 0;
+    modes->restoring = failed && (!server->lease_held || present_retryable(errno));
+    if (!failed)
     {
         unlink(modes->rollback);
     }
-    broadcast(modes, modes->restoring ? OK_DISPLAY_V1_STATUS_FAILED : OK_DISPLAY_V1_STATUS_REVERTED);
+    broadcast(modes, failed ? OK_DISPLAY_V1_STATUS_FAILED : OK_DISPLAY_V1_STATUS_REVERTED);
 }
 
 void comp_modes_cancel(struct comp_server* server)
@@ -110,18 +112,26 @@ static void try_mode(struct wl_client* client, struct wl_resource* resource, uin
     struct comp_server* server = wl_resource_get_user_data(resource);
     struct comp_modes* modes = &server->modes;
     unsigned previous = modes->active;
-    if (!allowed(server, client) || index >= modes->count || modes->owner || modes->restoring || rollback_path(server)
-        || remember_size(modes->rollback, modes->sizes[previous]))
+    if (!allowed(server, client) || index >= modes->count || modes->owner || rollback_path(server))
     {
         send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
         return;
     }
-    if (backend_mode(server, index))
+    int pending = read_size(modes->rollback, modes->sizes, modes->count);
+    if (remember_size(modes->rollback, modes->sizes[previous]) || backend_mode(server, index))
     {
-        unlink(modes->rollback);
+        if (pending >= 0)
+        {
+            remember_size(modes->rollback, modes->sizes[pending]);
+        }
+        else
+        {
+            unlink(modes->rollback);
+        }
         send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
         return;
     }
+    modes->restoring = 0;
     modes->previous = previous;
     modes->owner = resource;
     modes->deadline = comp_now_ms() + trial_ms;

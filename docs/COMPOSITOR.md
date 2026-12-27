@@ -88,7 +88,10 @@ desktop offers this size without overriding a manual choice. Only a client
 of the visible, unlocked user session (or local test session) may request
 a trial. The compositor owns a single 15-second monotonic deadline. Only
 that request object can keep the mode. Losing the object, locking, switching
-sessions or suspending the lease cancels it. A failed restore is retried.
+sessions or suspending the lease cancels it. A busy device can
+delay restoration. If allocation fails, the compositor leaves the current
+picture alone until another choice or lease acquisition. A new trial can
+supersede either failure.
 The holder checks the deadline again on Keep, even with a busy event loop.
 
 Before switching, the compositor records the previous dimensions in

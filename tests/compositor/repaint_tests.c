@@ -65,12 +65,14 @@ int backend_suggestion(struct comp_server* unused)
     return 1;
 }
 
-static int refuse_mode;
+static int refuse_mode, mode_calls;
 
 int backend_mode(struct comp_server* s, unsigned index)
 {
+    ++mode_calls;
     if (index >= 2 || refuse_mode)
     {
+        errno = refuse_mode;
         return -1;
     }
     if (index == s->modes.active)
@@ -230,7 +232,7 @@ static void trials(void)
     exchange();
     assert(!server.modes.owner);
     server.present_pending = 1;
-    refuse_mode = 1;
+    refuse_mode = EAGAIN;
     ok_display_v1_try_mode(first, 1);
     exchange();
     assert(server.present_pending && !server.modes.owner && server.width == WIDTH);
@@ -250,12 +252,30 @@ static void trials(void)
     uint32_t deadline = server.modes.deadline;
     comp_modes_tick(&server, deadline - 1);
     assert(server.modes.owner && server.modes.suggested == 1 && access(path, F_OK));
-    refuse_mode = 1;
+    refuse_mode = EAGAIN;
     comp_modes_tick(&server, deadline);
     assert(server.modes.restoring && !server.modes.owner && server.width == 512);
     refuse_mode = 0;
     comp_modes_tick(&server, deadline + 1000);
     assert(server.width == WIDTH && !server.modes.owner);
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    refuse_mode = ENOMEM;
+    comp_modes_cancel(&server);
+    int before = mode_calls;
+    for (unsigned second = 1; second <= 60; ++second)
+    {
+        comp_modes_tick(&server, deadline + second * 1000);
+    }
+    assert(mode_calls == before && server.width == 512);
+    refuse_mode = 0;
+    ok_display_v1_try_mode(first, 0);
+    exchange();
+    assert(server.modes.owner && server.width == WIDTH);
+    ok_display_v1_revert(first);
+    exchange();
+    assert(!server.modes.owner && server.width == 512);
+    assert(!backend_mode(&server, 0));
     ok_display_v1_try_mode(first, 1);
     exchange();
     user->locked = 1;

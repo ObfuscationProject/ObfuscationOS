@@ -132,6 +132,8 @@ int backend_mode(struct comp_server* server, unsigned index)
     {
         server->quit = 1;
     }
+    /* A mapping failure must not repeat this visible round trip on a timer. */
+    errno = ENOMEM;
     return -1;
 }
 
