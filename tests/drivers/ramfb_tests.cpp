@@ -25,6 +25,9 @@ u16 selector;
 usize offset, submissions;
 bool stall, refused;
 u64 visible;
+Status platform;
+unsigned inspections, finishes, withdrawals;
+usize submitted_at_finish;
 
 void select(u16 file)
 {
@@ -83,6 +86,27 @@ ok::Status ok::native_module_publish_device(
     return {};
 }
 
+ok::Status ok::display::settle_rescue_console(bool finish)
+{
+    if (finish)
+    {
+        ++finishes;
+        submitted_at_finish = submissions;
+    }
+    else
+    {
+        ++inspections;
+    }
+    return platform;
+}
+
+ok::Status ok::native_module_withdraw_device(const NativeModuleContext&, std::string_view name)
+{
+    assert(name == device_name);
+    ++withdrawals;
+    return withdrawals == 1 ? Status::busy() : Status{};
+}
+
 static ok::KernelTimer* armed;
 
 bool ok::native_module_timer_arm(const NativeModuleContext&, KernelTimer& timer, u64 deadline)
@@ -100,16 +124,39 @@ int main()
     assert(!init(context) && !offset);
     refuse_registration = false;
     assert(init(context) && registered_shutdown);
+    RamFb unused;
+    assert(unused.initialize(context));
+    platform = Status::busy();
+    assert(unused.shutdown(capability).code() == StatusCode::busy);
+    assert(unused.shutdown(preflight).code() == StatusCode::busy);
+    assert(inspections == 2 && !finishes);
+    assert(unused.shutdown(stop).code() == StatusCode::busy && finishes == 1);
+    platform = Status::io_error();
+    assert(unused.shutdown(stop) && finishes == 2 && !submissions);
+    platform = {};
     auto* backing = ramfb.framebuffer();
     assert(ramfb.activate() && visible == reinterpret_cast<uptr>(backing));
     assert(ramfb.deactivate());
-    assert(registered_shutdown(capability) && registered_shutdown(preflight) && submissions == 1);
-    assert(registered_shutdown(stop) && visible == 0x8000 && submissions == 2);
+    platform = Status::busy();
+    assert(exit(context).code() == StatusCode::busy && !withdrawals && submissions == 1);
+    platform = {};
+    assert(exit(context).code() == StatusCode::busy && withdrawals == 1 && visible == 0x8000);
+    assert(finishes == 4 && submitted_at_finish == 1 && submissions == 2);
+
+    assert(ramfb.activate() && ramfb.deactivate());
+    assert(registered_shutdown(capability) && registered_shutdown(preflight) && submissions == 3);
+    platform = Status::busy();
+    assert(registered_shutdown(stop).code() == StatusCode::busy && submissions == 3);
+    platform = Status::io_error();
+    assert(registered_shutdown(stop) && visible == 0x8000 && submissions == 4);
+    assert(inspections == 4 && finishes == 6 && submitted_at_finish == 3);
+    platform = {};
     assert(ramfb.framebuffer() == backing && !ramfb.activate());
+    assert(exit(context) && withdrawals == 2 && finishes == 7 && submissions == 4);
     RamFb rejected;
     assert(rejected.initialize(context) && rejected.activate() && rejected.deactivate());
     refused = true;
-    assert(rejected.shutdown(stop).code() == StatusCode::io_error && !armed);
+    assert(rejected.shutdown(stop).code() == StatusCode::io_error && !armed && !rejected.activate());
     refused = false;
     RamFb failed;
     assert(failed.initialize(context) && failed.activate() && failed.deactivate());

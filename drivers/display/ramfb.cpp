@@ -5,8 +5,7 @@
 // the firmware at its own memory. While a seat lease holder presents here,
 // activate() points the firmware at this module's framebuffer instead; when
 // the lease ends the kernel points it back (ok_platform_display_reclaim), so
-// stop checks its own rescue write even after a lease ends. The
-// host reads the memory directly.
+// stop settles both firmware descriptors before retirement.
 //
 // fw_cfg exists on the PC (I/O ports 0x510) and on the Arm, RISC-V and
 // LoongArch virt boards (MMIO); Malta and ppce500 have none, and the module
@@ -338,7 +337,7 @@ public:
 
     Status deactivate() override
     {
-        // Platform reclaim does not report its firmware completion.
+        // Lease release leaves both rescue obligations for retirement.
         return Status::success();
     }
 
@@ -353,31 +352,48 @@ public:
         {
             return Status::unsupported("ramfb has no original rescue scanout");
         }
-        if (pending() || (bswap32(activation_.dma.control) & ~dma_error))
-        {
-            return Status::busy("ramfb firmware transfer pending");
-        }
         switch (phase)
         {
             case ModuleShutdownPhase::capability:
             case ModuleShutdownPhase::preflight:
-                return {};
+                return settle(false);
             case ModuleShutdownPhase::stop:
-                stopped_ = true;
-                // No timer work may be queued once producer retirement begins.
-                if (restore_required_)
-                {
-                    auto status = activation_.activate(activation_.rescue, write_dma_address, false);
-                    if (!status)
-                    {
-                        return status;
-                    }
-                    restore_required_ = false;
-                }
-                return {};
+            {
+                auto status = settle(true);
+                stopped_ = status.code() != StatusCode::busy;
+                return status;
+            }
         }
         return Status::unsupported();
 #endif
+    }
+
+    Status settle(bool finish)
+    {
+#if !defined(OS_RAMFB_ABSENT)
+        if (pending() || (bswap32(activation_.dma.control) & ~dma_error))
+        {
+            return Status::busy("ramfb firmware transfer pending");
+        }
+        auto status = display::settle_rescue_console(finish);
+        // A refused platform write has already returned its descriptor.
+        if (!finish || (!status && status.code() != StatusCode::io_error))
+        {
+            return status;
+        }
+        if (restore_required_)
+        {
+            // Retirement cannot queue timer work.
+            if (auto restored = activation_.activate(activation_.rescue, write_dma_address, false); !restored)
+            {
+                return restored;
+            }
+            restore_required_ = false;
+        }
+#else
+        static_cast<void>(finish);
+#endif
+        return {};
     }
 
     bool pending() const
@@ -427,9 +443,9 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
-    if (ramfb.pending())
+    if (auto status = ramfb.settle(true); !status)
     {
-        return Status::busy("ramfb rescue pending");
+        return status;
     }
     return native_module_withdraw_device(context, device_name);
 }

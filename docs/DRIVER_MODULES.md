@@ -182,10 +182,13 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt
   MMIO); activate points the firmware at the module's 640x480 framebuffer.
   The kernel rescue console scans out through the same device and points it
-  back when the lease ends or is revoked. The platform exposes no completion
-  for its separate descriptor. After any successful activation the module
-  therefore writes the original rescue record again at stop and requires
-  firmware acknowledgement, even after lease release. A failed final write
+  back when the lease ends or is revoked. Capability and preflight inspect
+  the separate platform transfer with `settle_rescue_console(false)`.
+  Stop and unload ask the kernel to finish or retry it, even after a GPU-only
+  lease. A busy descriptor blocks retirement. A firmware refusal releases
+  the platform descriptor and permits the module's own rescue write.
+  After any successful activation the module must complete that write
+  before stop or unload, even after lease release. A failed final write
   prevents seal and schedules no timer. The driver orders the DMA request
   before the doorbell and waits up to one monotonic second. A timed-out
   descriptor stays unavailable until the firmware releases it. A module
@@ -459,9 +462,10 @@ After IRQ closure the distribution revokes the POSIX entropy source and
 resets the RNG. The RNG module requires that acknowledgement. Module stops
 can run in any order. Virtio input retires every claimed queue, even without
 a lease. PS/2 returns any loan and removes both bindings. Virtio GPU cannot
-restart after stop. Ramfb requires a completed rescue scanout with no
-outstanding transfer. HID stops resubmission independently of xHCI, which
-must acknowledge halt and reset. Device waits also time out on a frozen
+restart after stop. Ramfb requires both firmware descriptors back
+and acknowledgement of any rescue write owed by the module. HID stops
+resubmission independently of xHCI, which must acknowledge halt and reset.
+Device waits also time out on a frozen
 clock. DMA storage stays allocated. Any failed
 stop prevents seal. The block module keeps the original disk available
 through the final storage operations and leaves its reset to storage.
