@@ -25,7 +25,8 @@
     "system": "kconfig",
     "config": "busybox.config",
     "patches": [
-      "patches/0003-runtest-link-only-the-applets-under-test.patch"
+      "patches/0003-runtest-link-only-the-applets-under-test.patch",
+      "patches/0004-vi-utf8.patch"
     ],
     "program": "busybox",
     "testsuite": "testsuite",

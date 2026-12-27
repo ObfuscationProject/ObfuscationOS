@@ -32,3 +32,14 @@ as in [the Linux personality gate](LINUX_PERSONALITY_GATE.md).
   and SIGWINCH on a resizable PTY. Try a read-only file, a full scratch
   volume and interruption during a save. Check the error, unsaved buffer,
   on-disk bytes and terminal state before retrying.
+
+## vi character boundaries
+
+The port patch keeps file and undo offsets in bytes. It uses musl to decode
+a character and measure columns, groups trailing zero-width marks with
+their base for movement and deletion, and repaints multibyte rows without
+splitting a glyph at either edge. Long lines scroll horizontally as in
+BusyBox vi. Invalid bytes display as a question mark and keep their file
+bytes. This covers ordinary UTF-8 editing, not full grapheme segmentation
+or bidirectional layout. The PTY tests exercise multibyte insertion, motion,
+deletion and horizontal scrolling at a wide right margin.

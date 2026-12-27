@@ -1,0 +1,253 @@
+SPDX-License-Identifier: GPL-2.0-only
+
+BusyBox 1.37.0: keep byte offsets in the file and undo log, but move
+and display complete characters. The single-byte screen cache cannot
+represent UTF-8, so repaint affected rows and invalidate their cache.
+Insertion positions refer to the archive pinned by port.json.
+
+--- a/editors/vi.c
++++ b/editors/vi.c
+@@ -196,0 +197,1 @@
++#include <wchar.h>
+@@ -802,0 +804,110 @@
++/* An invalid byte occupies one cell and stays intact in the file. */
++static int vi_decode(const char *p, const char *limit, int *width)
++{
++	mbstate_t state = {0};
++	wchar_t wc;
++	size_t n = mbrtowc(&wc, p, limit - p, &state);
++
++	*width = -1;
++	if (n == 0 || n > 4)
++		return 1;
++	*width = wcwidth(wc);
++	return n;
++}
++
++static char *vi_lead(char *p, char *first, char *limit)
++{
++	char *q = p;
++	int width;
++
++	while (q > first && p - q < 3 && (*q & 0xc0) == 0x80)
++		--q;
++	return q < p && vi_decode(q, limit, &width) > p - q ? q : p;
++}
++
++static char *vi_start(char *p)
++{
++	int width;
++
++	if (p < text || p >= end)
++		return p;
++	p = vi_lead(p, text, end);
++	while (p > text && p[-1] != '\n' && (unsigned char)*p >= 128) {
++		vi_decode(p, end, &width);
++		if (width != 0)
++			break;
++		p = vi_lead(p - 1, text, end);
++	}
++	return p;
++}
++
++static int vi_span(char *p)
++{
++	int width;
++	char *q;
++
++	if (p >= end || *p == '\n')
++		return 1;
++	q = p + vi_decode(p, end, &width);
++	while (q < end && (unsigned char)*q >= 128) {
++		int n = vi_decode(q, end, &width);
++		if (width != 0)
++			break;
++		q += n;
++	}
++	return q - p;
++}
++
++static int vi_cells(const char *p, int col)
++{
++	int width;
++
++	if ((unsigned char)*p < 128)
++		return next_column(*p, col) - col;
++	vi_decode(p, end, &width);
++	return width > 0 ? width : 1;
++}
++
++static int vi_multibyte(const char *p, const char *limit)
++{
++	while (p < limit && *p != '\n') {
++		if ((unsigned char)*p++ >= 128)
++			return 1;
++	}
++	return 0;
++}
++
++static char *vi_paint(char *p, int row)
++{
++	int col = 0;
++	int right = offset + columns;
++
++	place_cursor(row, 0);
++	clear_to_eol();
++	while (p < end && *p != '\n' && col < right) {
++		int n = vi_span(p);
++		int width = vi_cells(p, col);
++		int printable;
++		unsigned char c = *p;
++
++		if (col >= offset && col + width <= right) {
++			vi_decode(p, end, &printable);
++			if (c == '\t') {
++				printf("%*s", width, "");
++			} else if (c < 32 || c == 127) {
++				printf("^%c", c ^ 64);
++			} else if (printable > 0) {
++				fwrite(p, 1, n, stdout);
++			} else {
++				putchar('?');
++			}
++		} else if (col < offset && col + width > offset) {
++			printf("%*s", col + width - offset, "");
++		}
++		col += width;
++		p += n;
++	}
++	memset(screen + row * columns, 0, columns);
++	p = memchr(p, '\n', end - p);
++	return p ? p + 1 : end;
++}
+@@ -808,0 +920,5 @@
++		if ((unsigned char)*r >= 128) {
++			int width;
++			r += vi_decode(r, p, &width) - 1;
++			co += width < 0 ? 1 : width;
++		} else
+@@ -886,0 +1003,5 @@
++	if (vi_multibyte(beg_cur, end)) {
++		co = get_column(d);
++		if (d < end && *d == '\t' && !cmd_mode)
++			co = next_tabstop(co);
++	} else {
+@@ -898,0 +1020,1 @@
++	}
+@@ -923,0 +1046,4 @@
++	if (d < end && (unsigned char)*d >= 128 && vi_cells(d, co) == 2
++		&& co == offset + columns - 1) {
++		++offset;
++	}
+@@ -1019,0 +1146,4 @@
++		if (vi_multibyte(tp, end)) {
++			tp = vi_paint(tp, li);
++			continue;
++		}
+@@ -1223,0 +1354,1 @@
++			i = vi_lead(buf + i - 1, buf, buf + i) - buf + 1;
+@@ -1511,0 +1643,2 @@
++		if (undo_q)
++			undo_queue_spos += bias;
+@@ -1663,0 +1797,2 @@
++		if (length > 1 && length + undo_q > CONFIG_FEATURE_VI_UNDO_QUEUE_MAX)
++			undo_queue_commit();
+@@ -1813,0 +1949,1 @@
++	dot = vi_start(dot);
+@@ -1818,0 +1955,2 @@
++	if (dot < end && *dot != '\n')
++		dot += vi_span(dot) - 1;
+@@ -1843,0 +1982,7 @@
++		if (vi_span(p) > 1) {
++			int next = co + vi_cells(p, co);
++			if (next > l)
++				break;
++			co = next;
++			p += vi_span(p) - 1;
++		} else
+@@ -1968,0 +2114,5 @@
++	if (start >= text && stop < end) {
++		start = vi_start(start);
++		stop = vi_start(stop);
++		stop += vi_span(stop) - 1;
++	}
+@@ -2190,0 +2341,1 @@
++				p = vi_start(p - 1) + 1;
+@@ -2196,0 +2348,5 @@
++			char *prev = vi_start(p - 1);
++			if (p - prev > 1) {
++				undo_queue_commit();
++				return text_hole_delete(prev, p - 1, ALLOW_UNDO);
++			}
+@@ -2357,0 +2514,19 @@
++/* Collect one key before changing the file or its undo record. */
++static int vi_key_bytes(char *bytes, int key)
++{
++	int n = 0;
++	int width;
++	int need = key < 0x80 ? 1 : key < 0xe0 ? 2 : key < 0xf0 ? 3 : 4;
++
++	if (key <= 0 || key > 0xf4)
++		return 0;
++	bytes[n++] = key;
++	while (n < need) {
++		int part = get_one_char();
++		if (part < 0x80 || part > 0xbf)
++			return 0;
++		bytes[n++] = part;
++	}
++	bytes[n] = 0;
++	return vi_decode(bytes, bytes + n, &width) == n && width >= 0 ? n : 0;
++}
+@@ -3721,0 +3897,15 @@
++	if (cmd_mode && c >= 128 && c <= 255) {
++		char bytes[5];
++		int n = vi_key_bytes(bytes, c);
++		int how = ALLOW_UNDO_QUEUED;
++
++		if (!n)
++			goto dc1;
++		if (cmd_mode == 2 && dot < end && *dot != '\n') {
++			dot = yank_delete(dot, dot, PARTIAL, YANKDEL, ALLOW_UNDO);
++			how = ALLOW_UNDO_CHAIN;
++		}
++		string_insert(dot, bytes, how);
++		dot += n;
++		goto dc1;
++	}
+@@ -4162,0 +4353,2 @@
++			dot += vi_span(dot) - 1;
++		if (dot < end && *dot != '\n')
+@@ -4313,0 +4506,2 @@
++			if (dir < 0 && dot <= text)
++				break;
+@@ -4471,0 +4666,24 @@
++			if ((unsigned char)*dot >= 128 || (c1 >= 128 && c1 <= 255)
++				|| vi_multibyte(dot, end)) {
++				char bytes[5];
++				int n = vi_key_bytes(bytes, c1);
++				int repeat = cmdcnt > 0 ? cmdcnt : 1;
++				char *to = dot;
++
++				if (!n)
++					goto dc6;
++				for (i = 0; i < repeat; ++i) {
++					if (to >= end || *to == '\n') {
++						indicate_error();
++						goto dc6;
++					}
++					to += vi_span(to);
++				}
++				dot = text_hole_delete(dot, to - 1, ALLOW_UNDO);
++				while (repeat--) {
++					string_insert(dot, bytes, ALLOW_UNDO_CHAIN);
++					dot += n;
++				}
++				dot_left();
++				goto dc6;
++			}
+@@ -4495,0 +4714,2 @@
++			if (dot > text && dot < end && (*dot & 0xc0) == 0x80)
++				dot += vi_span(dot - 1) - 1;
+@@ -4578,0 +4799,1 @@
++	dot = vi_start(dot);

@@ -152,6 +152,33 @@ class Interactive(unittest.TestCase):
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.01)
 
+    def test_vi_unicode(self):
+        path = self.home / "note"
+        path.write_text("a界é𠀀z\n")
+        vi = Session(self, self.home, "vi", "note")
+        vi.expect("a界é𠀀z".encode())
+        vi.send("l")
+        vi.expect(b"\033[1;2H")
+        vi.send("l")
+        vi.expect(b"\033[1;4H")
+        vi.send("x")
+        vi.expect(b"- note [Modified]")
+        vi.send("i你\177好\033")
+        vi.expect(b"- note [Modified]")
+        vi.exit("lx:wq\r")
+        self.assertEqual(path.read_text(), "a界好z\n")
+
+    def test_vi_margin(self):
+        path = self.home / "note"
+        path.write_text("a" * 19 + "語文\n")
+        vi = Session(self, self.home, "vi", "note")
+        vi.expect(b"a" * 19)
+        vi.send("$")
+        vi.expect("語文".encode())
+        vi.expect(b"\033[1;19H")
+        vi.exit("hx:wq\r")
+        self.assertEqual(path.read_text(), "a" * 19 + "文\n")
+
     def test_vi(self):
         path = self.home / "note"
         path.write_text("first\nsecond\n")
