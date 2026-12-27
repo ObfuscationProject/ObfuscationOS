@@ -85,7 +85,8 @@ requests or accepting proposals. Update the content-relative caret with
 `FIELD_UPDATE` after activation and on geometry changes. A failed BEGIN
 publishes nothing. Failed checks disclose no context. A new activation
 always requires a new stream. The engine accepts at most eight and
-expires incomplete bindings.
+expires incomplete bindings. A focused eligible field wakes the poll loop
+to retry a failed connection after one second, even with no application timer.
 
 Protocol version 2 uses fixed, native-endian records defined in
 `textinput_protocol.h`. Client packets are 1584 bytes, replies 1832.

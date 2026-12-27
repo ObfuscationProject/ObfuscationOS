@@ -247,11 +247,17 @@ static void ordering(void)
     gui_text_input_sync(input);
     gui_text_input_sync(input);
     assert(calls == 1 && !measured && !field);
+    assert(gui_text_input_timeout(input) == 1000);
+    now += 999;
+    assert(gui_text_input_timeout(input) == 1);
+    now++;
+    assert(!gui_text_input_timeout(input));
     offline = 0;
     stalled = 1;
     now += 1100;
     gui_text_input_sync(input);
     assert(!field && !measured && gui_text_input_fd(input) >= 0);
+    assert(gui_text_input_timeout(input) == -1);
     direct(30);
     assert(!strcmp(entry->text, "a") && !field);
     assert(!gui_set_text(entry, ""));

@@ -26,6 +26,7 @@ void gui_text_input_dispatched(struct gui_text_input* input);
 /* Before an application operation that may change the field or caret. */
 void gui_text_input_finish(struct gui_text_input* input);
 /* Poll for input or hangup and call sync. -1 when disconnected. */
+int gui_text_input_timeout(struct gui_text_input* input);
 int gui_text_input_fd(const struct gui_text_input* input);
 #else
 /* 1 when the global was the text-input manager. */

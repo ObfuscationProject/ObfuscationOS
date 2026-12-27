@@ -234,6 +234,7 @@ static void start(struct gui_text_input* input, gui_widget* widget)
         }
         else if (errno == EBUSY)
         {
+            input->retry = now + 50;
             disconnect(input);
             return;
         }
@@ -284,6 +285,23 @@ static int receive(struct gui_text_input* input)
     return 1;
 }
 #endif
+
+int gui_text_input_timeout(struct gui_text_input* input)
+{
+#if TI_ENABLED
+    if (input && input->socket < 0 && !input->tag.field && target(input))
+    {
+        int64_t now = ti_now();
+        if (now >= 0)
+        {
+            return input->retry > now ? (int)(input->retry - now) : 0;
+        }
+    }
+#else
+    (void)input;
+#endif
+    return -1;
+}
 
 void gui_text_input_sync(struct gui_text_input* input)
 {

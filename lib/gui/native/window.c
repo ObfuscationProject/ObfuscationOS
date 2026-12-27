@@ -657,6 +657,11 @@ static int timeout(gui_window* window)
     }
     uint64_t now = now_ns();
     int wait = gui_repeat_timeout(&window->repeat, now / 1000000);
+    int method = gui_text_input_timeout(window->input);
+    if (method >= 0 && (wait < 0 || method < wait))
+    {
+        wait = method;
+    }
     int retry = gui_native_timeout(&window->client, (uint32_t)(now / 1000000));
     if (!(window->state & OK_WINDOW_STATE_MINIMIZED) && retry >= 0 && (wait < 0 || retry < wait))
     {
