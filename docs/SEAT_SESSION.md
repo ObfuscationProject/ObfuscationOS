@@ -124,6 +124,10 @@ contents, when the user's last session ends. A launch holds a reference
 from runtime preparation until publication transfers it to the session.
 On failure the reference lasts through child and session cleanup. A shared
 console session can end in either interval without removing a live directory.
+Sessiond tracks a cancelled reservation separately until the compositor
+answers `END` with success or `unknown`, or dies. It repeats unanswered
+ends on reconnect. A new login and orderly shutdown wait for both the
+compositor and child cleanup.
 
 **Console sessions** register themselves: `CREATE tty=NAME`, and sessiond
 takes pid and uid from the peer and requires `getsid(pid) == pid`. The console

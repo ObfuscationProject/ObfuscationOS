@@ -50,9 +50,10 @@ line of at most 160 bytes, canonical decimals, answered in order.
 | `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N ready=0\|1` | active session and its first surface |
 
 Errors: `OKCOMP1 ERROR code=NAME` with `invalid` (not a request), `unknown`
-(no such session, or it is ending), `exists` (a session id in use, a greeter
+(no such session, or a lock or unlock while it is ending), `exists` (a session id in use, a greeter
 of another uid), `busy` (eight sessions) or `failed` (a system call; the
 compositor logs its errno). A line over 160 bytes also ends the connection.
+A repeated `END` waits for destruction without restarting the grace period.
 Unsolicited: `OKCOMP1 EVENT ready id=N` (the session mapped its first surface)
 and `OKCOMP1 EVENT idle seconds=N`, at every whole minute without input while
 a session is shown: the compositor only reports, `sessiond` decides when to

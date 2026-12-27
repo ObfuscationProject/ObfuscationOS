@@ -37,6 +37,7 @@ static void check_launch(const char* scenario)
     assert(!pipe(records));
     guard.fd = records[1];
     control.fd = compositor[1];
+    control.pid = 450;
     login.phase = LAUNCH_REQUESTED;
     login.id = ss_reserve(&table);
     strcpy(login.name, "ada");
@@ -149,11 +150,14 @@ static void check_launch(const char* scenario)
         }
         assert(stat("/run/user/0", &runtime) < 0 && errno == ENOENT);
         power_step();
-        assert(power.next == (shutdown ? UINT64_MAX : 0));
+        assert(power.next == (shutdown ? now : 0));
         int32_t changes[4];
         assert(read(records[0], changes, sizeof(changes)) == sizeof(changes));
         assert(changes[0] == changes[2] && changes[1] == 1 && changes[3] == 0);
         assert(control.count == 1 && control.queue[0].request == CP_END && control.queue[0].id == 1);
+        compositor_line(&(struct cp_message){.kind = CP_OK});
+        power_step();
+        assert(power.next == (shutdown ? UINT64_MAX : 0));
     }
 }
 

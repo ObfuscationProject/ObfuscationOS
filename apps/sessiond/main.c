@@ -134,8 +134,9 @@ static struct account_worker worker = {.fd = -1}, query = {.fd = -1};
 
 static struct
 {
-    int fd;    /* -1: not connected */
-    pid_t pid; /* the compositor last connected to, until it is known dead */
+    int fd;          /* -1: not connected */
+    pid_t pid;       /* the compositor last connected to, until it is known dead */
+    uint32_t ending; /* END survives both the connection and the launch. */
     uint64_t retry;
     size_t used;
     char buffer[2 * CP_LINE];
@@ -180,7 +181,6 @@ static int starting(void)
 
 static struct
 {
-    int closed; /* END was answered, or there is no compositor to ask */
     int leader_alive;
     struct pr_kill kill;
 } graphical;
@@ -431,6 +431,15 @@ static int control_open(pid_t* pid)
 
 static void end_session(struct ss_session* s, const char* reason);
 
+static void end_display(uint32_t id)
+{
+    if (control.pid)
+    {
+        control.ending = id;
+        control_send(CP_END, id, 0);
+    }
+}
+
 static void release_launch(void)
 {
     uint32_t uid = login.uid;
@@ -475,6 +484,7 @@ static void compositor_dead(void)
     emit(&t);
     control_close();
     control.pid = 0;
+    control.ending = 0;
     if (login.id)
     {
         cancel_launch();
@@ -483,7 +493,6 @@ static void compositor_dead(void)
     struct ss_session* s = ss_find_graphical(&table);
     if (s)
     {
-        graphical.closed = 1;
         end_session(s, "compositor-lost");
     }
 }
@@ -492,10 +501,14 @@ static void compositor_dead(void)
 static void resume(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
-    if (login.phase == LAUNCH_REQUESTED)
+    if (control.ending)
+    {
+        control_send(CP_END, control.ending, 0);
+    }
+    else if (login.phase == LAUNCH_REQUESTED)
     {
         /* Whether START was carried out is unknown: take it back. */
-        control_send(CP_END, login.id, 0);
+        end_display(login.id);
         cancel_launch();
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
@@ -510,10 +523,6 @@ static void resume(void)
     if (s->phase == SS_UNLOCKING)
     {
         control_send(CP_UNLOCK, s->id, 0);
-    }
-    if (s->phase == SS_ENDING && !graphical.closed)
-    {
-        control_send(CP_END, s->id, 0);
     }
 }
 
@@ -582,16 +591,9 @@ static void end_session(struct ss_session* s, const char* reason)
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
         /* The compositor closes the windows first, so programs can save. */
-        if (!graphical.closed && control.fd >= 0)
-        {
-            control_send(CP_END, s->id, 0);
-        }
-        else if (!control.pid)
-        {
-            graphical.closed = 1;
-        }
+        end_display(s->id);
     }
-    if (graphical.closed)
+    if (!control.ending)
     {
         begin_kill(s);
     }
@@ -655,7 +657,7 @@ static void finish_start(const char* code)
     }
     if (!s)
     {
-        control_send(CP_END, login.id, 0);
+        end_display(login.id);
         cancel_launch();
     }
     else
@@ -688,6 +690,7 @@ static void launch_step(void)
 {
     if (login.phase == LAUNCH_REQUESTED && control.fd < 0 && now >= login.deadline)
     {
+        end_display(login.id);
         cancel_launch();
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
         return;
@@ -830,7 +833,7 @@ static enum wanted greeter_wanted(uint32_t* id)
     }
     if (!s)
     {
-        return login.id ? WANT_KEEP : WANT_LOGIN;
+        return login.id || control.ending ? WANT_KEEP : WANT_LOGIN;
     }
     *id = s->id;
     if (s->phase == SS_LOCKED || s->phase == SS_UNLOCKING)
@@ -1022,9 +1025,10 @@ static void compositor_line(const struct cp_message* m)
             }
             /* A session this sessiond does not know: its processes are gone with
              * the guard of the one before; close what is left of it. */
-            if (m->kind == CP_STATUS_REPLY && m->active && m->active != login.id && !ss_find(&table, m->active))
+            if (m->kind == CP_STATUS_REPLY && m->active && !control.ending && !login.id && !ss_find_graphical(&table)
+                && !ss_find(&table, m->active))
             {
-                control_send(CP_END, m->active, 0);
+                end_display(m->active);
                 control_send(CP_STATUS, 0, 0);
             }
             break;
@@ -1044,11 +1048,12 @@ static void compositor_line(const struct cp_message* m)
             {
                 break;
             }
-            if (power.operation)
+            if (power.operation || (ok && !m->display[0]))
             {
                 if (ok)
                 {
-                    control_send(CP_END, id, 0);
+                    end_display(id);
+                    answer_waiting(WAIT_START, SS_ERROR, 0, "display");
                 }
                 ok_password_clear(&login, sizeof(login));
             }
@@ -1094,12 +1099,19 @@ static void compositor_line(const struct cp_message* m)
             answer_waiting(WAIT_UNLOCK, SS_OK, 0, 0);
             break;
         case CP_END:
-            if (!s || s->phase != SS_ENDING)
+            if (control.ending == id)
             {
-                break;
+                if (!(ok && !m->display[0]) && !(m->kind == CP_ERROR && !strcmp(m->code, "unknown")))
+                {
+                    control_close();
+                    break;
+                }
+                control.ending = 0;
+                if (s && s->phase == SS_ENDING)
+                {
+                    begin_kill(s);
+                }
             }
-            graphical.closed = 1;
-            begin_kill(s);
             break;
     }
 }
@@ -1341,7 +1353,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
         login.phase = LAUNCH_REQUESTED;
         login.deadline = now + COMPOSITOR_MS;
         login.enrolling = kind == SS_ENROLL_LOGIN ? job->client : 0;
-        login.id = s || power.operation ? 0 : ss_reserve(&table);
+        login.id = s || control.ending || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
@@ -1412,7 +1424,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
 {
     int reading = m->kind == SS_STATE || m->kind == SS_USERS;
     struct account_worker* job = reading ? &query : &worker;
-    if (job->fd >= 0 || (!reading && login.id) || power.operation)
+    if (job->fd >= 0 || (!reading && (login.id || control.ending)) || power.operation)
     {
         refuse(c, "busy");
         return;
@@ -2009,7 +2021,7 @@ static void reap_children(void)
             if (starting())
             {
                 close(login.exec_fd);
-                control_send(CP_END, login.id, 0);
+                end_display(login.id);
                 answer_waiting(WAIT_START, SS_ERROR, 0, "failed");
             }
             login.phase = LAUNCH_FAILED;
@@ -2070,11 +2082,7 @@ static void graphical_step(void)
     {
         return;
     }
-    if (!graphical.closed && !control.pid)
-    {
-        graphical.closed = 1;
-    }
-    if (!graphical.closed)
+    if (control.ending)
     {
         return;
     }
@@ -2113,7 +2121,7 @@ static int power_unsupported(const struct nc_buffer* reply)
 static void power_step(void)
 {
     if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
-        || worker.fd >= 0 || login.id)
+        || worker.fd >= 0 || login.id || control.ending)
     {
         return;
     }

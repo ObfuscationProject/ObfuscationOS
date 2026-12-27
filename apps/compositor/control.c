@@ -281,7 +281,7 @@ static void handle(struct comp_server* server, const char* line)
         return;
     }
     struct comp_session* session = comp_session_find(server, (uint32_t)id);
-    if (!session || session->ending)
+    if (!session || (session->ending && (lock || unlock)))
     {
         send_error("unknown");
     }
@@ -297,7 +297,11 @@ static void handle(struct comp_server* server, const char* line)
     {
         control.pending = PENDING_END;
         control.pending_id = session->id;
-        comp_session_end(session);
+        /* A repeated END joins the existing grace period. */
+        if (!session->ending)
+        {
+            comp_session_end(session);
+        }
     }
 }
 
