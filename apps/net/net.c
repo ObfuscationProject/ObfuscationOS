@@ -147,14 +147,21 @@ const char* net_errno_name(int error)
     }
 }
 
-uint64_t net_now_ms(void)
+int net_clock_ms(uint64_t* milliseconds)
 {
     struct timespec now;
     if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
     {
-        return 0;
+        return -1;
     }
-    return (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+    *milliseconds = (uint64_t)now.tv_sec * 1000 + (uint64_t)now.tv_nsec / 1000000;
+    return 0;
+}
+
+uint64_t net_now_ms(void)
+{
+    uint64_t now;
+    return net_clock_ms(&now) < 0 ? 0 : now;
 }
 
 int net_read_file(const char* path, char* bytes, size_t capacity, size_t* size)

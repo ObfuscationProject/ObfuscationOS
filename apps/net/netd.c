@@ -381,6 +381,59 @@ static void text_error(struct np_text* text, const char* what, int error)
     np_text_str(text, net_errno_name(error));
 }
 
+static int dhcp_timeout(const struct np_dhcp_client* client)
+{
+    if (!client)
+    {
+        return -1;
+    }
+    /* A failed sample must not turn uptime into a relative timeout. */
+    uint64_t now;
+    uint64_t wait = net_clock_ms(&now) < 0 ? 50 : np_dhcp_client_wait_ms(client, now);
+    return wait > INT32_MAX ? INT32_MAX : (int)wait;
+}
+
+static int wait_dhcp(int fd, const struct np_dhcp_client* client)
+{
+    struct pollfd entry = {fd, POLLIN, 0};
+    int timeout = dhcp_timeout(client);
+    int result = poll(client ? &entry : NULL, client ? 1 : 0, timeout);
+    if (result >= 0)
+    {
+        if (entry.revents & (POLLERR | POLLHUP | POLLNVAL))
+        {
+            errno = EIO;
+            return -1;
+        }
+        return result;
+    }
+    if (errno == EINTR)
+    {
+        return 0;
+    }
+    if (errno != ENOMEM && errno != EAGAIN)
+    {
+        return -1;
+    }
+    /* Poll allocation can fail even for a timer-only wait. */
+    int delay = timeout < 0 || timeout > 50 ? 50 : timeout;
+    int remaining = dhcp_timeout(client);
+    if (remaining >= 0 && remaining < delay)
+    {
+        delay = remaining;
+    }
+    if (delay)
+    {
+        struct timespec pause = {.tv_nsec = delay * 1000000L};
+        if (nanosleep(&pause, NULL) < 0 && errno != EINTR)
+        {
+            return -1;
+        }
+    }
+    /* A queued reply cannot wake us while poll objects are exhausted. */
+    return client != NULL;
+}
+
 /* Runs the client until BOUND, FAILED or the transport fails. */
 static int run_dhcp(
     const struct config* config,
@@ -422,10 +475,13 @@ static int run_dhcp(
             np_text_u64(&text, config->dhcp_attempts);
             return -1;
         }
-        uint64_t wait = np_dhcp_client_wait_ms(client, now);
-        struct pollfd entry = {t->fd, POLLIN, 0};
-        int ready = poll(&entry, 1, wait > 1000 ? 1000 : (int)wait);
-        if (ready <= 0)
+        int ready = wait_dhcp(t->fd, client);
+        if (ready < 0)
+        {
+            text_error(&text, "poll", errno);
+            return -1;
+        }
+        if (!ready)
         {
             continue;
         }
@@ -747,9 +803,13 @@ int main(int argc, char** argv)
             }
             if (bound)
             {
-                struct pollfd entry = {transport.fd, POLLIN, 0};
-                uint64_t wait = np_dhcp_client_wait_ms(&client, now);
-                if (poll(&entry, 1, wait > 60000 ? 60000 : (int)wait) > 0)
+                int ready = wait_dhcp(transport.fd, &client);
+                if (ready < 0)
+                {
+                    net_print(1, program, "dhcp: transport wait failed");
+                    bound = 0;
+                }
+                else if (ready > 0)
                 {
                     uint8_t datagram[NP_DHCP_MESSAGE_MAX + 64];
                     ssize_t got = recv(transport.fd, datagram, sizeof(datagram), 0);
@@ -786,10 +846,12 @@ int main(int argc, char** argv)
                         }
                     }
                 }
-                continue;
+                if (bound)
+                {
+                    continue;
+                }
             }
-            /* Expired or refused: stop using the address, then the static
-             * configuration if there is one. */
+            /* Stop using a lost lease before switching to the fallback. */
             deconfigure(&config);
             if (fallback)
             {
@@ -804,14 +866,18 @@ int main(int argc, char** argv)
             close(transport.fd);
             transport.fd = -1;
         }
+        if (!config.dhcp)
+        {
+            if (wait_dhcp(-1, NULL) < 0 && errno != EINTR)
+            {
+                return 1;
+            }
+            continue;
+        }
         const unsigned wait_s = fallback || retry_s > config.dhcp_retry_s ? config.dhcp_retry_s : retry_s;
         struct timespec pause = {(time_t)wait_s, 0};
         while (nanosleep(&pause, &pause) < 0 && errno == EINTR)
         {
-        }
-        if (!config.dhcp)
-        {
-            continue;
         }
         struct outcome next;
         memset(&next, 0, sizeof(next));

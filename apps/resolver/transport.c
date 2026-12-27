@@ -1,10 +1,10 @@
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "../lib/server_wait.h"
 #include "resolver.h"
 
 #include <errno.h>
 #include <fcntl.h>
-#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -338,7 +338,11 @@ int rs_server_step(struct rs_server* server, uint64_t now)
         int fd = ok_accept4(server->listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
         if (fd < 0)
         {
-            return errno == EINTR || errno == EAGAIN || errno == EMFILE || errno == ENFILE ? 0 : -1;
+            if (errno == EMFILE || errno == ENFILE)
+            {
+                return SERVER_FULL;
+            }
+            return errno == EINTR || errno == EAGAIN ? 0 : -1;
         }
         *client = (struct rs_client){.fd = fd, .deadline = now + RS_DEADLINE_MS};
         ok_socklen_t length = sizeof(client->peer);
@@ -417,7 +421,7 @@ int rs_server_step(struct rs_server* server, uint64_t now)
     }
     if (count < 0 && errno == EINTR)
     {
-        return 0;
+        return SERVER_RETRY;
     }
     if (budget(client->deadline, &server->last) < 0)
     {

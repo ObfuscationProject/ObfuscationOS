@@ -31,6 +31,7 @@ void net_line_end(struct net_line* line, int fd);
 void net_print(int fd, const char* program, const char* message);
 const char* net_errno_name(int error);
 
+int net_clock_ms(uint64_t* milliseconds);
 uint64_t net_now_ms(void);
 /* Reads a whole regular file of at most `capacity` - 1 bytes; -1 sets errno. */
 int net_read_file(const char* path, char* bytes, size_t capacity, size_t* size);

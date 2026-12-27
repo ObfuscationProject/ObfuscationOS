@@ -69,13 +69,46 @@ sessiond starts the greeter and the session itself. The console must not depend 
 operator restarts: `service-ctl restart` restarts dependents, so
 `config/services-net.conf` keeps the console independent of netd.
 
+[PID1](native-init.md#maintenance-console-and-service-supervision) waits for
+exits and descriptor events between graph actions. The single-client servers
+`logd`, `timed` and `resolved` wait indefinitely on their listeners when free.
+With a client they wait for request bytes or reply space up to the current
+absolute deadline. They sample the monotonic clock again after handling
+input or output and skip the wait if the deadline has passed. A socket
+error ends the client session even if a receive would still block.
+An interrupted check for trailing bytes retries the
+buffered request immediately. If the descriptor table fills, the server waits
+50 ms before trying to accept again. If poll returns `ENOMEM` or `EAGAIN`,
+these servers and `seatd` read the clock again for any pending deadline
+and sleep for at most 50 ms or the remaining time, whichever is shorter.
+They retry nonblocking I/O even if poll capacity stays exhausted.
+
+`netd` waits for DHCP packets or the next retransmission, renewal, rebinding
+or expiry time. If it cannot read the clock to compute the wait, it polls
+for at most 50 ms before checking again. If poll returns `ENOMEM` or
+`EAGAIN`, netd sleeps for at most 50 ms, capped by the remaining time to
+the next DHCP action. It then tries a nonblocking receive so queued offers
+and acknowledgements can advance acquisition and renewal. An interrupt
+returns to the state machine. A permanent wait failure ends acquisition
+or retires the current lease and starts transport recovery. With DHCP
+disabled the static configuration needs no further work and the process
+sleeps until termination.
+
 The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness
-byte (`SG_READY_MS`); then PID1 stops and restarts it. The bound is generous
-because the compositor maps its buffers and probes its seat first, on an
-emulated CPU. An orderly shutdown has 34 s for the whole graph and every
-adopted process: a TERM and a KILL period for each possible service and one
-more (`NC_QUIESCE_MS`).
-Before a power action PID1 ends whatever is left when the graph has stopped, such as
-a program left in the background at the console: SIGTERM to every process, SIGKILL
-1.5 s later. `quiesce` signals only the services and waits for the rest.
+byte (`SG_READY_MS`). A byte observed at the deadline times out and PID1
+stops and restarts the service. This allows the compositor time to map its
+buffers and probe its seat on an emulated CPU. An orderly shutdown has
+34 s for the whole graph and all adopted processes (`NC_QUIESCE_MS`).
+Each service gets 1.5 s after TERM. PID1 retries KILL every 500 ms until
+reap within that overall budget.
+
+PID1 reserves a `/proc` descriptor before service launch when control is
+enabled. During a power action, once the graph has stopped, it attempts
+SIGTERM for listed PIDs above 1 without opening status files. A sweep
+ends at EOF or after 64 positive PIDs across all pages. Even a partial
+pass that attempted a signal advances to the next stage. If children
+remain, PID1 scans again with SIGKILL after 1.5 s and every 500 ms
+thereafter. Only a fresh ECHILD permits commit within the original
+shutdown deadline. `quiesce` signals only the services
+and waits for the rest.

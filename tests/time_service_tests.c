@@ -456,8 +456,60 @@ static int t_set(clockid_t id, const struct timespec* value)
     return 0;
 }
 
+static int server_polls, sleep_ms;
+
+static int t_sleep(const struct timespec* pause, struct timespec* remaining)
+{
+    assert(!remaining && !pause->tv_sec && pause->tv_nsec > 0 && pause->tv_nsec <= 50000000);
+    sleep_ms = (int)(pause->tv_nsec / 1000000);
+    return 0;
+}
+
 static int t_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
+    if (server_polls)
+    {
+        switch (server_polls++)
+        {
+            case -2:
+                assert(count == 1 && fds->fd == 25 && fds->events == POLLIN && timeout == 200);
+                fds->revents = POLLERR;
+                return 1;
+            case -1:
+                assert(count == 1 && fds->fd == 24 && fds->events == POLLIN && timeout == -1);
+                errno = EIO;
+                return -1;
+            case 1:
+                assert(count == 1 && fds->fd == 24 && fds->events == POLLIN && timeout == -1);
+                errno = EINTR;
+                return -1;
+            case 2:
+                assert(count == 1 && fds->fd == 25 && fds->events == POLLIN && timeout == 750);
+                break;
+            case 3:
+                assert(count == 1 && fds->fd == 25 && fds->events == POLLOUT && timeout == 1);
+                break;
+            case 4:
+                assert(!count && timeout == 50);
+                break;
+            case 5:
+                assert(count == 1 && fds->fd == 24 && timeout == -1);
+                errno = ENOMEM;
+                return -1;
+            case 6:
+                assert(count == 1 && fds->fd == 25 && timeout == 10);
+                advance(7);
+                errno = EAGAIN;
+                return -1;
+            case 7:
+                assert(!count && timeout == 50);
+                errno = ENOMEM;
+                return -1;
+            default:
+                assert(0);
+        }
+        return 0;
+    }
     assert(count == 1 && fds->fd == 24 && timeout == 10);
     advance(10);
     return event();
@@ -496,9 +548,15 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #define clock_gettime t_clock
 #define clock_settime t_set
 #define poll t_poll
+#define nanosleep t_sleep
 #define write t_write
 #include "../apps/time/protocol.c"
 #include "../apps/time/transport.c"
+#define getppid() 1
+#define main time_daemon_main
+#include "../apps/timed/main.c"
+#undef main
+#undef getppid
 #undef open
 #undef openat
 #undef close
@@ -511,6 +569,7 @@ static ssize_t t_write(int fd, const void* bytes, size_t size)
 #undef clock_gettime
 #undef clock_settime
 #undef poll
+#undef nanosleep
 #undef write
 
 static void reset(void)
@@ -559,7 +618,14 @@ static void start(struct ts_server* server, const char* request)
 static int step(struct ts_server* server, uint64_t now)
 {
     milliseconds = now;
-    return ts_server_step(server, now);
+    int before = peek_interrupt;
+    int result = ts_server_step(server, now);
+    if (peek_interrupt != before)
+    {
+        assert(result == SERVER_RETRY && read_at == input_size);
+        result = ts_server_step(server, now);
+    }
+    return result;
 }
 
 static void finish(struct ts_server* server)
@@ -712,6 +778,27 @@ static void dispatch_tests(void)
 static void server_tests(void)
 {
     struct ts_server server;
+    reset();
+    uint64_t deadline = 1100;
+    server_polls = 1;
+    assert(!server_wait(0, 24, -1, 1, 0, ts_clock));
+    milliseconds = 350;
+    assert(!server_wait(0, 24, 25, 0, &deadline, ts_clock));
+    assert(server_wait(SERVER_RETRY, 24, 25, 0, &deadline, ts_clock) == SERVER_RETRY);
+    milliseconds = 1099;
+    assert(!server_wait(0, 24, 25, 1, &deadline, ts_clock));
+    milliseconds = 1100;
+    assert(!server_wait(0, 24, 25, 0, &deadline, ts_clock));
+    clock_failure = EIO;
+    assert(server_wait(0, 24, 25, 0, &deadline, ts_clock) < 0 && errno == EIO);
+    assert(!server_wait(SERVER_FULL, 24, -1, 0, 0, ts_clock));
+    assert(!server_wait(0, 24, -1, 0, 0, ts_clock) && sleep_ms == 50);
+    clock_failure = 0;
+    milliseconds = 1090;
+    assert(!server_wait(0, 24, 25, 0, &deadline, ts_clock) && sleep_ms == 3 && deadline == 1100);
+    assert(!server_wait(SERVER_FULL, 24, -1, 0, 0, ts_clock) && sleep_ms == 50);
+    assert(server_polls == 8);
+    server_polls = 0;
     for (size_t chunk = 1; chunk <= 40; ++chunk)
     {
         start(&server, "OKT1 SET 1800000000 3\n");
@@ -956,6 +1043,18 @@ static void ready_tests(void)
 {
     char* good[] = {"OTHER=1", "OK_SERVICE_READY_FD=30", 0};
     assert(ts_ready_descriptor(good) == 30);
+    reset();
+    acquire(30);
+    server_polls = -1;
+    assert(time_daemon_main(1, 0, good) == 1 && !server_polls && notify_closed == 1 && !held);
+    reset();
+    acquire(30);
+    accept_available = 1;
+    feed("OKT1 ");
+    receive_delay = 800;
+    server_polls = -2;
+    assert(time_daemon_main(1, 0, good) == 1 && !server_polls && !held);
+    server_polls = 0;
     char* duplicate[] = {"OK_SERVICE_READY_FD=30", "OK_SERVICE_READY_FD=30", 0};
     assert(ts_ready_descriptor(duplicate) < 0);
     const char* bad[] = {"", "2", "32", "+3", "03", "3x", " 3", "30000000000000000000000000"};
