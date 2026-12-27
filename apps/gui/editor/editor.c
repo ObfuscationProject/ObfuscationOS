@@ -133,8 +133,16 @@ static void drop_change(editor* ed, editor_change* change)
     memset(change, 0, sizeof(*change));
 }
 
+static void clear_reservation(editor* ed)
+{
+    free(ed->reserved.removed);
+    free(ed->reserved.inserted);
+    ed->reserved = (editor_change){0};
+}
+
 static void forget_changes(editor* ed)
 {
+    clear_reservation(ed);
     for (int index = 0; index < ed->change_count; ++index)
     {
         drop_change(ed, &ed->changes[index]);
@@ -252,8 +260,21 @@ static void record(editor* ed, int kind, size_t from, size_t to, const char* tex
         .marked = ed->marked,
         .kind = kind
     };
-    change.removed = copy_bytes(ed->data + from, to - from);
-    change.inserted = copy_bytes(text, length);
+    if (ed->reserved.removed && ed->reserved.removed_length == to - from && ed->reserved.inserted_length == length)
+    {
+        change.removed = ed->reserved.removed;
+        change.inserted = ed->reserved.inserted;
+        ed->reserved = (editor_change){0};
+        memcpy(change.removed, ed->data + from, to - from);
+        change.removed[to - from] = 0;
+        memcpy(change.inserted, text, length);
+        change.inserted[length] = 0;
+    }
+    else
+    {
+        change.removed = copy_bytes(ed->data + from, to - from);
+        change.inserted = copy_bytes(text, length);
+    }
     if (!change.removed || !change.inserted)
     {
         free(change.removed);
@@ -556,9 +577,26 @@ static int text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user, 
     {
         return 0;
     }
+    /* A confirmed conversion must still be undoable if allocation now fails. */
+    if (reserve_only || !edit->prepared)
+    {
+        clear_reservation(ed);
+        ed->reserved = (editor_change){
+            .removed_length = removed,
+            .inserted_length = edit->commit_length,
+            .removed = malloc(removed + 1),
+            .inserted = malloc(edit->commit_length + 1)
+        };
+        if (!ed->reserved.removed || !ed->reserved.inserted)
+        {
+            clear_reservation(ed);
+            return 0;
+        }
+    }
     if (!reserve_only)
     {
         change(ed, removed ? CHANGE_OTHER : CHANGE_TYPED, from, to, edit->commit, edit->commit_length);
+        clear_reservation(ed);
         after_change(ed);
     }
     return 1;

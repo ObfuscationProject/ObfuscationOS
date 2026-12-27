@@ -1,5 +1,23 @@
 /* Exercise the actual callbacks without a display or font data. */
+#include <stdlib.h>
+static int allocations = -1;
+
+static void* history_allocation(size_t n)
+{
+    if (allocations == 0)
+    {
+        return NULL;
+    }
+    if (allocations > 0)
+    {
+        --allocations;
+    }
+    return malloc(n);
+}
+
+#define malloc history_allocation
 #include "../../apps/gui/editor/editor.c"
+#undef malloc
 
 #include <assert.h>
 
@@ -72,7 +90,12 @@ int main(void)
     assert(gui_ui_text_edit(&ed.ui, &cancel) && ed.length == EDITOR_MAX_DOCUMENT && ed.marked);
     assert(!gui_ui_text_edit(&ed.ui, &commit) && !ed.change_count && ed.marked);
     ed.mark = 3;
+    commit.prepared = 1;
+    allocations = 1;
+    assert(!gui_ui_text_reserve(&ed.ui, &commit) && ed.marked && !ed.change_count && !ed.dirty);
+    allocations = -1;
     assert(gui_ui_text_reserve(&ed.ui, &commit) && !ed.change_count);
+    allocations = 0;
     assert(gui_ui_text_edit(&ed.ui, &commit) && ed.change_count == 1 && !memcmp(ed.data, "你x", 4));
     assert(!strcmp(ed.changes[0].removed, "xxx") && !strcmp(ed.changes[0].inserted, "你"));
     ed.caret = 0;
