@@ -34,8 +34,11 @@ Each level-triggered input callback reads at most four batches of 16 events.
 A readable descriptor returns on the next loop pass. A change in the drop
 count during a read discards the ambiguous batch. Only events after the last
 loss marker in a batch can be dispatched. A driver SYN_DROPPED
-marker or a change in the seat drop count resets held keys, pointer frames
-and grabs, renews focus and logs both counts for the device.
+marker or seat loss cancels that device's presses and incomplete pointer
+frame. Pointer events through its next SYN_REPORT are ignored. A key or
+button held on two devices stays down until the last owner lets go. A
+cancelled grab sends pointer leave without a release action. Keyboard loss
+renews focus, cancels repeat and keeps modifiers held by other keyboards.
 
 ## Processes
 
@@ -84,8 +87,8 @@ is pending. The compositor announces readiness and writes `R` to
 completed presentation. The first frame may be the background.
 A lost first vblank forces full damage for a replacement presentation.
 While registered without a grant it sends `W` every five seconds to extend
-startup without declaring readiness. Tests that
-type into the greeter must also wait for its focus. Options:
+startup without declaring readiness. Tests that type into the greeter
+must also wait for its focus. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
 (seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;
 without it no input, frame, title or content record is written, and a key
@@ -368,7 +371,10 @@ XML comes from wlroots 0.18.2 (MIT), unmodified, in `protocols/`;
   empty commit), at most a second (`input_method=late`). The keys it does
   not use come back through its virtual keyboard; no other client may create
   one. When the engine exits, its preedit is withdrawn and the keys go to the
-  application again. An engine that hangs without exiting keeps the keys of
+  application again. Input loss cancels queued keys and outstanding replies.
+  While waiting for the deactivation acknowledgement the compositor routes
+  fresh keys directly and ignores virtual keys, modifiers and edits.
+  An engine that hangs without exiting keeps the keys of
   active text fields until it is killed.
 - An edit is dropped when its serial is older than the current activation, so
   text composed for one field never lands in the next.

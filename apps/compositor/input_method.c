@@ -63,6 +63,8 @@ struct comp_input_method
     int sent;                                                     /* a press since the activation */
     int holding;                                                  /* until `hold_done` is acknowledged */
     uint32_t hold_done;
+    int unacknowledged, resetting;
+    uint32_t deactivated;
     struct wl_event_source* hold_timer;
     struct held_key held[HOLD_KEYS];
     unsigned held_count;
@@ -296,7 +298,7 @@ int comp_input_method_key(
 )
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
-    if (!method || !method->grab || code >= 8 * sizeof(method->grab_keys))
+    if (!method || method->resetting || !method->grab || code >= 8 * sizeof(method->grab_keys))
     {
         return 0;
     }
@@ -406,7 +408,18 @@ void comp_input_method_forget(struct comp_server* server)
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
     if (method)
     {
+        if (method->active)
+        {
+            comp_input_method_update(method->session, NULL, 0);
+        }
+        /* A timeout releases the queue, but the reply can still arrive. */
+        method->resetting = method->unacknowledged;
         method->held_count = 0;
+        hold_end(method);
+        method->sent = 0;
+        memset(method->grab_keys, 0, sizeof(method->grab_keys));
+        memset(method->owed, 0, sizeof(method->owed));
+        edit_clear(&method->pending);
     }
 }
 
@@ -477,6 +490,17 @@ static void method_commit(struct wl_client* client, struct wl_resource* resource
     struct comp_input_method* method = method_of(resource);
     if (!method)
     {
+        return;
+    }
+    if (method->unacknowledged && (int32_t)(serial - method->deactivated) >= 0 && (int32_t)(method->done - serial) >= 0)
+    {
+        method->unacknowledged = 0;
+    }
+    if (method->resetting)
+    {
+        /* Virtual keys have no serial. The deactivation ack fences old replies. */
+        method->resetting = method->unacknowledged;
+        edit_clear(&method->pending);
         return;
     }
     const struct comp_text_edit* pending = &method->pending;
@@ -650,6 +674,8 @@ void comp_input_method_update(struct comp_session* session, struct comp_text_inp
         zwp_input_method_v2_send_deactivate(method->resource);
         zwp_input_method_v2_send_done(method->resource);
         ++method->done;
+        method->deactivated = method->done;
+        method->unacknowledged = 1;
         place_popups(method);
         if (method->grab)
         {
@@ -754,7 +780,7 @@ static void bind_manager(struct wl_client* client, void* data, uint32_t version,
 static struct comp_input_method* shown_engine(struct comp_server* server, struct wl_client* client)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
-    return method && wl_resource_get_client(method->resource) == client ? method : NULL;
+    return method && !method->resetting && wl_resource_get_client(method->resource) == client ? method : NULL;
 }
 
 static void keyboard_keymap(

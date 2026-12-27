@@ -58,7 +58,7 @@ static inline int32_t comp_abs_scale(const struct comp_abs_axis* axis, int32_t v
     return (int32_t)scaled;
 }
 
-/* Queues a button; 0 when the frame is full (the caller applies it first). */
+/* Queues a button; 0 when the frame is full (the caller discards the frame). */
 static inline int comp_frame_button(struct comp_pointer_frame* frame, uint32_t code, int32_t value)
 {
     if (frame->buttons == COMP_FRAME_BUTTONS)

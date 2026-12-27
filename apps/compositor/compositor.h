@@ -296,6 +296,8 @@ struct comp_seat
     uint32_t last_button_serial;
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
+    uint8_t owners[768]; /* device mask per evdev key or button */
+    uint8_t unsynced, keyboards_seen;
     /* XKB: the keymap every keyboard gets, and the seat's state. */
     struct xkb_context* xkb_context;
     struct xkb_keymap* xkb_keymap;

@@ -1,0 +1,144 @@
+/* Exercise compositor handlers without a display socket or a guest. */
+#define main compositor_main
+#include "../../apps/compositor/main.c"
+#undef main
+#include "../../apps/compositor/output.c"
+#include "../../apps/compositor/seat_client.c"
+
+#include <assert.h>
+
+static unsigned forwarded;
+
+static void record_key(struct comp_server* server, uint32_t time, uint32_t code, uint32_t state)
+{
+    (void)server;
+    (void)time;
+    (void)code;
+    (void)state;
+    ++forwarded;
+}
+
+#define wl_resource_get_user_data(r) ((void*)(r))
+#define wl_resource_get_client(r) ((struct wl_client*)(r))
+#define comp_seat_virtual_key record_key
+#include "../../apps/compositor/input_method.c"
+
+static void late_key(struct comp_server* server)
+{
+    struct comp_session session = {.server = server};
+    struct comp_input_method method = {
+        .session = &session,
+        .holding = 1,
+        .held_count = 1,
+        .hold_done = 3,
+        .done = 3,
+        .deactivated = 3,
+        .unacknowledged = 1
+    };
+    method.hold_timer = wl_event_loop_add_timer(server->loop, hold_timeout, &method);
+    method.resource = (struct wl_resource*)&method;
+    struct wl_client* client = (struct wl_client*)&method;
+    struct wl_resource* keyboard = (struct wl_resource*)server;
+    session.input_method = &method;
+    server->shown = &session;
+    method.grab_keys[3] = method.owed[3] = 64;
+    comp_input_method_forget(server);
+    assert(!method.holding && !method.held_count && !method.owed[3] && !method.grab_keys[3]);
+    keyboard_key(client, keyboard, 0, 30, 1);
+    method.active = 1;
+    method.done = 4;
+    method_commit(client, method.resource, 2);
+    keyboard_key(client, keyboard, 0, 30, 1);
+    keyboard_key(client, keyboard, 0, 30, 0);
+    assert(!forwarded);
+    method_commit(client, method.resource, 3);
+    keyboard_key(client, keyboard, 0, 30, 1);
+    assert(forwarded == 1);
+    method.active = 0;
+    method.sent = 1;
+    method.grab = method.resource;
+    method.deactivated = method.done;
+    method.unacknowledged = 1;
+    hold_begin(&method);
+    hold_timeout(&method);
+    comp_input_method_forget(server);
+    method.active = 1;
+    keyboard_key(client, keyboard, 0, 30, 1);
+    assert(forwarded == 1);
+    method_commit(client, method.resource, 4);
+    keyboard_key(client, keyboard, 0, 30, 1);
+    assert(forwarded == 2);
+    wl_event_source_remove(method.hold_timer);
+    server->shown = NULL;
+}
+
+static void button(struct comp_server* server, unsigned device, int value)
+{
+    comp_seat_input(server, device, COMP_EV_KEY, COMP_BTN_LEFT, value, 0);
+    comp_seat_input(server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+}
+
+int main(int argc, char** argv)
+{
+    assert(argc == 2);
+    static struct comp_server server;
+    server.width = 640;
+    server.height = 480;
+    server.xkb_root = argv[1];
+    server.display = wl_display_create();
+    assert(server.display);
+    server.loop = wl_display_get_event_loop(server.display);
+    wl_list_init(&server.surfaces);
+    wl_list_init(&server.sessions);
+    pixman_region32_init(&server.damage);
+    assert(!comp_seat_init(&server) && !comp_seat_keymap_init(&server));
+    server.present_pending = 1;
+    present_watchdog(&server);
+    assert(!server.lease_presented && !server.present_pending && pixman_region32_not_empty(&server.damage));
+    int fds[2];
+    assert(!pipe(fds));
+    seat.fd = 1;
+    server.ready_fd = fds[1];
+    seat.waiting = wl_event_loop_add_timer(server.loop, waiting_for_grant, &server);
+    handle(&server, &(struct sp_message){.kind = SP_OPENED, .id = 1});
+    waiting_for_grant(&server);
+    char byte;
+    assert(read(fds[0], &byte, 1) == 1 && byte == 'W');
+    wl_event_source_remove(seat.waiting);
+    close(fds[0]);
+    close(fds[1]);
+    late_key(&server);
+
+    struct comp_seat* input = &server.seat;
+    comp_seat_input(&server, 0, COMP_EV_KEY, 42, 1, 0);
+    assert(input->depressed);
+    button(&server, 1, 1);
+    assert(input->buttons_down == 1);
+    comp_input_lost(&server, 0, 1, 0);
+    assert(!input->depressed && input->buttons_down == 1);
+    comp_seat_input(&server, 0, COMP_EV_KEY, 42, 1, 0);
+    comp_seat_input(&server, 1, COMP_EV_KEY, 42, 1, 0);
+    comp_seat_input(&server, 1, COMP_EV_REL, COMP_REL_X, 50, 0);
+    comp_input_lost(&server, 1, 1, 0);
+    assert(input->depressed && !input->buttons_down);
+    button(&server, 1, 1);
+    assert(!input->buttons_down && input->pointer_x == wl_fixed_from_int(320));
+    button(&server, 1, 1);
+    button(&server, 1, 1);
+    assert(input->buttons_down == 1);
+    button(&server, 1, 0);
+    assert(!input->buttons_down);
+    comp_seat_input(&server, 1, COMP_EV_KEY, 42, 0, 0);
+    assert(input->depressed);
+    comp_seat_input(&server, 0, COMP_EV_KEY, 42, 0, 0);
+    assert(!input->depressed);
+    comp_seat_input(&server, 2, COMP_EV_KEY, 42, 1, 0);
+    comp_seat_input(&server, 3, COMP_EV_KEY, 42, 1, 0);
+    comp_input_lost(&server, 2, 1, 0);
+    assert(input->depressed);
+    comp_input_lost(&server, 3, 1, 0);
+    assert(!input->depressed);
+    comp_seat_keymap_fini(&server);
+    pixman_region32_fini(&server.damage);
+    wl_display_destroy(server.display);
+}

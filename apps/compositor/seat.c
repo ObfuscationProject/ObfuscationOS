@@ -408,6 +408,9 @@ void comp_seat_reset_input(struct comp_server* server)
     seat->buttons_down = 0;
     seat->button_grab = 0;
     memset(seat->pending, 0, sizeof(seat->pending));
+    memset(seat->owners, 0, sizeof(seat->owners));
+    seat->unsynced = seat->keyboards_seen = 0;
+    seat->last_button_serial = 0;
 }
 
 void comp_input_lost(struct comp_server* server, unsigned device, uint32_t driver, uint32_t seat)
@@ -418,13 +421,48 @@ void comp_input_lost(struct comp_server* server, unsigned device, uint32_t drive
         driver,
         seat
     );
-    /* Leave and re-enter with no keys held, including at the client. */
-    struct comp_surface* focus = server->seat.keyboard_focus;
-    comp_seat_focus_keyboard(server, NULL);
-    comp_seat_release_pointer(server);
-    comp_seat_reset_input(server);
-    comp_window_grab_end(server, comp_now_ms());
-    comp_seat_focus_keyboard(server, focus);
+    struct comp_seat* input = &server->seat;
+    const uint8_t mask = (uint8_t)(1u << device);
+    input->pending[device] = (struct comp_pointer_frame){0};
+    input->unsynced |= mask;
+    int cancel_pointer = 0;
+    for (uint32_t code = 0; code < sizeof(input->owners); ++code)
+    {
+        if (!(input->owners[code] & mask))
+        {
+            continue;
+        }
+        input->owners[code] &= (uint8_t)~mask;
+        if (!input->owners[code] && code >= COMP_BTN_MISC && code < 0x160u)
+        {
+            --input->buttons_down;
+            cancel_pointer = 1;
+        }
+    }
+    if (cancel_pointer)
+    {
+        input->last_button_serial = 0;
+        comp_seat_release_pointer(server);
+        comp_window_grab_end(server, comp_now_ms());
+    }
+    if (input->keyboards_seen & mask)
+    {
+        /* Leave cancels client repeat without synthesizing a keystroke. */
+        struct comp_surface* focus = input->keyboard_focus;
+        comp_seat_focus_keyboard(server, NULL);
+        comp_input_method_forget(server);
+        for (uint32_t code = 0; code < sizeof(input->owners); ++code)
+        {
+            uint8_t bit = (uint8_t)(1u << (code % 8));
+            if (!input->owners[code] && (input->keys_down[code / 8] & bit))
+            {
+                xkb_state_update_key(input->xkb_state, code + 8, XKB_KEY_UP);
+                input->keys_down[code / 8] &= (uint8_t)~bit;
+            }
+        }
+        update_modifiers(input);
+        comp_seat_focus_keyboard(server, focus);
+    }
 }
 
 void comp_seat_surface_gone(struct comp_server* server, struct comp_surface* surface)
@@ -707,10 +745,24 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
     }
 }
 
+/* Merge shared presses and ignore releases with no matching press. */
+static int transition(struct comp_seat* seat, unsigned device, uint32_t code, int32_t value)
+{
+    if (code >= sizeof(seat->owners) || (value != 0 && value != 1))
+    {
+        return 0;
+    }
+    const uint8_t mask = (uint8_t)(1u << device);
+    uint8_t before = seat->owners[code];
+    seat->owners[code] = (uint8_t)(value ? before | mask : before & ~mask);
+    return (before == 0) != (seat->owners[code] == 0);
+}
+
 /* Applies a device's frame: position, relative motion, buttons, wheel. */
-static void pointer_frame(struct comp_server* server, struct comp_pointer_frame* pending, uint32_t time_ms)
+static void pointer_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
 {
     struct comp_seat* seat = &server->seat;
+    struct comp_pointer_frame* pending = &seat->pending[device];
     const struct comp_pointer_frame frame = *pending;
     memset(pending, 0, sizeof(*pending));
     if (frame.has_abs[0] || frame.has_abs[1] || frame.dx || frame.dy)
@@ -724,7 +776,10 @@ static void pointer_frame(struct comp_server* server, struct comp_pointer_frame*
     }
     for (unsigned index = 0; index < frame.buttons; ++index)
     {
-        pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+        if (transition(seat, device, frame.button[index].code, frame.button[index].value))
+        {
+            pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+        }
     }
     if (frame.wheel)
     {
@@ -751,13 +806,29 @@ void comp_seat_input(
         server->last_input_ms = comp_now_ms();
     }
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
-    if (type == COMP_EV_KEY)
+    const uint8_t mask = (uint8_t)(1u << device);
+    if (type == COMP_EV_KEY && (code < COMP_BTN_MISC || code >= 0x160u))
     {
-        if (code < COMP_BTN_MISC || code >= 0x160u)
+        if (value == 1)
+        {
+            server->seat.keyboards_seen |= mask;
+        }
+        if (transition(&server->seat, device, code, value))
         {
             comp_seat_key(server, time_ms, code, value);
-            return;
         }
+        return;
+    }
+    if (server->seat.unsynced & mask)
+    {
+        if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
+        {
+            server->seat.unsynced &= (uint8_t)~mask;
+        }
+        return;
+    }
+    if (type == COMP_EV_KEY)
+    {
         /* A digitizer's contact is the primary button; its tool codes (pen,
          * finger) say what is near and press nothing. */
         if (code == COMP_BTN_TOUCH)
@@ -770,8 +841,7 @@ void comp_seat_input(
         }
         if (!comp_frame_button(pending, code, value))
         {
-            pointer_frame(server, pending, time_ms);
-            comp_frame_button(pending, code, value);
+            comp_input_lost(server, device, 0, 0);
         }
     }
     else if (type == COMP_EV_REL)
@@ -801,7 +871,7 @@ void comp_seat_input(
     }
     else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
     {
-        pointer_frame(server, pending, time_ms);
+        pointer_frame(server, device, time_ms);
     }
 }
 
