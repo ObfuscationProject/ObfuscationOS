@@ -188,29 +188,25 @@ The probe retries both with the bounded delays used by
   1280x720, 1280x800, 1366x768, 1600x900 and 1920x1080. Start with the
   largest area that fits the host, or 1024x768 if even 800x600 does not
   fit (including GTK's initial 640x480). Try smaller sizes down to 640x480
-  if resources are short. Each resource uses a zeroed module heap allocation
-  of width × height × 4 bytes with a streaming DMA mapping. A switch keeps
-  the old allocation until the replacement succeeds and the host releases
-  its reference. A refused unref is retried on flush or before another switch.
-  `set_scanout` on activate, transfer and flush per present, scanout
-  disabled on deactivate. No hardware vblank. If the device has not
-  answered after two seconds or the clock stalls, regresses or fails,
-  the command stays in flight and returns `EAGAIN`. Both compositors
-  retry a refused present without a deadline on `EAGAIN`. Only busy
-  activation (`EBUSY`) has a one-second limit.
-  The driver requires the expected used index and chain ID zero before
-  reclaiming the buffers. It checks the length of immediate and late
-  replies alike. A successful size query needs the full display record.
-  An error reply needs only its header.
-  After a timeout each new command gets one completion check until one
-  answers immediately. A retry consumes the late transfer and continues
-  with the flush, or finishes a late flush. It checks the rectangle and
-  a pixel checksum on this slow path, distinguishing a blank from any
-  nonblank frame. During motion it finishes the old flush but needs a
-  fresh transfer to acknowledge the changed picture. A blank supersedes
-  an unfinished picture. Host size queries wait behind a pending frame
-  or scanout. After a timeout on create or unref, the late answer decides
-  whether the spare resource still needs an unref.
+  if resources are short. Each resource has two width × height × 4
+  allocations. The seat writes one and the driver copies damage to the
+  other for streaming DMA. A timed-out transfer keeps that copy immutable.
+  Retries include all outstanding damage. A late transfer or flush only
+  counts for an identical rectangle and pixel contents.
+  The driver commits a visible mode only after SET_SCANOUT succeeds.
+  It restores a rejected late switch before retiring the spare resource.
+  A failed unref cannot undo the commit. A malformed fenced create or
+  unref leaves existence uncertain until unref succeeds or the host
+  confirms that the ID is absent.
+  The polled queue rotates descriptor pairs and checks for unexpected
+  returns before publication. A wrong index, head or missing or stale
+  fence stops reuse until reset. A matching fence returns ownership,
+  even when the reply type or length cannot establish success.
+  Startup waits up to two seconds per command. Runtime commands poll for
+  up to 100 ms, with a shared 250 ms budget for a mode change. Timeout
+  or clock failure leaves the command on the queue. A later submission
+  gets its normal polling budget after reclaim. Both compositors retry
+  refused presents on EAGAIN. There is no hardware vblank.
   A refused initial size query uses the default. A malformed reply
   or an outstanding initial query aborts startup.
   Startup reserves a module heap charge before exposing the queue.
@@ -226,7 +222,7 @@ The probe retries both with the bounded delays used by
   the size of scanout 0, retrying failed queries. ABI 102 has no
   preferred-mode field. The optional read-only
   `/dev/virtio-gpu-size` returns one native-endian uint32 per open, the
-  latest suggested mode index, zero for no usable hint. A reader gets an
+  latest suggested mode index starting with the initial query, zero for no usable hint. A reader gets an
   atomic snapshot and never touches the control queue. Only the lease
   holder can change the mode, through the regular `SET_MODE`.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt

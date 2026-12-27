@@ -1,7 +1,6 @@
 // Native module "virtio-gpu": a 2D virtio-gpu scanout (the control queue
-// only, polled). The framebuffer is module memory attached to the host
-// resource as its backing; flush transfers the changed rectangle and flushes
-// it. Only a mode switch needs two allocations. Published as "virtio-gpu0"
+// only, polled). The seat may redraw before a timed-out transfer returns,
+// so only the driver writes the attached backing. Published as "virtio-gpu0"
 // with the kernel's scanout interface and attached to seat0 by the boot glue.
 //
 // Virtio 1.2 section 5.7. virtio-gpu has no vblank; the kernel's software
@@ -29,6 +28,8 @@ constexpr Mode
 constexpr usize mode_total = sizeof(modes) / sizeof(modes[0]);
 constexpr usize default_mode = 2;
 constexpr u64 command_timeout_ns = 2'000'000'000;
+constexpr u64 mode_timeout_ns = 250'000'000;
+constexpr u64 poll_ns = 100'000'000;
 constexpr u16 queue_size = 8;
 
 enum : u32
@@ -43,6 +44,7 @@ enum : u32
     response_ok_nodata = 0x1100,
     response_ok_display_info = 0x1101,
     response_error = 0x1200,
+    response_invalid_resource = 0x1203,
     response_error_invalid_parameter = 0x1205,
 };
 
@@ -175,6 +177,8 @@ struct Resource
 {
     u32 id{};
     u32* pixels{};
+    u32* backing{};
+    bool uncertain{};
     u64 bus{};
     u32 bytes{};
     bool mapped{};
@@ -234,6 +238,7 @@ public:
             return query;
         }
         const usize hint = query ? preferred_mode() : 0;
+        host_size.suggestion.store(static_cast<u32>(hint));
         const usize preferred = hint ? hint : default_mode;
         for (usize i = preferred + 1; i; --i)
         {
@@ -319,15 +324,20 @@ public:
         {
             return Status::invalid_argument("no such virtio-gpu mode");
         }
-        if (index == active_)
-        {
-            return Status::success();
-        }
         if (!ready_)
         {
             return Status::no_device("virtio-gpu is not ready");
         }
-        return replace(index);
+        if (index == active_)
+        {
+            return restore_ ? retire() : Status::success();
+        }
+        auto start = arch::monotonic_nanoseconds();
+        switching_ = true;
+        started_ = start ? start.value() : 0;
+        auto result = replace(index);
+        switching_ = false;
+        return result;
     }
 
     u32* framebuffer() override
@@ -361,14 +371,6 @@ public:
         {
             return Status::no_device("virtio-gpu is not ready");
         }
-        // A late scanout may be displaying the rejected candidate.
-        if (spare_.pixels)
-        {
-            if (auto status = retire(); !status && (restore_ || pending_resource_))
-            {
-                return status;
-            }
-        }
         const auto width = modes[active_].width, height = modes[active_].height, pitch = width * 4;
         if (x >= width || y >= height || !w || !h)
         {
@@ -382,12 +384,41 @@ public:
         {
             h = height - y;
         }
-        const Rect area{x, y, w, h};
-        if (pending_ == set_scanout && !showing_ && target_ == current_.id && w == width && h == height && !stamp(area))
+        // Activation retries repeat the blank. Only skip an already delivered image.
+        if (!dirty_.width && pending_ == set_scanout && !showing_ && target_ == current_.id && w == width && h == height
+            && matches({x, y, w, h}))
         {
-            // The seat repeats its pre-activation blank before retrying activate.
             return Status::success();
         }
+        // Preserve damage even if the next retry names a different rectangle.
+        if (dirty_.width)
+        {
+            const auto right = x + w > dirty_.x + dirty_.width ? x + w : dirty_.x + dirty_.width;
+            const auto bottom = y + h > dirty_.y + dirty_.height ? y + h : dirty_.y + dirty_.height;
+            x = x < dirty_.x ? x : dirty_.x;
+            y = y < dirty_.y ? y : dirty_.y;
+            w = right - x;
+            h = bottom - y;
+        }
+        dirty_ = {x, y, w, h};
+        auto result = present(dirty_, width, pitch);
+        if (result)
+        {
+            dirty_ = {};
+        }
+        return result;
+    }
+
+    Status present(Rect area, u32 width, u32 pitch)
+    {
+        if (spare_.pixels || spare_.backing)
+        {
+            if (auto status = retire(); !status && (restore_ || pending_resource_))
+            {
+                return status;
+            }
+        }
+        auto [x, y, w, h] = area;
         if (pending_ == transfer_to_host_2d || pending_ == resource_flush)
         {
             if (!reclaim())
@@ -396,21 +427,17 @@ public:
             }
             const auto stage = pending_;
             pending_ = 0;
-            if (reply_ == response_ok_nodata && area == area_)
+            if (reply_ == response_ok_nodata && area == area_ && matches(area))
             {
-                const auto pixels = stamp(area);
-                // Finish the transfer even during motion, unless a blank superseded it.
-                if (stage == transfer_to_host_2d && (pixels || !stamp_))
-                {
-                    if (auto status = flush_resource(area, true); !status)
-                    {
-                        return status;
-                    }
-                }
-                if (pixels == stamp_)
-                {
-                    return Status::success();
-                }
+                return stage == transfer_to_host_2d ? flush_resource(area) : Status::success();
+            }
+        }
+        for (u32 row = y; row < y + h; ++row)
+        {
+            const auto offset = row * width + x;
+            for (u32 i = 0; i < w; ++i)
+            {
+                current_.backing[offset + i] = current_.pixels[offset + i];
             }
         }
         if (auto status = native_module_dma_sync_for_device(
@@ -485,21 +512,21 @@ private:
         return best;
     }
 
-    // Only late commands need a pixel check. A blank must never match a user frame.
-    u64 stamp(Rect area) const
+    bool matches(Rect area) const
     {
-        u64 value = 0;
-        u32 any = 0;
         for (u32 row = 0; row < area.height; ++row)
         {
-            const auto* pixels = current_.pixels + (area.y + row) * modes[active_].width + area.x;
+            const auto offset = (area.y + row) * modes[active_].width + area.x;
             for (u32 column = 0; column < area.width; ++column)
             {
-                any |= pixels[column];
-                value = value * 16777619 + pixels[column];
+                const auto pixel = current_.pixels[offset + column];
+                if (pixel != current_.backing[offset + column])
+                {
+                    return false;
+                }
             }
         }
-        return any && !value ? 1 : value;
+        return true;
     }
 
     void remember_frame(u16 before, u32 stage, Rect area)
@@ -508,24 +535,15 @@ private:
         {
             pending_ = stage;
             area_ = area;
-            stamp_ = stamp(area);
         }
     }
 
-    Status flush_resource(Rect area, bool resumed = false)
+    Status flush_resource(Rect area)
     {
         Flush flush{header(resource_flush), rect(area.x, area.y, area.width, area.height), vio::little(current_.id), 0};
         const auto before = available_;
         auto result = submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
-        if (resumed && before != available_ && used_ != available_)
-        {
-            // The flush belongs to the transfer's pixels, not the latest repaint.
-            pending_ = resource_flush;
-        }
-        else
-        {
-            remember_frame(before, resource_flush, area);
-        }
+        remember_frame(before, resource_flush, area);
         return result;
     }
 
@@ -538,6 +556,14 @@ private:
                 return status;
             }
             resource.mapped = false;
+        }
+        if (resource.backing)
+        {
+            if (auto status = native_module_free(context_, resource.backing, resource.bytes); !status)
+            {
+                return status;
+            }
+            resource.backing = nullptr;
         }
         if (resource.pixels)
         {
@@ -560,7 +586,12 @@ private:
             {
                 return Status::would_block("virtio-gpu resource still pending");
             }
-            const bool success = reply_ == response_ok_nodata;
+            if (!reply_)
+            {
+                spare_.uncertain = true;
+            }
+            const bool success =
+                reply_ == response_ok_nodata || (spare_.uncertain && reply_ == response_invalid_resource);
             if ((pending_resource_ == resource_create_2d && reply_ && !success)
                 || (pending_resource_ == resource_unref && success))
             {
@@ -586,7 +617,15 @@ private:
                 {
                     pending_resource_ = resource_unref;
                 }
-                return status;
+                if (before == available_ || pending_resource_ || !spare_.uncertain
+                    || reply_ != response_invalid_resource)
+                {
+                    if (before != available_ && used_ == available_ && !reply_)
+                    {
+                        spare_.uncertain = true;
+                    }
+                    return status;
+                }
             }
             spare_.id = 0;
         }
@@ -611,6 +650,7 @@ private:
             current_ = spare_;
             spare_ = previous;
             active_ = index;
+            dirty_ = {};
         }
         // A refused unref after commit cannot undo the visible change.
         static_cast<void>(retire());
@@ -628,8 +668,14 @@ private:
             return pixels.status();
         }
         spare_.pixels = static_cast<u32*>(pixels.value());
+        auto backing = native_module_allocate(context_, spare_.bytes);
+        if (!backing)
+        {
+            return backing.status();
+        }
+        spare_.backing = static_cast<u32*>(backing.value());
         auto bus = native_module_dma_map(
-            reinterpret_cast<uptr>(spare_.pixels),
+            reinterpret_cast<uptr>(spare_.backing),
             spare_.bytes,
             DmaDirection::to_device,
             native_module_dma_mask(64)
@@ -654,6 +700,7 @@ private:
             {
                 // An invalid reply cannot rule out a successful create.
                 spare_.id = id;
+                spare_.uncertain = used_ == available_;
                 if (used_ != available_)
                 {
                     pending_resource_ = resource_create_2d;
@@ -716,21 +763,36 @@ private:
         return status;
     }
 
-    // The device owns both buffers until it returns chain 0.
+    u16 returned() const
+    {
+        return vio::little(*reinterpret_cast<volatile u16*>(&memory_.control.used.index));
+    }
+
     bool reclaim() const
     {
-        auto& used = memory_.control.used;
-        if (vio::little(*reinterpret_cast<volatile u16*>(&used.index)) != available_)
+        const auto count = returned();
+        if (broken_ || count == used_)
         {
             return false;
         }
         vio::barrier();
-        const auto element = used.ring[used_ % queue_size];
-        if (vio::little(element.id) != 0)
+        const auto element = memory_.control.used.ring[used_ % queue_size];
+        const auto length = vio::little(element.length);
+        Header answer{};
+        auto* target = reinterpret_cast<std::byte*>(&answer);
+        for (usize index = 0; index < sizeof(answer); ++index)
         {
+            target[index] = memory_.response[index];
+        }
+
+        // Only a matching fence returns ownership. The result can still be malformed.
+        if (count != available_ || vio::little(element.id) != head_ || length < 16 || vio::little(answer.flags) != 1
+            || vio::little(answer.fence) != fence_)
+        {
+            broken_ = true;
             return false;
         }
-        reply_ = response_type(vio::little(element.length));
+        reply_ = response_type(length, vio::little(answer.type));
         ++used_;
         transport_.acknowledge();
         return true;
@@ -748,37 +810,46 @@ private:
         {
             return Status::would_block("virtio-gpu command still pending");
         }
+        if (broken_ || returned() != used_)
+        {
+            broken_ = true;
+            return Status::io_error("unexpected virtio-gpu completion");
+        }
         pending_ = 0;
         const auto* source = static_cast<const std::byte*>(request);
         for (usize index = 0; index < request_bytes; ++index)
         {
             memory_.request[index] = source[index];
         }
+        Header fenced{};
+        __builtin_memcpy(&fenced, source, sizeof(fenced));
+        fenced.flags = vio::little(u32{1});
+        fenced.fence = vio::little(++fence_);
+        __builtin_memcpy(memory_.request.data(), &fenced, sizeof(fenced));
         for (auto& byte : memory_.response)
         {
             byte = std::byte{};
         }
         auto& ring = memory_.control;
-        ring.descriptors[0] = {
+        head_ = 2 * (available_ % (queue_size / 2));
+        ring.descriptors[head_] = {
             vio::little(vio::physical(memory_.request.data())),
             vio::little(static_cast<u32>(request_bytes)),
             vio::little(vio::descriptor_next),
-            vio::little(u16{1})
+            vio::little(static_cast<u16>(head_ + 1))
         };
-        ring.descriptors[1] = {
+        ring.descriptors[head_ + 1] = {
             vio::little(vio::physical(memory_.response.data())),
             vio::little(static_cast<u32>(response_bytes)),
             vio::little(vio::descriptor_write),
             0
         };
-        ring.available.ring[available_ % queue_size] = 0;
+        ring.available.ring[available_ % queue_size] = vio::little(head_);
         vio::barrier();
         *reinterpret_cast<volatile u16*>(&ring.available.index) = vio::little(++available_);
         vio::barrier();
         transport_.notify(0);
-        const bool completed = slow_ ? reclaim() : wait();
-        slow_ = !completed;
-        if (!completed)
+        if (!wait())
         {
             return Status::would_block("virtio-gpu command pending");
         }
@@ -803,29 +874,19 @@ private:
         }
         auto status = os::drivers::detail::poll_until(
             {"virtio-gpu clock regressed", "virtio-gpu command timed out"},
-            [&] { return reclaim(); },
+            [&] { return reclaim() || broken_; },
             clock,
-            started.value(),
-            command_timeout_ns
+            switching_ ? started_ : started.value(),
+            switching_        ? mode_timeout_ns
+            : current_.pixels ? poll_ns
+                              : command_timeout_ns
         );
-        return status.ok();
+        return status.ok() && !broken_;
     }
 
-    u32 response_type(u32 written) const
+    u32 response_type(u32 written, u32 type) const
     {
-        const auto expected = vio::little(memory_.control.descriptors[1].length);
-        if (written != expected && written != sizeof(Header))
-        {
-            return 0;
-        }
-        Header answer{};
-        auto* target = reinterpret_cast<std::byte*>(&answer);
-        for (usize index = 0; index < sizeof(answer); ++index)
-        {
-            target[index] = memory_.response[index];
-        }
-        // A refused display query returns just the error header.
-        const auto type = vio::little(answer.type);
+        const auto expected = vio::little(memory_.control.descriptors[head_ + 1].length);
         if (type >= response_error && type <= response_error_invalid_parameter)
         {
             return written == sizeof(Header) ? type : 0;
@@ -841,11 +902,15 @@ private:
         return status;
     }
 
-    mutable bool refresh_{}, slow_{};
+    mutable bool refresh_{}, broken_{};
+    mutable u64 fence_{};
+    mutable u16 head_{};
+    bool switching_{};
+    u64 started_{};
     mutable u32 pending_{}, reply_{};
     u32 target_{};
     Rect area_{};
-    u64 stamp_{};
+    Rect dirty_{};
     mutable vio::Transport transport_{};
     mutable u16 available_{0}, used_{0};
     NativeModuleContext context_{};

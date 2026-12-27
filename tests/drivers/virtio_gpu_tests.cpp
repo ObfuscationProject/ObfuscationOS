@@ -97,13 +97,66 @@ bool stall, refuse, clock_failed, deny_map, bad_scanout;
 u32 delayed, rejected, host_width = 640, host_height = 480;
 usize live, limit = 9000000, unrefs, scanouts;
 
+bool resources[3], asynchronous;
+u32* backing[3];
+u32 received;
+u32 unref_length;
+unsigned waits;
+
+u16 head()
+{
+    return vio::little(memory_.control.available.ring[acknowledged % queue_size]);
+}
+
+template <class T>
+T request()
+{
+    T data{};
+    std::memcpy(&data, memory_.request.data(), sizeof(data));
+    return data;
+}
+
 void complete(u32 type)
 {
     auto& used = memory_.control.used;
-    const auto answer = header(type);
+    if (type == response_ok_nodata)
+    {
+        if (command() == resource_create_2d)
+        {
+            auto id = vio::little(request<Create2d>().resource);
+            assert(id && id <= 2 && !resources[id]);
+            resources[id] = true;
+        }
+        if (command() == resource_attach_backing)
+        {
+            auto attach = request<AttachBacking>();
+            auto id = vio::little(attach.resource);
+            assert(resources[id]);
+            backing[id] = reinterpret_cast<u32*>(vio::little(attach.address));
+        }
+        if (command() == transfer_to_host_2d)
+        {
+            auto transfer = request<Transfer>();
+            received = backing[vio::little(transfer.resource)][vio::little(transfer.offset) / 4];
+        }
+        if (command() == resource_unref)
+        {
+            auto id = vio::little(request<Unref>().resource);
+            if (!resources[id])
+            {
+                type = 0x1203;
+            }
+            resources[id] = false;
+        }
+    }
+    auto answer = request<Header>();
+    answer.type = vio::little(type);
     std::memcpy(memory_.response.data(), &answer, sizeof(answer));
     const u32 length = type == response_ok_display_info ? sizeof(DisplayInfo) : sizeof(answer);
-    used.ring[acknowledged % queue_size] = {0, vio::little(reported_length ? reported_length : length)};
+    used.ring[acknowledged % queue_size] = {
+        vio::little(u32{head()}),
+        vio::little(reported_length ? reported_length : length)
+    };
     used.index = vio::little(posted);
     reported_length = 0;
 }
@@ -127,21 +180,13 @@ void malformed_replies()
     assert(!gpu.set_mode(7) && live == original && scanouts == before + 2);
     assert(gpu.active_mode() == 2);
 
-    // A bad used entry cannot give the chain back or finish a frame.
+    // A fenced but short response cannot finish a frame.
     delayed = transfer_to_host_2d;
-    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+    assert(!gpu.flush(0, 0, 1, 1));
     const auto start = posted;
-    complete(response_ok_nodata);
-    auto& used = memory_.control.used;
-    used.index = vio::little(static_cast<u16>(posted + 1));
-    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block && posted == start);
-    used.index = vio::little(posted);
-    used.ring[acknowledged % queue_size].id = vio::little(u32{1});
-    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block && posted == start);
     reported_length = sizeof(Header) - 1;
     complete(response_ok_nodata);
-    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block && command() == transfer_to_host_2d);
-    assert(posted == start + 1);
+    assert(!gpu.flush(0, 0, 1, 1) && command() == transfer_to_host_2d && posted == start + 1);
     delayed = 0;
     complete(response_ok_nodata);
     assert(gpu.flush(0, 0, 1, 1));
@@ -159,6 +204,42 @@ void malformed_replies()
     complete(response_ok_nodata);
     delayed = 0;
     assert(gpu.flush(0, 0, 1, 1) && unrefs == attempts + 2 && live == original);
+
+    unref_length = sizeof(Header) - 1;
+    assert(gpu.set_mode(7) && gpu.active_mode() == 7 && live > original);
+    assert(gpu.set_mode(2) && gpu.active_mode() == 2 && live == original);
+}
+
+void duplicates()
+{
+    for (int fault = 0; fault < 5; ++fault)
+    {
+        auto child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            auto previous = request<Header>();
+            auto& used = memory_.control.used;
+            if (fault != 0)
+            {
+                stall = true;
+                assert(!gpu.flush(0, 0, 1, 1));
+            }
+            auto before = posted;
+            previous.type = vio::little(u32{response_ok_nodata});
+            if (fault != 4)
+            {
+                std::memcpy(memory_.response.data(), &previous, sizeof(previous));
+            }
+            used.ring[acknowledged % queue_size] = {vio::little(fault == 1 ? 99u : u32{head()}), vio::little(u32{24})};
+            used.index = vio::little(static_cast<u16>(acknowledged + (fault == 2 ? 2 : 1)));
+            assert(!gpu.flush(0, 0, 1, 1) && !gpu.set_mode(7) && posted == before);
+            assert(gpu.reset() && !live);
+            _exit(0);
+        }
+        int status{};
+        assert(waitpid(child, &status, 0) == child && status == 0);
+    }
 }
 } // namespace
 
@@ -189,8 +270,13 @@ void vio::TestTransport::notify(u16)
         if (type == resource_unref)
         {
             ++unrefs;
+            if (unref_length)
+            {
+                reported_length = unref_length;
+                unref_length = 0;
+            }
         }
-        if (type == delayed)
+        if (type == delayed || asynchronous)
         {
             return;
         }
@@ -303,6 +389,15 @@ Status arch::initialize_clock()
 Result<u64> arch::monotonic_nanoseconds()
 {
     ++clock_reads;
+    if (asynchronous)
+    {
+        if (posted != acknowledged && ++waits % 2 == 0)
+        {
+            complete(response_ok_nodata);
+        }
+        static u64 tick;
+        return tick += 1000000;
+    }
     static u64 now{};
     if (clock_failed)
     {
@@ -384,7 +479,7 @@ int main()
                 delayed = resource_unref;
                 assert(gpu.set_mode(1));
                 const auto both = live;
-                assert(both == (1024 * 768 + 800 * 600) * 4);
+                assert(both == (1024 * 768 + 800 * 600) * 8);
                 vio::delay = 100;
                 assert(!exit(context) && !vio::withdrawn && live == both);
                 assert(!gpu.activate() && !gpu.flush(0, 0, 1, 1));
@@ -426,9 +521,34 @@ int main()
         assert(waitpid(child, &status, 0) == child && status == 0);
     }
     assert(gpu.initialize({}));
-    assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
+    assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 8);
     assert(gpu.activate());
+    duplicates();
     malformed_replies();
+    delayed = transfer_to_host_2d;
+    gpu.framebuffer()[0] = 41;
+    assert(!gpu.flush(0, 0, 1, 1));
+    gpu.framebuffer()[0] = 42;
+    assert(!gpu.flush(0, 0, 1, 1));
+    complete(response_ok_nodata);
+    assert(received == 41);
+    gpu.framebuffer()[0] = 41;
+    delayed = 0;
+    assert(gpu.flush(0, 0, 1, 1));
+    // A disjoint retry also sends the damage the device missed.
+    delayed = transfer_to_host_2d;
+    assert(!gpu.flush(0, 0, 1, 1));
+    gpu.framebuffer()[0] = 43;
+    assert(!gpu.flush(0, 0, 1, 1));
+    complete(response_ok_nodata);
+    assert(!gpu.flush(5, 5, 1, 1));
+    assert(request<Transfer>().rect == rect(0, 0, 6, 6));
+    complete(response_ok_nodata);
+    assert(received == 43);
+    delayed = 0;
+    asynchronous = true;
+    assert(gpu.set_mode(7) && gpu.set_mode(2));
+    asynchronous = false;
     // A slow card needs one transfer and one flush, even across GET_INFO.
     stall = true;
     assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
@@ -441,13 +561,13 @@ int main()
         vio::events = 1;
         assert(gpu.mode_count() == 8);
         assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
-        assert(posted == start + 1 && command() == resource_flush && clock_reads == polls);
+        assert(posted == start + 1 && command() == resource_flush);
         assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block && posted == start + 1);
         complete(response_ok_nodata);
-        assert(gpu.flush(0, 0, 10, 10) && posted == acknowledged && clock_reads == polls);
+        assert(gpu.flush(0, 0, 10, 10) && posted == acknowledged);
         if (frame != 2)
         {
-            assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block && clock_reads == polls);
+            assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
         }
     }
     // Changing content must still reach the host, without crediting a stale frame.
@@ -455,8 +575,6 @@ int main()
     assert(!gpu.flush(0, 0, 10, 10));
     complete(response_ok_nodata);
     gpu.framebuffer()[0] = 42;
-    assert(!gpu.flush(0, 0, 10, 10) && command() == resource_flush);
-    complete(response_ok_nodata);
     assert(!gpu.flush(0, 0, 10, 10) && command() == transfer_to_host_2d);
     // A blank of the same dimensions must not acknowledge the old pixels.
     complete(response_ok_nodata);
@@ -471,9 +589,22 @@ int main()
     assert(!gpu.deactivate());
     complete(response_ok_nodata);
     assert(gpu.deactivate());
+    // An activation retry can skip only the image already sent.
+    stall = false;
+    gpu.framebuffer()[0] = 99;
+    assert(gpu.flush(0, 0, 1, 1));
+    stall = true;
+    assert(!gpu.activate());
+    gpu.framebuffer()[0] = 0;
+    assert(!gpu.flush(0, 0, 1024, 768) && command() == set_scanout);
+    assert(!gpu.flush(0, 0, 1024, 768) && command() == set_scanout);
+    complete(response_ok_nodata);
+    stall = false;
+    assert(gpu.flush(0, 0, 1024, 768) && received == 0);
+    stall = true;
     assert(!gpu.activate());
     complete(response_ok_nodata);
-    assert(gpu.flush(0, 0, 1024, 768) && gpu.activate() && clock_reads == polls);
+    assert(gpu.flush(0, 0, 1024, 768) && gpu.activate());
     assert(gpu.mode_count() == 8 && !vio::events && command() == get_display_info);
     complete(response_ok_display_info);
     assert(gpu.mode_count() == 8 && posted == acknowledged);
@@ -511,7 +642,7 @@ int main()
         const auto before = unrefs;
         assert(!gpu.set_mode(7));
         assert(unrefs == before + (type != resource_create_2d));
-        assert(gpu.framebuffer() == old && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
+        assert(gpu.framebuffer() == old && gpu.active_mode() == 2 && live == 1024 * 768 * 8);
     }
     rejected = 0;
     for (auto type : {resource_create_2d, resource_attach_backing, set_scanout, resource_unref})
@@ -521,13 +652,13 @@ int main()
         const auto before = unrefs;
         const bool committed = type == resource_unref;
         assert(gpu.set_mode(7).ok() == committed);
-        assert(live == (1024 * 768 + 1920 * 1080) * 4);
+        assert(live == (1024 * 768 + 1920 * 1080) * 8);
         assert(!gpu.set_mode(0));
         assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
         complete(response_ok_nodata);
         delayed = 0;
         assert(gpu.flush(0, 0, 10, 10));
-        assert(unrefs == before + 1 && live == gpu.mode().pitch * gpu.mode().height);
+        assert(unrefs == before + 1 && live == 2 * gpu.mode().pitch * gpu.mode().height);
         if (type == set_scanout)
         {
             assert(scanouts == scans + 2);
@@ -550,19 +681,19 @@ int main()
     assert(gpu.deactivate() && gpu.activate() && gpu.set_mode(2));
     old = gpu.framebuffer();
     deny_map = true;
-    assert(!gpu.set_mode(7) && live == 1024 * 768 * 4);
+    assert(!gpu.set_mode(7) && live == 1024 * 768 * 8);
     deny_map = false;
     limit = 4000000;
     assert(!gpu.set_mode(7) && gpu.framebuffer() == old);
     limit = 9000000;
     rejected = resource_unref;
-    assert(gpu.set_mode(7) && gpu.mode().width == 1920 && live == (1024 * 768 + 1920 * 1080) * 4);
+    assert(gpu.set_mode(7) && gpu.mode().width == 1920 && live == (1024 * 768 + 1920 * 1080) * 8);
     assert(!gpu.set_mode(0) && gpu.active_mode() == 7);
     rejected = 0;
     for (usize i = 0; i < 8; ++i)
     {
         assert(gpu.set_mode(i));
-        assert(live == gpu.mode().pitch * gpu.mode().height && !gpu.framebuffer()[0]);
+        assert(live == 2 * gpu.mode().pitch * gpu.mode().height && !gpu.framebuffer()[0]);
     }
     assert(gpu.deactivate());
     for (bool broken_clock : {false, true})
@@ -602,7 +733,7 @@ int main()
     assert(gpu.set_mode(1));
     vio::delay = 100;
     const auto both = live;
-    assert(!gpu.reset() && both == live && live == (1920 * 1080 + 800 * 600) * 4);
+    assert(!gpu.reset() && both == live && live == (1920 * 1080 + 800 * 600) * 8);
     vio::delay = vio::reset_reads + 2;
     assert(gpu.reset() && !live && vio::reset_reads > vio::delay);
     delayed = 0;
@@ -610,15 +741,21 @@ int main()
     {
         host_width = mode.width;
         host_height = mode.height;
+        memory_.control.used.index = 0;
+        resources[1] = resources[2] = false;
         posted = acknowledged = 0;
         VirtioGpu other;
         assert(other.initialize({}) && other.mode().width == host_width && other.mode().height == host_height);
+        assert(host_size.suggestion == other.active_mode());
         assert(other.reset() && !live);
     }
+    memory_.control.used.index = 0;
+    resources[1] = resources[2] = false;
     posted = acknowledged = 0;
     rejected = get_display_info;
     VirtioGpu missing;
     assert(missing.initialize({}) && missing.active_mode() == 2);
+    assert(!host_size.suggestion);
     assert(missing.reset() && !live);
     rejected = 0;
     host_width = 1920;
@@ -626,6 +763,8 @@ int main()
     for (usize cap : {3200000, 0})
     {
         limit = cap;
+        memory_.control.used.index = 0;
+        resources[1] = resources[2] = false;
         posted = acknowledged = 0;
         VirtioGpu other;
         if (cap)
