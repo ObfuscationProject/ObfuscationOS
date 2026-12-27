@@ -26,6 +26,19 @@ void bridge_refund(struct bridge_peer* peer, size_t size)
     peer->bridge->bytes -= size;
 }
 
+int bridge_storage(struct wl_resource* resource, size_t old, size_t size)
+{
+    struct bridge_peer* peer = wl_client_get_user_data(wl_resource_get_client(resource));
+    bridge_refund(peer, old);
+    if (!bridge_reserve(peer, size))
+    {
+        wl_client_post_implementation_error(peer->client, "too much retained surface state");
+        bridge_fail(peer);
+        return 0;
+    }
+    return 1;
+}
+
 static void refund(pixman_image_t* image, void* data)
 {
     bridge_refund(data, (size_t)pixman_image_get_stride(image) * pixman_image_get_height(image));
@@ -67,11 +80,7 @@ int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm)
 
 int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width, int* height)
 {
-    if (pixman_region32_n_rects(&surface->pending_damage) > 512)
-    {
-        wl_client_post_implementation_error(wl_resource_get_client(surface->resource), "too many damage rectangles");
-        return 0;
-    }
+    (void)surface;
     int64_t right = (int64_t)*x + *width, bottom = (int64_t)*y + *height;
     if (*x < 0)
     {

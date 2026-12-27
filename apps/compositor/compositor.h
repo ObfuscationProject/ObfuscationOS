@@ -120,7 +120,7 @@ struct comp_surface
     struct wl_list pending_order, parent_plane, commits;
     struct bridge_hit* hit;
     int hit_x, hit_y;
-    uint64_t generation;
+    uint64_t generation, captured;
     unsigned queued;
     int order_pending;
 #endif

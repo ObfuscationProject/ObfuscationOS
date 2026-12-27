@@ -1217,6 +1217,47 @@ static void drop_globals(struct wl_registry* registry)
     wl_proxy_destroy((struct wl_proxy*)registry);
 }
 
+static void region_storage(void)
+{
+    size_t base = peer->bytes, total = bridge.bytes;
+    struct wl_surface* parent = wl_compositor_create_surface(compositor);
+    struct wl_surface* leaf = wl_compositor_create_surface(compositor);
+    struct wl_subsurface* outer = wl_subcompositor_get_subsurface(subs, parent, root);
+    struct wl_subsurface* inner = wl_subcompositor_get_subsurface(subs, leaf, parent);
+    struct wl_region* region = wl_compositor_create_region(compositor);
+    for (int i = 0; i < 100; ++i)
+    {
+        wl_region_add(region, i * 2, 0, 1, 1);
+    }
+    exchange();
+    size_t region_bytes = peer->bytes - base;
+    assert(region_bytes >= 100 * sizeof(pixman_box32_t));
+    for (int i = 0; i < 80; ++i)
+    {
+        wl_surface_set_input_region(leaf, region);
+        wl_surface_commit(leaf);
+    }
+    exchange();
+    size_t first = peer->bytes;
+    assert(first > base + region_bytes + 100 * sizeof(pixman_box32_t));
+    wl_surface_commit(parent);
+    wl_surface_set_input_region(leaf, region);
+    wl_surface_commit(leaf);
+    exchange();
+    assert(peer->bytes > first + 100 * sizeof(pixman_box32_t));
+    assert(bridge.bytes - total == peer->bytes - base);
+    wl_surface_commit(root);
+    exchange();
+    assert(peer->bytes == first + 100 * sizeof(pixman_box32_t) + sizeof(pixman_region32_data_t));
+    wl_subsurface_destroy(inner);
+    wl_surface_destroy(leaf);
+    wl_surface_destroy(parent);
+    wl_subsurface_destroy(outer);
+    wl_region_destroy(region);
+    exchange();
+    assert(peer->bytes == base && bridge.bytes == total);
+}
+
 static void rejected_requests(int flood)
 {
     int fd = socket_peer();
@@ -1233,7 +1274,18 @@ static void rejected_requests(int flood)
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     wl_surface_commit(root);
     exchange();
-    if (flood)
+    struct bridge_peer a = {.bridge = &bridge}, b = {.bridge = &bridge};
+    if (flood == 2)
+    {
+        assert(bridge_reserve(&a, 8u << 20) && bridge_reserve(&b, (4u << 20) - 64));
+        struct wl_region* region = wl_compositor_create_region(compositor);
+        for (int i = 0; i < 32; ++i)
+        {
+            wl_region_add(region, 2 * i, 1, 1, 1);
+        }
+        wl_region_destroy(region);
+    }
+    else if (flood)
     {
         for (int i = 0; i < 1024; ++i)
         {
@@ -1251,6 +1303,9 @@ static void rejected_requests(int flood)
         bridge_dispatch(&bridge, 0);
     }
     assert(wl_list_empty(&bridge.peers));
+    assert(bridge.bytes == a.bytes + b.bytes);
+    bridge_refund(&a, a.bytes);
+    bridge_refund(&b, b.bytes);
     wl_proxy_destroy((struct wl_proxy*)top);
     wl_proxy_destroy((struct wl_proxy*)xdg);
     wl_proxy_destroy((struct wl_proxy*)root);
@@ -1311,6 +1366,7 @@ static void admission(void)
     wrong_uid = 0;
     rejected_requests(0);
     rejected_requests(1);
+    rejected_requests(2);
     wl_display_disconnect(fill(65, 1));
     assert(!bridge.windows && wl_list_empty(&bridge.peers));
     struct wl_display* a = fill(64, 0);
@@ -1468,6 +1524,7 @@ int main(int argc, char** argv)
     top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     surfaces(buffer, memory);
+    region_storage();
     child_order(pool, memory);
     random_commits(pool, buffer, memory);
     input_test(buffer);

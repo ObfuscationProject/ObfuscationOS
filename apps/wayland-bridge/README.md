@@ -111,9 +111,11 @@ and clears reported minimization because it has no task switcher. Both paths rep
 
 The bridge snapshots only damaged shm pixels before releasing the buffer,
 including for synchronized children. Size and format changes take a fresh
-snapshot. Images, cached deltas and clipboard transfers share an 8 MiB
-per-client and 12 MiB process budget. Reserve before allocation and
-refund on destruction. Under native buffer pressure the bridge retires
+snapshot. Images, cached deltas, clipboard transfers, accepted hit records,
+allocated region capacity and saved commits including their child arrays
+share the storage budget. A synchronized leaf folds input and frame
+requests into its last commit until a parent captures it. Application,
+detachment and destruction return storage as each owner releases it. Under native buffer pressure the bridge retires
 idle slots across peers before retrying. Size changes and late releases
 retire obsolete slots immediately, including on minimized windows. Busy pictures stay mapped.
 Native picture admission allows 2048 pages across peers including table

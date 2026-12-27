@@ -46,6 +46,7 @@ void bridge_apply_order(struct comp_surface* surface);
 void bridge_commit(struct comp_surface* surface);
 void bridge_forget(struct comp_surface* surface);
 void bridge_damage(struct comp_surface* surface, int x, int y, int width, int height);
+int bridge_storage(struct wl_resource* resource, size_t old, size_t size);
 int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm);
 pixman_image_t* bridge_image(struct comp_surface* surface, pixman_format_code_t code, int width, int height);
 int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width, int* height);
