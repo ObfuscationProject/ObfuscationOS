@@ -30,6 +30,14 @@ struct ime_service
     int tentative;
 #ifndef OK_IME_HEADLESS
     struct ti_popup popup;
+
+    struct ime_action
+    {
+        uint32_t window, serial;
+        int choice;
+    } actions[OK_WINDOW_MAX_QUEUED];
+
+    unsigned first, count;
 #endif
     struct ti_request context;
     struct ti_reply proposal;

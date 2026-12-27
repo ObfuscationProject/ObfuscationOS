@@ -128,6 +128,13 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
 
 void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply)
 {
+    const struct ti_reply* old = &popup->page;
+    if (popup->live.window && old->tag.field == reply->tag.field && old->rows == reply->rows
+        && old->selected == reply->selected && !strcmp(old->preedit, reply->preedit)
+        && !memcmp(old->candidates, reply->candidates, reply->rows * TI_CANDIDATE))
+    {
+        return;
+    }
     ti_popup_close(popup, windows);
     if (!reply->rows)
     {

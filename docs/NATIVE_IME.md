@@ -146,6 +146,8 @@ windows. Clicks and wheel pages return POINTER edits on the current
 stream. The program replies with POINTER_ACCEPTED or POINTER_REJECTED
 and current context. Acceptance publishes pending effects. Rejection keeps
 the old spelling and page. Pointer actions generate no key decision. Dismissal commits nothing.
+Actions received while waiting for context run in order before the next key.
+An unchanged page retains its window. Replaced pages invalidate old clicks.
 Destroy a replaced page directly. Track withdrawn pictures until
 BUFFER_RELEASED, then destroy the buffer and retired window.
 

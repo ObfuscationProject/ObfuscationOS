@@ -165,7 +165,19 @@ int main(void)
     send_event(OK_WINDOW_EVENT_BUTTON, id - 1, OK_INPUT_BTN_LEFT, 1, 10, 10);
     send_event(OK_WINDOW_EVENT_BUTTON, id, OK_INPUT_BTN_LEFT, 1, 90, 10);
     assert(ime_engine_composing(&service.engine));
+    service.ready = 0;
+    service.proposal = page;
+    service.proposal.tag.serial = 29;
+    owner.last = r->tag;
+    unsigned shown = id;
     send_event(OK_WINDOW_EVENT_BUTTON, id, OK_INPUT_BTN_LEFT, 1, 10, 10);
+    struct ti_request refreshed = *r;
+    ++refreshed.tag.sequence;
+    refreshed.tag.serial = 29;
+    assert(
+        write(pair[0], &refreshed, sizeof(refreshed)) == sizeof(refreshed) && ime_receive(&service, &owner, pair[1])
+    );
+    assert(id == shown && !service.ready);
     assert(read(pair[0], &page, sizeof(page)) == sizeof(page) && ti_reply_valid(&page, &r->tag));
     assert(page.tag.kind == TI_POINTER && !strcmp(page.commit, "你"));
     assert(ime_engine_composing(&service.engine) && !learn.count);

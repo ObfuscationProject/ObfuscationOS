@@ -109,6 +109,7 @@ static void confirm(struct ime_service* s)
 static void reset(struct ime_service* service)
 {
 #ifndef OK_IME_HEADLESS
+    service->count = 0;
     ti_popup_retire(&service->popup, service->windows);
 #endif
     ime_engine_reset(&service->engine);
@@ -126,22 +127,24 @@ static int authorized(struct ime_service* s, struct ime_stream* stream)
     return ti_current(s->windows, s->window, s->active, stream->peer);
 }
 
-int ime_event(struct ime_service* s, const ti_event* e)
-{
-    if (e->size != sizeof(*e) || e->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
-    {
-        return 0;
-    }
 #ifndef OK_IME_HEADLESS
-    int choice = ti_popup_event(&s->popup, s->windows, e);
-    if (choice && s->owner && s->ready && !s->key.serial && s->popup.page.tag.field == s->active
-        && authorized(s, s->owner))
+static void actions(struct ime_service* s)
+{
+    while (s->ready && s->owner && s->count)
     {
+        struct ime_action action = s->actions[s->first];
+        s->first = (s->first + 1) % OK_WINDOW_MAX_QUEUED;
+        --s->count;
+        if (action.window != s->popup.live.window || s->popup.page.tag.field != s->active || !authorized(s, s->owner))
+        {
+            continue;
+        }
+        int choice = action.choice;
         ime_engine* trial = prepare(s);
         struct ti_reply* r = &s->proposal;
         *r = (struct ti_reply){.tag = s->context.tag, .taken = 1};
         r->tag.kind = TI_POINTER;
-        r->tag.serial = e->serial;
+        r->tag.serial = action.serial;
         r->tag.size = sizeof(*r);
         if (choice > 0)
         {
@@ -157,6 +160,30 @@ int ime_event(struct ime_service* s, const ti_event* e)
         if (!authorized(s, s->owner) || !ti_send(s->owner->fd, r, sizeof(*r)))
         {
             ime_drop(s, s->owner);
+        }
+    }
+}
+#endif
+
+int ime_event(struct ime_service* s, const ti_event* e)
+{
+    if (e->size != sizeof(*e) || e->type == OK_WINDOW_EVENT_DESKTOP_ENDED)
+    {
+        return 0;
+    }
+#ifndef OK_IME_HEADLESS
+    int choice = ti_popup_event(&s->popup, s->windows, e);
+    if (choice && s->owner && s->popup.page.tag.field == s->active)
+    {
+        if (s->count == OK_WINDOW_MAX_QUEUED)
+        {
+            ime_drop(s, s->owner);
+        }
+        else
+        {
+            s->actions[(s->first + s->count++) % OK_WINDOW_MAX_QUEUED] =
+                (struct ime_action){e->window, e->serial, choice};
+            actions(s);
         }
     }
 #endif
@@ -304,6 +331,9 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
 #endif
     s->context = *r;
     s->ready = 1;
+#ifndef OK_IME_HEADLESS
+    actions(s);
+#endif
     return 1;
 }
 #endif
