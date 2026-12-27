@@ -372,7 +372,8 @@ struct comp_server
     int32_t cursor_rect[4];
     int cursor_changed;
     int repaint_needed;
-    int present_pending;
+    int present_pending, present_failed;
+    uint32_t activation_start, retry_after; /* ms since the first EBUSY */
     uint32_t frame_serial, picture_frame;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
@@ -462,9 +463,9 @@ void comp_seat_resume(struct comp_server* server);
 void comp_seat_suspend(struct comp_server* server);
 int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
-/* The kernel revoked the lease (the rescue chord). */
+/* Report the first vblank, activation timeout or revocation to seatd. */
 void comp_seat_client_presented(struct comp_server* server);
-void comp_seat_client_revoked(struct comp_server* server);
+void comp_seat_client_failed(struct comp_server* server, int error);
 
 /* output.c */
 int comp_output_init(struct comp_server* server); /* wl_output and the present watchdog */
@@ -567,7 +568,7 @@ void comp_shell_toplevel_changed(struct comp_surface* surface);
 void comp_shell_toplevel_unmapped(struct comp_surface* surface);
 
 /* render.c */
-void comp_repaint(struct comp_server* server);
+int comp_repaint(struct comp_server* server); /* dispatch timeout until retry, or -1 */
 /* Backend callbacks: a presented frame's vblank `sequence` started at
  * `time_ms`; the kernel revoked the seat lease. */
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms);

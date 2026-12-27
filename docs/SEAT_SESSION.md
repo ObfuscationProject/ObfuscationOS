@@ -86,6 +86,11 @@ before trying the last confirmed client, then the oldest eligible waiter.
 Failed clients need an explicit SWITCH to retry. A newer SWITCH or REVOKE
 takes precedence. The rescue chord keeps the seat free.
 
+A busy first PRESENT differs from a refused ACQUIRE. The compositor
+holds the lease during a bounded retry and reports ACQUIRED only after
+vblank. If activation remains busy for one second it releases the lease
+before reporting `ACQUIRE-FAILED errno=16`. DISABLE cancels the retry.
+
 Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
 snapshot for both active and seat fields. It reports zero during
 activation or without a confirmed owner.

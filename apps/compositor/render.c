@@ -326,8 +326,38 @@ static void report_contents(struct comp_server* server)
 static uint32_t pending_damage_box[4], pending_damage_rects, pending_damage_digest, pending_frame_digest;
 static int32_t pending_pointer[2];
 
-void comp_repaint(struct comp_server* server)
+/* Return the remaining wait even if client activity woke the loop early. */
+static int activation_delay(struct comp_server* server, int busy)
 {
+    const uint32_t limit = 1000;
+    uint32_t now = comp_now_ms();
+    if (!server->retry_after)
+    {
+        server->activation_start = now;
+    }
+    uint32_t elapsed = now - server->activation_start;
+    if (elapsed >= limit)
+    {
+        comp_seat_client_failed(server, EBUSY);
+        return -1;
+    }
+    if (busy)
+    {
+        server->retry_after = elapsed + 25 < limit ? elapsed + 25 : limit;
+    }
+    return elapsed < server->retry_after ? (int)(server->retry_after - elapsed) : 0;
+}
+
+int comp_repaint(struct comp_server* server)
+{
+    if (server->retry_after)
+    {
+        int delay = activation_delay(server, 0);
+        if (delay)
+        {
+            return delay;
+        }
+    }
     struct comp_surface* surface;
     /* Those of a frame whose vblank never came go with this one. */
     int callbacks = !wl_list_empty(&server->presenting);
@@ -343,7 +373,7 @@ void comp_repaint(struct comp_server* server)
     int scene_damaged = pixman_region32_not_empty(&server->damage);
     if (!scene_damaged && !server->cursor_changed && !callbacks)
     {
-        return;
+        return -1;
     }
     /* 1. The scene, inside the damage only. */
     if (scene_damaged)
@@ -381,11 +411,6 @@ void comp_repaint(struct comp_server* server)
                                                           : 0;
     pending_frame_digest =
         comp_tracing ? frame_digest_rect(server->scene_pixels, server->width, 0, 0, server->width, server->height) : 0;
-    ++server->frame_serial;
-    if (comp_tracing)
-    {
-        report_contents(server);
-    }
     /* 2. The scanout: damaged scene, the cursor's old and new rectangles, the cursor. */
     pixman_region32_t copy;
     pixman_region32_init(&copy);
@@ -453,7 +478,29 @@ void comp_repaint(struct comp_server* server)
     memcpy(server->cursor_rect, rect, sizeof(rect));
     server->cursor_changed = 0;
     pixman_region32_clear(&server->damage);
-    /* 3. Present; frame callbacks complete at its vblank. */
+    /* Leave callbacks on their surfaces until a frame is submitted. */
+    if (backend_present(server) != 0)
+    {
+        if (errno == EBUSY)
+        {
+            comp_damage_all(server);
+            return activation_delay(server, 1);
+        }
+        server->retry_after = 0;
+        if (errno != EACCES) /* Revocation has its own queued event. */
+        {
+            comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
+            server->present_failed = 1;
+            server->quit = 1;
+        }
+        return -1;
+    }
+    server->retry_after = 0;
+    ++server->frame_serial;
+    if (comp_tracing)
+    {
+        report_contents(server);
+    }
     wl_list_for_each(surface, &server->surfaces, link)
     {
         if (!comp_surface_visible(surface))
@@ -464,11 +511,7 @@ void comp_repaint(struct comp_server* server)
         wl_list_init(&surface->frames);
     }
     server->present_pending = 1;
-    if (backend_present(server) != 0)
-    {
-        comp_log("OK_COMPOSITOR fail=present errno=%d\n", errno);
-        server->quit = 1;
-    }
+    return -1;
 }
 
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)

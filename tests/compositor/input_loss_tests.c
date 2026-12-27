@@ -1,31 +1,62 @@
 /* Exercise compositor handlers without a display socket or a guest. */
+#define _GNU_SOURCE
+#include <time.h>
+
+static unsigned model_ms;
+
+static int model_clock(clockid_t clock, struct timespec* now)
+{
+    if (!model_ms)
+    {
+        return clock_gettime(clock, now);
+    }
+    *now = (struct timespec){model_ms / 1000, (model_ms % 1000) * 1000000L};
+    return 0;
+}
+
+#define clock_gettime model_clock
 #define main compositor_main
 #include "../../apps/compositor/main.c"
 #undef main
+#undef clock_gettime
 #include "../../apps/compositor/output.c"
 
 #include <sys/socket.h>
 
 #include <assert.h>
 
-static unsigned confirmations;
+static unsigned confirmations, releases, failures;
 
 static ssize_t report_grant(int fd, const void* bytes, size_t size, int flags)
 {
     (void)flags;
     struct sp_message report;
     assert(fd == 1 && !sp_parse(bytes, size, &report));
+    if (report.kind == SP_ACQUIRE_FAILED)
+    {
+        assert(releases == failures + 1 && report.grant == 6 + failures);
+        assert(report.error == (failures ? EACCES : EBUSY));
+        ++failures;
+        return (ssize_t)size;
+    }
     assert(report.kind == SP_ACQUIRED && report.grant == 5 && report.generation == 1);
     ++confirmations;
     return (ssize_t)size;
 }
 
-static void failed_release(struct comp_server* server)
+static void model_release(struct comp_server* server)
 {
+    if (server->lease_generation > 1)
+    {
+        assert(!server->lease_held);
+        ++releases;
+        backend_release(server);
+        return;
+    }
     server->quit = 1;
 }
 
-#define backend_release failed_release
+#define backend_release model_release
 #define send report_grant
 #include "../../apps/compositor/seat_client.c"
 #undef send
@@ -220,6 +251,74 @@ static void handover(struct comp_server* server)
     comp_frame_presented(server, ++server->frame_serial, 0);
 }
 
+static void activation(struct comp_server* server)
+{
+    server->seatd_path = "model";
+    assert(!backend_open(server));
+    server->scene = pixman_image_create_bits(PIXMAN_x8r8g8b8, 640, 480, NULL, 0);
+    server->frame = pixman_image_create_bits(PIXMAN_x8r8g8b8, 640, 480, server->frame_pixels, server->pitch);
+    assert(server->scene && server->frame);
+    struct comp_session* session = comp_session_create(server, COMP_SESSION_GREETER, 0, 72, NULL);
+    assert(session);
+    server->shown = server->greeter = session;
+    struct comp_surface surface = {.server = server, .session = session};
+    struct wl_list callback;
+    wl_list_init(&surface.frames);
+    wl_list_insert(&surface.frames, &callback);
+    wl_list_insert(&server->surfaces, &surface.link);
+    const unsigned serial = server->frame_serial;
+    model_ms = 100;
+    assert(!setenv("COMPOSITOR_FAKE_RECLAIM", ".", 1));
+    comp_repaint(server);
+    assert(!server->quit && server->lease_held && !server->present_pending && server->repaint_needed);
+    assert(wl_list_empty(&server->presenting) && surface.frames.next == &callback && !confirmations);
+    pixman_box32_t full = {0, 0, 640, 480};
+    assert(pixman_region32_contains_rectangle(&server->damage, &full) == PIXMAN_REGION_IN);
+    unsetenv("COMPOSITOR_FAKE_RECLAIM");
+    ++model_ms;
+    comp_repaint(server);
+    assert(server->frame_serial == serial && !server->present_pending);
+    model_ms += 25;
+    comp_repaint(server);
+    assert(server->frame_serial == serial + 1);
+    assert(server->present_pending && server->presenting.next == &callback && !confirmations);
+    wl_list_remove(&callback);
+    assert(!wl_event_loop_dispatch(server->loop, 0));
+    assert(!server->present_pending && confirmations == 1);
+    wl_list_remove(&surface.link);
+    comp_session_destroy(session);
+}
+
+static void expiry(struct comp_server* server)
+{
+    assert(!setenv("COMPOSITOR_FAKE_RECLAIM", ".", 1));
+    for (unsigned grant = 6; grant <= 7; ++grant)
+    {
+        handle(server, &(struct sp_message){.kind = SP_ENABLE, .grant = grant});
+        comp_repaint(server);
+        assert(!server->quit && server->lease_held && !server->present_pending);
+        if (grant == 6)
+        {
+            model_ms += 1000;
+            comp_repaint(server);
+        }
+        else
+        {
+            comp_revoked(server);
+        }
+        assert(!server->quit && !server->lease_held && failures == grant - 5);
+    }
+    unsetenv("COMPOSITOR_FAKE_RECLAIM");
+    handle(server, &(struct sp_message){.kind = SP_ENABLE, .grant = 8});
+    comp_repaint(server);
+    assert(server->present_pending && !server->quit);
+    comp_seat_suspend(server);
+    backend_close(server);
+    pixman_image_unref(server->frame);
+    pixman_image_unref(server->scene);
+    model_ms = 0;
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
@@ -268,13 +367,14 @@ int main(int argc, char** argv)
     comp_seat_suspend(&server);
     handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 5});
     assert(!confirmations);
-    comp_frame_presented(&server, ++server.frame_serial, 0);
+    activation(&server);
     comp_frame_presented(&server, ++server.frame_serial, 0);
     assert(confirmations == 1);
     /* A failed release requires exit. No DISABLED may reach the broker. */
     handle(&server, &(struct sp_message){.kind = SP_DISABLE, .grant = 5});
     assert(server.quit && !server.lease_held);
     server.quit = 0;
+    expiry(&server);
     server.lease_presented = 1;
     wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(seat.waiting);

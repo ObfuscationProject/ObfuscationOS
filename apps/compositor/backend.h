@@ -11,8 +11,9 @@
  * server's event loop; their handlers call comp_frame_presented (a presented
  * frame's vblank started), comp_seat_input (an evdev event) and comp_revoked
  * (the kernel revoked the lease). backend_present scans out the composed
- * frame. backend_release takes the devices off the loop and gives the lease
- * back; the buffers stay valid, so the next backend_acquire can present again.
+ * frame (0 submitted, -1 with errno otherwise). backend_release takes the
+ * devices off the loop and gives the lease back. The buffers stay valid,
+ * so the next backend_acquire can present again.
  * backend_close ends it all.
  */
 #ifndef OK_COMPOSITOR_BACKEND_H

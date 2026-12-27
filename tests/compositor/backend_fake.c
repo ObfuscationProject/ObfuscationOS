@@ -13,6 +13,7 @@
  *                              vblank hold | vblank go (presents complete late: on "go") |
  *                              withhold 0|1 (the clipboard, as a session lock does) |
  *                              lose (the next present's vblank never comes)
+ *   COMPOSITOR_FAKE_RECLAIM=PATH   activation stays busy while this file exists
  *   COMPOSITOR_FAKE_DUMP=DIR   write DIR/frame-N.ppm at each present (N = vblank sequence)
  * A present completes at once: its vblank is queued on a pipe in the event
  * loop, with sequence = present count. The lease markers mirror seat0's;
@@ -308,6 +309,13 @@ int backend_present(struct comp_server* server)
     if (!fake.leased)
     {
         errno = EACCES;
+        return -1;
+    }
+    const char* reclaim = getenv("COMPOSITOR_FAKE_RECLAIM");
+    if (reclaim && access(reclaim, F_OK) == 0)
+    {
+        comp_log("OK_FAKE activation=busy\n");
+        errno = EBUSY;
         return -1;
     }
     ++fake.sequence;

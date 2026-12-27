@@ -105,6 +105,14 @@ Every lease, change of shown session and LOCK starts a new picture. A
 pending watchdog gets a fresh second. Only a frame composed afterwards
 can confirm the picture. Every missed vblank forces a full repaint, even
 when the lock background has no frame callbacks.
+
+If platform reclaim delays activation, PRESENT can return `EBUSY` with
+the lease still valid. The compositor keeps the lease and frame callbacks
+and retries a full repaint every 25 ms for up to one second. Only a
+submitted frame starts the vblank watchdog. Suspension and revocation
+cancel the retry. At expiry the compositor releases the lease and reports
+`ACQUIRE-FAILED` to seatd. Without a broker it exits with status 1.
+
 While registered without a grant it sends `W` every five seconds to extend
 startup without declaring readiness. Tests that type into the greeter
 must also wait for its focus. Options:
