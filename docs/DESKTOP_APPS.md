@@ -37,7 +37,7 @@ C11, one header (`gui.h`), no global state:
 | File | Content |
 | --- | --- |
 | `canvas.c` | XRGB8888 canvases (native-endian `0x00RRGGBB`, the wl_shm convention of the compositor and its clients), clipped fills, frames, exact-rounding 8-bit coverage blending, the frame digest (FNV-1a as `apps/compositor/frame_digest.h`) |
-| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths: 2 for East Asian Wide/Fullwidth (Unicode 15.1 ranges), 0 for combining marks and format controls |
+| `utf8.c` | incremental UTF-8 decoding with U+FFFD per maximal subpart (Unicode 15 section 3.9), encoding, cell widths from libc `wcwidth`, shared with vi and ash on musl |
 | `text.c` | font sets with per-code-point fallback, HarfBuzz shaping of each run (26.6 positions, monotone clusters), FreeType rasterization at the pixel size, a bounded glyph cache (4096 glyphs, flushed when full), caret positions by cluster, nominal-glyph drawing for terminal cells |
 | `edit.c` | cluster boundaries (marks, joined emoji, flags), the word under a double click (letters and digits, ideographs, kana, punctuation, blanks), the shared editing shortcuts, and the cleaning of text from outside |
 | `keymap.c` | evdev key codes to key symbols and text with a built-in US layout; modifiers from `wl_keyboard.modifiers` (XKB default masks) |
@@ -156,7 +156,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 - PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
   master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
-  with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
+  with `TERM=xterm`. It clears `COLUMNS` and `LINES` so programs read the
+  current PTY size after a resize. The master is non-blocking and
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
   drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.
@@ -166,10 +167,13 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   modes, `?2004` bracketed paste, SGR 0/1/4/7/22/24/27, 30-37, 39, 40-47, 49, 90-97, 100-107 and the
   first 16 indexed colours of 38/48;5), OSC 0 and 2 (title, BEL or ST),
   DCS/SOS/PM/APC skipped; DSR 5/6 and DA replies go back to the PTY. Cells
-  hold a code point, width (1, 2, or 0 for the right half of a wide
+  hold a base and up to two trailing zero-width code points shaped together,
+  width (1, 2, or 0 for the right half of a wide
   character), colours and attributes; writing over either half of a wide
-  character clears both; a wide character at the last column wraps whole;
-  autowrap uses the pending-wrap rule. 256 lines of scrollback
+  character clears both. Insertion before a wide character moves both
+  cells. Inserting between them clears the pair. A wide character at the
+  last column wraps whole and its padding is omitted from copied text.
+  Autowrap uses the pending-wrap rule. 256 lines of scrollback
   (Shift+PageUp/PageDown, the wheel) and an alternate screen.
 - Selection (`select.c`, pure): cells of the scrollback and the screen, by
   line numbers that stay while output scrolls. Wrapped lines are joined,
@@ -181,7 +185,7 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
   Backspace DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
-- Not yet: combining marks (dropped), 256/true colour (mapped to the
+- Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
   default), mouse reporting, resizing (the compositor ignores it), a primary
   selection.
 

@@ -4,7 +4,7 @@
  * A small C11 library for the desktop applications:
  *
  *   canvas.c   XRGB8888 canvases, fills, frames and the frame digest
- *   utf8.c     UTF-8 decoding/encoding and East Asian cell widths
+ *   utf8.c     UTF-8 decoding/encoding and terminal cell widths
  *   text.c     fonts (FreeType), shaping with fallback (HarfBuzz), glyph cache
  *   edit.c     cluster and word boundaries, editing shortcuts, pasted text
  *   keymap.c   evdev key codes to key symbols and UTF-8 (built-in US layout)
@@ -195,9 +195,7 @@ extern "C"
     size_t gui_utf8_next(const char* s, size_t length, uint32_t* codepoint);
     /* Encode; returns 1..4 bytes written (out must hold 4). */
     int gui_utf8_encode(uint32_t codepoint, char out[4]);
-    /* Number of terminal cells: 0 for combining and other zero-width code
-     * points, 2 for East Asian Wide and Fullwidth (Unicode 15.1
-     * EastAsianWidth.txt W/F), 1 otherwise; -1 for C0/C1 controls. */
+    /* Terminal cells from libc wcwidth, including -1 for nonprintable characters. */
     int gui_wcwidth(uint32_t codepoint);
 
     /* Clusters: what a user sees as one character (a letter with its marks, a

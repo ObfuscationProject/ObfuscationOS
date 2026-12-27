@@ -88,7 +88,15 @@ admission requires ABI 84 and refuses 83 and 85.
   route (`SIOCADDRT`; EEXIST is fine). It reports `applied` once
   `SIOCGIFADDR`/`SIOCGIFNETMASK` return the address, otherwise the failed
   request and its errno, and writes the name servers to
-  `/run/netd/resolv.conf`.
+  `/run/netd/resolv.conf`. Full and release roots with netd link
+  `/etc/resolv.conf` to `../run/netd/resolv.conf`. The link can dangle
+  until first publication. An administrator can replace the link with a
+  regular file for a static override. The separate rescue archive fixture
+  still exercises the fallback path.
+- This exposes the configuration to stock musl. DNS replies still require
+  Internet `recvmsg` with source addresses in the kernel. Check a DNS-only
+  name with `getaddrinfo` after that change, including after lease renewal.
+  A successful `fetch` uses the OS resolver and does not test that path.
 - Reconfiguration and open sockets: a socket bound to the wildcard follows
   the new address; one bound or connected to the old address stops
   receiving and its sends are EINVAL; a TCP connection on the old address

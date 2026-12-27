@@ -118,8 +118,9 @@ ANSI palette is tuned for night ink: red is cinnabar, yellow gamboge, white
 paper-toned.
 
 wlterm gives the shell a gamboge prompt (`PS1` with ANSI yellow) when the
-environment sets none. The BusyBox shell has no line editing, so the
-escapes take no width.
+environment sets none. The BusyBox ash prompt marks the two SGR
+sequences with `\[` and `\]`. Only the prompt character and space count
+towards the line editor's cursor position.
 
 ## The shell
 

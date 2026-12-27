@@ -4,6 +4,8 @@
 #undef main
 
 #include <assert.h>
+#include <locale.h>
+#include <wchar.h>
 
 static int redraws, titles;
 
@@ -37,8 +39,103 @@ void gui_window_quit(gui_window* window, int status)
     assert(0);
 }
 
-int main(void)
+static void feed_bytes(vt* term, const char* input)
 {
+    for (; *input; ++input)
+    {
+        vt_write(term, (const uint8_t*)input, 1);
+    }
+}
+
+static void wide_edits(void)
+{
+    vt term;
+    assert(vt_init(&term, 5, 3) == 0);
+    feed_bytes(&term, "界ab\r\033[@");
+    assert(term.screen[1].width == 2 && term.screen[2].width == 0);
+    feed_bytes(&term, "\033[P\033[2G\033[@");
+    assert(term.screen[0].width == 1 && term.screen[2].width == 1);
+
+    feed_bytes(&term, "\033cabc界\xcc\x81");
+    assert(term.wrap_pending && term.x == 4 && term.y == 0);
+    feed_bytes(&term, "e\xcc\x81𠀀XY好");
+    assert(term.y == 2 && term.x == 2);
+    term_select selection = {0};
+    term_select_press(&selection, &term, 0, 0, 0, 0, 1);
+    term_select_drag(&selection, &term, 0, 2, 1, 2);
+    size_t bytes;
+    char* copy = term_select_text(&selection, &term, &bytes);
+    assert(
+        copy
+        && !strcmp(
+            copy,
+            "abc界\xcc\x81"
+            "e\xcc\x81𠀀XY好"
+        )
+    );
+    free(copy);
+
+    feed_bytes(&term, "\033c1234界\xcc\x81\r\033[4hX");
+    assert(term.screen[4].attrs & VT_WRAP_PAD);
+    char text[32];
+    int wide[5], count;
+    vt_row_text(&term, 0, 1, text, sizeof(text), wide, 5, &count);
+    assert(!strcmp(text, "X界\xcc\x81") && count == 1 && wide[0] == 1);
+    feed_bytes(&term, "\033[3G\033[P");
+    vt_row_text(&term, 0, 1, text, sizeof(text), wide, 5, &count);
+    assert(!strcmp(text, "X") && !count);
+    vt_free(&term);
+}
+
+static void resize_child(char* self)
+{
+    struct terminal t = {.term = {.cols = 40, .rows = 12}};
+    char* program[] = {self, "--check-size", NULL};
+    setenv("COLUMNS", "80", 1);
+    setenv("LINES", "24", 1);
+    pid_t child = spawn(&t, program);
+    assert(child > 0);
+    struct pollfd input = {.fd = t.master, .events = POLLIN};
+    assert(poll(&input, 1, 5000) == 1);
+    char ready_byte;
+    assert(read(t.master, &ready_byte, 1) == 1 && ready_byte == '!');
+    struct winsize size = {.ws_row = 8, .ws_col = 20};
+    assert(ioctl(t.master, TIOCSWINSZ, &size) == 0);
+    assert(write(t.master, "\n", 1) == 1);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    close(t.master);
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 2 && !strcmp(argv[1], "--check-size"))
+    {
+        struct winsize size;
+        assert(ioctl(0, TIOCGWINSZ, &size) == 0 && size.ws_col == 40 && size.ws_row == 12);
+        assert(write(1, "!", 1) == 1 && getchar() == '\n');
+        assert(ioctl(0, TIOCGWINSZ, &size) == 0 && size.ws_col == 20 && size.ws_row == 8);
+        return getenv("COLUMNS") || getenv("LINES");
+    }
+    resize_child(argv[0]);
+    assert(gui_wcwidth(0x754c) == 2 && gui_wcwidth(0x0301) == 0);
+    assert(setlocale(LC_CTYPE, "C.UTF-8"));
+    for (uint32_t c = 0; c <= 0x10ffff; ++c)
+    {
+        if (c < 0xd800 || c > 0xdfff)
+        {
+            assert(gui_wcwidth(c) == wcwidth((wchar_t)c));
+        }
+    }
+    wide_edits();
+    unsetenv("LANG");
+    unsetenv("PS1");
+    shell_defaults();
+    assert(!strcmp(getenv("LANG"), "C.UTF-8"));
+    assert(!strcmp(getenv("PS1"), geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]"));
+    setenv("PS1", "custom> ", 1);
+    shell_defaults();
+    assert(!strcmp(getenv("PS1"), "custom> "));
     setenv("OKGUI_TRACE", "0", 1);
     int fd[2];
     assert(pipe(fd) == 0);

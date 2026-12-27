@@ -254,7 +254,11 @@ static void insert_blanks(vt* term, int count)
 {
     vt_cell* line = row_of(term, term->y);
     count = clamp(count, 1, term->cols - term->x);
-    break_wide(term, line, term->x);
+    /* Inserting before a lead shifts both halves. Only a split pair breaks. */
+    if (line[term->x].width == 0)
+    {
+        line[term->x - 1] = line[term->x] = blank(term);
+    }
     memmove(line + term->x + count, line + term->x, (size_t)(term->cols - term->x - count) * sizeof(vt_cell));
     for (int col = term->x; col < term->x + count; ++col)
     {
@@ -272,6 +276,7 @@ static void delete_chars(vt* term, int count)
     count = clamp(count, 1, term->cols - term->x);
     break_wide(term, line, term->x);
     break_wide(term, line, term->x + count - 1);
+    line[term->cols - 1].attrs &= (uint8_t)~(VT_WRAPPED | VT_WRAP_PAD);
     memmove(line + term->x, line + term->x + count, (size_t)(term->cols - term->x - count) * sizeof(vt_cell));
     for (int col = term->cols - count; col < term->cols; ++col)
     {
@@ -284,7 +289,25 @@ static void print(vt* term, uint32_t codepoint)
     int width = gui_wcwidth(codepoint);
     if (width <= 0)
     {
-        return; /* combining marks and controls are not stored (a later increment) */
+        /* A pending wrap still belongs to the last glyph on this row. */
+        int col = term->wrap_pending ? term->x : term->x - 1;
+        if (width == 0 && col >= 0)
+        {
+            vt_cell* cell = row_of(term, term->y) + col;
+            if (!cell->width && col > 0)
+            {
+                --cell;
+            }
+            for (int i = 0; i < VT_MARKS; ++i)
+            {
+                if (!cell->marks[i])
+                {
+                    cell->marks[i] = codepoint;
+                    break;
+                }
+            }
+        }
+        return;
     }
     if (term->wrap_pending && term->autowrap)
     {
@@ -583,6 +606,7 @@ static void csi_dispatch(vt* term, char final)
     {
         case '@':
             insert_blanks(term, n);
+            term->wrap_pending = 0;
             break;
         case 'A':
             move_to(term, term->x, term->y - n);
@@ -791,7 +815,7 @@ static void control(vt* term, uint32_t c)
             {
                 ++col;
             }
-            term->x = clamp(col, 0, term->cols - 1);
+            move_to(term, col, term->y);
             break;
         }
         case 0x0a:
@@ -1034,6 +1058,16 @@ const vt_cell* vt_line(const vt* term, long long line)
     return term->screen + (size_t)(line - screen) * (size_t)term->cols;
 }
 
+size_t vt_cell_text(const vt_cell* cell, char out[VT_CELL_BYTES])
+{
+    size_t used = (size_t)gui_utf8_encode(cell->codepoint ? cell->codepoint : ' ', out);
+    for (int i = 0; i < VT_MARKS && cell->marks[i]; ++i)
+    {
+        used += (size_t)gui_utf8_encode(cell->marks[i], out + used);
+    }
+    return used;
+}
+
 size_t vt_row_text(
     const vt* term,
     int view,
@@ -1058,20 +1092,23 @@ size_t vt_row_text(
         {
             wide[(*wide_count)++] = col;
         }
-        char bytes[4];
-        int used = gui_utf8_encode(cell->codepoint ? cell->codepoint : ' ', bytes);
-        if (length + (size_t)used >= capacity)
+        char bytes[VT_CELL_BYTES];
+        size_t used = vt_cell_text(cell, bytes);
+        if (length + used >= capacity)
         {
             break;
         }
-        memcpy(out + length, bytes, (size_t)used);
-        length += (size_t)used;
-        if (cell->codepoint != ' ')
+        memcpy(out + length, bytes, used);
+        length += used;
+        if (cell->codepoint != ' ' || cell->marks[0])
         {
             trimmed = length;
         }
     }
-    out[trimmed] = 0;
+    if (capacity)
+    {
+        out[trimmed] = 0;
+    }
     return trimmed;
 }
 

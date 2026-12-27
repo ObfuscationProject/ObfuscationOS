@@ -45,7 +45,7 @@ static void feed(vt* term, const char* text)
 
 static const char* row(const vt* term, int index)
 {
-    static char text[VT_MAX_COLS * 4 + 1];
+    static char text[VT_ROW_BYTES];
     int wide[VT_MAX_COLS], count;
     vt_row_text(term, 0, index, text, sizeof(text), wide, VT_MAX_COLS, &count);
     return text;
@@ -202,7 +202,7 @@ static void test_vt_wide(void)
         vt_view_cell(&term, 0, 1, 0)->codepoint == 'y' && vt_view_cell(&term, 0, 1, 1)->codepoint == ' '
         && vt_view_cell(&term, 0, 1, 1)->width == 1
     );
-    /* Combining marks are not stored; split UTF-8 across writes works. */
+    /* Marks stay with the base across split UTF-8 writes. */
     feed(
         &term,
         "\x1b[3;1H"
@@ -210,6 +210,7 @@ static void test_vt_wide(void)
         "\xe6"
     );
     feed(&term, "\x96\x87");
+    CHECK(vt_view_cell(&term, 0, 2, 0)->marks[0] == 0x301);
     CHECK(vt_view_cell(&term, 0, 2, 0)->codepoint == 'e' && vt_view_cell(&term, 0, 2, 1)->codepoint == 0x6587);
     vt_free(&term);
 }
