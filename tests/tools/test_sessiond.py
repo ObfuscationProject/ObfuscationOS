@@ -323,7 +323,7 @@ class SessiondTests(unittest.TestCase):
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'
         desktop.unlink()
-        for case in ('exec', 'home', 'silent', 'success', 'shutdown', 'late', 'crossed'):
+        for case in ('exec', 'home', 'silent', 'success', 'shutdown', 'late', 'crossed', 'lost'):
             with self.subTest(case=case):
                 if case == 'home':
                     desktop.write_text('#!/bin/sh\nexec /bin/sleep 10\n')

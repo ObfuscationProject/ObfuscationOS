@@ -491,7 +491,7 @@ static void compositor_dead(void)
 static void resume(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
-    if (login.phase == LAUNCH_REQUESTED || starting())
+    if (login.phase == LAUNCH_REQUESTED)
     {
         /* Whether START was carried out is unknown: take it back. */
         control_send(CP_END, login.id, 0);
@@ -551,7 +551,7 @@ static void connect_compositor(void)
         resume();
     }
     /* Sessions of an earlier sessiond are closed when the answer shows one. */
-    control_send(CP_STATUS, 0, 0);
+    control_send(CP_STATUS, starting() ? login.id : 0, 0);
 }
 
 /* The graphical session */
@@ -672,9 +672,21 @@ static void finish_start(const char* code)
     answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
 }
 
+static int awaiting_status(void)
+{
+    return control.fd < 0
+           || (control.count && control.queue[0].request == CP_STATUS && control.queue[0].id == login.id);
+}
+
 /* EOF also follows a signal during setup. Only the new image can answer. */
 static void launch_step(void)
 {
+    if (login.phase == LAUNCH_REQUESTED && control.fd < 0 && now >= login.deadline)
+    {
+        cancel_launch();
+        answer_waiting(WAIT_START, SS_ERROR, 0, "display");
+        return;
+    }
     if (login.phase == LAUNCH_FAILED && !login.pid)
     {
         unsigned left;
@@ -703,6 +715,10 @@ static void launch_step(void)
     if (now >= login.deadline)
     {
         finish_start("failed");
+        return;
+    }
+    if (awaiting_status())
+    {
         return;
     }
     char ack;
@@ -981,6 +997,10 @@ static void compositor_line(const struct cp_message* m)
     switch (request)
     {
         case CP_STATUS:
+            if (starting() && login.id == id && (m->kind != CP_STATUS_REPLY || m->active != id || m->locked))
+            {
+                finish_start("display");
+            }
             /* A session this sessiond does not know: its processes are gone with
              * the guard of the one before; close what is left of it. */
             if (m->kind == CP_STATUS_REPLY && m->active && m->active != login.id && !ss_find(&table, m->active))
@@ -1300,6 +1320,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
             return;
         }
         login.phase = LAUNCH_REQUESTED;
+        login.deadline = now + COMPOSITOR_MS;
         login.enrolling = kind == SS_ENROLL_LOGIN ? job->client : 0;
         login.id = s || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
@@ -2189,7 +2210,7 @@ int main(int argc, char** argv, char** environment)
             worker_at = used;
             wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN};
         }
-        if (starting())
+        if (starting() && !awaiting_status())
         {
             wait[used++] = (struct pollfd){.fd = login.exec_fd, .events = POLLIN};
         }

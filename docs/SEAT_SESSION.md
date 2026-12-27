@@ -238,7 +238,7 @@ in the child after use; no record or error contains one.
 | the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
 | the session leader | the session ends |
 | the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
-| the control connection only | sessiond reconnects and repeats what was not answered; nothing changes on screen |
+| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. The launch deadline does not restart. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |

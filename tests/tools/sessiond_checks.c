@@ -23,6 +23,7 @@ static int run_worker(enum ss_kind kind, const char* name, const char* password)
 static void check_launch(const char* scenario)
 {
     int shutdown = !strcmp(scenario, "shutdown");
+    int lost = !strcmp(scenario, "lost");
     int success = !strcmp(scenario, "success");
     int client[2], compositor[2], records[2];
     extern int host_pipe_transport;
@@ -50,6 +51,20 @@ static void check_launch(const char* scenario)
         ended(console);
         assert(!stat("/run/user/0", &runtime));
         compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
+    }
+    if (success || lost)
+    {
+        int replacement = dup(control.fd);
+        control_close();
+        launch_step();
+        assert(!ss_find_graphical(&table));
+        control.fd = replacement;
+        resume();
+        assert(!control.count && starting());
+        assert(!control_send(CP_STATUS, login.id, 0));
+        launch_step();
+        assert(!ss_find_graphical(&table));
+        compositor_line(&(struct cp_message){.kind = CP_STATUS_REPLY, .active = success ? 1 : 0});
     }
     if (!strcmp(scenario, "late"))
     {
@@ -79,7 +94,12 @@ static void check_launch(const char* scenario)
     }
     else
     {
-        assert(!strcmp(reply, shutdown ? "OKSESS1 ERROR code=shutdown\n" : "OKSESS1 ERROR code=failed\n"));
+        assert(!strcmp(
+            reply,
+            shutdown ? "OKSESS1 ERROR code=shutdown\n"
+            : lost   ? "OKSESS1 ERROR code=display\n"
+                     : "OKSESS1 ERROR code=failed\n"
+        ));
         power_step();
         assert(power.next == (shutdown ? now : 0));
         assert(!ss_count(&table) && login.phase == LAUNCH_FAILED);
