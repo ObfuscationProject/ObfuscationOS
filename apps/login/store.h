@@ -4,6 +4,7 @@
 #include "accounts.h"
 
 #define OK_ACCOUNT_DATABASE "accounts.db"
+#define OK_ACCOUNT_DRAFT ".accounts.tmp"
 #define OK_ACCOUNT_STAGING ".accounts.next"
 
 enum ok_account_store_status

@@ -15,9 +15,12 @@ Wrong current credentials retain the existing KDF cost and one-second monotonic
 retry delay. Mismatching, empty or oversized new passwords cause another prompt
 without starting a store transaction.
 
-The protected account store durably stages the replacement before publishing
-it. An interrupted save may require the new password on the next sign-in:
-a complete same-account active staging record is authenticated before recovery.
+The writer creates a private `.accounts.tmp` file, syncs and closes it, then
+renames it to `.accounts.next` and syncs `/etc`. Under the account lock, open
+discards a protected leftover draft even if all its bytes reached disk.
+Only a rename from `.accounts.next` replaces `accounts.db`. An interrupted
+save may require the new password on the next sign-in. Recovery authenticates
+a complete active staging record for the same account before publishing it.
 Partial, malformed or conflicting staging keeps login closed and is never
 automatically discarded. A failed save does not promise the old password is
 still selected. This bounded single-administrator flow adds no offline reset,

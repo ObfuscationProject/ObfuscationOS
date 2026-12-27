@@ -1,6 +1,6 @@
 #include "users_store.h"
 
-#include <ok/storage.h>
+#include "staging.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -85,17 +85,6 @@ static int protected_directory(int descriptor)
         return -1;
     }
     return ok_sync_persistent(descriptor);
-}
-
-static int protected_file(const struct stat* info)
-{
-    if (!S_ISREG(info->st_mode) || (info->st_mode & 07777) != 0600 || info->st_uid || info->st_gid
-        || info->st_nlink != 1)
-    {
-        errno = EACCES;
-        return -1;
-    }
-    return 0;
 }
 
 static int same_node(const struct stat* left, const struct stat* right)
@@ -264,6 +253,10 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
         }
         store->recovering = 1;
     }
+    if (discard_draft(store->directory, OK_USERS_DRAFT) < 0)
+    {
+        goto fail;
+    }
     store->ready = 1;
     return 0;
 fail:
@@ -354,9 +347,7 @@ int ok_users_store_recover(struct ok_users_store* store)
 
 static int write_transaction(struct ok_users_store* store, int publish_now)
 {
-    struct stat info;
-    int descriptor = -1, size, result = -1, saved;
-    size_t used = 0;
+    int size, result = -1, saved;
     if (protected_directory(store->directory) < 0 || current_matches(store) < 0)
     {
         goto done;
@@ -369,55 +360,19 @@ static int write_transaction(struct ok_users_store* store, int publish_now)
         errno = EINVAL;
         goto done;
     }
-    descriptor = openat(
+    result = stage_record(
         store->directory,
+        OK_USERS_DRAFT,
         OK_USERS_STAGING,
-        O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC,
-        0600
+        store->bytes,
+        (size_t)size,
+        OK_USERS_STORE_UNCERTAIN
     );
-    if (descriptor < 0)
+    if (result < 0)
     {
         goto done;
     }
     result = OK_USERS_STORE_UNCERTAIN;
-    if (fstat(descriptor, &info) < 0 || protected_file(&info) < 0)
-    {
-        goto done;
-    }
-    while (used < (size_t)size)
-    {
-        ssize_t count = write(descriptor, store->bytes + used, (size_t)size - used);
-        if (count < 0 && errno == EINTR)
-        {
-            continue;
-        }
-        if (count < 0)
-        {
-            goto done;
-        }
-        if (!count)
-        {
-            errno = EIO;
-            goto done;
-        }
-        used += (size_t)count;
-    }
-    if (ok_sync_persistent(descriptor) < 0)
-    {
-        goto done;
-    }
-    if (close(descriptor) < 0)
-    {
-        descriptor = -1;
-        goto done;
-    }
-    descriptor = -1;
-    /* Preserve the complete staging directory entry before publication. A
-     * later reopen still requires authentication before recover can rename. */
-    if (ok_sync_persistent(store->directory) < 0)
-    {
-        goto done;
-    }
     store->recovery_kind = successor(&store->observed, &store->users, &store->change_index);
     if (store->recovery_kind == OK_USERS_NO_CHANGE)
     {
@@ -428,10 +383,6 @@ static int write_transaction(struct ok_users_store* store, int publish_now)
     result = publish_now ? publish(store) : 0;
 done:
     saved = errno;
-    if (descriptor >= 0 && close(descriptor) < 0)
-    {
-        saved = errno;
-    }
     ok_password_clear(store->bytes, sizeof(store->bytes));
     if (result < 0)
     {
