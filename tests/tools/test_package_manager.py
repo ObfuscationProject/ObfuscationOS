@@ -545,6 +545,35 @@ class HostedPackages(unittest.TestCase):
             self.assertFalse(self.pending())
             self.assertEqual(self.state(), (None, None, [], []))
 
+    def test_damaged_program_does_not_hold_up_recovery(self):
+        # A cut before the commit point keeps 1.0, a later one publishes 2.0.
+        for step, live in (("prev", "1.0"), ("flip", "2.0")):
+            for damage in ("mode", "file", "info", "command"):
+                self.root = self.work / f"{step}-{damage}"
+                self.root.mkdir()
+                self.run_pkg("install", "greet", repo=self.repo1)
+                self.run_pkg("--fault", step, "upgrade", repo=self.repo2, ok=False)
+                generation = self.root / "var/pkg/store/greet" / live
+                command = self.root / "usr/pkg/bin/greet"
+                if damage == "mode":
+                    (generation / "files/bin/greet").chmod(0o644)
+                elif damage == "file":
+                    (generation / "files/bin/greet").unlink()
+                elif damage == "info":
+                    (generation / "info").write_bytes(b"")
+                else:
+                    command.unlink()
+                    command.write_text("foreign")
+                self.run_pkg("recover", PKG_DENY="B1")
+                self.assertFalse(self.pending())
+                self.assertEqual(self.state()[0], live)
+                self.run_pkg("verify", ok=False)
+                if step == "flip" and damage in ("mode", "file"):
+                    self.run_pkg("rollback", "greet")
+                    self.assert_consistent()
+                self.run_pkg("remove", "greet")
+                self.assertEqual(self.state()[2], ["greet"] if damage == "command" else [])
+
     def test_export_cleanup_without_stat(self):
         self.run_pkg("install", "greet", repo=self.repo1)
         directory = self.root / "usr/pkg/bin"
@@ -1102,11 +1131,6 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("remove", "greet", ok=False)
         (store / "prev").unlink()
         self.run_pkg("--fault", "flip", "upgrade", repo=self.repo2, ok=False)
-        tool = store / "2.0/files/bin/greet"
-        tool.chmod(0o644)
-        self.run_pkg("recover", ok=False)
-        self.assertTrue(self.pending())
-        tool.chmod(0o755)
         (self.root / "usr/pkg/bin/greet").unlink()
         self.run_pkg("recover")
         self.assert_consistent()

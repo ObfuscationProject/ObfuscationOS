@@ -220,8 +220,7 @@ applies to rollback, since shells can run during the switch.
 
 From the selected root through usr/pkg/bin and the generation's files
 directory, every enclosing directory must be real, searchable by all and
-free of group and other write bits. Installation, verification and forward
-recovery check these chains. Verify also follows each public link to an
+free of group and other write bits. Installation and verification check these chains. Verify also follows each public link to an
 executable regular file.
 
 On the product login image, native PID 1 waits for `pkg recover` before
@@ -241,10 +240,17 @@ Barriers check fsync on the target volume. Only unsupported directory fsync
 uses a checked marker file reserved before any transaction or download
 (or the existing serial on a seed volume). Any failure stops the operation, including a
 failed final flush after clearing the transaction. An uncertain extraction
-leaves its transaction for explicit recovery. Forward recovery validates
-the published tree and repairs missing exports before cleanup. Broken
+leaves its transaction for explicit recovery. Broken
 generation links or a nonregular transaction record block cleanup. Treat
-the result as uncertain and recover before retrying. Formatting a raw device uses the recovery halt
+the result as uncertain and recover before retrying.
+
+Recovery completes or undoes links. It does not judge the program behind
+them. The tree was verified and synced before `cur` moved, so later damage
+is a fault of the disk, and refusing to finish would block every other package
+and the desktop at each boot. Missing exports are restored where possible,
+an unreadable manifest leaves them alone, and `pkg verify` reports the rest.
+The previous version is still there for `rollback`, and `remove` needs no
+readable manifest. Formatting a raw device uses the recovery halt
 for its device flush.
 
 List, verify, upgrade and cleanup collect complete sorted name snapshots

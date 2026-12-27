@@ -1795,12 +1795,29 @@ static int publish_previous(const struct transaction* t)
     return rename(temporary, path) ? error("publish prev: %s", strerror(errno)) : 0;
 }
 
+/* A damaged program is for verify to report. It cannot repair itself, so it
+ * must not hold up every other package and the boot. */
+static int settle_exports(const char* name, const char* version)
+{
+    const struct okpkg_manifest* live = NULL;
+    if (strcmp(version, "-"))
+    {
+        /* Without the manifest, stale commands wait for the next switch or removal. */
+        if (load_installed(name, version, &manifest_old))
+        {
+            return 0;
+        }
+        live = &manifest_old;
+        /* Installing the same version again restores what cannot be created now. */
+        (void)add_exports(live);
+    }
+    return prune_exports(name, live);
+}
+
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
-    if (load_installed(t->name, t->to, &manifest_old) || (!t->legacy && check_activation(&manifest_old))
-        || verify_generation(&manifest_old) || check_export_conflicts(&manifest_old) || add_exports(&manifest_old)
-        || publish_previous(t) || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+    if (publish_previous(t) || settle_exports(t->name, t->to) || collect_garbage(t->name))
     {
         return -1;
     }
@@ -1812,18 +1829,7 @@ static int finish_switch(const struct transaction* t)
 static int undo_switch(const struct transaction* t)
 {
     const int had_package = strcmp(t->from, "-") != 0;
-    if (point(t->name, "cur", t->from) || point(t->name, "prev", t->prev_before))
-    {
-        return -1;
-    }
-    if (had_package)
-    {
-        if (load_installed(t->name, t->from, &manifest_old) || prune_exports(t->name, &manifest_old))
-        {
-            return -1;
-        }
-    }
-    else if (prune_exports(t->name, NULL))
+    if (point(t->name, "cur", t->from) || point(t->name, "prev", t->prev_before) || settle_exports(t->name, t->from))
     {
         return -1;
     }
@@ -2557,8 +2563,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, char* base, size_t
             error("changed type or mode %s", path);
             return 1;
         }
-        /* A legacy sticky directory may already contain application data. */
-        if (entry->kind == OKPKG_DIR && entry->mode != 01777 && check_children(manifest, path, entry->path))
+        if (entry->kind == OKPKG_DIR && check_children(manifest, path, entry->path))
         {
             return 1;
         }
