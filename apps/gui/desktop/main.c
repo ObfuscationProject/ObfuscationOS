@@ -261,6 +261,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
+    if (s->kind == SURFACE_CONFIRM)
+    {
+        s->desktop->confirm.presented = 1;
+    }
     gui_report(
         "OK_DESKTOP frame=%u surface=%s size=%dx%d digest=0x%08x locale=%d style=%d %s\n",
         frame,

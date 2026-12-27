@@ -321,6 +321,10 @@ void dk_confirm_close(dk_confirm* confirm)
 
 void dk_confirm_key(dk_confirm* confirm, const gui_key* key)
 {
+    if (confirm->windows == -2 && (!confirm->presented || key->pressed > 1) && key->sym != GUI_KEY_ESCAPE)
+    {
+        return;
+    }
     if (key->pressed && key->sym == GUI_KEY_ESCAPE)
     {
         confirm->answer = -1;
@@ -337,7 +341,10 @@ void dk_confirm_key(dk_confirm* confirm, const gui_key* key)
 
 void dk_confirm_button(dk_confirm* confirm, int x, int y, uint32_t button, int pressed)
 {
-    gui_ui_pointer_button(&confirm->ui, x, y, button, pressed);
+    if (confirm->windows != -2 || confirm->presented)
+    {
+        gui_ui_pointer_button(&confirm->ui, x, y, button, pressed);
+    }
 }
 
 void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* canvas)

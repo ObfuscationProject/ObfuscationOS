@@ -170,6 +170,7 @@ typedef struct dk_confirm
     enum dk_power what;
     int windows; /* -1 when enumeration is unavailable, -2 for explicit force */
     int answer;  /* 1 yes, -1 no, 0 not yet */
+    int presented;
     gui_ui ui;
 } dk_confirm;
 

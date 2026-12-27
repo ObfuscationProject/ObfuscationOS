@@ -636,6 +636,10 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_confirm confirm;
     CHECK(!dk_confirm_open(&confirm, &fonts, DK_LOGOUT, -2));
     CHECK(!strcmp(confirm.ui.widgets[1].text, gui_text("Force exit", "强制退出")));
+    dk_confirm_key(&confirm, &right);
+    dk_confirm_key(&confirm, &enter);
+    CHECK(!confirm.answer && confirm.ui.focus == 0);
+    confirm.presented = 1;
     dk_confirm_key(&confirm, &enter);
     CHECK(confirm.answer == -1);
     dk_confirm_close(&confirm);

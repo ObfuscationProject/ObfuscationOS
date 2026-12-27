@@ -54,7 +54,9 @@ launched programs have exited (except the input method). Starting another
 program or choosing another power operation cancels the wait. After five
 seconds, a refusal, hung program or unknown list cancels automatic
 teardown. A separate warning offers Force exit with Cancel selected.
-Only an explicit force decision accepts loss of unsaved work. On ABI 102
+Force exit requires fresh input after the warning frame completes.
+A frame callback cannot establish physical scanout. Only an explicit
+force decision accepts loss of unsaved work. On ABI 102
 the list is always unknown. Save and close programs manually there.
 Sessiond accepts ordinary logout and power requests for a graphical
 session only from its leader. A lock greeter must unlock first.
