@@ -71,6 +71,7 @@ static int real_save(void* context, int plain, int locale_mode, int wallpaper)
     int error = gui_settings_set(keys, values, 3);
     char path_hex[2 * 255 + 1];
     report_hex(path_hex, sizeof(path_hex), gui_settings_path());
+    gui_operation_error("OK_PREFS", "save", error);
     gui_report("OK_PREFS io=save path=%s to=- result=%d\n", path_hex, error);
     return error;
 }

@@ -200,13 +200,16 @@ static void ready(void* user, int fd, short revents)
             int last = sc_final(&g->call, &reply);
             if (last)
             {
-                gui_report(
-                    "OK_GREETER reply=%s\n",
-                    reply.kind == SC_ERROR                            ? "error"
-                    : reply.kind == SC_CREATED                        ? "created"
-                    : reply.kind == SC_CLOSED || reply.kind == SC_BAD ? "closed"
-                                                                      : "ok"
-                );
+                if (reply.kind == SC_ERROR || reply.kind == SC_CLOSED || reply.kind == SC_BAD || gui_reporting())
+                {
+                    gui_message(
+                        "OK_GREETER reply=%s\n",
+                        reply.kind == SC_ERROR                            ? "error"
+                        : reply.kind == SC_CREATED                        ? "created"
+                        : reply.kind == SC_CLOSED || reply.kind == SC_BAD ? "closed"
+                                                                          : "ok"
+                    );
+                }
                 gui_shell_unwatch(g->shell, fd);
                 sc_stop(&g->call);
             }
@@ -394,6 +397,9 @@ int main(int argc, char** argv)
     sc_stop(&g.watch);
     gui_shell_close(g.shell);
     gui_font_data_free(fonts);
-    gui_report("OK_GREETER exit=%d\n", status);
+    if (status || gui_reporting())
+    {
+        gui_message("OK_GREETER exit=%d\n", status);
+    }
     return status;
 }

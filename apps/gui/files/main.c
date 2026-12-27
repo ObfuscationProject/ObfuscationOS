@@ -78,6 +78,7 @@ static char* hex_of(const void* data, size_t length)
 static void report_pair(const char* operation, const char* path, const char* to, int result)
 {
     char *a = hex_of(path, strlen(path)), *b = hex_of(to ? to : "", to ? strlen(to) : 0);
+    gui_operation_error("OK_FILES", operation, result);
     gui_report("OK_FILES io=%s path=%s to=%s result=%d\n", operation, a ? a : "", b && *b ? b : "-", result);
     free(a);
     free(b);
@@ -134,6 +135,7 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
     {
         closedir(directory);
     }
+    gui_operation_error("OK_FILES", "list", error);
     /* The report: one line per entry, "d|f SIZE NAME". */
     size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
     char* text = gui_reporting() ? malloc(text_capacity) : NULL;

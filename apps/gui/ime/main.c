@@ -176,7 +176,10 @@ static void learned_save(struct ime* ime)
         error = gui_durable_write(ime->learned_path, data, size);
     }
     free(data);
-    gui_report("OK_IME saved entries=%d result=%d\n", ime->learn.count, error);
+    if (error || gui_reporting())
+    {
+        gui_message("OK_IME saved entries=%d result=%d\n", ime->learn.count, error);
+    }
 }
 
 /* ---- the panel's indicator: OKPANEL1 ------------------------------------------------------ */
@@ -1031,6 +1034,9 @@ int main(int argc, char** argv)
     ime_engine_free(&ime.engine);
     ime_learn_free(&ime.learn);
     free(data);
-    gui_report("OK_IME exit=%d\n", status);
+    if (status || gui_reporting())
+    {
+        gui_message("OK_IME exit=%d\n", status);
+    }
     return status;
 }

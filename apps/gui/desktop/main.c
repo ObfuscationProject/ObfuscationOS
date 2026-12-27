@@ -427,7 +427,7 @@ static void start_program(struct desktop* d, int entry)
     if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN))
     {
         int error = errno;
-        gui_report("OK_DESKTOP start=%s pid=0 result=%d\n", program_id(d, entry), error);
+        gui_message("OK_DESKTOP start=%s pid=0 result=%d\n", program_id(d, entry), error);
         if (!child)
         {
             program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
@@ -440,7 +440,10 @@ static int started(struct desktop* d, int fd, int entry, pid_t pid)
 {
     gui_shell_unwatch(d->shell, fd);
     int error = pg_exec_result(fd);
-    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", program_id(d, entry), (int)pid, error);
+    if (error || gui_reporting())
+    {
+        gui_message("OK_DESKTOP start=%s pid=%d result=%d\n", program_id(d, entry), (int)pid, error);
+    }
     if (error)
     {
         program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
@@ -477,7 +480,10 @@ static void reap(struct desktop* d)
         {
             entry = -1;
         }
-        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
+        if (status || gui_reporting())
+        {
+            gui_message("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
+        }
         if (WIFSIGNALED(status))
         {
             program_failed(
@@ -504,7 +510,7 @@ static const char* request_name(enum sc_request request)
 
 static void request_failed(struct desktop* d, enum sc_request request, const char* code)
 {
-    gui_report("OK_DESKTOP request=%s result=%s\n", request_name(request), code);
+    gui_message("OK_DESKTOP request=%s result=%s\n", request_name(request), code);
     notify(d, gui_text("Session", "会话"), gui_text("The session service refused this.", "会话服务拒绝了这个请求。"));
 }
 
@@ -1148,7 +1154,7 @@ static void ready(void* user, int fd, short revents)
 
 static void report_skip(const char* file)
 {
-    gui_report("OK_DESKTOP skip=%s\n", file);
+    gui_message("OK_DESKTOP skip=%s\n", file);
 }
 
 int main(int argc, char** argv)
@@ -1268,6 +1274,9 @@ int main(int argc, char** argv)
     }
     dk_fonts_close(&d.fonts);
     gui_font_data_free(fonts);
-    gui_report("OK_DESKTOP exit=%d programs=%d\n", status, programs);
+    if (status || gui_reporting())
+    {
+        gui_message("OK_DESKTOP exit=%d programs=%d\n", status, programs);
+    }
     return status;
 }

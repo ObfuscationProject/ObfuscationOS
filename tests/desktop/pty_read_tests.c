@@ -65,6 +65,26 @@ int main(void)
         ready(&t, fd[0], POLLIN);
         assert(redraws == 2 && titles == 1);
     }
+    int messages[2];
+    assert(pipe(messages) == 0 && dup2(messages[1], 1) == 1);
+    close(messages[1]);
+    paste(&t, NULL, 0, EIO);
+    t.queue_length = QUEUE_LIMIT;
+    paste(&t, "private", 7, 0);
+    gui_operation_error("OK_TERM", "copy", EACCES);
+    gui_operation_error("OK_TERM", "copy", 0);
+    close(1);
+    char expected[256], actual[256] = {0};
+    int size = snprintf(
+        expected,
+        sizeof(expected),
+        "OK_TERM paste error=%d\nOK_TERM paste error=%d\nOK_TERM error=copy errno=%d\n",
+        EIO,
+        EAGAIN,
+        EACCES
+    );
+    assert(read(messages[0], actual, sizeof(actual)) == size && !strcmp(expected, actual));
+    close(messages[0]);
     close(fd[0]);
     close(fd[1]);
     vt_free(&t.term);

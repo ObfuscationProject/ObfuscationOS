@@ -338,6 +338,7 @@ static void copy_selection(struct terminal* terminal)
         return;
     }
     int error = gui_window_copy(terminal->window, text, length) ? errno : 0;
+    gui_operation_error("OK_TERM", "copy", error);
     gui_report("OK_TERM copy bytes=%lu fnv=0x%08x result=%d\n", (unsigned long)length, gui_fnv1a(text, length), error);
     free(text);
 }
@@ -347,7 +348,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     struct terminal* terminal = user;
     if (error)
     {
-        gui_report("OK_TERM paste error=%d\n", error);
+        gui_message("OK_TERM paste error=%d\n", error);
         return;
     }
     size_t sent;
@@ -356,7 +357,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     scroll_view(terminal, 0);
     if (!bytes || send_bytes(terminal, bytes, sent))
     {
-        gui_report("OK_TERM paste error=%d\n", bytes ? EAGAIN : ENOMEM);
+        gui_message("OK_TERM paste error=%d\n", bytes ? EAGAIN : ENOMEM);
     }
     else
     {
@@ -470,7 +471,10 @@ static void child_exited(struct terminal* terminal)
     while ((done = waitpid(terminal->child, &status, 0)) < 0 && errno == EINTR)
         ;
     int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    gui_report("OK_TERM child=exited status=%d\n", code);
+    if (code || gui_reporting())
+    {
+        gui_message("OK_TERM child=exited status=%d\n", code);
+    }
     gui_window_unwatch(terminal->window, terminal->master);
     gui_window_quit(terminal->window, 0);
 }

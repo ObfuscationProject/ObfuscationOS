@@ -75,6 +75,7 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
     int error = gui_read_file(path, EDITOR_MAX_DOCUMENT, &buffer, &used);
     if (error)
     {
+        gui_operation_error("OK_EDIT", "load", error);
         gui_report("OK_EDIT io=load path=%s result=%d bytes=0 fnv=0x%08x data=-\n", path_hex, error, gui_fnv1a("", 0));
         return error;
     }
@@ -117,6 +118,7 @@ static int real_save(void* context, const char* path, const char* data, size_t l
     char path_hex[2 * 512 + 1];
     report_path(path_hex, path);
     int error = gui_durable_write(path, data, length);
+    gui_operation_error("OK_EDIT", "save", error);
     gui_report(
         "OK_EDIT io=save path=%s result=%d bytes=%lu fnv=0x%08x\n",
         path_hex,
@@ -204,6 +206,7 @@ static void copy_text(void* context, const char* text, size_t length)
 {
     struct app* app = context;
     int error = gui_window_copy(app->window, text, length) ? errno : 0;
+    gui_operation_error("OK_EDIT", "copy", error);
     gui_report("OK_EDIT copy bytes=%lu fnv=0x%08x result=%d\n", (unsigned long)length, gui_fnv1a(text, length), error);
 }
 
@@ -217,6 +220,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     struct app* app = user;
     if (error)
     {
+        gui_operation_error("OK_EDIT", "paste", error);
         gui_report("OK_EDIT ev=%u paste-error=%d\n", ++app->events, error);
         editor_paste_failed(&app->ed, error);
     }

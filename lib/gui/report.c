@@ -22,6 +22,15 @@ int gui_reporting(void)
     return enabled;
 }
 
+/* Replay has the full result. Ordinary failures need no paths or payloads. */
+void gui_operation_error(const char* marker, const char* operation, int error)
+{
+    if (error && !gui_reporting())
+    {
+        gui_message("%s error=%s errno=%d\n", marker, operation, error);
+    }
+}
+
 uint32_t gui_frame_digest(const gui_canvas* canvas, int secret)
 {
     return !secret && gui_reporting() ? gui_canvas_digest(canvas) : 0;

@@ -222,7 +222,7 @@ class ReadTests(unittest.TestCase):
 
     def test_terminal_read(self):
         self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
-                       "apps/gui/terminal/view.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
+                       "apps/gui/terminal/view.c", "lib/gui/edit.c", "lib/gui/utf8.c", "lib/gui/canvas.c", "lib/gui/report.c")
 
 
 class MarkerTests(unittest.TestCase):

@@ -289,6 +289,7 @@ static int real_kill(void* context, long pid, unsigned long long start, int sign
     {
         error = errno;
     }
+    gui_operation_error("OK_TASKS", "kill", error);
     gui_report("OK_TASKS io=kill pid=%ld signal=%d result=%d\n", pid, signal, error);
     return error;
 }

@@ -343,8 +343,9 @@ Replay markers and client frame digests are off by default. Set
 `/etc/okgui.trace` on their scratch disk so this also works across session
 launches. An explicit environment value overrides the file. Keep both out
 of normal sessions since the trace includes document and PTY contents.
-Failures still go to the console. IME key and candidate traces additionally
-require its own `--trace`, which enables reporting for that process.
+Save, clipboard and other operation failures still go to the console
+without file paths, document text or clipboard contents. IME key and
+candidate traces additionally require its own `--trace`, which enables reporting for that process.
 
 With tracing the clients report what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
