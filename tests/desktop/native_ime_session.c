@@ -80,6 +80,10 @@ static void session(const char* path, ime_learn* learn)
     close(stalled[1]);
     close(liar[1]);
     close(client[1]);
+    char ready;
+    struct pollfd ready_fd = {.fd = client[0], .events = POLLIN};
+    assert(poll(&ready_fd, 1, 5000) == 1 && read(client[0], &ready, 1) == 1 && ready == 'R');
+    assert(read(liar[0], &ready, 1) == 1 && ready == 'R');
     struct pollfd refused = {.fd = liar[0], .events = POLLIN};
     assert(poll(&refused, 1, 5000) == 1);
     struct ti_reply reply;

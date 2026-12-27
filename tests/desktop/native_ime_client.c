@@ -17,7 +17,7 @@ static struct gui_text_input* input;
 static gui_ui ui;
 static gui_widget *entry, *second, *password;
 static gui_secret secret;
-static int engine = -1, impostor, offline;
+static int engine = -1, impostor, offline, stalled;
 static uint64_t generation = UINT32_MAX, field;
 static uint32_t sequence, serial, decision;
 static int64_t now = 100;
@@ -49,6 +49,10 @@ int __wrap_ti_socket(int listener)
         close(engine);
     }
     engine = pair[1];
+    if (!stalled)
+    {
+        assert(write(engine, "R", 1) == 1);
+    }
     stream = (struct ime_stream){.peer = 70};
     return pair[0];
 }
@@ -244,6 +248,16 @@ static void ordering(void)
     gui_text_input_sync(input);
     assert(calls == 1 && !measured && !field);
     offline = 0;
+    stalled = 1;
+    now += 1100;
+    gui_text_input_sync(input);
+    assert(!field && !measured && gui_text_input_fd(input) >= 0);
+    direct(30);
+    assert(!strcmp(entry->text, "a") && !field);
+    assert(!gui_set_text(entry, ""));
+    focus(0);
+    focus(1);
+    stalled = 0;
     impostor = 1;
     now += 1100;
     gui_text_input_sync(input);

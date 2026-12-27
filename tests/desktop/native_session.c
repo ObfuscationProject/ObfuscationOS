@@ -122,6 +122,8 @@ int ti_engine_open(void)
     return windows = memfd_create("engine", MFD_CLOEXEC);
 }
 
+static int binding;
+
 uint64_t ti_begin(int fd, uint32_t window)
 {
     assert(fd == windows && window == seat->app[self].root && seat->focus == self);
@@ -131,15 +133,14 @@ uint64_t ti_begin(int fd, uint32_t window)
         return 0;
     }
     assert(!seat->field && seat->next < STREAMS);
-    seat->owner[seat->next] = getpid();
-    unsigned index = seat->next;
+    assert(binding);
+    binding = 0;
     seat->field = ++seat->next;
 #if TI_ENABLED
     ti_event active =
         {.size = sizeof(active), .type = OK_WINDOW_EVENT_TEXT_FIELD, .window = window, .field = seat->field};
     put(control[1], &active, sizeof(active));
 #endif
-    put(listener[1], &index, sizeof(index));
     return seat->field;
 }
 
@@ -204,6 +205,9 @@ int __wrap_ti_socket(int listening)
     }
     unsigned i = seat->next;
     assert(i < STREAMS && self == seat->focus);
+    binding = 1;
+    seat->owner[i] = getpid();
+    put(listener[1], &i, sizeof(i));
     return streams[i][0];
 }
 
@@ -524,7 +528,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     {
         return __real_poll(fds, count, timeout);
     }
-    if (answer && !session_pending)
+    if (answer && !session_pending && !binding)
     {
         snapshot();
         answer = 0;

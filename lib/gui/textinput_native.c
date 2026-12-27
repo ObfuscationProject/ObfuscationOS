@@ -203,8 +203,20 @@ static void start(struct gui_text_input* input, gui_widget* widget)
     {
         return;
     }
-    input->socket = ti_socket(0);
-    if (input->socket >= 0 && ti_peer(input->socket, &input->peer))
+    if (input->socket < 0)
+    {
+        input->socket = ti_socket(0);
+        input->widget = widget;
+        input->local = input->ui->text_field;
+    }
+    /* A stopped listener can still complete connect. Stay direct until it answers. */
+    char ready;
+    ssize_t count = input->socket < 0 ? 0 : read(input->socket, &ready, 1);
+    if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    if (count == 1 && ready == 'R' && ti_peer(input->socket, &input->peer))
     {
         input->tag = (struct ti_tag){
             .version = TI_VERSION,
@@ -214,8 +226,6 @@ static void start(struct gui_text_input* input, gui_widget* widget)
         };
         if (input->tag.field)
         {
-            input->widget = widget;
-            input->local = input->ui->text_field;
             input->caret = (struct ok_window_rectangle){0};
             if (send_packet(input, TI_CONTEXT_READY, 0))
             {
@@ -279,7 +289,7 @@ void gui_text_input_sync(struct gui_text_input* input)
 {
 #if TI_ENABLED
     gui_widget* widget = target(input);
-    if (input->tag.field && !same(input))
+    if (input->widget && !same(input))
     {
         retire(input);
     }

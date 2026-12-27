@@ -73,7 +73,11 @@ A rejected write leaves the spelling visible and reports the error.
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and
 positive PID, and pass the opposite PID to `FIELD_CHECK` on their own
-window connection. The program obtains a fresh 64-bit field from
+window connection. After accept and credential checks the engine sends
+one ASCII `R` on this stream. This byte carries no identity or text.
+While waiting for it the program types directly, even if a stopped
+engine still has a listening socket. After readiness the program
+obtains a fresh 64-bit field from
 `FIELD_BEGIN`. Check the live pair before sending context, acting on
 requests or accepting proposals. Update the content-relative caret with
 `FIELD_UPDATE` after activation and on geometry changes. A failed BEGIN

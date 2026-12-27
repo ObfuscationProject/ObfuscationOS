@@ -187,7 +187,7 @@ static int serve(struct ime_service* service, int listener, const char* path)
             return 1;
         }
         short events = fds[STREAMS + 1].revents;
-        if ((events & (POLLHUP | POLLERR | POLLNVAL)) || ((events & POLLIN) && !drain(service)))
+        if ((events & (POLLHUP | POLLERR | POLLNVAL)) || !drain(service))
         {
             break;
         }
@@ -228,7 +228,7 @@ static int serve(struct ime_service* service, int listener, const char* path)
                 }
                 continue;
             }
-            if (vacant >= 0 && ti_peer(fd, &streams[vacant].peer))
+            if (vacant >= 0 && ti_peer(fd, &streams[vacant].peer) && ti_send(fd, "R", 1))
             {
                 admitted[vacant] = now;
                 fds[vacant].fd = fd;
