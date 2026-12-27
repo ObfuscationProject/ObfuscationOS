@@ -287,6 +287,10 @@ class ReadTests(unittest.TestCase):
                        "lib/gui/secret.c", "lib/gui/names.c", "lib/gui/fileio.c", "lib/gui/icons.c",
                        "lib/gui/utf8.c", "lib/gui/preedit.c", "-Wl,--wrap=realloc")
 
+    def test_stalled_child(self):
+        self.run_model("tests/desktop/reap_tests.c", "apps/gui/desktop/programs.c",
+                       "-Wl,--wrap=kill", "-Wl,--wrap=waitpid")
+
     def test_overlapping_writers(self):
         self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync", "-Wl,--wrap=write",
                        "-Wl,--wrap=fstatat", "-Wl,--wrap=fchown")

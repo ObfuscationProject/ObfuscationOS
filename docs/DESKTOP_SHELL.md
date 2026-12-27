@@ -102,7 +102,13 @@ frames presented after a session switch.
 - **Programs** start in the home directory with the session's environment
   and a clean descriptor table and signal state. The leader reaps every
   child, its orphans too. On SIGTERM it sends SIGTERM to its programs, waits
-  two seconds, sends SIGKILL, and exits with 0. After a granted log out,
+  two seconds, sends SIGKILL, reaps without waiting and exits with 0.
+  Sessiond still needs a bounded recovery path for an unkillable child.
+  Stop repeating kill cycles at the deadline, report the failure to the
+  greeter and power controller and keep tracking survivors asynchronously.
+  Keep session resources and filesystem ownership isolated until the last
+  holder exits or an administrator recovers the system. Block conflicting
+  logins and unsafe unmounts during recovery. After a granted log out,
   restart or shut down the compositor closes the session before that signal
   comes: the lost connection then ends the leader the same way. The input method's engine
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
