@@ -287,9 +287,9 @@ static int musl_heap_tests(void)
     return 0;
 }
 
+#include <signal.h>
 #include <sys/wait.h>
 #if defined(__riscv) && __riscv_xlen == 32
-#include <signal.h>
 
 #include <stddef.h>
 _Static_assert(sizeof(siginfo_t) == 128, "RV32 siginfo size");
@@ -588,6 +588,19 @@ static int descriptors_probe_main(int argc, char** argv, char** envp)
     return 0;
 }
 
+static int broken_pipe_errno(int fd)
+{
+    struct sigaction ignore = {.sa_handler = SIG_IGN}, previous;
+    REQUIRE(sigemptyset(&ignore.sa_mask) == 0 && sigaction(SIGPIPE, &ignore, &previous) == 0, 204);
+    errno = 0;
+    int broken = write(fd, "x", 1) == -1 && errno == EPIPE;
+    int empty = write(fd, "", 0) == 0;
+    REQUIRE(sigaction(SIGPIPE, &previous, 0) == 0, 206);
+    REQUIRE(broken, 205);
+    REQUIRE(empty, 206);
+    return 0;
+}
+
 static int pipes_probe_main(int argc, char** argv, char** envp)
 {
     if (argc == 2 && !strcmp(argv[1], "pipe-exec"))
@@ -645,12 +658,13 @@ static int pipes_probe_main(int argc, char** argv, char** envp)
     REQUIRE(read(fd[0], &byte, 1) == -1 && errno == EAGAIN, 201);
     REQUIRE(write(writer, "d", 1) == 1 && read(fd[0], &byte, 1) == 1 && byte == 'd', 202);
     REQUIRE(close(writer) == 0 && read(fd[0], &byte, 1) == 0 && close(fd[0]) == 0, 203);
-    // Only the current errno behavior is tested. The admitted runtime has no
-    // signal delivery and this probe does not claim POSIX SIGPIPE semantics.
     REQUIRE(pipe2(fd, O_NONBLOCK) == 0 && close(fd[0]) == 0, 204);
-    errno = 0;
-    REQUIRE(write(fd[1], "x", 1) == -1 && errno == EPIPE, 205);
-    REQUIRE(write(fd[1], "", 0) == 0 && close(fd[1]) == 0, 206);
+    result = broken_pipe_errno(fd[1]);
+    REQUIRE(close(fd[1]) == 0, 206);
+    if (result)
+    {
+        return result;
+    }
     errno = 0;
     REQUIRE(syscall(SYS_pipe2, fd, O_APPEND) == -1 && errno == EINVAL, 207);
     char* edge = mmap(0, 8192, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

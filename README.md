@@ -65,6 +65,8 @@ Pass `--kernel-sdk=DIR` to `xmake musl-bootstrap-probe` or
 `tools/build_musl_probe.py` for the bootstrap, process, paths and fds probes.
 Their build records the matching scheduler limits in the probe manifest.
 The process gate checks child counts against that build's capacity.
+The cumulative descriptor probe ignores SIGPIPE for the broken-pipe
+errno check and restores the original disposition immediately afterwards.
 
 The `distro_image` target links the OS boot, storage and driver-module
 support and distribution extension with the SDK archives. Only the separate

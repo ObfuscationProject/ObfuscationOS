@@ -12,6 +12,8 @@ class AcceptanceProbeTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             program = Path(directory) / 'check'
             subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror',
+                            # The cumulative probe deliberately passes bad pointers to libc.
+                            '-U_FORTIFY_SOURCE', '-Wno-nonnull',
                             '-fsanitize=undefined', '-fno-sanitize-recover=all',
                             '-I', str(ROOT), '-x', 'c', '-', '-o', str(program)],
                            input=source, text=True, check=True)
@@ -61,5 +63,28 @@ int main(void)
     limit = 1024 * 1024;
     attempts = 0;
     assert(!probe_fill_pipe(4, bytes));
+}
+''')
+
+    def test_broken_pipe_restores_disposition(self):
+        self.run_model(r'''
+#define main guest_main
+#define OK_SDK_MAX_PROCESSES 64
+#define OK_SDK_MAX_PROCESS_FDS 64
+#include "tests/musl/fds.c"
+#undef main
+#include <assert.h>
+
+int main(void)
+{
+    int fd[2];
+    struct sigaction action = {.sa_handler = SIG_DFL};
+    sigset_t mask;
+    assert(!sigemptyset(&mask) && !sigprocmask(SIG_SETMASK, &mask, 0));
+    assert(!sigaction(SIGPIPE, &action, 0));
+    assert(!pipe(fd) && !close(fd[0]));
+    assert(!broken_pipe_errno(fd[1]));
+    assert(!sigaction(SIGPIPE, 0, &action) && action.sa_handler == SIG_DFL);
+    assert(!close(fd[1]));
 }
 ''')

@@ -458,7 +458,7 @@ def main():
             record["runtime_frames"] = validate_runtime_frames(serial, args.arch)
         record["status"] = "awaiting-offline" if args.require_files else "pass"
         record["pipe_checks"] = "pass" if args.require_pipes else "not-requested"
-        record["pipe_signal_scope"] = "EPIPE errno only; SIGPIPE delivery not implemented" if args.require_pipes else "not-requested"
+        record["pipe_signal_scope"] = "EPIPE with SIGPIPE temporarily ignored" if args.require_pipes else "not-requested"
         record["heap_checks"] = "pass" if args.require_heap else "not-requested"
         record["file_checks"] = "pass" if args.require_files else "not-requested"
         record["file_private_checks"] = "pass" if args.require_file_private else "not-requested"
