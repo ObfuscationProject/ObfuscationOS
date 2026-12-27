@@ -18,6 +18,7 @@ IME = ROOT / "apps/gui/ime"
 COMMON = [GUI / name for name in ("textinput_protocol.c", "textinput_field.c")]
 CLIENT = [GUI / name for name in ("textinput_native.c",)]
 ENGINE = [IME / name for name in ("native_main.c", "native.c", "engine.c", "dict.c", "learn.c")]
+ENGINE.append(GUI / "textinput_popup.c")
 SUPPORT = [GUI / name for name in ("keymap.c", "edit.c", "utf8.c", "fileio.c")]
 HEADERS = [GUI / name for name in ("gui.h", "theme.h", "textinput.h", "textinput_popup.h", "textinput_protocol.h")]
 HEADERS += [IME / name for name in ("ime_native.h", "engine.h", "dict.h", "learn.h")]
@@ -36,7 +37,8 @@ def components(builder, sdk):
              "-I" + str(GUI), "-I" + str(IME), "-I" + str(sdk / "include")]
     common = builder.objects("transport", COMMON, flags)
     archive = builder.archive("libtextinput-native.a", builder.objects("client", CLIENT, flags) + common)
-    engine = builder.objects("engine", ENGINE + SUPPORT, flags)
+    # The standalone tool does not link the desktop font libraries.
+    engine = builder.objects("engine", ENGINE + SUPPORT, flags + ["-DOK_IME_HEADLESS"])
     return archive, builder.link("pinyin", engine + common, [], [])
 
 

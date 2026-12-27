@@ -709,7 +709,7 @@ static void highlight(ime_engine* engine, int to)
 }
 
 /* The page `step` further, its first candidate highlighted. */
-static void turn(ime_engine* engine, int step)
+void ime_engine_turn(ime_engine* engine, int step)
 {
     int page = engine->selected / IME_PAGE + step;
     if (page >= 0 && page * IME_PAGE < ime_engine_candidates(engine))
@@ -757,7 +757,7 @@ static int composing_key(ime_engine* engine, const gui_key* key, char* commit)
             }
             if (c == '-' || c == '=')
             {
-                turn(engine, c == '=' ? 1 : -1);
+                ime_engine_turn(engine, c == '=' ? 1 : -1);
                 return 1;
             }
             commit_best(engine, commit);
@@ -784,11 +784,11 @@ static int composing_key(ime_engine* engine, const gui_key* key, char* commit)
             return 1;
         case GUI_KEY_PAGE_UP:
         case GUI_KEY_LEFT:
-            turn(engine, -1);
+            ime_engine_turn(engine, -1);
             return 1;
         case GUI_KEY_PAGE_DOWN:
         case GUI_KEY_RIGHT:
-            turn(engine, 1);
+            ime_engine_turn(engine, 1);
             return 1;
         default:
             return 1; /* nothing else moves the caret under the composition */

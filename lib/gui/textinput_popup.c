@@ -1,7 +1,8 @@
-/* The popup and its parent must have the same window service connection. */
+/* Candidate pages belong to the engine. A window number identifies the choices. */
 #include "textinput_popup.h"
 
-#include <ok/uapi/window.h>
+#if TI_ENABLED && !defined(OK_IME_HEADLESS)
+#include <ok/uapi/input.h>
 
 #include <sys/ioctl.h>
 #include <sys/mman.h>
@@ -10,20 +11,55 @@
 
 #define EDGE OK_THEME_BORDER_WINDOW
 
+static void destroy(struct ti_page* page, int windows)
+{
+    if (page->window)
+    {
+        ioctl(windows, OK_WINDOW_IOC_DESTROY_WINDOW, (unsigned long)page->window);
+        *page = (struct ti_page){0};
+    }
+}
+
+static int busy(const struct ti_page* page)
+{
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        if (page->buffers[i])
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
 void ti_popup_close(struct ti_popup* popup, int windows)
 {
-    if (popup->window)
+    destroy(&popup->live, windows);
+    popup->redraw = popup->visible = 0;
+}
+
+void ti_popup_retire(struct ti_popup* popup, int windows)
+{
+    if (busy(&popup->live))
     {
-        ioctl(windows, OK_WINDOW_IOC_DESTROY_WINDOW, (unsigned long)popup->window);
-        popup->window = 0;
+        for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
+        {
+            if (!popup->retired[i].window)
+            {
+                popup->retired[i] = popup->live;
+                popup->live = (struct ti_page){0};
+                break;
+            }
+        }
     }
+    ti_popup_close(popup, windows);
 }
 
 static void draw(struct ti_popup* popup, gui_canvas* canvas)
 {
     gui_fill(canvas, 0, 0, canvas->width, canvas->height, OK_THEME_PAPER_HI);
     const struct ti_reply* page = &popup->page;
-    for (unsigned row = 0; row < page->rows; ++row)
+    for (unsigned row = 0; row < (unsigned)popup->rows; ++row)
     {
         int y = EDGE + (int)row * popup->step;
         int baseline = y + 3 + gui_fontset_ascent(popup->fonts);
@@ -40,53 +76,61 @@ static void draw(struct ti_popup* popup, gui_canvas* canvas)
     gui_frame(canvas, 0, 0, canvas->width, canvas->height, EDGE, OK_THEME_INK);
 }
 
-static int present(struct ti_popup* popup, int windows, pid_t peer, const struct ok_window_create* create)
+void ti_popup_draw(struct ti_popup* popup, int windows)
 {
-    struct ok_window_buffer buffer = {
-        .size = sizeof(buffer),
-        .window = create->window,
-        .width = create->width,
-        .height = create->height,
+    if (!popup->redraw || !popup->live.window)
+    {
+        return;
+    }
+    unsigned i = 0;
+    while (i < OK_WINDOW_MAX_BUFFERS && popup->live.buffers[i])
+    {
+        ++i;
+    }
+    if (i == OK_WINDOW_MAX_BUFFERS)
+    {
+        return;
+    }
+    popup->redraw = 0;
+    struct ok_window_buffer b = {
+        .size = sizeof(b),
+        .window = popup->live.window,
+        .width = (uint32_t)popup->width,
+        .height = (uint32_t)popup->height,
         .format = OK_WINDOW_FORMAT_XRGB8888
     };
-    if (ioctl(windows, OK_WINDOW_IOC_CREATE_BUFFER, &buffer) || buffer.length > SIZE_MAX || buffer.pitch % 4
-        || buffer.pitch < create->width * 4 || buffer.pitch > OK_WINDOW_MAX_EDGE * 4
-        || buffer.length < (uint64_t)buffer.pitch * create->height)
+    if (ioctl(windows, OK_WINDOW_IOC_CREATE_BUFFER, &b))
     {
-        return 0;
+        return;
     }
-    void* pixels = mmap(NULL, (size_t)buffer.length, PROT_READ | PROT_WRITE, MAP_SHARED, windows, (off_t)buffer.offset);
-    if (pixels == MAP_FAILED)
+    if (b.length <= SIZE_MAX && !(b.pitch % 4) && b.pitch >= b.width * 4 && b.pitch <= OK_WINDOW_MAX_EDGE * 4
+        && b.length >= (uint64_t)b.pitch * b.height)
     {
-        return 0;
+        void* pixels = mmap(NULL, (size_t)b.length, PROT_READ | PROT_WRITE, MAP_SHARED, windows, (off_t)b.offset);
+        if (pixels != MAP_FAILED)
+        {
+            gui_canvas canvas;
+            gui_canvas_init(&canvas, pixels, popup->width, popup->height, (int)(b.pitch / 4));
+            draw(popup, &canvas);
+            munmap(pixels, (size_t)b.length);
+            struct ok_window_present present =
+                {.size = sizeof(present), .window = b.window, .buffer = b.buffer, .serial = popup->serial};
+            if (!ioctl(windows, OK_WINDOW_IOC_PRESENT, &present))
+            {
+                popup->live.buffers[i] = b.buffer;
+                popup->visible = 1;
+                return;
+            }
+        }
     }
-    gui_canvas canvas;
-    gui_canvas_init(&canvas, pixels, (int)create->width, (int)create->height, (int)(buffer.pitch / 4));
-    draw(popup, &canvas);
-    munmap(pixels, (size_t)buffer.length);
-    struct ok_window_present picture = {.size = sizeof(picture), .window = create->window, .buffer = buffer.buffer};
-    return ti_current(windows, create->parent, popup->page.tag.field, peer)
-           && !ioctl(windows, OK_WINDOW_IOC_PRESENT, &picture);
+    ioctl(windows, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)b.buffer);
 }
 
-static int clamp(int64_t value, int limit)
+void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply)
 {
-    return value < 0 || limit < 0 ? 0 : value > limit ? limit : (int)value;
-}
-
-void ti_popup_show(
-    struct ti_popup* popup,
-    int windows,
-    pid_t peer,
-    int width,
-    int height,
-    const gui_text_state* caret,
-    const struct ti_reply* reply
-)
-{
-    if (!reply->rows || width <= 0 || height <= 0)
+    ti_popup_close(popup, windows);
+    if (!reply->rows)
     {
-        ti_popup_close(popup, windows);
         return;
     }
     if (!popup->fonts)
@@ -98,49 +142,108 @@ void ti_popup_show(
         }
         popup->step = gui_fontset_line_height(popup->fonts) + 6;
     }
-    int wide = popup->width;
-    if (reply != &popup->page)
+    int wide = 128;
+    for (unsigned i = 0; i < reply->rows; ++i)
     {
-        wide = 128;
-        for (unsigned i = 0; i < reply->rows; ++i)
+        const char* word = reply->candidates[i];
+        int size = gui_text_width(popup->fonts, word, strlen(word)) + 42;
+        if (size > wide)
         {
-            const char* word = reply->candidates[i];
-            int size = gui_text_width(popup->fonts, word, strlen(word)) + 42;
-            if (size > wide)
-            {
-                wide = size > 560 ? 560 : size;
-            }
+            wide = size > 560 ? 560 : size;
         }
     }
-    int high = (int)reply->rows * popup->step + 2 * EDGE;
-    int x = clamp(caret->x, width - wide);
-    int64_t below = (int64_t)caret->y + caret->height;
-    int y = clamp(below > height - high && caret->y >= high ? (int64_t)caret->y - high : below, height - high);
-    if (popup->window && reply == &popup->page && x == popup->x && y == popup->y)
-    {
-        return;
-    }
-    /* A new window number keeps an old click from selecting a different row. */
-    ti_popup_close(popup, windows);
-    popup->page = *reply;
-    popup->x = x;
-    popup->y = y;
-    popup->width = wide;
     struct ok_window_create create = {
         .size = sizeof(create),
-        .kind = OK_WINDOW_KIND_POPUP,
-        .parent = reply->tag.window,
+        .kind = OK_WINDOW_KIND_CANDIDATE,
+        .field = reply->tag.field,
         .width = (uint32_t)wide,
-        .height = (uint32_t)high,
-        .x = x,
-        .y = y
+        .height = reply->rows * (uint32_t)popup->step + 2 * EDGE
     };
     if (!ioctl(windows, OK_WINDOW_IOC_CREATE_WINDOW, &create))
     {
-        popup->window = create.window;
-        if (!present(popup, windows, peer, &create))
+        popup->live.window = create.window;
+        popup->page = *reply;
+    }
+}
+
+static void release(struct ti_page* page, int windows, uint32_t buffer)
+{
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        if (buffer && page->buffers[i] == buffer)
         {
-            ti_popup_close(popup, windows);
+            ioctl(windows, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)buffer);
+            page->buffers[i] = 0;
         }
     }
 }
+
+int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
+{
+    if (!e->window)
+    {
+        return 0;
+    }
+    if (e->type == OK_WINDOW_EVENT_BUFFER_RELEASED)
+    {
+        if (e->window == p->live.window)
+        {
+            release(&p->live, windows, e->values[0]);
+        }
+        for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
+        {
+            struct ti_page* page = &p->retired[i];
+            if (page->window == e->window)
+            {
+                release(page, windows, e->values[0]);
+                if (!busy(page))
+                {
+                    destroy(page, windows);
+                }
+            }
+        }
+        return 0;
+    }
+    if (e->window != p->live.window)
+    {
+        return 0;
+    }
+    const int32_t* v = e->values;
+    if (e->type == OK_WINDOW_EVENT_DISMISSED)
+    {
+        ti_popup_retire(p, windows);
+    }
+    else if (e->type == OK_WINDOW_EVENT_CONFIGURE)
+    {
+        p->visible = p->redraw = 0;
+        if (v[0] > 0 && v[1] > 0 && v[0] <= (int)OK_WINDOW_MAX_EDGE && v[1] <= (int)OK_WINDOW_MAX_EDGE)
+        {
+            p->width = v[0];
+            p->height = v[1];
+            p->serial = e->serial;
+            p->rows = (v[1] - 2 * EDGE) / p->step;
+            if (p->rows > (int)p->page.rows)
+            {
+                p->rows = (int)p->page.rows;
+            }
+            p->redraw = 1;
+        }
+    }
+    else if (
+        p->visible && e->type == OK_WINDOW_EVENT_BUTTON && v[0] == OK_INPUT_BTN_LEFT && v[1] && v[2] >= EDGE
+        && v[2] < p->width - EDGE && v[3] >= EDGE && v[3] < p->height - EDGE
+    )
+    {
+        int row = (v[3] - EDGE) / p->step;
+        if (row < p->rows)
+        {
+            return row + 1;
+        }
+    }
+    else if (p->visible && e->type == OK_WINDOW_EVENT_WHEEL && v[0])
+    {
+        return v[0] > 0 ? -1 : -2;
+    }
+    return 0;
+}
+#endif

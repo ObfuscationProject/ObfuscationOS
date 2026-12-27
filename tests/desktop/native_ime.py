@@ -97,6 +97,9 @@ def main():
                 return
         engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]
         engine += ["lib/gui/keymap.c", "lib/gui/edit.c", *protocol]
+        run(build("candidate", ["tests/desktop/native_ime_candidate.c", "lib/gui/textinput_popup.c",
+                                "lib/gui/canvas.c", *engine], "-Wl,--wrap=ioctl"))
+        flags.append("-DOK_IME_HEADLESS")
         run(build("engine", ["tests/desktop/native_ime_engine.c", *engine]))
         run(build("session", ["tests/desktop/native_ime_session.c", "lib/gui/fileio.c", *engine],
                   "-Wl,--wrap=accept4,--wrap=ti_peer"))

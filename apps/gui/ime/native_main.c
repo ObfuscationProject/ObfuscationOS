@@ -191,6 +191,9 @@ static int serve(struct ime_service* service, int listener, const char* path)
         {
             break;
         }
+#ifndef OK_IME_HEADLESS
+        ti_popup_draw(&service->popup, service->windows);
+#endif
         now = ti_now();
         int vacant = -1;
         for (int i = 0; i < STREAMS; ++i)
@@ -293,6 +296,10 @@ int main(int argc, char** argv)
     {
         close(listener);
     }
+#if TI_ENABLED && !defined(OK_IME_HEADLESS)
+    ti_popup_close(&service.popup, service.windows);
+    gui_fontset_close(service.popup.fonts);
+#endif
     close(service.windows);
     collect_writer(&service, 1);
     save_words(path, &service.engine);

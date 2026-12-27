@@ -1,11 +1,13 @@
 #ifndef OK_IME_NATIVE_H
 #define OK_IME_NATIVE_H
 #include "engine.h"
+#include "textinput_popup.h"
 #include "textinput_protocol.h"
 
 struct ime_stream
 {
     pid_t peer;
+    int fd;
     struct ti_tag last;
     struct ti_request request;
     size_t used;
@@ -21,6 +23,9 @@ struct ime_service
     uint32_t window;
     struct ime_stream* owner;
     ti_event key;
+#ifndef OK_IME_HEADLESS
+    struct ti_popup popup;
+#endif
     struct ti_request context;
     struct ti_reply proposal;
     int ready, waiting, claimed;

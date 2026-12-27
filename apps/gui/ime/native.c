@@ -1,15 +1,26 @@
 /* A connection has one field. Only the window service can certify it. */
 #include "ime_native.h"
 
-#include <errno.h>
-#include <sys/socket.h>
-
 #include <string.h>
 
 _Static_assert(IME_PAGE == TI_ROWS && IME_INPUT == TI_LETTERS, "pinyin limits");
 _Static_assert(IME_TEXT <= TI_CANDIDATE && IME_COMMIT <= sizeof(((struct ti_reply*)0)->commit), "pinyin strings");
 
 #if TI_ENABLED
+static void fill_page(ime_engine* engine, struct ti_reply* reply)
+{
+    reply->chinese = engine->chinese;
+    ime_engine_preedit(engine, reply->preedit, sizeof(reply->preedit));
+    int first = engine->selected / IME_PAGE * IME_PAGE;
+    int count = ime_engine_candidates(engine) - first;
+    reply->selected = (uint32_t)(engine->selected - first);
+    reply->rows = (uint32_t)(count > IME_PAGE ? IME_PAGE : count);
+    for (unsigned i = 0; i < reply->rows; ++i)
+    {
+        ime_engine_candidate(engine, first + (int)i, reply->candidates[i]);
+    }
+}
+
 void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, struct ti_reply* reply)
 {
     memset(reply, 0, sizeof(*reply));
@@ -55,20 +66,14 @@ void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, str
     {
         reply->taken = ime_engine_key(engine, &key, reply->commit);
     }
-    reply->chinese = engine->chinese;
-    ime_engine_preedit(engine, reply->preedit, sizeof(reply->preedit));
-    int first = engine->selected / IME_PAGE * IME_PAGE;
-    int count = ime_engine_candidates(engine) - first;
-    reply->selected = (uint32_t)(engine->selected - first);
-    reply->rows = (uint32_t)(count > IME_PAGE ? IME_PAGE : count);
-    for (unsigned i = 0; i < reply->rows; ++i)
-    {
-        ime_engine_candidate(engine, first + (int)i, reply->candidates[i]);
-    }
+    fill_page(engine, reply);
 }
 
 static void reset(struct ime_service* service)
 {
+#ifndef OK_IME_HEADLESS
+    ti_popup_retire(&service->popup, service->windows);
+#endif
     ime_engine_reset(&service->engine);
     service->engine.quote_open = service->engine.double_quote_open = 0;
     service->owner = NULL;
@@ -89,6 +94,33 @@ int ime_event(struct ime_service* s, const ti_event* e)
     {
         return 0;
     }
+#ifndef OK_IME_HEADLESS
+    int choice = ti_popup_event(&s->popup, s->windows, e);
+    if (choice && s->owner && s->ready && !s->key.serial && s->popup.page.tag.field == s->active
+        && authorized(s, s->owner))
+    {
+        struct ti_reply* r = &s->proposal;
+        *r = (struct ti_reply){.tag = s->context.tag, .taken = 1};
+        r->tag.kind = TI_POINTER;
+        r->tag.serial = e->serial;
+        r->tag.size = sizeof(*r);
+        if (choice > 0)
+        {
+            int first = s->engine.selected / IME_PAGE * IME_PAGE;
+            ime_engine_choose(&s->engine, first + choice - 1, r->commit);
+        }
+        else
+        {
+            ime_engine_turn(&s->engine, choice == -1 ? -1 : 1);
+        }
+        fill_page(&s->engine, r);
+        s->ready = 0;
+        if (!authorized(s, s->owner) || !ti_send(s->owner->fd, r, sizeof(*r)))
+        {
+            ime_drop(s, s->owner);
+        }
+    }
+#endif
     if (e->type == OK_WINDOW_EVENT_SYNC_LOST)
     {
         reset(s);
@@ -124,6 +156,9 @@ void ime_drop(struct ime_service* s, struct ime_stream* stream)
 {
     if (s->owner == stream)
     {
+#ifndef OK_IME_HEADLESS
+        ti_popup_close(&s->popup, s->windows);
+#endif
         uint32_t serial = s->key.serial;
         reset(s);
         s->claimed = 1;
@@ -182,6 +217,7 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
         {
             return 0;
         }
+        stream->fd = fd;
         s->owner = stream;
         s->claimed = 1;
     }
@@ -210,6 +246,10 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
     {
         return 0;
     }
+#ifndef OK_IME_HEADLESS
+    /* Fresh context follows application of the previous decision. */
+    ti_popup_show(&s->popup, s->windows, &s->proposal);
+#endif
     s->context = *r;
     s->ready = 1;
     return 1;

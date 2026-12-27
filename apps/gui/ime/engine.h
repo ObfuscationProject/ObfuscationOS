@@ -62,6 +62,7 @@ void ime_engine_toggle(ime_engine* engine, char commit[IME_COMMIT]);
 void ime_engine_reset(ime_engine* engine);
 /* Commits candidate `index` of the list (a click), or continues with the rest. */
 void ime_engine_choose(ime_engine* engine, int index, char commit[IME_COMMIT]);
+void ime_engine_turn(ime_engine* engine, int step);
 
 int ime_engine_composing(const ime_engine* engine);
 /* The words chosen so far, then the rest of the letters cut into syllables. */
