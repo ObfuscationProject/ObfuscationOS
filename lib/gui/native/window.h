@@ -2,6 +2,7 @@
 #ifndef OK_GUI_NATIVE_WINDOW_H
 #define OK_GUI_NATIVE_WINDOW_H
 
+#include "clipboard.h"
 #include "native.h"
 #include "textinput.h"
 
@@ -44,7 +45,7 @@ struct gui_window
     struct gui_text_input* input;
     int x, y, clicks, click_x, click_y;
     uint32_t click_time, click_button, buttons;
-    int paste_pending, paste_error;
+    struct gui_paste paste;
 
     int interval;
     uint64_t deadline;

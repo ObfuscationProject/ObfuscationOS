@@ -28,9 +28,9 @@ static void focus(gui_window* window, int focused, uint32_t mods)
     window->mods = focused ? mods : 0;
     window->press = 0;
     gui_repeat_stop(&window->repeat);
-    if (window->paste_pending)
+    if (window->paste.pending)
     {
-        window->paste_error = EPERM;
+        window->paste.error = EPERM;
     }
     cancel_buttons(window);
     if (changed && window->handlers.focus && !window->quit)

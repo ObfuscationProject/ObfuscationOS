@@ -99,8 +99,10 @@ The protocol has no acknowledgement of ownership. Each window has one
 outstanding paste. A new request replaces an unanswered one, including
 an undelivered error, and only the latest requester gets the result.
 
-On Wayland the window polls non-blocking transfer descriptors and stops
-a transfer after 5 seconds without progress. The last copy goes with
+On both backends a paste finishes at its original field before later
+input or Close can run. Wayland keeps polling the display and transfer
+descriptors while later input stays queued. The receive deadline is five
+seconds from the request, including a slow trickle of bytes. The last copy goes with
 its program. The native service keeps its own copy.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document

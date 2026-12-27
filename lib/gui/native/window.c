@@ -125,11 +125,11 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
     {
         dismiss_pending(root, event->serial);
     }
-    if (root->paste_pending
+    if (root->paste.pending
         && (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON
             || event->type == OK_WINDOW_EVENT_WHEEL))
     {
-        native_paste(root);
+        gui_paste_before_input(root, &root->paste, native_paste);
         if (root->quit || root->lost)
         {
             return 0;
@@ -611,7 +611,7 @@ static int timeout(gui_window* window)
             return 0;
         }
     }
-    if (window->paste_pending || window->close_pending)
+    if (window->paste.pending || window->close_pending)
     {
         return 0;
     }
@@ -745,18 +745,19 @@ static int run(gui_window* window)
                  target = target == window ? window->popups : target->sibling)
             {
                 gui_repeat_sync(&target->repeat, target->handlers.widgets);
-                if (!target->closing && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
+                if (!target->closing && !window->paste.pending
+                    && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
                 {
                     native_key(target, &key);
                     gui_wipe(&key, sizeof(key));
                 }
             }
-            if (!window->quit && window->paste_pending)
+            if (!window->quit && window->paste.pending)
             {
                 native_paste(window);
             }
             /* CLOSE can overtake an entire queue of older edits. */
-            if (window->close_pending && !window->lost && !window->quit && !window->paste_pending)
+            if (window->close_pending && !window->lost && !window->quit && !window->paste.pending)
             {
                 window->close_pending = 0;
                 if (window->handlers.close)
@@ -805,9 +806,9 @@ int gui_window_run(gui_window* window)
         window->lost = 1;
         struct ok_window_event lost = {.size = sizeof(lost), .type = OK_WINDOW_EVENT_SYNC_LOST};
         dispatch(window, &lost);
-        if (window->paste_pending)
+        if (window->paste.pending)
         {
-            window->paste_error = error;
+            window->paste.error = error;
             native_paste(window);
         }
         errno = error;

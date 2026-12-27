@@ -1073,6 +1073,7 @@ def main() -> int:
                  str(tools["share"] / "applications"), str(scratch)], log)
             programs += repaint_programs.SHELL
         else:
+            run([str(tools["bin"] / "wayland_input_tests")], log)
             run([str(tools["bin"] / "ime_save_tests")], log)
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)

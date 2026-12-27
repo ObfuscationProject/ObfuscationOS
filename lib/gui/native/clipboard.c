@@ -38,14 +38,13 @@ int gui_window_copy(gui_window* window, const char* text, size_t length)
 
 void gui_window_paste(gui_window* window)
 {
-    window->paste_pending = 1;
-    window->paste_error = window->focused ? 0 : EPERM;
+    gui_paste_begin(&window->paste, window->handlers.widgets, window->focused ? 0 : EPERM);
 }
 
 void native_paste(gui_window* window)
 {
-    int error = window->paste_error;
-    window->paste_pending = 0;
+    int error = gui_paste_error(&window->paste, window->handlers.widgets);
+    window->paste.pending = 0;
     char* data = NULL;
     struct ok_window_clipboard item = {.size = sizeof(item), .length = GUI_PASTE_LIMIT};
     if (!error)

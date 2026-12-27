@@ -933,7 +933,7 @@ int gui_chrome_hit(int width, int x, int y);
 
 /* The clipboard (clipboard.c). Native pastes use a bounded GET in the loop.
  * Wayland transfers run on non-blocking descriptors with a deadline of
- * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
+ * GUI_CLIPBOARD_TIMEOUT_MS from the paste request. */
 #define GUI_PASTE_LIMIT (1u << 20)
 #define GUI_CLIPBOARD_TIMEOUT_MS 5000
     /* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1
