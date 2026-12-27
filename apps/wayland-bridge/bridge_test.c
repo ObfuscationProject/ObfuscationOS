@@ -822,6 +822,28 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 0, 2, 2);
     exchange();
     assert(buttons == before + 1 && !peer->server.seat.buttons_down);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 1, 2, 2);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 86, 273, 0, -1, 2);
+    assert(peer->server.seat.buttons_down == 1 && peer->press == 87);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 0, -1, 2);
+    exchange();
+    assert(buttons == before + 2 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+    event(OK_WINDOW_EVENT_BUTTON, 1, 88, 272, 1, 2, 2);
+    bridge_event(
+        peer,
+        &(struct ok_window_event){
+            .size = sizeof(struct ok_window_event),
+            .type = OK_WINDOW_EVENT_BUTTON,
+            .window = 1,
+            .serial = 88,
+            .values = {272, 0, 2, 2},
+            .flags = OK_WINDOW_RELEASE_CANCELLED
+        }
+    );
+    exchange();
+    assert(buttons == before + 3 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
+#endif
     wl_pointer_release(pointer);
     wl_keyboard_release(keyboard);
     zwp_text_input_v3_destroy(input);

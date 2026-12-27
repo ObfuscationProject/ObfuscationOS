@@ -85,11 +85,17 @@ unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
 
 The kernel routes input and handles device loss. The client cancels a held
 left button on `SYNC_LOST` across the connection, loss of focus or pointer
-leave. Only a release matching the press serial changes the probe's mark.
+leave. A matching release outside the content also cancels immediately,
+since the queued edge can precede the coalesced leave. Only an inside
+release matching the press serial changes the probe's mark. The probe
+requests a minimum content size of 51 × 35 so the whole 40 × 24 mark
+fits at (10, 10) inside the border and every animation step has damage.
 An unmatched release or cancellation schedules no drawing in the probe.
 Toolkit widgets repaint a cancelled visible press without activating it.
 The service releases held codes when a device disappears. A final key
-release stops repeat. Version 1 gives the same serial and coordinates on
+release stops repeat even when marked cancelled. When the SDK defines
+`OK_WINDOW_RELEASE_CANCELLED`, a flagged button release cancels the press
+in queue order. ABI 102 gives the same serial and coordinates on
 a device-loss button release as on a physical release. With no leave,
 focus loss or sync loss, clients cannot distinguish the two.
 

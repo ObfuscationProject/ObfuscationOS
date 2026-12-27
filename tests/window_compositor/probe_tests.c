@@ -41,6 +41,14 @@ static pid_t start_program(void)
 static int request(int fd, unsigned long number, ...)
 {
     (void)fd;
+    if (number == OK_WINDOW_IOC_SET_WINDOW)
+    {
+        va_list arguments;
+        va_start(arguments, number);
+        const struct ok_window_set* set = va_arg(arguments, struct ok_window_set*);
+        assert((set->fields & OK_WINDOW_SET_LIMITS) && set->minimum_width == 51 && set->minimum_height == 35);
+        va_end(arguments);
+    }
     if (number == OK_WINDOW_IOC_CREATE_BUFFER)
     {
         va_list arguments;
@@ -127,6 +135,33 @@ static void check_client(void)
         assert(!client->left_down);
         send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 0);
         assert(!program.mark && !show());
+    }
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+    send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
+    struct ok_window_event unplug = {
+        .type = OK_WINDOW_EVENT_BUTTON,
+        .window = 7,
+        .serial = 12,
+        .values = {OK_INPUT_BTN_LEFT, 0, 10, 10},
+        .flags = OK_WINDOW_RELEASE_CANCELLED
+    };
+    handle(&unplug);
+    assert(!client->left_down && !program.mark && !show());
+#endif
+    // BUTTON is queued ahead of the coalesced POINTER leave.
+    const int edges[][2] = {{-1, 0}, {0, -1}, {80, 59}, {79, 60}};
+    for (unsigned i = 0; i < sizeof(edges) / sizeof(*edges); ++i)
+    {
+        send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
+        struct ok_window_event outside = {
+            .type = OK_WINDOW_EVENT_BUTTON,
+            .window = 7,
+            .serial = 12,
+            .values = {OK_INPUT_BTN_LEFT, 0, edges[i][0], edges[i][1]}
+        };
+        handle(&outside);
+        assert(!client->left_down && !program.mark && !show());
+        send_event(OK_WINDOW_EVENT_POINTER, 0, 0);
     }
     send_event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
     struct ok_window_event stale =

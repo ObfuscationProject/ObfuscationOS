@@ -244,7 +244,10 @@ static _Noreturn void run_program(
     need(ioctl(program.fd, OK_WINDOW_IOC_CREATE_WINDOW, &record) == 0, "create-window");
     program.client.window = record.window;
     struct ok_window_set set = {.size = sizeof(set), .window = record.window};
-    set.fields = OK_WINDOW_SET_TITLE | OK_WINDOW_SET_CURSOR;
+    set.fields = OK_WINDOW_SET_TITLE | OK_WINDOW_SET_CURSOR | OK_WINDOW_SET_LIMITS;
+    /* Leave the entire animated mark inside the white border. */
+    set.minimum_width = 10 + MARK_WIDTH + 1;
+    set.minimum_height = 10 + MARK_HEIGHT + 1;
     set.cursor = OK_WINDOW_CURSOR_CROSS;
     snprintf(set.title, sizeof(set.title), "%s", title);
     need(ioctl(program.fd, OK_WINDOW_IOC_SET_WINDOW, &set) == 0, "set-window");

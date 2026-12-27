@@ -729,6 +729,9 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             model.clock += 50;
             key_event(30, 0, 33, 0); /* Last keyboard unplugged after repeat was due. */
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+            model.queue[model.tail - 1].flags = OK_WINDOW_RELEASE_CANCELLED;
+#endif
             break;
         case 5:
             CHECK(model.frames == 1 && model.presents == 2 && model.repeats == 1 && timeout == -1);
@@ -750,10 +753,16 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             button_event(1, 39);
             button_event(0, 38); /* A stale release cannot end the press. */
+            send_event(OK_WINDOW_EVENT_BUTTON, LEFT + 1, 0, -1, 12)->serial = 38;
             send_event(OK_WINDOW_EVENT_BUTTON, LEFT, 0, 25, 18)->serial = 39;
             model.serial = 40;
             button_event(1, 40);
-            send_event(OK_WINDOW_EVENT_POINTER, -3, 12, 0, 0);
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+            button_event(0, 40);
+            model.queue[model.tail - 1].flags = OK_WINDOW_RELEASE_CANCELLED;
+#else
+            send_event(OK_WINDOW_EVENT_BUTTON, LEFT, 0, -3, 12)->serial = 40;
+#endif
             send_event(OK_WINDOW_EVENT_WHEEL, 3, 0, 10, 17);
             break;
         case 9:
@@ -761,6 +770,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
                 model.clicks == 2 && model.ups == 1 && model.motion == 1 && model.cancels == 1 && model.wheel
                 && model.copies == 2
             );
+            send_event(OK_WINDOW_EVENT_POINTER, -3, 12, 0, 0);
             button_event(0, 40);
             button_event(1, 41);
             key_event(48, 1, 42, OK_WINDOW_MODIFIER_CAPS_LOCK);

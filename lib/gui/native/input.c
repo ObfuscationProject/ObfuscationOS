@@ -11,23 +11,28 @@ static uint32_t modifiers(uint32_t mask)
            | (mask & OK_WINDOW_MODIFIER_CAPS_LOCK ? GUI_MOD_CAPS : 0);
 }
 
+static void cancel_buttons(gui_window* window)
+{
+    if (window->buttons && window->handlers.pointer_cancel)
+    {
+        window->handlers.pointer_cancel(window->user);
+    }
+    window->buttons = 0;
+    window->clicks = 0;
+}
+
 static void focus(gui_window* window, int focused, uint32_t mods)
 {
     int changed = focused != window->focused;
     window->focused = focused;
     window->mods = focused ? mods : 0;
     window->press = 0;
-    window->clicks = 0;
     gui_repeat_stop(&window->repeat);
     if (window->paste_pending)
     {
         window->paste_error = EPERM;
     }
-    if (window->buttons && window->handlers.pointer_cancel)
-    {
-        window->handlers.pointer_cancel(window->user);
-    }
-    window->buttons = 0;
+    cancel_buttons(window);
     if (changed && window->handlers.focus && !window->quit)
     {
         window->handlers.focus(window->user, focused);
@@ -83,6 +88,12 @@ static void button(gui_window* window, const struct ok_window_event* event)
     if (!pressed && !(window->buttons & bit))
     {
         return; /* The grab was cancelled. */
+    }
+    if (code != OK_INPUT_BTN_LEFT && gui_native_cancelled_release(&window->client, event))
+    {
+        window->client.left_down = 0;
+        cancel_buttons(window);
+        return;
     }
     int moved = window->x != event->values[2] || window->y != event->values[3];
     window->x = event->values[2];
@@ -176,7 +187,11 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             break;
         }
         case OK_WINDOW_EVENT_BUTTON:
-            if (value[0] != OK_INPUT_BTN_LEFT || action == GUI_NATIVE_PRESS || action == GUI_NATIVE_RELEASE)
+            if (action == GUI_NATIVE_CANCEL)
+            {
+                cancel_buttons(window);
+            }
+            else if (value[0] != OK_INPUT_BTN_LEFT || action == GUI_NATIVE_PRESS || action == GUI_NATIVE_RELEASE)
             {
                 button(window, event);
             }
@@ -186,12 +201,7 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             window->y = value[1];
             if (!value[2] && window->buttons)
             {
-                window->buttons = 0;
-                window->clicks = 0;
-                if (window->handlers.pointer_cancel)
-                {
-                    window->handlers.pointer_cancel(window->user);
-                }
+                cancel_buttons(window);
             }
             if (value[2])
             {

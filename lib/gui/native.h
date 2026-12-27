@@ -142,6 +142,23 @@ enum gui_native_action
     GUI_NATIVE_FRAME
 };
 
+static inline int gui_native_cancelled_release(const struct gui_native* client, const struct ok_window_event* event)
+{
+    if (event->values[1])
+    {
+        return 0;
+    }
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+    if (event->flags & OK_WINDOW_RELEASE_CANCELLED)
+    {
+        return 1;
+    }
+#endif
+    /* The coalesced leave can arrive after this edge. */
+    int x = event->values[2], y = event->values[3];
+    return x < 0 || y < 0 || x >= client->width || y >= client->height;
+}
+
 static inline enum gui_native_action gui_native_event(struct gui_native* client, const struct ok_window_event* event)
 {
     /* Loss concerns the whole connection, even when another window has focus. */
@@ -184,7 +201,7 @@ static inline enum gui_native_action gui_native_event(struct gui_native* client,
             if (client->left_down && event->serial == client->left_serial)
             {
                 client->left_down = 0;
-                return GUI_NATIVE_RELEASE;
+                return gui_native_cancelled_release(client, event) ? GUI_NATIVE_CANCEL : GUI_NATIVE_RELEASE;
             }
             break;
         case OK_WINDOW_EVENT_SYNC_LOST:

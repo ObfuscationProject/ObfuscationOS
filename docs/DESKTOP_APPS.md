@@ -482,7 +482,8 @@ Its popups use that connection and its poll loop.
 - The US keymap and repeat code handle direct text entry. Focus loss and
   `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate
   the press serial. Leaving the window cancels the pointer press. A matching
-  release supplies the last drag position even after coalesced motion.
+  release inside supplies the last drag position even after coalesced
+  motion. An outside release cancels even if the leave has not arrived.
   The manager alone receives `LOCKED`. The service requires a fresh press
   for copy and checks focus for paste. Only the latest unanswered paste
   gets a callback. A failed cut retains its selection. The limit is 1 MiB.
