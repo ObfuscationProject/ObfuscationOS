@@ -151,6 +151,14 @@ public:
         return ok::Status::success();
     }
 
+    // Ends decoding and bus mastering. The function can start no more DMA, and
+    // the read returns after the writes it had on their way (PCI ordering).
+    void disable()
+    {
+        config16(4, 0x400);
+        static_cast<void>(config32(4));
+    }
+
     [[nodiscard]] uptr bar(u8 index) const
     {
         return index < 6 ? bars_[index] : 0;

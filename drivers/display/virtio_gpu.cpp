@@ -378,12 +378,35 @@ private:
         return submit(&command, sizeof(command), sizeof(Header), response_ok_nodata);
     }
 
+    // The device owns both buffers until it returns chain 0.
+    bool reclaim()
+    {
+        auto& used = memory_.control.used;
+        if (vio::little(*reinterpret_cast<volatile u16*>(&used.index)) != available_)
+        {
+            return false;
+        }
+        vio::barrier();
+        if (vio::little(used.ring[used_ % queue_size].id) != 0)
+        {
+            return false;
+        }
+        ++used_;
+        transport_.acknowledge();
+        return true;
+    }
+
     // One request/response pair on the control queue, polled to completion.
     Status submit(const void* request, usize request_bytes, usize response_bytes, u32 expected)
     {
         if (request_bytes > memory_.request.size() || response_bytes > memory_.response.size())
         {
             return Status::invalid_argument("virtio-gpu command exceeds its staging buffer");
+        }
+        // A timeout or clock failure leaves the old command in flight.
+        if (used_ != available_ && !reclaim())
+        {
+            return Status::io_error("virtio-gpu command still pending");
         }
         const auto* source = static_cast<const std::byte*>(request);
         for (usize index = 0; index < request_bytes; ++index)
@@ -417,13 +440,8 @@ private:
         {
             return started.status();
         }
-        for (;;)
+        while (!reclaim())
         {
-            vio::barrier();
-            if (vio::little(*reinterpret_cast<volatile u16*>(&ring.used.index)) != used_)
-            {
-                break;
-            }
             auto now = arch::monotonic_nanoseconds();
             if (!now)
             {
@@ -434,8 +452,6 @@ private:
                 return Status::io_error("virtio-gpu command timed out");
             }
         }
-        ++used_;
-        transport_.acknowledge();
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);
         for (usize index = 0; index < sizeof(answer); ++index)

@@ -332,6 +332,8 @@ jobs:
             --scanner=build/desktop/scanner --archives="$archives" --fonts=build/desktop/fonts \
             --fonts-manifest-sha256=$(sha256sum build/desktop/fonts/manifest.json | cut -d' ' -f1) \
             --out=build/desktop/desktop
+          xmake window-compositor-build --arch=$ARCH --mode=debug --musl-build=build/desktop/musl --toolchain="$TOOLCHAIN" \
+            --kernel-sdk=kernel-sdk --archives="$archives" --fonts=build/desktop/fonts --out=build/desktop/window-compositor
           python3 -B tools/build_net_services.py --arch $ARCH --mode debug --musl-build build/desktop/musl \
             --toolchain "$TOOLCHAIN" --out build/desktop/net
           python3 -B tools/build_desktop.py host --scanner "$PWD/build/desktop/scanner" --archives "$archives" \
@@ -342,10 +344,13 @@ jobs:
           xmake f -y -m debug -a $ARCH --systoolchain_dir="$TOOLCHAIN" --kernel_sdk=kernel-sdk \
             --userland_build=build/desktop/busybox --userland_manifest_sha256=$(pin busybox) \
             --compositor_build=build/desktop/compositor --compositor_manifest_sha256=$(pin compositor) \
+            --window_compositor_build=build/desktop/window-compositor \
+            --window_compositor_manifest_sha256=$(pin window-compositor) \
             --desktop_build=build/desktop/desktop --desktop_manifest_sha256=$(pin desktop) \
             --net_services_build=build/desktop/net --net_services_manifest_sha256=$(pin net)
           xmake -y -b kernel-sdk-check
           xmake -y -b compositor-fixture-image
+          xmake -y -b window-compositor-fixture-image
           xmake -y -b rootfs-simplefs
           xmake -y -b distro_image
           xmake -y -b rootfs-ext4
@@ -357,6 +362,12 @@ jobs:
           python3 -B scripts/test_compositor.py --arch $ARCH --qemu "$TOOLCHAIN/bin/$qemu" \
             --kernel build/$ARCH/debug/fixtures/compositor/distro/kernel.bin \
             --rootfs build/$ARCH/debug/rootfs.simplefs.img --out build/desktop/gate-compositor --timeout 900
+      - name: Window compositor model and gate in QEMU
+        run: |
+          python3 -B scripts/test_window_compositor_model.py --include kernel-sdk/include --sanitize
+          python3 -B scripts/test_window_compositor.py --arch $ARCH --qemu "$QEMU" \
+            --kernel build/$ARCH/debug/fixtures/window-compositor/distro/kernel.bin \
+            --rootfs build/$ARCH/debug/rootfs.simplefs.img --out build/desktop/gate-window-compositor --timeout 900
       - name: Desktop application gate in QEMU
         # Two boots: 2 to 3 minutes locally from a memory disk, up to 11 from a busy one.
         run: |
@@ -379,5 +390,6 @@ jobs:
             build/desktop/*/manifest.json
             build/desktop/*/build.log
             build/desktop/gate-compositor
+            build/desktop/gate-window-compositor
             build/desktop/gate-desktop
             build/desktop/gate-workflow

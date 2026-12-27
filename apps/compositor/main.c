@@ -503,7 +503,7 @@ int main(int argc, char** argv)
     }
     while (!server.quit)
     {
-        if (server.lease_held && server.repaint_needed && !server.present_pending)
+        if (server.lease_held && server.repaint_needed && !server.present_pending && !server.retry_waiting)
         {
             comp_repaint(&server);
             if (server.present_pending)

@@ -405,6 +405,7 @@ void comp_seat_reset_input(struct comp_server* server)
     memset(seat->keys_down, 0, sizeof(seat->keys_down));
     memset(seat->keys_sent, 0, sizeof(seat->keys_sent));
     update_modifiers(seat);
+    memset(&seat->pressed, 0, sizeof(seat->pressed));
     seat->buttons_down = 0;
     seat->button_grab = 0;
     memset(seat->pending, 0, sizeof(seat->pending));
@@ -543,7 +544,7 @@ void comp_seat_sync_modifiers(struct comp_server* server)
     comp_seat_virtual_modifiers(server, seat->depressed, seat->latched, seat->locked, seat->group);
 }
 
-static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_t code, int32_t value)
+static void pointer_button(struct comp_server* server, unsigned device, uint32_t time_ms, uint32_t code, int32_t value)
 {
     struct comp_seat* seat = &server->seat;
     if (value == 2)
@@ -582,6 +583,8 @@ static void pointer_button(struct comp_server* server, uint32_t time_ms, uint32_
     if (state == WL_POINTER_BUTTON_STATE_PRESSED)
     {
         seat->last_button_serial = serial;
+        seat->press_device = device;
+        seat->press_code = code;
         int sx = 0, sy = 0;
         struct comp_surface* hit = comp_surface_at(server, px, py, &sx, &sy);
         struct comp_surface* root = comp_surface_root(hit);
@@ -691,8 +694,9 @@ static void pointer_wheel(struct comp_server* server, uint32_t time_ms, int32_t 
 }
 
 /* Applies a device's frame: position, relative motion, buttons, wheel. */
-static void pointer_frame(struct comp_server* server, struct comp_pointer_frame* pending, uint32_t time_ms)
+static void pointer_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
 {
+    struct comp_pointer_frame* pending = &server->seat.pending[device];
     struct comp_seat* seat = &server->seat;
     const struct comp_pointer_frame frame = *pending;
     memset(pending, 0, sizeof(*pending));
@@ -707,11 +711,57 @@ static void pointer_frame(struct comp_server* server, struct comp_pointer_frame*
     }
     for (unsigned index = 0; index < frame.buttons; ++index)
     {
-        pointer_button(server, time_ms, frame.button[index].code, frame.button[index].value);
+        if (comp_pressed_change(&seat->pressed, device, frame.button[index].code, frame.button[index].value))
+        {
+            pointer_button(server, device, time_ms, frame.button[index].code, frame.button[index].value);
+        }
     }
     if (frame.wheel)
     {
         pointer_wheel(server, time_ms, frame.wheel);
+    }
+}
+
+static int keyboard_code(uint32_t code)
+{
+    return code < COMP_BTN_MISC || code >= 0x160u;
+}
+
+static void release_code(void* data, uint32_t code)
+{
+    struct comp_server* server = data;
+    if (keyboard_code(code))
+    {
+        comp_seat_key(server, comp_now_ms(), code, 0);
+        return;
+    }
+    /* A release would be a click. The press ends as when the pointer is taken
+     * away: a leave, by which clients cancel it. */
+    if (server->seat.buttons_down)
+    {
+        --server->seat.buttons_down;
+    }
+    server->seat.last_button_serial = 0;
+    comp_seat_release_pointer(server);
+}
+
+void comp_seat_input_lost(struct comp_server* server, unsigned device)
+{
+    comp_log("OK_COMPOSITOR input=loss device=%s\n", server->device_names[device]);
+    struct comp_seat* seat = &server->seat;
+    const uint32_t held = seat->buttons_down;
+    /* Another device can hold the same button: the seat then sees no change,
+     * but what this device's press started must not go on, or start late. */
+    const int started = seat->grab != COMP_GRAB_NONE && comp_pressed_by(&seat->pressed, device, seat->grab_code)
+                        && seat->grab_device == device;
+    if (seat->press_device == device && comp_pressed_by(&seat->pressed, device, seat->press_code))
+    {
+        seat->last_button_serial = 0;
+    }
+    comp_input_lost(&seat->pressed, &seat->pending[device], device, release_code, server);
+    if (started || seat->buttons_down != held)
+    {
+        comp_window_grab_end(server, comp_now_ms()); /* also finds what is under the pointer */
     }
 }
 
@@ -734,13 +784,20 @@ void comp_seat_input(
         server->last_input_ms = comp_now_ms();
     }
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
-    if (type == COMP_EV_KEY)
+    if (type == COMP_EV_KEY && keyboard_code(code))
     {
-        if (code < COMP_BTN_MISC || code >= 0x160u)
+        if (comp_pressed_change(&server->seat.pressed, device, code, value))
         {
             comp_seat_key(server, time_ms, code, value);
-            return;
         }
+        return;
+    }
+    if (!comp_frame_accept(pending, type, code))
+    {
+        return;
+    }
+    if (type == COMP_EV_KEY)
+    {
         /* A digitizer's contact is the primary button; its tool codes (pen,
          * finger) say what is near and press nothing. */
         if (code == COMP_BTN_TOUCH)
@@ -753,7 +810,7 @@ void comp_seat_input(
         }
         if (!comp_frame_button(pending, code, value))
         {
-            pointer_frame(server, pending, time_ms);
+            pointer_frame(server, device, time_ms);
             comp_frame_button(pending, code, value);
         }
     }
@@ -784,7 +841,7 @@ void comp_seat_input(
     }
     else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
     {
-        pointer_frame(server, pending, time_ms);
+        pointer_frame(server, device, time_ms);
     }
 }
 

@@ -8,9 +8,9 @@
  *     with poll; waits for the next vblank and finds nothing pending.
  *  3. A forked child, which does not hold the lease, must be refused the
  *     lease, presenting, the parent's buffer, and see POLLERR.
- *  4. Input: a blocking read on the first device until a key arrives, then
- *     poll over every device until each keyboard delivered a key press and
- *     each pointing device a motion (or --input-wait-ms passes).
+ *  4. Poll for a press on each keyboard and motion on each relative pointer
+ *     until --input-wait-ms. With --blocking-virtio-keyboard the guest test
+ *     first drives a blocking read on virtio-input0.
  *  5. Unless --no-revoke: presents once more and blocks reading the first
  *     display until the kernel's rescue chord revokes the lease; the read
  *     returns OK_DISPLAY_EVENT_LEASE_REVOKED and presenting is then refused.
@@ -41,6 +41,7 @@
  */
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/display_retry.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -92,7 +93,7 @@ struct display
 static int present(struct display* display, uint32_t flags, uint64_t* sequence)
 {
     struct ok_display_present request = {sizeof(request), display->buffer.handle, flags, 0, 0};
-    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
+    if (display_present(display->fd, &request) != 0)
     {
         return -1;
     }
@@ -205,9 +206,13 @@ static int switch_mode(int index, struct display* display)
     {
         return 0;
     }
-    if (ioctl(display->fd, OK_DISPLAY_IOC_SET_MODE, 1UL) != 0)
+    int delay = 25;
+    while (ioctl(display->fd, OK_DISPLAY_IOC_SET_MODE, 1UL) != 0)
     {
-        return fail("set-mode");
+        if (!display_retry(&delay))
+        {
+            return fail("set-mode");
+        }
     }
     struct ok_display_event event;
     memset(&event, 0, sizeof(event));
@@ -248,7 +253,7 @@ static int switch_mode(int index, struct display* display)
         }
     }
     struct ok_display_present request = {sizeof(request), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
-    if (ioctl(display->fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
+    if (display_present(display->fd, &request) != 0)
     {
         return fail("mode-present");
     }
@@ -348,8 +353,12 @@ static int consume(struct input* device, const struct ok_input_event* events, si
     return 0;
 }
 
-static int read_input(long wait_ms)
+static int read_input(long wait_ms, int blocking_keyboard)
 {
+    if (wait_ms < 0)
+    {
+        wait_ms = 0;
+    }
     char paths[MAX_INPUTS][24];
     for (int index = 0; index < MAX_INPUTS; ++index)
     {
@@ -358,7 +367,7 @@ static int read_input(long wait_ms)
         paths[index][17] = '\0';
     }
     struct input inputs[MAX_INPUTS];
-    int count = 0, first = -1;
+    int count = 0, keyboard = -1;
     for (int index = 0; index < MAX_INPUTS; ++index)
     {
         inputs[index].fd = open(paths[index], O_RDONLY);
@@ -373,15 +382,25 @@ static int read_input(long wait_ms)
         {
             return fail("input-info");
         }
+        /* This probe drives only keyboards and relative pointers. A tablet
+         * node may be reserved for a later hotplug. */
+        if (inputs[index].info.capabilities & (1u << OK_INPUT_TYPE_ABS))
+        {
+            close(inputs[index].fd);
+            inputs[index].fd = -1;
+            continue;
+        }
         printf(
             "OK_INPUT_CLIENT device=%s node=%s capabilities=0x%x\n",
             inputs[index].info.name,
             paths[index],
             (unsigned)inputs[index].info.capabilities
         );
-        if (first < 0)
+        if (blocking_keyboard && strcmp(inputs[index].info.name, "virtio-input0") == 0
+            && (inputs[index].info.capabilities & (1u << OK_INPUT_TYPE_KEY))
+            && !(inputs[index].info.capabilities & (1u << OK_INPUT_TYPE_REL)))
         {
-            first = index;
+            keyboard = index;
         }
         ++count;
     }
@@ -391,19 +410,19 @@ static int read_input(long wait_ms)
         return 0;
     }
     struct ok_input_event events[16];
-    /* The first device: blocking reads until it completes. */
-    while (!inputs[first].done)
+    while (keyboard >= 0 && !inputs[keyboard].done)
     {
-        ssize_t got = read(inputs[first].fd, events, sizeof(events));
+        ssize_t got = read(inputs[keyboard].fd, events, sizeof(events));
         if (got < 0)
         {
             return fail("input-blocking-read");
         }
-        consume(&inputs[first], events, (size_t)got / sizeof(events[0]), 1);
+        consume(&inputs[keyboard], events, (size_t)got / sizeof(events[0]), 1);
     }
-    int remaining = count - 1;
+    int remaining = count - (keyboard >= 0);
     struct timespec start, now;
     clock_gettime(CLOCK_MONOTONIC, &start);
+    long left = wait_ms;
     while (remaining)
     {
         struct pollfd watch[MAX_INPUTS];
@@ -416,7 +435,7 @@ static int read_input(long wait_ms)
                 map[watched++] = index;
             }
         }
-        int ready = poll(watch, (nfds_t)watched, 200);
+        int ready = poll(watch, (nfds_t)watched, left < 200 ? (int)left : 200);
         if (ready < 0)
         {
             return fail("input-poll");
@@ -435,7 +454,8 @@ static int read_input(long wait_ms)
             remaining -= consume(&inputs[map[at]], events, (size_t)got / sizeof(events[0]), 0);
         }
         clock_gettime(CLOCK_MONOTONIC, &now);
-        if (remaining && (now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000 >= wait_ms)
+        left = wait_ms - ((now.tv_sec - start.tv_sec) * 1000 + (now.tv_nsec - start.tv_nsec) / 1000000);
+        if (remaining && left <= 0)
         {
             for (int index = 0; index < MAX_INPUTS; ++index)
             {
@@ -648,7 +668,7 @@ static int await_revocation(int seat, struct display* display)
 int main(int argc, char** argv)
 {
     long wait_ms = 15000, busy_us = 0;
-    int revoke = 1, burst = 0, read_events = 16;
+    int revoke = 1, burst = 0, read_events = 16, blocking_keyboard = 0;
     for (int index = 1; index < argc; ++index)
     {
         if (strncmp(argv[index], "--input-burst=", 14) == 0)
@@ -666,6 +686,10 @@ int main(int argc, char** argv)
         if (strncmp(argv[index], "--input-read-events=", 20) == 0)
         {
             read_events = atoi(argv[index] + 20);
+        }
+        if (strcmp(argv[index], "--blocking-virtio-keyboard") == 0)
+        {
+            blocking_keyboard = 1;
         }
         if (strcmp(argv[index], "--no-revoke") == 0)
         {
@@ -737,7 +761,7 @@ int main(int argc, char** argv)
         ++shown;
     }
     printf("OK_SEAT_CLIENT displays=%d\n", shown);
-    if (read_input(wait_ms) != 0)
+    if (read_input(wait_ms, blocking_keyboard) != 0)
     {
         return 1;
     }

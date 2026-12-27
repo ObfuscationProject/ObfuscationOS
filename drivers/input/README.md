@@ -5,13 +5,28 @@ kernel's input UAPI (`ok/uapi/input.h`, `/dev/input/eventN`, read by the seat
 lease holder). Each implements the kernel's `ok::display::InputDevice`
 (`ok/display/device.hpp`) and publishes it with `ModuleDeviceClass::input` and
 `ok.input.device.v1`; the kernel drains it into a bounded per-device queue
-(64 events, drops counted) when seat0 reads it.
+(512 events, drops counted) during seat service and reads.
+
+A zero poll confirms an empty backlog and ends the discard of input from
+before the lease. Virtio checks the used ring even with an interrupt pending.
+The PS/2 controller looks past batches of bytes for the other port. A USB
+disconnect drops the device's undelivered records and reports the loss to the
+seat, which releases only that device's keys and buttons; the loss marker and
+the releases of its held codes follow
+([DRIVER_MODULES.md](../../docs/DRIVER_MODULES.md), USB input hotplug).
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |
 | `virtio-input` | `virtio_input.cpp` | up to four unclaimed Virtio input devices, absolute axes included (`virtio-tablet`) | all ten |
 | `ps2` | `ps2.cpp` | i8042 keyboard (set 1 to evdev codes) and mouse | i386, x86_64 (lent by the kernel during a lease), mips, mips64 (Malta) |
 | `usb-hid` | `../usb/usb_hid.cpp` | USB boot keyboard and mouse, and a tablet (absolute X and Y from its report descriptor), through the `xhci` host module | i386, x86_64, loongarch64, mips, mips64, ppc |
+
+On xHCI, HID reserves persistent input nodes within the remaining seat
+capacity, even for initially absent devices. While a lease is held, polling
+detects root-port replacement and releases held keys and buttons. An open
+node can receive another device of the same kind. The current SDK cannot
+detach a seat node. See [USB input hotplug](../../docs/DRIVER_MODULES.md#usb-input-hotplug)
+for the limits and required kernel interface.
 
 Rules: the kernel rescue console keeps a kernel-side keyboard path so
 diagnostics work without user space: the PC's i8042 (lent to `ps2` only while

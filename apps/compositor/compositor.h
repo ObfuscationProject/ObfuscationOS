@@ -291,9 +291,12 @@ struct comp_seat
     struct comp_surface* pointer_focus;
     wl_fixed_t pointer_x, pointer_y;                     /* output coordinates */
     struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
+    struct comp_pressed pressed;
     uint32_t buttons_down;
     int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
     uint32_t last_button_serial;
+    unsigned press_device; /* whose button that was, */
+    uint32_t press_code;   /* and which: what a grab started then depends on */
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
     /* XKB: the keymap every keyboard gets, and the seat's state. */
@@ -309,6 +312,8 @@ struct comp_seat
     enum comp_grab grab;
     struct comp_surface* grab_surface;
     uint32_t grab_edges;
+    unsigned grab_device; /* the press that started it */
+    uint32_t grab_code;
     wl_fixed_t grab_pointer_x, grab_pointer_y;
     int grab_x, grab_y, grab_width, grab_height;
     /* Cursor image: a client surface (cursor role) or the built-in arrow. */
@@ -357,6 +362,7 @@ struct comp_server
     int cursor_changed;
     int repaint_needed;
     int present_pending;
+    int retry_waiting, retry_ms;
     uint32_t frame_serial;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
@@ -592,6 +598,7 @@ const char* comp_token(const char* text, char* out, size_t capacity);
 
 /* seat.c */
 int comp_seat_init(struct comp_server* server);
+void comp_seat_input_lost(struct comp_server* server, unsigned device);
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,

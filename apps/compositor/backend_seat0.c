@@ -10,6 +10,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "compositor.h"
+#include "input_dispatch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -28,6 +29,7 @@ static struct
     uint64_t pending_sequence;
     int input_fds[OK_INPUT_MAX_DEVICES];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
+    uint32_t dropped[OK_INPUT_MAX_DEVICES];
     char nodes[OK_INPUT_MAX_DEVICES][24];
     /* On the loop only while the lease is held: without it the nodes poll as
      * errors, which a level-triggered loop would spin on. */
@@ -92,26 +94,11 @@ static int input_event(int fd, uint32_t mask, void* data)
     {
         ++device;
     }
-    for (;;)
+    if (device < seat0.inputs)
     {
-        struct ok_input_event events[16];
-        ssize_t count = read(fd, events, sizeof(events));
-        if (count <= 0)
-        {
-            return 0;
-        }
-        for (size_t index = 0; index < (size_t)count / sizeof(events[0]); ++index)
-        {
-            comp_seat_input(
-                server,
-                device,
-                events[index].type,
-                events[index].code,
-                events[index].value,
-                events[index].timestamp_ns
-            );
-        }
+        dispatch_input(server, device, fd, &seat0.dropped[device]);
     }
+    return 0;
 }
 
 /* The X and Y ranges of an absolute device; an axis without one is ignored. */
@@ -279,6 +266,7 @@ int backend_acquire(struct comp_server* server)
     }
     for (unsigned index = 0; source && index < seat0.inputs; ++index)
     {
+        input_baseline(seat0.input_fds[index], &seat0.dropped[index]);
         source = wl_event_loop_add_fd(server->loop, seat0.input_fds[index], WL_EVENT_READABLE, input_event, server);
         if (source)
         {
@@ -316,10 +304,6 @@ int backend_present(struct comp_server* server)
     request.flags = OK_DISPLAY_PRESENT_EVENT;
     if (ioctl(seat0.display_fd, OK_DISPLAY_IOC_PRESENT, &request) != 0)
     {
-        if (errno == EACCES)
-        {
-            return 0; /* revoked: the event that says so is queued */
-        }
         return -1;
     }
     seat0.pending_sequence = request.sequence;

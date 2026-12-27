@@ -6,9 +6,9 @@
 // The device writes one event per posted buffer and needs a free buffer for
 // each event it reports; without one, QEMU drops the event. The harvester
 // moves every completed event into a staging ring and gives its buffer back
-// to the device at once. With an interrupt line the interrupt handler is the
-// only harvester, so the device's buffers are refilled when the events
-// arrive, not when seat0 is next serviced; without a line poll() harvests.
+// to the device at once. With an interrupt line the interrupt handler
+// refills buffers on arrival. poll() also harvests before reporting empty,
+// in case the device completed a buffer before its interrupt was served.
 // seat0 consumes the staging ring through poll(). The staging ring has one
 // producer (the harvester) and one consumer (poll), so it needs no lock.
 

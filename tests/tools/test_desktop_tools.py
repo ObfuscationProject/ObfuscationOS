@@ -153,7 +153,7 @@ class ConfigTests(unittest.TestCase):
 
     def test_cxx_shim_headers(self):
         names = sorted(p.name for p in build_desktop.CXX_SHIM.iterdir())
-        self.assertEqual(names, ["README.md", "cassert", "cerrno", "cmath", "cstdio", "cstdlib", "cstring"])
+        self.assertEqual(names, ["README.md", "cassert", "cerrno", "cmath", "cstdint", "cstdio", "cstdlib", "cstring"])
         self.assertIn("-fno-exceptions", build_desktop.HB_CXXFLAGS)
         self.assertIn("-fno-rtti", build_desktop.HB_CXXFLAGS)
         self.assertEqual(list(build_desktop.RUNTIME), ["mips64"])

@@ -22,6 +22,7 @@
  */
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/display_retry.h"
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
 
@@ -201,7 +202,7 @@ int main(int argc, char** argv)
                 report.generation = lease.generation;
                 struct ok_display_present present =
                     {sizeof(present), buffer.handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
-                int presented = ioctl(display, OK_DISPLAY_IOC_PRESENT, &present) == 0;
+                int presented = display_present(display, &present) == 0;
                 struct text_line t;
                 text_reset(&t);
                 text_add(&t, " lease=pass");

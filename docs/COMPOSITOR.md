@@ -119,6 +119,11 @@ a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next
 repaint waits for it (a 1 s timerfd watchdog recovers a lost vblank).
+If the display is still retiring from another lease, `PRESENT` returns
+`EAGAIN`. The compositor keeps damage and callbacks and retries after 25 ms,
+doubling up to 1 s. The timer delays repaint while the event loop continues
+to serve clients and the seat. Only an accepted frame advances the serial,
+records content and starts the vblank watchdog. Suspension cancels the retry.
 
 ## Compositor
 
@@ -148,6 +153,27 @@ The staged symbol files retain only `pc(pc105)`, `us(basic)`, `inet(evdev)`,
 archive also contains layouts with their own terms. See
 [`ports/xkeyboard-config/NOTICES`](../ports/xkeyboard-config/NOTICES).
 
+The seat records which devices hold each key or button. The first press
+and last release reach the merged seat. Suspension clears ownership, so a
+release from a device whose press was discarded during lease acquisition
+cannot release another keyboard's modifier or end another pointer's drag.
+The seat0 backend checks each node's `OK_INPUT_IOC_GET_INFO` dropped-record
+counter, first at every lease acquisition and then on input
+(`apps/compositor/input_dispatch.h`). A change, or a driver's
+`SYN/OS_INPUT_SYN_DROPPED` (`drivers/input/loss.h`) in the records, is a loss.
+It discards that node's partial frame and gives up its codes that have no other
+owner: a key is released, and a button's press is cancelled. The client gets
+`wl_pointer.leave` and then an enter without a button, never a release, so that
+a lost release cannot act as a click; a window drag ends where it is. A drag
+also ends when the device whose press started it is lost and another device
+holds the same button; that button's release then does nothing.
+A batch read while the counter changed is discarded, because the loss could have
+happened before or after the read, unless it holds the marker: then the
+records behind the marker are whole, if the queue is not full.
+The compositor ignores further pointer events from that node through the
+next SYN_REPORT. A surviving button could otherwise land at the position
+from an earlier frame. Keyboard events and other pointers continue normally.
+
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
 ABS_X and ABS_Y axes, read with `OK_INPUT_IOC_GET_AXIS` when the device is
@@ -155,8 +181,10 @@ opened, onto the output: value v of [min, max] is the position
 (v - min) * extent / (max - min + 1), so every pixel is reachable and
 max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
 does not tell is reported (`axis device=... state=unknown`) and its absolute
-events are ignored. Events apply per device at SYN_REPORT: position first, then
-buttons, then the wheel, whatever order the device sent them in. Clients see
+events are ignored. The USB tablet reports both coordinates with every change,
+even if the first click involves no motion. At SYN_REPORT
+the compositor applies each device's position first, then its buttons and
+finally its wheel, whatever order the device sent them in. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):
@@ -250,7 +278,8 @@ flagged `sendto`/`recvfrom` move at most a pipe's capacity per call.
   (`xmake compositor-host-test`): the compositor with the in-memory seat,
   wlprobe and wlgrow built with the host compiler from the same pinned
   sources -- scripted input, frame dumps, the feature sequence below, the
-  growing unsealed pool, a revocation -- and, given `--musl-x86_64`, the
+  growing unsealed pool with two refused presents, a revocation -- and,
+  given `--musl-x86_64`, the
   cross-built static musl x86_64 clients against it; once more with ASan,
   UBSan and LeakSanitizer (any report but pixman's known signed shift fails
   the run). The session mode runs there against a fake `sessiond`

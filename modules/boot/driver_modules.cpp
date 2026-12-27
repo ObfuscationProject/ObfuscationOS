@@ -227,8 +227,36 @@ ok::Status attach_seat_devices()
         report(module);
         report_load(status);
     }
-    // USB: bind the HID class driver to the xHCI host; it then publishes the
-    // keyboard and mouse it found. Both references are held for the boot.
+    // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
+    // the GPU wherever there is one.
+    for (const auto device : {drivers::gpu_device, drivers::ramfb_device})
+    {
+        if (auto index = ok::display::attach_module_scanout(device))
+        {
+            report("OK_SEAT_DEVICE name=");
+            report(device);
+            report(" node=/dev/display");
+            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
+            report("\n");
+        }
+    }
+    auto attach_input = [](std::string_view device)
+    {
+        if (auto index = ok::display::attach_module_input(device))
+        {
+            report("OK_SEAT_DEVICE name=");
+            report(device);
+            report(" node=/dev/input/event");
+            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
+            report("\n");
+        }
+    };
+    for (const auto device : drivers::input_devices)
+    {
+        attach_input(device);
+    }
+    // Let the class driver reserve the remaining seat slots for hotplug.
+    // Both module references are held for the boot.
     if (auto host = acquire(
             usb_host_slot,
             drivers::usb::host_module,
@@ -245,35 +273,16 @@ ok::Status attach_seat_devices()
                 drivers::usb::class_interface
             ))
         {
-            const auto status = hid.value()->bind(*host.value());
+            const auto status =
+                hid.value()->bind(*host.value(), ok::display::max_inputs - ok::display::seat().input_count());
             report("OK_USB host=xhci0 devices=");
             ok_platform_console_write_char(static_cast<char>('0' + host.value()->device_count()));
             report(status ? " hid=bound\n" : " hid=failed\n");
         }
     }
-    // Attach order numbers the nodes: virtio-gpu first, so /dev/display0 is
-    // the GPU wherever there is one.
-    for (const auto device : {drivers::gpu_device, drivers::ramfb_device})
+    for (const auto device : drivers::usb::input_devices)
     {
-        if (auto index = ok::display::attach_module_scanout(device))
-        {
-            report("OK_SEAT_DEVICE name=");
-            report(device);
-            report(" node=/dev/display");
-            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
-            report("\n");
-        }
-    }
-    for (const auto device : drivers::input_devices)
-    {
-        if (auto index = ok::display::attach_module_input(device))
-        {
-            report("OK_SEAT_DEVICE name=");
-            report(device);
-            report(" node=/dev/input/event");
-            ok_platform_console_write_char(static_cast<char>('0' + index.value()));
-            report("\n");
-        }
+        attach_input(device);
     }
     return ok::Status::success();
 }
