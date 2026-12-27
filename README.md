@@ -46,9 +46,10 @@ before building this consumer. The export must also hash the device and
 seat layouts (`ok/display/device.hpp`, `ok/display/seat.hpp`) and their
 input and display UAPI headers.
 
-Both UAPI checks pin the child event calls to `poll` 7, `wait4` 61 and
-`child_events` 1036 (version 1). Every syscall number must be a unique
-integer literal. SDK exports use decimal literals with the `ULL` suffix.
+Both UAPI checks pin `poll` 7, `fork` 57, `wait4` 61 and `child_events`
+1036 (version 1). Every syscall number must be a unique integer literal
+from 0 through 2147483647 so it fits the signed `long` of every profile.
+SDK exports use decimal literals with the `ULL` suffix.
 
 The SDK validator reads the process and descriptor limits from the hashed
 scheduler headers. Only an unconditional include selects a split, hashed

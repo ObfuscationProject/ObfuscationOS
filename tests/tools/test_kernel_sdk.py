@@ -92,7 +92,7 @@ CREDENTIALS_DEFINITIONS = (
 UAPI_HEADER = ('#ifndef OK_UAPI_SYSCALL_H\n#define OK_UAPI_SYSCALL_H\n#include <stdint.h>\n'
                '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 23\n'
                '#define OK_UAPI_VERSION_PATCH 0\n'
-               '#define OK_SYS_POLL 7ULL\n#define OK_SYS_WAIT4 61ULL\n'
+               '#define OK_SYS_FORK 57ULL\n#define OK_SYS_POLL 7ULL\n#define OK_SYS_WAIT4 61ULL\n'
                '#define OK_SYS_CHILD_EVENTS 1036ULL\n#define OK_NATIVE_CHILD_EVENTS_VERSION 1U\n' +
                ''.join('#define ' + name + ' ' + value + '\n'
                        for name, value in CREDENTIALS_DEFINITIONS + CONSOLE_INPUT_DEFINITIONS +
@@ -1396,11 +1396,23 @@ class KernelSdkTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             scheduler_limits(headers, files)
 
+    def test_syscall_width(self):
+        from kernel_sdk import validate_uapi_version
+        header = self.sdk / "include/ok/uapi/syscall.h"
+        for number in (2**31, 2**32 + 61):
+            for source in (UAPI_HEADER.replace("57ULL", f"{number}ULL"),
+                           UAPI_HEADER.replace("#endif", f"#define OK_SYS_OTHER {number}ULL\n#endif")):
+                header.write_text(source)
+                with self.subTest(number=number), self.assertRaises(ValueError):
+                    validate_uapi_version(header)
+        header.write_text(UAPI_HEADER.replace("#endif", "#define OK_SYS_OTHER 2147483647ULL\n#endif"))
+        validate_uapi_version(header)
+
     def test_child_event_contract(self):
         name = "include/ok/uapi/syscall.h"
         header = self.sdk / name
         for symbol, value in (("OK_SYS_CHILD_EVENTS", "1036ULL"), ("OK_NATIVE_CHILD_EVENTS_VERSION", "1U"),
-                              ("OK_SYS_WAIT4", "61ULL"), ("OK_SYS_POLL", "7ULL")):
+                              ("OK_SYS_FORK", "57ULL"), ("OK_SYS_WAIT4", "61ULL"), ("OK_SYS_POLL", "7ULL")):
             line = f"#define {symbol} {value}\n"
             self.assertIn(line, UAPI_HEADER)
             for replacement in ("", line * 2, "// " + line, line.replace(value, "0"),

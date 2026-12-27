@@ -18,6 +18,7 @@ EXPECTED_DEFINES = {
     "OK_SYS_STAT": 4,
     "OK_SYS_FSTAT": 5,
     "OK_SYS_LSEEK": 8,
+    "OK_SYS_FORK": 57,
     "OK_SYS_EXIT": 60,
     "OK_SYS_WAIT4": 61,
     "OK_SYS_KILL": 62,
@@ -210,7 +211,7 @@ def parse_defines(text: str) -> dict[str, int]:
                 raise SystemExit(f"unsupported UAPI value: {name}")
             continue
         defines[name] = parse_int_token(value)
-        if name.startswith("OK_SYS_") and not 0 <= defines[name] < 2**64:
+        if name.startswith("OK_SYS_") and not 0 <= defines[name] < 2**31:
             raise SystemExit(f"invalid UAPI syscall number: {name}")
     return defines
 
