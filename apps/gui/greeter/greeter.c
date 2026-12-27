@@ -52,6 +52,7 @@ static void check(gr_app* app, enum sc_request request)
 
 void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
 {
+    app->retry_users = 0;
     app->session = session;
     snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
     if (lock && session)
@@ -74,7 +75,8 @@ int gr_take(gr_app* app, gr_call* call)
     if (call->request == SC_USERS)
     {
         app->pending_users = 0;
-        app->message = GR_NOTHING; /* A retry is in flight. */
+        app->retry_users = 0;
+        app->message = GR_NOTHING;
     }
     if (call->request == SC_ENROLL_LOGIN)
     {
@@ -101,12 +103,13 @@ static void failed(gr_app* app, enum gr_message message)
 {
     if (app->running == SC_SHUTDOWN || app->running == SC_REBOOT)
     {
+        app->retry_users = app->mode == GR_STARTING;
         enter(app, app->mode, GR_POWER_FAILED);
         return;
     }
     if (app->running == SC_USERS)
     {
-        /* Shown, and asked again by the next gr_tick. */
+        app->retry_users = 1;
         app->message = GR_NO_SERVICE;
         app->mode = GR_STARTING;
         layout(app);
@@ -254,7 +257,7 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds)
         app->elapsed = busy_seconds;
         changed = 1;
     }
-    if (app->mode == GR_STARTING && app->message == GR_NO_SERVICE && app->wanted < 0)
+    if (app->mode == GR_STARTING && app->retry_users && app->wanted < 0 && !app->busy && !app->confirm)
     {
         ask(app, SC_USERS);
     }

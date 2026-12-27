@@ -285,6 +285,7 @@ static void test_greeter(const gui_font_data* fonts)
     /* No sessiond yet: said, and asked again with the clock. */
     gr_sent(&app, ECONNREFUSED);
     CHECK(app.message == GR_NO_SERVICE);
+    tap(&app, K_ESC);
     struct tm now = {.tm_hour = 21, .tm_min = 30, .tm_mday = 18, .tm_mon = 11, .tm_wday = 5};
     gr_tick(&app, &now, 0);
     CHECK(asks(&app, SC_USERS, &call));

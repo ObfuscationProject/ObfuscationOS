@@ -72,6 +72,7 @@ typedef struct gr_app
     unsigned session; /* lock: the session to open */
     char users[GR_MAX_USERS][SC_NAME];
     int user_count, user, pending_users;
+    int retry_users;
     char lock_user[SC_NAME];
     char name[64]; /* enroll: the typed name */
     gui_secret secret, again;
