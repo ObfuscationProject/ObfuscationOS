@@ -54,7 +54,8 @@ ok::Status negotiate(TestTransport&)
 namespace
 {
 u16 posted, acknowledged;
-bool stall, refuse, clock_failed;
+bool stall, refuse, clock_failed, frozen;
+unsigned stationary;
 
 void complete(u32 type)
 {
@@ -96,6 +97,11 @@ Result<u64> arch::monotonic_nanoseconds()
     if (clock_failed)
     {
         return Status::io_error("clock failed");
+    }
+    if (frozen && !vio::resetting)
+    {
+        assert(++stationary <= (1u << 20) + 1);
+        return now;
     }
     now += command_timeout_ns + 1;
     return now;
@@ -144,6 +150,7 @@ int main()
     enum class Failure
     {
         timeout,
+        stationary_clock,
         stuck,
         clock,
         publish,
@@ -151,14 +158,21 @@ int main()
         unload
     };
     for (auto scenario :
-         {Failure::timeout, Failure::stuck, Failure::clock, Failure::publish, Failure::allocation, Failure::unload})
+         {Failure::timeout,
+          Failure::stationary_clock,
+          Failure::stuck,
+          Failure::clock,
+          Failure::publish,
+          Failure::allocation,
+          Failure::unload})
     {
         auto child = fork();
         assert(child >= 0);
         if (!child)
         {
             NativeModuleContext context{};
-            stall = scenario == Failure::timeout || scenario == Failure::stuck || scenario == Failure::clock;
+            frozen = scenario == Failure::stationary_clock;
+            stall = frozen || scenario == Failure::timeout || scenario == Failure::stuck || scenario == Failure::clock;
             clock_failed = scenario == Failure::clock;
             vio::delay = scenario == Failure::stuck ? 100 : clock_failed ? 0 : 2;
             vio::publish_failed = scenario == Failure::publish;

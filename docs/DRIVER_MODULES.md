@@ -656,6 +656,11 @@ EBUSY first and clean after the stall interval.
 
 ## Shared Virtio transport
 
+Polling rejects a clock regression and bounds a stationary clock at
+1,048,576 consecutive unchanged samples, including on reset and GPU
+commands. Completion wins a deadline tie. Interrupt waits also check for
+a missed completion every 16 unsignalled wakes.
+
 The display and input transport supports split queues 0 through 3 on PCI
 and MMIO. Setup checks the device limit and queue availability. Only
 successful activation enables notification. PCI also checks the full

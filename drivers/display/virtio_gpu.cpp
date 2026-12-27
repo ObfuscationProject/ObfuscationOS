@@ -449,17 +449,16 @@ private:
         {
             return started.status();
         }
-        while (!reclaim())
+        if (auto status = os::drivers::detail::poll_until(
+                {"virtio-gpu clock regressed", "virtio-gpu command timed out"},
+                [&] { return reclaim(); },
+                [] { return arch::monotonic_nanoseconds(); },
+                started.value(),
+                command_timeout_ns
+            );
+            !status)
         {
-            auto now = arch::monotonic_nanoseconds();
-            if (!now)
-            {
-                return now.status();
-            }
-            if (now.value() - started.value() > command_timeout_ns)
-            {
-                return Status::io_error("virtio-gpu command timed out");
-            }
+            return status;
         }
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);
