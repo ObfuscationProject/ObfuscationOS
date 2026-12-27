@@ -88,7 +88,7 @@ always requires a new stream. The engine accepts at most eight and
 expires incomplete bindings. A focused eligible field wakes the poll loop
 to retry a failed connection after one second, even with no application timer.
 
-Protocol version 2 uses fixed, native-endian records defined in
+Protocol version 3 uses fixed, native-endian records defined in
 `textinput_protocol.h`. Client packets are 1584 bytes, replies 1832.
 Each names the window, field, version, kind, size, sequence and serial.
 Client sequence starts at one and increases per packet. A proposal
@@ -110,8 +110,8 @@ replacement start. Punctuation examines the digit before that edge.
    edit holds its range, revision and undo storage until application or
    explicit cancellation. Adjacent typed insertions reserve the joined undo entry.
    Preedit alone never removes a selection or changes undo.
-3. The engine calls RETURN_KEY once for the press. A rejected proposal
-   passes the original key. Only a matching KEY_CONSUMED marker or
+3. The engine calls RETURN_KEY once for the press. A rejected replacement consumes
+   the choice key and keeps the previous spelling and selection. Only a matching KEY_CONSUMED marker or
    KEY_FORWARD confirms an edit. Apply it once to the original widget
    before any forwarded key. A plain forward needs no proposal.
 4. Finish any requested paste on its original target before acknowledging

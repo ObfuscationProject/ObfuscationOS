@@ -273,10 +273,9 @@ int ime_receive(struct ime_service* s, struct ime_stream* stream, int fd)
         if (tag.kind == TI_REJECTED)
         {
             s->tentative = 0;
-            ime_engine_reset(&s->engine);
-            s->proposal.rows = 0;
+            fill_page(&s->engine, &s->proposal);
         }
-        uint32_t action = tag.kind == TI_STAGED && s->proposal.taken ? OK_WINDOW_KEY_CONSUME : OK_WINDOW_KEY_FORWARD;
+        uint32_t action = tag.kind == TI_REJECTED || s->proposal.taken ? OK_WINDOW_KEY_CONSUME : OK_WINDOW_KEY_FORWARD;
         s->waiting = 0;
         s->key.serial = 0;
         return ti_return(s->windows, tag.field, tag.serial, action);

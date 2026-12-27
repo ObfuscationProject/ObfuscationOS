@@ -437,7 +437,7 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             }
             if ((uint32_t)event->values[2] != (consumed ? OK_WINDOW_KEY_CONSUME : OK_WINDOW_KEY_FORWARD)
                 || input->pending != event->serial || !event->serial
-                || (consumed && (input->rejected || !input->proposal.taken)))
+                || (consumed && !input->rejected && !input->proposal.taken))
             {
                 retire(input);
                 return 1;
@@ -455,7 +455,7 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             }
             input->pending = 0;
             input->dispatch = event->serial;
-            if (!apply(input) || !same(input))
+            if (!(consumed && input->rejected) && (!apply(input) || !same(input)))
             {
                 retire(input);
                 return 1;

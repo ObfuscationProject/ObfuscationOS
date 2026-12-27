@@ -20,7 +20,7 @@ typedef struct ok_window_event ti_event;
 #define TI_WINDOW_VERSION OK_WINDOW_UAPI_VERSION
 #endif
 
-#define TI_VERSION 2u
+#define TI_VERSION 3u
 #define TI_CONTEXT 1536
 #define TI_LETTERS 48
 #define TI_ROWS 7
