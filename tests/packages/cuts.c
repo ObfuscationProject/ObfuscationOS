@@ -29,6 +29,18 @@ int __wrap_flock(int fd, int mode)
     return result;
 }
 
+int __real_mkstemp(char* path);
+
+int __wrap_mkstemp(char* path)
+{
+    int fd = __real_mkstemp(path);
+    if (fd >= 0)
+    {
+        checkpoint('C');
+    }
+    return fd;
+}
+
 int __real_open(const char* path, int flags, ...);
 
 int __wrap_open(const char* path, int flags, ...)

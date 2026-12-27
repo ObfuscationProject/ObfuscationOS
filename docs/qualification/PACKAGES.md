@@ -209,3 +209,9 @@ distinct prefix of the first, including normal completion. Both repository
 orders must preserve the accepted serial and the correct rollback target.
 Each read command also holds its lock while real readers and writers try
 to enter. Only other readers may proceed.
+
+The download model also cuts the combined HTTP upgrade and the separate
+update followed by on-demand download. It covers creation of private
+download files, short writes, cache selection, the local transaction and
+interruptions of recovery. A recovered snapshot may omit an unfetched
+archive. Every visible archive must match its signed row in full.

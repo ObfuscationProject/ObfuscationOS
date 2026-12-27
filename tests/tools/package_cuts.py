@@ -30,7 +30,10 @@ def trace(case, args, repo, submit, *, contend=False, shared=False, **extra):
     """An overlap has just two observable orders. Either process can win the lock.
     Probe both lock classes at every step and real contenders at acquisition."""
     reader, writer = os.pipe()
-    command = [case.pkg, "-R", case.root, "-K", case.keys, "-r", repo, *args]
+    command = [case.pkg, "-R", case.root, "-K", case.keys]
+    if repo:
+        command.extend(("-r", repo))
+    command.extend(args)
     env = dict(os.environ, PKG_EVENTS=str(writer), PKG_MODEL_FAST="1", **extra)
     flushes = 0
     fd = os.open(case.root, os.O_RDONLY)
@@ -195,3 +198,45 @@ def explore_update(case):
         if expected:
             case.assertIn("serial=" + expected.pop(), case.run_pkg("search").stdout)
     case.assertGreater(len(seen), 20)
+
+
+def explore_download(case):
+    from test_fetch_output import URL, response
+    peer = case.work / "peer"
+    peer.mkdir()
+    for file in case.repo2.iterdir():
+        (peer / file.name).write_bytes(response(file.read_bytes()))
+    case.run_pkg("install", "greet", repo=case.repo1)
+    start = image(case.root)
+    pending = set()
+    for repo in (URL, None):
+        restore(case.root, start)
+        if not repo:
+            case.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        flushes = trace(case, ("upgrade",), repo, pending.add, contend=True, HTTP_PEER=str(peer))
+        case.assertEqual(case.greet(), "2.0")
+        case.assertGreater(flushes, 0)
+
+    seen = set()
+    while pending:
+        state = pending.pop()
+        if state in seen:
+            continue
+        seen.add(state)
+        restore(case.root, state)
+        directory = case.root / "var/pkg"
+        serial = (directory / "serial").read_text()
+        live = case.state()[0]
+        trace(case, ("recover",), None, pending.add)
+        case.assertEqual((directory / "serial").read_text(), serial)
+        case.assertEqual(case.state()[:2], (live, "1.0" if live == "2.0" else None))
+        case.assert_consistent()
+        cache = directory / "cache"
+        case.assertEqual({p.name for p in cache.iterdir()} if cache.exists() else set(),
+                         {"2"} if serial == "2\n" else set())
+        archive = cache / "2/greet-2.0.okpkg"
+        if live == "2.0" or archive.exists():
+            case.assertEqual(archive.read_bytes(), (case.repo2 / archive.name).read_bytes())
+        if serial == "2\n":
+            case.assertIn("serial=2", case.run_pkg("search").stdout)
+    case.assertGreater(len(seen), 100)
