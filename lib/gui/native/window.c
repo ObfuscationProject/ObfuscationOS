@@ -281,6 +281,14 @@ int native_read_events(gui_window* window)
         ti_event record = {0};
         memcpy(&record, (unsigned char*)events + i * stride, stride);
         int status = record.size == stride ? dispatch(window, &record) : protocol_error();
+#if TI_ENABLED
+        /* A successful paste ends interception while this dispatch still protects later keys. */
+        if (!status && !window->lost && !window->quit && record.field && record.type == OK_WINDOW_EVENT_KEY
+            && record.values[1] && window->paste_pending)
+        {
+            native_paste(window);
+        }
+#endif
         gui_wipe(&record, sizeof(record));
         if (status < 0)
         {

@@ -110,7 +110,8 @@ replacement start. Punctuation examines the digit before that edge.
    passes the original key. Only a matching KEY_CONSUMED marker or
    KEY_FORWARD confirms an edit. Apply it once to the original widget
    before any forwarded key. A plain forward needs no proposal.
-4. After dispatch, send fresh context for that serial and acknowledge
+4. Finish any requested paste on its original target before acknowledging
+   a forwarded shortcut. After dispatch, send fresh context for that serial and acknowledge
    KEY_DISPATCHED if still in the field. Otherwise END the old field.
    Never acknowledge a direct key, recovery or release. Track releases
    by press serial. REPEAT_STOP cancels that timer without delivering a

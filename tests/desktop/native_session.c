@@ -66,7 +66,7 @@ static struct service
     enum app focus;
     unsigned next, field;
     pid_t owner[STREAMS];
-    int online;
+    int online, paste;
 }* seat;
 
 static enum app self;
@@ -199,7 +199,7 @@ int ti_return(int fd, uint64_t field, uint32_t number, uint32_t action)
     }
     else
     {
-        assert(action == OK_WINDOW_KEY_DISPATCHED && seat->focus == self);
+        assert(!seat->paste && action == OK_WINDOW_KEY_DISPATCHED && seat->focus == self);
     }
     return 1;
 }
@@ -464,6 +464,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         }
         case OK_WINDOW_IOC_GET_CLIPBOARD:
+            if (self == EDITOR && seat->paste)
+            {
+                struct ok_window_clipboard* item = va_arg(args, struct ok_window_clipboard*);
+                strcpy(item->type, "text/plain");
+                item->length = 1;
+                *(char*)(uintptr_t)item->data = 'p';
+                seat->paste = 0;
+                break;
+            }
             errno = ENOENT;
             va_end(args);
             return -1;
@@ -835,6 +844,11 @@ int main(int argc, char** argv)
     focus(EDITOR);
     if (TI_ENABLED)
     {
+        seat->paste = 1;
+        key(47, OK_WINDOW_MODIFIER_CONTROL);
+        assert(!seat->paste && !strcmp(ed->text, "p"));
+        key(44, OK_WINDOW_MODIFIER_CONTROL);
+        assert(!ed->text[0]);
         key(57, OK_WINDOW_MODIFIER_CONTROL);
     }
     ni();
