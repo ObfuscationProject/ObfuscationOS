@@ -31,6 +31,7 @@ typedef struct editor_request
     char* data;
     size_t length;
     int save, error;
+    uint64_t number;
     gui_document* target;
 } editor_request;
 
@@ -53,9 +54,12 @@ typedef struct editor
     editor_request request, queued;
     gui_document* target;
     int pending, edited_during_load, saving_at, queued_at, quit_after_save;
-    struct editor_input *first_input, *last_input, *save_after;
+    struct editor_input *first_input, *last_input;
     size_t input_bytes;
-    int save_on_open;
+    int applying, write_error;
+    uint64_t requested;
+    unsigned quit_warning, quit_shown;
+    char refused[160];
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
     char path[512], open_armed[512], path_before[512];

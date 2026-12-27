@@ -561,7 +561,7 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     session.type("stty echo\n")
     # The document would exceed its limit: refused, unchanged.
     session.click(*where.corner(where.editor))
-    for count in range(1, 4):  # one at a time: a new request replaces one still unanswered
+    for count in range(1, 4):
         session.tap("end", "ctrl")
         session.tap("v", "ctrl")
         session.until(lambda t: len(re.findall(rf"OK_EDIT ev=\d+ paste=- bytes={len(content)} ", t)) == count,
@@ -570,7 +570,9 @@ def large_clipboard(work: Path, compositor: Path, tools: dict, env: dict) -> dic
     sizes = [int(size) for size in re.findall(r"OK_EDIT frame=\d+ events=\d+ bytes=(\d+) ", session.text())]
     if max(sizes) != 3 * len(content) or sizes[-1] != 3 * len(content):
         raise AssertionError(f"document sizes after the pastes: {sorted(set(sizes))}")
+    frames = session.text().count("OK_EDIT frame=")
     session.tap("q", "ctrl")
+    session.until(lambda t: t.count("OK_EDIT frame=") > frames, "the discard warning")
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
     session.type("exit\n")

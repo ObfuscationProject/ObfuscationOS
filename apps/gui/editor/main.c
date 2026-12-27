@@ -49,6 +49,7 @@ struct app
     int ending;
     gui_chrome chrome;
     int drawn_focus;
+    unsigned drawn_warning;
     gui_window* window;
     unsigned events, drawn_events;
     size_t drawn_length;
@@ -343,6 +344,7 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     editor_draw(&app->ed, canvas);
+    app->drawn_warning = app->ed.quit_warning;
     if (!gui_reporting())
     {
         return;
@@ -357,6 +359,7 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct app* app = user;
+    app->ed.quit_shown = app->drawn_warning;
     gui_report(
         "OK_EDIT frame=%u events=%u bytes=%lu fnv=0x%08x dirty=%d focus=%d digest=0x%08x\n",
         frame,
@@ -472,6 +475,11 @@ int main(int argc, char** argv)
     if (app.ed.force_quit)
     {
         _Exit(1);
+    }
+    app.ed.ui.clipboard = (gui_clipboard){0};
+    if (app.ed.ui.paste_target >= 0)
+    {
+        editor_paste_failed(&app.ed, EPIPE);
     }
     if (status)
     {

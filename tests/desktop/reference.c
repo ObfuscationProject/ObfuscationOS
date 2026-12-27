@@ -753,6 +753,10 @@ static int replay_events(
             continue;
         }
         target->draw(target->state, &canvas);
+        if (target->ed)
+        {
+            target->ed->quit_shown = target->ed->quit_warning;
+        }
         uint32_t digest = gui_canvas_digest(&canvas);
         int match = digest == guest;
         failures += !match;

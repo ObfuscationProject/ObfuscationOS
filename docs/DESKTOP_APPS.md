@@ -218,8 +218,8 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 `wledit [--size WxH] [--font-size PX] [--font-dir DIR] PATH`, 560x400 at
 15 px: a File menu (Save, Reload, Quit), a path field with Open, the text in
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
-the path field and Ctrl+Q quits. A window close request uses the same
-confirmation as Ctrl+Q when the document has unsaved changes. F10 opens
+the path field and Ctrl+Q quits. A close request warns about
+unsaved changes. Only a fresh Ctrl+Q after presentation confirms discard. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
 erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
@@ -228,9 +228,13 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
 - load: a regular file through exactly 1 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
-  its save path, selection and history. The first open buffers document
-  keys, pastes and input method edits in order, including where the last
-  save was requested. The buffer has a 4 MiB budget and reports overflow.
+  its save path, selection and history. One 4 MiB queue orders document
+  keys, selection, input method edits, clipboard commands, Save and Close
+  during loading, writing and ordinary use. Each Save seals a typing run.
+  Paste asks only after earlier commands and blocks later operations until
+  the reply or failure. Display loss fails pending pastes. Refused input,
+  including buffer overflow, prevents automatic close and suppresses the
+  saved message. Esc acknowledges the error and cancels a waiting close.
   If the open fails, typed text remains available to copy and Save stays
   unavailable until a document opens. Edits to the path field survive
   completion without changing the document's save path.
@@ -271,8 +275,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   is kept. It runs even if the preceding request fails. Saving the
   current document during Open cancels the switch to the other file.
   Without memory for a snapshot, Save writes the document directly
-  in the foreground. If another operation must finish first, an edit
-  needs to make the snapshot or wait until the save completes.
+  in the foreground. If another operation must finish first, later edits
+  remain queued until the direct save finishes.
   Later edits remain modified. A close during a save waits for success
   and keeps the window open if the document has changed.
 

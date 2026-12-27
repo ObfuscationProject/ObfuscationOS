@@ -39,6 +39,14 @@ static void update_status(editor* ed)
     gui_set_text(ed->status, text);
 }
 
+static void refuse(editor* ed, const char* message)
+{
+    ed->quit_after_save = 0;
+    snprintf(ed->refused, sizeof(ed->refused), "%s", message);
+    set_message(ed, message);
+    update_status(ed);
+}
+
 static size_t line_start(const editor* ed, size_t offset)
 {
     while (offset > 0 && ed->data[offset - 1] != '\n')
@@ -301,7 +309,7 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
 {
     if (length > to - from && reserve(ed, length - (to - from)))
     {
-        set_message(ed, gui_text("Document too large", "文档太大"));
+        refuse(ed, gui_text("Document too large", "文档太大"));
         return -1;
     }
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
@@ -319,31 +327,21 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     return 0;
 }
 
-/* A queued save without a snapshot still needs the current bytes. */
-static int can_edit(editor* ed)
-{
-    if (ed->queued.save && !ed->queued.data)
-    {
-        ed->queued.data = copy_bytes(ed->data, ed->length);
-        if (!ed->queued.data)
-        {
-            set_message(ed, gui_text("Out of memory: wait for save", "内存不足：请等待保存完成"));
-            return 0;
-        }
-    }
-    return 1;
-}
-
 /* Every edit: [from, to) becomes text, with an undo entry. */
 static void change(editor* ed, int kind, size_t from, size_t to, const char* text, size_t length)
 {
-    if ((from == to && !length) || !can_edit(ed))
+    if (from == to && !length)
     {
         return;
     }
     if (length > to - from && ed->length + (length - (to - from)) > EDITOR_MAX_DOCUMENT)
     {
-        set_message(ed, gui_text("Document too large", "文档太大"));
+        refuse(ed, gui_text("Document too large", "文档太大"));
+        return;
+    }
+    if (length > to - from && reserve(ed, length - (to - from)))
+    {
+        refuse(ed, gui_text("Out of memory", "内存不足"));
         return;
     }
     if (!ed->dirty && !ed->pending)
@@ -506,13 +504,13 @@ static void restore(editor* ed, size_t at, size_t length, const char* text, size
     ed->sealed = 1;
 }
 
-void editor_undo(editor* ed)
+static void undo(editor* ed)
 {
     if (!ed->change_at)
     {
         set_message(ed, gui_text("Nothing to undo", "没有可撤销的操作"));
     }
-    else if (can_edit(ed))
+    else
     {
         const editor_change* last = &ed->changes[--ed->change_at];
         size_t caret = last->caret, mark = last->mark;
@@ -526,13 +524,13 @@ void editor_undo(editor* ed)
     after_change(ed);
 }
 
-void editor_redo(editor* ed)
+static void redo(editor* ed)
 {
     if (ed->change_at == ed->change_count)
     {
         set_message(ed, gui_text("Nothing to redo", "没有可重做的操作"));
     }
-    else if (can_edit(ed))
+    else
     {
         const editor_change* next = &ed->changes[ed->change_at++];
         restore(ed, next->at, next->removed_length, next->inserted, next->inserted_length);
@@ -541,49 +539,60 @@ void editor_redo(editor* ed)
     after_change(ed);
 }
 
-/* Before the first load even End and Delete need the missing document. */
+enum operation
+{
+    KEY,
+    EDIT,
+    PASTE,
+    UNDO,
+    REDO,
+    CLICK,
+    DRAG,
+    SAVE,
+    CLOSE,
+    CANCELLED
+};
+
 struct editor_input
 {
     struct editor_input* next;
+    enum operation operation;
     gui_key key;
     gui_text_edit edit;
-    int paste;
-    char bytes[];
+    int x, y, clicks, target;
+    uint64_t number;
 };
 
-static int opening_first(const editor* ed)
-{
-    return ed->pending && !ed->path[0];
-}
+static void apply_input(editor* ed);
 
-static void hold_input(editor* ed, const gui_key* key, const gui_text_edit* edit, int paste)
+static void submit(editor* ed, struct editor_input op)
 {
-    size_t length = edit ? edit->commit_length : 0;
-    size_t size = sizeof(struct editor_input) + length + 1;
+    size_t length = op.edit.commit_length;
+    size_t size = sizeof(op) + length + 1;
     struct editor_input* input =
-        length <= EDITOR_MAX_DOCUMENT && size <= EDITOR_MAX_HISTORY - ed->input_bytes ? calloc(1, size) : NULL;
+        length <= EDITOR_MAX_DOCUMENT && size <= EDITOR_MAX_HISTORY - ed->input_bytes ? malloc(size) : NULL;
     if (!input)
     {
-        set_message(ed, gui_text("Cannot buffer input while opening", "打开时无法缓存输入"));
-        update_status(ed);
+        if (op.operation == SAVE)
+        {
+            ed->write_error = ENOMEM;
+        }
+        refuse(ed, gui_text("Cannot buffer input", "无法缓存输入"));
         return;
     }
-    ed->input_bytes += size;
-    if (key)
+    *input = op;
+    if (op.operation == EDIT)
     {
-        input->key = *key;
-    }
-    if (edit)
-    {
-        input->edit = *edit;
+        char* bytes = (char*)(input + 1);
         if (length)
         {
-            memcpy(input->bytes, edit->commit, length);
+            memcpy(bytes, op.edit.commit, length);
         }
-        input->edit.commit = input->bytes;
-        input->edit.preedit = NULL; /* the widget already holds the preedit */
-        input->paste = paste;
+        bytes[length] = 0;
+        input->edit.commit = bytes;
+        input->edit.preedit = NULL; /* The widget owns the preedit. */
     }
+    ed->input_bytes += size;
     if (ed->last_input)
     {
         ed->last_input->next = input;
@@ -593,18 +602,49 @@ static void hold_input(editor* ed, const gui_key* key, const gui_text_edit* edit
         ed->first_input = input;
     }
     ed->last_input = input;
-    ed->quit_armed = 0;
+    if (op.operation == CLOSE && (ed->first_input != input || ed->ui.paste_target >= 0))
+    {
+        ed->quit_after_save = 1;
+        set_message(ed, "");
+        update_status(ed);
+    }
+    apply_input(ed);
+}
+
+void editor_undo(editor* ed)
+{
+    submit(ed, (struct editor_input){.operation = UNDO});
+}
+
+void editor_redo(editor* ed)
+{
+    submit(ed, (struct editor_input){.operation = REDO});
+}
+
+static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
+{
+    (void)scroll;
+    submit(user, (struct editor_input){.operation = EDIT, .edit = *edit});
+}
+
+static int text_key(gui_widget* scroll, const gui_key* key, void* user)
+{
+    editor* ed = user;
+    if (gui_edit_command(key) == GUI_EDIT_PASTE)
+    {
+        submit(ed, (struct editor_input){.operation = PASTE, .target = (int)(scroll - ed->ui.widgets)});
+    }
+    else
+    {
+        submit(ed, (struct editor_input){.operation = KEY, .key = *key});
+    }
+    return 1;
 }
 
 static void text_paste(gui_widget* scroll, const char* text, size_t length, void* user)
 {
     (void)scroll;
     editor* ed = user;
-    if (opening_first(ed))
-    {
-        hold_input(ed, NULL, &(gui_text_edit){.commit = text, .commit_length = length}, 1);
-        return;
-    }
     size_t used;
     char* clean = gui_clean_text(text, length, 0, &used);
     if (!clean)
@@ -633,13 +673,13 @@ static void text_state(gui_widget* scroll, gui_text_state* out, void* user)
     out->height = line_height(ed);
 }
 
-static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
+static void apply_edit(editor* ed, const gui_text_edit* edit)
 {
-    (void)scroll;
-    editor* ed = user;
-    if (opening_first(ed))
+    size_t used, from, to;
+    char* clean = gui_clean_text(edit->commit, edit->commit_length, 0, &used);
+    if (!clean)
     {
-        hold_input(ed, NULL, edit, 0);
+        refuse(ed, gui_text("Out of memory", "内存不足"));
         return;
     }
     if (edit->before || edit->after)
@@ -655,11 +695,9 @@ static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
             0
         );
     }
-    size_t used, from, to;
     editor_selection(ed, &from, &to);
-    char* clean = gui_clean_text(edit->commit, edit->commit_length, 0, &used);
     /* Composing replaces the selection, as the text it becomes would. */
-    if (clean && (used || (edit->preedit_length && from != to)))
+    if (used || (edit->preedit_length && from != to))
     {
         replace_selection(ed, CHANGE_TYPED, clean, used);
     }
@@ -696,18 +734,11 @@ static int text_command(editor* ed, int command)
                 after_change(ed);
             }
             return 1;
-        case GUI_EDIT_PASTE:
-            if (ed->ui.clipboard.paste)
-            {
-                ed->ui.paste_target = (int)(ed->text - ed->ui.widgets);
-                ed->ui.clipboard.paste(ed->ui.clipboard.context);
-            }
-            return 1;
         case GUI_EDIT_UNDO:
-            editor_undo(ed);
+            undo(ed);
             return 1;
         case GUI_EDIT_REDO:
-            editor_redo(ed);
+            redo(ed);
             return 1;
         default:
             return 0;
@@ -735,15 +766,10 @@ static size_t lines_away(const editor* ed, int lines)
     return offset_at_column(ed, start, column);
 }
 
-static int text_key(gui_widget* scroll, const gui_key* key, void* user)
+static int apply_key(editor* ed, const gui_key* key)
 {
-    editor* ed = user;
+    gui_widget* scroll = ed->text;
     int command = gui_edit_command(key);
-    if (opening_first(ed) && command != GUI_EDIT_PASTE)
-    {
-        hold_input(ed, key, NULL, 0);
-        return 1;
-    }
     size_t old_caret = ed->caret, old_length = ed->length;
     if (command)
     {
@@ -866,11 +892,10 @@ static void unit_at(const editor* ed, int clicks, size_t offset, size_t* from, s
     }
 }
 
-static void text_click(gui_widget* scroll, int x, int y, void* user)
+static void click(editor* ed, int x, int y, int clicks)
 {
-    editor* ed = user;
     gui_ui_text_reset(&ed->ui);
-    unit_at(ed, scroll->clicks, offset_under(ed, x, y), &ed->press_from, &ed->press_to);
+    unit_at(ed, clicks, offset_under(ed, x, y), &ed->press_from, &ed->press_to);
     ed->mark = ed->press_from;
     ed->caret = ed->press_to;
     ed->marked = 1;
@@ -878,12 +903,11 @@ static void text_click(gui_widget* scroll, int x, int y, void* user)
 }
 
 /* The selection from the press to here, by the unit the press chose. */
-static void text_drag(gui_widget* scroll, int x, int y, void* user)
+static void drag(editor* ed, int x, int y, int clicks)
 {
-    editor* ed = user;
     size_t from, to;
     size_t mark = ed->mark, caret = ed->caret;
-    unit_at(ed, scroll->clicks, offset_under(ed, x, y), &from, &to);
+    unit_at(ed, clicks, offset_under(ed, x, y), &from, &to);
     if (from < ed->press_from)
     {
         ed->mark = ed->press_to;
@@ -898,14 +922,25 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
     keep_caret_visible(ed);
 }
 
+static void text_click(gui_widget* scroll, int x, int y, void* user)
+{
+    submit(user, (struct editor_input){.operation = CLICK, .x = x, .y = y, .clicks = scroll->clicks});
+}
+
+static void text_drag(gui_widget* scroll, int x, int y, void* user)
+{
+    submit(user, (struct editor_input){.operation = DRAG, .x = x, .y = y, .clicks = scroll->clicks});
+}
+
 static int busy(editor* ed)
 {
-    if (ed->pending)
+    if (ed->pending || ed->ui.paste_target >= 0 || ed->first_input)
     {
         set_message(ed, gui_text("File operation in progress", "正在操作文件"));
         update_status(ed);
+        return 1;
     }
-    return ed->pending;
+    return 0;
 }
 
 static void run_file(void* data)
@@ -917,48 +952,92 @@ static void run_file(void* data)
 }
 
 static void start_save(editor* ed);
-static void queue_save(editor* ed);
+static void queue_save(editor* ed, uint64_t number);
+static void close_document(editor* ed, uint64_t confirmed);
+
+static void execute(editor* ed, const struct editor_input* input)
+{
+    switch (input->operation)
+    {
+        case KEY:
+            if (apply_key(ed, &input->key) < 0)
+            {
+                refuse(ed, gui_text("Copy failed", "复制失败"));
+            }
+            break;
+        case EDIT:
+            apply_edit(ed, &input->edit);
+            break;
+        case PASTE:
+            if (ed->pending && !ed->request.save)
+            {
+                ed->edited_during_load = 1;
+            }
+            ed->ui.paste_target = input->target;
+            if (ed->ui.clipboard.paste)
+            {
+                ed->ui.clipboard.paste(ed->ui.clipboard.context);
+            }
+            else
+            {
+                editor_paste_failed(ed, ENOENT);
+            }
+            break;
+        case UNDO:
+            undo(ed);
+            break;
+        case REDO:
+            redo(ed);
+            break;
+        case CLICK:
+            click(ed, input->x, input->y, input->clicks);
+            break;
+        case DRAG:
+            drag(ed, input->x, input->y, input->clicks);
+            break;
+        case SAVE:
+            queue_save(ed, input->number);
+            break;
+        case CLOSE:
+            close_document(ed, input->number);
+            break;
+        case CANCELLED:
+            break;
+    }
+}
 
 static void apply_input(editor* ed)
 {
-    if (ed->save_on_open && !ed->save_after && ed->path[0])
+    /* A foreground save or a local clipboard can complete inside this loop. */
+    if (ed->applying)
     {
-        queue_save(ed);
+        return;
     }
-    while (ed->first_input)
+    ed->applying = 1;
+    for (;;)
     {
+        /* Without a snapshot the document itself belongs to the waiting save. */
+        if (!ed->pending && ed->queued.save && (!ed->queued.data || !ed->first_input || ed->ui.paste_target >= 0))
+        {
+            start_save(ed);
+            continue;
+        }
+        if (!ed->first_input || (ed->pending && !ed->path[0] && ed->first_input->operation != CLOSE)
+            || ed->ui.paste_target >= 0 || (ed->queued.save && !ed->queued.data))
+        {
+            break;
+        }
         struct editor_input* input = ed->first_input;
         ed->first_input = input->next;
-        if (input->paste)
+        if (!ed->first_input)
         {
-            text_paste(ed->text, input->bytes, input->edit.commit_length, ed);
+            ed->last_input = NULL;
         }
-        else if (input->edit.commit)
-        {
-            text_edit(ed->text, &input->edit, ed);
-        }
-        else if (text_key(ed->text, &input->key, ed) < 0)
-        {
-            set_message(ed, gui_text("Copy failed", "复制失败"));
-            update_status(ed);
-        }
-        if (ed->save_after == input)
-        {
-            ed->save_after = NULL;
-            if (ed->path[0])
-            {
-                queue_save(ed);
-            }
-        }
+        ed->input_bytes -= sizeof(*input) + input->edit.commit_length + 1;
+        execute(ed, input);
         free(input);
     }
-    ed->last_input = ed->save_after = NULL;
-    ed->input_bytes = 0;
-    ed->save_on_open = 0;
-    if (ed->queued.save)
-    {
-        start_save(ed);
-    }
+    ed->applying = 0;
 }
 
 static void loaded(void* context, int start_error)
@@ -975,7 +1054,7 @@ static void loaded(void* context, int start_error)
     {
         gui_document_close(ed->request.target);
         free(data);
-        start_save(ed);
+        apply_input(ed);
         return;
     }
     if (ed->edited_during_load)
@@ -1098,6 +1177,7 @@ void editor_open(editor* ed, const char* path)
     strcpy(ed->request.path, path);
     snprintf(ed->path_before, sizeof(ed->path_before), "%s", ed->path_entry->text);
     ed->pending = 1;
+    ed->refused[0] = 0;
     ed->edited_during_load = 0;
     if (ed->io.queue.submit)
     {
@@ -1134,16 +1214,20 @@ static void saved(void* context, int start_error)
         ed->saved_at = -1;
         ed->dirty = 1;
     }
-    if (ed->queued.save)
+    if (ed->request.number != ed->requested)
     {
-        set_message(ed, gui_text("Saving...", "正在保存…"));
         update_status(ed);
-        start_save(ed);
+        apply_input(ed);
         return;
     }
-    if (!error)
+    ed->write_error = error;
+    if (!error && ed->refused[0])
     {
-        if (ed->quit_after_save && !ed->dirty)
+        snprintf(message, sizeof(message), "%s", ed->refused);
+    }
+    else if (!error)
+    {
+        if (ed->quit_after_save && !ed->dirty && !ed->first_input && ed->ui.paste_target < 0)
         {
             ed->quit = 1;
         }
@@ -1171,6 +1255,7 @@ static void saved(void* context, int start_error)
     ed->quit_after_save = 0;
     set_message(ed, message);
     update_status(ed);
+    apply_input(ed);
 }
 
 static void start_save(editor* ed)
@@ -1188,13 +1273,20 @@ static void start_save(editor* ed)
     gui_io_submit(queue, (gui_io_work){run_file, saved, ed});
 }
 
-static void queue_save(editor* ed)
+static void queue_save(editor* ed, uint64_t number)
 {
+    ed->sealed = 1;
+    if (!ed->path[0])
+    {
+        ed->write_error = ENOENT;
+        refuse(ed, gui_text("Open a document before saving", "请先打开文档"));
+        return;
+    }
     /* Coalesce requests at the keystroke, never at completion. */
     free(ed->queued.data);
-    ed->queued = (editor_request){.save = 1, .length = ed->length, .data = copy_bytes(ed->data, ed->length)};
+    ed->queued =
+        (editor_request){.save = 1, .number = number, .length = ed->length, .data = copy_bytes(ed->data, ed->length)};
     strcpy(ed->queued.path, ed->path);
-    ed->sealed = 1;
     ed->queued_at = ed->change_at;
     if (ed->io.queue.submit)
     {
@@ -1205,43 +1297,26 @@ static void queue_save(editor* ed)
 
 void editor_save(editor* ed)
 {
-    if (opening_first(ed))
-    {
-        ed->save_on_open = 1;
-        ed->save_after = ed->last_input;
-        return;
-    }
-    if (!ed->path[0])
-    {
-        set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
-        update_status(ed);
-        return;
-    }
-    queue_save(ed);
-    if (!ed->pending)
-    {
-        start_save(ed);
-    }
-}
-
-static void confirm_quit(editor* ed)
-{
-    if ((!ed->dirty && !ed->first_input) || ed->quit_armed)
-    {
-        ed->quit = 1;
-        return;
-    }
-    set_message(ed, gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃"));
-    ed->quit_armed = 1;
-    update_status(ed);
+    submit(ed, (struct editor_input){.operation = SAVE, .number = ++ed->requested});
 }
 
 int editor_saving(const editor* ed)
 {
-    return (ed->pending && ed->request.save) || ed->queued.save || ed->save_on_open;
+    if ((ed->pending && ed->request.save) || ed->queued.save)
+    {
+        return 1;
+    }
+    for (const struct editor_input* input = ed->first_input; input; input = input->next)
+    {
+        if (input->operation == SAVE)
+        {
+            return 1;
+        }
+    }
+    return 0;
 }
 
-void editor_request_quit(editor* ed)
+static void close_document(editor* ed, uint64_t confirmed)
 {
     if (editor_saving(ed))
     {
@@ -1250,7 +1325,31 @@ void editor_request_quit(editor* ed)
         update_status(ed);
         return;
     }
-    confirm_quit(ed);
+    ed->quit_after_save = 0;
+    if (!ed->first_input
+        && ((!ed->dirty && !ed->refused[0] && !ed->write_error)
+            || (ed->quit_armed && confirmed && confirmed == ed->quit_warning)))
+    {
+        ed->quit = 1;
+        return;
+    }
+    if (!ed->quit_armed)
+    {
+        ++ed->quit_warning;
+        ed->quit_shown = ed->quit_warning - 1;
+        set_message(
+            ed,
+            ed->refused[0] ? gui_text("Input refused. Esc stays, Ctrl+Q discards", "输入被拒绝。Esc 保留，Ctrl+Q 放弃")
+                           : gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃")
+        );
+        ed->quit_armed = 1;
+        update_status(ed);
+    }
+}
+
+void editor_request_quit(editor* ed)
+{
+    submit(ed, (struct editor_input){.operation = CLOSE});
 }
 
 static void menu_action(gui_widget* widget, int index, void* user)
@@ -1361,10 +1460,19 @@ void editor_key(editor* ed, const gui_key* key)
     {
         return;
     }
-    if (ed->quit_after_save && key->sym == GUI_KEY_ESCAPE && key->pressed == 1)
+    if (key->sym == GUI_KEY_ESCAPE && key->pressed == 1
+        && (ed->quit_after_save || ed->quit_armed || ed->first_input || ed->refused[0]))
     {
+        for (struct editor_input* op = ed->first_input; op; op = op->next)
+        {
+            if (op->operation == CLOSE)
+            {
+                op->operation = CANCELLED;
+            }
+        }
         ed->quit_after_save = 0;
-        set_message(ed, gui_text("Saving...", "正在保存…"));
+        ed->refused[0] = 0;
+        set_message(ed, editor_saving(ed) ? gui_text("Saving...", "正在保存…") : "");
         update_status(ed);
         return;
     }
@@ -1383,7 +1491,7 @@ void editor_key(editor* ed, const gui_key* key)
                     ed->force_quit = ed->quit = 1;
                     return;
                 }
-                editor_request_quit(ed);
+                submit(ed, (struct editor_input){.operation = CLOSE, .number = ed->quit_shown});
                 return;
             case 'o':
             case 'O':
@@ -1396,6 +1504,12 @@ void editor_key(editor* ed, const gui_key* key)
     if (key->pressed == 1 && key->sym == GUI_KEY_F10)
     {
         gui_menu_toggle(&ed->ui, ed->menu);
+        return;
+    }
+    if (key->pressed == 1 && ed->ui.menu_open < 0 && gui_focused(&ed->ui) == ed->path_entry
+        && gui_edit_command(key) == GUI_EDIT_PASTE)
+    {
+        submit(ed, (struct editor_input){.operation = PASTE, .target = (int)(ed->path_entry - ed->ui.widgets)});
         return;
     }
     if (gui_ui_key(&ed->ui, key) < 0)
@@ -1458,6 +1572,7 @@ void editor_pointer_motion(editor* ed, int x, int y)
 void editor_paste(editor* ed, const char* text, size_t length)
 {
     gui_ui_paste(&ed->ui, text, length);
+    apply_input(ed);
 }
 
 int editor_text_state(editor* ed, gui_text_state* out)
@@ -1500,8 +1615,8 @@ void editor_paste_failed(editor* ed, int error)
     {
         snprintf(message, sizeof(message), gui_text("Paste failed (errno %d)", "粘贴失败（错误 %d）"), error);
     }
-    set_message(ed, message);
-    update_status(ed);
+    refuse(ed, message);
+    apply_input(ed);
 }
 
 void editor_wheel(editor* ed, int x, int y, int steps)

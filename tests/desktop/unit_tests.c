@@ -1160,6 +1160,9 @@ static void test_editor(gui_fontset* fonts)
     editor_request_quit(&ed);
     CHECK(!ed.quit && ed.quit_armed);
     editor_request_quit(&ed);
+    CHECK(!ed.quit);
+    ed.quit_shown = ed.quit_warning;
+    ctrl(&ed, 16);
     CHECK(ed.quit);
     free(pixels);
     editor_free(&ed);
@@ -1752,6 +1755,103 @@ static void test_input_during_open(gui_fontset* fonts)
     ctrl(&ed, 31);
     complete_work(&work);
     CHECK(!work.run && !ed.path[0] && !strcmp(ed.data, "keep") && ed.dirty && strstr(ed.message, "Open failed"));
+    editor_free(&ed);
+}
+
+static int full_load(void* context, const char* path, char** data, size_t* length)
+{
+    *length = EDITOR_MAX_DOCUMENT;
+    *data = calloc(1, *length + 1);
+    return *data ? 0 : ENOMEM;
+}
+
+static int full_save(void* context, const char* path, const char* data, size_t length)
+{
+    CHECK(length == EDITOR_MAX_DOCUMENT);
+    return 0;
+}
+
+static void test_operation_order(gui_fontset* fonts)
+{
+    gui_io_work work = {0};
+    struct fake_fs fs = {.path = "note", .data = "old", .length = 3, .exists = 1};
+    editor_io io =
+        {.load = fake_load, .save = fake_save, .context = &fs, .queue = {.submit = hold_work, .context = &work}};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "a");
+    editor_save(&ed);
+    type(&ed, "b");
+    ctrl(&ed, 44);
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    complete_work(&work);
+    CHECK(!strcmp(ed.data, "aold") && !ed.quit && work.run);
+    complete_work(&work);
+    CHECK(ed.quit && fs.length == 4 && !memcmp(fs.data, "aold", 4));
+    editor_free(&ed);
+
+    struct fake_clip clip = {.text = "stale", .length = 5};
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    ctrl(&ed, 30);
+    ctrl(&ed, 45);
+    ctrl(&ed, 47);
+    ctrl(&ed, 47);
+    type(&ed, "z");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    CHECK(!clip.asks && editor_saving(&ed) && !ed.quit);
+    complete_work(&work);
+    CHECK(clip.asks == 1 && clip_is(&clip, "aold") && !work.run && !ed.length && !ed.quit);
+    editor_paste(&ed, clip.text, clip.length);
+    CHECK(clip.asks == 2 && !work.run && !ed.quit && !strcmp(ed.data, "aold"));
+    editor_paste(&ed, "b", 1);
+    CHECK(!ed.quit && work.run && !strcmp(ed.data, "aoldbz"));
+    complete_work(&work);
+    CHECK(ed.quit && fs.length == 6 && !memcmp(fs.data, "aoldbz", 6));
+    editor_free(&ed);
+
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    ed.ui.clipboard = (gui_clipboard){.paste = fake_clip_paste, .context = &clip};
+    editor_open(&ed, "note");
+    complete_work(&work);
+    ctrl(&ed, 47);
+    type(&ed, "x");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    CHECK(!work.run && !ed.quit);
+    editor_paste_failed(&ed, ETIMEDOUT);
+    CHECK(work.run && !strcmp(ed.data, "xaoldbz"));
+    complete_work(&work);
+    CHECK(!ed.quit && !strstr(ed.message, "Saved") && strstr(ed.message, "did not answer"));
+    editor_free(&ed);
+
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    size_t held = ed.input_bytes;
+    ed.input_bytes = EDITOR_MAX_HISTORY;
+    type(&ed, "b");
+    ed.input_bytes = held;
+    complete_work(&work);
+    complete_work(&work);
+    CHECK(!ed.quit && strstr(ed.message, "Cannot buffer") && !strstr(ed.status->text, "Saved"));
+    editor_free(&ed);
+
+    io.load = full_load;
+    io.save = full_save;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 560, 432));
+    editor_open(&ed, "note");
+    type(&ed, "x");
+    editor_save(&ed);
+    editor_request_quit(&ed);
+    complete_work(&work);
+    complete_work(&work);
+    CHECK(!ed.quit && strstr(ed.message, "too large") && !strstr(ed.status->text, "Saved"));
     editor_free(&ed);
 }
 
@@ -3001,6 +3101,7 @@ int main(int argc, char** argv)
     test_close_during_write(ui);
     test_save_model(ui);
     test_queued_save(ui);
+    test_operation_order(ui);
     test_input_during_open(ui);
     test_foreground(ui);
     test_missing_log(ui);
