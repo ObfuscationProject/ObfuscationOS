@@ -40,6 +40,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -1190,8 +1191,9 @@ static int acknowledge_start(void)
         return 0;
     }
     char* end;
+    errno = 0;
     long fd = strtol(value, &end, 10);
-    if (*end || fd < 3 || fd >= 64 || unsetenv("OK_DESKTOP_START_FD"))
+    if (errno || *end || fd < 3 || fd > INT_MAX || unsetenv("OK_DESKTOP_START_FD"))
     {
         return -1;
     }

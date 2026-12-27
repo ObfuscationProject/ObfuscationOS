@@ -287,6 +287,7 @@ in the child after use; no record or error contains one.
 3. After `AUTHENTICATE` or `ENROLL_LOGIN` it asks for the session's socket (`START`) and starts
    `/bin/wldesktop` as the user: own kernel session and process group,
    standard input from `/dev/null`, umask 0077, in the user's home.
+   The startup pipe can use any available descriptor from 3 up.
    The new image writes `R` on `OK_DESKTOP_START_FD`, closes the pipe and
    removes that variable before starting programs. Sessiond checks the
    launch deadline and the leader's exit status. Only then are the

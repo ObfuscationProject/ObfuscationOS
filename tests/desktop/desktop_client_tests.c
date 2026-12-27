@@ -20,9 +20,32 @@ static void write_settings(const char* text)
     assert(stream && fputs(text, stream) >= 0 && !fclose(stream));
 }
 
+static void startup_pipe(void)
+{
+    int channel[2];
+    assert(!pipe(channel));
+    int writer = fcntl(channel[1], F_DUPFD, 96);
+    assert(writer >= 96 && !close(channel[1]));
+    char number[32], byte;
+    snprintf(number, sizeof(number), "%d", writer);
+    assert(!setenv("OK_DESKTOP_START_FD", number, 1));
+    assert(!acknowledge_start() && !getenv("OK_DESKTOP_START_FD"));
+    assert(fcntl(writer, F_GETFD) < 0 && errno == EBADF);
+    assert(read(channel[0], &byte, 1) == 1 && byte == 'R');
+    assert(!read(channel[0], &byte, 1) && !close(channel[0]));
+    const char* invalid[] = {"", "2", "-1", "3!", "4294967299", "999999999999999999999999"};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(invalid[0]); ++i)
+    {
+        assert(!setenv("OK_DESKTOP_START_FD", invalid[i], 1));
+        assert(acknowledge_start() < 0);
+    }
+    assert(!unsetenv("OK_DESKTOP_START_FD") && !acknowledge_start());
+}
+
 int main(int argc, char** argv)
 {
     assert(argc == 2);
+    startup_pipe();
     setenv("OKGUI_TRACE", "0", 1);
     setenv("OKGUI_SETTINGS", "settings.conf", 1);
     write_settings("locale = en\n");

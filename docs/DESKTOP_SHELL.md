@@ -93,6 +93,11 @@ frames presented after a session switch.
 
 `wldesktop [--sessiond PATH] [--font-dir DIR] [--entries DIR] [--net-state PATH] [--input-method PATH]`
 
+When launched by sessiond, the shell acknowledges startup with `R` on
+`OK_DESKTOP_START_FD`. The inherited pipe writer can be any valid descriptor
+above standard error. The shell closes it and clears the variable before
+starting applications.
+
 - **Panel** (34 px, along the top): the menu button; one button per window
   (click: activate, or minimise the active one; the x or the middle button
   closes; `+N` pages when they do not fit); the input method's label
