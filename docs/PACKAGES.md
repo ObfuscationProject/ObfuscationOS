@@ -299,8 +299,10 @@ exact binary and notice inventory and hashes the copies again.
   Virtio disk's ext4 at `/target` beneath the archive root instead of at `/`
   and reports `OK_RECOVERY target=/target filesystem=ext4 writer=durable`.
 - The installer is `pkg -R /target -r /srv/recovery bootstrap` (lays down
-  every system package on a fresh root, refuses a root that has `/var/pkg`
-  or any existing file) followed by ordinary `pkg -R /target install`. The
+  every system package on a fresh root). Before writing, it requires an
+  empty target except for an optional empty ext4 `lost+found` directory
+  with mode 0700. Shared directories must agree on mode. Follow
+  bootstrap with ordinary `pkg -R /target install`. The
   ordinary distribution kernel then boots the disk as its durable root.
 - A disk without a filesystem is published instead as the regular file
   `/disk/vda` (`modules/boot/recovery_disk.hpp`: reads and writes go to the

@@ -1036,6 +1036,35 @@ class HostedPackages(unittest.TestCase):
         self.assertIn("name=greet version=2.0 previous=- layout=store", listing)
         self.assertIn("result=ok", self.run_pkg("verify").stdout)
 
+    def test_bootstrap_refuses_existing_entries_before_writing(self):
+        from package_cuts import image, restore
+        tree = make_tree(self.work / "base", {"bin/tool": "tool", "init": "init"})
+        (tree / "tmp").mkdir()
+        (tree / "tmp").chmod(0o1777)
+        repo = self.work / "system"
+        repo.mkdir()
+        (repo / "base-1.okpkg").write_bytes(okpkg.pack("base", "1", ARCH, "system", tree, []))
+        okpkg.write_index(repo, ARCH, 1, self.secret)
+        for entry in ("unrelated", "init", "tmp", "link", "nonempty", "mode", "read"):
+            restore(self.root, ())
+            lost = self.root / "lost+found"
+            if entry == "link":
+                lost.symlink_to(tree)
+            elif entry == "nonempty":
+                lost.mkdir(mode=0o700)
+                (lost / "saved").touch()
+            elif entry == "mode":
+                lost.mkdir()
+                lost.chmod(0o755)
+            elif entry == "tmp":
+                (self.root / "tmp").mkdir(mode=0o755)
+            elif entry != "read":
+                (self.root / entry).touch()
+            before = image(self.root)
+            faults = {"PKG_READ_ERROR": "1"} if entry == "read" else {}
+            self.run_pkg("bootstrap", repo=repo, ok=False, **faults)
+            self.assertEqual(image(self.root), before)
+
     def test_bootstrap_lays_down_system_packages(self):
         tree = {"init": "init", "bin/sh": "shell", "etc/os-release": "NAME=test\n"}
         system = build_repo(self.work / "system", self.secret, 4,
@@ -1046,8 +1075,7 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet", repo=system, ok=True)  # store packages still install normally
         shutil.rmtree(self.root)
         self.root.mkdir()
-        (self.root / "tmp").mkdir()
-        (self.root / "tmp").chmod(0o1777)
+        (self.root / "lost+found").mkdir(mode=0o700)
         output = self.run_pkg("bootstrap", repo=system).stdout
         self.assertIn("OK_PKG op=bootstrap name=base version=0.1.0", output)
         self.assertEqual((self.root / "etc/os-release").read_text(), "NAME=test\n")
@@ -1062,7 +1090,9 @@ class HostedPackages(unittest.TestCase):
         result = subprocess.run([str(self.pkg), "-R", str(fresh), "-K", str(self.keys), "-r", str(system),
                                  "bootstrap"], capture_output=True, text=True)
         self.assertNotEqual(result.returncode, 0)
-        self.assertIn("create", result.stderr)
+        self.assertIn("fresh root", result.stderr)
+        self.assertEqual(list(fresh.iterdir()), [fresh / "init"])
+        self.assertEqual((fresh / "init").read_text(), "existing")
 
 
 def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:

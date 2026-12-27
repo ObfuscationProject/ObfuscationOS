@@ -1915,10 +1915,14 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
         }
         if (entry->kind == OKPKG_DIR)
         {
-            if (system ? make_directory(path, entry->mode)
-                       : (mkdir(path, entry->mode & 07777) ? error("mkdir %s: %s", path, strerror(errno)) : 0))
+            if (mkdir(path, entry->mode & 07777))
             {
-                return -1;
+                struct stat st;
+                if (!system || errno != EEXIST || lstat(path, &st) || !S_ISDIR(st.st_mode)
+                    || (st.st_mode & 07777) != entry->mode)
+                {
+                    return error("cannot create directory %s with its declared mode", path);
+                }
             }
         }
         else if (entry->kind == OKPKG_SYMLINK)
@@ -2543,6 +2547,31 @@ static int command_verify(const char* name)
     return bad ? error("%d entries differ from their manifests", bad) : 0;
 }
 
+static int fresh_root(void)
+{
+    struct names entries;
+    if (snapshot(root, &entries))
+    {
+        return -1;
+    }
+    int empty = !entries.count;
+    int ext4 = entries.count == 1 && !strcmp(entries.items[0], "lost+found");
+    free_names(&entries);
+    if (ext4)
+    {
+        char path[PATH_CAPACITY];
+        struct stat st;
+        if (rpath(path, "/lost+found") || lstat(path, &st) || !S_ISDIR(st.st_mode) || (st.st_mode & 07777) != 0700
+            || snapshot(path, &entries))
+        {
+            return error("bootstrap needs an empty 0700 lost+found");
+        }
+        empty = !entries.count;
+        free_names(&entries);
+    }
+    return empty ? 0 : error("bootstrap needs a fresh root");
+}
+
 static int command_bootstrap(char** names, int count)
 {
     char path[PATH_CAPACITY];
@@ -2554,11 +2583,7 @@ static int command_bootstrap(char** names, int count)
     {
         return error("bootstrap needs -R ROOT (a fresh target root)");
     }
-    if (rpath(path, "/var/pkg") || exists(path))
-    {
-        return error("%s exists: bootstrap needs a fresh root", path);
-    }
-    if (load_index(0))
+    if (fresh_root() || load_index(0))
     {
         return -1;
     }
