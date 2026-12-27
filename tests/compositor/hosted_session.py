@@ -404,6 +404,7 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         peer.client("app", peer.user_uid, display)
         peer.tell("app", "window w 200 100 0x20a040")
         peer.wait(r"name=app focus key=w\n")
+        peer.wait(r"name=app presented key=w\n")  # keys go to what is on the screen
         peer.act()
         peer.key(30, True)
         peer.wait(r"name=app key key=w code=30 state=1\n")

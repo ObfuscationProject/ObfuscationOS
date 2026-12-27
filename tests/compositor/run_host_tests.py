@@ -348,7 +348,7 @@ def scenario_tablet(work: Path, compositor: Path, client: Path) -> dict:
         # pointer taken away, never a release, and the next click is whole.
         press = f"absbutton {tablet_value(x, MODE[0])} {tablet_value(y, MODE[1])} 272"
         session.send(f"{press} 1", "unplug", f"{press} 0", f"{press} 1", f"{press} 0")
-        session.until(r"OK_COMPOSITOR input=loss device=fake-tablet0\n")
+        session.until(r"OK_COMPOSITOR input=loss device=fake-tablet0 driver_dropped=\d+ seat_dropped=0\n")
         session.until(r"(?s)(?:OK_WL_CLIENT button=272 state=1.*){3}OK_WL_CLIENT button=272 state=0")
         seen = re.findall(r"OK_WL_CLIENT (?:pointer=(enter)|button=272 state=([01]))", session.text())
         if [enter or state for enter, state in seen][-6:] != ["1", "0", "1", "enter", "1", "0"]:

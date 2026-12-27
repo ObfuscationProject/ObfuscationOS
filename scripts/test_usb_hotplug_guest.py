@@ -66,7 +66,7 @@ EDIT_BUTTON = re.compile(r"OK_EDIT ev=\d+ button=(\d+) pressed=(\d) ")
 SEAT_KEY = re.compile(r"OK_COMPOSITOR input=key code=(\d+) state=(\d) ")
 SEAT_BUTTON = re.compile(r"OK_COMPOSITOR input=button code=(\d+) state=(\d) ")
 SAVED = re.compile(r"OK_EDIT io=save path=[0-9a-f]+ result=(\d+) bytes=(\d+) fnv=0x([0-9a-f]{8})\n")
-LOSS = "OK_COMPOSITOR input=loss device=usb-tablet0\n"
+LOSS = re.compile(r"OK_COMPOSITOR input=loss device=usb-tablet0 driver_dropped=\d+ seat_dropped=\d+\n")
 CANCEL = re.compile(r"OK_EDIT ev=\d+ cancel\n")
 MOTION = re.compile(r"OK_EDIT ev=\d+ motion ")
 
@@ -105,7 +105,7 @@ def still_down(view: str) -> list[str]:
             for match in pattern.findall(line):
                 last[f"{layer}:{match[0]}"] = match[-1]
         # A cancelled press has no release: only the lost tablet held buttons.
-        ended = "seat:272" if line == LOSS else "client:272" if CANCEL.fullmatch(line) else None
+        ended = "seat:272" if LOSS.fullmatch(line) else "client:272" if CANCEL.fullmatch(line) else None
         last.pop(ended, None)
     return sorted(name for name, state in last.items() if state != "0")
 
@@ -374,7 +374,7 @@ def case_held(guest: UsbGuest) -> dict:
     guest.button(True)
     guest.until(lambda: re.search(EVENT.format(down=1, x=97, y=171), guest.view()) is not None, "wledit's button")
     guest.unplug("usb-tablet")
-    guest.until(lambda: LOSS in guest.view() and CANCEL.search(guest.view()) is not None, "the cancelled press")
+    guest.until(lambda: LOSS.search(guest.view()) and CANCEL.search(guest.view()) is not None, "the cancelled press")
     drags = len(MOTION.findall(guest.view()))
     guest.plug("usb-tablet")
     guest.tablet_works(*guest.inside(130, 180))
