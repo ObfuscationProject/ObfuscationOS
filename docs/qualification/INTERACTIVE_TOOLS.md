@@ -74,5 +74,7 @@ is no rollback or guarantee against power loss.
 When a wide glyph would straddle a row, the shell clears the spare cell
 before wrapping. Moving left to replace that glyph returns to the spare
 cell. Replacing it with one ASCII character then fills the previous row.
-Zero-width suffixes move and delete with their base. The window-change
+Zero-width suffixes move and delete with their base. Alt+D and
+Alt+Backspace stop at the word boundary even with multiple marks.
+The window-change
 handler counts columns and skipped cells when it redraws.

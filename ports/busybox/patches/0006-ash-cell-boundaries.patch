@@ -65,7 +65,16 @@ Let libc measure the entire Unicode range, including CJK plane 3.
 +		unsigned col;
 +		new_y = input_rows(cursor, &col);
 +	}
-@@ -2945,0 +2991,4 @@
+@@ -2694,1 +2739,3 @@
+-			while (--nc >= 0)
++			/* One deletion can also take several combining marks. */
++			nc = command_len - nc;
++			while (command_len > nc)
+@@ -2702,1 +2749,2 @@
+-			while (sc-- > cursor)
++			sc = command_len - (sc - cursor);
++			while (command_len > sc)
+@@ -2945,0 +2994,4 @@
 +				if (!cmdedit_x && follows_base(cursor)) {
 +					redraw(cmdedit_y, 0);
 +					break;

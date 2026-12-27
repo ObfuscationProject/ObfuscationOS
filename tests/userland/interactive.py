@@ -50,7 +50,7 @@ class Session:
         self.child.wait(timeout=5)
 
     def send(self, keys):
-        os.write(self.master, keys.encode())
+        os.write(self.master, keys.encode(errors="surrogateescape"))
 
     def expect(self, token):
         deadline = time.monotonic() + 5
@@ -272,6 +272,61 @@ class Interactive(unittest.TestCase):
         self.vi_edit("ab界", "lr\r", "a\n界")
         self.vi_edit("ab界", "lr\t", "a\t界")
         self.vi_edit("a界b", "lr\ru", "a界b")
+
+    def test_ash_random_edits(self):
+        rng = random.Random(7301)
+        alphabet = ["a", "é", "界", "e\u0301", "𠀀", "o\u0301\u0302"]
+        left, right = "\033[D", "\033[C"
+        for cols in (10, 11, 16):
+            sh = Session(self, self.home, "sh", "-i", cols=cols)
+            sh.expect(b"$ ")
+            for trial in range(12):
+                cells = alphabet.copy()
+                rng.shuffle(cells)
+                # The port ignores invalid input bytes. Leave a word after
+                # the editable text to catch deletion past the boundary.
+                keys = ["echo ", "\udcff", "".join(cells), " keep", left * 5]
+                pos = len(cells)
+                for _ in range(40):
+                    key = rng.choice([left, right, "\177", "\033[3~", *alphabet])
+                    if key in (left, "\177"):
+                        if not pos:
+                            continue
+                        pos -= 1
+                        if key == "\177":
+                            del cells[pos]
+                    elif key in (right, "\033[3~"):
+                        if pos == len(cells):
+                            continue
+                        if key == right:
+                            pos += 1
+                        else:
+                            del cells[pos]
+                    else:
+                        cells.insert(pos, key)
+                        pos += 1
+                    keys.append(key)
+                if trial % 3 == 1:
+                    keys.append(left * pos + "\033dX")
+                    cells = ["X"]
+                elif trial % 3 == 2:
+                    keys.append(right * (len(cells) - pos) + "\033\177X")
+                    cells = ["X"]
+                sh.send("".join(keys) + "\r")
+                output = sh.expect(b"\r\n$ ")
+                self.assertTrue(output.endswith(("\r\n" + "".join(cells) + " keep").encode()),
+                                (cols, trial, keys, cells, output[-128:]))
+            sh.exit("exit\r")
+
+    def test_ash_word_delete(self):
+        sh = Session(self, self.home, "sh", "-i", cols=16)
+        sh.expect(b"$ ")
+        for word in ("cafe\u0301", "cafe\u0301\u0302"):
+            for keys in ("\033\177", "\033[D" * 4 + "\033d"):
+                sh.send("echo " + word + " keep" + "\033[D" * 5 + keys + "X\r")
+                sh.expect(b"\r\nX keep\r\n")
+                sh.expect(b"$ ")
+        sh.exit("exit\r")
 
     def test_vi_unicode(self):
         path = self.home / "note"
