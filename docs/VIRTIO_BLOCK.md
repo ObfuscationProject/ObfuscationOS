@@ -25,9 +25,10 @@ configuration space of a q35 board. On x86 SeaBIOS puts a 256 MiB BAR, such as
 slot's MiB in a second window, `0xf8000000..0xfa000000`. Only when that is
 covered as well does it refuse to load
 (`OK_DRIVER_MODULE name=virtio-blk state=failed reason=pci-window-covered`), and
-a refused disk driver stops the boot. A BAR in the
-MiB of its own device's slot counts as placed by these drivers and is not
-probed, because the device may be running. `tests/tools/test_pci_window.py` runs
+a refused disk driver stops the boot. The kernel serializes configuration accesses
+across modules. The scan bounds foreign BARs by alignment without touching
+their decoding. Each driver packs its own BARs downwards from the end of
+the selected window. `tests/tools/test_pci_window.py` runs
 the check on a model of a bus.
 `scripts/test_memory_sizes.py` boots an image with a list of `-m` sizes and
 requires the disk, entropy and network drivers, the mounted root and a shell

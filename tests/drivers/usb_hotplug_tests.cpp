@@ -3,6 +3,7 @@
 #include <ok/display/seat.hpp>
 #include "apps/compositor/pointer_frame.h"
 #include "drivers/input/loss.h"
+#include "inactive_pci.hpp"
 
 #include <cstdio>
 #include <cstdlib>

@@ -3,7 +3,7 @@
 #include <ok/arch/clock.hpp>
 #include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
-#include "../pci/window.hpp"
+#include "../pci/config.hpp"
 #include "net_queue.hpp"
 #include "net_receive.hpp"
 #include "net_shutdown.hpp"
@@ -184,7 +184,7 @@ private:
     usize slot_{};
 };
 
-class PciTransport
+class PciTransport : private pci::Configuration
 {
 public:
     Status discover()
@@ -213,17 +213,7 @@ public:
                 {
                     return Status::unsupported("legacy Virtio PCI net is not qualified");
                 }
-                if (auto status = configure_bars(); !status)
-                {
-                    return status;
-                }
-                if (auto status = load_caps(); !status)
-                {
-                    return status;
-                }
-                // Polling transport: enable memory and bus mastering, mask PCI IRQ.
-                config16(4, static_cast<u16>(config32(4)) | 6 | 0x400);
-                return Status::success();
+                return configure_window([this](pci::BarWindow space) { return configure(space); });
             }
         }
         return Status::not_found("no Virtio PCI net device");
@@ -298,108 +288,18 @@ public:
 
     Result<interrupt::PlatformLine> interrupt_line() const
     {
-        return interrupt::pci_intx_line(slot_, config8(0x3d), config8(0x3c));
+        return interrupt::pci_intx_line(slot_, config_byte(0x3d), config_byte(0x3c));
     }
 
     // Clears the command register's INTx disable bit set at discovery.
     void enable_interrupts()
     {
-        config16(4, static_cast<u16>(config32(4)) & ~u16{0x400});
+        update_command(0x400, 0);
     }
 
 private:
-    u32 config32(u16 offset) const
+    Status configure(pci::BarWindow space)
     {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        u32 result;
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("inl %1, %0" : "=a"(result) : "Nd"(u16{0xcfc}));
-        return result;
-#elif defined(__loongarch__)
-        return read<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc));
-#elif defined(__mips__)
-        // Malta firmware configures native-endian GT data, with an LE index.
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        const u32 value = *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc);
-        barrier();
-        return value;
-#elif defined(__powerpc__) || defined(__PPC__)
-        // ppce500 reverses that arrangement: BE index, LE configuration data.
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        return read<u32>(0xe0008004);
-#else
-        static_cast<void>(offset);
-        return 0xffffffff;
-#endif
-    }
-
-    void config32(u16 offset, u32 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outl %0, %1" ::"a"(value), "Nd"(u16{0xcfc}));
-#elif defined(__loongarch__)
-        write<u32>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + (offset & 0xfc), value);
-#elif defined(__mips__)
-        write<u32>(malta_bridge() + 0xcf8, config_address(offset));
-        *reinterpret_cast<volatile u32*>(malta_bridge() + 0xcfc) = value;
-        barrier();
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u32>(0xe0008004, value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
-
-    u8 config8(u16 offset) const
-    {
-        return static_cast<u8>(config32(offset) >> ((offset & 3) * 8));
-    }
-
-    void config16(u16 offset, u16 value)
-    {
-#if defined(__x86_64__) || defined(__i386__)
-        const u32 address = config_address(offset);
-        asm volatile("outl %0, %1" ::"a"(address), "Nd"(u16{0xcf8}));
-        asm volatile("outw %0, %1" ::"a"(value), "Nd"(static_cast<u16>(0xcfc + (offset & 2))));
-#elif defined(__loongarch__)
-        write<u16>(0x20000000 + (uptr{slot_} << 15) + (uptr{function_} << 12) + offset, value);
-#elif defined(__mips__)
-        // Do not echo write-one-to-clear status bits.
-        const u32 prior = offset == 4 ? 0 : config32(offset);
-        const auto shift = (offset & 2) * 8;
-        config32(offset, (prior & ~(0xffffu << shift)) | (u32{value} << shift));
-#elif defined(__powerpc__) || defined(__PPC__)
-        *reinterpret_cast<volatile u32*>(0xe0008000) = config_address(offset);
-        barrier();
-        write<u16>(0xe0008004 + (offset & 2), value);
-#else
-        static_cast<void>(offset);
-        static_cast<void>(value);
-#endif
-    }
-
-    Status configure_bars()
-    {
-        const auto window = os::drivers::pci::slot_window(
-            slot_,
-            function_,
-            [this](u16 offset) { return config32(offset); },
-            [this](u16 offset, u32 value) { config32(offset, value); }
-        );
-        if (!window)
-        {
-            return window.status();
-        }
-        config16(4, static_cast<u16>(config32(4)) & ~u16(7));
-        uptr next = window.value();
-        const auto end = next + ok::arch::pci_driver_slot_size;
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);
@@ -437,25 +337,20 @@ private:
                 continue;
             }
             const u32 size = ~mask + 1;
-            if (!size || (size & (size - 1)) || size > 0x100000)
-            {
-                return Status::unsupported("Virtio PCI net BAR exceeds platform window");
-            }
-            next = (next + size - 1) & ~uptr(size - 1);
-            if (next > end || size > end - next)
+            const auto address = space.place(size);
+            if (!address)
             {
                 return Status::unsupported("Virtio PCI net BARs exceed platform window");
             }
-            bars_[bar] = map_bar(next);
+            bars_[bar] = map_bar(address);
             bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(next) | (original & 15));
+            config32(offset, static_cast<u32>(address) | (original & 15));
             if (wide)
             {
                 config32(static_cast<u16>(16 + (++bar) * 4), 0);
             }
-            next += size;
         }
-        return Status::success();
+        return load_caps();
     }
 
     Status load_caps()
@@ -468,7 +363,7 @@ private:
         std::array<bool, 5> types{};
         std::array<u8, 5> cap_bars{};
         std::array<u32, 5> cap_offsets{}, cap_sizes{};
-        u8 cap = config8(0x34) & 0xfc;
+        u8 cap = config_byte(0x34) & 0xfc;
         for (usize guard = 0; cap && guard < 48; ++guard)
         {
             if (cap < 0x40 || cap > 0xf0 || seen[cap / 4])
@@ -476,15 +371,15 @@ private:
                 return Status::invalid_argument("invalid Virtio PCI net capability chain");
             }
             seen[cap / 4] = true;
-            const u8 next = config8(cap + 1) & 0xfc;
-            const u8 length = config8(cap + 2);
-            if (config8(cap) == 9)
+            const u8 next = config_byte(cap + 1) & 0xfc;
+            const u8 length = config_byte(cap + 2);
+            if (config_byte(cap) == 9)
             {
                 if (length < 16 || static_cast<u16>(cap) + length > 0x100)
                 {
                     return Status::invalid_argument("short Virtio PCI net capability");
                 }
-                const auto type = config8(cap + 3);
+                const auto type = config_byte(cap + 3);
                 if (type >= 1 && type <= 4)
                 {
                     if (types[type])
@@ -492,7 +387,7 @@ private:
                         return Status::invalid_argument("duplicate Virtio PCI net capability");
                     }
                     types[type] = true;
-                    const auto bar = config8(cap + 4);
+                    const auto bar = config_byte(cap + 4);
                     const auto offset = config32(cap + 8);
                     const auto size = config32(cap + 12);
                     if (bar >= 6 || !bars_[bar] || offset > bar_sizes_[bar] || size > bar_sizes_[bar] - offset)
@@ -557,16 +452,6 @@ private:
         return Status::success();
     }
 
-    u32 config_address(u16 offset) const
-    {
-        return 0x80000000 | (u32{slot_} << 11) | (u32{function_} << 8) | (offset & 0xfc);
-    }
-
-    static uptr malta_bridge()
-    {
-        return static_cast<uptr>(static_cast<i32>(0xbbe00000u));
-    }
-
     static uptr map_bar(uptr address)
     {
 #if defined(__mips__)
@@ -576,7 +461,6 @@ private:
 #endif
     }
 
-    u8 slot_{}, function_{};
     std::array<uptr, 6> bars_{};
     std::array<u32, 6> bar_sizes_{};
     uptr common_{}, notify_{}, device_{}, isr_{};

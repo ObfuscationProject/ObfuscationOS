@@ -11,9 +11,82 @@
 
 using namespace os::drivers::virtio;
 
+namespace ok::arch
+{
+std::array<u32, 64> registers{};
+bool ignore_mask{};
+
+u32 pci_config_read(PciFunction f, u16 offset)
+{
+    assert(!(offset % 4));
+    if (f.slot != 2 || f.function)
+    {
+        return ~u32{};
+    }
+    const auto value = registers.at(offset / 4);
+    if (offset >= 16 && offset < 40 && value == ~u32{})
+    {
+        return offset == 16 ? 0xfffff004 : offset == 20 ? ~u32{} : 0;
+    }
+    return value;
+}
+
+void pci_config_write(PciFunction f, u16 offset, u32 value)
+{
+    assert(f.slot == 2 && !f.function && offset >= 16 && offset < 40 && !(registers[1] & 7));
+    registers.at(offset / 4) = value;
+}
+
+void pci_config_update(PciFunction f, u16 offset, u32 clear, u32 set)
+{
+    assert(f.slot == 2 && !f.function && offset == 4 && !(set >> 16));
+    registers[1] = (registers[1] & ~clear) | (ignore_mask ? set & ~0x400u : set);
+}
+} // namespace ok::arch
+
 namespace
 {
 Ring<8> ring;
+
+void rollback()
+{
+    using ok::arch::registers;
+    PciTransport pci;
+    registers[0] = 0x10591af4;
+    registers[1] = 0x00100043;
+    registers[4] = 0xabcdef04;
+    registers[5] = 0x12345678;
+    registers[1] |= 0x406;
+    assert(pci.discover(0x1059, 0).code() == ok::StatusCode::unsupported);
+    registers[0] = 0x10521af4;
+    assert(pci.discover(0x1052, 0).code() == ok::StatusCode::not_found);
+    registers[0] = 0x10591af4;
+    registers[1] = 0x00100043;
+    const auto before = registers;
+    assert(!pci.discover(0x1059, 0) && registers == before);
+    registers[0x34 / 4] = 0x40;
+    for (u32 i = 0; i < 4; ++i)
+    {
+        const auto cap = (0x40 + i * 20) / 4;
+        registers[cap] = 9 | ((i == 3 ? 0 : 0x54 + i * 20) << 8) | (20u << 16) | ((i + 1) << 24);
+        registers[cap + 2] = i * 64;
+        registers[cap + 3] = 64;
+    }
+    const auto original = registers;
+    ok::arch::ignore_mask = true;
+    assert(!pci.discover(0x1059, 0) && registers == original);
+    ok::arch::ignore_mask = false;
+    for (unsigned attempt = 0; attempt < 2; ++attempt)
+    {
+        assert(pci.discover(0x1059, 0) && !registers[5] && (registers[1] & 0x406) == 0x406);
+        pci.enable_interrupts();
+        ok::arch::ignore_mask = true;
+        assert(!pci.mask_interrupts());
+        ok::arch::ignore_mask = false;
+        assert(pci.mask_interrupts());
+        assert(pci.restore_window() && registers == original);
+    }
+}
 
 template <typename Bus>
 ok::Status setup(Bus& bus, u16 queue, u16 count = 8)
@@ -182,6 +255,7 @@ void queues()
 
 int main()
 {
+    rollback();
     queues();
     configuration();
 }

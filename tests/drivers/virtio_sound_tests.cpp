@@ -51,7 +51,7 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
-    bool discovery_miss{}, refuse_shutdown{};
+    bool mapped{}, discovery_miss{}, refuse_shutdown{};
     ok::ModuleShutdown shutdown{};
     std::string_view activity{};
     char log[128]{};
@@ -360,6 +360,13 @@ struct Bus
         }
     }
 
+    Status restore_window()
+    {
+        assert(model.mapped && !model.status && !model.bound && model.resets >= 2);
+        model.mapped = false;
+        return {};
+    }
+
     bool mask_interrupts()
     {
         assert(model.bound);
@@ -376,6 +383,7 @@ struct Bus
 Status discover(Bus&, u32 id, usize instance)
 {
     assert(id == 25 && instance == 0);
+    model.mapped = model.fault != Fault::absent;
     return model.fault == Fault::absent ? Status::not_found("absent") : Status{};
 }
 } // namespace
@@ -598,7 +606,7 @@ void failures()
         model.fault = fault;
         Device device;
         assert(!device.load({}));
-        assert(!model.charged && !model.published && !model.bound);
+        assert(!model.mapped && !model.charged && !model.published && !model.bound);
         assert(model.resets == (fault == Fault::absent ? 0 : 2));
         assert(model.discovery_miss == (fault == Fault::absent));
         if (fault == Fault::late)
@@ -695,7 +703,7 @@ void playback(bool no_line)
     assert(device.configure(audio::playback_format));
     assert(device.submit({20, 8}, pcm));
     assert(device.stop(true) && model.commands.back() == 0x103 && !device.position().flags);
-    assert(device.unload() && !model.published && !model.charged);
+    assert(device.unload() && !model.mapped && !model.published && !model.charged);
 }
 
 void service()
@@ -1102,7 +1110,7 @@ void shared_line()
     Device device;
     assert(device.load({}) && model.bound);
     model.mask_fails = model.stuck = true;
-    assert(!device.reset() && model.charged && model.bound && !model.masked);
+    assert(!device.reset() && model.mapped && model.charged && model.bound && !model.masked);
     const auto acks = model.acks;
     model.fire();
     assert(model.acks == acks + 1);

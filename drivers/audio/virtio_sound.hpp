@@ -48,7 +48,7 @@ public:
             }
             return status;
         }
-        claimed_ = true;
+        claimed_ = mapped_ = true;
         auto status = initialize();
         if (status)
         {
@@ -323,6 +323,14 @@ public:
                 }
             }
             claimed_ = false;
+        }
+        if (mapped_)
+        {
+            if (auto status = bus_.restore_window(); !status)
+            {
+                return status;
+            }
+            mapped_ = false;
         }
         if (allocation_.cpu)
         {
@@ -699,7 +707,7 @@ private:
         },
         &ticks_
     };
-    bool claimed_{}, underrun_{}, missed_{};
+    bool claimed_{}, mapped_{}, underrun_{}, missed_{};
 };
 
 // The module owns the device even if attachment never runs.

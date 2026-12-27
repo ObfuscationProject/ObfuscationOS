@@ -183,6 +183,10 @@ respectively. The kernel holds the attachment through shutdown.
 The playback module implements the split queue and message transport in
 [OASIS Virtio 1.2, sections 2.7, 4 and 5.14](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
 Device 25 uses modern MMIO on Arm and RISC-V and PCI 1af4:1059 elsewhere.
+PCI discovery saves all six BAR words and the command register. A failed
+capability check rolls back immediately. After activation, probe failure
+or unload restores the window only after acknowledged reset and handler
+removal. An unconfirmed reset keeps the mapping.
 One charged coherent allocation holds four 64-entry queues and all device
 buffers. Both transports take bus addresses directly, including when the
 CPU writes through an uncached alias. RX is configured and stays empty.

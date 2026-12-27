@@ -2,6 +2,7 @@
 #include <ok/interrupt/platform.hpp>
 #include "drivers/virtio/net.cpp"
 #include "drivers/virtio/net_module.cpp"
+#include "inactive_pci.hpp"
 
 #include <cstdio>
 #include <cstdlib>
