@@ -181,6 +181,36 @@ static void start(void)
     connect_client(user);
 }
 
+static unsigned create_window(void)
+{
+    return 0;
+}
+
+static unsigned paint_window(void)
+{
+    return 51;
+}
+
+static void restore_window(void)
+{
+    char what[80];
+    assert(!backend_mode(&server, 1));
+    random_client_step(clients[1], create_window, what, sizeof(what));
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    assert(wl_list_length(&user->stack) == 1);
+    struct comp_surface* window = wl_container_of(user->stack.next, window, stack_link);
+    comp_window_move(window, 425, 310);
+    comp_window_set_maximized(window, 1);
+    assert(!backend_mode(&server, 0));
+    comp_window_set_maximized(window, 0);
+    exchange();
+    random_client_step(clients[1], paint_window, what, sizeof(what));
+    exchange();
+    assert(window->x == WIDTH - window->width && window->y == HEIGHT - window->height);
+}
+
 static void trials(void)
 {
     struct ok_display_v1* first = random_client_modes(clients[1]);
@@ -249,6 +279,7 @@ static void trials(void)
     assert(!unlink(path) && !rmdir(directory));
     assert(!backend_mode(&server, 0));
     server.modes.path = NULL;
+    restore_window();
     user->ready = 0;
     comp_session_update_shown(&server);
     exchange();

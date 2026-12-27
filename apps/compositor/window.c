@@ -479,6 +479,10 @@ void comp_window_set_maximized(struct comp_surface* surface, int maximized)
         rect[3] = xdg->restore[3];
         rect[0] = rect[2] ? xdg->restore[0] : surface->x;
         rect[1] = rect[2] ? xdg->restore[1] : surface->y;
+        if (rect[2])
+        {
+            reachable(surface, rect);
+        }
     }
     comp_log(
         "OK_COMPOSITOR toplevel=%s surface=%u width=%d height=%d\n",

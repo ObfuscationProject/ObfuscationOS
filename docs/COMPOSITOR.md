@@ -73,7 +73,8 @@ the old vblank wait and carries frame callbacks to the next full repaint.
 Every bound `wl_output` receives the current mode and (since version 2)
 `done`. All sessions, including the greeter and hidden sessions, get new
 layer sizes and positions. The panel reserves its edge again. Maximized
-windows follow the usable area and other windows move back into reach.
+windows follow the usable area. Restoring one clamps its saved position to
+the current usable area, keeping its title bar in reach.
 The pointer follows the new proportions. Absolute samples stay in device
 units until SYN_REPORT, including across a resize.
 
