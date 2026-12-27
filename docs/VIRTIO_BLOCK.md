@@ -33,6 +33,14 @@ Drivers pack BARs down from the top of each MiB so small allocations
 usually lie inside the slot, where alignment proves they cannot extend
 into the next one. A BAR at a highly aligned boundary can still make
 a usable window appear occupied.
+
+Before disabling decoding, each driver saves the command and all six BAR
+dwords. If placement or Virtio capability validation fails, it restores
+both halves of wide BARs with decoding disabled, restores the changed
+command bits last and discards tentative mappings. xHCI keeps this
+rollback available through controller preparation, before enabling DMA.
+Once attached, device reset and DMA retirement govern teardown.
+
 `tests/tools/test_pci_window.py` runs the check on a model of a bus.
 `scripts/test_memory_sizes.py` boots an image with a list of `-m` sizes and
 requires the disk, entropy and network drivers, the mounted root and a shell

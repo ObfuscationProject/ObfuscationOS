@@ -1,7 +1,6 @@
 #include "block.hpp"
 
 #include "../pci/config.hpp"
-#include "../pci/window.hpp"
 #include "ok/arch/clock.hpp"
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
@@ -279,6 +278,7 @@ class PciTransport : private pci::Configuration
 public:
     Status discover()
     {
+        *this = {};
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         return Status::not_found("Virtio PCI is unavailable on this platform");
@@ -294,13 +294,11 @@ public:
                 {
                     continue;
                 }
-                if (auto result = configure_bars(); !result)
+                const auto attached = configure_window([this](pci::BarWindow space) { return configure(space); });
+                if (!attached)
                 {
-                    return result;
-                }
-                if (auto result = load_caps(); !result)
-                {
-                    return result;
+                    *this = {};
+                    return attached;
                 }
                 update_command(0, 0x406);
                 return Status::success();
@@ -397,16 +395,8 @@ public:
     }
 
 private:
-    Status configure_bars()
+    Status configure(pci::BarWindow space)
     {
-        const auto window =
-            os::drivers::pci::slot_window(slot_, function_, [this](u16 offset) { return config32(offset); });
-        if (!window)
-        {
-            return window.status();
-        }
-        update_command(7, 0);
-        pci::BarWindow space{window.value()};
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);
@@ -441,7 +431,7 @@ private:
                 config32(static_cast<u16>(16 + (++bar) * 4), 0);
             }
         }
-        return Status::success();
+        return load_caps();
     }
 
     Status load_caps()

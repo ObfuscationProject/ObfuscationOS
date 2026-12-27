@@ -122,45 +122,16 @@ public:
         {
             return status;
         }
-        if (auto status = pci_.configure_bars(); !status)
-        {
-            return status;
-        }
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
         }
-        base_ = pci_.bar(0);
-        if (!base_)
+        if (auto status = pci_.configure_bars([&] { return prepare(context); }); !status)
         {
-            return Status::unsupported("xHCI BAR0 is not a memory BAR");
-        }
-        bar0_ = pci_.config32(0x10);
-        operational_ = base_ + read8(base_);
-        runtime_ = base_ + (read32(base_ + 0x18) & ~u32{0x1f});
-        doorbells_ = base_ + (read32(base_ + 0x14) & ~u32{3});
-        const auto hcs1 = read32(base_ + 4);
-        ports_ = static_cast<u8>(hcs1 >> 24);
-        slots_ = static_cast<u8>(hcs1 & 0xff) < max_slots ? static_cast<u8>(hcs1 & 0xff) : max_slots;
-        const auto hcs2 = read32(base_ + 8);
-        if (((hcs2 >> 27) & 0x1f) | (((hcs2 >> 21) & 0x1f) << 5))
-        {
-            return Status::unsupported("xHCI wants scratchpad buffers");
-        }
-        context_words_ = (read32(base_ + 0x10) & 4) ? 16 : 8;
-
-        if (auto status = halt_reset(); !status)
-        {
+            base_ = operational_ = runtime_ = doorbells_ = 0;
+            bar0_ = 0;
             return status;
         }
-        const unsigned bits = (read32(base_ + 0x10) & 1) ? 64 : 32;
-        auto allocation = native_module_dma_allocate_coherent(context, sizeof(Memory), native_module_dma_mask(bits));
-        if (!allocation)
-        {
-            return allocation.status();
-        }
-        buffer_ = allocation.value();
-        memory_ = new (buffer_.cpu) Memory{};
         pci_.update_command(0, 4);
         write32(operational_ + 0x38, slots_);
         write64(operational_ + 0x30, dma(memory_->dcbaa));
@@ -808,6 +779,42 @@ private:
             return failed(status);
         }
         return Status::success();
+    }
+
+    Status prepare(const NativeModuleContext& context)
+    {
+        base_ = pci_.bar(0);
+        if (!base_)
+        {
+            return Status::unsupported("xHCI BAR0 is not a memory BAR");
+        }
+        bar0_ = pci_.config32(0x10);
+        operational_ = base_ + read8(base_);
+        runtime_ = base_ + (read32(base_ + 0x18) & ~u32{0x1f});
+        doorbells_ = base_ + (read32(base_ + 0x14) & ~u32{3});
+        const auto hcs1 = read32(base_ + 4);
+        ports_ = static_cast<u8>(hcs1 >> 24);
+        slots_ = static_cast<u8>(hcs1 & 0xff) < max_slots ? static_cast<u8>(hcs1 & 0xff) : max_slots;
+        const auto hcs2 = read32(base_ + 8);
+        if (((hcs2 >> 27) & 0x1f) | (((hcs2 >> 21) & 0x1f) << 5))
+        {
+            return Status::unsupported("xHCI wants scratchpad buffers");
+        }
+        context_words_ = (read32(base_ + 0x10) & 4) ? 16 : 8;
+
+        if (auto status = halt_reset(); !status)
+        {
+            return status;
+        }
+        const unsigned bits = (read32(base_ + 0x10) & 1) ? 64 : 32;
+        auto allocation = native_module_dma_allocate_coherent(context, sizeof(Memory), native_module_dma_mask(bits));
+        if (!allocation)
+        {
+            return allocation.status();
+        }
+        buffer_ = allocation.value();
+        memory_ = new (buffer_.cpu) Memory{};
+        return {};
     }
 
     DmaCoherentBuffer buffer_{};

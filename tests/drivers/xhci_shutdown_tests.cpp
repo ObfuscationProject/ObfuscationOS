@@ -18,7 +18,8 @@ struct TestFunction
         return {};
     }
 
-    ok::Status configure_bars()
+    template <class Probe>
+    ok::Status configure_bars(Probe probe)
     {
         owned = false;
         regs[16] = 0;
@@ -27,7 +28,7 @@ struct TestFunction
         regs[1] = 8;
         regs[6] = 0x100;
         regs[5] = 0x200;
-        return {};
+        return probe();
     }
 
     uptr bar(u8) const

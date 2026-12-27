@@ -4,7 +4,6 @@
 
 #include <ok/interrupt/platform.hpp>
 #include "config.hpp"
-#include "window.hpp"
 
 #include <array>
 
@@ -59,17 +58,74 @@ public:
     }
 
     // Places the memory BARs in the platform window of this slot.
-    ok::Status configure_bars()
+    template <class Probe>
+    ok::Status configure_bars(Probe probe)
     {
         bars_ = {};
         sizes_ = {};
-        const auto window = slot_window(slot_, function_, [this](u16 offset) { return config32(offset); });
-        if (!window)
+        auto result = configure_window(
+            [&](BarWindow space)
+            {
+                if (auto status = place_bars(space); !status)
+                {
+                    return status;
+                }
+                // Decode registers first. The host enables DMA after charging the rings.
+                update_command(0, 0x402);
+                return probe();
+            }
+        );
+        if (!result)
         {
-            return window.status();
+            bars_ = {};
+            sizes_ = {};
         }
-        update_command(7, 0);
-        pci::BarWindow space{window.value()};
+        return result;
+    }
+
+    ok::Status configure_bars()
+    {
+        return configure_bars([] { return ok::Status{}; });
+    }
+
+    [[nodiscard]] uptr bar(u8 index) const
+    {
+        return index < 6 ? bars_[index] : 0;
+    }
+
+    [[nodiscard]] u32 bar_size(u8 index) const
+    {
+        return index < 6 ? sizes_[index] : 0;
+    }
+
+    [[nodiscard]] u16 vendor() const
+    {
+        return static_cast<u16>(config32(0));
+    }
+
+    [[nodiscard]] u16 device() const
+    {
+        return static_cast<u16>(config32(0) >> 16);
+    }
+
+    [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
+    {
+        const auto value = config32(0x3c);
+        return ok::interrupt::pci_intx_line(slot_, static_cast<u8>(value >> 8), static_cast<u8>(value));
+    }
+
+    void enable_interrupts()
+    {
+        update_command(0x400, 0);
+    }
+
+    using Configuration::config16;
+    using Configuration::config32;
+    using Configuration::update_command;
+
+private:
+    ok::Status place_bars(BarWindow space)
+    {
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);
@@ -123,47 +179,9 @@ public:
                 config32(static_cast<u16>(16 + (++bar) * 4), 0);
             }
         }
-        // Decode registers first. The host enables DMA after charging the rings.
-        update_command(0, 0x402);
-        return ok::Status::success();
+        return {};
     }
 
-    [[nodiscard]] uptr bar(u8 index) const
-    {
-        return index < 6 ? bars_[index] : 0;
-    }
-
-    [[nodiscard]] u32 bar_size(u8 index) const
-    {
-        return index < 6 ? sizes_[index] : 0;
-    }
-
-    [[nodiscard]] u16 vendor() const
-    {
-        return static_cast<u16>(config32(0));
-    }
-
-    [[nodiscard]] u16 device() const
-    {
-        return static_cast<u16>(config32(0) >> 16);
-    }
-
-    [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
-    {
-        const auto value = config32(0x3c);
-        return ok::interrupt::pci_intx_line(slot_, static_cast<u8>(value >> 8), static_cast<u8>(value));
-    }
-
-    void enable_interrupts()
-    {
-        update_command(0x400, 0);
-    }
-
-    using Configuration::config16;
-    using Configuration::config32;
-    using Configuration::update_command;
-
-private:
     static uptr map(uptr address)
     {
 #if defined(__mips__)

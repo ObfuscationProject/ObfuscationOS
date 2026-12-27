@@ -1,6 +1,9 @@
 #pragma once
 
 #include <ok/arch/pci_config.hpp>
+#include "window.hpp"
+
+#include <array>
 
 namespace os::drivers::pci
 {
@@ -38,6 +41,35 @@ protected:
     void update_command(u16 clear, u16 set)
     {
         ok::arch::pci_config_update({slot_, function_}, 4, clear, set);
+    }
+
+    template <class Attach>
+    ok::Status configure_window(Attach attach)
+    {
+        const auto window = slot_window(slot_, function_, [this](u16 offset) { return config32(offset); });
+        if (!window)
+        {
+            return window.status();
+        }
+        const auto command = static_cast<u16>(config32(4));
+        std::array<u32, 6> saved{};
+        for (u16 index = 0; index < saved.size(); ++index)
+        {
+            saved[index] = config32(16 + index * 4);
+        }
+        update_command(7, 0);
+        const auto status = attach(BarWindow{window.value()});
+        if (!status)
+        {
+            // Never decode a partially restored 64-bit address.
+            update_command(7, 0);
+            for (u16 index = 0; index < saved.size(); ++index)
+            {
+                config32(16 + index * 4, saved[index]);
+            }
+            update_command(0x407, command & 0x407);
+        }
+        return status;
     }
 };
 } // namespace os::drivers::pci

@@ -23,6 +23,11 @@ class DesktopDrivers(unittest.TestCase):
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_pci_attach(self):
+        for driver in ("NET", "BLOCK", "RNG", "DISPLAY", "XHCI"):
+            with self.subTest(driver=driver):
+                self.run_driver("pci_attach", "-fno-access-control", "-DTEST_" + driver)
+
     def test_block_module(self):
         self.run_driver("virtio_block_module")
 

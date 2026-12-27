@@ -11,7 +11,9 @@ PCI discovery scans bus zero, slots 0–31 and functions 0–7 through the kerne
 serialized configuration service. The driver
 requires a Virtio net ID, an explicit mapped memory BAR window, valid and
 nonoverlapping modern common, notify, ISR and net-device capabilities, and a
-bounded queue notification offset. It rejects legacy-only devices. Both
+bounded queue notification offset. It rejects legacy-only devices. If BAR
+placement or capability validation fails, discovery restores the original
+BARs and command and clears tentative mappings before returning. Both
 transports require VERSION_1 and a stable MAC, negotiate no checksum or
 segmentation offloads, and use two eight-entry split rings. Once the kernel's
 interrupt service runs, the kernel network service gate protects start

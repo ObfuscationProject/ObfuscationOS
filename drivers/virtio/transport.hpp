@@ -14,7 +14,6 @@
 #include <ok/core/types.hpp>
 #include <ok/interrupt/platform.hpp>
 #include "../pci/config.hpp"
-#include "../pci/window.hpp"
 #include "io.hpp"
 #include "poll.hpp"
 
@@ -220,6 +219,7 @@ public:
     // ID (0x1040 + the Virtio device ID).
     ok::Status discover(u16 pci_device_id, usize instance)
     {
+        *this = {};
 #if !defined(__x86_64__) && !defined(__i386__) && !defined(__loongarch__) && !defined(__mips__)                        \
     && !defined(__powerpc__) && !defined(__PPC__)
         static_cast<void>(pci_device_id);
@@ -248,7 +248,10 @@ public:
                 // The kernel's rescue console drives Virtio PCI input here
                 // and leaves its BARs in the kernel window: a function with
                 // memory decoding on and a nonzero status is claimed.
-                if ((config32(4) & 2) && adopt_bars() && load_caps() && status() != 0)
+                PciTransport existing;
+                existing.slot_ = slot;
+                existing.function_ = function;
+                if ((config32(4) & 2) && existing.adopt_bars() && existing.load_caps() && existing.status() != 0)
                 {
                     continue;
                 }
@@ -257,13 +260,11 @@ public:
                 {
                     continue;
                 }
-                if (auto status = configure_bars(); !status)
+                const auto attached = configure_window([this](pci::BarWindow space) { return configure(space); });
+                if (!attached)
                 {
-                    return status;
-                }
-                if (auto status = load_caps(); !status)
-                {
-                    return status;
+                    *this = {};
+                    return attached;
                 }
                 // Polled transport: memory decoding and bus mastering, INTx masked.
                 update_command(0, 0x406);
@@ -389,18 +390,8 @@ private:
         return true;
     }
 
-    ok::Status configure_bars()
+    ok::Status configure(pci::BarWindow space)
     {
-        bars_ = {};
-        bar_sizes_ = {};
-        const auto window =
-            os::drivers::pci::slot_window(slot_, function_, [this](u16 offset) { return config32(offset); });
-        if (!window)
-        {
-            return window.status();
-        }
-        update_command(7, 0);
-        pci::BarWindow space{window.value()};
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);
@@ -455,7 +446,7 @@ private:
                 config32(static_cast<u16>(16 + (++bar) * 4), 0);
             }
         }
-        return ok::Status::success();
+        return load_caps();
     }
 
     ok::Status load_caps()
