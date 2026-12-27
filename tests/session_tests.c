@@ -133,8 +133,8 @@ static void compositor(void)
     assert(!PARSE("OKCOMP1 OK display=/run/wayland/session-1\n") && !strcmp(m.display, "/run/wayland/session-1"));
     assert(!PARSE("OKCOMP1 ERROR code=busy\n") && m.kind == CP_ERROR && !strcmp(m.code, "busy"));
     assert(
-        !PARSE("OKCOMP1 STATUS active=3 locked=1 greeter=0 sessions=1\n") && m.kind == CP_STATUS_REPLY && m.active == 3
-        && m.locked == 1 && !m.greeter && m.sessions == 1
+        !PARSE("OKCOMP1 STATUS active=3 locked=1 greeter=0 sessions=1 ready=1\n") && m.kind == CP_STATUS_REPLY
+        && m.active == 3 && m.ready && m.locked == 1 && !m.greeter && m.sessions == 1
     );
     assert(!PARSE("OKCOMP1 EVENT ready id=3\n") && m.kind == CP_READY && m.id == 3);
     assert(!PARSE("OKCOMP1 EVENT idle seconds=600\n") && m.kind == CP_IDLE && m.seconds == 600);
@@ -151,7 +151,9 @@ static void compositor(void)
         "OKCOMP1 EVENT ready id=0\n",
         "OKCOMP1 EVENT ready id=01\n",
         "OKCOMP1 EVENT idle seconds=4294967296\n",
-        "OKCOMP1 STATUS active=0 locked=2 greeter=0 sessions=0\n",
+        "OKCOMP1 STATUS active=0 locked=2 greeter=0 sessions=0 ready=0\n",
+        "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0 ready=1\n",
+        "OKCOMP1 STATUS active=1 locked=0 greeter=0 sessions=1 ready=2\n",
         "OKCOMP1 ERROR code=\n",
         "OKCOMP1 OK display=/run/wayland/a b\n",
         "\n"

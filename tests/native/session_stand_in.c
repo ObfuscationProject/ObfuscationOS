@@ -369,6 +369,7 @@ static int control_request(int fd, const char* line)
         text_kv(&t, "locked", locked);
         text_kv(&t, "greeter", !active || locked);
         text_kv(&t, "sessions", sessions);
+        text_kv(&t, "ready", active != 0);
         text_add(&t, "\n");
         t.bytes[t.size] = 0;
         return say(fd, t.bytes);

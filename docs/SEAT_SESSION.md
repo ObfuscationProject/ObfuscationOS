@@ -212,7 +212,10 @@ in the child after use; no record or error contains one.
    session record, `created` event and `CREATED` reply issued. A setup or
    exec error, early exit or 30 s launch timeout ends the compositor session
    and returns `failed`. The greeter goes
-   when the session's first surface is shown (`EVENT ready`), or after 30 s.
+   when the session's first surface is shown (`EVENT ready`). After 30 s
+   without that event, sessiond keeps the greeter while checking `STATUS`.
+   If the active session is still unmapped, or confirmation times out,
+   sessiond ends the session and restores the login greeter.
 4. `LOCK`, or ten minutes without input (`EVENT idle`), locks: the request is
    answered after the compositor's confirmation, then the greeter runs in
    lock mode. `UNLOCK` checks the password of the session's account.

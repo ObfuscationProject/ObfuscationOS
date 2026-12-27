@@ -76,7 +76,7 @@ while True:
                 answer += ' display=/run/wayland/session-' + words[2][3:]
             elif words[1] == 'STATUS':
                 active = base / 'status-active'
-                answer = 'OKCOMP1 STATUS active=%s locked=0 greeter=0 sessions=0' % (active.read_text() if active.exists() else 0)
+                answer = 'OKCOMP1 STATUS active=%s locked=0 greeter=0 sessions=0 ready=0' % (active.read_text() if active.exists() else 0)
                 active.unlink(missing_ok=True)
             peer.sendall(answer.encode() + b'\n')
     peer.close()
@@ -323,7 +323,7 @@ class SessiondTests(unittest.TestCase):
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'
         desktop.unlink()
-        for case in ('exec', 'home', 'silent', 'success', 'shutdown', 'late', 'crossed', 'lost'):
+        for case in ('exec', 'home', 'silent', 'success', 'shutdown', 'late', 'crossed', 'lost', 'unmapped', 'mapped'):
             with self.subTest(case=case):
                 if case == 'home':
                     desktop.write_text('#!/bin/sh\nexec /bin/sleep 10\n')

@@ -7,7 +7,7 @@
  *   OKCOMP1 LOCK id=N            OKCOMP1 OK
  *   OKCOMP1 UNLOCK id=N          OKCOMP1 OK
  *   OKCOMP1 END id=N             OKCOMP1 OK
- *   OKCOMP1 STATUS               OKCOMP1 STATUS active=N locked=0|1 greeter=0|1 sessions=N
+ *   OKCOMP1 STATUS               OKCOMP1 STATUS active=N locked=0|1 greeter=0|1 sessions=N ready=0|1
  *   refused                      OKCOMP1 ERROR code=NAME
  *   unsolicited                  OKCOMP1 EVENT ready id=N | OKCOMP1 EVENT idle seconds=N
  *
@@ -252,11 +252,12 @@ static void handle(struct comp_server* server, const char* line)
         snprintf(
             reply,
             sizeof(reply),
-            "OKCOMP1 STATUS active=%u locked=%d greeter=%d sessions=%u\n",
+            "OKCOMP1 STATUS active=%u locked=%d greeter=%d sessions=%u ready=%d\n",
             server->active ? server->active->id : 0,
             server->active ? server->active->locked : 0,
             server->greeter != NULL,
-            user_sessions(server)
+            user_sessions(server),
+            server->active && server->active->ready
         );
         send_line(reply);
         return;

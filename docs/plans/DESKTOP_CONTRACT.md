@@ -47,7 +47,7 @@ line of at most 160 bytes, canonical decimals, answered in order.
 | `OKCOMP1 LOCK id=N` | `OKCOMP1 OK` | reply only after a frame without session content was presented |
 | `OKCOMP1 UNLOCK id=N` | `OKCOMP1 OK` | show the session again |
 | `OKCOMP1 END id=N` | `OKCOMP1 OK` | close toplevels, 5 s grace, then destroy the clients and the socket |
-| `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N` | state after a reconnect |
+| `OKCOMP1 STATUS` | `OKCOMP1 STATUS active=N locked=0\|1 greeter=0\|1 sessions=N ready=0\|1` | active session and its first surface |
 
 Errors: `OKCOMP1 ERROR code=NAME` with `invalid` (not a request), `unknown`
 (no such session, or it is ending), `exists` (a session id in use, a greeter
@@ -110,8 +110,10 @@ granted nothing.
 
 One graphical session exists at a time. `sessiond` runs one greeter: in login
 mode while there is no session, in lock mode while one is locked. It ends the
-greeter with SIGTERM once the session's first surface is shown (or 30 s after
-it started) or the session is unlocked, so the greeter need not exit itself.
+greeter with SIGTERM once the first surface is shown or the session is
+unlocked. After 30 s without a first surface, sessiond checks `STATUS`.
+A desktop still unmapped, or unconfirmed after the control deadline, is
+ended and the login greeter returns.
 
 The greeter learns its mode from its environment and events:
 `OK_GREETER_MODE=login|lock` and, for lock, `OK_SESSION_ID=N` and

@@ -79,7 +79,7 @@ enum
     CLIENTS_PER_USER = 5,
     COMPOSITOR_MS = SESSIOND_COMPOSITOR_MS, /* one answer; LOCK waits for a software-rendered frame */
     RECONNECT_MS = 250,
-    READY_MS = 30000, /* first surface of a session, then the greeter goes anyway */
+    READY_MS = 30000, /* desktop startup, then its first surface */
     BACKOFF_MS = 250,
     BACKOFF_CAP_MS = 8000,
     STABLE_MS = 10000,
@@ -157,6 +157,7 @@ enum launch_phase
     LAUNCH_STARTING,
     LAUNCH_EARLY_MAP, /* The compositor can beat the startup pipe. */
     LAUNCH_RUNNING,
+    LAUNCH_CHECKING,
     LAUNCH_SHOWING,
     LAUNCH_FAILED
 };
@@ -551,7 +552,9 @@ static void connect_compositor(void)
         resume();
     }
     /* Sessions of an earlier sessiond are closed when the answer shows one. */
-    control_send(CP_STATUS, starting() ? login.id : 0, 0);
+    struct ss_session* s = ss_find_graphical(&table);
+    uint32_t check = s && login.phase == LAUNCH_CHECKING ? s->id : 0;
+    control_send(CP_STATUS, starting() ? login.id : check, 0);
 }
 
 /* The graphical session */
@@ -574,6 +577,8 @@ static void end_session(struct ss_session* s, const char* reason)
         text_ks(&t, "reason", reason);
         emit(&t);
         s->phase = SS_ENDING;
+        login.phase = LAUNCH_IDLE;
+        login.deadline = 0;
         answer_waiting(WAIT_LOCK, SS_ERROR, 0, "no-session");
         answer_waiting(WAIT_UNLOCK, SS_ERROR, 0, "no-session");
         /* The compositor closes the windows first, so programs can save. */
@@ -833,7 +838,7 @@ static enum wanted greeter_wanted(uint32_t* id)
         return WANT_LOCK;
     }
     /* It covers the screen until the session has something to show. */
-    if (s->phase == SS_RUNNING && !greeter.lock && login.phase == LAUNCH_RUNNING && now < login.deadline)
+    if (s->phase == SS_RUNNING && !greeter.lock && (login.phase == LAUNCH_RUNNING || login.phase == LAUNCH_CHECKING))
     {
         return WANT_KEEP;
     }
@@ -947,21 +952,27 @@ static void greeter_exited(int status)
 
 /* The compositor's answers and events */
 
+static void mapped(uint32_t id)
+{
+    struct ss_session* s = ss_find_graphical(&table);
+    if (starting() && login.id == id)
+    {
+        login.phase = LAUNCH_EARLY_MAP;
+    }
+    if (s && s->id == id && (login.phase == LAUNCH_RUNNING || login.phase == LAUNCH_CHECKING))
+    {
+        login.phase = LAUNCH_SHOWING;
+        login.deadline = 0;
+        event_id("ready", id);
+    }
+}
+
 static void compositor_line(const struct cp_message* m)
 {
     struct ss_session* s = ss_find_graphical(&table);
     if (m->kind == CP_READY)
     {
-        if (starting() && login.id == m->id)
-        {
-            login.phase = LAUNCH_EARLY_MAP;
-        }
-        if (s && s->id == m->id && login.phase == LAUNCH_RUNNING)
-        {
-            login.phase = LAUNCH_SHOWING;
-            login.deadline = 0;
-            event_id("ready", s->id);
-        }
+        mapped(m->id);
         return;
     }
     if (m->kind == CP_IDLE)
@@ -1000,6 +1011,17 @@ static void compositor_line(const struct cp_message* m)
             if (starting() && login.id == id && (m->kind != CP_STATUS_REPLY || m->active != id || m->locked))
             {
                 finish_start("display");
+            }
+            if (s && login.phase == LAUNCH_CHECKING)
+            {
+                if (m->kind == CP_STATUS_REPLY && m->active == id && m->ready)
+                {
+                    mapped(id);
+                }
+                else
+                {
+                    end_session(s, "first-map-timeout");
+                }
             }
             /* A session this sessiond does not know: its processes are gone with
              * the guard of the one before; close what is left of it. */
@@ -2022,6 +2044,17 @@ static void graphical_step(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
     unsigned left;
+    if (s && login.phase == LAUNCH_RUNNING && now >= login.deadline)
+    {
+        /* A lost ready event must not take down a visible desktop. */
+        login.phase = LAUNCH_CHECKING;
+        login.deadline = now + COMPOSITOR_MS;
+        control_send(CP_STATUS, s->id, 0);
+    }
+    if (s && login.phase == LAUNCH_CHECKING && now >= login.deadline)
+    {
+        end_session(s, "first-map-timeout");
+    }
     if (!s || s->phase != SS_ENDING)
     {
         return;

@@ -24,7 +24,9 @@ static void check_launch(const char* scenario)
 {
     int shutdown = !strcmp(scenario, "shutdown");
     int lost = !strcmp(scenario, "lost");
-    int success = !strcmp(scenario, "success");
+    int unmapped = !strcmp(scenario, "unmapped");
+    int timeout = unmapped || !strcmp(scenario, "mapped");
+    int success = !strcmp(scenario, "success") || timeout;
     int client[2], compositor[2], records[2];
     extern int host_pipe_transport;
     host_pipe_transport = 1;
@@ -50,7 +52,10 @@ static void check_launch(const char* scenario)
         assert(console);
         ended(console);
         assert(!stat("/run/user/0", &runtime));
-        compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
+        if (!strcmp(scenario, "success"))
+        {
+            compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
+        }
     }
     if (success || lost)
     {
@@ -88,7 +93,32 @@ static void check_launch(const char* scenario)
     {
         assert(!strcmp(reply, "OKSESS1 CREATED id=1\n"));
         struct ss_session* s = ss_find_graphical(&table);
-        assert(s && s->id == 1 && login.phase == LAUNCH_SHOWING);
+        assert(s && s->id == 1);
+        if (timeout)
+        {
+            uint32_t id;
+            now = login.deadline;
+            graphical_step();
+            assert(greeter_wanted(&id) == WANT_KEEP);
+            assert(control.count == 1 && control.queue[0].request == CP_STATUS);
+            struct cp_message status;
+            const char* line = unmapped ? "OKCOMP1 STATUS active=1 locked=0 greeter=1 sessions=1 ready=0\n"
+                                        : "OKCOMP1 STATUS active=1 locked=0 greeter=1 sessions=1 ready=1\n";
+            assert(!cp_parse(line, strlen(line), &status));
+            compositor_line(&status);
+            if (unmapped)
+            {
+                assert(s->phase == SS_ENDING && control.count == 1 && control.queue[0].request == CP_END);
+            }
+            else
+            {
+                assert(s->phase == SS_RUNNING && !control.count && login.phase == LAUNCH_SHOWING);
+            }
+        }
+        else
+        {
+            assert(login.phase == LAUNCH_SHOWING);
+        }
         assert(!kill(s->leader, SIGKILL));
         assert(waitpid(s->leader, NULL, 0) == s->leader);
     }
