@@ -47,6 +47,10 @@ bytes. This covers ordinary UTF-8 editing, not full grapheme segmentation
 or bidirectional layout. The PTY tests exercise multibyte
 insertion, motion, deletion and horizontal scrolling at a wide margin.
 
+The `l` and Space motions count whole characters for delete, change and
+yank. For `w`, `b` and `e`, vi treats high-bit bytes like letters. Adjacent
+ideographs form one word. `E` still uses whitespace as the delimiter.
+
 ## vi write errors
 
 A hosted file-size limit forces a short write. Check that `:wq` reports the

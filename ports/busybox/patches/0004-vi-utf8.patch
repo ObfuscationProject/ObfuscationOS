@@ -199,15 +199,25 @@ Insertion positions refer to the archive pinned by port.json.
 +	bytes[n] = 0;
 +	return vi_decode(bytes, bytes + n, &width) == n && width >= 0 ? n : 0;
 +}
-@@ -3465,1 +3640,1 @@
+@@ -3457,0 +3633,6 @@
++/* Keep UTF-8 runs in one word, including combining suffixes. */
++static int vi_word(unsigned char ch)
++{
++	return ch >= 128 || isalnum(ch) || ch == '_';
++}
++
+@@ -3465,1 +3646,1 @@
 -	ci = p[inc];
 +	ci = (inc < 0 ? p == text : p >= end - 1) ? '\n' : p[inc];
-@@ -3626,1 +3801,3 @@
+@@ -3486,1 +3667,1 @@
+-		test = (isalnum(c) || c == '_');
++		test = vi_word(c);
+@@ -3626,1 +3807,3 @@
 -		if (tmpcnt == dot - p)
 +		for (t = p; tmpcnt > 0 && t < dot; --tmpcnt)
 +			t += vi_span(t);
 +		if (tmpcnt == 0 && t == dot)
-@@ -3721,0 +3899,15 @@
+@@ -3721,0 +3905,15 @@
 +	if (cmd_mode && c >= 128 && c <= 255) {
 +		char bytes[5];
 +		int n = vi_key_bytes(bytes, c);
@@ -223,26 +233,29 @@ Insertion positions refer to the archive pinned by port.json.
 +		dot += n;
 +		goto dc1;
 +	}
-@@ -4162,0 +4355,2 @@
+@@ -4162,0 +4361,2 @@
 +			dot += vi_span(dot) - 1;
 +		if (dot < end && *dot != '\n')
-@@ -4173,1 +4367,4 @@
+@@ -4173,1 +4373,4 @@
 -			if (c == 'W' || isspace(dot[dir])) {
 +			int step = dir < 0 ? -1 : vi_span(dot);
 +			if (step < 0 ? dot == text : end - dot <= step)
 +				break;
 +			if (c == 'W' || isspace(dot[step])) {
-@@ -4313,0 +4511,2 @@
+@@ -4313,0 +4517,2 @@
 +			if (dir < 0 && dot <= text)
 +				break;
-@@ -4374,1 +4573,2 @@
+@@ -4374,1 +4579,2 @@
 -			if ((dot + dir) < text || (dot + dir) > end - 1)
 +			int step = dir < 0 ? -1 : vi_span(dot);
 +			if (step < 0 ? dot == text : end - dot <= step)
-@@ -4376,1 +4576,1 @@
+@@ -4376,1 +4582,1 @@
 -			dot += dir;
 +			dot += step;
-@@ -4471,0 +4672,24 @@
+@@ -4380,1 +4586,1 @@
+-			if (isalnum(*dot) || *dot == '_') {
++			if (vi_word(*dot)) {
+@@ -4471,0 +4678,24 @@
 +			if ((unsigned char)*dot >= 128 || (c1 >= 128 && c1 <= 255)
 +				|| vi_multibyte(dot, end)) {
 +				char bytes[5];
@@ -267,8 +280,8 @@ Insertion positions refer to the archive pinned by port.json.
 +				dot_left();
 +				goto dc6;
 +			}
-@@ -4495,0 +4720,2 @@
-+			if (dot > text && dot < end && (*dot & 0xc0) == 0x80)
-+				dot += vi_span(dot - 1) - 1;
-@@ -4578,0 +4805,1 @@
+@@ -4489,1 +4719,1 @@
+-			if (isalnum(*dot) || *dot == '_') {	// we are on ALNUM
++			if (vi_word(*dot)) {
+@@ -4578,0 +4809,1 @@
 +	dot = vi_start(dot);
