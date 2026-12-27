@@ -122,6 +122,7 @@ public:
 
     using Configuration::config16;
     using Configuration::config32;
+    using Configuration::disable_bus_master;
     using Configuration::update_command;
 
 private:

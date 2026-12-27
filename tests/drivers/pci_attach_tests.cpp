@@ -10,6 +10,8 @@
 #include "drivers/display/virtio_gpu.cpp"
 #elif defined(TEST_INPUT)
 #include "drivers/input/virtio_input.cpp"
+#else
+#include "drivers/usb/xhci.cpp"
 #endif
 
 #include <cassert>
@@ -33,7 +35,7 @@ Result<u64> monotonic_nanoseconds()
         return Status::fault();
     }
     static u64 now;
-    return ++now;
+    return now += 2'000'000'000;
 }
 } // namespace ok::arch
 
@@ -91,7 +93,7 @@ Status unbind_input_irq(InputIrq&)
 #endif
 } // namespace ok::interrupt
 
-#if defined(TEST_DISPLAY) || defined(TEST_INPUT)
+#if !defined(TEST_NET) && !defined(TEST_BLOCK) && !defined(TEST_RNG)
 namespace ok
 {
 Result<DmaCoherentBuffer> native_module_dma_allocate_coherent(const NativeModuleContext&, usize, u64)
@@ -191,6 +193,8 @@ int main()
     assert(!attach() && writes);
     assert(last == 4 && regs == original);
     masks[2] = 0xffffe000;
+    auto* page = reinterpret_cast<void*>(pci_driver_slot(2) + pci_driver_slot_size - 4096);
+    assert(mmap(page, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == page);
 #if defined(TEST_NET) || defined(TEST_BLOCK) || defined(TEST_RNG) || defined(TEST_DISPLAY) || defined(TEST_INPUT)
     // Common config is valid, but notification and ISR capabilities are missing.
     writes = 0;
@@ -208,8 +212,6 @@ int main()
     regs[0x80 / 4] = 8;
     // A real probe sees no features or fails to allocate its first queue.
     const auto before = regs;
-    auto* page = reinterpret_cast<void*>(pci_driver_slot(2) + pci_driver_slot_size - 4096);
-    assert(mmap(page, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == page);
 #if defined(TEST_DISPLAY) || defined(TEST_INPUT)
     NativeModuleContext context{};
 #if defined(TEST_DISPLAY)
@@ -240,7 +242,6 @@ int main()
     assert((regs[1] & 0x407) == 0x406 && os::drivers::transport.common_);
     assert(nic.stop() && regs == before && !os::drivers::transport.common_);
 #endif
-    assert(!munmap(page, 4096));
     assert(attach() && (regs[1] & 0x407) == 0x406);
     assert(device.common_ == (regs[4] & ~15u));
 #else
@@ -254,9 +255,17 @@ int main()
     );
     assert(refused.code() == StatusCode::fault);
     assert(last == 4 && regs == original && !device.bar(0) && !device.bar_size(0));
+    // Firmware left mastering enabled. This controller never reports HCHalted.
+    NativeModuleContext context{};
+    static_cast<u8*>(page)[0] = 0x40;
+    assert(host.initialize(context).code() == StatusCode::io_error);
+    auto safe = original;
+    safe[1] &= ~4u;
+    assert(regs == safe && last == 4);
     assert(attach() && (regs[1] & 0x407) == 0x402);
     assert(device.bar(0) == (regs[4] & ~15u));
 #endif
+    assert(!munmap(page, 4096));
     const auto end = pci_driver_slot(2) + pci_driver_slot_size;
     assert((regs[4] & ~15u) == end - 0x1000 && regs[6] == end - 0x4000);
     assert(!regs[5] && regs[7] == original[7] && last == 4);

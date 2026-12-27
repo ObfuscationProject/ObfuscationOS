@@ -328,11 +328,13 @@ private:
                 }
             ))
         {
+            pci_.disable_bus_master();
             return Status::io_error("xHCI did not halt");
         }
         write32(operational_, 2);
         if (!wait([&] { return (read32(operational_) & 2) == 0 && (read32(operational_ + 4) & (1u << 11)) == 0; }))
         {
+            pci_.disable_bus_master();
             return Status::io_error("xHCI did not reset");
         }
 

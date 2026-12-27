@@ -67,6 +67,13 @@ protected:
         return status;
     }
 
+    void disable_bus_master()
+    {
+        // A failed halt also rules out restoring firmware's DMA permission.
+        command_ &= ~u16{4};
+        update_command(4, 0);
+    }
+
     void commit_window()
     {
         pending_ = false;

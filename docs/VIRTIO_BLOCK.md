@@ -42,8 +42,8 @@ snapshot through queue setup until DRIVER_OK. A failed probe after device
 access must confirm reset before restoring PCI configuration. An
 unconfirmed reset leaves the claim and any queue memory quarantined.
 xHCI keeps rollback available through controller preparation, before
-enabling DMA.
-Once attached, device reset and DMA retirement govern teardown.
+enabling DMA. If halt or reset cannot be confirmed, rollback leaves bus
+mastering disabled. Once attached, device reset and DMA retirement govern teardown.
 
 `tests/tools/test_pci_window.py` runs the check on a model of a bus.
 `scripts/test_memory_sizes.py` boots an image with a list of `-m` sizes and

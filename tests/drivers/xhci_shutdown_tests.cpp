@@ -42,6 +42,11 @@ struct TestFunction
         owned = true;
     }
 
+    void disable_bus_master()
+    {
+        owned = false;
+    }
+
     u32 config32(u16 offset) const
     {
         ++reads;
@@ -181,6 +186,7 @@ int main()
         stuck = fault;
         freeze = true;
         assert(controller.shutdown(stop).code() == StatusCode::io_error);
+        assert(!Pci::owned);
         freeze = false;
         assert(controller.start_interrupt(0).code() == StatusCode::no_device);
     }
@@ -190,5 +196,5 @@ int main()
     const auto retained = charges;
     stuck = 2;
     assert(failed.unwind(Status::busy()).code() == StatusCode::busy && retained == charges);
-    assert(!failed.initialize(context));
+    assert(!Pci::owned && !failed.initialize(context));
 }

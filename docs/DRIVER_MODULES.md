@@ -265,10 +265,13 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   through `drivers/pci/config.hpp`. The kernel serializes each access across
   modules, including IRQ retries. Command changes use one masked update
   that preserves latched status. Bus mastering starts only after the module
-  charges coherent memory for the rings and contexts. Startup and publication
-  failures require halt and reset before release. An unconfirmed reset
-  retains the allocation and pins the image. Boot remembers the first
-  failed probe and only a missing device qualifies as absence.
+  charges coherent memory for the rings and contexts. If halt or reset
+  times out, mastering stays disabled even when the saved firmware
+  command enabled it. Clean probe failures restore that bit too.
+  Startup and publication failures require halt and reset before release.
+  An unconfirmed reset retains the allocation and pins the image.
+  Boot remembers the first failed probe and only a missing device
+  qualifies as absence.
   PREPARE checks the controller through MMIO. PCI ownership checks wait
   for drained preflight so live requests can use the configuration ports.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
