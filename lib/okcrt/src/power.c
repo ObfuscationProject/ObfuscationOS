@@ -18,7 +18,7 @@ int ok_power_prepare(uint32_t action)
     {
         return -1;
     }
-    if (!result || result > OK_POWER_TOKEN_MAX)
+    if (!result || result > (long)OK_POWER_TOKEN_MAX)
     {
         errno = EIO;
         return -1;
