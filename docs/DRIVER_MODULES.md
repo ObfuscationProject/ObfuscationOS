@@ -212,10 +212,15 @@ The probe retries both with the bounded delays used by
   `yres=`), or in the first when the host names none;
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank. A two-second command timeout
-  or clock failure after submission retires the queue, including for lease
-  cleanup. Completion requires the submitted index and chain zero. A
-  late completion cannot satisfy a new command. The framebuffer is inaccessible until activation resets the
-  same transport and recreates the queue and resource in the selected mode.
+  returns `would_block`. A clock error also leaves the submitted command
+  in flight. Further submissions, including lease cleanup, wait for its
+  used index and chain zero before reusing either buffer. A late completion
+  is acknowledged once and cannot satisfy the next command. An interrupted
+  mode change restores the old scanout as needed and frees the spare resource
+  before reusing its ID. After the switch commits, late cleanup of the old
+  resource leaves the new mode in effect. A malformed completion or
+  refused command disables the framebuffer until activation
+  resets the transport and recreates the queue and selected resource.
   GPU and input queues use module-charged coherent DMA memory. Failed
   initialization or unload releases it only after observing status zero.
   A stuck reset leaves the charge in place so the loader retains the image.
@@ -313,6 +318,7 @@ The probe retries both with the bounded delays used by
   qualifies as absence.
   PREPARE checks the controller through MMIO. PCI ownership checks wait
   for drained preflight so live requests can use the configuration ports.
+  Once stopped, the host refuses every request and HID polls return nothing.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
   SDK export list); publishes `usb-keyboard0` and `usb-mouse0`. A HID device

@@ -83,6 +83,7 @@ static const struct
     {"OPEN", SP_OPEN},
     {"ACQUIRED", SP_ACQUIRED},
     {"ACQUIRE-FAILED", SP_ACQUIRE_FAILED},
+    {"REVOKED", SP_REVOKED},
     {"DISABLED", SP_DISABLED},
     {"STATUS", SP_STATUS},
     {"SWITCH", SP_SWITCH},
@@ -147,6 +148,7 @@ int sp_parse(const char* line, size_t size, struct sp_message* message)
                 return -1;
             }
             break;
+        case SP_REVOKED:
         case SP_DISABLED:
         case SP_ENABLE:
         case SP_DISABLE:
@@ -254,6 +256,7 @@ size_t sp_encode(const struct sp_message* message, char* out, size_t capacity)
             failed = number(out, capacity, &size, " grant=", message->grant)
                      || number(out, capacity, &size, " errno=", message->error);
             break;
+        case SP_REVOKED:
         case SP_DISABLED:
         case SP_ENABLE:
         case SP_DISABLE:
@@ -291,10 +294,10 @@ const char* sp_errno_code(int error)
             return "permission";
         case ENOENT:
             return "no-client";
-        case EALREADY:
-            return "already-active";
         case ETIMEDOUT:
             return "timeout";
+        case EALREADY:
+            return "already-active";
         case EBUSY:
             return "busy";
         case EINVAL:

@@ -190,6 +190,7 @@ class ServiceManifestConfigTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[2]
         records = parse((root / 'config/services-desktop.conf').read_bytes())
         index = {record['name']: number for number, record in enumerate(records)}
+        self.assertEqual(list(index)[:2], ['console', 'devd'])
         self.assertEqual(set(index), {'console', 'logd', 'timed', 'resolved', 'netd', 'devd', 'seatd', 'sessiond', 'compositor'})
         needs = {record['name']: {name for name in index if record['dependencies'] >> index[name] & 1} for record in records}
         # The console never waits for the desktop; the display follows the device policy.

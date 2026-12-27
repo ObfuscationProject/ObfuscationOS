@@ -273,7 +273,7 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
         headless = [libraries["libharfbuzz.a"], libraries["libfreetype.a"]]
         tests = builder.objects("tests", HOST_TESTS + [REFERENCE], app_flags + ["-Wno-error=unused-function"])
         programs["unit_tests"] = builder.link("unit_tests", [tests[0]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
-                                              headless, ["-lm"])
+                                              headless, ["-lm", "-Wl,--wrap=FT_Set_Pixel_Sizes"])
         programs["reference"] = builder.link("reference", [tests[1]] + core + terminal_core + editor_core + files_core + logs_core + prefs_core + tasks_core,
                                              headless, ["-lm"])
         shell_tests = builder.objects("shell-tests", SHELL_TESTS, app_flags)
@@ -337,7 +337,7 @@ def source_hashes() -> dict:
 
 
 def build_inputs() -> dict:
-    return ports.target_inputs(source_hashes())
+    return {**ports.target_inputs(source_hashes()), "session_protocols": ["OKSESS1-enroll-login", "desktop-start-fd"]}
 
 
 # ---- fonts ------------------------------------------------------------------

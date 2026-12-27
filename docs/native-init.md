@@ -15,8 +15,9 @@ Wrong current credentials retain the existing KDF cost and one-second monotonic
 retry delay. Mismatching, empty or oversized new passwords cause another prompt
 without starting a store transaction.
 
-The writer creates a private `.accounts.tmp` file, syncs and closes it, then
-renames it to `.accounts.next` and syncs `/etc`. Under the account lock, open
+The writer creates a private `.accounts.tmp` file, checks its final size and
+metadata, syncs and closes it, then
+renames it to `.accounts.next` and syncs `/etc`. Under the account lock, the next writer
 discards a protected leftover draft even if all its bytes reached disk.
 Only a rename from `.accounts.next` replaces `accounts.db`. An interrupted
 save may require the new password on the next sign-in. Recovery authenticates
@@ -202,9 +203,10 @@ service writes one `R` byte to `OK_SERVICE_READY_FD`. The fork child moves a
 writer above descriptor 31 into the range 3 through 31 and closes the original.
 PID1 checks the clock after reading. A byte observed at or beyond 30 seconds
 counts as a startup timeout. Only the registered compositor waiting for
-ENABLE can renew that deadline with periodic `W` bytes. Its first completed
-presentation allows it to send `R`. PID1 ignores late readiness during retirement. A oneshot becomes ready only after a successful
-exit. Dependents launch after their dependencies are ready.
+ENABLE can renew that deadline. It sends `W` every five seconds, including
+during a rescue hold, and on grant retirement. Its first completed
+presentation allows it to send `R`. PID1 ignores late readiness during
+retirement. A oneshot becomes ready only after a successful exit. Dependents launch after their dependencies are ready.
 
 Startup failure, timeout and dependency loss retire the affected generation.
 PID1 attempts TERM, allows 1,500 ms, then retries KILL at 500 ms intervals
@@ -620,9 +622,18 @@ an independent original-object/dependency/archive reader. These remain separate
 from native account authentication.
 
 The internal store validates root-owned directory descriptors, a single-link
-0600 database and a 0700 `/root`, refusing symlinks and unqualified providers.
-It writes an exclusive same-directory staging file, completes file persistent
-sync and close, renames it, then syncs the parent. Any attempted mutation that
+0600 database and a 0700 `/root`, refusing symlinks. Inspection, including
+console enrollment checks and staged reads, does no persistent sync.
+Console enrollment checks for a competing first account after the name
+and each password answer, before validating the input. It checks again
+after derivation and revalidates the predecessor under the commit lock.
+After authentication, a login using a published administrator record
+rechecks it under lock and syncs the database and its directory. This
+completes the barriers even if an earlier rename returned an uncertain result.
+Commit, rotation and recovery require persistent sync before mutation and
+retain the file and directory barriers through publication.
+The writer syncs and closes an exclusive draft before installing it as
+staging, then syncs the parent. Any attempted mutation that
 fails poisons the current store; reopening inspects actual state. A complete
 legal staged successor retains its chosen identity and requires password
 authentication before recovery. Malformed or conflicting staged content holds

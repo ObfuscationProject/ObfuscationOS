@@ -472,6 +472,7 @@ int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
 /* Report the first vblank, activation timeout or revocation to seatd. */
 void comp_seat_client_presented(struct comp_server* server);
+void comp_seat_client_revoked(struct comp_server* server);
 void comp_seat_client_failed(struct comp_server* server, int error);
 
 /* output.c */

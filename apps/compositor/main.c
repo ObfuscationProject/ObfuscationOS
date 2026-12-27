@@ -140,7 +140,7 @@ void comp_revoked(struct comp_server* server)
     comp_log("OK_COMPOSITOR revoked=pass\n");
     if (server->seatd_path)
     {
-        comp_seat_client_failed(server, EACCES); /* the sessions stay, the rescue console has the screen */
+        comp_seat_client_revoked(server); /* the sessions stay, the rescue console has the screen */
         return;
     }
     server->revoked = 1;

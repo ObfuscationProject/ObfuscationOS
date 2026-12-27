@@ -1,10 +1,21 @@
 /* The actual poll handlers and forked account checks, without a listening socket. */
 #include <assert.h>
 #include <stdlib.h>
+#define st_clock worker_clock
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
+#undef st_clock
 #include "../apps/login/store.h"
+
+static uint64_t elapsed;
+
+int worker_clock(uint64_t* milliseconds)
+{
+    *milliseconds = now + elapsed;
+    elapsed = 0;
+    return 0;
+}
 
 static char replies[1024];
 static const char* seat_reply;
@@ -124,6 +135,12 @@ void pr_close_from(int keep, int other)
     }
 }
 
+int pr_runtime_remove(uint32_t uid)
+{
+    (void)uid;
+    abort();
+}
+
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
 {
     (void)uid;
@@ -212,6 +229,16 @@ int main(void)
     ask(SS_USERS);
     verdict(&query);
     assert(strstr(replies, "USER uid=0 name=ada\nUSER uid=1000 name=bob\nEND\n"));
+    close(creat("lock-timeout", 0600));
+    ask(SS_USERS);
+    verdict(&query);
+    assert(strstr(replies, "code=lock-timeout") && !strstr(replies, "END"));
+    unlink("lock-timeout");
+    close(creat("bad-users", 0600));
+    ask(SS_USERS);
+    verdict(&query);
+    assert(strstr(replies, "code=user-store") && !strstr(replies, "USER "));
+    unlink("bad-users");
     control.fd = 100;
     close(creat("change", 0600));
     ask(SS_AUTHENTICATE);
@@ -230,6 +257,33 @@ int main(void)
     verdict(&worker);
     assert(!strstr(replies, "OKSESS1 OK"));
     assert(!access("account", F_OK));
+
+    /* The deadline can pass while handling another ready descriptor. */
+    accounts_ready = 0;
+    unlink("account");
+    ask(SS_ENROLL_LOGIN);
+    response(&worker);
+    assert(worker.committing);
+    now = worker.deadline - 1;
+    elapsed = 1;
+    response(&worker);
+    assert(worker.fd < 0 && strstr(replies, "code=failed") && !login.id && !strstr(replies, "START"));
+    assert(!access("account", F_OK));
+
+    accounts_ready = 0;
+    unlink("account");
+    ask(SS_ENROLL_LOGIN);
+    pid_t waiting = worker.pid;
+    now = worker.deadline - 1;
+    elapsed = 1;
+    response(&worker);
+    assert(worker.fd < 0 && strstr(replies, "code=failed"));
+    collect(waiting);
+    assert(access("account", F_OK));
+
+    ask(SS_ENROLL);
+    verdict(&worker);
+    assert(strstr(replies, "OKSESS1 OK"));
 
     /* The same gate covers completion of a pending console enrollment. */
     struct ok_account_store saved;

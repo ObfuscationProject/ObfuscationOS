@@ -52,6 +52,10 @@ python3 tools/build_net_services.py --arch x86_64 --mode debug --musl-build $D/m
 ppc also needs `--ppc-clang=/usr/lib/llvm-18/bin/clang`, and mips64 a soft-float
 library ([COMPOSITOR](COMPOSITOR.md#ports)), for every one of these builds.
 
+Rebuild the compositor and desktop when their recorded inputs change.
+A new manifest pin alone cannot admit stale inputs. The graphical image
+also checks the session protocols against the native sessiond and seatd.
+
 Last, tell the image about them. A build that is missing here is not an error:
 the image is then one without a desktop, which boots to a login on the serial
 console and says so.

@@ -143,7 +143,8 @@ int cp_parse(const char* line, size_t size, struct cp_message* m)
     else if (take(&in, "STATUS active="))
     {
         if (number(&in, &m->active) && take(&in, " locked=") && flag(&in, &m->locked) && take(&in, " greeter=")
-            && flag(&in, &m->greeter) && take(&in, " sessions=") && number(&in, &m->sessions))
+            && flag(&in, &m->greeter) && take(&in, " sessions=") && number(&in, &m->sessions) && take(&in, " ready=")
+            && flag(&in, &m->ready) && (!m->ready || m->active))
         {
             kind = CP_STATUS_REPLY;
         }

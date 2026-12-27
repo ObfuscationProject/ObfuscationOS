@@ -44,22 +44,37 @@ must authenticate the administrator/administrator/current selected user respecti
 The console workflow uses `stage_add`, which synchronizes the complete successor
 and selects it in memory without renaming `users.db`. The caller checks that the
 home name is absent before staging. After staging, it prepares and synchronizes
-that exact principal's home, then calls `recover` to publish. On restart, an ADD
-requires administrator authentication and completion of the matching home before
-publication. A root-owned 0700 directory or an already exact-owned 0700 directory
+that exact principal's home, then calls `recover` to publish. On restart, both
+login and sessiond authenticate the administrator and, under the account lock,
+recheck the predecessor and exact staged ADD, sync the staging file and then
+sync its directory. Only then may they create or repair the matching home.
+Publication follows home completion. A root-owned 0700 directory or an already exact-owned 0700 directory
 can resume this step; unrelated objects fail closed. The convenience `add` API
 requires the caller to have already prepared and persisted the home.
 
+If a full filesystem prevents home creation, enter `:canceladd` at the
+console login prompt and authenticate the administrator. Under the writer
+lock, login revalidates the exact pending addition and predecessor, verifies
+that the home is absent and syncs `/home`. It rechecks the transaction before
+removing `.users.next` and syncing `/etc`. The published registry stays in
+place. Any existing object, including a partially prepared home, prevents
+cancellation. Ordinary administrator login still tries to finish the addition.
+
 Both files must be root:root, mode 0600, regular, single-link files beneath
-checked root-owned directories. Symlinks, FIFOs, wrong metadata and unsupported
-persistent synchronization fail. Mutation checks the retained predecessor,
-creates `.users.tmp` exclusively, writes the full canonical successor, syncs
+checked root-owned directories. Symlinks, FIFOs and wrong metadata fail.
+Inspection reads both names without forcing a sync. After authentication,
+login using a published user rechecks and syncs the observed database and
+its directory under lock. A visible rename alone cannot establish that the
+last publication completed its barriers. Mutation and recovery
+require persistent sync before changing either name and retain the file
+and directory barriers. Mutation checks the retained predecessor,
+creates `.users.tmp` exclusively, checks the completed draft length and metadata, syncs
 and closes the file, renames it to `.users.next` and syncs the directory.
 Publication rechecks staging and predecessor, renames staging, syncs the
 directory and verifies the database. A possible post-creation failure returns
 `OK_USERS_STORE_UNCERTAIN`; every failed transaction poisons that store so the
-caller must reopen and inspect the store before retrying. Open removes only
-a protected leftover draft under the account lock. Malformed `.users.next`
+caller must reopen and inspect the store before retrying. Only the next writer
+reclaims a protected leftover draft under the account lock. Malformed `.users.next`
 still fails closed. These rules do not claim arbitrary power-loss durability.
 
 Keep `struct ok_users_store` in static storage: its explicit registry/read

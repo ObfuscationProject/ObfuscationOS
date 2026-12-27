@@ -46,8 +46,9 @@ int backend_acquire(struct comp_server* unused)
     return 0;
 }
 
-void backend_release(struct comp_server* unused)
+int backend_release(struct comp_server* unused)
 {
+    return 0;
 }
 
 int backend_present(struct comp_server* unused)

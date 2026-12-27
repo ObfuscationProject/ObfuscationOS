@@ -282,20 +282,18 @@ int backend_acquire(struct comp_server* server)
     return 0;
 }
 
-void backend_release(struct comp_server* server)
+int backend_release(struct comp_server* server)
 {
     if (!fake.leased)
     {
-        return;
+        return 0;
     }
     fake.leased = 0;
     fake.held = 0;
-    comp_log(
-        "OK_COMPOSITOR release=%s presents=%u\n",
-        server->revoked || fake.revoked ? "revoked" : "pass",
-        server->presents
-    );
+    int revoked = server->revoked || fake.revoked;
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
     fake.revoked = 0;
+    return revoked;
 }
 
 static void dump(const struct comp_server* server)

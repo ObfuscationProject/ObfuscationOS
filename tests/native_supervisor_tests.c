@@ -927,13 +927,14 @@ static void withheld_seat(void)
     }
 }
 
-static void late_ready(void)
+static void late_ready(unsigned read_ms)
 {
     struct ns_runtime runtime = actor_config("OK_SERVICE_MANIFEST 1\nservice delayed notify /bin/notify -\n");
     assert(!launch_next(&runtime, 0) && !ns_collect(&runtime));
     struct test_pipe* p = &descriptors[runtime.channels[0].ready_fd];
     *p = (struct test_pipe){.bytes = {'R'}, .size = 1};
-    time_ms(1000 + SG_READY_MS);
+    time_ms(1000 + SG_READY_MS - read_ms);
+    read_advance_ms = read_ms;
     assert(!ns_drain_ready(&runtime, 0));
     assert(runtime.graph.services[0].phase == SG_RETIRING && !runtime.channels[0].notified);
     assert(!ns_step(&runtime) && signals == 1);
@@ -1142,7 +1143,8 @@ int main(void)
     signal_pressure();
     dependencies_and_restarts();
     withheld_seat();
-    late_ready();
+    late_ready(0);
+    late_ready(1);
     independent_failure_and_notify();
     high_ready_writer(32);
     high_ready_writer(40);

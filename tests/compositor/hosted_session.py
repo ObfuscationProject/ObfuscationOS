@@ -277,7 +277,7 @@ def check_idle_timers(pid: int) -> None:
 def scenario_sessions(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
     peer = Hosted(work, bin_dir, xkb_root)
     try:
-        peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0")
+        peer.ctl("STATUS", "OKCOMP1 STATUS active=0 locked=0 greeter=0 sessions=0 ready=0")
         check_idle_timers(peer.process.pid)
         result = run_scenario(peer)
         result["late_vblank"] = lock_waits_for_the_vblank(peer)
@@ -442,7 +442,7 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         # The rescue chord: the kernel takes the lease; the compositor stays and reports it.
         peer.act()
         peer.input("revoke")
-        expect(seatd.line(), "OKSEAT1 ACQUIRE-FAILED grant=13 errno=13", "the report of a revoked lease")
+        expect(seatd.line(), "OKSEAT1 REVOKED grant=13", "the report of a revoked lease")
         peer.wait(r"seat=released reason=rescue-chord\n")
         time.sleep(1.2)
         peer.absent(r"seat lease=pass", "the lease taken back against the chord")

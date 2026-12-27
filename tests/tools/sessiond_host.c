@@ -231,10 +231,24 @@ int ok_getsockopt(int fd, int level, int option, void* value, ok_socklen_t* leng
     return 0;
 }
 
+int host_pipe_transport;
+int host_send_result = -2;
+int host_sends;
+
 ssize_t ok_sendmsg(int fd, const struct ok_msghdr* m, int flags)
 {
     const struct ok_iovec* v = (const struct ok_iovec*)m->vectors;
     (void)flags;
+    if (host_send_result >= -1)
+    {
+        ++host_sends;
+        errno = host_send_result < 0 ? EPIPE : ENOENT;
+        return host_send_result;
+    }
+    if (host_pipe_transport)
+    {
+        return write(fd, (const void*)v->base, v->length);
+    }
     return send(fd, (const void*)v->base, v->length, MSG_DONTWAIT | MSG_NOSIGNAL);
 }
 
@@ -278,13 +292,18 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
     return atoi(answer);
 }
 
-/* Account stand-ins: ada (administrator, "hi"), bob (uid 1000, "yo"). The
- * verifier is the password itself; test_account_store.py covers the stores
- * and test_native_accounts.py PBKDF2. */
+/* Account stand-ins use distinct tags for the two test credentials.
+ * test_account_store.py covers the stores and test_native_accounts.py PBKDF2. */
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
-    (void)timeout_ms;
     char path[256];
+    snprintf(path, sizeof(path), "%s/lock-timeout", base());
+    if (!access(path, F_OK))
+    {
+        usleep(timeout_ms * 1000);
+        errno = ETIMEDOUT;
+        return -1;
+    }
     snprintf(path, sizeof(path), "%s/stall", base());
     if (access(path, F_OK) == 0)
     {
@@ -331,6 +350,11 @@ int ok_account_store_commit(struct ok_account_store* store, const struct ok_acco
     {
         return -1; /* unconfigured, pending, active */
     }
+    snprintf(path, sizeof(path), "%s/fail-active", base());
+    if (next->state == OK_ACCOUNT_ACTIVE && !access(path, F_OK))
+    {
+        return -1;
+    }
     snprintf(path, sizeof(path), "%s/account", base());
     int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0 || write(fd, next, sizeof(*next)) != (ssize_t)sizeof(*next))
@@ -340,6 +364,20 @@ int ok_account_store_commit(struct ok_account_store* store, const struct ok_acco
     close(fd);
     store->account = *next;
     return 0;
+}
+
+int ok_account_store_confirm(struct ok_account_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-account-sync", base());
+    return store->account.state == OK_ACCOUNT_ACTIVE && access(path, F_OK) < 0 ? 0 : -1;
+}
+
+int ok_users_store_confirm(struct ok_users_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-users-sync", base());
+    return store->observed.count && access(path, F_OK) < 0 ? 0 : -1;
 }
 
 int ok_account_store_recover(struct ok_account_store* store)
@@ -357,19 +395,41 @@ int ok_account_store_close(struct ok_account_store* store)
 int ok_users_store_open(struct ok_users_store* store, const char* administrator)
 {
     (void)administrator;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/bad-users", base());
+    if (!access(path, F_OK))
+    {
+        errno = EIO;
+        return -1;
+    }
     memset(store, 0, sizeof(*store));
     store->users.count = 1;
     strcpy(store->users.entries[0].name, "bob");
     store->users.entries[0].uid = store->users.entries[0].gid = 1000;
-    keep(store->users.entries[0].verifier, "yo");
+    keep(store->users.entries[0].verifier, "ordinary");
     store->observed = store->users;
+    snprintf(path, sizeof(path), "%s/staged-add", base());
+    if (!access(path, F_OK))
+    {
+        store->observed.count = 0;
+        store->recovering = 1;
+        store->recovery_kind = OK_USERS_ADD;
+    }
     return 0;
+}
+
+int ok_users_store_sync_add(struct ok_users_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-stage", base());
+    return store->recovering && access(path, F_OK) < 0 ? 0 : -1;
 }
 
 int ok_users_store_recover(struct ok_users_store* store)
 {
-    (void)store;
-    return -1;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/staged-add", base());
+    return store->recovering ? unlink(path) : -1;
 }
 
 int ok_users_store_close(struct ok_users_store* store)
@@ -391,8 +451,9 @@ int ok_account_name_valid(const char* name, size_t size)
 
 int ok_login_home_prepare(const struct ok_user* user)
 {
-    (void)user;
-    return -1;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/prepared-%s", base(), user->name);
+    return mkdir(path, 0700);
 }
 
 int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)
@@ -424,13 +485,35 @@ int ok_password_derive(
 )
 {
     (void)salt;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/derivations", base());
+    int fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0600);
+    if (fd < 0 || write(fd, "+", 1) != 1 || close(fd))
+    {
+        return -1;
+    }
     usleep(300000);
+    /* A console commit between the early check and the writer lock. */
+    snprintf(path, sizeof(path), "%s/concurrent", base());
+    if (!access(path, F_OK))
+    {
+        char account[256];
+        snprintf(account, sizeof(account), "%s/account", base());
+        if (rename(path, account))
+        {
+            return -1;
+        }
+    }
     if (size == 5 && !memcmp(password, "crash", 5))
     {
         kill(getpid(), SIGKILL);
     }
-    memset(result, 0, OK_PASSWORD_VERIFIER_BYTES);
-    memcpy(result, password, size < OK_PASSWORD_VERIFIER_BYTES ? size : OK_PASSWORD_VERIFIER_BYTES);
+    keep(
+        result,
+        size == 2 && !memcmp(password, "hi", 2)   ? "admin"
+        : size == 2 && !memcmp(password, "yo", 2) ? "ordinary"
+                                                  : "other"
+    );
     return 0;
 }
 
@@ -442,7 +525,10 @@ int ok_password_verify(
 )
 {
     unsigned char derived[OK_PASSWORD_VERIFIER_BYTES];
-    ok_password_derive(password, size, salt, derived);
+    if (ok_password_derive(password, size, salt, derived))
+    {
+        return -1;
+    }
     char path[256];
     snprintf(path, sizeof(path), "%s/change", base());
     if (access(path, F_OK) == 0)

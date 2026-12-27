@@ -481,7 +481,7 @@ def source_hashes() -> dict:
 
 
 def build_inputs() -> dict:
-    return ports.target_inputs(source_hashes())
+    return {**ports.target_inputs(source_hashes()), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
 
 
 def scanner_inputs() -> dict:

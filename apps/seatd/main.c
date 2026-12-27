@@ -11,7 +11,7 @@
  * shell without that variable it runs the same way without notifying.
  *
  * Console records (scripts/test_seat_broker.py reads them):
- *   OK_SEATD ready pid=P
+ *   OK_SEATD ready pid=P protocols=OKSEAT1-revoked
  *   OK_SEATD event=NAME id=N pid=P grant=G
  *   OK_SEATD open id=N pid=P uid=U
  *   OK_SEATD acquired id=N grant=G generation=L | acquire_failed id=N grant=G errno=E
@@ -35,6 +35,7 @@ enum
 {
     CONNECTIONS = SB_CLIENTS + 2,
     OUTPUT = 1024,
+    INPUT_PASS = 65536, /* more than the kernel queues for a socket */
     CONTROL_MS = 1000
 };
 
@@ -42,15 +43,15 @@ struct connection
 {
     int fd;
     struct ok_ucred peer;
-    int slot;          /* broker slot once OPENed, else -1 */
-    int closing;       /* close once the output drained */
+    uint32_t client;   /* broker id once OPENed, else 0 */
+    int closing;       /* answered, refused or broken */
     uint64_t deadline; /* first request or pending switch */
-    uint32_t target;
-    uint64_t grant;
+    uint64_t handoff;  /* the pending SWITCH, else 0 */
     char input[2 * SP_LINE];
     size_t used;
     char output[OUTPUT];
     size_t queued, sent;
+    size_t enable; /* where an ENABLE ends that has not left us, else 0 */
 };
 
 static struct sb_broker broker;
@@ -90,14 +91,13 @@ static void reset(struct connection* c)
     }
     memset(c, 0, sizeof(*c));
     c->fd = -1;
-    c->slot = -1;
 }
 
-static struct connection* for_slot(int slot)
+static struct connection* for_client(uint32_t id)
 {
     for (int i = 0; i < CONNECTIONS; ++i)
     {
-        if (connections[i].fd >= 0 && connections[i].slot == slot)
+        if (connections[i].fd >= 0 && connections[i].client == id)
         {
             return &connections[i];
         }
@@ -116,6 +116,7 @@ static int queue_text(struct connection* c, const char* text, size_t size)
         /* A client that does not read its events loses the connection. */
         c->closing = 1;
         c->queued = c->sent = 0;
+        c->enable = c->enable ? SIZE_MAX : 0;
         return -1;
     }
     memcpy(c->output + c->queued, text, size);
@@ -140,7 +141,7 @@ static void apply(struct sb_actions* actions)
     for (unsigned i = 0; i < actions->count; ++i)
     {
         const struct sb_action* a = &actions->items[i];
-        struct connection* c = for_slot(a->slot);
+        struct connection* c = for_client(a->id);
         struct text_line t;
         text_reset(&t);
         text_add(&t, "OK_SEATD");
@@ -154,7 +155,11 @@ static void apply(struct sb_actions* actions)
         if (a->kind == SB_SEND_ENABLE || a->kind == SB_SEND_DISABLE)
         {
             struct sp_message m = {.kind = a->kind == SB_SEND_ENABLE ? SP_ENABLE : SP_DISABLE, .grant = a->grant};
-            if (c)
+            if (c && a->kind == SB_SEND_ENABLE)
+            {
+                c->enable = queue(c, &m) < 0 ? SIZE_MAX : c->queued;
+            }
+            else if (c)
             {
                 queue(c, &m);
             }
@@ -172,11 +177,6 @@ static void apply(struct sb_actions* actions)
                 text_emit(1, &t);
             }
         }
-        else if (c && broker.clients[a->slot].state == SB_FREE)
-        {
-            /* An inherited socket can outlive the killed holder. */
-            reset(c);
-        }
     }
     actions->count = 0;
 }
@@ -184,10 +184,10 @@ static void apply(struct sb_actions* actions)
 static void status_reply(struct connection* c)
 {
     struct text_line t;
-    const struct sb_client* active = broker.active >= 0 ? &broker.clients[broker.active] : 0;
+    const struct sb_client* active = sb_find(&broker, broker.active);
     text_reset(&t);
     text_add(&t, "OKSEAT1 STATUS");
-    text_kv(&t, "active", active && sb_switch_result(&broker, active->id, active->grant) == 1 ? active->id : 0);
+    text_kv(&t, "active", active && active->state == SB_ACTIVE && active->generation ? active->id : 0);
     text_kv(&t, "enables", broker.enables);
     text_kv(&t, "switches", broker.switches);
     text_kv(&t, "revocations", broker.revocations);
@@ -275,13 +275,12 @@ static void control_result(struct connection* c, const char* request, int error)
 static void handle(struct connection* c, const struct sp_message* m, uint64_t now)
 {
     struct sb_actions actions = {0};
-    int error = 0;
-    if (c->closing || c->target)
+    if (!c->client)
     {
-        return;
-    }
-    if (c->slot < 0)
-    {
+        if (c->closing || c->handoff)
+        {
+            return;
+        }
         /* The first request decides what the connection is. */
         c->deadline = 0;
         switch (m->kind)
@@ -296,18 +295,16 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                     c->closing = 1;
                     return;
                 }
-                int slot = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid, now, &actions);
-                if (slot < 0)
+                c->client = sb_open(&broker, (int32_t)c->peer.pid, c->peer.uid, c->peer.gid);
+                if (!c->client)
                 {
                     control_result(c, "OPEN", errno);
                     c->closing = 1;
                     return;
                 }
-                c->slot = slot;
-                struct sp_message opened = {.kind = SP_OPENED, .id = broker.clients[slot].id};
+                struct sp_message opened = {.kind = SP_OPENED, .id = c->client};
                 queue(c, &opened);
-                log_client("open", (uint32_t)opened.id, "pid", (uint64_t)c->peer.pid, "uid", c->peer.uid, 0, 0);
-                apply(&actions);
+                log_client("open", c->client, "pid", (uint64_t)c->peer.pid, "uid", c->peer.uid, 0, 0);
                 return;
             }
             case SP_STATUS:
@@ -317,55 +314,59 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 return;
             case SP_SWITCH:
             case SP_REVOKE:
+            {
+                int accepted = 0;
                 /* Authority comes from SO_PEERCRED, never from the request. */
-                if (c->peer.uid)
+                errno = EPERM;
+                if (!c->peer.uid && m->kind == SP_REVOKE)
                 {
-                    error = EPERM;
+                    accepted = !sb_revoke(&broker, now, &actions);
                 }
-                else if (m->kind == SP_SWITCH)
+                else if (!c->peer.uid)
                 {
-                    uint32_t id = (uint32_t)m->id;
-                    if (!sb_switch(&broker, id, now, &actions, &error) || error == EALREADY)
+                    c->handoff = sb_switch(&broker, (uint32_t)m->id, now, &actions);
+                    if (c->handoff)
                     {
-                        c->target = id;
-                        c->grant = broker.target >= 0 ? broker.next_grant + 1 : broker.clients[broker.active].grant;
                         c->deadline = now + SB_SWITCH_MS;
                         apply(&actions);
                         return;
                     }
                 }
-                else
-                {
-                    sb_revoke(&broker, now, &actions, &error);
-                }
-                control_result(c, m->kind == SP_SWITCH ? "SWITCH" : "REVOKE", error);
+                control_result(c, m->kind == SP_SWITCH ? "SWITCH" : "REVOKE", accepted ? 0 : errno);
                 apply(&actions);
                 c->closing = 1;
                 return;
+            }
             default:
                 c->closing = 1;
                 return;
         }
     }
-    const struct sb_client* client = &broker.clients[c->slot];
     switch (m->kind)
     {
         case SP_ACQUIRED:
         case SP_ACQUIRE_FAILED:
-            if (sb_acquired(&broker, c->slot, m->grant, m->generation, (int)m->error) == 0)
+            if (!sb_acquired(&broker, c->client, m->grant, m->generation, (int)m->error, now, &actions))
             {
                 if (m->kind == SP_ACQUIRED)
                 {
-                    log_client("acquired", client->id, "grant", m->grant, "generation", m->generation, 0, 0);
+                    log_client("acquired", c->client, "grant", m->grant, "generation", m->generation, 0, 0);
                 }
                 else
                 {
-                    log_client("acquire_failed", client->id, "grant", m->grant, "errno", m->error, 0, 0);
+                    log_client("acquire_failed", c->client, "grant", m->grant, "errno", m->error, 0, 0);
                 }
+            }
+            apply(&actions);
+            return;
+        case SP_REVOKED:
+            if (!sb_revoked(&broker, c->client, m->grant))
+            {
+                log_client("revoked", c->client, "grant", m->grant, "errno", EACCES, 0, 0);
             }
             return;
         case SP_DISABLED:
-            sb_disabled(&broker, c->slot, m->grant, now, &actions);
+            sb_disabled(&broker, c->client, m->grant, &actions);
             apply(&actions);
             return;
         default:
@@ -375,135 +376,66 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
     }
 }
 
+/* Only after the connection's input: what a client said before it left counts. */
 static void drop(struct connection* c, uint64_t now)
 {
-    int slot = c->slot;
+    const struct sb_client* client = sb_find(&broker, c->client);
+    uint32_t id = c->client;
+    int unsent = c->enable != 0; /* It cannot act on an ENABLE that we still have. */
     int32_t pid = (int32_t)c->peer.pid;
     reset(c);
-    if (slot >= 0)
+    if (client)
     {
         struct sb_actions actions = {0};
-        sb_closed(&broker, slot, alive(pid), now, &actions);
+        sb_closed(&broker, id, !unsent && alive(pid), now, &actions);
         apply(&actions);
     }
 }
 
-static void expire_connection(struct connection* c, uint64_t now)
+/* A control peer has one request. After it only the answer matters, even to a
+ * peer that has shut down its side. */
+static int listening(const struct connection* c)
 {
-    if (c->fd < 0 || c->slot >= 0 || !c->deadline || now < c->deadline)
+    return c->fd >= 0 && (c->client || !(c->closing || c->handoff));
+}
+
+static void service_input(struct connection* c, uint64_t now)
+{
+    int open = 1;
+    /* All that was there when the pass began, so all of a dead client, but no
+     * end of it: one that keeps sending must not keep seatd from its deadlines. */
+    for (size_t left = INPUT_PASS; left && open && listening(c);)
     {
-        return;
+        ssize_t count = st_receive(c->fd, c->input + c->used, sizeof(c->input) - c->used);
+        if (count <= 0)
+        {
+            open = count < 0 && (errno == EINTR || errno == EAGAIN);
+            left = open && errno == EINTR ? left - 1 : 0;
+            continue;
+        }
+        left -= left < (size_t)count ? left : (size_t)count;
+        c->used += (size_t)count;
+        int length;
+        while ((length = sp_line(c->input, c->used)) > 0)
+        {
+            struct sp_message m;
+            open = open && !sp_parse(c->input, (size_t)length, &m);
+            c->used -= (size_t)length;
+            memmove(c->input, c->input + length, c->used);
+            if (open)
+            {
+                handle(c, &m, now);
+            }
+        }
+        open = open && !length;
     }
-    if (!c->target)
+    if (!open || (c->client && c->closing))
     {
         drop(c, now);
-        return;
-    }
-    control_result(c, "SWITCH", ETIMEDOUT);
-    c->target = 0;
-    c->deadline = 0;
-    c->closing = 1;
-}
-
-static void finish_switch(struct connection* c, uint64_t now)
-{
-    /* A later client's read can advance the clock past this request. */
-    if (c->fd < 0 || !c->target)
-    {
-        return;
-    }
-    expire_connection(c, now);
-    if (c->target)
-    {
-        int result = sb_switch_result(&broker, c->target, c->grant);
-        if (result)
-        {
-            control_result(c, "SWITCH", result < 0 ? EBUSY : 0);
-            c->deadline = 0;
-            c->target = 0;
-            c->closing = 1;
-        }
     }
 }
 
-static int check_deadlines(uint64_t* now)
-{
-    if (st_clock(now) < 0)
-    {
-        return -1;
-    }
-    struct sb_actions actions = {0};
-    sb_tick(&broker, *now, &actions);
-    apply(&actions);
-    return 0;
-}
-
-static int service_input(struct connection* c, uint64_t* now, int terminal)
-{
-    if (terminal)
-    {
-        /* A departing holder must not be enabled again on release. */
-        broker.clients[c->slot].connected = 0;
-        c->queued = c->sent = 0;
-    }
-    /* One receive per pass lets other clients and deadlines run. */
-    ssize_t count = st_receive(c->fd, c->input + c->used, sizeof(c->input) - c->used);
-    int error = errno;
-    if (check_deadlines(now) < 0)
-    {
-        return -1;
-    }
-    expire_connection(c, *now);
-    if (c->fd < 0 || c->closing)
-    {
-        return 0;
-    }
-    if (!count || (count < 0 && error != EINTR && (terminal || error != EAGAIN)))
-    {
-        drop(c, *now);
-        return 0;
-    }
-    if (count < 0)
-    {
-        return 0;
-    }
-    c->used += (size_t)count;
-    for (;;)
-    {
-        int length = sp_line(c->input, c->used);
-        if (length < 0)
-        {
-            drop(c, *now);
-            return 0;
-        }
-        if (!length)
-        {
-            break;
-        }
-        struct sp_message m;
-        int parsed = sp_parse(c->input, (size_t)length, &m);
-        memmove(c->input, c->input + length, c->used - (size_t)length);
-        c->used -= (size_t)length;
-        if (parsed < 0)
-        {
-            drop(c, *now);
-            return 0;
-        }
-        handle(c, &m, *now);
-        if (c->fd < 0 || c->closing)
-        {
-            break;
-        }
-    }
-    /* A final DISABLED may span more than one receive. */
-    if (terminal && c->fd >= 0 && (c->closing || broker.clients[c->slot].state != SB_DISABLING))
-    {
-        drop(c, *now);
-    }
-    return 0;
-}
-
-static void service_output(struct connection* c, uint64_t now)
+static void service_output(struct connection* c)
 {
     while (c->sent < c->queued)
     {
@@ -511,23 +443,47 @@ static void service_output(struct connection* c, uint64_t now)
         if (count > 0)
         {
             c->sent += (size_t)count;
+            c->enable = c->sent < c->enable ? c->enable : 0;
             continue;
         }
         if (count < 0 && (errno == EAGAIN || errno == EINTR))
         {
             return;
         }
-        drop(c, now);
-        return;
+        c->closing = 1;
+        if (c->client)
+        {
+            return; /* It may have reported something before it closed: read first. */
+        }
+        break;
     }
     c->queued = c->sent = 0;
-    if (c->closing)
+}
+
+/* What the reports and deadlines of this pass mean for one connection. */
+static void settle(struct connection* c, uint64_t now)
+{
+    int late = c->deadline && now >= c->deadline;
+    int result = c->handoff ? sb_switch_result(&broker, c->handoff) : 0;
+    if (c->handoff && (result || late))
     {
-        drop(c, now);
+        control_result(c, "SWITCH", result > 0 ? 0 : late ? ETIMEDOUT : EBUSY);
+        c->handoff = 0;
+        c->deadline = 0;
+        c->closing = 1;
+    }
+    else if (late)
+    {
+        c->closing = 1;
+    }
+    service_output(c);
+    if (c->client ? !sb_find(&broker, c->client) : c->closing && !c->queued)
+    {
+        reset(c);
     }
 }
 
-static void accept_one(int listener)
+static void accept_one(int listener, uint64_t now)
 {
     int fd = ok_accept4(listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
     if (fd < 0)
@@ -543,8 +499,7 @@ static void accept_one(int listener)
         }
         reset(c);
         c->fd = fd;
-        uint64_t now;
-        if (st_clock(&now) < 0 || st_peer(fd, &c->peer) < 0)
+        if (st_peer(fd, &c->peer) < 0)
         {
             reset(c);
             return;
@@ -561,6 +516,11 @@ static int wait_timeout(uint64_t now)
     for (int i = 0; i < CONNECTIONS; ++i)
     {
         const struct connection* c = &connections[i];
+        /* A failed write leaves the last reports to read before closing. */
+        if (c->fd >= 0 && c->client && c->closing)
+        {
+            return 0;
+        }
         if (c->fd >= 0 && c->deadline)
         {
             timeout = poll_until(timeout, now, c->deadline);
@@ -608,35 +568,25 @@ int main(int argc, char** argv, char** environment)
     text_reset(&t);
     text_add(&t, "OK_SEATD ready");
     text_kv(&t, "pid", (uint64_t)getpid());
+    text_add(&t, " protocols=OKSEAT1-revoked");
     text_add(&t, "\n");
     text_emit(1, &t);
     for (;;)
     {
-        uint64_t now;
-        if (st_clock(&now) < 0)
-        {
-            perror("seatd: clock");
-            return 1;
-        }
-        /* Dropping a holder may queue an event for an earlier slot. */
-        for (int i = 0; i < CONNECTIONS;)
-        {
-            struct connection* c = &connections[i];
-            if (c->fd >= 0 && c->closing && !c->queued)
-            {
-                drop(c, now);
-                i = 0;
-                continue;
-            }
-            ++i;
-        }
         struct pollfd wait[1 + CONNECTIONS];
         wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
         for (int i = 0; i < CONNECTIONS; ++i)
         {
             struct connection* c = &connections[i];
-            wait[1 + i] =
-                (struct pollfd){.fd = c->fd, .events = (short)((c->closing ? 0 : POLLIN) | (c->queued ? POLLOUT : 0))};
+            const int events = (listening(c) ? POLLIN : 0) | (c->queued ? POLLOUT : 0);
+            /* An unread end of file would wake us all the time. */
+            wait[1 + i] = (struct pollfd){.fd = events ? c->fd : -1, .events = (short)events};
+        }
+        uint64_t now;
+        if (st_clock(&now) < 0)
+        {
+            perror("seatd: clock");
+            return 1;
         }
         if (poll(wait, 1 + CONNECTIONS, wait_timeout(now)) < 0)
         {
@@ -649,68 +599,43 @@ int main(int argc, char** argv, char** environment)
                 perror("seatd: poll");
                 return 1;
             }
-            /* Probe nonblocking sockets even under sustained pressure. */
-            for (int i = 0; i <= CONNECTIONS; ++i)
-            {
-                wait[i].revents = wait[i].events;
-            }
+            wait[0].revents = POLLIN;
         }
-        if (check_deadlines(&now) < 0)
+        if (st_clock(&now) < 0)
         {
             perror("seatd: clock");
             return 1;
         }
-        for (int i = 0; i < CONNECTIONS; ++i)
-        {
-            struct connection* c = &connections[i];
-            if (c->fd < 0 || c->fd != wait[1 + i].fd)
-            {
-                continue;
-            }
-            short events = wait[1 + i].revents;
-            int terminal = events & (POLLERR | POLLHUP);
-            expire_connection(c, now);
-            if (c->fd < 0)
-            {
-                continue;
-            }
-            if ((events & POLLNVAL) || (terminal && (c->slot < 0 || c->closing || !(events & POLLIN))))
-            {
-                drop(c, now);
-                continue;
-            }
-            if (!c->closing && (events & POLLIN) && service_input(c, &now, terminal) < 0)
-            {
-                perror("seatd: clock");
-                return 1;
-            }
-            if (c->fd >= 0 && c->queued)
-            {
-                service_output(c, now);
-            }
-        }
-        /* Consume old events before accept can reuse a retired descriptor. */
+        /* The dead send nothing more: look first, so that the input below is
+         * all there is. Reports come before the deadlines they answer. */
+        const struct sb_client* holder = sb_find(&broker, broker.active);
+        uint32_t gone = holder && holder->state == SB_KILLING && !alive(holder->pid) ? holder->id : 0;
         if (wait[0].revents & POLLIN)
         {
-            accept_one(listener);
+            accept_one(listener, now);
         }
-        for (int slot = 0; slot < SB_CLIENTS; ++slot)
-        {
-            if (broker.clients[slot].state == SB_KILLING && !alive(broker.clients[slot].pid))
-            {
-                struct sb_actions actions = {0};
-                sb_gone(&broker, slot, now, &actions);
-                apply(&actions);
-            }
-        }
-        /* Flush events queued by actions this pass. */
+        /* The poll only ends the wait. What it saw may be old by now. */
         for (int i = 0; i < CONNECTIONS; ++i)
         {
             struct connection* c = &connections[i];
-            finish_switch(c, now);
-            if (connections[i].fd >= 0 && connections[i].queued)
+            if (listening(c))
             {
-                service_output(&connections[i], now);
+                service_input(c, now);
+                if (c->client && (wait[1 + i].revents & (POLLHUP | POLLERR)))
+                {
+                    drop(c, now);
+                }
+            }
+        }
+        struct sb_actions actions = {0};
+        sb_gone(&broker, gone, &actions);
+        sb_tick(&broker, now, &actions);
+        apply(&actions);
+        for (int i = 0; i < CONNECTIONS; ++i)
+        {
+            if (connections[i].fd >= 0)
+            {
+                settle(&connections[i], now);
             }
         }
     }

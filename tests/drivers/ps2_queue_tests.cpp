@@ -130,6 +130,12 @@ void leases()
     assert(mouse.activate() && !binds && loans == 1);
     deny_bind = false;
     assert(!keyboard.poll(out) && binds == 1);
+    /* A zero poll ends the kernel's discard of input from before the lease, so
+     * a whole batch of the mouse's bytes must not hide the key behind them. */
+    fifo.assign(129, {true, 0});
+    fifo.push_back({false, 0x1e});
+    assert(keyboard.poll(out) == 2 && out[0].record.code == 30 && fifo.empty());
+    fifo.clear();
     fifo = {{false, 0xfa}, {true, 0xfa}, {true, 8}, {true, 5}, {false, 0xe0}};
     fire(1);
     assert(!keys && !pointers);

@@ -35,6 +35,14 @@ END
 record (`struct ok_stat_v2`) carries none, so on this kernel every node reads
 `dev=unreported`; nodes are identified by path, type and inode.
 
+In the desktop manifest devd starts immediately after the independent console.
+After a successful policy change it verifies the owner, group, mode and inode
+before publishing the updated entry. The next scan therefore sees no change
+from devd's own work. A failed verification lookup, a partial correction
+or an inode or attribute mismatch discards the scan even after readiness.
+Devd compares only the final snapshot with the last published one, so a
+successful retry and unrelated changes appear in the same generation.
+
 The generation increases whenever a scan differs from the previous one, and
 each difference is reported on the console:
 `OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.
@@ -60,7 +68,13 @@ interval-ms 250                # rescan interval, 100..10000
 The file is optional; when present it must be a root-owned regular file not
 writable by group or others, and any malformed line refuses the whole file
 (devd then exits and PID1 reports the failure). `node` rules are applied with
-chown/chmod whenever the node appears or changes, and the result is recorded:
+chown/chmod on every scan that finds a mismatch, even if the previous
+attempt left the node unchanged. Readiness waits until the rules for present
+seat, display and input event nodes are verified on a complete scan. Devd
+retries interrupted lookups and skips entries that vanished (`ENOENT`).
+Other lookup errors discard the scan, preserve the last published snapshot
+and defer readiness until a later scan succeeds. Absent devices and refusals
+on unrelated nodes do not hold up startup. Policy attempts are recorded as
 `OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
 The kernel lets root change the seat's nodes (`/dev/seat0`, `/dev/display*`,
 `/dev/input/event*`), which it creates `root:root` 0600; other device nodes
@@ -72,7 +86,9 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
 
 - Hosted (`tests/tools/test_devd_inventory.py`): sorting (numeric CPUs),
   differences (add, remove, change including inode), the published text,
-  capacity, cpulist parsing and every configuration refusal.
+  capacity, cpulist parsing and every configuration refusal. With an exported
+  SDK, a simulated keyboard exercises failed ownership changes, replacement
+  during verification, readiness and retries after startup.
 - QEMU (`scripts/test_session_devices.py`): devd under PID1 with the policy
   above; cold inventory with the seat nodes, the applied seat0 policy, a PTY
   pair reported added then removed, and on x86_64, aarch64 and rv64 with two

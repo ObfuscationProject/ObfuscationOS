@@ -85,6 +85,16 @@ static int stage_record(
         }
         used += (size_t)count;
     }
+    /* Only a complete protected draft may acquire the recovery name. */
+    if (fstat(descriptor, &info) < 0 || protected_file(&info) < 0)
+    {
+        goto done;
+    }
+    if ((size_t)info.st_size != size)
+    {
+        errno = EIO;
+        goto done;
+    }
     if (ok_sync_persistent(descriptor) < 0)
     {
         goto done;

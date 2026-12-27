@@ -111,7 +111,8 @@ the lease still valid. The compositor keeps the lease and frame callbacks
 and retries a full repaint every 25 ms for up to one second. Only a
 submitted frame starts the vblank watchdog. Suspension and revocation
 cancel the retry. At expiry the compositor releases the lease and reports
-`ACQUIRE-FAILED` to seatd. Without a broker it exits with status 1.
+`ACQUIRE-FAILED` to seatd. If RELEASE detects a rescue chord at expiry,
+the compositor reports only `REVOKED`. Without a broker it exits with status 1.
 
 While registered without a grant it sends `W` every five seconds to extend
 startup without declaring readiness. Tests that type into the greeter
@@ -139,12 +140,18 @@ It never traces keys typed into the greeter.
   connection drops replies and events and nothing else.
 - `seat_client.c`: OKSEAT1. The lease is taken on `ENABLE` and given back
   inside `DISABLE`'s handler. The first completed frame confirms the grant.
-  A failed acquisition waits for a new grant. Sessions and sockets stay
-  meanwhile. A failed release forces exit without acknowledging `DISABLED`.
+  A failed automatic grant backs off for 1, 2, 4 and then 8 seconds.
+  A failed explicit switch needs another switch. Sessions and
+  sockets stay open. Every lease ends in one function: EACCES on release
+  means the rescue chord was first and reports `REVOKED` before anything else
+  about the grant. Other release errors force exit without acknowledging
+  `DISABLED`.
   The nodes leave the event loop with the lease (they poll as errors without
   it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.
   Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,
-  reports `ACQUIRE-FAILED errno=13` and does not take the lease back;
+  reports `REVOKED grant=G` even before the first frame and leaves the seat free.
+  Before readiness it sends PID1 `W` every 5 s while waiting under the hold
+  and on retirement of a grant. Only a completed frame permits `R`.
   `seatctl revoke` and then `seatctl switch ID` give it the seat again.
 - `shell.c`: `ok_shell_v1`. `window.c` keeps toplevels inside the exclusive
   zones: new ones open centred there, maximized ones fill the area and follow

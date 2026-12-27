@@ -46,12 +46,30 @@ greeter's own socket, with exclusive keyboard focus.
 
 | Mode | Screen |
 | --- | --- |
-| starting | "waiting for the login service"; asks again every second |
-| enroll | no account yet: name, password, password again; then logs that account in |
+| starting | "waiting for the login service"; one greeter-only `USERS` snapshot, retry on the next tick after failure |
+| enroll | no account yet: name, password, password again; one `ENROLL_LOGIN` opens the session and both fields are wiped at send |
 | login | the accounts (more than one: a list), the password field |
 | lock | the account that locked the session and its password field |
 | opening | after a success, until the compositor shows the session |
 | power | shutting down or restarting |
+
+The greeter waits for `END` before showing a form. An empty snapshot selects
+enrollment. Otherwise the list starts with the administrator. An interrupted
+reply is discarded and never enables enrollment. Escape can dismiss a
+discovery error without cancelling the next retry. Idle enrollment and login
+refresh every ten seconds, on `created` and when `WATCH` reconnects. This
+also covers a console registration or late enrollment with no event.
+A refresh uses a separate list until `END`, preserves the selected name
+and waits while someone is typing, confirming power or awaiting a reply.
+Only a complete `OKSESS1 CREATED id=N` line with one nonzero decimal
+session ID opens the desktop. Extra fields and embedded NULs are invalid.
+If the enrollment reply is lost or malformed, the greeter clears both
+passwords and asks for the accounts again before offering either form.
+An enrollment error survives discovery retries. An empty list restores the
+error on the form. If an account exists, the login screen says so and asks
+the user to try opening the desktop again. Sessiond cancels the launch
+if the enrolling connection closes before it can send the whole reply.
+A successful send cannot prove that the greeter read the reply.
 
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong

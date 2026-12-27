@@ -98,8 +98,9 @@ The graph holds sixteen services (`SG_CAPACITY`, one bit each in the 16-bit
 dependency masks). A notify service has 30 s from its launch to its readiness
 byte (`SG_READY_MS`). A byte observed at the deadline times out and PID1
 stops and restarts the service. PID1 discards late readiness during
-retirement. Only the registered compositor waiting for ENABLE can renew
-its deadline with `W`. Only `R` releases dependents. This allows the compositor time to map its
+retirement. The registered compositor sends `W` every five seconds while
+waiting for a grant or under a rescue hold and on grant retirement.
+Only `R` releases dependents. This allows the compositor time to map its
 buffers and probe its seat on an emulated CPU. An orderly shutdown has
 34 s after PREPARE for the whole graph and all adopted processes (`NC_QUIESCE_MS`).
 Each service gets 1.5 s after TERM. PID1 retries KILL every 500 ms until

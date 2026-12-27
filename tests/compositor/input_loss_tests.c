@@ -38,10 +38,10 @@ static ssize_t report_grant(int fd, const void* bytes, size_t size, int flags)
         ++disabled;
         return (ssize_t)size;
     }
-    if (report.kind == SP_ACQUIRE_FAILED)
+    if (report.kind == SP_ACQUIRE_FAILED || report.kind == SP_REVOKED)
     {
         assert(releases == failures + 1 && report.grant == 6 + failures);
-        assert(report.error == (failures ? EACCES : EBUSY));
+        assert(failures ? report.kind == SP_REVOKED : report.kind == SP_ACQUIRE_FAILED && report.error == EBUSY);
         ++failures;
         return (ssize_t)size;
     }
@@ -50,16 +50,17 @@ static ssize_t report_grant(int fd, const void* bytes, size_t size, int flags)
     return (ssize_t)size;
 }
 
-static void model_release(struct comp_server* server)
+static int model_release(struct comp_server* server)
 {
     if (server->lease_generation > 1)
     {
         assert(!server->lease_held);
         ++releases;
         backend_release(server);
-        return;
+        return releases == 2;
     }
     server->quit = 1;
+    return -1;
 }
 
 #define backend_release model_release
@@ -370,11 +371,11 @@ int main(int argc, char** argv)
     seat.fd = 1;
     server.ready_fd = fds[1];
     seat.waiting = wl_event_loop_add_timer(server.loop, waiting_for_grant, &server);
+    comp_seat_suspend(&server);
     handle(&server, &(struct sp_message){.kind = SP_OPENED, .id = 1});
     waiting_for_grant(&server);
     char byte;
     assert(read(fds[0], &byte, 1) == 1 && byte == 'W');
-    comp_seat_suspend(&server);
     handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 5});
     assert(!confirmations);
     activation(&server);

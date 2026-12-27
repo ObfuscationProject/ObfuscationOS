@@ -29,7 +29,7 @@ class SessionLoopTests(unittest.TestCase):
             binary = Path(directory) / 'seatclient'
             sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
             subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
-                            '-ffunction-sections', '-Wl,--gc-sections,--wrap=ioctl', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
+                            '-ffunction-sections', '-Wl,--gc-sections,--wrap=ioctl,--wrap=read', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
                             'tests/seatclient_tests.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], check=True)
 
@@ -52,15 +52,33 @@ class SessionLoopTests(unittest.TestCase):
                             '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], check=True)
 
-    def test_loop(self):
+    def build_loop(self, directory):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
+        binary = Path(directory) / 'loop'
+        subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-ffunction-sections', '-fdata-sections',
+                        '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
+                        '-DOK_SDK_MAX_PROCESSES=96', 'tests/sessiond_loop_tests.c', 'tests/compositor/seat_client_tests.c', 'tests/seat_loop_model.c',
+                        'apps/seat/seat_broker.c', 'apps/session/session.c',
+                        'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
+        return binary
+
+    def test_loop(self):
         with tempfile.TemporaryDirectory() as directory:
-            binary = Path(directory) / 'loop'
-            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-ffunction-sections', '-fdata-sections',
-                            '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
-                            '-DOK_SDK_MAX_PROCESSES=96', 'tests/sessiond_loop_tests.c', 'apps/session/session.c',
-                            'apps/session/compositor_protocol.c', '-o', binary], cwd=ROOT, check=True)
+            binary = self.build_loop(directory)
             subprocess.run([binary], check=True, timeout=10)
+            for case in ('orphan', 'reap-first', 'reconnect-first', 'start-send', 'collecting',
+                         'timeout-launch', 'timeout-map', 'timeout-late-map',
+                         'timeout-session', 'timeout-lock', 'enroll-before-fork', 'enroll-at-ack',
+                         'enroll-short', 'enroll-zero', 'enroll-error'):
+                with self.subTest(case=case):
+                    result = subprocess.run([binary, case], stdout=subprocess.PIPE, check=True, timeout=10)
+                    if case.startswith('enroll-'):
+                        self.assertNotIn(b'event=created', result.stdout)
+
+    def test_model(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = subprocess.run([self.build_loop(directory), 'model'], stdout=subprocess.PIPE, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout.rpartition(b'model seed=')[2])
 
 
 if __name__ == '__main__':

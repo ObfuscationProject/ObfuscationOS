@@ -14,7 +14,9 @@
  * frame (0 submitted, -1 with errno otherwise). backend_release takes the
  * devices off the loop and gives the lease back. The buffers stay valid,
  * so the next backend_acquire can present again.
- * backend_close ends it all.
+ * It returns 1 if the kernel had revoked the lease, which is the only answer
+ * that says so, and 0 or -1 like the others. A failed backend_acquire may have
+ * taken the lease and needs it too. backend_close ends it all.
  */
 #ifndef OK_COMPOSITOR_BACKEND_H
 #define OK_COMPOSITOR_BACKEND_H
@@ -24,7 +26,7 @@ struct comp_server;
 int backend_open(struct comp_server* server);
 int backend_acquire(struct comp_server* server);
 int backend_present(struct comp_server* server);
-void backend_release(struct comp_server* server);
+int backend_release(struct comp_server* server);
 void backend_close(struct comp_server* server);
 
 #endif

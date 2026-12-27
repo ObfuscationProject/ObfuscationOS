@@ -10,7 +10,7 @@ namespace os::drivers::virtio
 struct TestGpu
 {
     inline static bool stall{}, stuck_reset{}, wrong_chain{};
-    inline static unsigned submissions{}, discoveries{};
+    inline static unsigned stall_at{}, submissions{}, acknowledgements{}, discoveries{};
     inline static u8 state{};
     Ring<8>* ring{};
 
@@ -36,17 +36,24 @@ struct TestGpu
     void notify(u16)
     {
         ++submissions;
-        if (!stall)
+        if (!stall && submissions != stall_at)
         {
-            const u32 answer = little(u32{little(ring->descriptors[1].length) == 408 ? 0x1101u : 0x1100u});
-            std::memcpy(reinterpret_cast<void*>(little(ring->descriptors[1].address)), &answer, sizeof(answer));
-            ring->used.ring[little(ring->used.index) % 8].id = little(u32{wrong_chain});
-            ring->used.index = ring->available.index;
+            complete(*ring);
         }
+    }
+
+    static void complete(Ring<8>& queue)
+    {
+        auto* ring = &queue;
+        const u32 answer = little(u32{little(ring->descriptors[1].length) == 408 ? 0x1101u : 0x1100u});
+        std::memcpy(reinterpret_cast<void*>(little(ring->descriptors[1].address)), &answer, sizeof(answer));
+        ring->used.ring[little(ring->used.index) % 8].id = little(u32{wrong_chain});
+        ring->used.index = ring->available.index;
     }
 
     void acknowledge()
     {
+        ++acknowledgements;
     }
 };
 
@@ -111,20 +118,73 @@ int main()
     Device::stall = false;
     registered_shutdown = nullptr;
     assert(init(context) && gpu.set_mode(1) && gpu.activate());
+    for (bool broken_clock : {false, true})
+    {
+        arch::fail_clock = broken_clock;
+        Device::stall = true;
+        auto status = gpu.flush(0, 0, 1, 1);
+        assert(!status && (broken_clock || status.code() == StatusCode::would_block));
+        arch::fail_clock = false;
+        assert(gpu.framebuffer() && Device::state == 15);
+        auto count = Device::submissions;
+        auto acknowledged = Device::acknowledgements;
+        memory_->response[0] = std::byte{42};
+        Memory saved;
+        std::memcpy(&saved, memory_.operator->(), sizeof(saved));
+        assert(gpu.deactivate().code() == StatusCode::would_block);
+        assert(gpu.activate().code() == StatusCode::would_block);
+        assert(gpu.flush(1, 2, 3, 4).code() == StatusCode::would_block);
+        assert(gpu.set_mode(2).code() == StatusCode::would_block);
+        assert(Device::submissions == count && !std::memcmp(&saved, memory_.operator->(), sizeof(saved)));
+
+        // The old reply cannot complete the next transfer.
+        auto& ring = memory_->control;
+        Device::complete(ring);
+        assert(gpu.flush(1, 2, 3, 4).code() == StatusCode::would_block);
+        assert(Device::acknowledgements == acknowledged + 1 && Device::submissions == count + 1);
+        Device::complete(ring);
+        Device::stall = false;
+        assert(gpu.activate() && gpu.flush(1, 2, 3, 4));
+        assert(Device::acknowledgements == acknowledged + 5 && Device::discoveries == 1);
+    }
+    // Delay create, attach, scanout and the old resource's unref in turn.
+    for (unsigned step = 1; step <= 4; ++step)
+    {
+        Device::stall_at = Device::submissions + step;
+        auto status = gpu.set_mode(2);
+        if (step < 4)
+        {
+            assert(status.code() == StatusCode::would_block && gpu.active_mode() == 1);
+        }
+        else
+        {
+            assert(status && gpu.active_mode() == 2);
+        }
+        assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+        assert(Device::submissions == Device::stall_at && Device::state == 15);
+        Device::complete(memory_->control);
+        assert(gpu.flush(0, 0, 1, 1));
+        // Restore the previous scanout if necessary, and free any abandoned id.
+        assert(Device::submissions == Device::stall_at + 2 + (step < 4) + (step == 3));
+        assert(gpu.set_mode(2) && gpu.set_mode(1));
+    }
+    // The next mode switch must follow the scanout the device actually selected.
+    for (bool enable : {false, true})
+    {
+        Device::stall_at = Device::submissions + 1;
+        auto status = enable ? gpu.activate() : gpu.deactivate();
+        assert(status.code() == StatusCode::would_block);
+        assert(gpu.set_mode(2).code() == StatusCode::would_block);
+        Device::complete(memory_->control);
+        assert(gpu.set_mode(2) && Device::submissions == Device::stall_at + 3 + enable);
+        assert(gpu.set_mode(1));
+    }
     Device::wrong_chain = true;
     assert(!gpu.flush(0, 0, 1, 1) && !gpu.framebuffer());
+    assert(!registered_shutdown(ModuleShutdownPhase::capability));
     Device::wrong_chain = false;
-    assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
-    Device::stall = true;
-    assert(!gpu.flush(0, 0, 1, 1));
-    assert(!gpu.framebuffer() && !registered_shutdown(ModuleShutdownPhase::capability));
     auto count = Device::submissions;
     auto request = memory_->request;
-    memory_->response[0] = std::byte{42};
-    assert(!gpu.flush(0, 0, 1, 1) && memory_->response[0] == std::byte{42});
-    assert(Device::submissions == count && request == memory_->request);
-    memory_->control.used.index = memory_->control.available.index;
-    Device::stall = false;
     Device::stuck_reset = true;
     assert(!gpu.deactivate() && !gpu.activate() && !gpu.set_mode(1));
     assert(count == Device::submissions && request == memory_->request && !gpu.framebuffer());
@@ -134,16 +194,18 @@ int main()
     assert(gpu.mode_count() == mode_total && !gpu.framebuffer());
     assert(gpu.activate() && gpu.active_mode() == 1 && gpu.framebuffer() && gpu.flush(0, 0, 1, 1));
     assert(Device::discoveries == 1 && charges == 1);
-    arch::fail_clock = true;
-    assert(!gpu.flush(0, 0, 1, 1) && !gpu.framebuffer());
-    arch::fail_clock = false;
-    assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
-    Device::stall = true;
+    Device::wrong_chain = true;
     assert(!gpu.flush(0, 0, 1, 1) && gpu.mode_count() == mode_total);
     assert(!gpu.activate() && !gpu.mode_count() && !gpu.framebuffer());
+    Device::wrong_chain = false;
     assert(charges == 1);
     arch::ticks += 30'000'000'000ULL;
     assert(gpu.mode_count() == mode_total);
+    Device::stall = true;
+    assert(gpu.activate().code() == StatusCode::would_block && !gpu.framebuffer());
+    count = Device::submissions;
+    assert(gpu.activate().code() == StatusCode::would_block && Device::submissions == count && Device::state == 15);
+    Device::complete(memory_->control);
     Device::stall = false;
     assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
     using enum ModuleShutdownPhase;

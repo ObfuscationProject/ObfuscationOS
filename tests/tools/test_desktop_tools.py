@@ -234,6 +234,16 @@ class AdmissionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
 
+    def test_stale_session_programs(self):
+        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                sources = build_desktop.source_hashes()
+                self.assertIn(name, sources)
+                sources[name] = "0" * 64
+                build, digest = self.build(Path(directory), sources=sources)
+                with self.assertRaisesRegex(ValueError, "stale or missing sources"):
+                    build_desktop.admit(build, digest, "x86_64")
+
     def test_release_mode_and_exact_stage_are_required(self):
         with tempfile.TemporaryDirectory() as directory:
             build, digest = self.build(Path(directory))

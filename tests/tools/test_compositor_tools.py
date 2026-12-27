@@ -374,6 +374,15 @@ class AdmissionTests(unittest.TestCase):
         (root / "manifest.json").write_text(json.dumps(manifest))
         return root
 
+    def test_stale_control_implementation(self):
+        root = self.build_tree()
+        path = root / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest.setdefault("sources", {})["apps/compositor/control.c"] = "0" * 64
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "stale or missing sources"):
+            build_compositor.admit(root, hashlib.sha256(path.read_bytes()).hexdigest(), "x86_64")
+
     def test_scanner_rejects_a_changed_wayland_patch(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
