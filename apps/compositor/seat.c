@@ -481,7 +481,7 @@ static void deliver_key(struct comp_server* server, uint32_t time_ms, uint32_t c
     }
     seat->keys_sent[code / 8] =
         (uint8_t)(pressed && seat->keyboard_focus ? seat->keys_sent[code / 8] | bit : seat->keys_sent[code / 8] & ~bit);
-    if (!seat->keyboard_focus)
+    if (!seat->keyboard_focus || wl_list_empty(&seat->keyboards))
     {
         return;
     }

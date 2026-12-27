@@ -329,10 +329,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             if (root && peer->keyboard_root == root && seat->keyboard_focus
                 && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
-                if (!wl_list_empty(&seat->keyboards))
-                {
-                    comp_seat_virtual_key(server, ms, v[0], v[1]);
-                }
+                comp_seat_virtual_key(server, ms, v[0], v[1]);
                 if (v[1])
                 {
                     peer->press = wl_list_empty(&seat->keyboards) ? 0 : event->serial;

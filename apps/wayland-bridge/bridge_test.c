@@ -1107,6 +1107,14 @@ static void input_test(struct wl_buffer* buffer)
     exchange();
     assert(keymaps == 2);
     wl_keyboard_release(second);
+    wl_keyboard_release(keyboard);
+    exchange();
+    assert(wl_list_empty(&peer->server.seat.keyboards));
+    event(OK_WINDOW_EVENT_KEY, 1, 71, 30, 0, 0, 0);
+    keyboard = wl_seat_get_keyboard(seat);
+    wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+    exchange();
+    assert(keymaps == 3);
     xdg_toplevel_move(top, seat, button_serial + 1);
     exchange();
     assert(!action.action);

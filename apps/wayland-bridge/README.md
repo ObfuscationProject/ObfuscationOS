@@ -132,7 +132,8 @@ Unmapping that child cancels its grab. Its release cannot click the
 parent. Outside motion and the last real release precede pointer
 leave. A release flagged `OK_WINDOW_RELEASE_CANCELLED` cancels the grab
 without a click. ABI 102 cannot flag an unplug. Presses without a bound
-input device grant no Wayland serial.
+input device grant no Wayland serial. The seat still tracks physical
+releases between keyboard bindings.
 The hosted test covers both cases and stale and bitmap cursor requests.
 A null cursor with the latest enter serial hides it. A custom bitmap
 uses the native arrow because v1 accepts only shapes. Cursor callbacks
