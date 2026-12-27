@@ -195,10 +195,17 @@ The probe retries both with the bounded delays used by
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank. If a command times out or the
   clock fails after submission, new commands wait for the descriptor chain.
-  A two-second timeout or a still pending command returns `EAGAIN`. The driver consumes the late completion before
-  reusing the command buffers. After a timeout on create or unref, the
-  late answer decides whether the spare resource still needs an unref.
-  A refused initial size query uses the default. Each retry needs its own completion.
+  A two-second timeout or a still pending command returns `EAGAIN`.
+  After a timeout each new command gets one completion check until one
+  answers immediately. A retry consumes the late transfer and continues
+  with the flush, or finishes a late flush. It checks the rectangle and
+  a pixel checksum on this slow path, distinguishing a blank from any
+  nonblank frame. During motion it finishes the old flush but needs a
+  fresh transfer to acknowledge the changed picture. A blank supersedes
+  an unfinished picture. Host size queries wait behind a pending frame
+  or scanout. After a timeout on create or unref, the late answer decides
+  whether the spare resource still needs an unref.
+  A refused initial size query uses the default.
   Startup reserves a module heap charge before exposing the queue. Failed
   startup and exit wait up to five seconds for status zero before releasing
   both framebuffers. If reset fails the loader retains the charge and the

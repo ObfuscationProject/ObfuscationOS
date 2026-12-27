@@ -64,6 +64,8 @@ static_assert(sizeof(Header) == 24);
 struct Rect
 {
     u32 x, y, width, height;
+
+    bool operator==(const Rect&) const = default;
 };
 
 struct DisplayInfo
@@ -259,11 +261,26 @@ public:
     usize mode_count() const override
     {
         // GET_INFO provides an idle polling point even without presents.
-        if (ready_ && !pending_resource_ && (refresh_ || (transport_.device_read32(0) & 1u)))
+        if (ready_ && pending_ == get_display_info && reclaim())
+        {
+            pending_ = 0;
+            refresh_ = response_type() != response_ok_display_info;
+            if (!refresh_)
+            {
+                host_size.suggestion.store(static_cast<u32>(preferred_mode()));
+            }
+            return mode_total;
+        }
+        if (ready_ && !pending_resource_ && !pending_ && (refresh_ || (transport_.device_read32(0) & 1u)))
         {
             transport_.device_write32(4, 1);
             auto request = header(get_display_info);
+            const auto before = available_;
             refresh_ = !submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info);
+            if (before != available_ && used_ != available_)
+            {
+                pending_ = get_display_info;
+            }
             if (!refresh_)
             {
                 host_size.suggestion.store(static_cast<u32>(preferred_mode()));
@@ -355,6 +372,37 @@ public:
         {
             h = height - y;
         }
+        const Rect area{x, y, w, h};
+        if (pending_ == set_scanout && !showing_ && target_ == current_.id && w == width && h == height && !stamp(area))
+        {
+            // The seat repeats its pre-activation blank before retrying activate.
+            return Status::success();
+        }
+        if (pending_ == transfer_to_host_2d || pending_ == resource_flush)
+        {
+            if (!reclaim())
+            {
+                return Status::would_block("virtio-gpu frame pending");
+            }
+            const auto stage = pending_;
+            pending_ = 0;
+            if (response_type() == response_ok_nodata && area == area_)
+            {
+                const auto pixels = stamp(area);
+                // Finish the transfer even during motion, unless a blank superseded it.
+                if (stage == transfer_to_host_2d && (pixels || !stamp_))
+                {
+                    if (auto status = flush_resource(area, true); !status)
+                    {
+                        return status;
+                    }
+                }
+                if (pixels == stamp_)
+                {
+                    return Status::success();
+                }
+            }
+        }
         if (auto status = native_module_dma_sync_for_device(
                 current_.bus + u64{y} * pitch + x * 4,
                 (h - 1) * pitch + w * 4,
@@ -371,12 +419,13 @@ public:
             vio::little(current_.id),
             0
         };
+        const auto before = available_;
         if (auto status = submit(&transfer, sizeof(transfer), sizeof(Header), response_ok_nodata); !status)
         {
+            remember_frame(before, transfer_to_host_2d, area);
             return status;
         }
-        Flush flush{header(resource_flush), rect(x, y, w, h), vio::little(current_.id), 0};
-        return submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
+        return flush_resource(area);
     }
 
     Status reset()
@@ -424,6 +473,50 @@ private:
             }
         }
         return best;
+    }
+
+    // Only late commands need a pixel check. A blank must never match a user frame.
+    u64 stamp(Rect area) const
+    {
+        u64 value = 0;
+        u32 any = 0;
+        for (u32 row = 0; row < area.height; ++row)
+        {
+            const auto* pixels = current_.pixels + (area.y + row) * modes[active_].width + area.x;
+            for (u32 column = 0; column < area.width; ++column)
+            {
+                any |= pixels[column];
+                value = value * 16777619 + pixels[column];
+            }
+        }
+        return any && !value ? 1 : value;
+    }
+
+    void remember_frame(u16 before, u32 stage, Rect area)
+    {
+        if (before != available_ && used_ != available_)
+        {
+            pending_ = stage;
+            area_ = area;
+            stamp_ = stamp(area);
+        }
+    }
+
+    Status flush_resource(Rect area, bool resumed = false)
+    {
+        Flush flush{header(resource_flush), rect(area.x, area.y, area.width, area.height), vio::little(current_.id), 0};
+        const auto before = available_;
+        auto result = submit(&flush, sizeof(flush), sizeof(Header), response_ok_nodata);
+        if (resumed && before != available_ && used_ != available_)
+        {
+            // The flush belongs to the transfer's pixels, not the latest repaint.
+            pending_ = resource_flush;
+        }
+        else
+        {
+            remember_frame(before, resource_flush, area);
+        }
+        return result;
     }
 
     Status release(Resource& resource)
@@ -587,7 +680,26 @@ private:
             0,
             vio::little(resource)
         };
-        return submit(&command, sizeof(command), sizeof(Header), response_ok_nodata);
+        if (pending_ == set_scanout && target_ == resource)
+        {
+            if (!reclaim())
+            {
+                return Status::would_block("virtio-gpu scanout pending");
+            }
+            pending_ = 0;
+            if (response_type() == response_ok_nodata)
+            {
+                return Status::success();
+            }
+        }
+        const auto before = available_;
+        auto status = submit(&command, sizeof(command), sizeof(Header), response_ok_nodata);
+        if (before != available_ && used_ != available_)
+        {
+            target_ = resource;
+            pending_ = set_scanout;
+        }
+        return status;
     }
 
     // The device owns both buffers until it returns chain 0.
@@ -620,6 +732,7 @@ private:
         {
             return Status::would_block("virtio-gpu command still pending");
         }
+        pending_ = 0;
         const auto* source = static_cast<const std::byte*>(request);
         for (usize index = 0; index < request_bytes; ++index)
         {
@@ -647,6 +760,28 @@ private:
         *reinterpret_cast<volatile u16*>(&ring.available.index) = vio::little(++available_);
         vio::barrier();
         transport_.notify(0);
+        if (slow_)
+        {
+            if (!reclaim())
+            {
+                return Status::would_block("virtio-gpu command pending");
+            }
+            slow_ = false;
+        }
+        else if (auto status = wait(); !status)
+        {
+            slow_ = true;
+            return status;
+        }
+        if (response_type() != expected)
+        {
+            return Status::io_error("virtio-gpu refused a command");
+        }
+        return Status::success();
+    }
+
+    Status wait() const
+    {
         auto started = arch::monotonic_nanoseconds();
         if (!started)
         {
@@ -663,10 +798,6 @@ private:
             {
                 return Status::would_block("virtio-gpu command timed out");
             }
-        }
-        if (response_type() != expected)
-        {
-            return Status::io_error("virtio-gpu refused a command");
         }
         return Status::success();
     }
@@ -689,7 +820,11 @@ private:
         return status;
     }
 
-    mutable bool refresh_{};
+    mutable bool refresh_{}, slow_{};
+    mutable u32 pending_{};
+    u32 target_{};
+    Rect area_{};
+    u64 stamp_{};
     mutable vio::Transport transport_{};
     mutable u16 available_{0}, used_{0};
     NativeModuleContext context_{};

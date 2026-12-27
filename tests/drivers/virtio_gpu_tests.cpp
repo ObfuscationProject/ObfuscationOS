@@ -70,6 +70,15 @@ ok::Status negotiate(TestTransport&)
 namespace
 {
 u16 posted, acknowledged;
+unsigned clock_reads;
+
+u32 command()
+{
+    Header cmd;
+    std::memcpy(&cmd, memory_.request.data(), sizeof(cmd));
+    return vio::little(cmd.type);
+}
+
 bool stall, refuse, clock_failed, deny_map;
 u32 delayed, rejected, host_width = 640, host_height = 480;
 usize live, limit = 9000000, unrefs;
@@ -91,9 +100,7 @@ void vio::TestTransport::notify(u16)
     assert(little(memory_.control.available.index) == posted);
     if (!stall)
     {
-        Header cmd;
-        std::memcpy(&cmd, memory_.request.data(), sizeof(cmd));
-        auto type = little(cmd.type);
+        auto type = command();
         if (type == get_display_info)
         {
             DisplayInfo info{};
@@ -202,6 +209,7 @@ Status arch::initialize_clock()
 
 Result<u64> arch::monotonic_nanoseconds()
 {
+    ++clock_reads;
     static u64 now{};
     if (clock_failed)
     {
@@ -250,6 +258,56 @@ int main()
     assert(gpu.initialize({}));
     assert(gpu.mode_count() == 8 && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
     assert(gpu.activate());
+    // A slow card needs one transfer and one flush, even across GET_INFO.
+    stall = true;
+    assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
+    auto polls = clock_reads;
+    for (unsigned frame = 0; frame != 3; ++frame)
+    {
+        assert(command() == transfer_to_host_2d);
+        auto start = posted;
+        complete(response_ok_nodata);
+        vio::events = 1;
+        assert(gpu.mode_count() == 8);
+        assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block);
+        assert(posted == start + 1 && command() == resource_flush && clock_reads == polls);
+        assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block && posted == start + 1);
+        complete(response_ok_nodata);
+        assert(gpu.flush(0, 0, 10, 10) && posted == acknowledged && clock_reads == polls);
+        if (frame != 2)
+        {
+            assert(gpu.flush(0, 0, 10, 10).code() == StatusCode::would_block && clock_reads == polls);
+        }
+    }
+    // Changing content must still reach the host, without crediting a stale frame.
+    gpu.framebuffer()[0] = 41;
+    assert(!gpu.flush(0, 0, 10, 10));
+    complete(response_ok_nodata);
+    gpu.framebuffer()[0] = 42;
+    assert(!gpu.flush(0, 0, 10, 10) && command() == resource_flush);
+    complete(response_ok_nodata);
+    assert(!gpu.flush(0, 0, 10, 10) && command() == transfer_to_host_2d);
+    // A blank of the same dimensions must not acknowledge the old pixels.
+    complete(response_ok_nodata);
+    gpu.framebuffer()[0] = 0;
+    assert(!gpu.flush(0, 0, 10, 10) && command() == transfer_to_host_2d);
+    complete(0);
+    assert(!gpu.flush(0, 0, 10, 10) && command() == transfer_to_host_2d);
+    complete(response_ok_nodata);
+    assert(!gpu.flush(0, 0, 10, 10) && command() == resource_flush);
+    complete(response_ok_nodata);
+    assert(gpu.flush(0, 0, 10, 10));
+    assert(!gpu.deactivate());
+    complete(response_ok_nodata);
+    assert(gpu.deactivate());
+    assert(!gpu.activate());
+    complete(response_ok_nodata);
+    assert(gpu.flush(0, 0, 1024, 768) && gpu.activate() && clock_reads == polls);
+    assert(gpu.mode_count() == 8 && !vio::events && command() == get_display_info);
+    complete(response_ok_display_info);
+    assert(gpu.mode_count() == 8 && posted == acknowledged);
+    stall = false;
+    assert(gpu.flush(0, 0, 10, 10) && clock_reads > polls);
     auto* old = gpu.framebuffer();
     host_width = 1700;
     host_height = 950;
