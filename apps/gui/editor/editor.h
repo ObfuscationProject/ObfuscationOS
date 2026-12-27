@@ -45,6 +45,8 @@ typedef struct editor
     char path[512];
     char* data;
     size_t length, capacity, caret;
+    size_t measured_caret;
+    int measured, caret_x, caret_line;
     size_t mark; /* the selection's other end, when `marked` */
     int marked;
     size_t press_from, press_to; /* what the press that a drag extends selected */

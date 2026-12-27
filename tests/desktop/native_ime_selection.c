@@ -15,6 +15,16 @@ const char* gui_text(const char* en, const char* zh)
     return en;
 }
 
+static unsigned measures;
+
+int gui_text_caret_x(gui_fontset* fonts, const char* text, size_t length, size_t offset)
+{
+    (void)fonts;
+    assert(text && offset <= length);
+    ++measures;
+    return (int)offset;
+}
+
 int main(void)
 {
     gui_ui ui;
@@ -53,6 +63,10 @@ int main(void)
     ed.data = malloc(ed.capacity);
     memset(ed.data, 'x', ed.length);
     ed.data[ed.length] = 0;
+    gui_text_state state = {0};
+    text_state(ed.text, &state, &ed);
+    text_state(ed.text, &state, &ed);
+    assert(measures == 1);
     ed.mark = ed.marked = 1;
     assert(gui_ui_text_edit(&ed.ui, &start) && ed.marked && !ed.dirty && !ed.change_count);
     assert(gui_ui_text_edit(&ed.ui, &cancel) && ed.length == EDITOR_MAX_DOCUMENT && ed.marked);
@@ -61,6 +75,9 @@ int main(void)
     assert(gui_ui_text_reserve(&ed.ui, &commit) && !ed.change_count);
     assert(gui_ui_text_edit(&ed.ui, &commit) && ed.change_count == 1 && !memcmp(ed.data, "你x", 4));
     assert(!strcmp(ed.changes[0].removed, "xxx") && !strcmp(ed.changes[0].inserted, "你"));
+    ed.caret = 0;
+    text_state(ed.text, &state, &ed);
+    assert(measures == 2);
     editor_free(&ed);
     puts("native IME selection passed");
 }

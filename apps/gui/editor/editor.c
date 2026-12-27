@@ -282,6 +282,7 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
     ed->length = ed->length - (to - from) + length;
+    ed->measured = 0;
     /* A drag still held selects from the caret on: the text of its press moved. */
     ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
@@ -513,14 +514,22 @@ static void text_paste(gui_widget* scroll, const char* text, size_t length, void
 static void text_state(gui_widget* scroll, gui_text_state* out, void* user)
 {
     (void)scroll;
-    const editor* ed = user;
-    size_t start = line_start(ed, ed->caret);
+    editor* ed = user;
+    /* A socket wake or a scroll can leave a very long line unchanged. */
+    if (!ed->measured || ed->measured_caret != ed->caret)
+    {
+        size_t start = line_start(ed, ed->caret);
+        ed->caret_x = gui_text_caret_x(ed->fonts, ed->data + start, line_end(ed, start) - start, ed->caret - start);
+        ed->caret_line = line_index(ed, ed->caret);
+        ed->measured_caret = ed->caret;
+        ed->measured = 1;
+    }
     out->text = ed->data;
     out->length = ed->length;
     out->caret = ed->caret;
     out->mark = ed->marked ? ed->mark : ed->caret;
-    out->x = TEXT_PAD + gui_text_caret_x(ed->fonts, ed->data + start, line_end(ed, start) - start, ed->caret - start);
-    out->y = TEXT_PAD + line_index(ed, ed->caret) * line_height(ed);
+    out->x = TEXT_PAD + ed->caret_x;
+    out->y = TEXT_PAD + ed->caret_line * line_height(ed);
     out->height = line_height(ed);
 }
 
@@ -794,6 +803,7 @@ void editor_open(editor* ed, const char* path)
     int error = ed->io.load(ed->io.context, path, &data, &length);
     char message[sizeof(ed->message)];
     gui_ui_text_reset(&ed->ui);
+    ed->measured = 0;
     free(ed->data);
     ed->data = NULL;
     ed->length = ed->capacity = 0;
