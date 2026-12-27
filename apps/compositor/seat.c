@@ -761,16 +761,20 @@ void comp_seat_input(
         server->last_input_ms = comp_now_ms();
     }
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
+    if (type == COMP_EV_KEY && keyboard_code(code))
+    {
+        if (comp_pressed_change(&server->seat.pressed, device, code, value))
+        {
+            comp_seat_key(server, time_ms, code, value);
+        }
+        return;
+    }
+    if (!comp_frame_accept(pending, type, code))
+    {
+        return;
+    }
     if (type == COMP_EV_KEY)
     {
-        if (keyboard_code(code))
-        {
-            if (comp_pressed_change(&server->seat.pressed, device, code, value))
-            {
-                comp_seat_key(server, time_ms, code, value);
-            }
-            return;
-        }
         /* A digitizer's contact is the primary button; its tool codes (pen,
          * finger) say what is near and press nothing. */
         if (code == COMP_BTN_TOUCH)

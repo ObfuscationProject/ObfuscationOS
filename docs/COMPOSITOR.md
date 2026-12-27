@@ -151,6 +151,9 @@ The seat0 backend checks each node's `OK_INPUT_IOC_GET_INFO` dropped-record
 counter on input. A change discards that node's partial frame and releases
 only codes that have no other owner. A batch that races an overflow is
 discarded because the loss could have happened before or after the read.
+The compositor ignores further pointer events from that node through the
+next SYN_REPORT. A surviving button could otherwise land at the position
+from an earlier frame. Keyboard events and other pointers continue normally.
 
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
@@ -159,8 +162,10 @@ opened, onto the output: value v of [min, max] is the position
 (v - min) * extent / (max - min + 1), so every pixel is reachable and
 max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
 does not tell is reported (`axis device=... state=unknown`) and its absolute
-events are ignored. Events apply per device at SYN_REPORT: position first, then
-buttons, then the wheel, whatever order the device sent them in. Clients see
+events are ignored. The USB tablet reports both coordinates again after
+lease acquisition, even if the first click involves no motion. At SYN_REPORT
+the compositor applies each device's position first, then its buttons and
+finally its wheel, whatever order the device sent them in. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.
 
 Test clients (patterns in `apps/wlprobe/pattern.h`):

@@ -12,6 +12,8 @@
 #ifndef OK_COMPOSITOR_POINTER_FRAME_H
 #define OK_COMPOSITOR_POINTER_FRAME_H
 
+#include "frame_digest.h"
+
 #include <stdint.h>
 #include <string.h>
 
@@ -43,6 +45,7 @@ struct comp_abs_axis
 
 struct comp_pointer_frame
 {
+    int discard;
     int32_t dx, dy, wheel;
     int has_abs[2];
     int32_t abs[2]; /* output coordinates in 24.8 fixed point */
@@ -65,6 +68,7 @@ static inline void comp_input_lost(
 )
 {
     memset(pending, 0, sizeof(*pending));
+    pending->discard = 1;
     for (uint32_t code = 0; code < sizeof(pressed->owners); ++code)
     {
         if (comp_pressed_change(pressed, device, code, 0))
@@ -72,6 +76,20 @@ static inline void comp_input_lost(
             release(data, code);
         }
     }
+}
+
+/* A surviving button may have lost its position earlier in the frame. */
+static inline int comp_frame_accept(struct comp_pointer_frame* frame, uint32_t type, uint32_t code)
+{
+    if (!frame->discard)
+    {
+        return 1;
+    }
+    if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
+    {
+        frame->discard = 0;
+    }
+    return 0;
 }
 
 /* Position `value` on an axis as an output coordinate, 24.8 fixed point: the

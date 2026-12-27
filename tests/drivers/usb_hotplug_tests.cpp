@@ -45,12 +45,23 @@ enum Peripheral : u8
     other
 };
 
-constexpr u8 pointer_descriptor[]{5, 1, 9, 0x30, 9, 0x31, 0x15, 0, 0x25, 100, 0x75, 8, 0x95, 2, 0x81, 2};
+constexpr u8 pointer_descriptor[]{5, 1,    9, 0x30, 9, 0x31, 0x15, 0,    0x25, 100,  0x75, 8,    0x95,
+                                  2, 0x81, 2, 5,    9, 9,    1,    0x25, 1,    0x95, 1,    0x81, 2};
 
 struct Consumer
 {
     Trb* next{};
     u32 cycle{1};
+
+    bool available() const
+    {
+        if (!next || (little(next->control) & 1) != cycle)
+        {
+            return false;
+        }
+        return ((little(next->control) >> 10) & 63) != trb_link
+               || (little(reinterpret_cast<Trb*>(little(next->parameter))->control) & 1) != cycle;
+    }
 
     Trb* take(u32 type = 0)
     {
@@ -80,6 +91,8 @@ struct Controller
     static constexpr u32 power = 1u << 9;
     static inline u32 state[256]{}, ports{5}, running{}, event_index{}, cycle{1};
     static inline Peripheral kind[256]{};
+    // The keyboard can retain transitions even when it has no interrupt TD.
+    static inline u8 keys[256][16]{}, queued[256]{};
     static inline Consumer commands{memory_.command.trbs};
     static inline Slot slots[5]{};
     static inline u32 allocated{}, disabled{}, cancelled{}, posted{}, fail{}, delay{};
@@ -99,10 +112,11 @@ struct Controller
         }
     }
 
-    static void change(u8 port, Peripheral device, bool notify = true)
+    static void change(u8 port, Peripheral device, bool notify = true, usb::Speed speed = usb::Speed::full)
     {
         kind[port] = device;
-        state[port] = power | connection_change | (device ? connected | (1u << 10) : 0);
+        queued[port] = 0;
+        state[port] = power | connection_change | (device ? connected | (static_cast<u32>(speed) << 10) : 0);
         if (notify)
         {
             event(u64{port} << 24, 1u << 24, trb_port_change << 10);
@@ -165,6 +179,7 @@ struct Controller
                     change(port, mouse);
                     return;
                 }
+                queued[port] = 0;
                 state[port] |= enabled | reset_change;
                 event(u64{port} << 24, 1u << 24, trb_port_change << 10);
             }
@@ -187,6 +202,7 @@ struct Controller
             {
                 CHECK(value == 3 && slots[slot].interrupt.next);
                 ++posted;
+                flush_keys(slots[slot].port);
                 if (motion_on_post)
                 {
                     report(motion_on_post, {0, 9, 0});
@@ -246,7 +262,7 @@ struct Controller
             else
             {
                 CHECK(type == trb_disable_slot);
-                if (slot.interrupt.next)
+                if (slot.interrupt.available())
                 {
                     // One outstanding TD completes while Disable Slot is in flight.
                     auto* entry = slot.interrupt.take(trb_normal);
@@ -348,6 +364,26 @@ struct Controller
             return;
         }
         event(dma(status), 1u << 24, control);
+    }
+
+    static void flush_keys(u8 port)
+    {
+        for (auto& slot : slots)
+        {
+            while (slot.active && slot.port == port && queued[port] && slot.interrupt.available())
+            {
+                report(port, {0, 0, keys[port][0], 0, 0, 0, 0, 0});
+                std::memmove(keys[port], keys[port] + 1, --queued[port]);
+            }
+        }
+    }
+
+    static void tap(u8 port, u8 usage)
+    {
+        CHECK(kind[port] == keyboard && queued[port] <= 14);
+        keys[port][queued[port]++] = usage;
+        keys[port][queued[port]++] = 0;
+        flush_keys(port);
     }
 
     static void report(u8 port, std::initializer_list<u8> bytes)
@@ -589,13 +625,16 @@ void takeover()
 {
     Model::change(1, keyboard);
     settle();
-    Model::change(2, keyboard);
+    Model::change(2, keyboard, true, usb::Speed::super);
     settle();
     CHECK(controller.device_count() == 2);
+    Model::tap(2, 6);
+    CHECK(Model::queued[2] == 2);
     const auto posted = Model::posted;
     Model::fail = trb_disable_slot;
     Model::change(1, empty);
     settle();
+    CHECK(!once());
     CHECK(!Model::fail && memory_.dcbaa[1] && Model::posted == posted + 1);
     Model::report(2, {0, 0, 4, 0, 0, 0, 0, 0});
     CHECK(once() == 2);
@@ -773,16 +812,90 @@ void lease_backlog()
     {
         Model::event(0, 1u << 24, trb_port_change << 10);
     }
+    // Only one TD remains. The peripheral must hold the following tap.
     Model::report(1, {0, 0, 0, 0, 0, 0, 0, 0});
+    Model::tap(1, 6);
+    CHECK(Model::queued[1] == 2);
     CHECK(seat.acquire(1, [](auto) { return false; }));
-    for (int i = 0; i < 4; ++i)
+    for (int i = 0; i < 32; ++i)
     {
         CHECK(!seat.service(ticks) && !seat.input_readable(1, 0));
     }
+    CHECK(!Model::queued[1]);
     CHECK(seat.release(1));
     Model::change(1, empty);
     Model::change(2, empty);
     settle();
+    check_empty();
+}
+
+void unleased_taps()
+{
+    Model::change(1, keyboard);
+    settle();
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    CHECK(seat.release(1));
+    Model::tap(1, 4);
+    Model::tap(1, 5);
+    Model::tap(1, 6);
+    CHECK(Model::queued[1] == 2);
+    CHECK(seat.acquire(2, [](auto) { return false; }));
+    for (int pass = 0; pass < 32; ++pass)
+    {
+        CHECK(!seat.service(ticks) && !seat.input_readable(2, 0));
+    }
+    Model::tap(1, 7);
+    ok_input_event batch[8]{};
+    CHECK(seat.read_input(2, 0, ticks, batch).value() == 4);
+    CHECK(batch[0].code == 32 && batch[0].value && batch[2].code == 32 && !batch[2].value);
+    CHECK(seat.release(2));
+    Model::change(1, empty);
+    settle();
+    check_empty();
+}
+
+void lease_during_setup()
+{
+    for (auto step : {trb_address_device, trb_configure_endpoint})
+    {
+        Model::change(1, keyboard);
+        Model::delay = step;
+        settle();
+        CHECK(Model::deferred.parameter);
+        Model::tap(1, 6);
+        CHECK(seat.acquire(1, [](auto) { return false; }));
+        Model::resume();
+        settle();
+        CHECK(!once());
+        Model::tap(1, 4);
+        CHECK(once() == 4);
+        expect(0, OK_INPUT_TYPE_KEY, OK_INPUT_KEY_A, 1);
+        CHECK(seat.release(1));
+        Model::change(1, empty);
+        settle();
+        check_empty();
+    }
+}
+
+void first_tablet_click()
+{
+    Model::change(1, tablet);
+    settle(2);
+    Model::report(1, {100, 0, 0});
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    CHECK(!seat.input_readable(1, 2));
+    Model::report(1, {100, 0, 1});
+    ok_input_event batch[8]{};
+    CHECK(seat.read_input(1, 2, ticks, batch).value() == 4);
+    CHECK(batch[0].type == OK_INPUT_TYPE_ABS && batch[0].code == OK_INPUT_ABS_X && batch[0].value == 32767);
+    CHECK(batch[1].type == OK_INPUT_TYPE_ABS && batch[1].code == OK_INPUT_ABS_Y && !batch[1].value);
+    CHECK(batch[2].type == OK_INPUT_TYPE_KEY && batch[2].code == OK_INPUT_BTN_LEFT && batch[2].value);
+    CHECK(batch[3].type == OK_INPUT_TYPE_SYN);
+    Model::report(1, {100, 0, 0});
+    CHECK(seat.read_input(1, 2, ticks, batch).value() == 2);
+    CHECK(seat.release(1));
+    Model::change(1, empty);
+    settle(2);
     check_empty();
 }
 
@@ -1175,6 +1288,9 @@ int main(int argc, char** argv)
         nonblocking();
         full_queues();
         lease_backlog();
+        unleased_taps();
+        lease_during_setup();
+        first_tablet_click();
         lease_change();
         dropped_release();
         reserved_nodes();

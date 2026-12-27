@@ -1,4 +1,4 @@
-// Native module "usb-hid". The boot glue binds os.usb.class-driver.v4 to
+// Native module "usb-hid". The boot glue binds os.usb.class-driver.v5 to
 // the xHCI host. Seat nodes persist so polling can find the next device
 // even when the last one is gone. Each attachment selects boot protocol
 // for keyboards and mice or reads the absolute pointer report layout.
@@ -69,6 +69,17 @@ public:
     bool attached() const
     {
         return host_ != nullptr;
+    }
+
+    void handover(u64 generation)
+    {
+        // A standby or half-configured device had no transfers to drain.
+        reset_after_ = generation;
+    }
+
+    bool stale(const usb::DeviceInfo& info) const
+    {
+        return info.generation <= reset_after_;
     }
 
     void check_connection()
@@ -188,6 +199,11 @@ public:
             }
         }
         const auto moved = drain(out);
+        if (acquiring_)
+        {
+            // The new holder never saw the discarded coordinates.
+            positioned_ = false;
+        }
         acquiring_ = lost_ = false;
         return moved;
     }
@@ -217,6 +233,7 @@ private:
     void detach()
     {
         lost_ = true;
+        handover(host_->generation());
         host_ = nullptr;
         queue_.head = queue_.count = 0;
         // Only release presses already handed to the seat. A second detach
@@ -405,7 +422,7 @@ private:
 
     usb::Host* host_{nullptr};
     usize index_{0};
-    u64 generation_{0};
+    u64 generation_{0}, reset_after_{0};
     bool acquiring_{false}, lost_{false}, pending_sync_{false};
     bool down_[OK_INPUT_BTN_LEFT + usb::hid::max_buttons]{};
     display::InputAxis axes_[2]{{0, 32767, 0}, {0, 32767, 0}};
@@ -518,6 +535,11 @@ public:
     void acquire()
     {
         host_->acquire_input();
+        const auto generation = host_->generation();
+        for (auto& device : devices)
+        {
+            device.handover(generation);
+        }
     }
 
     void service()
@@ -641,6 +663,12 @@ private:
         {
             return;
         }
+        auto& device = devices[static_cast<usize>(kind_)];
+        if (device.stale(*info))
+        {
+            host_->discard(index_, usb::Host::DiscardReason::stale_input);
+            return;
+        }
         // SET_IDLE is optional. A timed-out EP0 has already been retired.
         if (!status && step != Step::set_idle)
         {
@@ -649,7 +677,7 @@ private:
         }
         if (step == Step::interrupt)
         {
-            devices[static_cast<usize>(kind_)].attach(*host_, index_, layout_);
+            device.attach(*host_, index_, layout_);
             return;
         }
         if (step == Step::descriptor && !usb::hid::parse_pointer({bytes_, info->report_descriptor_length}, layout_))

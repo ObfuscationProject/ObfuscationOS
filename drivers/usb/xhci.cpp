@@ -4,7 +4,7 @@
 // port, enables a slot for each device, addresses it, reads its device and
 // configuration descriptors, selects the first interface with an interrupt IN
 // endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v5, drivers/usb/usb.hpp); class drivers issue their own class
+// (os.usb.host.v6, drivers/usb/usb.hpp); class drivers issue their own class
 // requests and start interrupt transfers through it. Their service calls
 // retire disconnected slots and enumerate replacement devices.
 //
@@ -276,24 +276,52 @@ public:
     void acquire_input() override
     {
         // Count before ringing any doorbells: replenishment can complete immediately.
+        usize completed[max_slots + 1]{};
         usize count = 0;
         for (; count < event_ring_size; ++count)
         {
             const auto at = event_index_ + count;
             const auto cycle = event_cycle_ ^ (at >= event_ring_size);
-            if ((event_control(at % event_ring_size) & 1) != cycle)
+            const auto control = event_control(at % event_ring_size);
+            if ((control & 1) != cycle)
             {
                 break;
+            }
+            const auto slot = control >> 24;
+            if (((control >> 10) & 0x3f) == trb_transfer_event && ((control >> 16) & 0x1f) > 1 && slot <= slots_)
+            {
+                ++completed[slot];
+            }
+        }
+        for (auto& device : memory_.devices)
+        {
+            // With no TD left, old input can still be queued inside the device.
+            if (device.interrupt_running && device.ready_count + device.spare_count + completed[device.slot] >= buffers)
+            {
+                restart_input(device);
             }
         }
         process_events(count);
     }
 
-    void discard(usize index) override
+    u64 generation() const override
+    {
+        return generation_;
+    }
+
+    void discard(usize index, DiscardReason reason) override
     {
         if (device(index))
         {
-            reject(memory_.devices[index]);
+            auto& device = memory_.devices[index];
+            if (reason == DiscardReason::stale_input)
+            {
+                restart_input(device);
+            }
+            else
+            {
+                reject(device);
+            }
         }
     }
 
@@ -838,6 +866,13 @@ private:
         device.ready_count = 0;
     }
 
+    void restart_input(Device& device)
+    {
+        // Even an enabled SuperSpeed port needs a reset to flush device input.
+        reset_input_[device.info.port] = true;
+        retire(device);
+    }
+
     static void release(Device& device)
     {
         memory_.dcbaa[device.slot] = 0;
@@ -874,6 +909,7 @@ private:
         if (!(state & connected) || (state & connection_change))
         {
             retry_[port] = 0;
+            reset_input_[port] = false;
         }
         auto* device = free_device();
         if (!device || !(state & connected) || occupied(port) || now < retry_[port])
@@ -888,10 +924,11 @@ private:
         }
         device->info = {};
         device->info.port = port;
+        device->info.generation = ++generation_;
         device->retry_at = 0;
         device->ready_head = 0;
         // A retry on an enabled USB2 port must also reset the device address.
-        if (!(state & enabled) || ((state >> 10) & 0xf) < 4)
+        if (reset_input_[port] || !(state & enabled) || ((state >> 10) & 0xf) < 4)
         {
             begin(*device, Step::reset_port, 0, 0);
             write32(reg, (state & preserve) | reset);
@@ -982,6 +1019,7 @@ private:
                     write32(reg, state & (preserve | reset_change));
                     if (state & enabled)
                     {
+                        reset_input_[device.info.port] = false;
                         enable(device, state);
                         return Status::would_block();
                     }
@@ -1078,7 +1116,6 @@ private:
                 transfer(device, Step::set_configuration, {0x00, 9, device.info.configuration, 0}, 0);
                 break;
             case Step::set_configuration:
-                device.info.generation = ++generation_;
                 device.live = true;
                 return Status::success();
             case Step::disable:
@@ -1116,6 +1153,7 @@ private:
     bool scan_{true};
     u64 scan_at_{0}, generation_{0};
     u64 retry_[256]{};
+    bool reset_input_[256]{};
     u64 late_{0};
     Step late_step_{Step::idle};
     Device* late_device_{nullptr};

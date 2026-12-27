@@ -17,8 +17,8 @@ into `distro_image` or the fixture images.
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v5` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v4`; `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v6` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v5`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -220,7 +220,7 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v5` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v6` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
@@ -236,11 +236,21 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 Polling any USB input node services the shared xHCI host, including when
 all its ports were empty at boot. On lease acquisition the first USB
 activation counts the contiguous entries owned by software on the event
-ring, at most 64, before any transfer can be reposted. It consumes exactly
-that snapshot once for all nodes. Each node's acquisition poll discards
-its queued records and decodes and discards its ready reports without
-servicing the ring again. Completions arriving during replenishment wait
-for ordinary service under the new lease.
+ring, at most 64, before any transfer can be reposted. It consumes that
+snapshot once for all nodes. An endpoint can keep running if at least
+one transfer was still outstanding. Its acquisition poll drops queued
+records and decodes ready reports without forwarding them or servicing
+the ring again. New completions during replenishment wait for ordinary service.
+
+Without an outstanding transfer, the peripheral itself can hold old input.
+The host retires exhausted endpoints before replenishment, counting both
+ready reports and completions in the snapshot. A new attachment must
+have started enumeration after the latest lease acquisition and after
+the node lost its previous device. This also covers setup in progress
+and duplicates waiting to take over. For any device that could retain
+old input, ordinary service disables the old slot, resets the port and
+enumerates the device again without the usual failure delay. Input during
+this reset can be lost. Other active endpoints continue to run.
 
 Seat0 polls during service while a lease is held and on reads. With no
 lease, changes wait for acquisition. Boot alone drives setup synchronously.
@@ -275,9 +285,9 @@ bounds. They count work under the kernel lock, independent of device latency.
   caller's span. A kernel seat pass can call several input polls.
 
 The host supports four configured root devices, one interrupt IN endpoint
-per device and no downstream hubs. Its indices are sparse. Each successful
-enumeration gets a new generation. On removal or failed setup the host stops
-reposting transfers, drops buffered reports and issues Disable Slot. The
+per device and no downstream hubs. Its indices are sparse. Each enumeration
+gets a new generation when probing starts. On removal or failed setup the
+host stops reposting transfers, drops buffered reports and issues Disable Slot. The
 completion on the single event ring fences outstanding transfers before the
 host clears the context pointer and reuses the slot, address and DMA memory.
 A failed disable keeps the storage reserved for retry. A pending rescan
@@ -304,16 +314,19 @@ a reserved seat slot cannot be added later. On detach the driver drops
 undelivered records and releases keys and buttons already sent to seat0,
 followed by SYN_REPORT. ABI 100 keeps already queued seat events readable.
 With the native window SDK (ABI 102), the first poll on loss calls
-`report_loss()` and returns zero. The seat clears the old queue and cancels
-native grabs without activating a frame button. Raw releases follow on
+`report_loss()` and returns zero. For native windows the seat clears the old
+queue and cancels grabs without activating a frame button. Raw releases follow on
 the next poll, ahead of replacement input.
 
 An open descriptor stays valid and can read a replacement of the same
 kind. An empty node behaves like an idle input device. Tablet axes retain
 their boot ranges (0..32767 if initially absent). New reports are scaled
-to those ranges because the compositor caches them at open. The compositor
-tracks presses per input node, ignores unmatched releases after a lease
-change and clears a node's ownership when its seat queue drops records.
+to those ranges because the compositor caches them at open. Acquisition
+invalidates the cached tablet position so the first valid report sends
+both axes even for a stationary click. The compositor tracks presses per
+input node and ignores unmatched releases after a lease change. When a
+seat queue drops records, the compositor clears that node's ownership
+and discards its remaining pointer events through the next SYN_REPORT.
 
 `seatprobe` skips absolute devices and polls all keyboards and relative
 pointers together under `--input-wait-ms`, including the first event. Only
@@ -327,10 +340,11 @@ transfer cancellation, connection changes during setup, rapid replacement,
 sparse slot reuse, delayed resets, commands and control transfers, descriptor
 retry with limited seat capacity, disconnects during binding, takeover
 during disable retries, service budgets, full queues, lease snapshots
-with immediate replenishment, compositor ownership after overflow and
-1,024 cycles beside a live mouse. With ABI 102 it also checks native
-loss ordering. It drives the real `seatprobe` input loop with simulated
-file operations.
+with immediate replenishment, taps retained by an exhausted or standby
+keyboard, acquisition during setup, stationary tablet clicks, compositor
+ownership after overflow and 1,024 cycles beside a live mouse. With
+ABI 102 it also checks native loss ordering. It drives the real
+`seatprobe` input loop with simulated file operations.
 
 #### Kernel contract needed for physical node removal
 
