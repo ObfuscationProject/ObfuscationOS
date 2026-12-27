@@ -1175,8 +1175,8 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
 
 /* Requests */
 
-/* Find seatd's client for a kernel session and switch to it. */
-static int activate(const struct ss_session* s, uint64_t* client, const char** code)
+/* With no target, reconcile LIST against the broker's confirmed lease. */
+static int seat_status(const struct ss_session* s, uint64_t* client, const char** code)
 {
     const uint64_t deadline = now + SEAT_MS;
     int fd = st_connect();
@@ -1193,6 +1193,7 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
     }
     char buffer[2 * SP_LINE], line[SP_LINE + 1];
     size_t used = 0;
+    uint64_t active = 0;
     for (;;)
     {
         int length = st_read_line(fd, buffer, &used, line, deadline);
@@ -1200,9 +1201,21 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
         {
             break;
         }
+        line[length] = '\0';
         if (length == 4 && !memcmp(line, "END\n", 4))
         {
             break;
+        }
+        const char prefix[] = "OKSEAT1 STATUS active=";
+        if (!strncmp(line, prefix, sizeof(prefix) - 1))
+        {
+            const char* value = line + sizeof(prefix) - 1;
+            const char* end = strchr(value, ' ');
+            if (end)
+            {
+                (void)sp_unsigned(value, (size_t)(end - value), UINT32_MAX, &active);
+            }
+            continue;
         }
         if (strncmp(line, "CLIENT id=", 10))
         {
@@ -1224,20 +1237,47 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
         {
             pid = pid * 10 + (uint64_t)(*p++ - '0');
         }
-        if (pid && getsid((pid_t)pid) == s->sid)
+        if (!s && active && id == active && pid)
+        {
+            pid_t sid = getsid((pid_t)pid);
+            for (unsigned i = 0; i < SS_SESSIONS; i++)
+            {
+                if (table.sessions[i].id && table.sessions[i].sid == sid)
+                {
+                    table.active = table.sessions[i].id;
+                    break;
+                }
+            }
+            break;
+        }
+        if (s && pid && getsid((pid_t)pid) == s->sid)
         {
             *client = id;
             break;
         }
     }
     close(fd);
+    if (!s)
+    {
+        return 0;
+    }
     if (!*client)
     {
         *code = "no-seat-client";
         return -1;
     }
-    fd = st_connect();
-    request = (struct sp_message){.kind = SP_SWITCH, .id = *client};
+    return 0;
+}
+
+static int activate(const struct ss_session* s, uint64_t* client, const char** code)
+{
+    const uint64_t deadline = now + SEAT_MS;
+    if (seat_status(s, client, code) < 0)
+    {
+        return -1;
+    }
+    int fd = st_connect();
+    struct sp_message request = {.kind = SP_SWITCH, .id = *client};
     if (fd < 0 || st_send_message(fd, &request, deadline) < 0)
     {
         *code = "seatd-unavailable";
@@ -1254,7 +1294,7 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
 static struct
 {
     int fd;
-    uint32_t id;
+    uint32_t id, previous;
     uint64_t client, deadline;
     char buffer[SP_LINE];
     size_t used;
@@ -1268,6 +1308,7 @@ static void activation_step(void)
     }
     struct ss_session* s = ss_find(&table, activation.id);
     const char* code = "seatd-unavailable";
+    int rejected = 0;
     if (!s || power.operation)
     {
         code = s ? "shutdown" : "no-session";
@@ -1288,7 +1329,8 @@ static void activation_step(void)
                 return;
             }
             struct sp_message reply;
-            if (!sp_parse(activation.buffer, activation.used, &reply) && reply.kind == SP_OK)
+            int valid = !sp_parse(activation.buffer, activation.used, &reply);
+            if (valid && reply.kind == SP_OK)
             {
                 table.active = s->id;
                 code = 0;
@@ -1296,11 +1338,29 @@ static void activation_step(void)
             else
             {
                 code = "seat-switch-refused";
+                rejected = valid && reply.kind == SP_ERROR
+                           && (!strcmp(reply.code, "no-client") || !strcmp(reply.code, "permission"));
             }
         }
     }
     close(activation.fd);
     activation.fd = -1;
+    if (code && !power.operation && !table.active)
+    {
+        if (rejected)
+        {
+            if (ss_find(&table, activation.previous))
+            {
+                table.active = activation.previous;
+            }
+        }
+        else
+        {
+            uint64_t client;
+            const char* ignored;
+            (void)seat_status(0, &client, &ignored);
+        }
+    }
     struct text_line t;
     event_begin(&t, "activate");
     text_kv(&t, "id", activation.id);
@@ -1545,6 +1605,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
                 refuse(c, code);
                 return;
             }
+            activation.previous = table.active;
             table.active = 0;
             activation.used = 0;
             activation.id = s->id;

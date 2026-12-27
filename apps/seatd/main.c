@@ -44,7 +44,7 @@ struct connection
     struct ok_ucred peer;
     int slot;          /* broker slot once OPENed, else -1 */
     int closing;       /* close once the output drained */
-    uint64_t deadline; /* unregistered connections: first request deadline */
+    uint64_t deadline; /* first request or pending switch */
     uint32_t target;
     uint64_t grant;
     char input[2 * SP_LINE];
@@ -379,6 +379,23 @@ static void drop(struct connection* c, uint64_t now)
     }
 }
 
+static void expire_connection(struct connection* c, uint64_t now)
+{
+    if (c->fd < 0 || c->slot >= 0 || !c->deadline || now < c->deadline)
+    {
+        return;
+    }
+    if (!c->target)
+    {
+        drop(c, now);
+        return;
+    }
+    control_result(c, "SWITCH", ETIMEDOUT);
+    c->target = 0;
+    c->deadline = 0;
+    c->closing = 1;
+}
+
 static void service_input(struct connection* c, uint64_t now)
 {
     for (;;)
@@ -558,10 +575,7 @@ int main(int argc, char** argv, char** environment)
             {
                 service_output(c, now);
             }
-            if (c->fd >= 0 && c->slot < 0 && c->deadline && now >= c->deadline)
-            {
-                drop(c, now);
-            }
+            expire_connection(c, now);
         }
         struct sb_actions actions = {0};
         sb_tick(&broker, now, &actions);
@@ -584,6 +598,7 @@ int main(int argc, char** argv, char** environment)
                 if (result)
                 {
                     control_result(c, "SWITCH", result < 0 ? EBUSY : 0);
+                    c->deadline = 0;
                     c->target = 0;
                     c->closing = 1;
                 }

@@ -17,11 +17,22 @@ class SessionLoopTests(unittest.TestCase):
             subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
                             '-fdata-sections', '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include',
                             '-I', sdk / 'include', 'tests/sessiond_workers_tests.c', 'tests/tools/sessiond_host.c',
-                            '-D_GNU_SOURCE=', '-Wl,--wrap=st_send,--wrap=st_receive', 'apps/sessiond/accounts.c',
+                            '-D_GNU_SOURCE=', '-Wl,--wrap=st_send,--wrap=st_receive',
+                            '-Wl,--wrap=st_connect,--wrap=st_send_message,--wrap=st_read_line', 'apps/sessiond/accounts.c',
                             'apps/login/system_users.c', 'apps/session/session.c', 'apps/session/compositor_protocol.c',
                             'apps/seat/seat_transport.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], cwd=directory, env=dict(os.environ, SESSIOND_HOST=directory),
                            check=True, timeout=10)
+
+    def test_seat_timeout(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'seatd'
+            sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
+            subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
+                            '-ffunction-sections', '-fdata-sections', '-Wl,--gc-sections',
+                            '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include', 'tests/seatd_timeout_tests.c',
+                            'apps/seat/seat_protocol.c', 'apps/seat/seat_broker.c', '-o', binary], cwd=ROOT, check=True)
+            subprocess.run([binary], check=True)
 
     def test_sessionctl(self):
         with tempfile.TemporaryDirectory() as directory:

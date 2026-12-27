@@ -79,9 +79,12 @@ killed if its process still exists. At most four clients; a fifth gets
 `seatctl status | switch ID | revoke` is the control client. STATUS reports
 an outstanding grant as `enabled` and only a confirmed lease as active.
 SWITCH waits up to six seconds, including the old holder's disable and exit
-deadlines. A failed or superseded grant cannot confirm a switch. Sessiond
-keeps serving requests during the handover, clearing LIST's active field
-until seatd confirms the target.
+deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
+cannot confirm a switch. Sessiond keeps serving requests during the
+handover, clearing LIST's active field until seatd confirms the target. A
+refusal before handover restores the previous session if it still exists. On
+ambiguous failure sessiond checks STATUS again and reports only a confirmed
+owner.
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge); `--ignore-disable` makes it the

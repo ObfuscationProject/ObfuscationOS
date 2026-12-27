@@ -23,6 +23,40 @@ ssize_t __wrap_st_receive(int fd, void* bytes, size_t size)
     return (ssize_t)length;
 }
 
+static unsigned status_line;
+
+int __wrap_st_connect(void)
+{
+    return 104;
+}
+
+int __wrap_st_send_message(int fd, const struct sp_message* m, uint64_t deadline)
+{
+    assert(fd == 104 && m->kind == SP_STATUS && deadline > now);
+    status_line = 0;
+    return 0;
+}
+
+int __wrap_st_read_line(int fd, char* buffer, size_t* used, char* line, uint64_t deadline)
+{
+    (void)buffer;
+    (void)used;
+    assert(fd == 104 && deadline > now);
+    if (!status_line++)
+    {
+        strcpy(line, "OKSEAT1 STATUS active=7 enables=2 switches=1 revocations=0 forced=0\n");
+    }
+    else if (status_line == 2)
+    {
+        snprintf(line, SP_LINE, "CLIENT id=7 pid=%d uid=0 state=active grant=1 generation=2 error=0\n", (int)getpid());
+    }
+    else
+    {
+        strcpy(line, "END\n");
+    }
+    return (int)strlen(line);
+}
+
 static void switch_seat(void)
 {
     struct ss_session* s = ss_create(&table, 0, 0, 451, 451, "console");
@@ -39,6 +73,19 @@ static void switch_seat(void)
     seat_reply = "OK\n";
     activation_step();
     assert(table.active == s->id && clients[0].fd == -1);
+    struct ss_session* old = ss_create(&table, 0, 0, getsid(0), getsid(0), "tty1");
+    assert(old);
+    for (int rejected = 1; rejected >= 0; --rejected)
+    {
+        table.active = 0;
+        activation.previous = rejected ? old->id : 0;
+        activation.used = 0;
+        activation.fd = 103;
+        seat_reply = rejected ? "OKSEAT1 ERROR code=no-client\n" : "OKSEAT1 ERROR code=timeout\n";
+        activation_step();
+        assert(table.active == old->id);
+    }
+    ss_remove(&table, old);
     ss_remove(&table, s);
 }
 
