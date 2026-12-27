@@ -231,6 +231,49 @@ int main()
         device.harvest(staging);
         CHECK(device.dropped == 0 && staging.size() == 2);
     }
+    // At wrap, the index is visible a barrier before the element and payload.
+    {
+        Device device;
+        Staging<8> staging;
+        device.driver_used = 65535;
+        device.ring.used.index = little(u16{65535});
+        unsigned fences = 0;
+        const auto moved = harvest<size>(
+            device.ring,
+            device.buffers,
+            device.driver_used,
+            device.driver_available,
+            staging,
+            [&]
+            {
+                if (++fences == 1)
+                {
+                    device.ring.used.index = 0;
+                }
+                else if (fences == 2)
+                {
+                    device.ring.used.ring[size - 1] = {little(u32{7}), little(u32{8})};
+                    device.buffers[7] = {little(u16{1}), little(u16{29}), little(u32{1})};
+                }
+                else if (fences == 3)
+                {
+                    CHECK(little(device.ring.available.ring[0]) == 7 && little(device.ring.available.index) == size);
+                }
+            }
+        );
+        Staged event{};
+        CHECK(moved == 1 && device.driver_used == 0 && staging.pop(event) && event.code == 29);
+    }
+    for (auto malformed : {UsedElement{65537, 8}, UsedElement{size, 8}, UsedElement{0, 7}, UsedElement{0, 9}})
+    {
+        Device device;
+        Staging<8> staging;
+        device.send(1, 29, 0);
+        device.ring.used.ring[0] = {little(malformed.id), little(malformed.length)};
+        device.harvest(staging);
+        CHECK(device.driver_used == 1 && !staging.size() && staging.take_loss());
+        CHECK(device.driver_available == size + (malformed.id < size));
+    }
     // More than 2^16 events exercise the u16 ring indices.
     {
         Device device;

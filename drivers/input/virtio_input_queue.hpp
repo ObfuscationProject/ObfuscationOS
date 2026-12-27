@@ -128,8 +128,8 @@ private:
 };
 
 // Moves completed events from the used ring into `staging` and reposts their
-// buffers to the available ring until the used ring is empty. A buffer is
-// always reposted, so the device never runs out; an event that finds the
+// buffers to the available ring until the used ring is empty. Only a known
+// buffer can be reposted; an event that finds the
 // staging ring full invalidates the backlog and latches loss.
 // `used` and `available` are the driver's running indices. Returns the
 // number moved; the caller notifies the device when it is not zero. `Ring` is
@@ -153,19 +153,26 @@ usize harvest(
         {
             break;
         }
+        // The device publishes the element and payload before advancing used.
+        barrier();
         const auto element = ring.used.ring[used % Size];
         ++used;
-        const auto id = static_cast<u16>(little(element.id) % Size);
-        const auto& event = buffers[id];
-        if (staging.full())
+        const auto id = little(element.id);
+        if (id >= Size)
+        {
+            staging.lose_event();
+            continue;
+        }
+        if (little(element.length) != sizeof(Event) || staging.full())
         {
             staging.lose_event();
         }
         else
         {
+            const auto& event = buffers[id];
             staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
         }
-        ring.available.ring[available % Size] = little(id);
+        ring.available.ring[available % Size] = little(static_cast<u16>(id));
         barrier();
         *reinterpret_cast<volatile u16*>(&ring.available.index) = little(++available);
         ++moved;
