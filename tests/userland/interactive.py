@@ -322,10 +322,17 @@ class Interactive(unittest.TestCase):
             sh.exit("exit\r")
 
     def test_ash_word_delete(self):
+        root = Path(__file__).resolve().parents[2]
+        encoder = self.home / "terminal-key"
+        subprocess.run(["cc", "-std=c11", "lib/gui/utf8.c",
+                        "-Ilib/gui", "-Iapps/gui/terminal", "lib/gui/keymap.c", "apps/gui/terminal/vt.c",
+                        "tests/userland/terminal_key.c", "-o", encoder], check=True, cwd=root)
+        alt_backspace = subprocess.check_output([encoder]).decode("ascii")
+        self.assertEqual(alt_backspace, "\033\177")
         sh = Session(self, self.home, "sh", "-i", cols=16)
         sh.expect(b"$ ")
         for word in ("cafe\u0301", "cafe\u0301\u0302"):
-            for keys in ("\033\177", "\033[D" * 4 + "\033d"):
+            for keys in (alt_backspace, "\033[D" * 4 + "\033d"):
                 sh.send("echo " + word + " keep" + "\033[D" * 5 + keys + "X\r")
                 sh.expect(b"\r\nX keep\r\n")
                 sh.expect(b"$ ")

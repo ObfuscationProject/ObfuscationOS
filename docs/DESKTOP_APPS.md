@@ -183,7 +183,7 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   mode 2004, is bracketed; its text can hold no ESC, so it cannot end the
   bracket.
 - Keys: printable text, Ctrl+letter, Alt as ESC prefix, Enter `\r`,
-  Backspace DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
+  Backspace DEL, Alt+Backspace ESC DEL, Tab/Shift+Tab, arrows/Home/End in normal or application
   cursor mode, Insert/Delete/PageUp/PageDown, F1-F12 (xterm sequences).
 - Not yet: arbitrary grapheme clusters, 256/true colour (mapped to the
   default), mouse reporting, resizing (the compositor ignores it), a primary

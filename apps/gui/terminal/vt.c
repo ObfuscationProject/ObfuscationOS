@@ -1154,7 +1154,7 @@ size_t vt_key_bytes(const gui_key* key, int app_cursor, char out[16])
             text = "\r";
             break;
         case GUI_KEY_BACKSPACE:
-            text = "\x7f";
+            text = key->mods & GUI_MOD_ALT ? "\x1b\x7f" : "\x7f";
             break;
         case GUI_KEY_TAB:
             text = (key->mods & GUI_MOD_SHIFT) ? "\x1b[Z" : "\t";

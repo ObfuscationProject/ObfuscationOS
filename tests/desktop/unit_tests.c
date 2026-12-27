@@ -227,6 +227,10 @@ static void test_keys(void)
     CHECK(!strcmp(key.utf8, "a"));
     gui_key_translate(2, GUI_MOD_SHIFT, 1, &key);
     CHECK(!strcmp(key.utf8, "!"));
+    gui_key_translate(14, 0, 1, &key);
+    CHECK(vt_key_bytes(&key, 0, out) == 1 && out[0] == 127);
+    gui_key_translate(14, GUI_MOD_ALT, 1, &key);
+    CHECK(vt_key_bytes(&key, 0, out) == 2 && out[0] == 27 && out[1] == 127);
     gui_key_translate(46, GUI_MOD_CTRL, 1, &key);
     CHECK(vt_key_bytes(&key, 0, out) == 1 && out[0] == 3);
     gui_key_translate(103, 0, 1, &key);
