@@ -61,6 +61,25 @@ class GuestTests(unittest.TestCase):
     counts = b"OK_IRQ_PLATFORM scope=hardware waits=12 controller_errors=0 lines=4:50,7:16,9:1\n"
     prompt = b"oksh> "
 
+    def test_initial_report_omits_polled_audio(self):
+        early = self.boot.replace(b"oksh>", b"OK_IRQ_EVENTS scope=hardware console=1:1:1:0\noksh>")
+        baseline = self.irq.replace(b"1:17:14:0", b"0:0:0:7")
+        after = self.probe + baseline.replace(b":7", b":80") + self.prompt
+        with tempfile.TemporaryDirectory() as directory:
+            args = gate.argparse.Namespace(timeout=5, out=Path(directory), backend="wav")
+            proc = Mock()
+            proc.communicate.return_value = (b"", None)
+            replies = [early, b"hello from ObfuscationOS userland\n" + baseline + self.prompt, after]
+            with patch.object(gate.subprocess, "Popen", return_value=proc), \
+                 patch.object(gate.select, "select", return_value=([proc.stdout], [], [])), \
+                 patch.object(gate.os, "read", side_effect=replies):
+                serial, start = gate.run(["unused"], args)
+            self.assertEqual(proc.stdin.write.call_args_list[0].args, (b"/bin/hello\n",))
+            self.assertEqual(gate.verify(serial, start, "wav", "poll", 1), "poll")
+        for before in (early, early + self.irq, early + baseline.replace(b":7", b":80")):
+            with self.assertRaises(RuntimeError):
+                gate.verify(before + after, len(before), "wav", "poll", 1)
+
     def test_mode_requires_fresh_counters(self):
         raw = self.boot + self.probe
         self.assertEqual(gate.verify(raw + self.prompt, len(self.boot), "wav", "auto", 1), "unreported")

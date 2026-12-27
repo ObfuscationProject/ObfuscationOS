@@ -114,8 +114,10 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
     baseline = EVENTS.findall(boot)
     if not baseline:
         raise RuntimeError("missing pre-probe audio counters")
-    _, old_posts, old_served, old_polls = map(int, baseline[-1])
+    old_mode, old_posts, old_served, old_polls = map(int, baseline[-1])
     driven, posted, served, polled = map(int, events[-1])
+    if old_mode != driven or (driven and old_polls) or (not driven and (old_posts or old_served)):
+        raise RuntimeError("inconsistent pre-probe audio counters")
     samples = ACTIVITY.findall(probe.split(marker, 1)[0])
     binding = BINDING.findall(boot)
     if driven == 1 and posted > old_posts and served > old_served and not polled:
@@ -178,8 +180,14 @@ def run(command: list[str], args: argparse.Namespace) -> tuple[bytes, int]:
 
     try:
         receive(0, b"OK_DISTRIBUTION boot=complete")
-        start = len(serial)
         absent = args.backend == "absent"
+        if not absent and not EVENTS.search(serial):
+            # An undriven device has no field before the first service pass.
+            begin = len(serial)
+            process.stdin.write(b"/bin/hello\n")
+            process.stdin.flush()
+            receive(begin, b"hello from ObfuscationOS userland")
+        start = len(serial)
         process.stdin.write(b"/bin/audio-probe --absent\n" if absent else b"/bin/audio-probe\n")
         process.stdin.flush()
         receive(start, ABSENT if absent else PLAYED)

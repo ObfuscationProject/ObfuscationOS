@@ -213,17 +213,6 @@ public:
         {
             static_cast<void>(bus_.acknowledge());
         }
-        if (irq_.bound() && state_ == State::running)
-        {
-            const auto tick = ticks_.load(std::memory_order_relaxed);
-            const auto irq = queue_irq_.load(std::memory_order_relaxed);
-            if (tick != last_tick_ && irq == last_irq_ && queue_[tx].ready())
-            {
-                ++recovered_;
-            }
-            last_tick_ = tick;
-            last_irq_ = irq;
-        }
         if (!healthy() || queue_[control].ready() || !recycle() || !harvest(false) || !recycle())
         {
             return retire();
@@ -526,7 +515,8 @@ private:
     bool harvest(bool discard, bool stopping = false)
     {
         auto& q = queue_[tx];
-        if (!q.pending())
+        const auto before = q.pending();
+        if (!before)
         {
             return !q.ready();
         }
@@ -559,6 +549,17 @@ private:
             ))
         {
             return false;
+        }
+        if (irq_.bound() && state_ == State::running && !stopping && !discard)
+        {
+            const auto tick = ticks_.load(std::memory_order_relaxed);
+            const auto irq = queue_irq_.load(std::memory_order_relaxed);
+            if (tick != last_tick_ && irq == last_irq_ && q.pending() != before)
+            {
+                ++recovered_;
+            }
+            last_tick_ = tick;
+            last_irq_ = irq;
         }
         if (!discard && state_ == State::running && q.pending())
         {

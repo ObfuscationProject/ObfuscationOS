@@ -996,6 +996,28 @@ void stalled_playback()
     assert(!clock.reap(batch) && clock.reset());
 }
 
+void watchdog_race()
+{
+    if (polling)
+    {
+        return;
+    }
+    model.clear();
+    Device device;
+    assert(device.load({}) && device.configure(audio::playback_format));
+    prefill(device);
+    assert(device.start());
+    model.finish(0);
+    model.fire();
+    assert(device.reap(batch).value() == 1);
+    auto* timer = std::exchange(model.timer, nullptr);
+    timer->callback(timer);
+    model.race_tx = true;
+    assert(device.reap(batch).value() == 1 && device.stop(true));
+    assert(model.activity == "queue_irq=0:1 watchdog=1 recovered=1");
+    assert(device.reset());
+}
+
 void missing_interrupts()
 {
     model.clear();
@@ -1240,6 +1262,7 @@ int main()
     refill_fence();
     terminal_events();
     stalled_playback();
+    watchdog_race();
     missing_interrupts();
     invalid_completions();
     delayed_duplicates();
