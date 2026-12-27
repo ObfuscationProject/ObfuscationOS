@@ -3,19 +3,20 @@
 #undef main
 #include <assert.h>
 
+static int master = 8;
 static pid_t group = 17;
 static int echo = 1, reports;
 
 int tcgetattr(int fd, struct termios* state)
 {
-    assert(fd == 8);
+    assert(fd == master);
     state->c_lflag = echo ? ECHO : 0;
     return echo < 0 ? -1 : 0;
 }
 
 pid_t tcgetpgrp(int fd)
 {
-    assert(fd == 8);
+    assert(fd == master);
     return group;
 }
 
@@ -104,6 +105,27 @@ int main(void)
     term.queue_length = QUEUE_LIMIT;
     text_edit(&term, &commit);
     assert(reports == 1 && term.preedit.length == 2 && term.queue_length == QUEUE_LIMIT);
+    int sink[2];
+    assert(!pipe(sink));
+    term.master = master = sink[1];
+    term.queue_length = 0;
+    text_edit(&term, &(gui_text_edit){.preedit = ""});
+    struct pollfd p = {.fd = sink[0], .events = POLLIN};
+    char bytes[4];
+    assert(
+        !term.preedit.length && poll(&p, 1, 0) == 1 && read(sink[0], bytes, sizeof(bytes)) == 3
+        && !memcmp(bytes, "你", 3)
+    );
+    text_edit(&term, &spelling);
+    term.queue_length = QUEUE_LIMIT;
+    text_edit(&term, &commit);
+    term.queue_length = 0;
+    group++;
+    text_edit(&term, &commit);
+    assert(!term.preedit.length && !poll(&p, 1, 0));
+    close(sink[0]);
+    close(sink[1]);
+    free(term.queue);
     group = -1;
     echo = 1;
     assert(!text_state(&term, &state));

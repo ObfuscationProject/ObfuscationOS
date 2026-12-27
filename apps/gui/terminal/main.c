@@ -78,6 +78,9 @@ struct terminal
     term_select drawn_select;
     gui_preedit preedit, drawn_preedit, reported_preedit;
     unsigned text_field;
+    char pending_commit[512];
+    size_t pending_length;
+    gui_preedit pending_preedit;
     char (*drawn_rows)[ROW_TEXT];
     char* row_report;
     size_t row_report_length;
@@ -315,6 +318,7 @@ static void refresh(struct terminal* terminal)
 static void reset_field(struct terminal* terminal)
 {
     ++terminal->text_field;
+    terminal->pending_length = 0;
     terminal->recipient = 0;
     if (terminal->preedit.length)
     {
@@ -428,6 +432,45 @@ static int text_state(void* user, gui_text_state* out)
     return 1;
 }
 
+static int send_commit(struct terminal* terminal, const char* text, size_t length)
+{
+    size_t sent;
+    char* bytes = term_paste_bytes(text, length, 0, &sent);
+    if (!terminal->recipient || recipient(terminal) != terminal->recipient)
+    {
+        free(bytes);
+        reset_field(terminal);
+        return EPERM;
+    }
+    if (!bytes)
+    {
+        return ENOMEM;
+    }
+    int error = send_bytes(terminal, bytes, sent) ? EAGAIN : 0;
+    free(bytes);
+    if (!error)
+    {
+        gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
+    }
+    return error;
+}
+
+static int retry_commit(struct terminal* terminal)
+{
+    if (!terminal->pending_length)
+    {
+        return 1;
+    }
+    if (send_commit(terminal, terminal->pending_commit, terminal->pending_length))
+    {
+        return 0;
+    }
+    terminal->pending_length = 0;
+    terminal->preedit = terminal->pending_preedit;
+    refresh(terminal);
+    return 1;
+}
+
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* terminal = user;
@@ -436,30 +479,35 @@ static void text_edit(void* user, const gui_text_edit* edit)
         reset_field(terminal);
         return;
     }
+    if (!retry_commit(terminal))
+    {
+        if (edit->commit_length)
+        {
+            gui_message("OK_TERM commit error=%d\n", EAGAIN);
+        }
+        return;
+    }
+    gui_preedit next = {0};
+    gui_preedit_set(&next, edit);
     if (edit->commit_length)
     {
-        size_t sent;
-        char* bytes = term_paste_bytes(edit->commit, edit->commit_length, 0, &sent);
-        if (recipient(terminal) != terminal->recipient)
+        int error = send_commit(terminal, edit->commit, edit->commit_length);
+        if (error)
         {
-            free(bytes);
-            reset_field(terminal);
+            /* Keep one conversion for this foreground group through backpressure. */
+            if (error != EPERM && edit->commit_length <= sizeof(terminal->pending_commit))
+            {
+                memcpy(terminal->pending_commit, edit->commit, edit->commit_length);
+                terminal->pending_length = edit->commit_length;
+                terminal->pending_preedit = next;
+            }
+            gui_message("OK_TERM commit error=%d\n", error);
             return;
         }
-        if (!bytes || send_bytes(terminal, bytes, sent))
-        {
-            gui_message("OK_TERM commit error=%d\n", bytes ? EAGAIN : ENOMEM);
-            free(bytes);
-            return;
-        }
-        gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
-        free(bytes);
     }
-    gui_preedit before = terminal->preedit;
-    memset(&terminal->preedit, 0, sizeof(terminal->preedit));
-    gui_preedit_set(&terminal->preedit, edit);
-    if (memcmp(&before, &terminal->preedit, sizeof(before)))
+    if (memcmp(&next, &terminal->preedit, sizeof(next)))
     {
+        terminal->preedit = next;
         refresh(terminal);
     }
 }
@@ -513,7 +561,10 @@ static void key(void* user, const gui_key* key_event)
     {
         gui_report("OK_TERM key=%u mods=%u bytes=%lu\n", key_event->code, key_event->mods, (unsigned long)length);
     }
-    send_bytes(terminal, bytes, length);
+    if ((!retry_commit(terminal) && terminal->pending_length) || send_bytes(terminal, bytes, length))
+    {
+        gui_message("OK_TERM key write error=%d\n", EAGAIN);
+    }
 }
 
 static void child_exited(struct terminal* terminal)
@@ -541,6 +592,7 @@ static void ready(void* user, int fd, short revents)
     if (revents & POLLOUT)
     {
         flush_queue(terminal);
+        retry_commit(terminal);
     }
     if (revents & POLLIN)
     {

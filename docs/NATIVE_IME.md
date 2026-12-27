@@ -69,6 +69,8 @@ Wayland terminal callbacks check the master, decline unknown, echo-off
 and scrollback recipients, and recheck group and echo before delivery.
 Set `OK_TERMINAL_PRIVATE` for programs that need privacy even with echo.
 A rejected write leaves the spelling visible and reports the error.
+The terminal retains one conversion up to 512 bytes for a retry when
+the queue drains or input resumes. A recipient change cancels it.
 
 Use a fresh nonblocking `$XDG_RUNTIME_DIR/ime.sock` stream per activation.
 Both sides read `SO_PEERCRED`, require a matching effective UID and
