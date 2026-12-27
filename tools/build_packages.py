@@ -268,8 +268,11 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         required.update(p.relative_to(build_dir).as_posix() for p in repo.iterdir())
         if set(files) != required or manifest.get("repositories") or (build_dir / "key").exists():
             raise ValueError("unexpected product package inventory")
-    data = (build_dir / "stage/bin/pkg").read_bytes()[:9]
-    if data[:4] != b"\x7fELF" or data[7] != 3:
+    from musl_source import inspect_elf
+    program = build_dir / "stage/bin/pkg"
+    if inspect_elf(program, arch) != manifest.get("elf", {}).get("pkg"):
+        raise ValueError("pkg ELF description differs from its manifest")
+    if program.read_bytes()[7] != 3:
         raise ValueError("pkg is not marked Linux")
     ports.check_inputs(manifest, build_inputs())
     return manifest

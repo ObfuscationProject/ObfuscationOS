@@ -54,7 +54,9 @@ copies and strips symbols from private copies of desktop executables.
 Use the [public-key package build](PACKAGES.md#product-seed) and supply
 `--packages_build` and `--packages_manifest_sha256` to xmake. The product
 requires an executable pkg, signed store seed, matching serial and the
-admitted public keys. The release record rechecks their staged hashes.
+admitted public keys. Image admission re-inspects the pkg ELF for the
+requested architecture, static layout and Linux personality, and checks
+its recorded ELF description. The release record rechecks their staged hashes.
 Disposable fixture builds cannot supply product trust. All profiles in one
 release set use the same source closure and track. Include the archives for
 all package ports and their dependencies in `$A`. BUILD.json records the

@@ -285,9 +285,12 @@ the hosted tests and the guest gate.
 ## Recovery image and installer
 
 Recovery staging requires the configured mode and architecture for both
-pkg and guest e2fsprogs. Rebuild configure ports after changes to the
-descriptor, patches, shims, driver or linker script. Staging checks the
-exact binary and notice inventory and hashes the copies again.
+pkg and guest e2fsprogs. Package admission rechecks the actual manager's
+ELF class, byte order, machine, static executable layout and Linux OSABI
+against the image profile and recorded ELF description. Rebuild configure
+ports after changes to the descriptor, patches, shims, driver or linker
+script. Staging checks the exact binary and notice inventory and hashes
+the copies again.
 
 - `tools/recovery_repo.py` stages the recovery tree: the okcrt rescue tree,
   `pkg`, the trusted key, a `/target` mount point and `/srv/recovery`, a

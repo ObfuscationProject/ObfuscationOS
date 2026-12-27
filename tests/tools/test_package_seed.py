@@ -6,6 +6,7 @@ import unittest
 
 from test_package_manager import ARCH, GREET, build_repo, minimal_exec
 import build_packages
+from musl_source import inspect_elf
 import okpkg
 import package_seed
 import ports
@@ -31,16 +32,41 @@ def product_input(base, arch=ARCH):
     build = base / "packages"
     (build / "stage/etc/pkg/keys").mkdir(parents=True)
     (build / "stage/bin").mkdir()
-    (build / "stage/bin/pkg").write_bytes(minimal_exec())
+    (build / "stage/bin/pkg").write_bytes(minimal_exec(arch=arch))
     key, _ = build_packages.trust(build, public, rotation)
     seed = package_seed.stage(repo, build / "stage/var/pkg/repo", key["trusted"], arch, catalogue)
     files = {p.relative_to(build).as_posix(): ports.digest(p) for p in (build / "stage").rglob("*") if p.is_file()}
     return {"schema_version": 1, "name": "packages", "architecture": arch, "mode": "release",
             "key": key, "files": files, "seed": seed, "repositories": [], "status": "built-not-executed",
+            "elf": {"pkg": inspect_elf(build / "stage/bin/pkg", arch)},
             "personality": {"elf_osabi": 3}, **build_packages.build_inputs()}
 
 
 class PackageSeed(unittest.TestCase):
+    def test_manager_elf_admission(self):
+        for arch in okpkg.ARCHES:
+            with self.subTest(arch=arch), tempfile.TemporaryDirectory() as work:
+                base = Path(work)
+                manifest = product_input(base, arch)
+                build = base / "packages"
+                path = build / "manifest.json"
+
+                def admit():
+                    path.write_text(json.dumps(manifest))
+                    build_packages.admit(build, ports.digest(path), arch, "release")
+
+                admit()
+                manifest["elf"]["pkg"]["machine"] = 0
+                with self.assertRaisesRegex(ValueError, "ELF description"):
+                    admit()
+                program = build / "stage/bin/pkg"
+                wrong = "arm32" if arch == ARCH else ARCH
+                program.write_bytes(minimal_exec(arch=wrong))
+                manifest["files"]["stage/bin/pkg"] = ports.digest(program)
+                manifest["elf"]["pkg"] = inspect_elf(program, wrong)
+                with self.assertRaisesRegex(ValueError, "ELF|architecture"):
+                    admit()
+
     def test_product_staging(self):
         with tempfile.TemporaryDirectory() as work:
             base = Path(work)

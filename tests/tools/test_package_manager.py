@@ -1107,7 +1107,8 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     (build / "key").mkdir()
     (build / "key/signing.key").write_text(secret.hex() + "\n")
     public = okpkg.public_key(secret)
-    (build / "stage/bin/pkg").write_bytes(b"\x7fELF\x02\x01\x01\x03" + bytes(56))
+    from musl_source import inspect_elf
+    (build / "stage/bin/pkg").write_bytes(minimal_exec())
     (build / f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
     packages = {}
     for version, spec in GREET.items():
@@ -1119,6 +1120,7 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in (build / "stage").rglob("*") if p.is_file()}
     manifest = {**build_packages.build_inputs(), "schema_version": 1, "name": "packages", "architecture": ARCH, "mode": "debug",
+                "elf": {"pkg": inspect_elf(build / "stage/bin/pkg", ARCH)},
                 "status": "built-not-executed", "personality": {"elf_osabi": 3, "name": "linux"},
                 "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": "generated"},
                 "repositories": [], "packages": packages, "files": files}
@@ -1126,13 +1128,20 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     return build, hashlib.sha256((build / "manifest.json").read_bytes()).hexdigest()
 
 
-def minimal_exec(osabi: int = 3) -> bytes:
-    """A 64-bit little-endian x86_64 ET_EXEC header with one PT_LOAD: enough
-    for musl_source.inspect_elf, never executed."""
+def minimal_exec(osabi: int = 3, arch: str = ARCH) -> bytes:
+    """Profile-specific ET_EXEC header with one PT_LOAD, never executed."""
     import struct
-    header = b"\x7fELF" + bytes((2, 1, 1, osabi)) + bytes(8)
-    header += struct.pack("<HHIQQQIHHHHHH", 2, 62, 1, 0x400000, 64, 0, 0, 64, 56, 1, 64, 0, 0)
-    return header + struct.pack("<IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 120, 120, 0x1000)
+    machine = {"i386": 3, "x86_64": 62, "aarch64": 183, "arm32": 40, "rv64": 243,
+               "rv32": 243, "loongarch64": 258, "mips": 8, "mips64": 8, "ppc": 20}[arch]
+    wide = arch in ("x86_64", "aarch64", "rv64", "loongarch64", "mips64")
+    big = arch in ("mips", "mips64", "ppc")
+    endian = ">" if big else "<"
+    header = b"\x7fELF" + bytes((2 if wide else 1, 2 if big else 1, 1, osabi)) + bytes(8)
+    if wide:
+        header += struct.pack(endian + "HHIQQQIHHHHHH", 2, machine, 1, 0x400000, 64, 0, 0, 64, 56, 1, 64, 0, 0)
+        return header + struct.pack(endian + "IIQQQQQQ", 1, 5, 0, 0x400000, 0x400000, 120, 120, 0x1000)
+    header += struct.pack(endian + "HHIIIIIHHHHHH", 2, machine, 1, 0x400000, 52, 0, 0, 52, 32, 1, 40, 0, 0)
+    return header + struct.pack(endian + "IIIIIIII", 1, 0, 0x400000, 0x400000, 84, 84, 5, 0x1000)
 
 
 def fake_e2fsprogs_build(base: Path) -> tuple[Path, str]:
