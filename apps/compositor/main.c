@@ -389,7 +389,7 @@ int main(int argc, char** argv)
     server.font_dir = options.font_dir;
     server.seat.repeat_rate = options.repeat_rate;
     server.seat.repeat_delay = options.repeat_delay;
-    server.session_dir = options.session_dir;
+    server.session_dir = options.local ? options.runtime_dir : options.session_dir;
     server.seatd_path = options.local ? NULL : options.seatd_path;
     server.control_uid = options.control_uid;
     server.idle_period_ms = options.local ? 0 : options.idle_period * 1000u;

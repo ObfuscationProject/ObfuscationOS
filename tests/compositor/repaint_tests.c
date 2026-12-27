@@ -221,6 +221,7 @@ static void trials(void)
     assert(snprintf(directory, sizeof(directory), "%s/mode-test-XXXXXX", tmp ? tmp : ".") < (int)sizeof(directory));
     assert(mkdtemp(directory));
     snprintf(path, sizeof(path), "%s/size", directory);
+    server.session_dir = directory;
     server.modes.path = path;
     user->ready = 1;
     comp_session_update_shown(&server);
@@ -237,6 +238,13 @@ static void trials(void)
     ok_display_v1_try_mode(first, 1);
     exchange();
     assert(!server.present_pending && server.width == 512 && random_client_seconds(clients[1]) == 15);
+    /* A replacement lease holder knows only the active mode and files. */
+    server.modes.owner = NULL;
+    server.modes.previous = server.modes.active;
+    comp_modes_resume(&server);
+    assert(server.width == WIDTH && access(path, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
     ok_display_v1_keep(second);
     exchange();
     uint32_t deadline = server.modes.deadline;
@@ -279,6 +287,7 @@ static void trials(void)
     assert(!unlink(path) && !rmdir(directory));
     assert(!backend_mode(&server, 0));
     server.modes.path = NULL;
+    server.session_dir = NULL;
     restore_window();
     user->ready = 0;
     comp_session_update_shown(&server);

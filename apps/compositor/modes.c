@@ -1,7 +1,6 @@
 /* The lease holder owns the trial, the clock and the machine preference.
  * A client may disappear while its new size is unusable. */
 #define _GNU_SOURCE
-#include "../../lib/gui/gui.h"
 #include "compositor.h"
 #include "ok-shell-v1-server-protocol.h"
 
@@ -45,6 +44,10 @@ static void restore(struct comp_server* server)
     struct comp_modes* modes = &server->modes;
     modes->owner = NULL;
     modes->restoring = !server->lease_held || backend_mode(server, modes->previous) != 0;
+    if (!modes->restoring)
+    {
+        unlink(modes->rollback);
+    }
     broadcast(modes, modes->restoring ? OK_DISPLAY_V1_STATUS_FAILED : OK_DISPLAY_V1_STATUS_REVERTED);
 }
 
@@ -62,35 +65,35 @@ void comp_modes_changed(struct comp_server* server)
     broadcast(&server->modes, OK_DISPLAY_V1_STATUS_IDLE);
 }
 
-static size_t describe(const struct comp_modes* modes, unsigned index, char line[32])
+static int rollback_path(struct comp_server* server)
 {
-    return (size_t)snprintf(line, 32, "%ux%u\n", modes->sizes[index].width, modes->sizes[index].height);
+    struct comp_modes* modes = &server->modes;
+    if (!server->session_dir)
+    {
+        return -1;
+    }
+    int n = snprintf(modes->rollback, sizeof(modes->rollback), "%s/display-previous", server->session_dir);
+    return n < 0 || (size_t)n >= sizeof(modes->rollback) ? -1 : 0;
 }
 
 void comp_modes_resume(struct comp_server* server)
 {
     struct comp_modes* modes = &server->modes;
+    int previous = rollback_path(server) ? -1 : read_size(modes->rollback, modes->sizes, modes->count);
+    if (previous >= 0)
+    {
+        modes->previous = (unsigned)previous;
+        modes->restoring = 1;
+    }
     if (modes->restoring)
     {
         restore(server);
+        return;
     }
-    char* saved;
-    size_t length;
-    if (modes->path && !gui_read_file(modes->path, 32, &saved, &length))
+    int saved = read_size(modes->path, modes->sizes, modes->count);
+    if (saved >= 0 && (unsigned)saved != modes->active && backend_mode(server, (unsigned)saved))
     {
-        for (unsigned i = 0; i < modes->count; ++i)
-        {
-            char line[32];
-            if (describe(modes, i, line) == length && !memcmp(saved, line, length))
-            {
-                if (i != modes->active && backend_mode(server, i))
-                {
-                    comp_log("OK_COMPOSITOR saved-mode=unavailable\n");
-                }
-                break;
-            }
-        }
-        free(saved);
+        comp_log("OK_COMPOSITOR saved-mode=unavailable\n");
     }
     broadcast(modes, OK_DISPLAY_V1_STATUS_IDLE);
 }
@@ -107,9 +110,15 @@ static void try_mode(struct wl_client* client, struct wl_resource* resource, uin
     struct comp_server* server = wl_resource_get_user_data(resource);
     struct comp_modes* modes = &server->modes;
     unsigned previous = modes->active;
-    if (!allowed(server, client) || index >= modes->count || modes->owner || modes->restoring
-        || backend_mode(server, index))
+    if (!allowed(server, client) || index >= modes->count || modes->owner || modes->restoring || rollback_path(server)
+        || remember_size(modes->rollback, modes->sizes[previous]))
     {
+        send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
+        return;
+    }
+    if (backend_mode(server, index))
+    {
+        unlink(modes->rollback);
         send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
         return;
     }
@@ -134,9 +143,8 @@ static void keep(struct wl_client* client, struct wl_resource* resource)
         return;
     }
     modes->owner = NULL;
-    char line[32];
-    size_t length = describe(modes, modes->active, line);
-    int error = !modes->path || gui_durable_write(modes->path, line, length);
+    unlink(modes->rollback);
+    int error = save_size(modes->path, modes->sizes[modes->active]);
     broadcast(modes, error ? OK_DISPLAY_V1_STATUS_UNSAVED : OK_DISPLAY_V1_STATUS_SAVED);
 }
 

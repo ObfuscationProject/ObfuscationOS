@@ -91,6 +91,12 @@ that request object can keep the mode. Losing the object, locking, switching
 sessions or suspending the lease cancels it. A failed restore is retried.
 The holder checks the deadline again on Keep, even with a busy event loop.
 
+Before switching, the compositor records the previous dimensions in
+`display-previous` in its session directory (local mode uses the runtime
+directory). If this fails it refuses the trial. A replacement compositor
+restores this size before considering any machine preference. Successful
+rollback or Keep removes the record.
+
 On Keep, the compositor uses okgui's durable replacement for
 `/var/display/size` and reports a save failure separately from a mode failure.
 On acquisition it accepts only a complete `WIDTHxHEIGHT` line matching a

@@ -35,6 +35,7 @@
 #define OK_COMPOSITOR_H
 
 #include "../../lib/gui/theme.h"
+#include "../seat/display_size.h"
 #include "backend.h"
 #include "frame_digest.h"
 #include "pointer_frame.h"
@@ -326,10 +327,8 @@ struct comp_seat
 
 struct comp_modes
 {
-    struct
-    {
-        uint32_t width, height;
-    } sizes[8];
+    struct display_size sizes[8];
+    char rollback[600];
 
     uint32_t count, active, previous, deadline;
     int suggested, restoring;
