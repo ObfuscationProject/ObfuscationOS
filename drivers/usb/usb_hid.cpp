@@ -68,6 +68,16 @@ public:
         layout_ = layout;
     }
 
+    bool matches(const usb::Host* host) const
+    {
+        return host_ == host && (!host_ || host_->device(index_));
+    }
+
+    void stop()
+    {
+        host_ = nullptr;
+    }
+
     u32 capabilities() const override
     {
         u32 types = (1u << OK_INPUT_TYPE_SYN) | (1u << OK_INPUT_TYPE_KEY);
@@ -299,11 +309,11 @@ class Hid final : public usb::ClassDriver
 public:
     Status bind(usb::Host& host) override
     {
-        if (bound_)
+        if (host_ || stopped_)
         {
             return Status::busy("usb-hid is already bound");
         }
-        bound_ = true;
+        host_ = &host;
         for (usize index = 0; index < host.device_count(); ++index)
         {
             const auto* info = host.device(index);
@@ -366,7 +376,38 @@ public:
             }
             have_[slot] = true;
         }
+        bound_ = true;
         return Status::success();
+    }
+
+    Status shutdown(ModuleShutdownPhase phase)
+    {
+        // The class module can be loaded on a board without a host.
+        if (!context_ || stopped_ || bound_ != (host_ != nullptr))
+        {
+            return Status::unsupported("USB HID bind did not complete");
+        }
+        for (usize i = 0; i < kinds; ++i)
+        {
+            if (!devices[i].matches(have_[i] ? host_ : nullptr))
+            {
+                return Status::unsupported("USB HID host changed");
+            }
+        }
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                return {};
+            case ModuleShutdownPhase::stop:
+                stopped_ = true;
+                for (auto& device : devices)
+                {
+                    device.stop();
+                }
+                return {};
+        }
+        return Status::unsupported();
     }
 
     NativeModuleContext* context_{nullptr};
@@ -394,15 +435,25 @@ private:
         return usb::hid::parse_pointer(descriptor, layout);
     }
 
-    bool bound_{false};
+    usb::Host* host_{};
+    bool stopped_{}, bound_{};
     bool have_[kinds]{};
 };
 
 Hid hid;
 NativeModuleContext module_context{};
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    return hid.shutdown(phase);
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     module_context = context;
     hid.context_ = &module_context;
     return native_module_publish_device(

@@ -129,11 +129,11 @@ this is a runtime device boundary.
    is therefore acquired at boot under the lock, and the seams the free paths
    call (`block_driver()`, `entropy_driver()`, `ethernet_driver()`,
    `acquire_ethernet_driver()` after boot) only read the cached slot.
-3. The storage glue acquires `virtio-blk0` and mounts the root from it; the
-   entropy glue acquires `virtio-rng0` and gives its source to POSIX; the
-   System GUI runtime acquires `virtio-net0` when the network starts. Each
-   reference is held for the rest of the boot, so the kernel refuses to unload
-   those modules.
+3. Storage mounts the root on the cached block device. The entropy glue
+   publishes the original source to POSIX after a successful probe.
+   `DistributionRuntime` starts networking on the cached Ethernet device.
+   The loader retains these references through seal. Only a known absence
+   can leave an optional slot empty. A failed acquisition blocks shutdown.
 4. Debug images (kernel test points) also exercise the lifecycle on the real
    entropy device during preload: unload `virtio-rng` (its exit resets the
    device; the module's frames return), load it again (a fresh probe in fresh
@@ -200,10 +200,11 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   board (a claimed device has a nonzero status). Events are evdev numbered
   and pass through. The event queue has 64 buffers (QEMU's queue size) and
   QEMU drops an event that finds no posted buffer, so completed buffers are
-  reposted as soon as their events arrive: the interrupt handler moves every
-  completed event into a 256-event staging ring and gives the buffer back
-  (without a line, poll() does), and seat0's service pass reads the staging
-  ring through poll(). The driver rechecks completions after enabling
+  reposted as soon as their events arrive. A bottom half acknowledges its
+  own device, harvests under the queue lock and reports only newly staged
+  records through its input binding after unlocking. Even dropped events
+  return their descriptors. Polling, activation and the post-enable harvest
+  post no IRQ records. The driver rechecks completions after enabling
   notifications. The same device lock excludes the interrupt handler while
   acquisition discards old completions and staged input. An event that finds
   the staging ring full is dropped and counted; the buffer is still reposted
@@ -220,12 +221,12 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
   seat queue holds 512 records per device, enough for 100 keys with their
   SYN reports. See `docs/qualification/VIRTIO_INPUT_QUEUE.md` for the earlier
   64-record queue and the ten-profile burst results.
-- `ps2`: the i8042 keyboard (scan code set 1 to evdev codes) and mouse
-  (standard three-byte packets set up on activation: REL_X, REL_Y, three
-  buttons) as `ps2-keyboard0` and `ps2-mouse0`. On the PC the kernel lends
-  the controller only while a lease holder reads input
-  (`ok::display::lend_rescue_input`) and sets its own mouse up again when it
-  comes back; Malta's i8042 is not used by the kernel.
+- `ps2` exposes `ps2-keyboard0` and `ps2-mouse0`. On PCs both IRQs share
+  the rescue lines across leases. Either handler can pump both devices and
+  report their surviving records separately. The first user borrows the
+  existing stream, preserving IRQ enables and three- or four-byte framing.
+  The last user returns it without draining the FIFO. Failed binding keeps
+  polling available. Malta uses polling and three-byte packets.
 
   Both PS/2 and virtio-input report staging loss in the input stream as
   SYN_DROPPED (type 0, code 3). Its value is the cumulative driver drop
@@ -434,11 +435,22 @@ python3 scripts/test_module_files.py --arch x86_64 --qemu $TC/bin/qemu-system-x8
 
 ## Shutdown
 
-The clean-shutdown paths ask the published drivers: the storage owner checks
-that the journalled root's device is the published `virtio-blk0` before its
-preflight and reset; the entropy preflight and stop go through the published
-`EntropyDriver` and require it to own the source POSIX holds; the network
-preflight runs only when `virtio-net` was acquired.
+Each production module registers its shutdown callback before enabling
+hardware. PREPARE checks the original live owners on the caller's CPU while
+I/O may still be active. A live module without a callback prevents shutdown
+even with zero references. This includes the test-only files fixture.
+CPU 0 checks the inventory again after draining native work. Successful
+module preflight freezes that inventory.
+
+After IRQ closure the distribution revokes the POSIX entropy source and
+resets the RNG. The RNG module requires that acknowledgement. Module stops
+can run in any order. Virtio input retires every claimed queue, even without
+a lease. PS/2 returns any loan and removes both bindings. Virtio GPU cannot
+restart after stop. Ramfb requires a completed rescue scanout with no
+outstanding transfer. HID stops resubmission independently of xHCI, which
+must acknowledge halt and reset. DMA storage stays allocated. Any failed
+stop prevents seal. The block module keeps the original disk available
+through the final storage operations and leaves its reset to storage.
 
 The network service gate covers the link on the calling CPU.
 `os.driver.ethernet.v3` admits a healthy started link during PREPARE even
@@ -459,8 +471,7 @@ drain-timeout` for a backend holding frames.
   their devices (and the glue the USB host and class driver) for the rest of
   the boot. xhci drives root-hub devices only (no hubs, no bulk or
   isochronous endpoints) and is polled, as are Malta's i8042 and virtio-gpu;
-  virtio-input binds its interrupt line, and the PC's PS/2 lines belong to
-  the kernel.
+  virtio-input binds its own handle and PC PS/2 shares both rescue lines.
 
 - `virtio-blk` has no exit (the root lives on it); `virtio-net`'s exit refuses
   while its link is active; neither is unloaded at run time.

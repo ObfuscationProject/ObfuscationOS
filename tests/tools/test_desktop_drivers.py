@@ -32,6 +32,12 @@ class DesktopDrivers(unittest.TestCase):
     def test_poll(self):
         self.run_driver("virtio_poll")
 
+    def test_xhci_shutdown(self):
+        self.run_driver("xhci_shutdown")
+
+    def test_hid_shutdown(self):
+        self.run_driver("usb_hid_shutdown")
+
     def test_distribution_shutdown(self):
         self.run_driver("distribution_shutdown")
 

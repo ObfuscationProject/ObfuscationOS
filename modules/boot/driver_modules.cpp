@@ -385,7 +385,20 @@ ok::Status shutdown_driver_inventory()
     {
         return status;
     }
-    return ethernet_slot.check(drivers::ethernet_module, loader.info(drivers::ethernet_module), true);
+    if (auto status = ethernet_slot.check(drivers::ethernet_module, loader.info(drivers::ethernet_module), true);
+        !status)
+    {
+        return status;
+    }
+    if (auto host = loader.info(drivers::usb::host_module); host || usb_host_slot.loaded)
+    {
+        if (auto status = usb_host_slot.check(drivers::usb::host_module, host, false); !status)
+        {
+            return status;
+        }
+        return usb_hid_slot.check(drivers::usb::hid_module, loader.info(drivers::usb::hid_module), true);
+    }
+    return {};
 }
 
 drivers::BlockDriver* block_driver()
