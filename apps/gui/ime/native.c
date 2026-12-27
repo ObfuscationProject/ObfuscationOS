@@ -38,10 +38,13 @@ void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, str
     if (engine->length == IME_INPUT && key.sym == GUI_KEY_CHAR
         && ((key.utf8[0] >= 'a' && key.utf8[0] <= 'z') || key.utf8[0] == '\''))
     {
-        gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
-        ime_engine_key(engine, &enter, reply->commit);
-        char unused[IME_COMMIT];
-        reply->taken = ime_engine_key(engine, &key, unused);
+        ime_engine_commit_letters(engine, reply->commit);
+        /* A separator at the limit has no following syllable. Pass it through. */
+        if (key.utf8[0] != '\'')
+        {
+            char unused[IME_COMMIT];
+            reply->taken = ime_engine_key(engine, &key, unused);
+        }
     }
     else if (
         ime_engine_composing(engine)
@@ -49,8 +52,7 @@ void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, str
             || (key.mods & GUI_MOD_SHIFT && (key.sym == GUI_KEY_PAGE_UP || key.sym == GUI_KEY_PAGE_DOWN)))
     )
     {
-        gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
-        ime_engine_key(engine, &enter, reply->commit);
+        ime_engine_commit_letters(engine, reply->commit);
     }
     else if (
         ime_engine_composing(engine) && key.sym == GUI_KEY_CHAR && key.utf8[0] >= '0' && key.utf8[0] <= '9'
@@ -58,8 +60,7 @@ void ime_answer(ime_engine* engine, const struct ti_request* r, gui_key key, str
     )
     {
         /* An unassigned digit is ordinary typing. Finish the spelling first. */
-        gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
-        ime_engine_key(engine, &enter, reply->commit);
+        ime_engine_commit_letters(engine, reply->commit);
         engine->digit_before = 1;
     }
     else

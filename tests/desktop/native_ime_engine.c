@@ -96,6 +96,12 @@ int main(void)
     assert(strlen(reply.commit) == TI_LETTERS && !strcmp(reply.preedit, "n"));
     reply = answer(10, 0);
     assert(!reply.taken && !strcmp(reply.commit, "n"));
+    for (int i = 0; i < TI_LETTERS; ++i)
+    {
+        assert(answer(49, 0).taken);
+    }
+    reply = answer(40, 0);
+    assert(!reply.taken && strlen(reply.commit) == TI_LETTERS && !reply.preedit[0]);
     ti_context(&context, &(gui_text_state){.text = "3", .length = 1, .caret = 1, .mark = 1});
     assert(!answer(52, 0).taken);
     ti_context(&context, &(gui_text_state){.text = "x", .length = 1, .caret = 1, .mark = 1});
@@ -106,6 +112,12 @@ int main(void)
         assert(!strcmp(answer(52, 0).commit, "。"));
     }
     service.engine.digit_before = 1;
+    for (int i = 0; i < TI_LETTERS; ++i)
+    {
+        assert(answer(49, 0).taken);
+    }
+    reply = answer(40, 0);
+    assert(!reply.taken && strlen(reply.commit) == TI_LETTERS && !reply.preedit[0]);
     ti_context(&context, &(gui_text_state){.text = "3", .length = 1, .caret = 0, .mark = 1});
     assert(!strcmp(answer(52, 0).commit, "。"));
     ime_engine_free(&service.engine);
