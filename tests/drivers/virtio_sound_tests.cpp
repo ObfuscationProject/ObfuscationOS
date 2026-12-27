@@ -52,12 +52,14 @@ struct Model
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
     bool discovery_miss{};
+    std::string_view activity{};
+    char log[128]{};
     unsigned frozen_reads{};
     bool frozen{}, stuck{}, charged{}, bound{}, driven{}, logged{}, published{}, pending{}, arm_race{}, stop_race{},
         refill_race{};
     bool outstanding[6]{};
     u16 tx_head[6]{}, control_head{}, previous_control{};
-    bool repeat_control{};
+    bool repeat_control{}, config_irq{};
     bool delayed_consumption{}, newest_first{}, race_tx{};
     u32 xrun_at{};
     std::vector<u32> commands;
@@ -357,10 +359,10 @@ struct Bus
         }
     }
 
-    bool acknowledge()
+    u32 acknowledge()
     {
         ++model.acks;
-        return std::exchange(model.pending, false);
+        return std::exchange(model.pending, false) ? 1u : std::exchange(model.config_irq, false) ? 2u : 0u;
     }
 };
 
@@ -443,6 +445,13 @@ Status native_module_publish_device(
 
 void native_module_log(const NativeModuleContext&, std::string_view message)
 {
+    if (message.starts_with("queue_irq="))
+    {
+        assert(message.size() < sizeof(model.log));
+        std::memcpy(model.log, message.data(), message.size());
+        model.activity = {model.log, message.size()};
+        return;
+    }
     if (message == "discovery=absent")
     {
         assert(model.fault == Fault::absent && !model.charged);
@@ -646,8 +655,10 @@ void playback(bool no_line)
         const auto posts = model.posts;
         model.handler(model.context, 7);
         assert(model.posts == posts);
+        model.config_irq = true;
+        model.handler(model.context, 7);
         model.fire();
-        assert(model.posts == posts + 1);
+        assert(model.posts == posts + 2);
     }
     const auto before = model.posts;
     assert(device.reap(std::span(batch).first(1)).value() == 1 && batch[0].token.serial == 5);
@@ -657,6 +668,7 @@ void playback(bool no_line)
     assert(device.position().completed == 2880 && device.position().latency_frames == 103);
     assert(device.submit({17, 7}, pcm));
     assert(device.stop(true));
+    assert(!model.bound || model.activity == "queue_irq=0:1 watchdog=0 recovered=0");
     assert((model.commands == std::vector<u32>{0x100, 0x101, 0x102, 0x104, 0x105, 0x103}));
     assert(device.configure(audio::playback_format));
     assert(device.submit({20, 8}, pcm));
@@ -907,7 +919,9 @@ void missing_interrupts()
         }
         assert(device.reap(batch).value() == 1 && batch[0].token.serial == i + 1u);
     }
-    assert(!model.timer && device.stop(false) && device.reset());
+    assert(!model.timer && device.stop(false));
+    assert(!model.bound || model.activity == "queue_irq=0:0 watchdog=5 recovered=5");
+    assert(device.reset());
 }
 
 void invalid_completions()

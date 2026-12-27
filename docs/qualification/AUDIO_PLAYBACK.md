@@ -83,9 +83,13 @@ node. A missing archive entry, claimed device or incompatible function fails.
 
 Use an SDK built with `--native_exit_reports=y` to require `--expect irq`
 or `--expect poll`. Rebuild with OS `--virtio_polling=y` for the forced
-poll run. The IRQ gate checks for new deliveries on the bound line
-between boot and probe exit, audio posts and service passes. A shared
-line may also carry other devices. Without exit reports the default gate
+poll run. The IRQ gate requires fresh platform deliveries, audio posts
+and service passes, and growth in the sound handler's queue interrupt
+count between START and STOP. Shared-line traffic and configuration
+interrupts alone cannot qualify. The driver reports timer callbacks and
+checks that saw ready TX after a tick without a new queue interrupt.
+Such recovery counts as `events=recovered` and fails `--expect irq`.
+Counters describe the run as a whole, not the cause of each completion. Without exit reports the default gate
 reports `events=unreported`. Repeat on x86_64, aarch64 and rv64 with
 `--smp 2` and lock diagnostics. Check code publication, controller errors
 and clean shutdown. Verify the ordinary networked desktop still boots

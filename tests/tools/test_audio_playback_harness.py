@@ -34,6 +34,7 @@ class GuestTests(unittest.TestCase):
             b"OK_DISTRIBUTION boot=complete\r\noksh> ")
     probe = b"/bin/audio-probe\r\n" + gate.PLAYED + b"\r\n"
     irq = b"OK_IRQ_EVENTS scope=hardware console=1:1:1:0 audio=1:17:14:0 wakes=thread:5\n"
+    activity = b"OK_MODULE_LOG module=virtio-snd queue_irq=2:14 watchdog=3 recovered=0\n"
     line = b"OK_MODULE_LOG module=virtio-snd irq=00007\n"
     counts = b"OK_IRQ_PLATFORM scope=hardware waits=12 controller_errors=0 lines=4:50,7:16,9:1\n"
     prompt = b"oksh> "
@@ -41,17 +42,22 @@ class GuestTests(unittest.TestCase):
     def test_mode_requires_fresh_counters(self):
         raw = self.boot + self.probe
         self.assertEqual(gate.verify(raw + self.prompt, len(self.boot), "wav", "auto", 1), "unreported")
-        boot = self.line + self.boot + self.counts.replace(b"7:16", b"7:1")
-        post = self.probe + self.counts + self.irq + self.prompt
+        boot = self.line + self.boot + self.irq.replace(b"17:14", b"1:1") + self.counts.replace(b"7:16", b"7:1")
+        post = self.activity + self.probe + self.counts + self.irq + self.prompt
         self.assertEqual(gate.verify(boot + post, len(boot), "wav", "irq", 1), "irq")
-        for invalid in (post.replace(self.counts, b""), post.replace(b"7:16", b"7:1"),
+        fallback = post.replace(b"recovered=0", b"recovered=1")
+        self.assertEqual(gate.verify(boot + fallback, len(boot), "wav", "auto", 1), "recovered")
+        for invalid in (fallback, post.replace(self.activity, b""), post.replace(b"2:14", b"2:2"),
+                        post.replace(b"17:14", b"1:1"), post.replace(b"17:14", b"17:1"),
+                        post.replace(self.counts, b""), post.replace(b"7:16", b"7:1"),
                         post.replace(b"7:16", b"17:16"), post.replace(b"errors=0", b"errors=1")):
             with self.assertRaises(RuntimeError):
                 gate.verify(boot + invalid, len(boot), "wav", "irq", 1)
         with self.assertRaises(RuntimeError):
             gate.verify(self.boot + post, len(self.boot), "wav", "irq", 1)
         poll = self.irq.replace(b"1:17:14:0", b"0:0:0:859")
-        self.assertEqual(gate.verify(raw + poll + self.prompt, len(self.boot), "none", "poll", 1), "poll")
+        polled_boot = self.boot + poll.replace(b":859", b":12")
+        self.assertEqual(gate.verify(polled_boot + self.probe + poll + self.prompt, len(polled_boot), "none", "poll", 1), "poll")
         for response in (self.irq, b"OK_AUDIO unavailable\n" + self.probe + self.irq, self.probe, self.irq + self.probe, self.probe + poll,
                          self.probe + self.irq.replace(b"17:14", b"17:0"),
                          self.probe + self.irq + b"OK_SMP_KERNEL_ASSERT cpu=1\n"):

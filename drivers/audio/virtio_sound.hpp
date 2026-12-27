@@ -1,5 +1,6 @@
 #pragma once
 
+#include <ok/core/fixed.hpp>
 #include "virtio_sound_queue.hpp"
 
 #include <new>
@@ -180,6 +181,9 @@ public:
             return retire();
         }
         state_ = State::running;
+        start_irq_ = last_irq_ = queue_irq_.load(std::memory_order_relaxed);
+        start_tick_ = last_tick_ = ticks_.load(std::memory_order_relaxed);
+        recovered_ = 0;
         auto now = ok::arch::monotonic_nanoseconds();
         if (!now)
         {
@@ -202,6 +206,17 @@ public:
         if (!bound_)
         {
             static_cast<void>(bus_.acknowledge());
+        }
+        if (bound_ && state_ == State::running)
+        {
+            const auto tick = ticks_.load(std::memory_order_relaxed);
+            const auto irq = queue_irq_.load(std::memory_order_relaxed);
+            if (tick != last_tick_ && irq == last_irq_ && queue_[tx].ready())
+            {
+                ++recovered_;
+            }
+            last_tick_ = tick;
+            last_irq_ = irq;
         }
         if (!healthy() || queue_[control].ready() || !recycle() || !harvest(false) || !recycle())
         {
@@ -239,6 +254,9 @@ public:
         {
             return Status::invalid_argument();
         }
+        // Exclude interrupts raised by the stop commands themselves.
+        const auto end_irq = queue_irq_.load(std::memory_order_relaxed);
+        const auto end_tick = ticks_.load(std::memory_order_relaxed);
         if (state_ == State::running && !command(sound::stop))
         {
             return retire();
@@ -257,6 +275,10 @@ public:
         if (!command(release) || !harvest(true) || queue_[tx].pending() || !recycle())
         {
             return retire();
+        }
+        if (bound_ && state_ == State::running)
+        {
+            report_activity(end_irq, end_tick);
         }
         state_ = State::idle;
         first_ = completed_ = 0;
@@ -548,10 +570,47 @@ private:
 
     static void interrupt(void* context, ok::interrupt::IrqLine)
     {
-        if (static_cast<Playback*>(context)->bus_.acknowledge())
+        auto& device = *static_cast<Playback*>(context);
+        const auto pending = device.bus_.acknowledge();
+        if (pending & 1)
+        {
+            increment(device.queue_irq_);
+        }
+        if (pending)
         {
             post();
         }
+    }
+
+    // Each counter has one serialized writer. Use word loads and stores on every profile.
+    static void increment(std::atomic<u32>& counter)
+    {
+        counter.store(counter.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+    }
+
+    void report_activity(u32 irq, u32 tick) const
+    {
+        ok::FixedString<96> report;
+        auto number = [&](u32 value)
+        {
+            char digits[10];
+            usize i = sizeof(digits);
+            do
+            {
+                digits[--i] = static_cast<char>('0' + value % 10);
+                value /= 10;
+            } while (value);
+            report.append({digits + i, sizeof(digits) - i});
+        };
+        report.append("queue_irq=");
+        number(start_irq_);
+        report.append(':');
+        number(irq);
+        report.append(" watchdog=");
+        number(tick - start_tick_);
+        report.append(" recovered=");
+        number(recovered_);
+        ok::native_module_log(owner_, report.view());
     }
 
     void bind()
@@ -585,7 +644,7 @@ private:
         }
     }
 
-    // A silent device raises no line. The callback holds no device pointers.
+    // A silent device raises no line. The callback never touches DMA.
     void arm(u64 since, u64 now)
     {
         if (bound_)
@@ -620,7 +679,16 @@ private:
     u32 first_{}, completed_{};
     audio::Position position_{0, 0, 0, 0, ~u32{}};
     ok::interrupt::IrqLine line_{};
-    ok::KernelTimer watchdog_{[](ok::KernelTimer*) { post(); }};
+    std::atomic<u32> queue_irq_{}, ticks_{};
+    u32 start_irq_{}, last_irq_{}, start_tick_{}, last_tick_{}, recovered_{};
+    ok::KernelTimer watchdog_{
+        [](ok::KernelTimer* timer)
+        {
+            increment(*static_cast<std::atomic<u32>*>(timer->data));
+            post();
+        },
+        &ticks_
+    };
     bool bound_{}, claimed_{}, underrun_{}, missed_{};
 };
 } // namespace os::drivers::sound

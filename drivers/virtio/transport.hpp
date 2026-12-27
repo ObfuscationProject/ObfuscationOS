@@ -359,14 +359,14 @@ public:
         return true;
     }
 
-    bool acknowledge()
+    u32 acknowledge()
     {
         const auto pending = read<u32>(base_ + 0x60);
         if (pending)
         {
             write<u32>(base_ + 0x64, pending);
         }
-        return pending != 0;
+        return pending;
     }
 
     [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const
@@ -630,10 +630,10 @@ public:
         return true;
     }
 
-    // Reading the ISR deasserts INTx; true when this function had raised it.
-    bool acknowledge()
+    // Reading the ISR deasserts INTx. Bit zero identifies a queue interrupt.
+    u32 acknowledge()
     {
-        return read<u8>(isr_) != 0;
+        return read<u8>(isr_);
     }
 
     [[nodiscard]] ok::Result<ok::interrupt::PlatformLine> interrupt_line() const

@@ -22,6 +22,7 @@ DISCOVERY_MISS = b"OK_MODULE_LOG module=virtio-snd discovery=absent"
 ATTACHED = b"OK_AUDIO device=virtio-snd0 attached=pass"
 EVENTS = re.compile(rb"OK_IRQ_EVENTS scope=hardware [^\r\n]*\baudio=(\d+):(\d+):(\d+):(\d+)\b")
 BINDING = re.compile(rb"OK_MODULE_LOG module=virtio-snd irq=(\d+)\b")
+ACTIVITY = re.compile(rb"OK_MODULE_LOG module=virtio-snd queue_irq=(\d+):(\d+) watchdog=(\d+) recovered=(\d+)\b")
 PLATFORM = re.compile(rb"OK_IRQ_PLATFORM scope=hardware [^\r\n]*\bcontroller_errors=(\d+) lines=([0-9:,]*)")
 TONE_FRAMES = 20 * 960
 
@@ -109,17 +110,30 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
         if expect != "auto":
             raise RuntimeError("require an SDK with native_exit_reports=y for IRQ accounting")
         return "unreported"
+    baseline = EVENTS.findall(boot)
+    if not baseline:
+        raise RuntimeError("missing pre-probe audio counters")
+    _, old_posts, old_served, old_polls = map(int, baseline[-1])
     driven, posted, served, polled = map(int, events[-1])
+    samples = ACTIVITY.findall(probe.split(marker, 1)[0])
     binding = BINDING.findall(boot)
-    if driven == 1 and posted and served and not polled:
+    if driven == 1 and posted > old_posts and served > old_served and not polled:
+        if len(samples) != 1:
+            raise RuntimeError("missing or ambiguous playback interrupt sample")
+        first, last, ticks, recovered = map(int, samples[0])
+        if recovered > ticks:
+            raise RuntimeError("inconsistent watchdog recovery count")
         before = PLATFORM.findall(boot)
         if len(binding) != 1 or not before or not platform:
             raise RuntimeError("missing sound IRQ binding or platform reports")
         line = int(binding[0])
-        if delivered(platform[-1][1], line) <= delivered(before[-1][1], line):
-            raise RuntimeError(f"no new deliveries on IRQ {line}")
-        actual = "irq"
-    elif driven == 0 and polled and not posted and not served and not binding:
+        if recovered:
+            actual = "recovered"
+        elif last > first and delivered(platform[-1][1], line) > delivered(before[-1][1], line):
+            actual = "irq"
+        else:
+            raise RuntimeError(f"no new sound queue interrupt on IRQ {line}")
+    elif driven == 0 and polled > old_polls and not posted and not served and not binding and not samples:
         actual = "poll"
     else:
         raise RuntimeError(f"inconsistent audio event counters: {events[-1]}")
@@ -167,7 +181,8 @@ def run(command: list[str], args: argparse.Namespace) -> tuple[bytes, int]:
             tail, _ = process.communicate()
             raise RuntimeError("emulator did not shut down cleanly") from None
         finally:
-            (args.out / "serial.log").write_bytes(serial + tail)
+            serial.extend(tail)
+            (args.out / "serial.log").write_bytes(serial)
     return bytes(serial), start
 
 
@@ -195,6 +210,10 @@ def main() -> int:
         serial, start = run(command, args)
         mode = verify(serial, start, args.backend, args.expect, args.smp)
         result = f"arch={args.arch} smp={args.smp} backend={args.backend} events={mode}"
+        samples = ACTIVITY.findall(serial[start:])
+        if samples:
+            first, last, ticks, recovered = map(int, samples[0])
+            result += f" queue_irq={first}:{last} watchdog={ticks} recovered={recovered}"
         if args.backend == "wav":
             offset = compare_wav(args.out / "playback.wav")
             result += f" tone_frames={TONE_FRAMES} offset={offset}"
