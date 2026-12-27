@@ -1669,6 +1669,86 @@ static const char* task_at(const tasks_app* app, int index)
     return index < app->shown_count ? app->rows[app->shown[index]].name : "";
 }
 
+static void paint_tasks(void* user, gui_canvas* canvas)
+{
+    tasks_draw(user, canvas);
+}
+
+static void test_samples(gui_fontset* fonts)
+{
+    CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1"));
+    CHECK(tasks_complete("1/stat", "1 (split\nname) S 1\n"));
+    CHECK(tasks_complete("stat", "cpu 1 2 3 4\ncpu0 "));
+    CHECK(!tasks_complete("meminfo", "MemTotal: 12\nMemAvailable: 4"));
+    CHECK(!tasks_complete("meminfo", "MemAvailable: 4\nMemTotal: 12"));
+    CHECK(tasks_complete("meminfo", "MemTotal: 12\nMemAvailable: 4\n"));
+
+    enum
+    {
+        W = 600,
+        H = 452
+    };
+
+    static tasks_app app;
+    static tasks_snapshot next;
+    static uint32_t pixels[3][W * H];
+    gui_buffer_age age[2] = {0};
+    tasks_io io = {0};
+    CHECK(tasks_init(&app, fonts, NULL, &io, W, H) == 0);
+    const int sizes[] = {10, 34, 100};
+    for (int size = 0; size < 3; ++size)
+    {
+        int n = sizes[size];
+        next.count = n;
+        for (int i = 0; i < n; ++i)
+        {
+            next.rows[i] = (tasks_row){
+                .pid = i + 1,
+                .start = 10,
+                .state = 'S',
+                .may = i > 0,
+                .resident_kb = 80,
+                .name = "test",
+                .user = "root"
+            };
+        }
+        for (int frame = 0; frame < 6; ++frame)
+        {
+            gui_damage damage = {0};
+            if (frame == 1 || frame == 3)
+            {
+                next.uptime += 100;
+            }
+            if (frame == 2)
+            {
+                next.rows[2].state = 'R';
+            }
+            if (frame == 4)
+            {
+                next.rows[1].resident_kb = 120;
+            }
+            tasks_apply(&app, &next, &damage);
+            if (frame == 5)
+            {
+                CHECK(!damage.count);
+                continue;
+            }
+            CHECK(damage.count == 1);
+            if (frame)
+            {
+                CHECK(damage.rects[0].height < 80);
+            }
+            gui_canvas canvas;
+            gui_canvas_init(&canvas, pixels[frame % 2], W, H, W);
+            gui_paint(&canvas, age, frame % 2, &damage, paint_tasks, &app);
+            gui_canvas_init(&canvas, pixels[2], W, H, W);
+            tasks_draw(&app, &canvas);
+            CHECK(!memcmp(pixels[2], pixels[frame % 2], sizeof(pixels[2])));
+        }
+    }
+    tasks_free(&app);
+}
+
 static void test_tasks(gui_fontset* fonts)
 {
     enum
@@ -2039,6 +2119,7 @@ int main(int argc, char** argv)
     test_logs(ui);
     test_tasks_text();
     test_tasks(ui);
+    test_samples(ui);
     test_names(argv[2]);
     test_theme(ui, argv[1]);
     test_languages(ui, argv[1]);

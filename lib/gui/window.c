@@ -46,7 +46,9 @@ struct gui_window
     struct xdg_toplevel* toplevel;
     struct gui_shm pool;
     int width, height;
-    int configured, redraw, frame_due, quit, status;
+    int configured, frame_due, quit, status;
+    gui_damage damage;
+    gui_buffer_age age[2];
     int timer_ms;
     struct timespec timer_due;
     unsigned frames;
@@ -93,15 +95,27 @@ static void draw_frame(gui_window* window)
     }
     gui_canvas canvas;
     gui_canvas_init(&canvas, buffer->pixels, window->width, window->height, window->width);
-    window->redraw = 0;
+    gui_damage changed = window->damage;
+    window->damage.count = 0;
     if (window->handlers.draw)
     {
-        window->handlers.draw(window->user, &canvas);
+        gui_paint(
+            &canvas,
+            window->age,
+            (int)(buffer - window->pool.buffers),
+            &changed,
+            window->handlers.draw,
+            window->user
+        );
     }
     window->pending_digest = gui_frame_digest(&canvas, 0);
     buffer->busy = 1;
     wl_surface_attach(window->surface, buffer->buffer, 0, 0);
-    wl_surface_damage_buffer(window->surface, 0, 0, window->width, window->height);
+    for (int i = 0; i < changed.count; ++i)
+    {
+        gui_rect rect = changed.rects[i];
+        wl_surface_damage_buffer(window->surface, rect.x, rect.y, rect.width, rect.height);
+    }
     window->frame_callback = wl_surface_frame(window->surface);
     wl_callback_add_listener(window->frame_callback, &frame_listener, window);
     window->frame_due = 1;
@@ -123,7 +137,7 @@ static void xdg_surface_configure(void* data, struct xdg_surface* xdg_surface, u
     gui_window* window = data;
     xdg_surface_ack_configure(xdg_surface, serial);
     window->configured = 1;
-    window->redraw = 1;
+    gui_window_redraw(window);
 }
 
 static const struct xdg_surface_listener xdg_surface_listener = {.configure = xdg_surface_configure};
@@ -619,7 +633,15 @@ void gui_window_unwatch(gui_window* window, int fd)
 
 void gui_window_redraw(gui_window* window)
 {
-    window->redraw = 1;
+    gui_damage_add(&window->damage, window->width, window->height, (gui_rect){0, 0, window->width, window->height});
+}
+
+void gui_window_damage(gui_window* window, const gui_damage* changed)
+{
+    for (int i = 0; i < changed->count; ++i)
+    {
+        gui_damage_add(&window->damage, window->width, window->height, changed->rects[i]);
+    }
 }
 
 void gui_window_set_timer(gui_window* window, int interval_ms)
@@ -660,7 +682,7 @@ int gui_window_run(gui_window* window)
 {
     while (!window->quit)
     {
-        if (window->redraw && !window->frame_due && window->configured)
+        if (window->damage.count && !window->frame_due && window->configured)
         {
             draw_frame(window);
         }

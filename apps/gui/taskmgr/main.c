@@ -62,7 +62,7 @@ static int fail(const char* step)
     return 1;
 }
 
-/* A whole /proc file, NUL-terminated; its length or -1. */
+/* Read through the fields in use, including a split last line. */
 static long read_text(const char* directory, const char* name, char* out, size_t capacity)
 {
     char path[320];
@@ -93,6 +93,11 @@ static long read_text(const char* directory, const char* name, char* out, size_t
             break;
         }
         used += (size_t)got;
+        out[used] = 0;
+        if (tasks_complete(name, out))
+        {
+            break;
+        }
     }
     close(fd);
     out[used] = 0;
@@ -159,6 +164,8 @@ static void put(struct text* text, const char* format, ...)
 static void sample(struct app* app)
 {
     static char data[16384];
+    static tasks_snapshot next;
+    next.count = 0;
     struct text text = {0};
     unsigned long long busy = 0, all = 0;
     unsigned long total = 0, available = 0;
@@ -175,10 +182,18 @@ static void sample(struct app* app)
     {
         uptime = strtod(data, NULL);
     }
-    put(&text, "T %llu %llu %llu %lu %lu\n", (unsigned long long)(uptime * 100 + 0.5), busy, all, total, available);
+    next.uptime = (unsigned long long)(uptime * 100 + 0.5);
+    next.busy = busy;
+    next.all = all;
+    next.total_kb = total;
+    next.free_kb = available;
+    if (gui_reporting())
+    {
+        put(&text, "T %llu %llu %llu %lu %lu\n", next.uptime, busy, all, total, available);
+    }
     const unsigned long page_kb = (unsigned long)sysconf(_SC_PAGESIZE) / 1024;
     DIR* directory = opendir(app->proc);
-    for (struct dirent* entry; directory && (entry = readdir(directory));)
+    for (struct dirent* entry; next.count < TASKS_MAX && directory && (entry = readdir(directory));)
     {
         if (entry->d_name[0] < '1' || entry->d_name[0] > '9')
         {
@@ -196,28 +211,38 @@ static void sample(struct app* app)
             continue;
         }
         const int may = row.pid > 1 && kill((pid_t)row.pid, 0) == 0;
-        put(&text,
-            "P %ld %ld %u %c %d %llu %llu %lu %s %s\n",
-            row.pid,
-            row.parent,
-            (unsigned)status.st_uid,
-            row.state,
-            may,
-            row.start,
-            row.ticks,
-            row.resident_kb,
-            user_name(app, status.st_uid),
-            row.name);
+        row.may = may;
+        row.uid = status.st_uid;
+        const char* user = user_name(app, row.uid);
+        memcpy(row.user, user, strlen(user) + 1);
+        /* The replay parser consumes whitespace before the name. */
+        size_t spaces = strspn(row.name, " ");
+        if (spaces)
+        {
+            memmove(row.name, row.name + spaces, strlen(row.name + spaces) + 1);
+        }
+        next.rows[next.count++] = row;
+        if (gui_reporting())
+        {
+            put(&text,
+                "P %ld %ld %u %c %d %llu %llu %lu %s %s\n",
+                row.pid,
+                row.parent,
+                (unsigned)status.st_uid,
+                row.state,
+                may,
+                row.start,
+                row.ticks,
+                row.resident_kb,
+                user,
+                row.name);
+        }
     }
     if (directory)
     {
         closedir(directory);
     }
-    if (!text.data)
-    {
-        return;
-    }
-    if (gui_reporting())
+    if (text.data)
     {
         char* hex = malloc(2 * text.length + 1);
         if (!hex)
@@ -229,9 +254,18 @@ static void sample(struct app* app)
         gui_report("OK_TASKS ev=%u sample=%s\n", ++app->events, hex);
         free(hex);
     }
-    tasks_sample(&app->tasks, text.data, text.length);
     free(text.data);
-    gui_window_redraw(app->window);
+    gui_damage changed = {0};
+    tasks_apply(&app->tasks, &next, &changed);
+    app->tasks.ui.dirty = 0;
+    if (changed.count)
+    {
+        gui_window_damage(app->window, &changed);
+    }
+    else
+    {
+        gui_report("OK_TASKS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
 }
 
 static int real_kill(void* context, long pid, unsigned long long start, int signal)

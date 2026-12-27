@@ -10,6 +10,8 @@ import json
 import re
 from pathlib import Path
 import sys
+import shutil
+import subprocess
 import tempfile
 import unittest
 import zipfile
@@ -203,6 +205,20 @@ TERMINAL = (
     "OK_TERM frame=2 consumed=6 view=0 cursor=5,0 focus=0 select=0,2-0,4 digest=0x12345678\n"
     "OK_TERM row=0 text=2320e4b8ad41 wide=2\n"
 )
+
+
+@unittest.skipUnless(shutil.which("cc"), "needs a host C compiler")
+class ReadTests(unittest.TestCase):
+    def run_model(self, *sources):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "read-tests"
+            subprocess.run(["cc", "-std=c11", "-D_POSIX_C_SOURCE=200809L", "-O2", "-Wall", "-Wextra",
+                            "-Werror", "-Wno-unused-parameter", "-ffunction-sections", "-fdata-sections",
+                            "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
+            subprocess.run([str(binary)], check=True, timeout=60)
+
+    def test_proc_reads(self):
+        self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c")
 
 
 class MarkerTests(unittest.TestCase):

@@ -43,16 +43,47 @@ extern "C"
 
     /* ---- canvas ------------------------------------------------------------ */
 
+    typedef struct gui_rect
+    {
+        int x, y, width, height;
+    } gui_rect;
+
+    typedef struct gui_damage
+    {
+        int count;
+        gui_rect rects[16];
+    } gui_damage;
+
+    void gui_damage_add(gui_damage* damage, int width, int height, gui_rect rect);
+
     typedef struct gui_canvas
     {
         uint32_t* pixels;
         int width, height;
-        int stride; /* in pixels */
+        int stride;      /* in pixels */
+        gui_rect bounds; /* painting limit, also after a widget resets its clip */
         /* Clip rectangle; every drawing call stays inside it. */
         int clip_x0, clip_y0, clip_x1, clip_y1;
     } gui_canvas;
 
     void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height, int stride);
+
+    /* Each backing buffer keeps the changes since it was last painted. */
+    typedef struct gui_buffer_age
+    {
+        int valid;
+        gui_damage missed;
+    } gui_buffer_age;
+
+    void gui_paint(
+        gui_canvas* canvas,
+        gui_buffer_age age[2],
+        int slot,
+        const gui_damage* changed,
+        void (*draw)(void*, gui_canvas*),
+        void* user
+    );
+
     void gui_canvas_clip(gui_canvas* canvas, int x, int y, int width, int height);
     void gui_canvas_unclip(gui_canvas* canvas);
     void gui_fill(gui_canvas* canvas, int x, int y, int width, int height, uint32_t rgb);
@@ -834,6 +865,7 @@ extern "C"
     int gui_window_watch(gui_window* window, int fd, short events);
     void gui_window_unwatch(gui_window* window, int fd);
     void gui_window_redraw(gui_window* window);
+    void gui_window_damage(gui_window* window, const gui_damage* changed);
     /* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
      * timeout, so a tick may come late but never early. */
     void gui_window_set_timer(gui_window* window, int interval_ms);

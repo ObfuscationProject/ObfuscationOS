@@ -496,12 +496,13 @@ static int parse_row(const char* line, tasks_row* row)
 
 void tasks_sample(tasks_app* app, const char* text, size_t length)
 {
-    static tasks_row previous[TASKS_MAX];
-    const int previous_count = app->count;
-    const unsigned long long busy = app->busy, all = app->all;
-    memcpy(previous, app->rows, sizeof(previous[0]) * (size_t)previous_count);
-    app->count = 0;
-    app->resample = 0;
+    static tasks_snapshot sample;
+    sample.count = 0;
+    sample.uptime = app->uptime;
+    sample.busy = app->busy;
+    sample.all = app->all;
+    sample.total_kb = app->total_kb;
+    sample.free_kb = app->free_kb;
     char line[256];
     for (size_t at = 0; at < length;)
     {
@@ -516,18 +517,68 @@ void tasks_sample(tasks_app* app, const char* text, size_t length)
             sscanf(
                 line,
                 "T %llu %llu %llu %lu %lu",
-                &app->uptime,
-                &app->busy,
-                &app->all,
-                &app->total_kb,
-                &app->free_kb
+                &sample.uptime,
+                &sample.busy,
+                &sample.all,
+                &sample.total_kb,
+                &sample.free_kb
             );
         }
-        else if (app->count < TASKS_MAX && !parse_row(line, &app->rows[app->count]))
+        else if (sample.count < TASKS_MAX && !parse_row(line, &sample.rows[sample.count]))
         {
-            ++app->count;
+            ++sample.count;
         }
     }
+    tasks_apply(app, &sample, NULL);
+}
+
+/* procfs regenerates the file on each read, including the EOF probe. */
+int tasks_complete(const char* name, const char* text)
+{
+    if (!strcmp(name, "meminfo"))
+    {
+        const char* available = strstr(text, "MemAvailable:");
+        const char* total = strstr(text, "MemTotal:");
+        return total && strchr(total, '\n') && available && strchr(available, '\n');
+    }
+    if (strchr(name, '/'))
+    {
+        /* A name in PID/stat can itself contain a newline. */
+        const char* end = strrchr(text, ')');
+        return end && strchr(end, '\n');
+    }
+    return strchr(text, '\n') != NULL;
+}
+
+static int same_row(const tasks_row* a, const tasks_row* b)
+{
+    return a->pid == b->pid && a->state == b->state && a->permille == b->permille && a->resident_kb == b->resident_kb
+           && !strcmp(a->user, b->user) && !strcmp(a->name, b->name);
+}
+
+void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* changed)
+{
+    static tasks_row previous[TASKS_MAX];
+    const int previous_count = app->count;
+    const unsigned long long busy = app->busy, all = app->all;
+    int order_before[TASKS_MAX];
+    const int shown = app->shown_count, disabled = app->end_button->disabled;
+    const int cpu = app->permille;
+    const unsigned long total = app->total_kb, free_kb = app->free_kb;
+    int full = !app->sampled || app->resample;
+    enum tasks_step step = app->step;
+    char message[sizeof(app->message)];
+    strcpy(message, app->message);
+    memcpy(order_before, app->shown, sizeof(int) * (size_t)shown);
+    memcpy(previous, app->rows, sizeof(previous[0]) * (size_t)previous_count);
+    app->resample = 0;
+    app->uptime = sample->uptime;
+    app->busy = sample->busy;
+    app->all = sample->all;
+    app->total_kb = sample->total_kb;
+    app->free_kb = sample->free_kb;
+    app->count = sample->count;
+    memcpy(app->rows, sample->rows, sizeof(tasks_row) * (size_t)app->count);
     /* Shares of all CPUs since the last sample; the first has none yet. */
     const unsigned long long span = app->sampled && app->all > all ? app->all - all : 0;
     app->permille = span && app->busy > busy ? (int)((app->busy - busy) * 1000 / span) : 0;
@@ -544,6 +595,7 @@ void tasks_sample(tasks_app* app, const char* text, size_t length)
             if (previous[old].pid == row->pid && previous[old].start == row->start)
             {
                 before = previous[old].ticks;
+                break;
             }
         }
         const unsigned long long share = span && row->ticks > before ? (row->ticks - before) * 1000 / span : 0;
@@ -573,8 +625,42 @@ void tasks_sample(tasks_app* app, const char* text, size_t length)
         seconds / 60 % 60,
         seconds % 60
     );
-    gui_set_text(app->status, status);
+    int status_changed = strcmp(status, app->status->text);
+    if (status_changed)
+    {
+        gui_set_text(app->status, status);
+    }
     update(app);
+    if (!changed)
+    {
+        return;
+    }
+    const int w = app->width, h = app->height;
+    if (full || step != app->step || strcmp(message, app->message) || shown != app->shown_count
+        || disabled != app->end_button->disabled)
+    {
+        gui_damage_add(changed, w, h, (gui_rect){0, 0, w, h});
+        return;
+    }
+    if (status_changed || cpu != app->permille || total != app->total_kb || free_kb != app->free_kb)
+    {
+        int y = app->question->y - 4;
+        gui_damage_add(changed, w, h, (gui_rect){0, y, w, h - y});
+    }
+    const gui_widget* list = app->list;
+    int height = row_height(app);
+    for (int at = list->offset / height; at < shown; ++at)
+    {
+        int y = list->y + 2 + at * height - list->offset;
+        if (y >= list->y + list->height - 2)
+        {
+            break;
+        }
+        if (!same_row(&previous[order_before[at]], &app->rows[app->shown[at]]))
+        {
+            gui_damage_add(changed, w, h, (gui_rect){list->x, y - 2, list->width, height + 4});
+        }
+    }
 }
 
 /* ---- drawing ---------------------------------------------------------------------- */
@@ -664,9 +750,13 @@ static void draw_rows(gui_widget* list, gui_canvas* canvas, int origin_x, int or
     for (int at = list->offset / height; at < app->shown_count; ++at)
     {
         const int y = origin_y + at * height;
-        if (y >= canvas->clip_y1)
+        if (y >= canvas->clip_y1 + 2)
         {
             break;
+        }
+        if (y + height + 2 <= canvas->clip_y0)
+        {
+            continue;
         }
         const tasks_row* row = &app->rows[app->shown[at]];
         const int selected = row->pid == app->selected;
@@ -771,8 +861,11 @@ static void draw_meter(tasks_app* app, gui_canvas* canvas, int x, int width, con
 void tasks_draw(tasks_app* app, gui_canvas* canvas)
 {
     gui_fill(canvas, 0, 0, app->width, app->height, GUI_CANVAS_BG);
-    draw_header(app, canvas);
-    if (!app->question->visible)
+    if (canvas->clip_y0 < app->list->y)
+    {
+        draw_header(app, canvas);
+    }
+    if (!app->question->visible && canvas->clip_y1 >= app->question->y - 4)
     {
         const int half = (app->list->width - 24) / 2;
         const unsigned long used = app->total_kb > app->free_kb ? app->total_kb - app->free_kb : 0;

@@ -274,11 +274,13 @@ another process counts in both).
 
 The window speaks the configured language, English or Chinese.
 
-The core (`tasks.c`) is pure; `tasks_io` carries the signal and a sample is
-text (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
-result=`, `frame=... tasks= shown= selected= step= focus= digest=`. A sample
-is two lines of hexadecimal per process, so a serial console carries it every
-interval. `--proc` reads another directory: the hosted test lists its own
+The sampler stops once the needed records are complete, avoiding a second
+procfs generation just to read EOF. Partial lines still require another read.
+It passes typed rows directly to the core. The signal check and the PID and
+start-time check still run. On a stable list only changed visible rows and
+the bottom totals need painting. List size or control changes can redraw
+the window. Replay alone serializes the sample (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
+result=`, `frame=... tasks= shown= selected= step= focus= digest=`. The sample is one hex-encoded record containing the totals and rows. `--proc` reads another directory: the hosted test lists its own
 processes there and no one else's.
 
 ## Display names
