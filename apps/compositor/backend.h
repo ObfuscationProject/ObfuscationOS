@@ -13,8 +13,9 @@
  * (the kernel revoked the lease). backend_present scans out the composed
  * frame. backend_release takes the devices off the loop and gives the lease
  * back; the buffers stay valid, so the next backend_acquire can present again.
- * Acquisition and release return 1 if the kernel revoked a lease we took, 0 on
- * success and -1 on error. backend_close ends it all.
+ * It returns 1 if the kernel had revoked the lease, which is the only answer
+ * that says so, and 0 or -1 like the others. A failed backend_acquire may have
+ * taken the lease and needs it too. backend_close ends it all.
  */
 #ifndef OK_COMPOSITOR_BACKEND_H
 #define OK_COMPOSITOR_BACKEND_H

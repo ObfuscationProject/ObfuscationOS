@@ -6,7 +6,7 @@
 
 static int present_error, release_error, releases;
 static unsigned sent;
-static enum sp_kind messages[2];
+static struct sp_message messages[2];
 
 int st_clock(uint64_t* now)
 {
@@ -17,8 +17,18 @@ int st_clock(uint64_t* now)
 int st_send_message(int fd, const struct sp_message* report, uint64_t deadline)
 {
     assert(fd == 12 && deadline == 2005 && report->grant == 9 && sent < 2);
-    messages[sent++] = report->kind;
+    messages[sent++] = *report;
     return 0;
+}
+
+/* One notice of an earlier chord is still unread. */
+ssize_t __wrap_read(int fd, void* event, size_t size)
+{
+    static int notices = 1;
+    assert(fd == 11 && size == sizeof(struct ok_display_event));
+    memset(event, 0, size);
+    errno = EACCES;
+    return notices-- > 0 ? (ssize_t)size : -1;
 }
 
 int __wrap_ioctl(int fd, unsigned long request, ...)
@@ -45,29 +55,22 @@ int __wrap_ioctl(int fd, unsigned long request, ...)
     return release_error ? -1 : 0;
 }
 
+static int attempt(int present, int released)
+{
+    sent = releases = 0;
+    present_error = present;
+    release_error = released;
+    return enable(12, 10, 11, 1, 9);
+}
+
 int main(void)
 {
-    struct sp_message report;
-    present_error = EIO;
-    assert(!enable(10, 11, 1, 7, &report));
-    assert(
-        releases == 1 && report.kind == SP_ACQUIRE_FAILED && report.error == EIO && !report.generation
-        && report.grant == 7
-    );
-    release_error = EBUSY;
-    assert(enable(10, 11, 1, 8, &report) < 0);
-    release_error = EACCES;
-    assert(!enable(10, 11, 1, 8, &report));
-    assert(report.kind == SP_REVOKED && report.grant == 8);
-    present_error = 0;
-    assert(enable(10, 11, 1, 9, &report) == 1);
-    assert(releases == 3 && report.kind == SP_ACQUIRED && report.generation == 42 && report.grant == 9);
-    assert(!disable(12, 10, 1, 9));
-    assert(sent == 2 && messages[0] == SP_REVOKED && messages[1] == SP_DISABLED);
-    sent = 0;
-    assert(!disable(12, 10, 0, 9));
-    assert(sent == 1 && messages[0] == SP_DISABLED && releases == 4);
-    release_error = EIO;
-    sent = 0;
-    assert(disable(12, 10, 1, 9) && !sent);
+    assert(attempt(0, 0) == 1 && !releases);
+    assert(sent == 1 && messages[0].kind == SP_ACQUIRED && messages[0].generation == 42);
+    assert(!attempt(EIO, 0) && releases == 1);
+    assert(sent == 1 && messages[0].kind == SP_ACQUIRE_FAILED && messages[0].error == EIO && !messages[0].generation);
+    /* The chord is the whole answer; a lease that may still be held is none. */
+    assert(!attempt(EACCES, EACCES) && sent == 1 && messages[0].kind == SP_REVOKED);
+    assert(attempt(EIO, EBUSY) < 0 && !sent);
+    assert(release(12, 10, 9) < 0 && !sent);
 }

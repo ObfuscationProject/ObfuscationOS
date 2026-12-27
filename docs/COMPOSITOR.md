@@ -130,9 +130,10 @@ typed into the greeter never is).
   inside `DISABLE`'s handler. The first completed frame confirms the grant.
   A failed acquisition waits for a new grant, which seatd gives 1, 2, 4 and
   then 8 seconds after each failure while the seat is vacant. Sessions and
-  sockets stay open.
-  EACCES on release of a held lease reports `REVOKED` before
-  `DISABLED`. Other release errors force exit without acknowledging `DISABLED`.
+  sockets stay open. Every lease ends in one function: EACCES on release
+  means the rescue chord was first and reports `REVOKED` before anything else
+  about the grant. Other release errors force exit without acknowledging
+  `DISABLED`.
   The nodes leave the event loop with the lease (they poll as errors without
   it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.
   Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,

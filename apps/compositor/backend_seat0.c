@@ -35,7 +35,7 @@ static struct
      * errors, which a level-triggered loop would spin on. */
     struct wl_event_source* sources[1 + OK_INPUT_MAX_DEVICES];
     unsigned inputs, source_count;
-    int leased, revoked;
+    int leased;
 } seat0 = {.seat_fd = -1, .display_fd = -1};
 
 static int fail(const char* step)
@@ -59,8 +59,9 @@ static int display_event(int fd, uint32_t mask, void* data)
             {
                 return 0;
             }
-            if (errno == EACCES && seat0.revoked)
+            if (errno == EACCES)
             {
+                comp_revoked(server);
                 return 0;
             }
             fail("display-read");
@@ -73,7 +74,6 @@ static int display_event(int fd, uint32_t mask, void* data)
         }
         if (event.type == OK_DISPLAY_EVENT_LEASE_REVOKED)
         {
-            seat0.revoked = 1;
             comp_revoked(server);
             return 0;
         }
@@ -253,6 +253,11 @@ int backend_acquire(struct comp_server* server)
     memset(&lease, 0, sizeof(lease));
     lease.size = sizeof(lease);
     lease.version = OK_SEAT_UAPI_VERSION;
+    /* The notice of a chord outlives its lease when RELEASE told us first. */
+    struct ok_display_event stale;
+    while (read(seat0.display_fd, &stale, sizeof(stale)) > 0)
+    {
+    }
     if (ioctl(seat0.seat_fd, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
     {
         return -1;
@@ -281,10 +286,7 @@ int backend_acquire(struct comp_server* server)
     }
     if (!source)
     {
-        int error = errno;
-        int released = backend_release(server);
-        errno = error;
-        return released > 0 ? 1 : -1;
+        return -1;
     }
     comp_log(
         "OK_COMPOSITOR seat lease=pass generation=%llu display=%s node=%s mode=%ux%u pitch=%u refresh_mhz=%u "
@@ -332,19 +334,14 @@ int backend_release(struct comp_server* server)
         return 0;
     }
     seat0.leased = 0;
-    int revoked = server->revoked || seat0.revoked;
-    if (!revoked && ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) != 0)
+    /* Always asked: the display's event may be unread, or have made us ask. */
+    int revoked = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) != 0;
+    if (revoked && errno != EACCES)
     {
-        /* DISABLE can beat the display's revocation event. */
-        if (errno != EACCES)
-        {
-            server->quit = 1;
-            comp_log("OK_COMPOSITOR release=fail presents=%u\n", server->presents);
-            return -1;
-        }
-        revoked = 1;
+        server->quit = 1;
+        comp_log("OK_COMPOSITOR release=fail presents=%u\n", server->presents);
+        return -1;
     }
-    seat0.revoked = 0;
     comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
     return revoked;
 }

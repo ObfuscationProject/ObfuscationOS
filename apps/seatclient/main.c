@@ -94,86 +94,89 @@ static int colour(const char* text, uint32_t* value)
     return 0;
 }
 
-/* Only RELEASE of a lease we acquired can identify a missed chord. */
-static int release(int seat, struct sp_message* report)
+static int say(int fd, enum sp_kind kind, uint64_t grant, uint64_t generation, int error)
+{
+    struct sp_message report = {.kind = kind, .grant = grant, .generation = generation, .error = (uint64_t)error};
+    uint64_t now;
+    return st_clock(&now) < 0 ? -1 : st_send_message(fd, &report, now + 2000);
+}
+
+/* Every lease ends here, so a chord is reported before anything else is said
+ * about its grant, whoever noticed it. Returns 1 if there was one. */
+static int release(int fd, int seat, uint64_t grant)
 {
     if (!ioctl(seat, OK_SEAT_IOC_RELEASE, 0))
     {
         return 0;
     }
-    if (errno != EACCES)
-    {
-        return -1;
-    }
-    *report = (struct sp_message){.kind = SP_REVOKED, .grant = report->grant};
-    return 0;
+    return errno != EACCES || say(fd, SP_REVOKED, grant, 0, 0) < 0 ? -1 : 1;
 }
 
 /* This client has no redraw loop. A blank scanout cannot confirm a grant. */
-static int enable(int seat, int display, uint32_t handle, uint64_t grant, struct sp_message* report)
+static int enable(int fd, int seat, int display, uint32_t handle, uint64_t grant)
 {
     struct ok_seat_lease lease = {sizeof(lease), OK_SEAT_UAPI_VERSION, 0, 0, 0};
-    *report = (struct sp_message){.grant = grant};
+    struct ok_display_event stale;
+    /* The notice of a chord outlives its lease when RELEASE told us first. */
+    while (read(display, &stale, sizeof(stale)) > 0)
+    {
+    }
     if (ioctl(seat, OK_SEAT_IOC_ACQUIRE, &lease) != 0)
     {
-        report->kind = SP_ACQUIRE_FAILED;
-        report->error = (uint64_t)errno;
+        int error = errno;
         record("enabled", "grant", grant, " lease=fail");
+        return say(fd, SP_ACQUIRE_FAILED, grant, 0, error);
     }
-    else
+    struct ok_display_present present = {sizeof(present), handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
+    int error = ioctl(display, OK_DISPLAY_IOC_PRESENT, &present) == 0 ? 0 : errno;
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, " lease=pass");
+    text_kv(&t, "generation", lease.generation);
+    text_add(&t, error ? " present=fail" : " present=pass");
+    char tail[96];
+    size_t size = t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1;
+    memcpy(tail, t.bytes, size);
+    tail[size] = 0;
+    record("enabled", "grant", grant, tail);
+    if (!error)
     {
-        struct ok_display_present present = {sizeof(present), handle, OK_DISPLAY_PRESENT_WAIT_VBLANK, 0, 0};
-        int presented = ioctl(display, OK_DISPLAY_IOC_PRESENT, &present) == 0;
-        if (!presented)
+        return say(fd, SP_ACQUIRED, grant, lease.generation, 0) < 0 ? -1 : 1;
+    }
+    int revoked = release(fd, seat, grant);
+    return revoked < 0 || (!revoked && say(fd, SP_ACQUIRE_FAILED, grant, 0, error) < 0) ? -1 : 0;
+}
+
+/* Waits for a line or, while we hold the lease, for the chord that ends it. */
+static int next_line(int fd, int seat, int display, int* holding, uint64_t grant, char* input, size_t* used, char* line)
+{
+    for (;;)
+    {
+        int length = st_read_line(fd, input, used, line, 0);
+        if (length >= 0 || errno != ETIMEDOUT)
         {
-            report->kind = SP_ACQUIRE_FAILED;
-            report->error = (uint64_t)errno;
-            if (release(seat, report) < 0)
+            return length;
+        }
+        struct pollfd wait[] = {
+            {.fd = fd, .events = POLLIN},
+            {.fd = *holding ? display : -1, .events = POLLIN},
+        };
+        if (poll(wait, 2, -1) < 0 && errno != EINTR)
+        {
+            return -1;
+        }
+        struct ok_display_event event;
+        if (wait[1].revents
+            && (read(display, &event, sizeof(event)) < 0 ? errno == EACCES
+                                                         : event.type == OK_DISPLAY_EVENT_LEASE_REVOKED))
+        {
+            *holding = 0;
+            if (release(fd, seat, grant) < 0)
             {
                 return -1;
             }
         }
-        else
-        {
-            report->kind = SP_ACQUIRED;
-            report->generation = lease.generation;
-        }
-        struct text_line t;
-        text_reset(&t);
-        text_add(&t, " lease=pass");
-        text_kv(&t, "generation", lease.generation);
-        text_add(&t, presented ? " present=pass" : " present=fail");
-        text_add(&t, "\0");
-        char tail[96];
-        memcpy(tail, t.bytes, t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1);
-        tail[t.size < sizeof(tail) - 1 ? t.size : sizeof(tail) - 1] = 0;
-        record("enabled", "grant", grant, tail);
     }
-    return report->kind == SP_ACQUIRED;
-}
-
-static int disable(int fd, int seat, int holding, uint64_t grant)
-{
-    struct sp_message report = {.kind = SP_DISABLED, .grant = grant};
-    if (holding && release(seat, &report) < 0)
-    {
-        return fail("release");
-    }
-    record("released", "grant", grant, 0);
-    uint64_t now;
-    if (st_clock(&now) < 0 || st_send_message(fd, &report, now + 2000) < 0)
-    {
-        return fail("report");
-    }
-    if (report.kind == SP_REVOKED)
-    {
-        report.kind = SP_DISABLED;
-        if (st_send_message(fd, &report, now + 2000) < 0)
-        {
-            return fail("acknowledge");
-        }
-    }
-    return 0;
 }
 
 int main(int argc, char** argv)
@@ -223,41 +226,22 @@ int main(int argc, char** argv)
         }
     }
 
-    uint64_t now;
-    if (st_clock(&now) < 0)
-    {
-        return fail("clock");
-    }
     int fd = st_connect();
-    struct sp_message open_request = {.kind = SP_OPEN};
-    if (fd < 0 || st_send_message(fd, &open_request, now + 2000) < 0)
+    if (fd < 0 || say(fd, SP_OPEN, 0, 0, 0) < 0)
     {
         return fail("connect");
     }
     char input[2 * SP_LINE], line[SP_LINE + 1];
     size_t used = 0;
-    int holding = 0;
-    for (;;)
+    uint64_t grant = 0;
+    int holding = 0, length;
+    while ((length = next_line(fd, seat, display, &holding, grant, input, &used, line)) != 0)
     {
-        if (st_clock(&now) < 0)
-        {
-            return fail("clock");
-        }
-        /* The connection is long-lived: wait for events without a deadline. */
-        int length = st_read_line(fd, input, &used, line, UINT64_MAX);
-        if (length == 0)
-        {
-            break;
-        }
+        struct sp_message event;
         if (length < 0)
         {
-            if (errno == ETIMEDOUT)
-            {
-                continue;
-            }
             return fail("read");
         }
-        struct sp_message event;
         if (sp_parse(line, (size_t)length, &event) < 0)
         {
             return fail("protocol");
@@ -268,15 +252,11 @@ int main(int argc, char** argv)
         }
         else if (event.kind == SP_ENABLE)
         {
-            struct sp_message report;
-            holding = enable(seat, display, buffer.handle, event.grant, &report);
+            grant = event.grant;
+            holding = enable(fd, seat, display, buffer.handle, grant);
             if (holding < 0)
             {
-                return fail("release");
-            }
-            if (st_clock(&now) < 0 || st_send_message(fd, &report, now + 2000) < 0)
-            {
-                return fail("report");
+                return fail("enable");
             }
         }
         else if (event.kind == SP_DISABLE)
@@ -286,11 +266,16 @@ int main(int argc, char** argv)
                 record("ignoring_disable", "grant", event.grant, 0);
                 continue;
             }
-            if (disable(fd, seat, holding, event.grant))
+            if (holding && release(fd, seat, grant) < 0)
             {
-                return 1;
+                return fail("release");
             }
             holding = 0;
+            record("released", "grant", event.grant, 0);
+            if (say(fd, SP_DISABLED, event.grant, 0, 0) < 0)
+            {
+                return fail("report");
+            }
         }
         else
         {

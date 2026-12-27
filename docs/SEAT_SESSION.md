@@ -115,8 +115,8 @@ for its mapped, running desktop only. STATE still names the login session.
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge). It reports ACQUIRED only
 after PRESENT succeeds. On failure it releases the lease before reporting
-ACQUIRE-FAILED. RELEASE returning EACCES instead reports REVOKED. Other
-release errors force exit. Option `--ignore-disable` makes it the
+ACQUIRE-FAILED. While it holds the lease it also waits for the display's
+revocation event. Option `--ignore-disable` makes it the
 misbehaving client the forced revocation is tested with.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
@@ -302,7 +302,8 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 | Compositor | Disconnected / opening | Client retries every 500 ms. seatd answers `OPEN` or closes. PID1 allows 30 s without startup progress. |
 | Compositor | Waiting / suspended | seatd enables or retires the grant. Client renews startup every 5 s. |
 | Compositor | Enabled / presented | Client reports failure or first frame by grant expiry, retries lost vblank after 1 s. Disable, chord or EOF suspends it. |
-| Compositor | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
+| Native client | Enabled / presented | Client reports failure or its first frame, and `REVOKED` as soon as the chord's event arrives. |
+| Compositor, native client | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
 | sessiond | Control lost / pending | Retry every 250 ms. Keep the current operation deadline or allow 30 s for `STATUS` from a known compositor before killing it. |
 | sessiond | IDLE / REQUESTED | Login triggers `START`. Compositor replies within 30 s or sessiond cancels the request or kills the compositor. |
 | sessiond | STARTING / EARLY_MAP | Desktop writes `R` within 30 s or sessiond cancels, even if already mapped. |
@@ -332,9 +333,13 @@ root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
 A failed grant cannot be retried until a fresh ENABLE.
 On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
-it. If RELEASE of an acquired lease returns EACCES, the chord beat the
-display event. Both clients send `REVOKED grant=G` before `DISABLED`.
+it. A client ends every lease in one place, whatever made it stop: DISABLE, a
+failed presentation, the display's revocation event or a lost connection.
+There RELEASE returning EACCES means the rescue chord was first, and the client
+sends `REVOKED grant=G` before anything else about that grant.
 Any other release error forces exit without an acknowledgement.
+The kernel keeps the display's revocation event until it is read, even across
+the next ACQUIRE, so a client reads it away before it acquires.
 Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. The graphical image has one seat client,

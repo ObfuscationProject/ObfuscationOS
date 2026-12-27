@@ -29,7 +29,7 @@ class SessionLoopTests(unittest.TestCase):
             binary = Path(directory) / 'seatclient'
             sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
             subprocess.run(['cc', '-std=c11', '-D_GNU_SOURCE', '-Wall', '-Wextra', '-Werror',
-                            '-ffunction-sections', '-Wl,--gc-sections,--wrap=ioctl', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
+                            '-ffunction-sections', '-Wl,--gc-sections,--wrap=ioctl,--wrap=read', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
                             'tests/seatclient_tests.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], check=True)
 
@@ -75,8 +75,6 @@ class SessionLoopTests(unittest.TestCase):
                     if case.startswith('enroll-'):
                         self.assertNotIn(b'event=created', result.stdout)
 
-    # The model finds what the next commits repair.
-    @unittest.expectedFailure
     def test_model(self):
         with tempfile.TemporaryDirectory() as directory:
             result = subprocess.run([self.build_loop(directory), 'model'], stdout=subprocess.PIPE, timeout=120)
