@@ -85,7 +85,10 @@ and connects to `seatd`. The control socket can serve sessiond while the seat
 is pending. The compositor announces readiness and writes `R` to
 `OK_SERVICE_READY_FD` only after a nonzero lease generation and its first
 completed presentation. The first frame may be the background.
-A lost first vblank forces full damage for a replacement presentation.
+Every lease, change of shown session and LOCK starts a new picture. A
+pending watchdog gets a fresh second. Only a frame composed afterwards
+can confirm the picture. Every missed vblank forces a full repaint, even
+when the lock background has no frame callbacks.
 While registered without a grant it sends `W` every five seconds to extend
 startup without declaring readiness. Tests that type into the greeter
 must also wait for its focus. Options:
@@ -108,9 +111,11 @@ typed into the greeter never is).
   not for a lost vblank); without the lease it answers at once. Losing the
   connection drops replies and events and nothing else.
 - `seat_client.c`: OKSEAT1. The lease is taken on `ENABLE` and given back
-  inside `DISABLE`'s handler; sessions and sockets stay meanwhile. The nodes
-  leave the event loop with the lease (they poll as errors without it). A
-  lost `seatd` releases the lease, and the client reconnects every 500 ms.
+  inside `DISABLE`'s handler. The first completed frame confirms the grant.
+  A failed acquisition waits for a new grant. Sessions and sockets stay
+  meanwhile. A failed release forces exit without acknowledging `DISABLED`.
+  The nodes leave the event loop with the lease (they poll as errors without
+  it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.
   Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,
   reports `ACQUIRE-FAILED errno=13` and does not take the lease back;
   `seatctl revoke` and then `seatctl switch ID` give it the seat again.

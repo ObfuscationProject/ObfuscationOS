@@ -413,7 +413,7 @@ void comp_session_update_shown(struct comp_server* server)
     comp_seat_release_pointer(server);
     server->shown = next;
     server->last_input_ms = comp_now_ms();
-    comp_damage_all(server);
+    comp_new_picture(server);
     comp_log("OK_COMPOSITOR shown=%s id=%u\n", next ? kind_name(next) : "none", next ? next->id : 0);
     comp_focus_update(server);
     comp_seat_pointer_update(server, comp_now_ms());

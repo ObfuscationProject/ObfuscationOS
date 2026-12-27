@@ -359,7 +359,7 @@ struct comp_server
     int cursor_changed;
     int repaint_needed;
     int present_pending;
-    uint32_t frame_serial;
+    uint32_t frame_serial, picture_frame;
     uint32_t presents;
     struct wl_list presenting; /* callbacks of the frame in flight */
     struct wl_event_source* present_watchdog;
@@ -449,6 +449,7 @@ void comp_seat_suspend(struct comp_server* server);
 int comp_seat_client_init(struct comp_server* server);
 void comp_seat_client_fini(struct comp_server* server);
 /* The kernel revoked the lease (the rescue chord). */
+void comp_seat_client_presented(struct comp_server* server);
 void comp_seat_client_revoked(struct comp_server* server);
 
 /* output.c */
@@ -479,6 +480,7 @@ void comp_surface_reposition(struct comp_surface* surface);
 void comp_surface_map_children(struct comp_surface* surface);
 /* Damage helpers, in output coordinates: a rectangle; the whole output; a
  * surface and its subsurfaces (nothing while it is not visible). */
+void comp_new_picture(struct comp_server* server);
 void comp_damage_all(struct comp_server* server);
 void comp_damage_rect(struct comp_server* server, int x, int y, int width, int height);
 void comp_surface_damage_tree(struct comp_surface* surface);

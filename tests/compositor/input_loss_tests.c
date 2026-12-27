@@ -3,9 +3,33 @@
 #include "../../apps/compositor/main.c"
 #undef main
 #include "../../apps/compositor/output.c"
-#include "../../apps/compositor/seat_client.c"
+
+#include <sys/socket.h>
 
 #include <assert.h>
+
+static unsigned confirmations;
+
+static ssize_t report_grant(int fd, const void* bytes, size_t size, int flags)
+{
+    (void)flags;
+    struct sp_message report;
+    assert(fd == 1 && !sp_parse(bytes, size, &report));
+    assert(report.kind == SP_ACQUIRED && report.grant == 5 && report.generation == 1);
+    ++confirmations;
+    return (ssize_t)size;
+}
+
+static void failed_release(struct comp_server* server)
+{
+    server->quit = 1;
+}
+
+#define backend_release failed_release
+#define send report_grant
+#include "../../apps/compositor/seat_client.c"
+#undef send
+#undef backend_release
 
 static unsigned forwarded;
 
@@ -95,6 +119,22 @@ int main(int argc, char** argv)
     server.present_pending = 1;
     present_watchdog(&server);
     assert(!server.lease_presented && !server.present_pending && pixman_region32_not_empty(&server.damage));
+    /* Lose an undamaged lock background after a successful lease frame. */
+    server.lease_presented = 1;
+    server.present_pending = 1;
+    pixman_region32_clear(&server.damage);
+    present_watchdog(&server);
+    assert(!server.present_pending && pixman_region32_not_empty(&server.damage));
+    server.present_watchdog = wl_event_loop_add_timer(server.loop, present_watchdog, &server);
+    wl_list_init(&server.presenting);
+    server.frame_serial = 9;
+    server.present_pending = 1;
+    comp_new_picture(&server);
+    comp_frame_presented(&server, 9, 0);
+    assert(!server.lease_presented);
+    ++server.frame_serial;
+    comp_frame_presented(&server, 10, 0);
+    assert(server.lease_presented);
     int fds[2];
     assert(!pipe(fds));
     seat.fd = 1;
@@ -104,6 +144,18 @@ int main(int argc, char** argv)
     waiting_for_grant(&server);
     char byte;
     assert(read(fds[0], &byte, 1) == 1 && byte == 'W');
+    comp_seat_suspend(&server);
+    handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 5});
+    assert(!confirmations);
+    comp_frame_presented(&server, ++server.frame_serial, 0);
+    comp_frame_presented(&server, ++server.frame_serial, 0);
+    assert(confirmations == 1);
+    /* A failed release requires exit. No DISABLED may reach the broker. */
+    handle(&server, &(struct sp_message){.kind = SP_DISABLE, .grant = 5});
+    assert(server.quit && !server.lease_held);
+    server.quit = 0;
+    server.lease_presented = 1;
+    wl_event_source_remove(server.present_watchdog);
     wl_event_source_remove(seat.waiting);
     close(fds[0]);
     close(fds[1]);

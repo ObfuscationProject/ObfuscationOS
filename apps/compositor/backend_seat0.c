@@ -333,6 +333,11 @@ void backend_release(struct comp_server* server)
         return;
     }
     const int released = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) == 0;
+    if (!released)
+    {
+        /* Only exit can now confirm that the lease is gone. */
+        server->quit = 1;
+    }
     comp_log("OK_COMPOSITOR release=%s presents=%u\n", released ? "pass" : "fail", server->presents);
 }
 

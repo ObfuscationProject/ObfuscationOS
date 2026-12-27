@@ -472,7 +472,10 @@ void comp_repaint(struct comp_server* server)
 
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)
 {
-    server->lease_presented = 1;
+    if ((int32_t)(server->frame_serial - server->picture_frame) >= 0)
+    {
+        server->lease_presented = 1;
+    }
     ++server->presents;
     if (server->frame_serial <= 400 || server->frame_serial % 600 == 0)
     {
@@ -500,6 +503,7 @@ void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_
     }
     server->present_pending = 0;
     wl_event_source_timer_update(server->present_watchdog, 0);
+    comp_seat_client_presented(server);
     comp_control_presented(server, server->frame_serial);
 }
 
