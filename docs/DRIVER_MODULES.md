@@ -135,10 +135,13 @@ this is a runtime device boundary.
 1. The kernel mounts the boot archive as the root.
 2. `ok_boot_filesystem` first calls `os::boot::preload_driver_modules()`: each
    module is loaded from `/lib/modules/<name>.okmod` and reported as
-   `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. A module whose
-   init reports a missing device (`not_found`, `unsupported`) is unloaded by the
-   kernel and reported `absent`. Other failures of the three required driver
-   probes stop boot. Display, input, USB and sound failures are diagnostic. Preload then
+   `OK_DRIVER_MODULE name=<name> state=loaded|absent|failed`. Only live
+   modules satisfy a repeated load. Sound reports `absent` only for a
+   discovery miss (`no_device`), logged as `discovery=absent`. A missing
+   sound module, incompatible device or defunct owner reports `failed`.
+   Other drivers treat `not_found` and `unsupported` as absence. Other
+   failures of the three required driver probes stop boot. Display, input,
+   USB and sound failures are diagnostic. Preload then
    waits (bounded) until every online CPU has synchronized with the new module
    code (`arch::published_code_pending()`; on x86_64, aarch64 and rv64 the
    kernel's publication IPI makes the other CPUs synchronize) and reports
@@ -218,8 +221,9 @@ and exhaustion refer to device-published completions. A delayed last entry
 can allow refill or DRAIN. The interface cannot infer speaker position or
 physical continuity. A late refill sees EPIPE before publication. If all old
 heads complete across publication the driver reports a missed refill. A
-new head returned ahead of an old one does not establish exhaustion. Without a bound line or with virtio_polling enabled, the
-kernel polls on each pass.
+new head returned ahead of an old one does not establish exhaustion.
+Without a bound line or with `virtio_polling` enabled, the kernel polls
+on each pass.
 Control and reset waits have a five-second deadline. They also stop on
 a backwards clock or after 2²⁰ consecutive unchanged clock samples. A bound device
 requests a progress check within 30 ms while TX is outstanding. Each head

@@ -10,7 +10,8 @@ namespace
 {
 std::string output;
 ok::Status load_status, attach;
-unsigned attached, started;
+unsigned attached, started, loads;
+ok::NativeModuleState resident{};
 } // namespace
 
 extern "C" void ok_platform_console_write_char(char c)
@@ -29,12 +30,19 @@ NativeModuleLoader& native_module_loader()
 Result<NativeModuleInfo> NativeModuleLoader::info(std::string_view name) const
 {
     assert(name == "virtio-snd");
-    return Status::not_found("unloaded");
+    if (resident == NativeModuleState::empty)
+    {
+        return Status::not_found("unloaded");
+    }
+    NativeModuleInfo info{};
+    info.state = resident;
+    return info;
 }
 
 Result<NativeModuleContext> NativeModuleLoader::load_file(std::string_view path)
 {
     assert(path == "/lib/modules/virtio-snd.okmod");
+    ++loads;
     if (!load_status)
     {
         return load_status;
@@ -59,6 +67,17 @@ Status audio::start_service()
 
 int main()
 {
+    using State = ok::NativeModuleState;
+    for (auto state : {State::defunct, State::initializing, State::exiting})
+    {
+        resident = state;
+        output.clear();
+        os::boot::attach_playback();
+        assert(!loads && !attached && output == "OK_DRIVER_MODULE name=virtio-snd state=failed\n");
+    }
+    resident = State::live;
+    assert(os::boot::load_driver_module("virtio-snd") && !loads);
+    resident = State::empty;
     for (auto error : {ok::Status::not_found("device"), ok::Status::unsupported("format"), ok::Status::io_error()})
     {
         output.clear();

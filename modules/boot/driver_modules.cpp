@@ -105,9 +105,10 @@ ok::Status cycle_entropy_module()
 ok::Status load_driver_module(std::string_view module)
 {
     auto& loader = ok::native_module_loader();
-    if (loader.info(module))
+    if (auto info = loader.info(module); info)
     {
-        return ok::Status::success();
+        // A failed reset can leave a defunct DMA owner in the inventory.
+        return info.value().state == ok::NativeModuleState::live ? ok::Status{} : ok::Status::busy();
     }
     ok::FixedString<96> path;
     if (auto status = path.assign(drivers::module_directory); !status)
