@@ -369,8 +369,10 @@ the previous size. The countdown and the result come from the lease
 holder through `ok_display_v1` on Wayland or the [native display
 socket](WINDOW_COMPOSITOR.md#settings) with `OK_DESKTOP`.
 The page stays visible with disabled controls on an older compositor.
-If a shell layer cannot allocate its new buffers, it waits for the next
-configure. This keeps the desktop session alive through rollback.
+If a layer cannot allocate buffers before its first frame, the shell exits
+with an error so the session service can restart the greeter or return to
+login. After a frame has been shown, the layer retries once a second.
+A new configure replaces the pending size immediately, including on rollback.
 
 ## Notes for the compositor
 
