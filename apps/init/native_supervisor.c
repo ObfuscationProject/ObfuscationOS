@@ -1005,7 +1005,7 @@ static int ns_manifest_fallback(struct service_manifest* manifest)
     return sm_parse(manifest, ns_fallback, sizeof(ns_fallback) - 1);
 }
 
-int native_supervisor_run(void)
+int native_supervisor_run(int console_only)
 {
     if (getpid() != 1)
     {
@@ -1016,7 +1016,7 @@ int native_supervisor_run(void)
     nc_reset(&runtime.control);
 #endif
     struct service_manifest manifest;
-    int loaded = ns_manifest_load(&manifest);
+    int loaded = console_only ? NS_CONFIG_MISSING : ns_manifest_load(&manifest);
     if (loaded < 0)
     {
         ns_hold(&runtime, errno);

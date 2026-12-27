@@ -173,6 +173,11 @@ HTTP offers no privacy or availability guarantee. Use only public packages.
 oksh runs a bare command name from `/bin`, else from `/usr/pkg/bin`, so an
 installed package's commands run by name (`greet`).
 
+On the product login image, native PID 1 waits for `pkg recover` before
+starting normal services. Failure selects the authenticated getty fallback.
+Repair the state from the console, then reboot. The maintenance fixture
+keeps explicit recovery for the fault tests.
+
 All managers take a nonblocking flock on the root directory before reading
 state, including bootstrap and recovery. Readers share it and refuse pending
 transactions. Writers hold it exclusively through final sync. Retry a busy

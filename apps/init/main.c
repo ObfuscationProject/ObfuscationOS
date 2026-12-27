@@ -1,6 +1,7 @@
 #include "native_supervisor.h"
 
 #include <errno.h>
+#include <fcntl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -19,6 +20,9 @@ static void marker(const char* record)
     }
 }
 
+#endif
+
+#if defined(OK_USERLAND_SELFTEST) || defined(OK_NATIVE_CONSOLE_LOGIN)
 static int launch(const char* path, char* const argv[])
 {
     pid_t pid = fork();
@@ -90,5 +94,27 @@ int main(void)
 #else
     puts("ObfuscationOS");
 #endif
-    return native_supervisor_run();
+    int console_only = 0;
+#ifdef OK_NATIVE_CONSOLE_LOGIN
+    /* Keep package recovery ahead of getty and the desktop. */
+    if (getpid() == 1)
+    {
+        int fd = open("/bin/pkg", O_RDONLY | O_CLOEXEC);
+        if (fd >= 0)
+        {
+            close(fd);
+            char* recover[] = {"pkg", "recover", NULL};
+            console_only = launch("/bin/pkg", recover) != 0;
+        }
+        else if (errno != ENOENT)
+        {
+            console_only = 1;
+        }
+        if (console_only)
+        {
+            puts("Package recovery failed. Starting console login only.");
+        }
+    }
+#endif
+    return native_supervisor_run(console_only);
 }
