@@ -635,7 +635,7 @@ static unsigned pages(unsigned width, unsigned height)
     return data + (data + 511) / 512;
 }
 
-/* At 64 MiB the PID has 2048 pages. Leave one replacement for the largest window. */
+/* Reserve one replacement for the largest window across all peers. */
 int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, gui_rect size)
 {
     unsigned total = pages(size.width, size.height), largest = total;
@@ -663,7 +663,8 @@ int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, 
             }
         }
     }
-    return total + largest <= 2048;
+    unsigned budget = bridge->max_pixels ? 2 * pages(bridge->max_pixels, 1) : 2048;
+    return total + largest <= budget;
 }
 
 static int reclaim(struct bridge* bridge)
@@ -727,6 +728,7 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
                 box.height = root->xdg->positioner.height;
             }
         }
+        gui_native_fit(&box.width, &box.height, peer->bridge->max_pixels);
         if ((box.width != picture->native.width || box.height != picture->native.height)
             && !bridge_picture_room(peer->bridge, picture, box))
         {
@@ -776,6 +778,17 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
                 gui_native_retry(&picture->native, gui_native_slot(&picture->native), now);
                 result = 0;
             }
+        }
+        if (result < 0 && errno == EOVERFLOW && box.width * box.height > 1)
+        {
+            peer->bridge->max_pixels = gui_native_overflow(peer->fd, box.width * box.height);
+            gui_native_fit(&box.width, &box.height, peer->bridge->max_pixels);
+            if (root->xdg->toplevel)
+            {
+                comp_xdg_request_size(root, box.width, box.height, 0);
+            }
+            timeout = 0;
+            continue;
         }
         if (result < 0 && root->xdg->popup && (errno == ENXIO || errno == EINVAL))
         {
@@ -857,7 +870,9 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                     xdg->popup_x = x;
                     xdg->popup_y = y;
                 }
-                comp_xdg_request_size(root, event->values[0], event->values[1], 0);
+                int width = event->values[0], height = event->values[1];
+                gui_native_fit(&width, &height, peer->bridge->max_pixels);
+                comp_xdg_request_size(root, width, height, 0);
                 break;
             case OK_WINDOW_EVENT_CLOSE:
                 comp_xdg_close(root);

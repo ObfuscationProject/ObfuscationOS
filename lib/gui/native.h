@@ -20,6 +20,57 @@ typedef struct ok_window_event_v2 gui_native_wire;
 typedef struct ok_window_event gui_native_wire;
 #endif
 
+static inline uint32_t gui_native_budget(int fd)
+{
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+    struct ok_window_budget b = {.size = sizeof(b)};
+    int status;
+    do
+    {
+        status = ioctl(fd, OK_WINDOW_IOC_GET_BUDGET, &b);
+    } while (status < 0 && errno == EINTR);
+    if (!status && b.max_pixels)
+    {
+        return b.max_pixels;
+    }
+#else
+    (void)fd;
+#endif
+    return 0;
+}
+
+/* Fit the same aspect ratio without floating point or a zero edge. */
+static inline void gui_native_fit(int* width, int* height, uint32_t limit)
+{
+    if (!limit || (uint32_t)*width * *height <= limit)
+    {
+        return;
+    }
+    int low = 0, high = 16384;
+    while (low + 1 < high)
+    {
+        int scale = (low + high) / 2;
+        int w = (*width * scale + 16383) / 16384;
+        int h = (*height * scale + 16383) / 16384;
+        if ((uint32_t)w * h <= limit)
+        {
+            low = scale;
+        }
+        else
+        {
+            high = scale;
+        }
+    }
+    *width = (*width * low + 16383) / 16384;
+    *height = (*height * low + 16383) / 16384;
+}
+
+static inline uint32_t gui_native_overflow(int fd, uint32_t pixels)
+{
+    uint32_t limit = gui_native_budget(fd);
+    return limit && limit < pixels ? limit : pixels / 2;
+}
+
 static inline struct ok_window_event gui_native_decode(const gui_native_wire* wire)
 {
     struct ok_window_event event;

@@ -73,7 +73,7 @@ static struct
     unsigned presses, repeats, releases, clicks, ups, motion, wheel, focus_changes;
     unsigned copies, gets, pastes, cancels, restores, failures;
     int backoff;
-    unsigned edits;
+    unsigned edits, queries;
     int focused, locked, retitled, minimized, inside_key;
     char text[32];
     const char* type;
@@ -222,6 +222,15 @@ static int request(unsigned long command, void* argument)
 {
     switch (command)
     {
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+        case OK_WINDOW_IOC_GET_BUDGET:
+        {
+            struct ok_window_budget* b = argument;
+            CHECK(model.test != DIRECT_INPUT && b->size == sizeof(*b));
+            b->max_pixels = model.queries++ ? 400000 : 700000;
+            return 0;
+        }
+#endif
         case OK_WINDOW_IOC_CONNECT:
         {
             struct ok_window_connect* r = argument;
@@ -311,8 +320,22 @@ static int request(unsigned long command, void* argument)
                 ++model.failures;
                 return fail(ENOSPC);
             }
-            if (model.test == PRESSURE && r->width == 1024 && r->height == 768)
+            if (model.test == PRESSURE && r->width != 80)
             {
+                if (TI_ENABLED)
+                {
+                    unsigned pixels = r->width * r->height;
+                    if (model.queries == 1)
+                    {
+                        CHECK(pixels <= 700000 && pixels > 600000);
+                        return fail(EOVERFLOW);
+                    }
+                    CHECK(model.queries == 2 && pixels <= 400000 && pixels > 300000);
+                }
+                else
+                {
+                    CHECK(r->width == 1024 && r->height == 768);
+                }
                 CHECK(model.allocated == 1 && picture(71)->busy && picture(71)->digest == digest(picture(71)));
                 return fail(++model.failures % 2 ? ENOSPC : ENOMEM);
             }
@@ -1063,6 +1086,18 @@ int main(void)
                 CHECK(child.popup_x == (extended ? 603 : 7) && child.popup_y == (extended ? -4 : 9));
                 CHECK(child.client.serial == 21 && child.client.width == 27 && child.state == 0 && !model.restores);
                 model.window->popups = NULL;
+                if (extended)
+                {
+                    int width = 4096, height = 240;
+                    gui_window fixed = {.max_pixels = 700000, .minimum_width = 400, .minimum_height = 240};
+                    native_fit(&fixed, &width, &height);
+                    CHECK(height == 240 && width == 700000 / 240);
+                    fixed.shell = &fixed;
+                    width = 1024;
+                    height = 768;
+                    native_fit(&fixed, &width, &height);
+                    CHECK(width * height <= 525000 && width * height > 500000);
+                }
             }
             if (test == SESSION)
             {

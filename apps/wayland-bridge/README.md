@@ -110,8 +110,10 @@ snapshot. Images, cached deltas and clipboard transfers share an 8 MiB
 per-client and 12 MiB process budget. Reserve before allocation and
 refund on destruction. Under native buffer pressure the bridge retires
 idle slots across peers before retrying. Busy pictures stay mapped.
-Native picture admission allows 2048 pages across peers including table
-pages and headroom to replace the largest picture. A popup that cannot
+Native picture admission uses the v2 GET_BUDGET ceiling for two pictures,
+or 2048 pages on ABI 102. It accounts for table pages across peers and
+leaves room to replace the largest picture. Permanent overflow shrinks
+the drawable extent and requests a new toplevel size. A popup that cannot
 fit is dismissed. An oversized first toplevel is a resource failure.
 An existing toplevel keeps its picture and receives its old size again.
 Aligned four-byte ARGB and XRGB pixels, scale one and normal transform

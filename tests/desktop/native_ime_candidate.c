@@ -25,6 +25,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(args, op);
     switch (op)
     {
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+        case OK_WINDOW_IOC_GET_BUDGET:
+        {
+            struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
+            assert(b->size == sizeof(*b));
+            b->max_pixels = 65536;
+            break;
+        }
+#endif
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* c = va_arg(args, struct ok_window_create*);
@@ -168,6 +177,10 @@ int main(void)
     pressure = ENOSPC;
     ti_popup_draw(p, service.windows);
     assert(p->delay == 32 && p->redraw);
+    pressure = EOVERFLOW;
+    p->retry = 1;
+    ti_popup_draw(p, service.windows);
+    assert(p->redraw && p->width * p->height <= wide * high / 2 && !p->rows && p->hit_rows == 1);
     send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide = 50, high = 33, 0, 0);
     ti_popup_draw(p, service.windows);
     assert(presented == 2 && !returned);

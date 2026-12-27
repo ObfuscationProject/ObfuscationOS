@@ -287,6 +287,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     struct client* c = &seat->app[self];
     switch (op)
     {
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+        case OK_WINDOW_IOC_GET_BUDGET:
+        {
+            struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
+            assert(b->size == sizeof(*b));
+            b->max_pixels = 800000;
+            break;
+        }
+#endif
         case OK_WINDOW_IOC_CONNECT:
         {
             struct ok_window_connect* r = va_arg(args, struct ok_window_connect*);

@@ -91,6 +91,15 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             set->item = ++item_id;
             break;
         }
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+        case OK_WINDOW_IOC_GET_BUDGET:
+        {
+            struct ok_window_budget* b = va_arg(ap, struct ok_window_budget*);
+            assert(b->size == sizeof(*b));
+            b->max_pixels = 1022 * 1024;
+            break;
+        }
+#endif
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* c = va_arg(ap, struct ok_window_create*);
@@ -1199,6 +1208,12 @@ static void admission(void)
     picture_damage(picture, (gui_rect){0, 0, 1, 1});
     bridge_dispatch(&bridge, 0);
     event(OK_WINDOW_EVENT_BUFFER_RELEASED, picture->native.window, 0, old, 0, 0, 0);
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+    assert(bridge.max_pixels == 1022 * 1024);
+    bridge.max_pixels = 400000;
+    assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
+    bridge.max_pixels = 1022 * 1024;
+#endif
     assert(bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 1024}));
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 990}));

@@ -32,6 +32,42 @@ static int protocol_error(void)
     return -1;
 }
 
+void native_fit(gui_window* window, int* width, int* height)
+{
+    gui_window* root = window->parent ? window->parent : window;
+    uint32_t limit = root->max_pixels;
+    if (!limit)
+    {
+        return;
+    }
+    /* Leave a quarter for the shell's panel and overlays. */
+    if (root->shell)
+    {
+        limit -= limit / 4;
+    }
+    gui_native_fit(width, height, limit);
+    if ((uint32_t)window->minimum_width * window->minimum_height > limit)
+    {
+        return;
+    }
+    if (*width < window->minimum_width)
+    {
+        *width = window->minimum_width;
+        if ((uint32_t)*width * *height > limit)
+        {
+            *height = limit / *width;
+        }
+    }
+    if (*height < window->minimum_height)
+    {
+        *height = window->minimum_height;
+        if ((uint32_t)*width * *height > limit)
+        {
+            *width = limit / *height;
+        }
+    }
+}
+
 static int configure(gui_window* window, const struct ok_window_event* event)
 {
     int width = event->values[0], height = event->values[1];
@@ -39,8 +75,13 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     {
         return protocol_error();
     }
-    /* Two 3 MiB pictures leave room for tables and menus at 64 MiB. */
-    if ((!window->parent || window->parent->shell) && width * height > 1024 * 768)
+    gui_window* root = window->parent ? window->parent : window;
+    if (root->max_pixels)
+    {
+        native_fit(window, &width, &height);
+    }
+    /* Leave room for tables and menus on the old 64 MiB profile. */
+    else if ((!window->parent || window->parent->shell) && width * height > 1024 * 768)
     {
         width = width > 1024 ? 1024 : width;
         height = height > 768 ? 768 : height;
@@ -370,6 +411,10 @@ gui_window* native_connect(uint32_t role)
         errno = saved;
         return NULL;
     }
+    if (!window->basic_events)
+    {
+        window->max_pixels = gui_native_budget(window->fd);
+    }
     struct sigaction action;
     if (!sigaction(SIGPIPE, NULL, &action) && action.sa_handler == SIG_DFL)
     {
@@ -460,6 +505,7 @@ gui_window* gui_window_open(
     {
         return NULL;
     }
+    gui_native_fit(&width, &height, window->max_pixels);
     window->handlers = *handlers;
     window->user = user;
     gui_repeat_configure(&window->repeat, 25, 400);

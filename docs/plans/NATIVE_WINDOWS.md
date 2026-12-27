@@ -80,6 +80,13 @@ desktop is the only one with a lock layer.
 | input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, update, end, check), `RETURN_KEY` |
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
+On v2 the toolkit, engine and bridge query GET_BUDGET. Fit drawable
+extents to max_pixels, the ceiling for equal replacement pictures.
+EOVERFLOW requires a smaller extent and full repaint. ENOSPC and ENOMEM
+can clear after buffer release. The bridge accounts for the other
+surfaces of the same process before accepting a resize. The snapshot
+reserves no memory. V1 keeps the conservative 64 MiB fallback.
+
 A program creates a `toplevel` or a `popup` bound to its parent and
 draws its own controls. With v2 a popup waits for resolved parent-relative
 coordinates before drawing or repositioning again. Only toplevels interpret

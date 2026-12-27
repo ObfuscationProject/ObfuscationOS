@@ -5,6 +5,7 @@
 
 struct bridge
 {
+    uint32_t max_pixels;
     struct comp_server globals;
     struct wl_list peers;
     size_t bytes;

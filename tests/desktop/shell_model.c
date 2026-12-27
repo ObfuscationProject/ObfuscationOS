@@ -63,6 +63,11 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             assert(connect->role == OK_WINDOW_ROLE_SHELL && connect->version == 2);
         }
         break;
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+        case OK_WINDOW_IOC_GET_BUDGET:
+            va_arg(ap, struct ok_window_budget*)->max_pixels = 1022 * 1024;
+            break;
+#endif
         case OK_WINDOW_IOC_GET_OUTPUT:
         {
             struct ok_window_output* o = va_arg(ap, struct ok_window_output*);

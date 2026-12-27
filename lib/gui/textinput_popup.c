@@ -3,6 +3,7 @@
 
 #if TI_ENABLED && !defined(OK_IME_HEADLESS)
 #include <ok/uapi/input.h>
+#include "native.h"
 
 #include <errno.h>
 #include <sys/ioctl.h>
@@ -133,7 +134,20 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
     };
     if (ioctl(windows, OK_WINDOW_IOC_CREATE_BUFFER, &b))
     {
-        retry(popup, errno);
+        if (errno == EOVERFLOW && b.width * b.height > 1)
+        {
+            gui_native_fit(&popup->width, &popup->height, gui_native_overflow(windows, b.width * b.height));
+            int rows = (popup->height - 2 * EDGE) / popup->step;
+            if (rows < popup->rows)
+            {
+                popup->rows = rows;
+            }
+            retry(popup, EAGAIN);
+        }
+        else
+        {
+            retry(popup, errno);
+        }
         return;
     }
     errno = EPROTO;
@@ -198,12 +212,18 @@ void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* r
             wide = size > 560 ? 560 : size;
         }
     }
+    int high = reply->rows * popup->step + 2 * EDGE;
+    gui_native_fit(&wide, &high, gui_native_budget(windows));
+    if (wide <= 2 * EDGE || high < popup->step + 2 * EDGE)
+    {
+        return;
+    }
     struct ok_window_create create = {
         .size = sizeof(create),
         .kind = OK_WINDOW_KIND_CANDIDATE,
         .field = reply->tag.field,
         .width = (uint32_t)wide,
-        .height = reply->rows * (uint32_t)popup->step + 2 * EDGE
+        .height = (uint32_t)high
     };
     if (!ioctl(windows, OK_WINDOW_IOC_CREATE_WINDOW, &create))
     {

@@ -34,9 +34,20 @@ static int allocate(gui_window* window, struct picture* picture)
         .height = window->client.height,
         .format = window->transparent ? OK_WINDOW_FORMAT_ARGB8888 : OK_WINDOW_FORMAT_XRGB8888
     };
-    if (native_request(window, OK_WINDOW_IOC_CREATE_BUFFER, &request) < 0)
+    while (native_request(window, OK_WINDOW_IOC_CREATE_BUFFER, &request) < 0)
     {
-        return -1;
+        gui_window* root = window->parent ? window->parent : window;
+        uint32_t pixels = request.width * request.height;
+        if (errno != EOVERFLOW || root->basic_events || pixels <= 1)
+        {
+            return -1;
+        }
+        root->max_pixels = gui_native_overflow(window->fd, pixels);
+        int width = request.width, height = request.height;
+        native_fit(window, &width, &height);
+        gui_native_configure(&window->client, width, height, window->client.serial);
+        request.width = width;
+        request.height = height;
     }
     picture->number = request.buffer;
     if (!request.buffer || request.pitch % 4 || request.pitch < request.width * 4

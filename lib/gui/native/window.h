@@ -19,6 +19,7 @@ struct picture
 struct gui_window
 {
     int fd, basic_events;
+    uint32_t max_pixels;
     gui_window *parent, *popups, *sibling, *menu;
     uint32_t dismissed, cursor;
     int popup_x, popup_y, positioning, stale, dismiss_pending;
@@ -57,6 +58,7 @@ struct gui_window
     void* user;
 };
 
+void native_fit(gui_window* window, int* width, int* height);
 gui_window* native_connect(uint32_t role);
 int native_read_events(gui_window* window);
 gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_handlers* handlers, void* user);

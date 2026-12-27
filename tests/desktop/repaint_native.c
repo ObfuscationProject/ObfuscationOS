@@ -296,6 +296,13 @@ static int request(unsigned long command, void* data)
         return 0;
     }
     assert(connected);
+#ifdef OK_WINDOW_IOC_GET_BUDGET
+    if (command == OK_WINDOW_IOC_GET_BUDGET)
+    {
+        ((struct ok_window_budget*)data)->max_pixels = 1022 * 1024;
+        return 0;
+    }
+#endif
 #ifdef OK_WINDOW_ROLE_SHELL
     if (command == OK_WINDOW_IOC_GET_OUTPUT)
     {

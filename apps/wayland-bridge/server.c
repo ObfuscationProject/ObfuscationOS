@@ -144,6 +144,7 @@ struct bridge_peer* bridge_add(struct bridge* bridge, int socket, int fd)
     struct comp_server* server = &peer->server;
     peer->bridge = bridge;
     peer->fd = fd;
+    bridge->max_pixels = gui_native_budget(fd);
     server->display = globals->display;
     server->loop = globals->loop;
     server->seat = globals->seat;

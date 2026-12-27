@@ -16,8 +16,9 @@ The client subscribes to output changes and waits for a nonzero extent
 before laying out the first form. Each surface waits for its own configure.
 
 The background anchors to all four edges. Background and lock pictures
-share the program size ceiling. Above 786,432 pixels the client draws
-a bounded area, so full output coverage needs a suitable manager mode.
+use three quarters of the v2 GET_BUDGET picture ceiling to leave
+space for the panel and overlays. ABI 102 uses 786,432 pixels.
+Full output coverage needs a suitable manager mode.
 The greeter still requires a separate isolated desktop. The top panel reserves 34 pixels after
 its first accepted picture. Updating the clock repaints only the panel.
 Menus and confirmations use exclusive overlays. Notices leave focus alone.
