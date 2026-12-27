@@ -7,6 +7,7 @@
 
 #define PAD 24
 #define FIELD 40
+#define REFRESH_SECONDS 10
 
 static const char* const mode_names[GR_MODES] = {"starting", "enroll", "login", "lock", "opening", "power"};
 static const char* const message_names[GR_MESSAGES] = {
@@ -63,7 +64,7 @@ static void check(gr_app* app, enum sc_request request)
 
 void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
 {
-    app->retry_users = 0;
+    app->loading = app->editing = app->retry_users = 0;
     app->enrollment_error = GR_NOTHING;
     app->session = session;
     snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
@@ -84,11 +85,15 @@ int gr_take(gr_app* app, gr_call* call)
     }
     memset(call, 0, sizeof(*call));
     call->request = (enum sc_request)app->wanted;
-    if (call->request == SC_USERS)
+    app->loading = call->request == SC_USERS;
+    if (app->loading)
     {
-        app->pending_users = 0;
-        app->retry_users = 0;
-        app->message = GR_NOTHING;
+        app->pending_users = app->retry_users = 0;
+        app->refresh_in = REFRESH_SECONDS;
+        if (app->mode == GR_STARTING)
+        {
+            app->message = GR_NOTHING;
+        }
     }
     if (call->request == SC_ENROLL_LOGIN)
     {
@@ -127,6 +132,11 @@ static void failed(gr_app* app, enum gr_message message)
     }
     if (app->running == SC_USERS)
     {
+        app->loading = 0;
+        if (app->mode != GR_STARTING)
+        {
+            return; /* Keep the last complete form until the next refresh. */
+        }
         app->retry_users = 1;
         app->message = GR_NO_SERVICE;
         app->mode = GR_STARTING;
@@ -146,6 +156,68 @@ void gr_sent(gr_app* app, int error)
     else if (app->running == SC_ENROLL_LOGIN || app->running == SC_AUTHENTICATE || app->running == SC_UNLOCK)
     {
         clear_secrets(app);
+    }
+}
+
+static int idle_form(const gr_app* app)
+{
+    return !app->busy && !app->confirm && !app->editing && !gr_filled(app) && app->wanted < 0;
+}
+
+static void refresh_users(gr_app* app)
+{
+    if (app->mode == GR_ENROLL || app->mode == GR_LOGIN || app->mode == GR_STARTING)
+    {
+        app->retry_users = 1;
+        if (!app->loading && idle_form(app))
+        {
+            ask(app, SC_USERS);
+        }
+    }
+}
+
+static void apply_users(gr_app* app)
+{
+    app->loading = 0;
+    if (app->pending_users < 0)
+    {
+        failed(app, GR_NO_SERVICE);
+        return;
+    }
+    if (app->mode != GR_STARTING)
+    {
+        if (!idle_form(app))
+        {
+            app->retry_users = 1;
+            return;
+        }
+        if (app->pending_users == app->user_count
+            && !memcmp(app->users, app->snapshot, (size_t)app->user_count * SC_NAME))
+        {
+            return;
+        }
+    }
+    int selected = 0;
+    for (int i = 0; i < app->pending_users; ++i)
+    {
+        if (app->user >= 0 && app->user < app->user_count && !strcmp(app->users[app->user], app->snapshot[i]))
+        {
+            selected = i;
+        }
+    }
+    app->user = selected;
+    app->user_count = app->pending_users;
+    memcpy(app->users, app->snapshot, (size_t)app->user_count * SC_NAME);
+    enum gr_message message = app->enrollment_error;
+    if (app->user_count)
+    {
+        /* A timed-out enrollment can commit after an empty snapshot. */
+        app->enrollment_error = GR_NOTHING;
+        enter(app, GR_LOGIN, message ? GR_ACCOUNT_EXISTS : GR_NOTHING);
+    }
+    else
+    {
+        enter(app, GR_ENROLL, message);
     }
 }
 
@@ -173,28 +245,11 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
             if (reply->kind == SC_USER && app->pending_users >= 0 && app->pending_users < GR_MAX_USERS
                 && (reply->uid == 0) == (app->pending_users == 0))
             {
-                memcpy(app->users[app->pending_users++], reply->text, SC_NAME);
+                memcpy(app->snapshot[app->pending_users++], reply->text, SC_NAME);
             }
             else if (reply->kind == SC_END)
             {
-                if (app->pending_users < 0)
-                {
-                    failed(app, GR_NO_SERVICE);
-                    break;
-                }
-                app->user_count = app->pending_users;
-                if (app->user >= app->user_count)
-                {
-                    app->user = 0;
-                }
-                /* Only a complete empty list authorizes the enrollment form. */
-                enum gr_message message = app->enrollment_error;
-                app->enrollment_error = GR_NOTHING;
-                enter(
-                    app,
-                    app->user_count ? GR_LOGIN : GR_ENROLL,
-                    app->user_count && message ? GR_ACCOUNT_EXISTS : message
-                );
+                apply_users(app);
             }
             else
             {
@@ -234,6 +289,15 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
 
 int gr_event(gr_app* app, const struct sc_reply* event)
 {
+    if (event->kind == SC_OK)
+    {
+        if (app->watched)
+        {
+            refresh_users(app);
+        }
+        app->watched = 1;
+        return 0;
+    }
     if (event->kind != SC_EVENT)
     {
         return 0;
@@ -243,11 +307,10 @@ int gr_event(gr_app* app, const struct sc_reply* event)
         app->wanted = -1;
         enter(app, GR_POWER, GR_NOTHING);
     }
-    else if (!strcmp(event->text, "created") && !app->busy && (app->mode == GR_ENROLL || app->mode == GR_STARTING))
+    else if (!strcmp(event->text, "created"))
     {
-        /* Console registration can overtake an empty snapshot. */
-        enter(app, GR_STARTING, GR_NOTHING);
-        ask(app, SC_USERS);
+        refresh_users(app);
+        return 0; /* Let a pending check or snapshot finish. */
     }
     else if (!strcmp(event->text, "locked"))
     {
@@ -286,9 +349,17 @@ int gr_tick(gr_app* app, const struct tm* now, int busy_seconds)
         app->elapsed = busy_seconds;
         changed = 1;
     }
-    if (app->mode == GR_STARTING && app->retry_users && app->wanted < 0 && !app->busy && !app->confirm)
+    if (app->editing)
     {
-        ask(app, SC_USERS);
+        --app->editing;
+    }
+    if (app->refresh_in)
+    {
+        --app->refresh_in;
+    }
+    if (app->retry_users || (!app->refresh_in && (app->mode == GR_ENROLL || app->mode == GR_LOGIN)))
+    {
+        refresh_users(app);
     }
     return changed;
 }
@@ -684,6 +755,7 @@ void gr_key(gr_app* app, const gui_key* key)
     }
     if (key->sym == GUI_KEY_ESCAPE)
     {
+        app->editing = 0;
         if (app->confirm)
         {
             power_no(NULL, 0, app);
@@ -695,6 +767,10 @@ void gr_key(gr_app* app, const gui_key* key)
             app->ui.dirty = 1;
         }
         return;
+    }
+    if (app->mode == GR_ENROLL && gui_focused(&app->ui) == app->name_entry)
+    {
+        app->editing = 3;
     }
     size_t before = app->secret.length + app->again.length;
     gui_ui_key(&app->ui, key);

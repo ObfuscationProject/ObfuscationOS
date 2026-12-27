@@ -52,9 +52,11 @@ greeter's own socket, with exclusive keyboard focus.
 The greeter waits for `END` before showing a form. An empty snapshot selects
 enrollment. Otherwise the list starts with the administrator. An interrupted
 reply is discarded and never enables enrollment. Escape can dismiss a
-discovery error without cancelling the next retry. A `created` event
-during discovery or idle enrollment requests a fresh snapshot, so console
-registration replaces the form. A pending graphical check keeps its own reply.
+discovery error without cancelling the next retry. Idle enrollment and login
+refresh every ten seconds, on `created` and when `WATCH` reconnects. This
+also covers a console registration or late enrollment with no event.
+A refresh uses a separate list until `END`, preserves the selected name
+and waits while someone is typing, confirming power or awaiting a reply.
 If the enrollment reply is lost or malformed, the greeter clears both
 passwords and asks for the accounts again before offering either form.
 An enrollment error survives discovery retries. An empty list restores the

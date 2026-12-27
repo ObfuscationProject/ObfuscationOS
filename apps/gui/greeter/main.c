@@ -217,7 +217,7 @@ static void ready(void* user, int fd, short revents)
         }
         if (g->call.fd >= 0 && g->call.request == SC_USERS)
         {
-            return; /* No usable form until END. */
+            return; /* Apply the snapshot only at END. */
         }
     }
     pump(g);

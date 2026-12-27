@@ -324,7 +324,23 @@ static void test_greeter(const gui_font_data* fonts)
     gr_tick(&app, &now, 0);
     CHECK(asks(&app, SC_USERS, &call));
 
+    /* A missed registration is repaired by an idle refresh. */
+    reply(&app, "END");
+    for (int i = 0; i < 10; ++i)
+    {
+        gr_tick(&app, &now, 0);
+    }
+    CHECK(asks(&app, SC_USERS, &call));
+    gr_tick(&app, &now, 0);
+    CHECK(!gr_take(&app, &call));
+    reply(&app, "USER uid=0 name=ada");
+    CHECK(app.mode == GR_ENROLL);
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN);
+
     /* The first account. */
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "END");
     CHECK(app.mode == GR_ENROLL && gui_focused(&app.ui) == app.name_entry);
     tap(&app, K_ENTER);
@@ -375,7 +391,9 @@ static void test_greeter(const gui_font_data* fonts)
     tap(&app, K_ENTER);
     type(&app, "pw");
     CHECK(gr_filled(&app) && app.again.length);
-    CHECK(gr_event(&app, &created) && app.mode == GR_STARTING && wiped(&app) && !app.again.length);
+    CHECK(!gr_event(&app, &created) && app.mode == GR_ENROLL && gr_filled(&app) && !gr_take(&app, &call));
+    tap(&app, K_ESC);
+    gr_tick(&app, &now, 0);
     CHECK(asks(&app, SC_USERS, &call));
     reply(&app, "USER uid=0 name=ada");
     reply(&app, "END");
@@ -425,6 +443,15 @@ static void test_greeter(const gui_font_data* fonts)
         reply(&app, "END");
         CHECK(app.mode == GR_ENROLL && wiped(&app) && !app.again.length);
         CHECK(app.message == (i == 1 ? GR_BUSY : GR_REFUSED));
+        /* The interrupted worker may commit after this empty snapshot. */
+        for (int tick = 0; tick < 10; ++tick)
+        {
+            gr_tick(&app, &now, 0);
+        }
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "USER uid=0 name=ann");
+        reply(&app, "END");
+        CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
     }
 
     /* The console can also win while the graphical request is in flight. */
@@ -459,6 +486,30 @@ static void test_greeter(const gui_font_data* fonts)
     gui_focus(&app.ui, app.user_list);
     tap(&app, K_DOWN);
     CHECK(app.user == 1 && wiped(&app)); /* another user, another password */
+    CHECK(!gr_event(&app, &created) && asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "USER uid=1000 name=alice");
+    CHECK(!strcmp(app.users[app.user], "bob"));
+    reply(&app, "USER uid=1001 name=bob");
+    reply(&app, "END");
+    CHECK(app.user == 2 && !strcmp(app.users[app.user], "bob"));
+
+    struct sc_reply watch = parsed("OKSESS1 OK");
+    gr_event(&app, &watch);
+    gr_event(&app, &watch);
+    CHECK(asks(&app, SC_USERS, &call));
+    type(&app, "x");
+    reply(&app, "USER uid=0 name=ada");
+    reply(&app, "END");
+    CHECK(app.secret.length == 1 && app.user_count == 3 && !strcmp(app.users[app.user], "bob"));
+    tap(&app, K_ESC);
+    gr_tick(&app, &now, 0);
+    CHECK(asks(&app, SC_USERS, &call));
+    reply(&app, "USER uid=0 name=ann");
+    reply(&app, "USER uid=1001 name=bob");
+    reply(&app, "END");
+    CHECK(app.user == 1 && app.user_count == 2);
+    gui_focus(&app.ui, app.user_list);
     tap(&app, K_ENTER);
     type(&app, "right");
     tap(&app, K_ENTER);
