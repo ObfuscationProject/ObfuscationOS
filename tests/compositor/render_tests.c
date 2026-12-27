@@ -5,10 +5,16 @@
 #include <assert.h>
 #include <stdio.h>
 
-static int pixels;
+static int pixels, failures;
+static pixman_image_t* reject;
 
 static pixman_bool_t counted_clip(pixman_image_t* image, const pixman_region32_t* clip)
 {
+    if (clip && image == reject && failures)
+    {
+        --failures;
+        return 0;
+    }
     if (clip)
     {
         int count;
@@ -191,6 +197,34 @@ int main(void)
         assert(hashes == (secret ? 0 : 3) && reports == (secret ? 0 : 2));
     }
     assert(presents == 2 && acknowledgements == 2);
+    comp_tracing = 0;
+    top.x = 2;
+    pixman_image_unref(top.image);
+    top.image = picture(6, 8, PIXMAN_x8r8g8b8, 0xffff0000);
+    damage(&server, 0, 0, 10, 8);
+    scene[0] = scene[9] = 0;
+    reject = server.scene;
+    failures = 1;
+    comp_repaint(&server);
+    assert(!failures && presents == 3 && frame[0] == 0xff0000ff && frame[2] == 0xffff0000 && frame[9] == 0xff0000ff);
+    comp_frame_presented(&server, 2, 0);
+    struct wl_list callback;
+    wl_list_insert(&base.frames, &callback);
+    damage(&server, 0, 0, 10, 8);
+    failures = 2;
+    comp_repaint(&server);
+    assert(!failures && server.retry_waiting && !server.present_pending && pixman_region32_not_empty(&server.damage));
+    assert(presents == 3 && acknowledgements == 3 && server.frame_serial == 3 && !wl_list_empty(&base.frames));
+    server.retry_waiting = 0;
+    reject = server.frame;
+    failures = 1;
+    comp_repaint(&server);
+    assert(server.retry_waiting && presents == 3 && pixman_region32_not_empty(&server.damage));
+    assert(!wl_list_empty(&base.frames) && acknowledgements == 3);
+    server.retry_waiting = 0;
+    wl_list_remove(&callback);
+    comp_repaint(&server);
+    assert(presents == 4 && !pixman_region32_not_empty(&server.damage));
     pixman_region32_fini(&server.damage);
     pixman_image_unref(server.default_cursor);
     pixman_image_unref(server.scene);

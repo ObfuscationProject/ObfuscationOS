@@ -119,7 +119,11 @@ background layer, its toplevels and popups bottom to top (hard shadow,
 server-side frame, subsurfaces below, itself, subsurfaces above), and the
 panel, overlay and lock layers. A reverse pass removes the area covered by
 each XRGB image from lower images, frames, shadows and the background.
-ARGB images keep their underlay. The compositor copies damaged scene
+ARGB images keep their underlay. If coverage or clip installation fails,
+the compositor repaints bottom up with one clip for the original damage.
+If that clip or the scanout clip fails, the compositor retains damage and
+callbacks for a timed retry. No presentation or lock acknowledgement is
+issued for the incomplete frame. The compositor copies damaged scene
 pixels to the leased dumb buffer. It restores the cursor's old and new
 rectangles and blends the cursor when its shape, position or visibility
 changes or when scene damage touches it:

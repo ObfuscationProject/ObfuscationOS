@@ -273,9 +273,37 @@ static int copy_buffer(
     pixman_image_t* source = pixman_image_create_bits(code, width, height, wl_shm_buffer_get_data(shm), stride);
     if (source)
     {
-        pixman_image_set_clip_region32(*image, damage);
-        pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, *image, 0, 0, 0, 0, 0, 0, width, height);
-        pixman_image_set_clip_region32(*image, NULL);
+        if (pixman_image_set_clip_region32(*image, damage))
+        {
+            pixman_image_composite32(PIXMAN_OP_SRC, source, NULL, *image, 0, 0, 0, 0, 0, 0, width, height);
+            pixman_image_set_clip_region32(*image, NULL);
+        }
+        else
+        {
+            /* Copy the rectangles separately without allocating another clip. */
+            comp_log("OK_COMPOSITOR copy=retry-clip\n");
+            pixman_image_set_clip_region32(*image, NULL);
+            int count;
+            const pixman_box32_t* boxes = pixman_region32_rectangles(damage, &count);
+            for (int i = 0; i < count; ++i)
+            {
+                int x = boxes[i].x1, y = boxes[i].y1;
+                pixman_image_composite32(
+                    PIXMAN_OP_SRC,
+                    source,
+                    NULL,
+                    *image,
+                    x,
+                    y,
+                    0,
+                    0,
+                    x,
+                    y,
+                    boxes[i].x2 - x,
+                    boxes[i].y2 - y
+                );
+            }
+        }
         pixman_image_unref(source);
     }
     wl_shm_buffer_end_access(shm);

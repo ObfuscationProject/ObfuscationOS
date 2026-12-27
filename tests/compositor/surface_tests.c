@@ -13,6 +13,14 @@ static void buffer_error(struct wl_resource* resource, uint32_t code, const char
     ++errors;
 }
 
+static int reject_clip;
+
+static pixman_bool_t install_clip(pixman_image_t* image, const pixman_region32_t* clip)
+{
+    return !(clip && reject_clip) && pixman_image_set_clip_region32(image, clip);
+}
+
+#define pixman_image_set_clip_region32 install_clip
 #define wl_resource_post_error buffer_error
 #define wl_shm_buffer_get(resource) ((struct wl_shm_buffer*)data)
 #define wl_shm_buffer_get_format(shm) WL_SHM_FORMAT_XRGB8888
@@ -43,6 +51,14 @@ void test_buffers(void)
     buffer_height = 32767;
     assert(copy_buffer(&surface, NULL, &image, &damage) < 0);
     assert(errors == 2 && image == before && releases == 1);
+    buffer_width = COMP_MAX_SIZE;
+    buffer_height = 1;
+    reject_clip = 1;
+    pixman_region32_clear(&damage);
+    pixman_region32_union_rect(&damage, &damage, 1, 0, 1, 1);
+    data[0] = data[1] = 0xffabcdef;
+    assert(!copy_buffer(&surface, NULL, &image, &damage));
+    assert(pixman_image_get_data(image)[0] == 0xff112233 && pixman_image_get_data(image)[1] == data[1]);
     pixman_image_unref(image);
     pixman_region32_fini(&damage);
 }

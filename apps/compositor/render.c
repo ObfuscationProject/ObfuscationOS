@@ -18,11 +18,11 @@
 
 /* Rendering */
 
-static void fill(pixman_image_t* target, uint32_t rgb, int x, int y, int width, int height)
+static int fill(pixman_image_t* target, uint32_t rgb, int x, int y, int width, int height)
 {
     if (width <= 0 || height <= 0)
     {
-        return;
+        return 1;
     }
     pixman_color_t colour = {
         .red = (uint16_t)(((rgb >> 16) & 0xff) * 0x101),
@@ -31,8 +31,13 @@ static void fill(pixman_image_t* target, uint32_t rgb, int x, int y, int width, 
         .alpha = 0xffff,
     };
     pixman_image_t* solid = pixman_image_create_solid_fill(&colour);
+    if (!solid)
+    {
+        return 0;
+    }
     pixman_image_composite32(PIXMAN_OP_SRC, solid, NULL, target, 0, 0, 0, 0, x, y, width, height);
     pixman_image_unref(solid);
+    return 1;
 }
 
 /* Walk in reverse paint order. Only XRGB promises to hide every pixel. */
@@ -75,25 +80,34 @@ static void cover_tree(struct comp_surface* surface, pixman_region32_t* remainin
     }
 }
 
-static int set_clip(pixman_image_t* target, pixman_region32_t* visible, pixman_region32_t* fallback)
+/* The fallback has one clip for the whole pass and no scratch regions. */
+static int set_clip(pixman_image_t* target, pixman_region32_t* visible, int* valid)
 {
-    pixman_region32_t* clip = fallback ? fallback : visible;
-    return pixman_region32_not_empty(clip) && pixman_image_set_clip_region32(target, clip);
+    if (!valid)
+    {
+        return 1;
+    }
+    if (!*valid || !pixman_region32_not_empty(visible))
+    {
+        return 0;
+    }
+    *valid = pixman_image_set_clip_region32(target, visible);
+    return *valid;
 }
 
-static void draw_tree(pixman_image_t* target, struct comp_surface* surface, pixman_region32_t* fallback)
+static void draw_tree(pixman_image_t* target, struct comp_surface* surface, int* valid)
 {
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
         if (!sub->above && sub->surface->mapped)
         {
-            draw_tree(target, sub->surface, fallback);
+            draw_tree(target, sub->surface, valid);
         }
     }
     if (surface->image)
     {
-        if (set_clip(target, &surface->visible_pixels, fallback))
+        if (set_clip(target, &surface->visible_pixels, valid))
         {
             pixman_op_t op =
                 pixman_image_get_format(surface->image) == PIXMAN_x8r8g8b8 ? PIXMAN_OP_SRC : PIXMAN_OP_OVER;
@@ -112,13 +126,16 @@ static void draw_tree(pixman_image_t* target, struct comp_surface* surface, pixm
                 surface->height
             );
         }
-        pixman_region32_fini(&surface->visible_pixels);
+        if (valid)
+        {
+            pixman_region32_fini(&surface->visible_pixels);
+        }
     }
     wl_list_for_each(sub, &surface->children, link)
     {
         if (sub->above && sub->surface->mapped)
         {
-            draw_tree(target, sub->surface, fallback);
+            draw_tree(target, sub->surface, valid);
         }
     }
 }
@@ -280,25 +297,52 @@ static int decorated(struct comp_surface* surface)
     return comp_window_shadow(surface) || (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg->ssd);
 }
 
-static void draw_scene(struct comp_server* server)
+static void draw_layers(struct comp_server* server, struct wl_list** layers, size_t count, int* valid)
+{
+    struct comp_surface* surface;
+    for (size_t i = 0; i < count; ++i)
+    {
+        wl_list_for_each(surface, layers[i], stack_link)
+        {
+            if (!comp_surface_visible(surface))
+            {
+                continue;
+            }
+            if (decorated(surface))
+            {
+                if (set_clip(server->scene, &surface->visible_frame, valid))
+                {
+                    if (comp_window_shadow(surface))
+                    {
+                        draw_shadow(server->scene, surface);
+                    }
+                    if (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg->ssd)
+                    {
+                        draw_frame(server, server->scene, surface);
+                    }
+                }
+                if (valid)
+                {
+                    pixman_region32_fini(&surface->visible_frame);
+                }
+            }
+            draw_tree(server->scene, surface, valid);
+        }
+    }
+}
+
+static int draw_scene(struct comp_server* server)
 {
     struct comp_session* shown = server->shown;
-    if (!shown)
-    {
-        pixman_image_set_clip_region32(server->scene, &server->damage);
-        fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
-        pixman_image_set_clip_region32(server->scene, NULL);
-        return;
-    }
     struct wl_list* layers[] = {
-        &shown->layers[COMP_LAYER_BACKGROUND],
-        &shown->stack,
-        &shown->layers[COMP_LAYER_PANEL],
-        &shown->layers[COMP_LAYER_OVERLAY],
-        &shown->input_popups,
-        &shown->layers[COMP_LAYER_LOCK]
+        shown ? &shown->layers[COMP_LAYER_BACKGROUND] : NULL,
+        shown ? &shown->stack : NULL,
+        shown ? &shown->layers[COMP_LAYER_PANEL] : NULL,
+        shown ? &shown->layers[COMP_LAYER_OVERLAY] : NULL,
+        shown ? &shown->input_popups : NULL,
+        shown ? &shown->layers[COMP_LAYER_LOCK] : NULL
     };
-    const size_t count = sizeof(layers) / sizeof(layers[0]);
+    const size_t count = shown ? sizeof(layers) / sizeof(layers[0]) : 0;
     pixman_region32_t remaining;
     pixman_region32_init(&remaining);
     int valid = pixman_region32_copy(&remaining, &server->damage);
@@ -329,40 +373,25 @@ static void draw_scene(struct comp_server* server)
             }
         }
     }
-    /* If building the regions failed, use the original damage throughout. */
-    pixman_region32_t* fallback = valid ? NULL : &server->damage;
-    if (set_clip(server->scene, &remaining, fallback))
+    if (set_clip(server->scene, &remaining, &valid))
     {
-        fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
+        valid = fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
     }
     pixman_region32_fini(&remaining);
-    for (size_t i = 0; i < count; ++i)
+    /* Finish the walk even on failure to release every scratch region. */
+    draw_layers(server, layers, count, &valid);
+    if (!valid)
     {
-        wl_list_for_each(surface, layers[i], stack_link)
+        comp_log("OK_COMPOSITOR repaint=retry-clip\n");
+        valid = pixman_image_set_clip_region32(server->scene, &server->damage);
+        if (valid)
         {
-            if (!comp_surface_visible(surface))
-            {
-                continue;
-            }
-            if (decorated(surface))
-            {
-                if (set_clip(server->scene, &surface->visible_frame, fallback))
-                {
-                    if (comp_window_shadow(surface))
-                    {
-                        draw_shadow(server->scene, surface);
-                    }
-                    if (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg->ssd)
-                    {
-                        draw_frame(server, server->scene, surface);
-                    }
-                }
-                pixman_region32_fini(&surface->visible_frame);
-            }
-            draw_tree(server->scene, surface, fallback);
+            valid = fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
+            draw_layers(server, layers, count, NULL);
         }
     }
     pixman_image_set_clip_region32(server->scene, NULL);
+    return valid;
 }
 
 static void clip_box(struct comp_server* server, int box[4])
@@ -400,11 +429,11 @@ static void cursor_image(struct comp_server* server, pixman_image_t** image, int
     }
 }
 
-static void draw_scanout(struct comp_server* server)
+static int draw_scanout(struct comp_server* server)
 {
     pixman_region32_t copy;
     pixman_region32_init(&copy);
-    pixman_region32_copy(&copy, &server->damage);
+    int valid = pixman_region32_copy(&copy, &server->damage);
     pixman_image_t* cursor = NULL;
     int hx = 0, hy = 0;
     cursor_image(server, &cursor, &hx, &hy);
@@ -419,21 +448,28 @@ static void draw_scanout(struct comp_server* server)
                          || pixman_region32_contains_rectangle(&server->damage, &box) != PIXMAN_REGION_OUT));
     if (update && server->cursor_drawn)
     {
-        pixman_region32_union_rect(
-            &copy,
-            &copy,
-            server->cursor_rect[0],
-            server->cursor_rect[1],
-            (unsigned)server->cursor_rect[2],
-            (unsigned)server->cursor_rect[3]
-        );
+        valid = valid
+                && pixman_region32_union_rect(
+                    &copy,
+                    &copy,
+                    server->cursor_rect[0],
+                    server->cursor_rect[1],
+                    (unsigned)server->cursor_rect[2],
+                    (unsigned)server->cursor_rect[3]
+                );
     }
     if (update && show)
     {
-        pixman_region32_union_rect(&copy, &copy, rect[0], rect[1], (unsigned)rect[2], (unsigned)rect[3]);
+        valid =
+            valid && pixman_region32_union_rect(&copy, &copy, rect[0], rect[1], (unsigned)rect[2], (unsigned)rect[3]);
     }
-    pixman_region32_intersect_rect(&copy, &copy, 0, 0, server->width, server->height);
-    pixman_image_set_clip_region32(server->frame, &copy);
+    if (!valid || !pixman_region32_intersect_rect(&copy, &copy, 0, 0, server->width, server->height)
+        || !pixman_image_set_clip_region32(server->frame, &copy))
+    {
+        pixman_image_set_clip_region32(server->frame, NULL);
+        pixman_region32_fini(&copy);
+        return 0;
+    }
     pixman_image_composite32(
         PIXMAN_OP_SRC,
         server->scene,
@@ -469,6 +505,7 @@ static void draw_scanout(struct comp_server* server)
     pixman_region32_fini(&copy);
     server->cursor_drawn = show;
     memcpy(server->cursor_rect, rect, sizeof(rect));
+    return 1;
 }
 
 /* Content digests of surfaces whose content changed, from the scene. */
@@ -516,6 +553,14 @@ static uint32_t pending_damage_box[4], pending_damage_rects, pending_damage_dige
 static int32_t pending_pointer[2];
 static int pending_trace;
 
+static void retry_repaint(struct comp_server* server)
+{
+    int delay = server->retry_ms ? 2 * server->retry_ms : 25;
+    server->retry_ms = delay > 1000 ? 1000 : delay;
+    server->retry_waiting = 1;
+    wl_event_source_timer_update(server->present_watchdog, server->retry_ms);
+}
+
 void comp_repaint(struct comp_server* server)
 {
     struct comp_surface* surface;
@@ -529,28 +574,28 @@ void comp_repaint(struct comp_server* server)
         }
     }
     server->repaint_needed = 0;
-    pixman_region32_intersect_rect(&server->damage, &server->damage, 0, 0, server->width, server->height);
+    if (!pixman_region32_intersect_rect(&server->damage, &server->damage, 0, 0, server->width, server->height))
+    {
+        pixman_box32_t all = {0, 0, (int)server->width, (int)server->height};
+        pixman_region32_reset(&server->damage, &all);
+    }
     int scene_damaged = pixman_region32_not_empty(&server->damage);
     if (!scene_damaged && !server->cursor_changed && !callbacks)
     {
         return;
     }
-    /* 1. The scene, inside the damage only. */
-    if (scene_damaged)
+    if ((scene_damaged && !draw_scene(server)) || !draw_scanout(server))
     {
-        draw_scene(server);
+        comp_log("OK_COMPOSITOR fail=repaint-clip\n");
+        retry_repaint(server);
+        return;
     }
-    /* 2. Restore and blend the cursor only if it or its background changed. */
-    draw_scanout(server);
-    /* 3. Keep damage and callbacks until the display accepts the frame. */
+    /* Keep damage and callbacks until the display accepts the frame. */
     if (backend_present(server) != 0)
     {
         if (errno == EAGAIN)
         {
-            int delay = server->retry_ms ? 2 * server->retry_ms : 25;
-            server->retry_ms = delay > 1000 ? 1000 : delay;
-            server->retry_waiting = 1;
-            wl_event_source_timer_update(server->present_watchdog, server->retry_ms);
+            retry_repaint(server);
         }
         else if (errno != EACCES) /* Revocation has its own display event. */
         {
