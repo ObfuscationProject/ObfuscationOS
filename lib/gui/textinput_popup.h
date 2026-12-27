@@ -11,7 +11,9 @@ struct ti_page
 struct ti_popup
 {
     gui_fontset* fonts;
-    struct ti_page live, retired[OK_WINDOW_MAX_WINDOWS];
+    struct ti_page live;
+    uint64_t generation;
+    int waiting, failures;
     uint32_t serial;
     int width, height, step, rows, redraw, visible;
     int hit_width, hit_height, hit_rows, delay;
@@ -20,7 +22,6 @@ struct ti_popup
 };
 
 void ti_popup_close(struct ti_popup* popup, int windows);
-void ti_popup_retire(struct ti_popup* popup, int windows);
 void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* reply);
 int ti_popup_timeout(const struct ti_popup* popup, int timeout);
 void ti_popup_draw(struct ti_popup* popup, int windows);

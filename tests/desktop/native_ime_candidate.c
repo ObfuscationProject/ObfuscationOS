@@ -13,7 +13,7 @@
 
 static struct ime_service service;
 static uint32_t id = 100, picture;
-static int pressure;
+static int pressure, reuse;
 static int wide, high, opened, presented, returned, destroyed;
 static uint32_t configure;
 static FILE* file;
@@ -29,7 +29,8 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
             assert(b->size == sizeof(*b));
-            b->max_pixels = 65536;
+            b->available_pixels = b->pair_pixels = b->max_pixels = 65536;
+            b->service_pixels = !service.popup.live.buffers[0] ? 65536 : 0;
             break;
         }
         case OK_WINDOW_IOC_CREATE_WINDOW:
@@ -40,13 +41,14 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
                 && !c->flags && !c->x && !c->y
             );
             assert(c->width >= 128);
-            c->window = ++id;
+            c->window = reuse ? id : ++id;
             break;
         }
         case OK_WINDOW_IOC_CREATE_BUFFER:
         {
             struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
             assert(b->window == id && (int)b->width == wide && (int)b->height == high);
+            assert(b->flags == (service.popup.live.buffers[0] ? 0 : OK_WINDOW_BUFFER_SERVICE));
             if (pressure)
             {
                 va_end(args);
@@ -167,6 +169,9 @@ int main(void)
     ti_popup_draw(p, service.windows);
     assert(presented == 1);
     send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide, high, 12, 13);
+    ti_popup_draw(p, service.windows);
+    assert(presented == 1 && p->redraw);
+    send_event(OK_WINDOW_EVENT_FRAME, id, 0, 0, 0, 0);
     pressure = ENOMEM;
     ti_popup_draw(p, service.windows);
     assert(p->visible && p->redraw && presented == 1);
@@ -184,9 +189,9 @@ int main(void)
     assert(presented == 2 && !returned);
     send_event(OK_WINDOW_EVENT_BUFFER_RELEASED, id, 1, 0, 0, 0);
     send_event(OK_WINDOW_EVENT_DISMISSED, id, 0, 0, 0, 0);
-    assert(returned == 1 && !destroyed && !p->live.window && ime_engine_composing(&service.engine));
+    assert(returned == 1 && destroyed == 1 && !p->live.window && ime_engine_composing(&service.engine));
     send_event(OK_WINDOW_EVENT_BUFFER_RELEASED, id, 2, 0, 0, 0);
-    assert(destroyed == 1 && returned == 2);
+    assert(destroyed == 1 && returned == 1);
     ti_popup_show(p, service.windows, &page);
     send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide = 84, high = 32, 0, 0);
     ti_popup_draw(p, service.windows);
@@ -200,6 +205,8 @@ int main(void)
     owner.last = r->tag;
     unsigned shown = id;
     send_event(OK_WINDOW_EVENT_BUTTON, id, OK_INPUT_BTN_LEFT, 1, 10, 10);
+    send_event(OK_WINDOW_EVENT_WHEEL, id, -1, 0, 10, 10);
+    assert(service.count == 2);
     struct ti_request refreshed = *r;
     ++refreshed.tag.sequence;
     refreshed.tag.serial = 29;
@@ -215,8 +222,15 @@ int main(void)
     result.tag.serial = page.tag.serial;
     result.tag.kind = TI_POINTER_REJECTED;
     ++result.tag.sequence;
+    /* Replace the page under the same number before the second action. */
+    struct ti_reply changed = p->page;
+    strcpy(changed.candidates[0], "different");
+    reuse = 1;
+    ti_popup_show(p, service.windows, &changed);
+    assert(id == shown);
     assert(write(pair[0], &result, sizeof(result)) == sizeof(result) && ime_receive(&service, &owner, pair[1]));
-    assert(service.ready && ime_engine_composing(&service.engine) && !learn.count);
+    assert(id == shown);
+    assert(service.ready && !service.count && ime_engine_composing(&service.engine) && !learn.count);
     send_event(OK_WINDOW_EVENT_CONFIGURE, id, wide = 84, high = 32, 0, 0);
     ti_popup_draw(p, service.windows);
     send_event(OK_WINDOW_EVENT_BUTTON, id, OK_INPUT_BTN_LEFT, 1, 10, 10);

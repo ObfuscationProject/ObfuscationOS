@@ -109,7 +109,7 @@ static void reset(struct ime_service* service)
 {
 #ifndef OK_IME_HEADLESS
     service->count = 0;
-    ti_popup_retire(&service->popup, service->windows);
+    ti_popup_close(&service->popup, service->windows);
 #endif
     ime_engine_reset(&service->engine);
     service->engine.quote_open = service->engine.double_quote_open = 0;
@@ -134,7 +134,9 @@ static void actions(struct ime_service* s)
         struct ime_action action = s->actions[s->first];
         s->first = (s->first + 1) % OK_WINDOW_MAX_QUEUED;
         --s->count;
-        if (action.window != s->popup.live.window || s->popup.page.tag.field != s->active || !authorized(s, s->owner))
+        if (action.field != s->active || action.generation != s->popup.generation
+            || action.window != s->popup.live.window || s->popup.page.tag.field != s->active
+            || !authorized(s, s->owner))
         {
             continue;
         }
@@ -180,8 +182,13 @@ int ime_event(struct ime_service* s, const ti_event* e)
         }
         else
         {
-            s->actions[(s->first + s->count++) % OK_WINDOW_MAX_QUEUED] =
-                (struct ime_action){e->window, e->serial, choice};
+            s->actions[(s->first + s->count++) % OK_WINDOW_MAX_QUEUED] = (struct ime_action){
+                .window = e->window,
+                .serial = e->serial,
+                .field = s->active,
+                .generation = s->popup.generation,
+                .choice = choice
+            };
             actions(s);
         }
     }
@@ -221,9 +228,6 @@ void ime_drop(struct ime_service* s, struct ime_stream* stream)
 {
     if (s->owner == stream)
     {
-#ifndef OK_IME_HEADLESS
-        ti_popup_close(&s->popup, s->windows);
-#endif
         uint32_t serial = s->key.serial;
         reset(s);
         s->claimed = 1;

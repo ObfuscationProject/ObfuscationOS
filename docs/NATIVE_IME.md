@@ -171,10 +171,14 @@ and current context. Acceptance publishes pending effects. Rejection keeps
 the old spelling and page. Pointer actions generate no key decision. Dismissal commits nothing.
 Actions received while waiting for context run in order before the next key.
 An unchanged page retains its window. Replaced pages invalidate old clicks.
-Transient drawing failures retry after 16 to 256 ms or on buffer release.
+Each action names the activation, window and page generation. Recheck all
+three after every context reply, including between actions in one batch.
+The candidate can use the engine's protected picture. FRAME paces redraws.
+Transient drawing failures retry after 16 to 256 ms. After six pressure
+failures wait for configure or release.
 A retained picture keeps its hit geometry until a replacement is accepted.
-Destroy a replaced page directly. Track withdrawn pictures until
-BUFFER_RELEASED, then destroy the buffer and retired window.
+Only BUFFER_RELEASED frees a live buffer for reuse. Destroy a dismissed
+or replaced window immediately, even with a frame outstanding.
 
 The engine uses the same dictionary and learned word formats as
 [wlime](DESKTOP_APPS.md#wlime-appsguiime). A single child saves a snapshot

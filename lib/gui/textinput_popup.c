@@ -1,4 +1,4 @@
-/* Candidate pages belong to the engine. A window number identifies the choices. */
+/* Candidate pages belong to the engine. Queue actions against the displayed page. */
 #include "textinput_popup.h"
 
 #ifndef OK_IME_HEADLESS
@@ -22,40 +22,11 @@ static void destroy(struct ti_page* page, int windows)
     }
 }
 
-static int busy(const struct ti_page* page)
-{
-    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
-    {
-        if (page->buffers[i])
-        {
-            return 1;
-        }
-    }
-    return 0;
-}
-
 void ti_popup_close(struct ti_popup* popup, int windows)
 {
     destroy(&popup->live, windows);
     popup->retry = popup->delay = 0;
-    popup->redraw = popup->visible = 0;
-}
-
-void ti_popup_retire(struct ti_popup* popup, int windows)
-{
-    if (busy(&popup->live))
-    {
-        for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
-        {
-            if (!popup->retired[i].window)
-            {
-                popup->retired[i] = popup->live;
-                popup->live = (struct ti_page){0};
-                break;
-            }
-        }
-    }
-    ti_popup_close(popup, windows);
+    popup->redraw = popup->visible = popup->waiting = popup->failures = 0;
 }
 
 static void draw(struct ti_popup* popup, gui_canvas* canvas)
@@ -98,6 +69,10 @@ int ti_popup_timeout(const struct ti_popup* p, int timeout)
 
 static void retry(struct ti_popup* p, int error)
 {
+    if ((error == ENOSPC || error == ENOMEM) && ++p->failures >= GUI_PRESSURE_LIMIT)
+    {
+        return;
+    }
     if (error == EAGAIN || error == EINTR || error == ENOSPC || error == ENOMEM || error == EBUSY)
     {
         p->delay = p->delay == 0 ? 16 : p->delay < 256 ? p->delay * 2 : 256;
@@ -111,7 +86,8 @@ static void retry(struct ti_popup* p, int error)
 
 void ti_popup_draw(struct ti_popup* popup, int windows)
 {
-    if (!popup->redraw || !popup->live.window || (popup->retry && ti_now() < popup->retry))
+    if (popup->waiting || popup->failures >= GUI_PRESSURE_LIMIT || !popup->redraw || !popup->live.window
+        || (popup->retry && ti_now() < popup->retry))
     {
         return;
     }
@@ -125,7 +101,16 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
     {
         return;
     }
+    struct ok_window_budget space = gui_native_space(windows);
+    unsigned area = popup->width * popup->height;
+    int service = space.service_pixels >= area;
+    if (!service && area > space.available_pixels)
+    {
+        retry(popup, ENOSPC);
+        return;
+    }
     struct ok_window_buffer b = {
+        .flags = service ? OK_WINDOW_BUFFER_SERVICE : 0,
         .size = sizeof(b),
         .window = popup->live.window,
         .width = (uint32_t)popup->width,
@@ -166,7 +151,8 @@ void ti_popup_draw(struct ti_popup* popup, int windows)
             if (!ioctl(windows, OK_WINDOW_IOC_PRESENT, &present))
             {
                 popup->live.buffers[i] = b.buffer;
-                popup->visible = 1;
+                popup->failures = 0;
+                popup->waiting = popup->visible = 1;
                 popup->hit_width = popup->width;
                 popup->hit_height = popup->height;
                 popup->hit_rows = popup->rows;
@@ -213,7 +199,8 @@ void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* r
         }
     }
     int high = reply->rows * popup->step + 2 * EDGE;
-    gui_native_fit(&wide, &high, gui_native_budget(windows));
+    struct ok_window_budget space = gui_native_space(windows);
+    gui_native_fit(&wide, &high, space.service_pixels > space.max_pixels ? space.service_pixels : space.max_pixels);
     if (wide <= 2 * EDGE || high < popup->step + 2 * EDGE)
     {
         return;
@@ -227,6 +214,7 @@ void ti_popup_show(struct ti_popup* popup, int windows, const struct ti_reply* r
     };
     if (!ioctl(windows, OK_WINDOW_IOC_CREATE_WINDOW, &create))
     {
+        ++popup->generation;
         popup->live.window = create.window;
         popup->page = *reply;
     }
@@ -252,22 +240,10 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
     }
     if (e->type == OK_WINDOW_EVENT_BUFFER_RELEASED)
     {
-        p->retry = 0;
         if (e->window == p->live.window)
         {
+            p->retry = p->failures = 0;
             release(&p->live, windows, e->values[0]);
-        }
-        for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
-        {
-            struct ti_page* page = &p->retired[i];
-            if (page->window == e->window)
-            {
-                release(page, windows, e->values[0]);
-                if (!busy(page))
-                {
-                    destroy(page, windows);
-                }
-            }
         }
         return 0;
     }
@@ -278,7 +254,11 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
     const int32_t* v = e->values;
     if (e->type == OK_WINDOW_EVENT_DISMISSED)
     {
-        ti_popup_retire(p, windows);
+        ti_popup_close(p, windows);
+    }
+    else if (e->type == OK_WINDOW_EVENT_FRAME)
+    {
+        p->waiting = 0;
     }
     else if (e->type == OK_WINDOW_EVENT_CONFIGURE)
     {
@@ -286,7 +266,7 @@ int ti_popup_event(struct ti_popup* p, int windows, const ti_event* e)
         {
             p->visible = 0;
         }
-        p->retry = p->redraw = 0;
+        p->retry = p->redraw = p->failures = 0;
         if (v[0] > 0 && v[1] > 0 && v[0] <= (int)OK_WINDOW_MAX_EDGE && v[1] <= (int)OK_WINDOW_MAX_EDGE)
         {
             p->width = v[0];

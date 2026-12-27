@@ -33,6 +33,7 @@ struct ime_service
     struct ime_action
     {
         uint32_t window, serial;
+        uint64_t field, generation;
         int choice;
     } actions[OK_WINDOW_MAX_QUEUED];
 
