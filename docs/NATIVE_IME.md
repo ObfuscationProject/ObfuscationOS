@@ -112,3 +112,46 @@ The hosted engine test drives the production ranker with a two-word
 dictionary, fragmented requests, replay, a second stream, a lying peer,
 a locked desktop and a change of field. It also builds and starts the
 native executable without an authorized role.
+
+## lib/gui integration
+
+Build the native window loop with `OK_GUI_NATIVE`. Use the existing
+`gui_text_input_new` callbacks. No callback pair, or a false text_state
+result (including GUI_SECRET), means no activation or disclosure. The
+application's field counter can start at zero. Never send it over the wire.
+
+1. Call `gui_text_input_attach` with the borrowed program fd, toplevel
+   number and size before dispatching events. Feed each window record to
+   `gui_text_input_event` first. Skip normal dispatch if it returns true.
+2. Translate KEY as usual. Give `gui_text_input_key` each translated press,
+   release and repeat before the application's key handler. Pass a key to
+   the application exactly when the return is zero. Match releases locally
+   to their presses, including across focus changes. Stop repeat on focus
+   loss, a change of widget and SYNC_LOST.
+3. The event hook finishes pending letters before focus loss, a parent
+   button press or loss of sync. Call `gui_text_input_finish` **before**
+   other operations that can replace a field or move the caret (e.g.
+   paste). A callback can edit only the currently named widget. If an
+   application has already reset the field, the old preedit is cancelled
+   and no edit is sent to its successor.
+4. Poll `gui_text_input_fd` for POLLIN and hangup, rebuilding the poll set
+   each turn. Call `gui_text_input_sync` on wake and after application
+   changes. Finish before closing the document, then `gui_text_input_free`
+   before closing the window fd.
+
+For each accepted preedit the client keeps the literal letters locally,
+including apostrophes and accounting for Backspace. On failure it closes
+the stream, commits those letters once to their original field and passes
+the unanswered key once. A late answer has no recipient. After a failed
+exchange the next second of keys bypasses the engine, except Ctrl+Space
+which can retry immediately. At the spelling limit finish the 48 letters
+before starting the next. A digit outside the displayed choices finishes
+the spelling and passes through.
+
+The hosted client and production engine run against a modeled field
+authority and paired streams. The random oracle compares every document
+and visible spelling with an independent sequence of literal keys and
+explicit conversions after each of 32,000 actions, including focus changes,
+passwords, lock, engine restarts and missing requests and replies. This
+checks keys delivered to lib/gui. The kernel can drop input before delivery
+on queue overflow. SYNC_LOST ends the composition and press history.

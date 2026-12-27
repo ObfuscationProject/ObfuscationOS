@@ -44,7 +44,20 @@ int ime_answer(struct ime_service* service, struct ime_stream* stream, struct ti
         char before = r->text[r->caret - 1];
         engine->digit_before = before >= '0' && before <= '9';
     }
-    reply->taken = ime_engine_key(engine, &key, reply->commit);
+    int row = key.utf8[0] - '1';
+    int page = engine->selected / IME_PAGE * IME_PAGE;
+    if (ime_engine_composing(engine) && key.sym == GUI_KEY_CHAR && key.utf8[0] >= '0' && key.utf8[0] <= '9'
+        && (row < 0 || row >= IME_PAGE || page + row >= ime_engine_candidates(engine)))
+    {
+        /* An unassigned digit is ordinary typing. Finish the spelling first. */
+        gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
+        ime_engine_key(engine, &enter, reply->commit);
+        engine->digit_before = 1;
+    }
+    else
+    {
+        reply->taken = ime_engine_key(engine, &key, reply->commit);
+    }
     reply->chinese = engine->chinese;
     ime_engine_preedit(engine, reply->preedit, sizeof(reply->preedit));
     int first = engine->selected / IME_PAGE * IME_PAGE;
