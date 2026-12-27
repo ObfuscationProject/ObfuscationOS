@@ -55,7 +55,8 @@ BusyBox vi. Invalid bytes display as a question mark and keep their file
 bytes. A leading zero-width character also paints as a single question
 mark and occupies one cursor column. Full grapheme segmentation and
 bidirectional layout are out of scope. The PTY tests exercise multibyte
-insertion, motion, deletion and horizontal scrolling at a wide margin.
+insertion before an existing leading mark, motion, deletion, continuous
+Replace with combining suffixes, undo and horizontal scrolling at a wide margin.
 
 The `l` and Space motions count whole characters for delete, change and
 yank. For `w`, `b` and `e`, vi treats high-bit bytes like letters. Adjacent

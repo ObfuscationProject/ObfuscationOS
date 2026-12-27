@@ -271,6 +271,22 @@ class Interactive(unittest.TestCase):
         vi.exit("x:wq\r")
         self.assertEqual(path.read_text(), "\ufeffa\u0301b\n")
 
+    def test_vi_replace_suffix(self):
+        self.vi_edit("ABC", "Re\u0301\033", "e\u0301BC")
+        self.vi_edit("ABC", "R界\u0301\u0302Z\033", "界\u0301\u0302ZC")
+        note = self.home / "note"
+        note.write_text("ABC\n")
+        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi.expect(b"note")
+        vi.send("Re\u0301\033")
+        vi.expect(b"- note [Modified]")
+        vi.exit("u:wq\r")
+        self.assertEqual(note.read_text(), "ABC\n")
+
+    def test_vi_insert_before_mark(self):
+        self.vi_edit("\ufeffZ", "iAB\033", "AB\ufeffZ")
+        self.vi_edit("\u0301Z", "i文A\033", "文A\u0301Z")
+
     def test_vi_replace_control(self):
         self.vi_edit("ab界", "lr\r", "a\n界")
         self.vi_edit("ab界", "lr\t", "a\t界")
