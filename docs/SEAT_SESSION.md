@@ -257,9 +257,11 @@ No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
 
 - The first administrator is uid 0 (`docs/native-users.md`), so the
   administrator's desktop and every program in it run as root.
-- A program that calls `setsid` itself leaves the kernel session and outlives
-  its end. A terminal's shell does so on purpose: it is hung up when the
-  terminal closes its pty.
+- A program that calls `setsid` leaves the session. Before signalling even
+  a cached PID, the scanner rechecks its SID. It drops departures and retries
+  uncertain lookups without signalling. A concurrent `setsid` can still race
+  the separate signal syscall. A terminal's shell leaves on purpose and is
+  hung up when the terminal closes its pty.
 - The kernel's UNIX socket and stream buffer tables are system-wide. Their last
   32 slots are kept for callers below uid 1000, so an ordinary user's programs
   cannot keep the lock screen from reaching sessiond; an administrator's

@@ -384,6 +384,21 @@ int pr_zombie(pid_t pid)
     return end && !strncmp(end, ") Z ", 4);
 }
 
+/* Recheck after procfs I/O. An uncertain SID permits retry, never a signal. */
+static int signal_member(pid_t pid, int32_t sid, int sig)
+{
+    if (pr_zombie(pid))
+    {
+        return 0;
+    }
+    pid_t current = getsid(pid);
+    if (current < 0)
+    {
+        return errno != ESRCH;
+    }
+    return current == sid && (kill(pid, sig) == 0 || errno != ESRCH);
+}
+
 /* The final loadavg field is the highest PID under the task table lock.
  * Without a boundary only actual EOF can finish a walk. */
 static uint32_t last_pid(void)
@@ -462,7 +477,7 @@ static int discover(struct pr_kill* k, int directory, int sig)
             {
                 return -1;
             }
-            if (sid != k->sid || pr_zombie((pid_t)pid))
+            if (sid != k->sid)
             {
                 continue;
             }
@@ -477,8 +492,10 @@ static int discover(struct pr_kill* k, int directory, int sig)
                 {
                     return -1;
                 }
-                kill((pid_t)pid, sig ? sig : SIGTERM);
-                k->member[k->count++] = (pid_t)pid;
+                if (signal_member((pid_t)pid, k->sid, sig ? sig : SIGTERM))
+                {
+                    k->member[k->count++] = (pid_t)pid;
+                }
             }
         }
         if (k->through && pid >= k->through)
@@ -505,7 +522,7 @@ static int scan(struct pr_kill* k, uint64_t now, int sig)
     unsigned kept = 0;
     for (unsigned i = 0; i < k->count; ++i)
     {
-        if (!pr_zombie(k->member[i]) && (kill(k->member[i], sig) == 0 || errno != ESRCH))
+        if (signal_member(k->member[i], k->sid, sig))
         {
             k->member[kept++] = k->member[i];
         }

@@ -49,7 +49,7 @@ static _Noreturn void guard_exit(int status)
 
 static int fail_open, fail_read, member, sent, listed, forks, opens, rewinds;
 
-static int churn, high, late, samples, batches, cursor;
+static int churn, high, late, samples, batches, cursor, departure;
 
 static inline ssize_t proc_bound(int fd, void* out, size_t size, off_t offset)
 {
@@ -143,7 +143,12 @@ static pid_t proc_sid(pid_t pid)
         return 9;
     }
     assert(pid == 47);
-    return 42;
+    if (departure < 0)
+    {
+        errno = ENOMEM;
+        return -1;
+    }
+    return departure ? 47 : 42;
 }
 
 static int proc_kill(pid_t pid, int sig)
@@ -233,6 +238,15 @@ int main(void)
     no_state = sent = 0;
     status_line = "47 (app) Z 1 47 42\n";
     assert(pr_kill_step(&sweep, PR_TERM_MS + 1, &left) && !sent);
+    status_line = "47 (app) S 1 47 42\n";
+    pr_kill_begin(&sweep, 42, 0);
+    assert(sent == SIGTERM && sweep.count == 1);
+    departure = -1;
+    sent = 0;
+    assert(!pr_kill_step(&sweep, PR_TERM_MS, &left) && !sent && sweep.count == 1);
+    departure = 1;
+    assert(pr_kill_step(&sweep, PR_TERM_MS + 1, &left) && !sent && !sweep.count);
+    departure = 0;
     for (int pass = 0; pass < 2; ++pass)
     {
         churn = 1;
