@@ -9,8 +9,19 @@
 #define FIELD 40
 
 static const char* const mode_names[GR_MODES] = {"starting", "enroll", "login", "lock", "opening", "power"};
-static const char* const message_names[GR_MESSAGES] =
-    {"none", "denied", "no-service", "refused", "bad-name", "empty", "mismatch", "power-failed", "name-taken", "busy"};
+static const char* const message_names[GR_MESSAGES] = {
+    "none",
+    "denied",
+    "no-service",
+    "refused",
+    "bad-name",
+    "empty",
+    "mismatch",
+    "power-failed",
+    "name-taken",
+    "busy",
+    "account-exists"
+};
 
 static void layout(gr_app* app);
 
@@ -53,6 +64,7 @@ static void check(gr_app* app, enum sc_request request)
 void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
 {
     app->retry_users = 0;
+    app->enrollment_error = GR_NOTHING;
     app->session = session;
     snprintf(app->lock_user, sizeof(app->lock_user), "%s", user && sc_name_valid(user) ? user : "");
     if (lock && session)
@@ -110,6 +122,7 @@ static void failed(gr_app* app, enum gr_message message)
     if (app->running == SC_ENROLL_LOGIN && message != GR_NAME_TAKEN)
     {
         gr_begin(app, 0, 0, NULL); /* The account may already be durable. */
+        app->enrollment_error = message;
         return;
     }
     if (app->running == SC_USERS)
@@ -175,7 +188,13 @@ void gr_reply(gr_app* app, const struct sc_reply* reply)
                     app->user = 0;
                 }
                 /* Only a complete empty list authorizes the enrollment form. */
-                enter(app, app->user_count ? GR_LOGIN : GR_ENROLL, GR_NOTHING);
+                enum gr_message message = app->enrollment_error;
+                app->enrollment_error = GR_NOTHING;
+                enter(
+                    app,
+                    app->user_count ? GR_LOGIN : GR_ENROLL,
+                    app->user_count && message ? GR_ACCOUNT_EXISTS : message
+                );
             }
             else
             {
@@ -227,7 +246,8 @@ int gr_event(gr_app* app, const struct sc_reply* event)
     else if (!strcmp(event->text, "created") && !app->busy && (app->mode == GR_ENROLL || app->mode == GR_STARTING))
     {
         /* Console registration can overtake an empty snapshot. */
-        gr_begin(app, 0, 0, NULL);
+        enter(app, GR_STARTING, GR_NOTHING);
+        ask(app, SC_USERS);
     }
     else if (!strcmp(event->text, "locked"))
     {
@@ -853,6 +873,8 @@ static const char* message_text(const gr_app* app)
             return gui_text("This name is not available.", "这个名字不能用。");
         case GR_BUSY:
             return gui_text("Still busy. Try again in a moment.", "正忙，请稍后再试。");
+        case GR_ACCOUNT_EXISTS:
+            return gui_text("Account exists. Try opening the desktop again.", "账户已存在，请重新登录打开桌面。");
         case GR_POWER_FAILED:
             return gui_text("That did not work.", "没有成功。");
         default:

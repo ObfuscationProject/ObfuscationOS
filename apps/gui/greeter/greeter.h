@@ -43,6 +43,7 @@ enum gr_message
     GR_POWER_FAILED,
     GR_NAME_TAKEN,
     GR_BUSY, /* another check or a session is running */
+    GR_ACCOUNT_EXISTS,
     GR_MESSAGES
 };
 
@@ -64,7 +65,7 @@ typedef struct gr_app
     int backdrop_wallpaper, wallpaper;
 
     enum gr_mode mode;
-    enum gr_message message;
+    enum gr_message message, enrollment_error;
     int confirm; /* SC_SHUTDOWN or SC_REBOOT while asking, else 0 */
     int busy;    /* a password check or a power request runs */
     int elapsed; /* seconds of the busy state */

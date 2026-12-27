@@ -57,6 +57,9 @@ during discovery or idle enrollment requests a fresh snapshot, so console
 registration replaces the form. A pending graphical check keeps its own reply.
 If the enrollment reply is lost or malformed, the greeter clears both
 passwords and asks for the accounts again before offering either form.
+An enrollment error survives discovery retries. An empty list restores the
+error on the form. If an account exists, the login screen says so and asks
+the user to try opening the desktop again.
 
 A check may take many seconds under emulation: the button says what is
 running with the seconds since it started, and the fields are closed. A wrong

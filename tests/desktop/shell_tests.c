@@ -379,7 +379,31 @@ static void test_greeter(const gui_font_data* fonts)
         CHECK(asks(&app, SC_USERS, &call));
         reply(&app, "USER uid=0 name=ann");
         reply(&app, "END");
-        CHECK(app.mode == GR_LOGIN);
+        CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
+    }
+
+    const char* errors[] = {"failed", "busy", "display"};
+    for (size_t i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i)
+    {
+        gr_begin(&app, 0, 0, NULL);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "END");
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        type(&app, "pw");
+        tap(&app, K_ENTER);
+        CHECK(asks(&app, SC_ENROLL_LOGIN, &call));
+        gr_sent(&app, 0);
+        struct sc_reply error = {.kind = SC_ERROR};
+        strcpy(error.text, errors[i]);
+        gr_reply(&app, &error);
+        CHECK(asks(&app, SC_USERS, &call));
+        gr_sent(&app, ECONNREFUSED);
+        gr_tick(&app, &now, 0);
+        CHECK(asks(&app, SC_USERS, &call));
+        reply(&app, "END");
+        CHECK(app.mode == GR_ENROLL && wiped(&app) && !app.again.length);
+        CHECK(app.message == (i == 1 ? GR_BUSY : GR_REFUSED));
     }
 
     /* The console can also win while the graphical request is in flight. */
@@ -395,6 +419,10 @@ static void test_greeter(const gui_font_data* fonts)
     gr_sent(&app, 0);
     reply(&app, "OKSESS1 ERROR code=configured");
     CHECK(app.mode == GR_STARTING && wiped(&app) && asks(&app, SC_USERS, &call));
+
+    reply(&app, "USER uid=0 name=ada");
+    reply(&app, "END");
+    CHECK(app.mode == GR_LOGIN && app.message == GR_ACCOUNT_EXISTS);
 
     /* Login with several users, a wrong and then a good password. */
     gr_begin(&app, 0, 0, NULL);
