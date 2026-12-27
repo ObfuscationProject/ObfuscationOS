@@ -70,8 +70,10 @@ Their manifests record the validated SDK manifest SHA-256 and scheduler
 limits. The distribution build embeds these values, architecture and mode
 after the boot archive, outside its extent. Assembly verifies that record.
 `scripts/test_musl_userland.py` checks the retained kernel bytes against the
-probe before boot. Rebuild both for the same export. For multi-mode
-qualification, place probes under `ARCH/MODE` in the `--musl-probes` tree.
+probe before boot. It records the verified staged probe and native runner
+digests and rechecks them after packaging. Rebuild both for the same export.
+For multi-mode qualification, place probes under `ARCH/MODE` in the
+`--musl-probes` tree.
 Each probe runs heap pressure in a child with a soft `RLIMIT_AS` of the
 current mapping size plus 128 KiB. It checks `ENOMEM`, data integrity and
 reuse under that quota before continuing with the parent's unchanged limits.

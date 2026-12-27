@@ -18,6 +18,51 @@ PRIVATE = (b"OK_MUSL_FILE_PRIVATE scope=hardware offset=pass short_length=pass "
            b"tail_zero=pass errno=pass close=pass unlink=pass private_write=pass fork=pass syscall=")
 
 class MuslEvidenceTests(unittest.TestCase):
+    def test_inputs_survive_build_path_replacement(self):
+        import json
+        from unittest.mock import patch
+        import test_musl_userland as runner
+
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder)
+            root = base / "tree"
+            (root / "bin").mkdir(parents=True)
+            (root / "home").mkdir()
+            probe = base / "bootstrap.elf"
+            native = base / "runner"
+            kernel = base / "kernel"
+            kernel.write_bytes(b"kernel")
+            output = base / "out"
+            probe.write_bytes(b"ELFdata\x03A")
+            native.write_bytes(b"ELFdata\x00A")
+            original = {"musl-bootstrap": runner.digest(probe), "musl-test-runner": runner.digest(native)}
+            manifest = {"architecture": "x86_64", "musl": runner.VERSION, "status": "built-not-executed",
+                        "elf_sha256": original["musl-bootstrap"]}
+            (base / "manifest.json").write_text(json.dumps(manifest))
+
+            def package(command, **kwargs):
+                if "--out" in command:
+                    Path(command[-1]).write_bytes(b"disk")
+                    for path in (probe, native):
+                        path.write_bytes(path.read_bytes()[:-1] + b"B")
+                return subprocess.CompletedProcess(command, 0, "", "")
+
+            args = ["runner", "--arch", "x86_64", "--kernel", str(kernel), "--qemu", str(kernel),
+                    "--rootfs-tree", str(root), "--probe", str(base), "--runner", str(native), "--out", str(output)]
+            with (patch.object(sys, "argv", args), patch.object(runner, "inspect_elf"),
+                  patch.object(runner, "check_metadata"), patch.object(runner, "command_for", return_value=[]),
+                  patch.object(subprocess, "run", side_effect=package),
+                  patch.object(subprocess, "Popen", side_effect=RuntimeError("before launch")),
+                  self.assertRaisesRegex(RuntimeError, "before launch")):
+                runner.main()
+            inputs = json.loads((output / "result.json").read_text())["inputs"]
+            for name, sha in original.items():
+                staged = output / "root/bin" / name
+                self.assertEqual(inputs[str(staged.resolve())], sha)
+                self.assertEqual(runner.digest(staged), sha)
+            self.assertNotIn(str(probe.resolve()), inputs)
+            self.assertNotIn(str(native.resolve()), inputs)
+
     def test_capacity_contract_in_linked_archive_section(self):
         from kernel_sdk import image_sdk_identity, verify_image_sdk
         limits = {"OK_SDK_MAX_PROCESSES": 64, "OK_SDK_MAX_PROCESS_FDS": 64}

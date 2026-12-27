@@ -346,20 +346,23 @@ def main():
             manifest.get("status") != "built-not-executed" or
             manifest.get("elf_sha256") != digest(executable)):
         raise ValueError("probe manifest, source version or executable hash mismatch")
-    inspect_elf(executable, args.arch)
-    inspect_elf(args.runner, args.arch)
-    if executable.read_bytes()[7] != 3 or args.runner.read_bytes()[7] != 0:
-        raise ValueError("Linux probe and native runner require explicit distinct ELF personalities")
+    runner_sha = digest(args.runner)
     output = args.out.resolve()
     output.mkdir(parents=True, exist_ok=False)
     root = output / "root"
     shutil.copytree(args.rootfs_tree, root, symlinks=True)
-    for source, name in ((executable, "musl-bootstrap"), (args.runner, "musl-test-runner")):
+    staged = {}
+    for source, name, expected, personality in ((executable, "musl-bootstrap", manifest["elf_sha256"], 3),
+                                                 (args.runner, "musl-test-runner", runner_sha, 0)):
         destination = root / "bin" / name
         shutil.copy2(source, destination)
         destination.chmod(0o755)
-    if digest(root / "bin/musl-bootstrap") != manifest["elf_sha256"]:
-        raise RuntimeError("probe changed during staging")
+        staged[destination] = digest(destination)
+        if staged[destination] != expected:
+            raise RuntimeError(f"{name} changed during staging")
+        inspect_elf(destination, args.arch)
+        if destination.read_bytes()[7] != personality:
+            raise ValueError("Linux probe and native runner require explicit distinct ELF personalities")
     if args.require_files:
         link = root / "home/musl-link"
         if link.exists() or link.is_symlink():
@@ -386,7 +389,11 @@ def main():
     record = {"scope": "qemu-native-execution", "architecture": args.arch, "filesystem": args.fs,
               "musl": VERSION, "status": "running", "inputs": {
                   str(path.resolve()): digest(path) for path in
-                  (args.kernel, executable, args.runner, args.probe / "manifest.json", disk, Path(__file__))}}
+                  (args.kernel, args.probe / "manifest.json", disk, Path(__file__))}}
+    for path, verified in staged.items():
+        if digest(path) != verified:
+            raise RuntimeError(f"{path.name} changed during packaging")
+        record["inputs"][str(path.resolve())] = verified
     # Ordinary build paths are replaced by later matrix configurations. Boot the
     # retained bytes so failed guests remain reproducible from this directory.
     kernel_input = output / "kernel-input.bin"
