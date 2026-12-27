@@ -1,0 +1,140 @@
+/* The actual poll handlers and forked account checks, without a listening socket. */
+#include <assert.h>
+#include <stdlib.h>
+#define main sessiond_main
+#include "../apps/sessiond/main.c"
+#undef main
+
+static char replies[1024];
+
+ssize_t __wrap_st_send(int fd, const void* bytes, size_t size)
+{
+    (void)fd;
+    assert(strlen(replies) + size < sizeof(replies));
+    strncat(replies, bytes, size);
+    return (ssize_t)size;
+}
+
+void pr_close_from(int keep)
+{
+    for (int i = 3; i < 64; ++i)
+    {
+        if (i != keep)
+        {
+            close(i);
+        }
+    }
+}
+
+int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
+{
+    (void)uid;
+    (void)gid;
+    (void)step;
+    abort();
+}
+
+int pr_guard_start(pid_t* pid)
+{
+    (void)pid;
+    abort();
+}
+
+int pr_guard_record(int fd, int32_t sid, int add)
+{
+    (void)fd;
+    (void)sid;
+    (void)add;
+    abort();
+}
+
+void pr_kill_begin(struct pr_kill* state, int32_t sid, uint64_t start)
+{
+    (void)state;
+    (void)sid;
+    (void)start;
+    abort();
+}
+
+static void ask(enum ss_kind kind)
+{
+    replies[0] = 0;
+    struct ss_message message = {.kind = kind, .text = "ada", .secret = "hi", .secret_size = 2};
+    struct ok_ucred peer = {.uid = OK_SYSTEM_GREETER_UID};
+    clients[0].fd = 101;
+    request(&clients[0], &message, &peer);
+}
+
+static void verdict(struct account_worker* job)
+{
+    struct pollfd p = {.fd = job->fd, .events = POLLIN};
+    assert(poll(&p, 1, 3000) == 1);
+    worker_readable(job);
+    assert(clients[0].fd == -1);
+}
+
+static void collect(pid_t pid)
+{
+    for (int i = 0; i < 1000; ++i)
+    {
+        reap_children();
+        if (kill(pid, 0) < 0 && errno == ESRCH)
+        {
+            return;
+        }
+        usleep(1000);
+    }
+    abort();
+}
+
+int main(void)
+{
+    ss_init(&table);
+    for (unsigned i = 0; i < CLIENTS; ++i)
+    {
+        clients[i].fd = -1;
+    }
+    ask(SS_STATE);
+    assert(clients[0].state == WAIT_QUERY);
+    verdict(&query);
+    assert(strstr(replies, "accounts=unconfigured"));
+    ask(SS_ENROLL);
+    verdict(&worker);
+    assert(strstr(replies, "OKSESS1 OK"));
+    ask(SS_USERS);
+    verdict(&query);
+    assert(strstr(replies, "USER uid=0 name=ada\nUSER uid=1000 name=bob\nEND\n"));
+    control.fd = 100;
+    close(creat("change", 0600));
+    ask(SS_AUTHENTICATE);
+    verdict(&worker);
+    assert(strstr(replies, "code=failed") && !login.id);
+
+    close(creat("stall", 0600));
+    ask(SS_AUTHENTICATE);
+    pid_t pid = worker.pid;
+    now = worker.deadline - 1;
+    assert(!expire_worker(&worker));
+    ++now;
+    assert(expire_worker(&worker) && strstr(replies, "code=failed"));
+    collect(pid);
+
+    ask(SS_USERS);
+    assert(clients[0].state == WAIT_QUERY);
+    clients[1].fd = 102;
+    request_list(&clients[1]);
+    assert(strstr(replies, "LIST sessions=0"));
+    pid = query.pid;
+    for (int i = 0; i < 1000 && access("waiting", F_OK); ++i)
+    {
+        usleep(1000);
+    }
+    assert(!access("waiting", F_OK));
+    clients[1].fd = 102;
+    request_power(&clients[1], NC_REBOOT);
+    assert(query.fd == -1 && strstr(replies, "code=shutdown"));
+    collect(pid);
+    power_step();
+    assert(!access("power", F_OK));
+    return 0;
+}

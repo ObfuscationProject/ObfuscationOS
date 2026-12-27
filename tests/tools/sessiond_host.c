@@ -284,6 +284,16 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
 int ok_account_lock(struct ok_account_lock* lock, uint32_t timeout_ms)
 {
     (void)timeout_ms;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/stall", base());
+    if (access(path, F_OK) == 0)
+    {
+        snprintf(path, sizeof(path), "%s/waiting", base());
+        FILE* file = fopen(path, "w");
+        fprintf(file, "%d", getpid());
+        fclose(file);
+        sleep(10);
+    }
     lock->directory = 1;
     return 0;
 }
@@ -433,6 +443,18 @@ int ok_password_verify(
 {
     unsigned char derived[OK_PASSWORD_VERIFIER_BYTES];
     ok_password_derive(password, size, salt, derived);
+    char path[256];
+    snprintf(path, sizeof(path), "%s/change", base());
+    if (access(path, F_OK) == 0)
+    {
+        struct ok_account_store store;
+        ok_account_store_open(&store);
+        store.account.verifier[0] ^= 1;
+        snprintf(path, sizeof(path), "%s/account", base());
+        FILE* file = fopen(path, "wb");
+        fwrite(&store.account, sizeof(store.account), 1, file);
+        fclose(file);
+    }
     return !memcmp(derived, expected, sizeof(derived));
 }
 

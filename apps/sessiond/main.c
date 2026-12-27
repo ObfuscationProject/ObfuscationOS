@@ -19,10 +19,8 @@
  * compositor that does not answer a request in time is killed, which is then
  * a dead compositor.
  *
- * The loop never blocks on a client, the compositor or a password check:
- * checks run in a child (accounts.c), so `now` advances and other requests are
- * served while PBKDF2 runs. Only PID1's control exchange at the very end of a
- * shutdown is synchronous.
+ * Children handle account snapshots and password checks (accounts.c) so
+ * the loop keeps serving clients during lock waits, disk I/O and PBKDF2.
  *
  * Records (secrets never appear in one):
  *   OK_SESSIOND ready pid=P
@@ -66,6 +64,10 @@
 #define SESSIOND_COMPOSITOR_MS 30000
 #endif
 
+#ifndef SESSIOND_WORKER_MS
+#define SESSIOND_WORKER_MS 180000 /* two lock waits and a slow emulated derivation */
+#endif
+
 enum
 {
     REQUEST_MS = 5000, /* a client's whole request line */
@@ -88,6 +90,7 @@ enum waiting
 {
     READING,
     WAIT_WORKER,
+    WAIT_QUERY,
     WAIT_START,
     WAIT_LOCK,
     WAIT_UNLOCK,
@@ -113,12 +116,16 @@ static int accounts_ready; /* an administrator exists: that never changes back *
    its result pipe is open, a refusal's delay included. The child still has to
    exit after its verdict was read and answered; that is no check any more, so
    whoever retypes a password at once is not told `busy`. */
-static struct
+struct account_worker
 {
     int fd; /* -1: idle */
+    pid_t pid;
+    uint64_t deadline;
     enum ss_kind kind;
     uint32_t id; /* UNLOCK: the session */
-} worker = {.fd = -1};
+};
+
+static struct account_worker worker = {.fd = -1}, query = {.fd = -1};
 
 static struct
 {
@@ -956,10 +963,90 @@ static void compositor_step(void)
 
 /* Account workers */
 
-static void worker_done(const struct ac_result* r)
+static void report_state(struct client* c)
+{
+    const struct ss_session* s = ss_find_graphical(&table);
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, "OKSESS1 STATE accounts=");
+    text_add(&t, accounts_ready ? "ready" : "unconfigured");
+    text_kv(&t, "greeter", greeter.pid != 0);
+    text_kv(&t, "active", s ? s->id : 0);
+    text_add(&t, "\n");
+    (void)send_line(c, t.bytes, t.size);
+    drop(c);
+}
+
+static void report_user(void* context, uint32_t uid, const char* name)
+{
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, "USER");
+    text_kv(&t, "uid", uid);
+    text_ks(&t, "name", name);
+    text_add(&t, "\n");
+    (void)send_line(context, t.bytes, t.size);
+}
+
+static void cancel_worker(struct account_worker* job, const char* code)
+{
+    if (job->fd < 0)
+    {
+        return;
+    }
+    close(job->fd);
+    job->fd = -1;
+    if (job->pid > 0)
+    {
+        kill(job->pid, SIGKILL);
+    }
+    answer_waiting(job == &query ? WAIT_QUERY : WAIT_WORKER, SS_ERROR, 0, code);
+}
+
+static int expire_worker(struct account_worker* job)
+{
+    if (job->fd < 0 || now < job->deadline)
+    {
+        return 0;
+    }
+    cancel_worker(job, job == &query ? "accounts" : "failed");
+    return 1;
+}
+
+static void worker_done(const struct account_worker* job, const struct ac_result* r)
 {
     static const char* const names[] = {"failed", "denied", "ok", "configured", "unconfigured", "name"};
-    const enum ss_kind kind = worker.kind;
+    const enum ss_kind kind = job->kind;
+    if (kind == SS_STATE || kind == SS_USERS)
+    {
+        for (unsigned i = 0; i < CLIENTS; ++i)
+        {
+            struct client* c = &clients[i];
+            if (c->fd < 0 || c->state != WAIT_QUERY)
+            {
+                continue;
+            }
+            if (kind == SS_STATE && (r->verdict == AC_CONFIGURED || r->verdict == AC_UNCONFIGURED))
+            {
+                accounts_ready |= r->verdict == AC_CONFIGURED;
+                report_state(c);
+            }
+            else if (kind == SS_USERS && r->verdict == AC_GRANTED && r->count <= OK_USERS_MAX + 1)
+            {
+                for (unsigned j = 0; j < r->count; ++j)
+                {
+                    report_user(c, r->users[j].uid, r->users[j].name);
+                }
+                (void)send_line(c, "END\n", 4);
+                drop(c);
+            }
+            else
+            {
+                refuse(c, "accounts");
+            }
+        }
+        return;
+    }
     const char* code = r->verdict >= AC_FAILED && r->verdict <= AC_NAME ? names[r->verdict + 1] : "failed";
     struct ss_session* s = ss_find_graphical(&table);
     struct text_line t;
@@ -980,7 +1067,7 @@ static void worker_done(const struct ac_result* r)
     }
     else if (kind == SS_UNLOCK)
     {
-        if (!s || s->id != worker.id || s->phase != SS_LOCKED || r->uid != s->uid)
+        if (!s || s->id != job->id || s->phase != SS_LOCKED || r->uid != s->uid)
         {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, "no-session");
             return;
@@ -1017,10 +1104,10 @@ static void worker_done(const struct ac_result* r)
     }
 }
 
-static void worker_readable(void)
+static void worker_readable(struct account_worker* job)
 {
     struct ac_result r = {.verdict = AC_FAILED};
-    ssize_t count = read(worker.fd, &r, sizeof(r));
+    ssize_t count = read(job->fd, &r, sizeof(r));
     if (count < 0 && (errno == EAGAIN || errno == EINTR))
     {
         return;
@@ -1029,27 +1116,31 @@ static void worker_readable(void)
     {
         r = (struct ac_result){.verdict = AC_FAILED};
     }
-    close(worker.fd);
-    worker.fd = -1;
-    worker_done(&r);
+    close(job->fd);
+    job->fd = -1;
+    worker_done(job, &r);
 }
 
 static void start_worker(struct client* c, struct ss_message* m, const char* name)
 {
-    if (worker.fd >= 0 || login.id)
+    int reading = m->kind == SS_STATE || m->kind == SS_USERS;
+    struct account_worker* job = reading ? &query : &worker;
+    if (job->fd >= 0 || (!reading && login.id) || power.operation)
     {
         refuse(c, "busy");
         return;
     }
-    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &worker.fd);
+    pid_t pid = ac_start(m->kind, name, m->secret, m->secret_size, &job->fd);
     if (pid < 0)
     {
         refuse(c, "failed");
         return;
     }
-    worker.kind = m->kind;
-    worker.id = (uint32_t)m->id;
-    c->state = WAIT_WORKER;
+    job->pid = pid;
+    job->deadline = now + (reading ? REQUEST_MS : SESSIOND_WORKER_MS);
+    job->kind = m->kind;
+    job->id = (uint32_t)m->id;
+    c->state = reading ? WAIT_QUERY : WAIT_WORKER;
 }
 
 /* Requests */
@@ -1207,43 +1298,6 @@ static void request_list(struct client* c)
     drop(c);
 }
 
-static void request_state(struct client* c)
-{
-    /* The console login may have enrolled meanwhile, so "unconfigured" is
-     * looked up each time. */
-    if (!accounts_ready)
-    {
-        int state = ac_state();
-        if (state < 0)
-        {
-            refuse(c, "accounts");
-            return;
-        }
-        accounts_ready = state;
-    }
-    const struct ss_session* s = ss_find_graphical(&table);
-    struct text_line t;
-    text_reset(&t);
-    text_add(&t, "OKSESS1 STATE accounts=");
-    text_add(&t, accounts_ready ? "ready" : "unconfigured");
-    text_kv(&t, "greeter", greeter.pid != 0);
-    text_kv(&t, "active", s ? s->id : 0);
-    text_add(&t, "\n");
-    (void)send_line(c, t.bytes, t.size);
-    drop(c);
-}
-
-static void report_user(void* context, uint32_t uid, const char* name)
-{
-    struct text_line t;
-    text_reset(&t);
-    text_add(&t, "USER");
-    text_kv(&t, "uid", uid);
-    text_ks(&t, "name", name);
-    text_add(&t, "\n");
-    (void)send_line(context, t.bytes, t.size);
-}
-
 static void request_power(struct client* c, enum nc_operation operation)
 {
     struct ss_session* s = ss_find_graphical(&table);
@@ -1252,6 +1306,8 @@ static void request_power(struct client* c, enum nc_operation operation)
         power.operation = operation;
         power.tries = 0;
         power.next = now;
+        cancel_worker(&worker, "shutdown");
+        cancel_worker(&query, "shutdown");
         announce("shutdown", 0);
         /* Keep the reservation until START answers so we can undo it. */
         answer_waiting(WAIT_START, SS_ERROR, 0, "shutdown");
@@ -1319,16 +1375,16 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             request_list(c);
             return;
         case SS_STATE:
-            request_state(c);
-            return;
-        case SS_USERS:
-            if (ac_users(report_user, c) < 0)
+            if (accounts_ready)
             {
-                refuse(c, "accounts");
+                report_state(c);
                 return;
             }
-            (void)send_line(c, "END\n", 4);
-            drop(c);
+            /* An unconfigured system may have been enrolled at the console. */
+            start_worker(c, m, "");
+            return;
+        case SS_USERS:
+            start_worker(c, m, "");
             return;
         case SS_ENROLL:
             if (accounts_ready)
@@ -1540,7 +1596,15 @@ static void reap_children(void)
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
-        if (pid == greeter.pid)
+        if (pid == worker.pid)
+        {
+            worker.pid = 0; /* The verdict may still be in the pipe. */
+        }
+        else if (pid == query.pid)
+        {
+            query.pid = 0;
+        }
+        else if (pid == greeter.pid)
         {
             greeter_exited(status);
         }
@@ -1754,12 +1818,12 @@ int main(int argc, char** argv, char** environment)
     emit(&t);
     for (;;)
     {
-        struct pollfd wait[3 + CLIENTS];
+        struct pollfd wait[4 + CLIENTS];
         struct client* owner[CLIENTS];
         unsigned count = 0;
         wait[0] = (struct pollfd){.fd = listener, .events = POLLIN};
         /* Negative descriptors are left out: not every poll ignores them. */
-        unsigned used = 1, control_at = 0, worker_at = 0;
+        unsigned used = 1, control_at = 0, worker_at = 0, query_at = 0;
         if (control.fd >= 0)
         {
             control_at = used;
@@ -1769,6 +1833,11 @@ int main(int argc, char** argv, char** environment)
         {
             worker_at = used;
             wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN};
+        }
+        if (query.fd >= 0)
+        {
+            query_at = used;
+            wait[used++] = (struct pollfd){.fd = query.fd, .events = POLLIN};
         }
         const unsigned first = used;
         for (unsigned i = 0; i < CLIENTS; ++i)
@@ -1790,6 +1859,14 @@ int main(int argc, char** argv, char** environment)
             perror("sessiond: clock");
             return 1;
         }
+        if (expire_worker(&worker))
+        {
+            worker_at = 0;
+        }
+        if (expire_worker(&query))
+        {
+            query_at = 0;
+        }
         if (events > 0)
         {
             for (unsigned i = 0; i < count; ++i)
@@ -1801,7 +1878,11 @@ int main(int argc, char** argv, char** environment)
             }
             if (worker_at && wait[worker_at].revents && worker.fd >= 0)
             {
-                worker_readable();
+                worker_readable(&worker);
+            }
+            if (query_at && wait[query_at].revents && query.fd >= 0)
+            {
+                worker_readable(&query);
             }
             if (control_at && wait[control_at].revents && control.fd == wait[control_at].fd)
             {

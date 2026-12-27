@@ -10,6 +10,19 @@ ROOT = Path(__file__).resolve().parents[2]
 
 @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "needs OK_TEST_KERNEL_SDK")
 class SessionLoopTests(unittest.TestCase):
+    def test_workers(self):
+        sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / 'workers'
+            subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
+                            '-fdata-sections', '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include',
+                            '-I', sdk / 'include', 'tests/sessiond_workers_tests.c', 'tests/tools/sessiond_host.c',
+                            '-D_GNU_SOURCE=', '-Wl,--wrap=st_send', 'apps/sessiond/accounts.c',
+                            'apps/login/system_users.c', 'apps/session/session.c', 'apps/session/compositor_protocol.c',
+                            'apps/seat/seat_transport.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
+            subprocess.run([binary], cwd=directory, env=dict(os.environ, SESSIOND_HOST=directory),
+                           check=True, timeout=10)
+
     def test_loop(self):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
         with tempfile.TemporaryDirectory() as directory:
