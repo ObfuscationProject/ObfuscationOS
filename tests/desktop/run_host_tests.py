@@ -1043,6 +1043,7 @@ def main() -> int:
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
+        run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
         run([str(tools["bin"] / "ime_save_tests")], log)
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)

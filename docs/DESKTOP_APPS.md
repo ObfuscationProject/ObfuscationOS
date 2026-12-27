@@ -294,7 +294,8 @@ since names can contain both closing parentheses and newlines.
 It passes typed rows directly to the core. The signal check and the PID and
 start-time check still run. On a stable list only changed visible rows and
 the bottom totals need painting. List size or control changes can redraw
-the window. Replay alone serializes the sample (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
+the window. An unchanged event still waits for the latest event that
+requested a redraw, even when the window has no free buffer. Replay alone serializes the sample (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
 result=`, `frame=... tasks= shown= selected= step= focus= digest=`. The sample is one hex-encoded record containing the totals and rows. `--proc` reads another directory: the hosted test lists its own
 processes there and no one else's.
 

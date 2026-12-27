@@ -43,7 +43,7 @@ struct app
     tasks_app tasks;
     gui_window* window;
     const char* proc;
-    unsigned events, drawn_events;
+    unsigned events, drawn_events, requested_events;
     char drawn[96];
     int drawn_focus;
 
@@ -260,11 +260,12 @@ static void sample(struct app* app)
     app->tasks.ui.dirty = 0;
     if (changed.count)
     {
+        app->requested_events = app->events;
         gui_window_damage(app->window, &changed);
     }
     else
     {
-        gui_report("OK_TASKS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+        gui_report("OK_TASKS unchanged=%u drawn=%u\n", app->events, app->requested_events);
     }
 }
 
@@ -306,11 +307,12 @@ static void after_event(struct app* app)
     }
     else if (app->tasks.ui.dirty)
     {
+        app->requested_events = app->events;
         gui_window_redraw(app->window);
     }
     else
     {
-        gui_report("OK_TASKS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+        gui_report("OK_TASKS unchanged=%u drawn=%u\n", app->events, app->requested_events);
     }
 }
 
