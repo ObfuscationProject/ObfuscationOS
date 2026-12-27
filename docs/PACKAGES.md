@@ -174,7 +174,8 @@ or upgrade reclaims the old cache after durable selection and before
 checking extraction space. An error leaves the
 old snapshot selected. A local serial advance also carries matching
 archives before the serial rename. Its cache may contain only payloads.
-Use explicit local media until a matching HTTP update publishes the
+Such a cache is no repository, and the default stays `ROOT/var/pkg/repo`.
+Other local media need `-r` until a matching HTTP update publishes the
 metadata and origin. No server is inferred from the older catalogue.
 
 A snapshot at the seed serial must match the seed index. The manager

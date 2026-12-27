@@ -781,6 +781,7 @@ static int cached_origin(void)
 
 static int select_repo(int refresh)
 {
+    char path[PATH_CAPACITY];
     if (!repository)
     {
         uint32_t seen;
@@ -788,10 +789,14 @@ static int select_repo(int refresh)
         {
             return -1;
         }
-        struct stat st;
-        if (!lstat(location, &st))
+        /* Without an origin the directory only holds archives, for a snapshot to come. */
+        if (join(path, location, "origin"))
         {
-            if (!S_ISDIR(st.st_mode) || cached_origin())
+            return -1;
+        }
+        if (exists(path))
+        {
+            if (cached_origin())
             {
                 return -1;
             }
@@ -799,9 +804,9 @@ static int select_repo(int refresh)
         }
         else
         {
-            if (errno != ENOENT || rpath(location, "/var/pkg/repo"))
+            if (rpath(location, "/var/pkg/repo"))
             {
-                return error("cannot select repository");
+                return -1;
             }
             if (refresh)
             {
@@ -818,7 +823,6 @@ static int select_repo(int refresh)
         }
         return 0;
     }
-    char path[PATH_CAPACITY];
     if (set_origin(repository) || check_space(OKPKG_INDEX_MAX * 2, 8) || prepare_state()
         || make_directories("/var/pkg/cache/new") || rpath(location, "/var/pkg/cache/new")
         || stage_metadata("INDEX", OKPKG_INDEX_MAX) || stage_metadata("INDEX.sig", 512)

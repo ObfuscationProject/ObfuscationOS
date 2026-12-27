@@ -521,6 +521,23 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet=2.0")
         self.assertEqual(self.greet(), "2.0")
 
+    def test_newer_local_media_after_downloads(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("install", "greet=2.0", repo=URL, HTTP_PEER=str(peer))
+        seed = self.root / "var/pkg/repo"
+        shutil.copytree(self.repo3, seed)
+        self.run_pkg("upgrade", repo=seed)
+        self.assertEqual(self.greet(), "1.0")  # 3.0 carries the files of 1.0.
+        self.run_pkg("remove", "greet")
+        # Serial 3 has archives in the cache, but its metadata is in the local directory.
+        self.assertIn("serial=3", self.run_pkg("search").stdout)
+        self.run_pkg("install", "greet")
+        self.assertIn("first update needs", self.run_pkg("update", ok=False).stderr)
+        self.assertEqual(self.state()[0], "3.0")
+
     def test_reclaim_before_extract(self):
         peer = self.work / "peer"
         peer.mkdir()
