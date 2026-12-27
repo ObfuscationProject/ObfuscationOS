@@ -61,6 +61,7 @@ static void session(const char* path, ime_learn* learn)
         struct ime_service service = {.windows = desktop[0]};
         assert(!ime_engine_init(&service.engine, &dictionary, learn));
         assert(!serve(&service, listener[0], path));
+        collect_writer(&service, 1);
         save_words(path, &service.engine);
         ime_engine_free(&service.engine);
         _exit(0);
@@ -110,6 +111,27 @@ int main(void)
     assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);
     load_words(path, &learn, &dictionary);
     assert(learn.count == 1 && learn.entries[0].codes[0] == 0x4f60);
+    struct ime_service live = {.engine = {.dict = &dictionary, .learn = &learn}};
+    struct pollfd fds[STREAMS + 2];
+    for (int i = 0; i < STREAMS + 2; ++i)
+    {
+        fds[i].fd = -1;
+    }
+    learn.changed = 1;
+    schedule_write(&live, path, fds);
+    assert(live.writer > 0 && !learn.changed);
+    unsigned saved = learn.entries[0].count++;
+    learn.changed = 1;
+    collect_writer(&live, 1);
+    assert(!live.writer && learn.changed);
+    ime_learn disk;
+    assert(!ime_learn_init(&disk));
+    load_words(path, &disk, &dictionary);
+    assert(disk.entries[0].count == saved);
+    save_words(path, &live.engine);
+    load_words(path, &disk, &dictionary);
+    assert(disk.entries[0].count == saved + 1);
+    ime_learn_free(&disk);
     assert(!gui_durable_write(path, "damaged", 7));
     load_words(path, &learn, &dictionary);
     assert(*path && !learn.count && access(path, F_OK) < 0 && errno == ENOENT);

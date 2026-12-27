@@ -15,6 +15,7 @@ struct ime_stream
 struct ime_service
 {
     int windows;
+    pid_t writer;
     ime_engine engine;
     uint64_t active;
 };

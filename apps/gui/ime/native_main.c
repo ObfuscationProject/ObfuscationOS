@@ -7,6 +7,7 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <stdio.h>
@@ -73,6 +74,57 @@ static void save_words(const char* path, ime_engine* engine)
     free(data);
 }
 
+static void collect_writer(struct ime_service* service, int wait)
+{
+    if (!service->writer)
+    {
+        return;
+    }
+    int status;
+    pid_t result;
+    do
+    {
+        result = waitpid(service->writer, &status, wait ? 0 : WNOHANG);
+    } while (result < 0 && errno == EINTR);
+    if (result)
+    {
+        service->writer = 0;
+        if (result < 0 || !WIFEXITED(status) || WEXITSTATUS(status))
+        {
+            service->engine.learn->changed = 1;
+            fprintf(stderr, "learned word save failed\n");
+        }
+    }
+}
+
+/* fork snapshots both the dictionary and the words. Keep one dirty bit behind it. */
+static void schedule_write(struct ime_service* service, const char* path, struct pollfd fds[STREAMS + 2])
+{
+    collect_writer(service, 0);
+    if (service->writer || !service->engine.learn->changed)
+    {
+        return;
+    }
+    pid_t child = fork();
+    if (!child)
+    {
+        for (int i = 0; i < STREAMS + 2; ++i)
+        {
+            if (fds[i].fd >= 0)
+            {
+                close(fds[i].fd);
+            }
+        }
+        save_words(path, &service->engine);
+        _exit(service->engine.learn->changed != 0);
+    }
+    if (child > 0)
+    {
+        service->writer = child;
+        service->engine.learn->changed = 0;
+    }
+}
+
 static int serve(struct ime_service* service, int listener, const char* path)
 {
     static struct ime_stream streams[STREAMS];
@@ -88,9 +140,10 @@ static int serve(struct ime_service* service, int listener, const char* path)
     while (!stopping)
     {
         int64_t now = ti_now();
+        collect_writer(service, 0);
         if (save && now >= save)
         {
-            save_words(path, &service->engine);
+            schedule_write(service, path, fds);
             save = 0;
         }
         if (!save && *path && service->engine.learn->changed)
@@ -195,12 +248,18 @@ int main(int argc, char** argv)
     sigaction(SIGINT, &action, NULL);
     int listener = ti_socket(1);
     int result = listener < 0 ? 1 : serve(&service, listener, path);
-    save_words(path, &service.engine);
     if (listener >= 0)
     {
         close(listener);
     }
     close(service.windows);
+    collect_writer(&service, 1);
+    save_words(path, &service.engine);
+    if (*path && learn.changed)
+    {
+        fprintf(stderr, "final learned word save failed\n");
+        result = 1;
+    }
     ime_engine_free(&service.engine);
     ime_learn_free(&learn);
     free(data);
