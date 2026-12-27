@@ -1609,6 +1609,8 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
         raise ValueError("arm32 requires the ARM-only arm32-linux-image format")
     files = manifest.get("files", {})
     required = {"lib/libokernel.a", "lib/libokernel_boot.a", "boot/linker.ld", "image/kernel.bin", "image/kernel.elf", "include/ok/uapi/syscall.h", "include/ok/core/module.hpp"}
+    required.update({"include/ok/display/device.hpp", "include/ok/display/seat.hpp",
+                     "include/ok/uapi/input.h", "include/ok/uapi/display.h"})
     required.add("include/" + TASK_TABLE_HEADER)
     required.update(COMMON_HEADERS)
     required.add("include/ok/uapi/signal.h")

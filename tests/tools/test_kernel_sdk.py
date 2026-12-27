@@ -717,6 +717,8 @@ class KernelSdkTests(unittest.TestCase):
                      *("include/" + name for name in NATIVE_TTY_HEADERS),
                      *("include/" + name for name in NATIVE_JOB_CONTROL_HEADERS),
                      "include/ok/core/module.hpp", "boot/boot16.bin",
+                     "include/ok/display/device.hpp", "include/ok/display/seat.hpp",
+                     "include/ok/uapi/display.h", "include/ok/uapi/input.h",
                      "include/ok/fs/ext4_mounted_common_profile.hpp",
                      "include/ok/fs/ext4/mount.hpp",
                      "include/ok/block/session_counters.hpp",
@@ -1359,6 +1361,15 @@ class KernelSdkTests(unittest.TestCase):
                 with self.subTest(name=name, bad=bad), self.assertRaises(ValueError):
                     validate_sdk(self.sdk, "x86_64", "debug")
             put(header, good)
+
+    def test_device_headers_require_manifest_hashes(self):
+        for header in ("display/device.hpp", "display/seat.hpp", "uapi/input.h", "uapi/display.h"):
+            key = "include/ok/" + header
+            digest = self.manifest["files"].pop(key)
+            self.save()
+            with self.subTest(header=header), self.assertRaisesRegex(ValueError, "missing artifacts"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            self.manifest["files"][key] = digest
 
     def test_scheduler_limit_selection_and_layout(self):
         headers = self.sdk / "include"

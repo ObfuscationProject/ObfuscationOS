@@ -42,7 +42,9 @@ The current consumer requires native module ABI103, UAPI0.23.0, manifest schema1
 and matching hashed feature contracts. Earlier ABI-pinned qualification records
 remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
-before building this consumer.
+before building this consumer. The export must also hash the device and
+seat layouts (`ok/display/device.hpp`, `ok/display/seat.hpp`) and their
+input and display UAPI headers.
 
 Both UAPI checks pin the child event calls to `poll` 7, `wait4` 61 and
 `child_events` 1036 (version 1). Every syscall number must be a unique
