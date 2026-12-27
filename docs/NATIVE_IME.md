@@ -175,3 +175,34 @@ The hosted test supplies fixed font metrics and a window service model
 with a padded pitch and a real shared mapping. It checks placement,
 presentation, obsolete clicks, selection, dismissal and allocation failure.
 Verify actual focus, stacking, clipping, pixels and lock in the guest.
+
+## Build and guest gate
+
+Wayland remains the default in `desktop-build`. The native build is
+independent of the other native window backend work and needs no scanner.
+
+```sh
+xmake native-ime-build --arch=ARCH --mode=debug --kernel-sdk=SDK \
+    --musl-build=MUSL --toolchain=TOOLS --out=NEW_DIR
+```
+
+Use the same profile, compiler and mode for all inputs. The command accepts
+all ten profiles and both modes. Supply the desktop build's `--ppc-clang`
+for ppc and `--softfp-build` and `--softfp-manifest-sha256` for mips64.
+The manifest records the sources, SDK, musl, compiler, commands and outputs.
+
+For the native window loop use `-DOK_GUI_NATIVE` and link
+`lib/libtextinput-native.a` with the toolkit's common objects (canvas,
+text, keymap and UTF-8). Omit the Wayland textinput.c. Use
+`stage/bin/pinyin` with the desktop's existing fonts and pinyin.dat.
+This build does not change image selection or session startup. The hosted
+gate builds the same components, links the client tests against the archive,
+checks for Wayland references and rejects a mismatched SDK profile.
+
+On each guest check direct typing on ABI 102. With the field-capable SDK
+and window loop, check the engine's designation, another user's denial,
+a second engine, Ctrl+Space and `nihao` + Space in an editor and terminal.
+Click choices, change focus mid-word, type a password, lock and unlock,
+kill or suspend the engine mid-word, then resume or restart it. Check that
+late answers do nothing, typing continues and the original window alone
+receives the spelling. Confirm that learned words survive a clean restart.

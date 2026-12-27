@@ -208,6 +208,10 @@ Not yet: search, line-ending conversion and autosave recovery.
 
 ## wlime (apps/gui/ime)
 
+The following describes the Wayland program. The optional
+[native pinyin engine](NATIVE_IME.md) shares its dictionary and ranker.
+The native client owns the candidate popup and bounds the wait for a reply.
+
 `wlime [--dict PATH] [--font-dir DIR] [--learned PATH|-] [--trace]`: the
 pinyin input method, one per session, started by `wldesktop`
 (docs/plans/DESKTOP_CONTRACT.md, "Input method"; the compositor's side is in
