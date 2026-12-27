@@ -16,6 +16,7 @@
 #include "ok-shell-v1-client-protocol.h"
 #include "random_client.h"
 
+#include <sys/resource.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
 
@@ -239,6 +240,26 @@ static void trials(void)
     snprintf(path, sizeof(path), "%s/size", directory);
     server.session_dir = directory;
     server.modes.path = path;
+
+    /* Neither a failed read nor a short replacement can erase the original. */
+    struct rlimit limit, saved;
+    assert(!remember_size(path, server.modes.sizes[0]));
+    assert(!getrlimit(RLIMIT_NOFILE, &saved));
+    limit = saved;
+    limit.rlim_cur = 0;
+    assert(!setrlimit(RLIMIT_NOFILE, &limit));
+    assert(read_size(path, server.modes.sizes, 2) == size_error);
+    assert(display_begin(&server.modes.trial, path, server.modes.sizes, 2, 1));
+    assert(!setrlimit(RLIMIT_NOFILE, &saved));
+    assert(!getrlimit(RLIMIT_FSIZE, &saved));
+    limit = saved;
+    limit.rlim_cur = 2;
+    void (*handler)(int) = signal(SIGXFSZ, SIG_IGN);
+    assert(handler != SIG_ERR && !setrlimit(RLIMIT_FSIZE, &limit));
+    assert(remember_size(path, server.modes.sizes[1]));
+    assert(!setrlimit(RLIMIT_FSIZE, &saved) && signal(SIGXFSZ, handler) != SIG_ERR);
+    assert(read_size(path, server.modes.sizes, 2) == 0 && !unlink(path));
+
     user->ready = 1;
     comp_session_update_shown(&server);
     ok_display_v1_try_mode(random_client_modes(clients[0]), 1);
@@ -256,14 +277,14 @@ static void trials(void)
     assert(!server.present_pending && server.width == 512 && random_client_seconds(clients[1]) == 15);
     /* A replacement lease holder knows only the active mode and files. */
     server.modes.owner = NULL;
-    server.modes.previous = server.modes.active;
+    server.modes.trial = (struct display_trial){0};
     comp_modes_resume(&server);
     assert(server.width == WIDTH && access(path, F_OK));
     ok_display_v1_try_mode(first, 1);
     exchange();
     ok_display_v1_keep(second);
     exchange();
-    uint32_t deadline = server.modes.deadline;
+    uint32_t deadline = server.modes.trial.deadline;
     comp_modes_tick(&server, deadline - 1);
     assert(server.modes.owner && server.modes.suggested == 1 && access(path, F_OK));
     refuse_mode = EAGAIN;
@@ -276,7 +297,7 @@ static void trials(void)
     exchange();
     refuse_mode = ENOMEM;
     deadline = UINT32_MAX - 5000;
-    server.modes.deadline = deadline;
+    server.modes.trial.deadline = deadline;
     comp_modes_tick(&server, deadline);
     int before = mode_calls;
     assert(!server.modes.owner);
@@ -296,11 +317,17 @@ static void trials(void)
     refuse_mode = 0;
     ok_display_v1_try_mode(first, 0);
     exchange();
-    assert(server.modes.owner && server.width == WIDTH);
-    ok_display_v1_revert(first);
-    exchange();
     assert(!server.modes.owner && server.width == 512);
-    assert(!backend_mode(&server, 0));
+    assert(!read_size(server.modes.rollback, server.modes.sizes, 2));
+    comp_modes_tick(&server, server.modes.trial.deadline);
+    assert(server.width == WIDTH && access(server.modes.rollback, F_OK));
+    ok_display_v1_try_mode(first, 1);
+    exchange();
+    before = mode_calls;
+    comp_seat_suspend(&server);
+    assert(!server.modes.owner && !server.lease_held && mode_calls == before && !access(server.modes.rollback, F_OK));
+    comp_seat_resume(&server);
+    assert(server.width == WIDTH && access(server.modes.rollback, F_OK));
     ok_display_v1_try_mode(first, 1);
     exchange();
     user->locked = 1;

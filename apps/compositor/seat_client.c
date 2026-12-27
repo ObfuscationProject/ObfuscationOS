@@ -46,9 +46,10 @@ void comp_seat_resume(struct comp_server* server)
 
 void comp_seat_suspend(struct comp_server* server)
 {
+    /* Never start a synchronous mode change on the DISABLE path. */
+    server->lease_held = 0;
     comp_modes_cancel(server);
     comp_seat_reset_input(server);
-    server->lease_held = 0;
     server->activation.busy = 0;
     /* No vblank comes for the frame in flight; its callbacks go with the next one. */
     server->present_pending = 0;

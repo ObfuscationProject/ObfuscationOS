@@ -3,6 +3,7 @@
 
 #include "../../lib/gui/gui.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <unistd.h>
 
@@ -16,19 +17,27 @@ enum
     display_unmapped = -2 /* SET_MODE succeeded but the new buffer did not. */
 };
 
-/* Retrying after a visible round trip would flash the screen. */
-static inline unsigned display_restore_delay(unsigned previous, int result, int busy)
+enum display_phase
 {
-    if (!result || result == display_unmapped)
-    {
-        return 0;
-    }
-    if (busy)
-    {
-        return 1000;
-    }
-    return previous < 10000 ? 10000 : previous >= 30000 ? 60000 : 2 * previous;
-}
+    display_idle,
+    display_reading,
+    display_trying,
+    display_returning
+};
+
+struct display_trial
+{
+    enum display_phase phase;
+    unsigned previous, retry_ms;
+    uint32_t deadline;
+};
+
+enum
+{
+    size_missing = -1,
+    size_invalid = -2,
+    size_error = -3
+};
 
 struct display_size
 {
@@ -44,11 +53,12 @@ static inline int read_size(const char* path, const struct display_size* sizes, 
 {
     char* saved;
     size_t length;
-    if (!path || gui_read_file(path, 32, &saved, &length))
+    int error = path ? gui_read_file(path, 32, &saved, &length) : ENOENT;
+    if (error)
     {
-        return -1;
+        return error == ENOENT ? size_missing : error == EFBIG ? size_invalid : size_error;
     }
-    int found = -1;
+    int found = size_invalid;
     for (unsigned i = 0; i < count; ++i)
     {
         char line[32];
@@ -67,31 +77,102 @@ static inline int remember_size(const char* path, struct display_size size)
 {
     char line[32];
     size_t length = size_line(size, line);
-    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    char tmp[608];
+    int n = snprintf(tmp, sizeof(tmp), "%s.new", path);
+    if (n < 0 || (size_t)n >= sizeof(tmp))
+    {
+        return -1;
+    }
+    /* Only the seat lease holder writes this session directory. */
+    unlink(tmp);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
     if (fd < 0)
     {
         return -1;
     }
     ssize_t written = write(fd, line, length);
-    if (close(fd) || written != (ssize_t)length)
+    if (close(fd) || written != (ssize_t)length || rename(tmp, path))
     {
-        unlink(path);
+        unlink(tmp);
         return -1;
     }
     return 0;
 }
 
-/* A refused choice must not lose an earlier failed rollback. */
-static inline void cancel_size_request(const char* path, const struct display_size* sizes, int pending)
+/* Both seat front ends use the same record, deadline and recovery rules. */
+static inline int display_begin(
+    struct display_trial* trial,
+    const char* path,
+    const struct display_size* sizes,
+    unsigned count,
+    unsigned active
+)
 {
-    if (pending >= 0)
+    if (trial->phase != display_idle || active >= count || read_size(path, sizes, count) != size_missing
+        || remember_size(path, sizes[active]))
     {
-        remember_size(path, sizes[pending]);
+        return -1;
+    }
+    trial->previous = active;
+    trial->phase = display_trying;
+    return 0;
+}
+
+static inline int display_end(struct display_trial* trial, const char* path)
+{
+    if (unlink(path) && errno != ENOENT)
+    {
+        return -1;
+    }
+    trial->phase = display_idle;
+    trial->retry_ms = trial->deadline = 0;
+    return 0;
+}
+
+static inline void display_retry(struct display_trial* trial, uint32_t now, int busy)
+{
+    unsigned delay = trial->retry_ms;
+    trial->retry_ms = busy ? 1000 : delay < 10000 ? 10000 : delay >= 30000 ? 60000 : 2 * delay;
+    trial->deadline = now + trial->retry_ms;
+}
+
+static inline void display_recover(struct display_trial* trial, int previous)
+{
+    if (previous == size_missing)
+    {
+        trial->phase = display_idle;
+    }
+    else if (previous < 0)
+    {
+        trial->phase = display_reading;
     }
     else
     {
-        unlink(path);
+        trial->previous = (unsigned)previous;
+        trial->phase = display_returning;
     }
+}
+
+static inline int32_t display_left(const struct display_trial* trial, uint32_t now)
+{
+    return (int32_t)(trial->deadline - now);
+}
+
+static inline unsigned display_seconds(const struct display_trial* trial, uint32_t now)
+{
+    int32_t left = display_left(trial, now);
+    return left > 0 ? 1u + (unsigned)(left - 1) / 1000 : 0;
+}
+
+/* Wake at the next countdown change or at the recovery deadline. */
+static inline int display_wait(const struct display_trial* trial, uint32_t now)
+{
+    int32_t left = display_left(trial, now);
+    if (left <= 0)
+    {
+        return 0;
+    }
+    return trial->phase == display_trying ? 1 + (left - 1) % 1000 : left;
 }
 
 static inline int save_size(const char* path, struct display_size size)

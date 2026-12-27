@@ -446,7 +446,7 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
         if (phase == 3)
         {
             gui_display failed{};
-            assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_FAILED);
+            assert(gui_display_receive(&client, &failed) == 1 && failed.status == GUI_DISPLAY_BUSY);
             assert(mode == 1 && !access(DISPLAY_ROLLBACK, F_OK) && timeout == 10000);
             elapsed += timeout;
             ++phase;
@@ -513,9 +513,10 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
                 case 2:
                     assert(output.status == GUI_DISPLAY_TRIAL && output.seconds == 15 && mode == 1);
                     assert(timeout <= 1000 && timeout > 0);
+                    // A queued Keep at expiry cannot cause a second reply.
+                    output.finish(output.context, 1);
                     elapsed += 15000;
-                    ++phase;
-                    return 0;
+                    break;
                 case 4:
                     assert(output.status == GUI_DISPLAY_REVERTED && !mode);
                     output.try_mode(output.context, 1);
@@ -762,6 +763,18 @@ void service_tests()
     assert(users.add("7", "1000") && !users.add("7", "1001") && users.count == 1);
     assert(!users.allowed(7, 1001) && !users.allowed(8, 1000));
     assert(!users.add("0", "0") && !users.add("1", "4294967296"));
+    display_trial trial{};
+    constexpr display_size choices[] = {{width, 120}, {width, 80}};
+    assert(!display_begin(&trial, DISPLAY_ROLLBACK, choices, 2, 0));
+    trial.deadline = 9;
+    assert(display_wait(&trial, UINT32_MAX - 1000) == 10 && display_seconds(&trial, UINT32_MAX - 1000) == 2);
+    assert(display_wait(&trial, 9) == 0 && !display_seconds(&trial, 9));
+    trial.phase = display_returning;
+    display_retry(&trial, 123, false);
+    assert(display_wait(&trial, 124) == 9999);
+    assert(display_begin(&trial, DISPLAY_ROLLBACK, choices, 2, 1));
+    assert(read_size(DISPLAY_ROLLBACK, choices, 2) == 0);
+    assert(!display_end(&trial, DISPLAY_ROLLBACK));
     trials = true;
     assert(!compositor_main(1, args) && phase == 17);
     assert(!unlink(DISPLAY_PREFERENCE));

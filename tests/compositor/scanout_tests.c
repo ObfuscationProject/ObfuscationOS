@@ -84,9 +84,19 @@ int main(void)
     seat0.leased = 1;
     assert(backend_mode(&server, 1) == display_unmapped);
     assert(!server.quit && !server.present_pending && server.repaint_needed);
+    server.modes.trial.phase = display_trying;
+    assert(backend_mode(&server, 1) == -1 && errno == EAGAIN && delayed == 2);
+    server.modes.trial.phase = display_idle;
     for (int i = 0; i < 2; ++i)
     {
         assert(backend_present(&server) != 0 && errno == EAGAIN && !offered);
     }
     assert(!backend_present(&server) && offered == 1);
+    server.modes.trial.phase = display_trying;
+    delayed = 1;
+    assert(backend_mode(&server, 1) == display_unmapped && active == 1 && delayed == 1);
+    server.modes.trial.phase = display_returning;
+    assert(backend_mode(&server, 0) == -1 && active == 1);
+    assert(backend_present(&server) && errno == EAGAIN && offered == 1);
+    assert(!backend_mode(&server, 0) && !active && !backend_present(&server));
 }

@@ -89,9 +89,10 @@ Disconnect, timeout or a different desktop (including lock) restores the
 previous dimensions. Lease loss leaves the record for the next compositor.
 The countdown runs even when a frame is waiting. A busy device delays
 restoration by one second. Other refusals of `SET_MODE` delay the retry
-by 10 seconds, doubling up to 60 seconds. Once the screen has switched,
-a failed mapping stops timed retries to avoid flashing. Another trial
-can replace the pending restore. Keep reports a failed durable save separately.
+by 10 seconds, doubling up to 60 seconds. The seat keeps the recovery
+record through mapping failures and refuses a second trial until the
+return is complete. Both compositors use the trial in
+`apps/seat/display_size.h`. Keep reports a failed durable save separately.
 
 ## A frame
 

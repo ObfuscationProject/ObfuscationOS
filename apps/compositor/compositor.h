@@ -330,8 +330,8 @@ struct comp_modes
     struct display_size sizes[8];
     char rollback[600];
 
-    uint32_t count, active, previous, deadline;
-    unsigned restore_ms;
+    uint32_t count, active;
+    struct display_trial trial;
     int suggested;
     const char* path;
     struct wl_list clients;

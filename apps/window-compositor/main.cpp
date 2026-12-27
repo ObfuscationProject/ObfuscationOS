@@ -15,6 +15,7 @@
 #include "scene.hpp"
 #include "titles.hpp"
 
+#include <algorithm>
 #include <new>
 
 #include <errno.h>
@@ -130,6 +131,14 @@ public:
         {
             return false;
         }
+        if (controls_.trial.phase != display_idle)
+        {
+            if (controls_.trial.phase != display_returning || controls_.trial.previous != frame_.index
+                || display_end(&controls_.trial, DISPLAY_ROLLBACK))
+            {
+                retry_return();
+            }
+        }
         if (!controls_.start())
         {
             printf("OK_WINDOW_COMPOSITOR controls=unavailable errno=%d\n", errno);
@@ -163,12 +172,12 @@ public:
             // SCENE coalesces while we wait. A hangup still ends the lease.
             pollfd sources[2 + DisplayControls::watch_count] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
             int timeout = -1;
-            if (!presenting_ && scene_retry_.due)
+            if (!presenting_ && !unmapped_ && scene_retry_.due)
             {
                 // Neither a queued SCENE nor an overdue picture may defeat the backoff.
                 timeout = scene_retry_.timeout(milliseconds());
             }
-            else if (!presenting_)
+            else if (!presenting_ && !unmapped_)
             {
                 sources[1].events = POLLIN;
                 const auto now = milliseconds();
@@ -180,9 +189,11 @@ public:
                 timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
             }
             const auto count = controls_.watch(sources + 2, sources[1].events & POLLIN);
-            if (controls_.tick)
+            const auto& trial = controls_.trial;
+            if (trial.phase != display_idle)
             {
-                timeout = Retry{controls_.tick}.timeout(milliseconds(), timeout);
+                const int wait = display_wait(&trial, milliseconds());
+                timeout = timeout < 0 ? wait : std::min(timeout, wait);
             }
             const int ready = poll(sources, 2 + count, timeout);
             if (ready < 0)
@@ -209,35 +220,28 @@ public:
                     return;
                 }
             }
-            if (count || controls_.tick)
+            if (count || trial.phase != display_idle)
             {
                 const auto now = milliseconds();
                 if (count)
                 {
                     repaint_ |= controls_.dispatch(sources + 2, options_.users, shown_, now);
                 }
-                if (controls_.owner && (controls_.owner->fd < 0 || now >= controls_.deadline))
+                if (trial.phase != display_idle
+                    && (display_left(&trial, now) <= 0 || (controls_.owner && controls_.owner->fd < 0)))
                 {
                     restore();
                 }
-                else if (controls_.tick && now >= controls_.tick)
+                else if (controls_.owner && controls_.reported_seconds != display_seconds(&trial, now))
                 {
-                    if (controls_.restore_ms)
-                    {
-                        restore();
-                    }
-                    else if (controls_.owner)
-                    {
-                        controls_.tell(*controls_.owner, GUI_DISPLAY_TRIAL, now);
-                        controls_.tick = now + 1000 < controls_.deadline ? now + 1000 : controls_.deadline;
-                    }
+                    controls_.tell(*controls_.owner, GUI_DISPLAY_TRIAL, now);
                 }
                 if (lost_)
                 {
                     return;
                 }
             }
-            if (presenting_)
+            if (presenting_ || unmapped_)
             {
                 continue;
             }
@@ -299,19 +303,14 @@ private:
             controls_.reply.count = mode_count_;
             controls_.reply.suggested = -1;
             const int previous = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
-            const int choice = previous >= 0 ? previous : read_size(DISPLAY_PREFERENCE, sizes_, mode_count_);
+            display_recover(&controls_.trial, previous);
+            const int choice = previous != size_missing ? previous : read_size(DISPLAY_PREFERENCE, sizes_, mode_count_);
             auto index = info.active_mode;
             if (choice >= 0 && static_cast<unsigned>(choice) != index)
             {
                 if (!scanout_set(display_, choice))
                 {
                     index = choice;
-                }
-                else if (previous >= 0)
-                {
-                    controls_.previous = previous;
-                    controls_.restore_ms = display_restore_delay(0, -1, present_retryable(errno));
-                    controls_.tick = milliseconds() + controls_.restore_ms;
                 }
             }
             auto active = index;
@@ -338,10 +337,6 @@ private:
                 }
                 --index;
                 printf("OK_WINDOW_COMPOSITOR fallback=%ux%u\n", info.modes[index].width, info.modes[index].height);
-            }
-            if (previous >= 0 && index == static_cast<unsigned>(previous))
-            {
-                unlink(DISPLAY_ROLLBACK);
             }
             use_buffer();
             if (!strcmp(info.name, "virtio-gpu0"))
@@ -390,7 +385,7 @@ private:
 
     bool refresh(bool poll_host)
     {
-        if (frame_.retry_restore)
+        if (frame_.retry_restore || unmapped_)
         {
             return true;
         }
@@ -427,6 +422,11 @@ private:
     {
         if (index == frame_.index)
         {
+            if (unmapped_)
+            {
+                repaint_ = true;
+            }
+            unmapped_ = false;
             return true;
         }
         // SET_MODE cancels a pending flip. Only the replacement frame may
@@ -438,6 +438,11 @@ private:
         if (scanout_map(display_, &info, index, &next) != 0)
         {
             damage_.add_everything();
+            if (controls_.trial.phase != display_idle)
+            {
+                unmapped_ = true;
+                return true;
+            }
             if (!scanout_restore(display_, &frame_))
             {
                 return true;
@@ -468,6 +473,7 @@ private:
             }
         }
         scanout_drop(display_, &frame_);
+        unmapped_ = false;
         frame_ = next;
         use_buffer();
         return set_screen();
@@ -495,18 +501,35 @@ private:
         return 0;
     }
 
+    void retry_return()
+    {
+        auto now = milliseconds();
+        display_retry(&controls_.trial, now, present_retryable(errno));
+    }
+
     void restore()
     {
         auto& control = controls_;
-        control.owner = nullptr;
-        int failed = change(control.previous);
-        control.restore_ms = display_restore_delay(control.restore_ms, failed, present_retryable(errno));
-        control.tick = control.restore_ms ? milliseconds() + control.restore_ms : 0;
-        if (!failed)
+        auto& trial = control.trial;
+        if (control.owner)
         {
-            unlink(DISPLAY_ROLLBACK);
+            control.owner->command = -1;
+            control.owner = nullptr;
         }
-        control.broadcast(failed ? GUI_DISPLAY_FAILED : GUI_DISPLAY_REVERTED, milliseconds());
+        if (trial.phase == display_reading)
+        {
+            display_recover(&trial, read_size(DISPLAY_ROLLBACK, sizes_, mode_count_));
+        }
+        else
+        {
+            trial.phase = display_returning;
+        }
+        if (trial.phase == display_reading
+            || (trial.phase == display_returning && (change(trial.previous) || display_end(&trial, DISPLAY_ROLLBACK))))
+        {
+            retry_return();
+        }
+        control.broadcast(trial.phase == display_idle ? GUI_DISPLAY_REVERTED : GUI_DISPLAY_BUSY, milliseconds());
     }
 
     // Authorize against this GET_SCENE, even when a lock raced the request.
@@ -514,9 +537,8 @@ private:
     {
         auto& control = controls_;
         shown_ = desktop;
-        if (control.owner && (desktop != control.desktop || milliseconds() >= control.deadline))
+        if (control.owner && (desktop != control.desktop || display_left(&control.trial, milliseconds()) <= 0))
         {
-            control.owner->command = -1;
             restore();
         }
         for (auto& peer : control.clients)
@@ -537,34 +559,37 @@ private:
             }
             else if (control.owner == &peer && cmd == GUI_DISPLAY_KEEP)
             {
-                if (milliseconds() >= control.deadline)
+                if (display_left(&control.trial, milliseconds()) <= 0 || display_end(&control.trial, DISPLAY_ROLLBACK))
                 {
                     restore();
                     continue;
                 }
                 control.owner = nullptr;
-                control.tick = 0;
-                unlink(DISPLAY_ROLLBACK);
                 int error = save_size(DISPLAY_PREFERENCE, sizes_[frame_.index]);
                 control.broadcast(error ? GUI_DISPLAY_UNSAVED : GUI_DISPLAY_SAVED, milliseconds());
             }
-            else if (cmd < mode_count_ && !control.owner)
+            else if (
+                cmd < mode_count_ && !frame_.retry_restore
+                && !display_begin(&control.trial, DISPLAY_ROLLBACK, sizes_, mode_count_, frame_.index)
+            )
             {
-                const auto previous = frame_.index;
-                int pending = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
-                if (remember_size(DISPLAY_ROLLBACK, sizes_[previous]) || change(cmd))
+                const int result = change(cmd);
+                if (result)
                 {
-                    cancel_size_request(DISPLAY_ROLLBACK, sizes_, pending);
-                    control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+                    if (result == display_unmapped || display_end(&control.trial, DISPLAY_ROLLBACK))
+                    {
+                        restore();
+                    }
+                    else
+                    {
+                        control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+                    }
                     continue;
                 }
-                control.previous = previous;
                 control.desktop = desktop;
                 control.owner = &peer;
-                control.restore_ms = 0;
                 auto now = milliseconds();
-                control.deadline = now + display_trial_ms;
-                control.tick = now + 1000;
+                control.trial.deadline = now + display_trial_ms;
                 control.broadcast(GUI_DISPLAY_TRIAL, now);
             }
             else
@@ -613,7 +638,7 @@ private:
                     {
                         return false;
                     }
-                    if (frame_.retry_restore)
+                    if (frame_.retry_restore || unmapped_)
                     {
                         return true;
                     }
@@ -822,6 +847,7 @@ private:
     char display_name_[OK_DISPLAY_NAME_CAPACITY]{};
     display_size sizes_[OK_DISPLAY_MAX_MODES]{};
     unsigned mode_count_{};
+    bool unmapped_{};
     scanout frame_{};
     std::uint64_t check_at_{};
     DisplayControls controls_{};

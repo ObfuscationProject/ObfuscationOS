@@ -89,19 +89,20 @@ desktop offers this size without overriding a manual choice. Only a client
 of the visible, unlocked user session (or local test session) may request
 a trial. The compositor owns a single 15-second monotonic deadline. Only
 that request object can keep the mode. Losing the object, locking, switching
-sessions or suspending the lease cancels it. A busy device delays
-restoration by one second. Other refusals before the mode changes, including
-a driver allocation failure, delay the next attempt by 10 seconds, then
-20, 40 and at most 60 seconds. If the mode changed but the compositor
-could not map its buffer, repeating the switch would flash the screen.
-It returns to the mapped buffer and stops the timer. A late GPU command
-can delay that return, which must finish before presentation. A new trial
-can supersede either failure.
+sessions or suspending the lease cancels it. Suspension drops confirmation
+authority immediately and defers the return until reacquisition. No mode
+ioctl runs on DISABLE. A busy device delays recovery by one second. Other
+failures retry after 10, 20, 40 and at most 60 seconds. If mapping fails
+after the switch, the seat retains the prior mapping and blocks presentation
+until it has a matching mode and buffer. No second trial may start during
+recovery.
 The holder checks the deadline again on Keep, even with a busy event loop.
 
 Before switching, the compositor records the previous dimensions in
 `display-previous` in its session directory (local mode uses the runtime
-directory). If this fails it refuses the trial. A replacement compositor
+directory). The lease holder closes a temporary file and renames it
+before changing the display. An existing, unreadable or malformed record
+blocks new trials. A replacement compositor
 restores this size before considering any machine preference. Successful
 rollback or Keep removes the record.
 

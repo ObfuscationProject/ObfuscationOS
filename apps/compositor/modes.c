@@ -15,13 +15,9 @@ static void send_state(struct comp_modes* modes, struct wl_resource* resource, u
     if (modes->owner == resource)
     {
         status = OK_DISPLAY_V1_STATUS_TRIAL;
-        int32_t left = (int32_t)(modes->deadline - now);
-        if (left > 0)
-        {
-            seconds = (left + 999) / 1000;
-        }
+        seconds = display_seconds(&modes->trial, now);
     }
-    else if (modes->owner)
+    else if (modes->trial.phase != display_idle)
     {
         status = OK_DISPLAY_V1_STATUS_BUSY;
     }
@@ -39,15 +35,19 @@ static void restore(struct comp_server* server, uint32_t now)
 {
     struct comp_modes* modes = &server->modes;
     modes->owner = NULL;
-    int failed = server->lease_held ? backend_mode(server, modes->previous) : -1;
-    modes->restore_ms =
-        display_restore_delay(modes->restore_ms, failed, !server->lease_held || present_retryable(errno));
-    modes->deadline = now + modes->restore_ms;
-    if (!failed)
+    struct display_trial* trial = &modes->trial;
+    trial->phase = display_returning;
+    if (!server->lease_held)
     {
-        unlink(modes->rollback);
+        broadcast(modes, OK_DISPLAY_V1_STATUS_BUSY);
+        return;
     }
-    broadcast(modes, failed ? OK_DISPLAY_V1_STATUS_FAILED : OK_DISPLAY_V1_STATUS_REVERTED);
+    int failed = backend_mode(server, trial->previous) || display_end(trial, modes->rollback);
+    if (failed)
+    {
+        display_retry(trial, now, present_retryable(errno));
+    }
+    broadcast(modes, failed ? OK_DISPLAY_V1_STATUS_BUSY : OK_DISPLAY_V1_STATUS_REVERTED);
 }
 
 void comp_modes_cancel(struct comp_server* server)
@@ -60,8 +60,14 @@ void comp_modes_cancel(struct comp_server* server)
 
 void comp_modes_changed(struct comp_server* server)
 {
-    comp_modes_cancel(server);
-    broadcast(&server->modes, OK_DISPLAY_V1_STATUS_IDLE);
+    if (server->modes.owner)
+    {
+        comp_modes_cancel(server);
+    }
+    else
+    {
+        broadcast(&server->modes, OK_DISPLAY_V1_STATUS_IDLE);
+    }
 }
 
 static int rollback_path(struct comp_server* server)
@@ -78,12 +84,22 @@ static int rollback_path(struct comp_server* server)
 void comp_modes_resume(struct comp_server* server)
 {
     struct comp_modes* modes = &server->modes;
-    int previous = rollback_path(server) ? -1 : read_size(modes->rollback, modes->sizes, modes->count);
-    if (previous >= 0)
+    struct display_trial* trial = &modes->trial;
+    if (trial->phase != display_returning)
     {
-        modes->previous = (unsigned)previous;
+        if (rollback_path(server))
+        {
+            return;
+        }
+        display_recover(trial, read_size(modes->rollback, modes->sizes, modes->count));
     }
-    if (previous >= 0 || modes->restore_ms)
+    if (trial->phase == display_reading)
+    {
+        display_retry(trial, comp_now_ms(), 0);
+        broadcast(modes, OK_DISPLAY_V1_STATUS_BUSY);
+        return;
+    }
+    if (trial->phase == display_returning)
     {
         restore(server, comp_now_ms());
         return;
@@ -107,23 +123,28 @@ static void try_mode(struct wl_client* client, struct wl_resource* resource, uin
 {
     struct comp_server* server = wl_resource_get_user_data(resource);
     struct comp_modes* modes = &server->modes;
-    unsigned previous = modes->active;
-    if (!allowed(server, client) || index >= modes->count || modes->owner || rollback_path(server))
+    struct display_trial* trial = &modes->trial;
+    if (!allowed(server, client) || index >= modes->count || rollback_path(server)
+        || display_begin(trial, modes->rollback, modes->sizes, modes->count, modes->active))
     {
         send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
         return;
     }
-    int pending = read_size(modes->rollback, modes->sizes, modes->count);
-    if (remember_size(modes->rollback, modes->sizes[previous]) || backend_mode(server, index))
+    int result = backend_mode(server, index);
+    if (result)
     {
-        cancel_size_request(modes->rollback, modes->sizes, pending);
-        send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
+        if (result == display_unmapped || display_end(trial, modes->rollback))
+        {
+            restore(server, comp_now_ms());
+        }
+        else
+        {
+            send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
+        }
         return;
     }
-    modes->restore_ms = 0;
-    modes->previous = previous;
     modes->owner = resource;
-    modes->deadline = comp_now_ms() + display_trial_ms;
+    trial->deadline = comp_now_ms() + display_trial_ms;
     wl_event_source_timer_update(modes->timer, 1000);
     broadcast(modes, OK_DISPLAY_V1_STATUS_TRIAL);
 }
@@ -136,13 +157,13 @@ static void keep(struct wl_client* client, struct wl_resource* resource)
     {
         return;
     }
-    if (!allowed(server, client) || (int32_t)(comp_now_ms() - modes->deadline) >= 0)
+    if (!allowed(server, client) || display_left(&modes->trial, comp_now_ms()) <= 0
+        || display_end(&modes->trial, modes->rollback))
     {
         restore(server, comp_now_ms());
         return;
     }
     modes->owner = NULL;
-    unlink(modes->rollback);
     int error = save_size(modes->path, modes->sizes[modes->active]);
     broadcast(modes, error ? OK_DISPLAY_V1_STATUS_UNSAVED : OK_DISPLAY_V1_STATUS_SAVED);
 }
@@ -198,11 +219,19 @@ void comp_modes_tick(struct comp_server* server, uint32_t now)
     {
         return;
     }
-    if ((modes->restore_ms || modes->owner) && (int32_t)(now - modes->deadline) >= 0)
+    if (modes->trial.phase != display_idle && display_left(&modes->trial, now) <= 0)
     {
-        restore(server, now);
+        if (modes->trial.phase == display_reading)
+        {
+            comp_modes_resume(server);
+        }
+        else
+        {
+            restore(server, now);
+        }
+        return;
     }
-    else if (modes->owner)
+    if (modes->owner)
     {
         send_state(modes, modes->owner, OK_DISPLAY_V1_STATUS_TRIAL, now);
     }
@@ -222,8 +251,8 @@ static int tick(void* data)
     struct comp_server* server = data;
     struct comp_modes* modes = &server->modes;
     comp_modes_tick(server, comp_now_ms());
-    int32_t left = modes->owner ? (int32_t)(modes->deadline - comp_now_ms()) : 1000;
-    wl_event_source_timer_update(modes->timer, left <= 0 ? 1 : left > 1000 ? 1000 : left);
+    int left = modes->owner ? display_wait(&modes->trial, comp_now_ms()) : 1000;
+    wl_event_source_timer_update(modes->timer, left ? left : 1);
     return 0;
 }
 

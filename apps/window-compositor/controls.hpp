@@ -2,6 +2,7 @@
 
 #include <ok/uapi/window.h>
 #include "../../lib/gui/display_client.h"
+#include "../seat/display_size.h"
 
 #include <poll.h>
 #include <sys/stat.h>
@@ -115,9 +116,9 @@ struct DisplayControls
     size_t received{};
     Peer clients[capacity]{};
     Peer* owner{};
-    uint32_t desktop{}, previous{};
-    uint64_t deadline{}, tick{};
-    unsigned restore_ms{};
+    uint32_t desktop{};
+    unsigned reported_seconds{};
+    display_trial trial{};
     gui_display_reply reply{};
 
     static bool start_listener(int& fd, const char* path, mode_t creation_mask)
@@ -194,8 +195,12 @@ struct DisplayControls
 
     void tell(Peer& peer, gui_display_status status, uint64_t now)
     {
-        reply.status = owner ? (&peer == owner ? GUI_DISPLAY_TRIAL : GUI_DISPLAY_BUSY) : status;
-        reply.seconds = &peer == owner && now < deadline ? (deadline - now + 999) / 1000 : 0;
+        reply.status = trial.phase != display_idle ? (&peer == owner ? GUI_DISPLAY_TRIAL : GUI_DISPLAY_BUSY) : status;
+        reply.seconds = 0;
+        if (&peer == owner)
+        {
+            reported_seconds = reply.seconds = display_seconds(&trial, now);
+        }
         if (send(peer.fd, &reply, sizeof(reply), MSG_DONTWAIT | MSG_NOSIGNAL) != sizeof(reply))
         {
             peer.drop();

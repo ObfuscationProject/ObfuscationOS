@@ -36,7 +36,7 @@ static struct
      * errors, which a level-triggered loop would spin on. */
     struct wl_event_source* sources[1 + OK_INPUT_MAX_DEVICES];
     unsigned inputs, source_count;
-    int leased, revoked;
+    int leased, revoked, unmapped;
 } seat0 = {.seat_fd = -1, .display_fd = -1};
 
 static int fail(const char* step)
@@ -48,6 +48,7 @@ static int fail(const char* step)
 static int install(struct comp_server* server, const struct ok_display_info* info, uint32_t index)
 {
     int fd = seat0.display_fd;
+    seat0.unmapped = 0;
     if (seat0.scanout.pixels && seat0.scanout.index == index)
     {
         seat0.scanout.retry_restore = 0;
@@ -114,6 +115,11 @@ int backend_mode(struct comp_server* server, unsigned index)
     {
         return -1;
     }
+    if (seat0.scanout.retry_restore && server->modes.trial.phase == display_trying)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     /* A refused SET_MODE leaves the pending presentation intact. */
     if (index != info.active_mode && scanout_set(fd, index) != 0)
     {
@@ -122,6 +128,15 @@ int backend_mode(struct comp_server* server, unsigned index)
     if (!install(server, &info, index))
     {
         return 0;
+    }
+    /* A trial owns the return. Never start a second rollback to the trial size. */
+    if (server->modes.trial.phase != display_idle)
+    {
+        seat0.unmapped = 1;
+        server->present_pending = 0;
+        comp_damage_all(server);
+        errno = ENOMEM;
+        return display_unmapped;
     }
     /* A larger buffer can only be created after SET_MODE. */
     if (!scanout_restore(fd, &seat0.scanout) || seat0.scanout.retry_restore)
@@ -184,6 +199,10 @@ static int display_event(int fd, uint32_t mask, void* data)
         }
         if (event.type == OK_DISPLAY_EVENT_MODE_CHANGED)
         {
+            if (seat0.unmapped)
+            {
+                continue;
+            }
             unsigned previous = server->modes.active;
             if (sync_mode(server) != 0)
             {
@@ -359,7 +378,7 @@ int backend_acquire(struct comp_server* server)
     }
     seat0.leased = 1;
     server->lease_generation = lease.generation;
-    if (sync_mode(server) != 0)
+    if (server->modes.trial.phase != display_returning && sync_mode(server) != 0)
     {
         backend_release(server);
         return -1;
@@ -403,6 +422,11 @@ int backend_acquire(struct comp_server* server)
 
 int backend_present(struct comp_server* server)
 {
+    if (seat0.unmapped)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     if (seat0.scanout.retry_restore && scanout_restore(seat0.display_fd, &seat0.scanout))
     {
         if (seat0.scanout.retry_restore || (errno != EACCES && !sync_mode(server)))
