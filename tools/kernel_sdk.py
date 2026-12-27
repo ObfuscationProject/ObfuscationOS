@@ -1194,10 +1194,10 @@ def validate_tcp_profile(headers: Path) -> None:
         pattern = rf'^[ \t]*inline[ \t]+constexpr[ \t]+std::string_view[ \t]+{name}[ \t]*=[ \t]*"([^"\n]+)"[ \t]*;[ \t]*$'
         if contract_declaration_values(source, name, pattern) != [expected]:
             raise ValueError("SDK100 TCP profile mismatch: " + name)
-    for name, expected in (("native_tcp_module_abi", "100"), ("native_tcp_stream_capacity", "16"),
-                           ("native_tcp_connection_capacity", "8"), ("native_tcp_listener_capacity", "4"),
-                           ("native_tcp_backlog_capacity", "4"), ("native_tcp_send_capacity", "1024"),
-                           ("native_tcp_receive_capacity", "1024"), ("native_tcp_segment_capacity", "536"),
+    for name, expected in (("native_tcp_module_abi", "100"), ("native_tcp_stream_capacity", "192"),
+                           ("native_tcp_connection_capacity", "160"), ("native_tcp_listener_capacity", "32"),
+                           ("native_tcp_backlog_capacity", "64"), ("native_tcp_send_capacity", "16384"),
+                           ("native_tcp_receive_capacity", "16384"), ("native_tcp_segment_capacity", "1460"),
                            ("native_tcp_poll_budget", "8")):
         kind = "u32" if name == "native_tcp_module_abi" else "usize"
         pattern = rf"^[ \t]*inline[ \t]+constexpr[ \t]+{kind}[ \t]+{name}[ \t]*=[ \t]*([0-9]+)[ \t]*;[ \t]*$"
