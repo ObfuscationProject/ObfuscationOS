@@ -74,6 +74,16 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
     {
         return protocol_error();
     }
+    if (root->paste_pending
+        && (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON
+            || event->type == OK_WINDOW_EVENT_WHEEL))
+    {
+        native_paste(root);
+        if (root->quit || root->lost)
+        {
+            return 0;
+        }
+    }
     if (root->input && gui_text_input_event(root->input, event))
     {
         return 0;

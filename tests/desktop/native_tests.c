@@ -713,6 +713,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
             model.serial = 33;
             key_event(30, 1, 33, OK_WINDOW_MODIFIER_SHIFT);
+            key_event(42, 0, 32, OK_WINDOW_MODIFIER_SHIFT);
             return 3;
         case 1:
             CHECK(model.pastes == 1 && model.ready && timeout == 100 && model.draws == 1);
@@ -908,7 +909,14 @@ static void key(void* user, const gui_key* key)
     }
     else if (!key->pressed)
     {
-        ++model.releases;
+        if (key->code == 42)
+        {
+            CHECK(model.pastes == 1);
+        }
+        else
+        {
+            ++model.releases;
+        }
     }
     else
     {
