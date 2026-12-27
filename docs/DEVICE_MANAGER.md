@@ -35,6 +35,11 @@ END
 record (`struct ok_stat_v2`) carries none, so on this kernel every node reads
 `dev=unreported`; nodes are identified by path, type and inode.
 
+In the desktop manifest devd starts immediately after the independent console.
+After a successful policy change it verifies the owner, group, mode and inode
+before publishing the updated entry. The next scan therefore sees no change
+from devd's own work. A replacement inode remains a change.
+
 The generation increases whenever a scan differs from the previous one, and
 each difference is reported on the console:
 `OK_DEVD event=added|removed|changed kind=node|cpu|module name=X generation=G`.

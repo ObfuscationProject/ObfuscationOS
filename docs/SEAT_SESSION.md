@@ -260,7 +260,7 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 ## The graphical image
 
 `config/services-desktop.conf` is the service graph: console (getty and
-login), logd, timed, resolved, netd, devd, seatd after devd, sessiond after
+login), devd, logd, timed, resolved, netd, seatd after devd, sessiond after
 seatd, and the compositor (71) after sessiond. It is the distribution's graph
 whenever the compositor, desktop and userland builds are configured:
 `xmake -b rootfs-desktop` packs `rootfs.desktop.img`

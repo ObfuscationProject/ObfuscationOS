@@ -11,8 +11,7 @@
  *
  * /etc/devd.conf (apps/devd/inventory.h) adds policy: `node` rules give the
  * owner and mode a /dev node should have, applied with chown/chmod whenever
- * the node appears and the result recorded (the kernel's device filesystem
- * currently refuses both); `load` asks the kernel loader for a driver module
+ * the node appears or changes. `load` asks the kernel for a driver module
  * from /lib/modules at startup and records its answer.
  *
  * Records:
@@ -369,7 +368,7 @@ static void mode_text(struct text_line* t, uint32_t mode, uint32_t uid, uint32_t
 }
 
 /* Apply the node rule for one entry that appeared or changed. */
-static void apply_policy(const struct dd_entry* e)
+static void apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
 {
     if (e->kind != DD_NODE)
     {
@@ -409,14 +408,19 @@ static void apply_policy(const struct dd_entry* e)
         text_kv(&t, "errno", (uint64_t)error);
         text_add(&t, "\n");
         text_emit(STDOUT_FILENO, &t);
+        struct stat after;
+        if (!result && !lstat(e->name, &after) && after.st_uid == rule->uid && after.st_gid == rule->gid
+            && (after.st_mode & 07777) == rule->mode)
+        {
+            dd_policy_applied(snapshot, rule, after.st_ino);
+        }
         return;
     }
 }
 
 static void report(void* context, enum dd_change change, const struct dd_entry* e)
 {
-    int* ready = context;
-    if (*ready)
+    if (generation > 1)
     {
         struct text_line t;
         text_reset(&t);
@@ -434,7 +438,7 @@ static void report(void* context, enum dd_change change, const struct dd_entry* 
     }
     if (change != DD_REMOVED)
     {
-        apply_policy(e);
+        apply_policy(context, e);
     }
 }
 
@@ -552,7 +556,7 @@ int main(int argc, char** argv, char** environment)
         if (!ready || dd_diff(&current, &next, 0, 0))
         {
             ++generation;
-            dd_diff(&current, &next, report, &ready);
+            dd_diff(&current, &next, report, &next);
             if (publish(&next) < 0)
             {
                 perror("devd: publish");

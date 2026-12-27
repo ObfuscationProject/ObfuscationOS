@@ -112,6 +112,21 @@ unsigned dd_diff(
     return changes;
 }
 
+void dd_policy_applied(struct dd_snapshot* snapshot, const struct dd_rule* rule, uint64_t inode)
+{
+    for (unsigned i = 0; i < snapshot->count; ++i)
+    {
+        struct dd_entry* entry = &snapshot->entries[i];
+        if (entry->kind == DD_NODE && entry->inode == inode && !strcmp(entry->name, rule->path))
+        {
+            entry->uid = rule->uid;
+            entry->gid = rule->gid;
+            entry->mode = rule->mode;
+            return;
+        }
+    }
+}
+
 struct out
 {
     char* bytes;
