@@ -69,6 +69,9 @@ after the boot archive, outside its extent. Assembly verifies that record.
 `scripts/test_musl_userland.py` checks the retained kernel bytes against the
 probe before boot. Rebuild both for the same export. For multi-mode
 qualification, place probes under `ARCH/MODE` in the `--musl-probes` tree.
+Each probe runs heap pressure in a child with a soft `RLIMIT_AS` of the
+current mapping size plus 128 KiB. It checks `ENOMEM`, data integrity and
+reuse under that quota before continuing with the parent's unchanged limits.
 The process gate accepts a positive count below that capacity on either
 `EAGAIN` or early `ENOMEM`.
 The descriptor probe checks local `EMFILE` with duplicates. It then uses

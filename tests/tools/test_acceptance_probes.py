@@ -177,3 +177,57 @@ int main(void)
     }
 }
 ''')
+
+    def test_heap_pressure_before_descriptor_checks(self):
+        for probe in ('fds', 'paths', 'process', 'bootstrap'):
+            with self.subTest(probe=probe):
+                self.run_model(r'''
+#define _GNU_SOURCE
+#include <assert.h>
+#include <stdarg.h>
+#include <sys/resource.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
+/* Guest brk boundaries, real host allocation, limits, fork and wait. */
+static long model_syscall(long number, ...)
+{
+    static unsigned char heap[8193];
+    static int calls;
+    assert(number == SYS_brk);
+    unsigned long base = (unsigned long)heap;
+    if (!(calls++ % 6))
+    {
+        for (size_t i = 0; i < sizeof(heap); ++i)
+            heap[i] = 0;
+        return base;
+    }
+    va_list args;
+    va_start(args, number);
+    unsigned long target = va_arg(args, unsigned long);
+    va_end(args);
+    return target - base <= sizeof(heap) ? target : base;
+}
+#define main guest_main
+#define OK_SDK_MAX_PROCESSES 64
+#define OK_SDK_MAX_PROCESS_FDS 64
+#define syscall model_syscall
+#include "tests/musl/PROBE.c"
+#undef syscall
+#undef main
+int main(void)
+{
+    struct rlimit saved, after;
+    assert(!getrlimit(RLIMIT_AS, &saved));
+    for (int i = 0; i < 2; ++i)
+    {
+        assert(!musl_heap_tests());
+        assert(!getrlimit(RLIMIT_AS, &after) && saved.rlim_cur == after.rlim_cur &&
+               saved.rlim_max == after.rlim_max);
+        assert(waitpid(-1, 0, WNOHANG) == -1 && errno == ECHILD);
+        int pair[2];
+        assert(!pipe(pair) && pair[0] == 3 && pair[1] == 4);
+        assert(!close(pair[0]) && !close(pair[1]));
+    }
+}
+'''.replace('PROBE.c', probe + '.c'))
