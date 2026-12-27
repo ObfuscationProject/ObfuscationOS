@@ -88,8 +88,9 @@ A sole client whose initial automatic grant fails gets one fresh grant
 one second after acknowledging DISABLED. Another registration, SWITCH or
 REVOKE cancels the retry. Further failures and failed explicit switches
 require an explicit SWITCH. The rescue chord keeps the seat free. A
-matching REVOKED sets the hold even at generation zero. An EACCES from
-ACQUIRE alone permits normal handback. Retire the suspended grant with
+matching REVOKED sets the hold even at generation zero or during retirement.
+It cancels any pending handoff. An EACCES from ACQUIRE alone permits normal
+handback. Retire a still outstanding suspended grant with
 REVOKE before switching back to that client.
 
 Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
@@ -102,7 +103,8 @@ for its mapped, running desktop only. STATE still names the login session.
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge). It reports ACQUIRED only
 after PRESENT succeeds. On failure it releases the lease before reporting
-ACQUIRE-FAILED, or exits if release fails. Option `--ignore-disable` makes it the
+ACQUIRE-FAILED. RELEASE returning EACCES instead reports REVOKED. Other
+release errors force exit. Option `--ignore-disable` makes it the
 misbehaving client the forced revocation is tested with.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
@@ -292,7 +294,10 @@ root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
 A failed grant cannot be retried until a fresh ENABLE.
 On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
-it. Buffers survive a DISABLE (they belong to the process); after the next
+it. If RELEASE of an acquired lease returns EACCES, the chord beat the
+display event. Both clients send `REVOKED grant=G` before `DISABLED`.
+Any other release error forces exit without an acknowledgement.
+Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. The graphical image has one seat client,
 the compositor PID1 starts; `sessionctl launch` and `sessionctl activate` are

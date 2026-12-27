@@ -5,7 +5,7 @@
 
 static void rescue_before_presentation(void)
 {
-    for (int rescue = 0; rescue <= 2; ++rescue)
+    for (int rescue = 0; rescue <= 4; ++rescue)
     {
         struct sb_actions actions = {0};
         int error = 0;
@@ -27,13 +27,30 @@ static void rescue_before_presentation(void)
         assert(!broker.hold && !broker.clients[second].acquire_error);
         ++m.grant;
         /* seatd ticks before reading reports from the same poll. */
-        if (rescue == 2)
+        if (rescue >= 2)
         {
             sb_tick(&broker, 2 + SB_SWITCH_MS, &actions);
             assert(broker.clients[second].state == SB_DISABLING);
         }
-        handle(&c, &m, 2 + SB_SWITCH_MS);
+        uint64_t now = 2 + SB_SWITCH_MS;
+        if (rescue == 3)
+        {
+            assert(!sb_switch(&broker, broker.clients[first].id, now, &actions, &error));
+        }
+        if (rescue == 4)
+        {
+            now += SB_DISABLE_MS;
+            sb_tick(&broker, now, &actions);
+            assert(broker.clients[second].state == SB_KILLING);
+        }
+        handle(&c, &m, now);
         assert(broker.hold == !!rescue && sb_switch_result(&broker, broker.clients[second].id, 2) < 0);
+        if (rescue == 4)
+        {
+            sb_gone(&broker, second, now, &actions);
+            assert(broker.active < 0 && broker.hold);
+            continue;
+        }
         actions.count = 0;
         sb_tick(&broker, 6003, &actions);
         if (rescue == 1)

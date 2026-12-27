@@ -71,22 +71,23 @@ static void schedule_connect(void)
     wl_event_source_timer_update(seat.reconnect, RECONNECT_MS);
 }
 
-static void give_back(struct comp_server* server, const char* why)
+static int give_back(struct comp_server* server, const char* why)
 {
-    seat.grant = 0;
     if (!server->lease_held)
     {
-        return;
+        return 0;
     }
     comp_seat_suspend(server);
-    backend_release(server);
+    int result = backend_release(server);
     comp_log("OK_COMPOSITOR seat=released reason=%s\n", why);
+    return result;
 }
 
 /* Closes the connection, whose end is also the end of the grant. */
 static void lose(struct comp_server* server, const char* why)
 {
     give_back(server, why);
+    seat.grant = 0;
     if (seat.fd >= 0)
     {
         wl_event_source_remove(seat.source);
@@ -112,11 +113,30 @@ static int say(struct comp_server* server, const struct sp_message* message)
     return -1;
 }
 
+static void report_revoked(struct comp_server* server)
+{
+    struct sp_message report = {.kind = SP_REVOKED, .grant = seat.grant};
+    if (seat.fd >= 0 && seat.grant)
+    {
+        say(server, &report);
+    }
+}
+
 static void acquire(struct comp_server* server)
 {
     seat.confirmed = 0;
-    if (backend_acquire(server) != 0)
+    int result = backend_acquire(server);
+    if (result > 0)
     {
+        report_revoked(server);
+        return;
+    }
+    if (result < 0)
+    {
+        if (server->quit)
+        {
+            return;
+        }
         /* A lease taken around seatd, or a holder that is not gone yet. */
         struct sp_message report = {.kind = SP_ACQUIRE_FAILED, .grant = seat.grant, .error = (uint64_t)errno};
         comp_log("OK_COMPOSITOR seat=refused grant=%llu errno=%d\n", (unsigned long long)seat.grant, errno);
@@ -147,14 +167,8 @@ void comp_seat_client_revoked(struct comp_server* server)
     {
         return;
     }
-    comp_seat_suspend(server);
-    backend_release(server); /* the devices leave the loop; there is no lease left to give back */
-    comp_log("OK_COMPOSITOR seat=released reason=rescue-chord\n");
-    struct sp_message report = {.kind = SP_REVOKED, .grant = seat.grant};
-    if (seat.fd >= 0 && seat.grant)
-    {
-        say(server, &report);
-    }
+    give_back(server, "rescue-chord");
+    report_revoked(server);
 }
 
 static int waiting_for_grant(void* data)
@@ -192,11 +206,16 @@ static void handle(struct comp_server* server, const struct sp_message* message)
             return;
         case SP_DISABLE:
         {
-            give_back(server, "disable");
-            if (server->quit)
+            if (give_back(server, "disable") > 0)
+            {
+                /* DISABLED alone would let seatd hand the seat back. */
+                report_revoked(server);
+            }
+            if (server->quit || seat.fd < 0)
             {
                 return;
             }
+            seat.grant = 0;
             struct sp_message acknowledge = {.kind = SP_DISABLED, .grant = message->grant};
             if (!say(server, &acknowledge))
             {
@@ -328,10 +347,9 @@ int comp_seat_client_init(struct comp_server* server)
 
 void comp_seat_client_fini(struct comp_server* server)
 {
-    if (server->lease_held)
+    if (give_back(server, "exit") > 0)
     {
-        comp_seat_suspend(server);
-        backend_release(server);
+        report_revoked(server);
     }
     /* The connection closes with the process: seatd takes an enabled client
      * that hangs up while it lives for one that kept the lease, and kills it. */

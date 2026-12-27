@@ -94,6 +94,21 @@ static int colour(const char* text, uint32_t* value)
     return 0;
 }
 
+/* Only RELEASE of a lease we acquired can identify a missed chord. */
+static int release(int seat, struct sp_message* report)
+{
+    if (!ioctl(seat, OK_SEAT_IOC_RELEASE, 0))
+    {
+        return 0;
+    }
+    if (errno != EACCES)
+    {
+        return -1;
+    }
+    *report = (struct sp_message){.kind = SP_REVOKED, .grant = report->grant};
+    return 0;
+}
+
 /* This client has no redraw loop. A blank scanout cannot confirm a grant. */
 static int enable(int seat, int display, uint32_t handle, uint64_t grant, struct sp_message* report)
 {
@@ -113,7 +128,7 @@ static int enable(int seat, int display, uint32_t handle, uint64_t grant, struct
         {
             report->kind = SP_ACQUIRE_FAILED;
             report->error = (uint64_t)errno;
-            if (ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
+            if (release(seat, report) < 0)
             {
                 return -1;
             }
@@ -135,6 +150,30 @@ static int enable(int seat, int display, uint32_t handle, uint64_t grant, struct
         record("enabled", "grant", grant, tail);
     }
     return report->kind == SP_ACQUIRED;
+}
+
+static int disable(int fd, int seat, int holding, uint64_t grant)
+{
+    struct sp_message report = {.kind = SP_DISABLED, .grant = grant};
+    if (holding && release(seat, &report) < 0)
+    {
+        return fail("release");
+    }
+    record("released", "grant", grant, 0);
+    uint64_t now;
+    if (st_clock(&now) < 0 || st_send_message(fd, &report, now + 2000) < 0)
+    {
+        return fail("report");
+    }
+    if (report.kind == SP_REVOKED)
+    {
+        report.kind = SP_DISABLED;
+        if (st_send_message(fd, &report, now + 2000) < 0)
+        {
+            return fail("acknowledge");
+        }
+    }
+    return 0;
 }
 
 int main(int argc, char** argv)
@@ -247,17 +286,11 @@ int main(int argc, char** argv)
                 record("ignoring_disable", "grant", event.grant, 0);
                 continue;
             }
-            if (holding && ioctl(seat, OK_SEAT_IOC_RELEASE, 0) != 0)
+            if (disable(fd, seat, holding, event.grant))
             {
-                return fail("release");
+                return 1;
             }
             holding = 0;
-            record("released", "grant", event.grant, 0);
-            struct sp_message ack = {.kind = SP_DISABLED, .grant = event.grant};
-            if (st_clock(&now) < 0 || st_send_message(fd, &ack, now + 2000) < 0)
-            {
-                return fail("acknowledge");
-            }
         }
         else
         {

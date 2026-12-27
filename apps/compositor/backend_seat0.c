@@ -282,9 +282,9 @@ int backend_acquire(struct comp_server* server)
     if (!source)
     {
         int error = errno;
-        backend_release(server);
+        int released = backend_release(server);
         errno = error;
-        return -1;
+        return released > 0 ? 1 : -1;
     }
     comp_log(
         "OK_COMPOSITOR seat lease=pass generation=%llu display=%s node=%s mode=%ux%u pitch=%u refresh_mhz=%u "
@@ -320,7 +320,7 @@ int backend_present(struct comp_server* server)
     return 0;
 }
 
-void backend_release(struct comp_server* server)
+int backend_release(struct comp_server* server)
 {
     for (unsigned index = 0; index < seat0.source_count; ++index)
     {
@@ -329,22 +329,24 @@ void backend_release(struct comp_server* server)
     seat0.source_count = 0;
     if (!seat0.leased)
     {
-        return;
+        return 0;
     }
     seat0.leased = 0;
-    if (server->revoked || seat0.revoked)
+    int revoked = server->revoked || seat0.revoked;
+    if (!revoked && ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) != 0)
     {
-        seat0.revoked = 0;
-        comp_log("OK_COMPOSITOR release=revoked presents=%u\n", server->presents);
-        return;
+        /* DISABLE can beat the display's revocation event. */
+        if (errno != EACCES)
+        {
+            server->quit = 1;
+            comp_log("OK_COMPOSITOR release=fail presents=%u\n", server->presents);
+            return -1;
+        }
+        revoked = 1;
     }
-    const int released = ioctl(seat0.seat_fd, OK_SEAT_IOC_RELEASE, 0) == 0;
-    if (!released)
-    {
-        /* Only exit can now confirm that the lease is gone. */
-        server->quit = 1;
-    }
-    comp_log("OK_COMPOSITOR release=%s presents=%u\n", released ? "pass" : "fail", server->presents);
+    seat0.revoked = 0;
+    comp_log("OK_COMPOSITOR release=%s presents=%u\n", revoked ? "revoked" : "pass", server->presents);
+    return revoked;
 }
 
 void backend_close(struct comp_server* server)

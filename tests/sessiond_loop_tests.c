@@ -583,6 +583,8 @@ int script_poll(struct pollfd* fds, nfds_t count, int timeout)
     return events;
 }
 
+void seat_client_tests(void);
+
 int main(int argc, char** argv)
 {
     if (argc == 2)
@@ -590,6 +592,7 @@ int main(int argc, char** argv)
         scenario = argv[1];
         return sessiond_main(1, argv, NULL);
     }
+    seat_client_tests();
     ss_init(&table);
     for (unsigned i = 0; i < CLIENTS; ++i)
     {

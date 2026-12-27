@@ -224,14 +224,15 @@ int sb_revoked(struct sb_broker* broker, int slot, uint64_t grant)
         return -1;
     }
     struct sb_client* client = &broker->clients[slot];
-    /* A timeout may already have sent DISABLE before this report was read. */
-    if (client->grant != grant || broker->target >= 0 || (client->state != SB_ACTIVE && client->state != SB_DISABLING))
+    /* A timeout can advance retirement before the socket is drained. */
+    if (client->grant != grant || !client->connected)
     {
         errno = ESTALE;
         return -1;
     }
     client->generation = 0;
     client->acquire_error = EACCES;
+    broker->target = -1;
     broker->startup = 0;
     broker->hold = 1;
     broker->previous = 0;

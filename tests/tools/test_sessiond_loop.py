@@ -58,7 +58,8 @@ class SessionLoopTests(unittest.TestCase):
             binary = Path(directory) / 'loop'
             subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-O1', '-ffunction-sections', '-fdata-sections',
                             '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include', '-I', sdk / 'include',
-                            'tests/sessiond_loop_tests.c', 'apps/session/session.c',
+                            'tests/sessiond_loop_tests.c', 'tests/compositor/seat_client_tests.c',
+                            'apps/seat/seat_broker.c', 'apps/session/session.c',
                             'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], check=True, timeout=10)
             for case in ('orphan', 'reap-first', 'reconnect-first', 'timeout-launch', 'timeout-map', 'timeout-late-map',

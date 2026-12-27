@@ -13,7 +13,8 @@
  * (the kernel revoked the lease). backend_present scans out the composed
  * frame. backend_release takes the devices off the loop and gives the lease
  * back; the buffers stay valid, so the next backend_acquire can present again.
- * backend_close ends it all.
+ * Acquisition and release return 1 if the kernel revoked a lease we took, 0 on
+ * success and -1 on error. backend_close ends it all.
  */
 #ifndef OK_COMPOSITOR_BACKEND_H
 #define OK_COMPOSITOR_BACKEND_H
@@ -23,7 +24,7 @@ struct comp_server;
 int backend_open(struct comp_server* server);
 int backend_acquire(struct comp_server* server);
 int backend_present(struct comp_server* server);
-void backend_release(struct comp_server* server);
+int backend_release(struct comp_server* server);
 void backend_close(struct comp_server* server);
 
 #endif

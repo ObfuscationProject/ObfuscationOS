@@ -130,7 +130,8 @@ typed into the greeter never is).
   inside `DISABLE`'s handler. The first completed frame confirms the grant.
   A failed acquisition waits for a new grant. Seatd retries a sole startup
   client once after a second. Sessions and sockets stay
-  meanwhile. A failed release forces exit without acknowledging `DISABLED`.
+  meanwhile. EACCES on release of a held lease reports `REVOKED` before
+  `DISABLED`. Other release errors force exit without acknowledging `DISABLED`.
   The nodes leave the event loop with the lease (they poll as errors without
   it). A lost `seatd` releases the lease, and the client reconnects every 500 ms.
   Ctrl+Alt+Backspace revokes the lease in the kernel: the compositor stays,
