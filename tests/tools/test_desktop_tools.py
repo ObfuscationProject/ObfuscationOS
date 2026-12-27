@@ -170,7 +170,7 @@ class BackendTests(unittest.TestCase):
         builder.archive.side_effect = lambda name, objects: name
         trees = {name: Path(name) for name in ("freetype", "harfbuzz")}
         result = build_desktop.build_all(builder, trees, Path("generated"), [], False, arch="mips64", sdk=Path("sdk"))
-        self.assertEqual(set(result["programs"]), set(build_desktop.PROGRAMS) - {"wlime"})
+        self.assertEqual(set(result["programs"]), (set(build_desktop.PROGRAMS) - {"wlime"}) | {"pinyin"})
         self.assertEqual(set(result["libraries"]),
                          {"libfreetype.a", "libharfbuzz.a", "libokgui.a", "libokgui-runtime.a"})
         objects = {call.args[0]: call.args[1:] for call in builder.objects.call_args_list}
@@ -179,12 +179,36 @@ class BackendTests(unittest.TestCase):
         self.assertIn("-Isdk/include", flags)
         self.assertIn("-DOK_GUI_SERVER_FRAME", objects["terminal"][1])
         self.assertNotIn("ime", objects)
+        self.assertIn("-DOK_GUI_NATIVE", flags)
+        native = build_desktop.native_ime
+        self.assertEqual(objects["native-ime"][0], native.ENGINE)
+        self.assertLessEqual(set(native.CLIENT + native.COMMON), set(sources))
+        self.assertFalse(set(sources).intersection(build_desktop.GUI_WAYLAND))
+        hashes = build_desktop.source_hashes(True)
+        for path in native.CLIENT + native.COMMON + native.HEADERS + native.ENGINE + build_desktop.PINYIN:
+            self.assertEqual(hashes[str(path.relative_to(ROOT))], build_desktop.wl.digest(path))
+        self.assertNotIn("lib/gui/textinput.c", hashes)
+        self.assertNotIn("apps/gui/ime/main.c", hashes)
         self.assertIn("desktop", objects)
         self.assertIn("greeter", objects)
         self.assertIn("tasks", objects)
         for call in builder.link.call_args_list:
             self.assertNotIn("libwayland-client.a", call.args[2])
             self.assertIn("libokgui-runtime.a", call.args[2])
+
+    def test_wayland_default(self):
+        builder = Mock()
+        builder.objects.side_effect = lambda group, sources, flags: sources
+        builder.archive.side_effect = lambda name, objects: name
+        trees = {name: Path(name) for name in build_desktop.LIB_PORTS}
+        result = build_desktop.build_all(builder, trees, Path("generated"), [], False)
+        self.assertEqual(set(result["programs"]), set(build_desktop.PROGRAMS))
+        self.assertIn("wlime", result["programs"])
+        self.assertNotIn("pinyin", result["programs"])
+        self.assertIn("libwayland-client.a", result["libraries"])
+        for call in builder.objects.call_args_list:
+            self.assertFalse(set(call.args[1]).intersection(build_desktop.GUI_NATIVE))
+            self.assertNotIn("-DOK_GUI_NATIVE", call.args[2])
 
     def test_explicit_inputs(self):
         args = SimpleNamespace(backend="wayland", scanner=None, kernel_sdk=None)
@@ -241,6 +265,14 @@ class AdmissionTests(unittest.TestCase):
             data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
             (stage / program).write_bytes(data)
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
+        if changes.get("backend") == "native":
+            dictionary = stage.parent / "share/okgui/pinyin.dat"
+            dictionary.parent.mkdir(parents=True)
+            dictionary.write_bytes(b"dictionary")
+            files["stage/share/okgui/pinyin.dat"] = build_desktop.wl.digest(dictionary)
+            changes.setdefault("kernel_sdk_manifest_sha256", "f" * 64)
+            changes.setdefault("window_header_sha256", "e" * 64)
+            changes.setdefault("kernel_sdk_abi", 102)
         manifest = {**build_desktop.build_inputs(changes.get("backend") == "native"), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
@@ -329,6 +361,20 @@ class AdmissionTests(unittest.TestCase):
             (build / "stage/bin/wlsettings").write_bytes(b"changed")
             with self.assertRaisesRegex(ValueError, "artifact mismatch"):
                 build_desktop.admit(build, digest, "x86_64", "debug", "native")
+
+    def test_native_requires_sdk_and_dictionary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            build, digest = self.build(Path(directory), backend="native", programs=list(build_desktop.NATIVE_PROGRAMS),
+                                       kernel_sdk_manifest_sha256=None)
+            with self.assertRaisesRegex(ValueError, "SDK identity"):
+                build_desktop.admit(build, digest, "x86_64", "debug", "native")
+            path = build / "manifest.json"
+            manifest = json.loads(path.read_text())
+            del manifest["files"]["stage/share/okgui/pinyin.dat"]
+            (build / "stage/share/okgui/pinyin.dat").unlink()
+            path.write_text(json.dumps(manifest))
+            with self.assertRaisesRegex(ValueError, "dictionary"):
+                build_desktop.admit(build, build_desktop.wl.digest(path), "x86_64", "debug", "native")
 
     def test_admit_refuses_a_failed_build(self):
         with tempfile.TemporaryDirectory() as directory:

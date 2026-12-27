@@ -195,8 +195,9 @@ Verify actual focus, stacking, clipping, pixels and lock in the guest.
 
 ## Build and guest gate
 
-Wayland remains the default in `desktop-build`. The native build is
-independent of the other native window backend work and needs no scanner.
+Wayland remains the default in `desktop-build`. The [native build](DESKTOP_APPS.md#native-programs)
+includes the client in libokgui, plus `stage/bin/pinyin`, the dictionary and
+licences. The standalone build below also works without a scanner.
 
 ```sh
 xmake native-ime-build --arch=ARCH --mode=debug --kernel-sdk=SDK \
@@ -208,7 +209,7 @@ all ten profiles and both modes. Supply the desktop build's `--ppc-clang`
 for ppc and `--softfp-build` and `--softfp-manifest-sha256` for mips64.
 The manifest records the sources, SDK, musl, compiler, commands and outputs.
 
-For the native window loop use `-DOK_GUI_NATIVE` and link
+For standalone client builds use `-DOK_GUI_NATIVE` and link
 `lib/libtextinput-native.a` with the toolkit's common objects (canvas,
 text, keymap and UTF-8). Omit the Wayland textinput.c. Use
 `stage/bin/pinyin` with the desktop's existing fonts and pinyin.dat.

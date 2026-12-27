@@ -422,7 +422,7 @@ a menu dismissal on focus loss and `close` records a window close request.
 
 [Native windows](plans/NATIVE_WINDOWS.md), step 4. Select the backend at
 build time for `wlterm`, `wlfiles`, `wledit`, `wlsettings`, `wltasks`, `wllogs`,
-`wldesktop`, `wlgreeter` and the `desktop-settings` helper. They use the Linux personality
+`wldesktop`, `wlgreeter`, the `pinyin` engine and the `desktop-settings` helper. They use the Linux personality
 and musl on the same ten profiles. The default build and image use Wayland.
 
 ```sh
@@ -439,8 +439,10 @@ Both builds validate the exported SDK and require a hashed
 `include/ok/uapi/window.h` and `include/ok/uapi/input.h`. The target checks the requested architecture,
 mode and compiler. The hosted model can use any validated profile. The
 manifest records the SDK and header digests. With the existing font subsets,
-only the FreeType and HarfBuzz archives are needed. There is no Wayland
-scanner, protocol generation or pinyin dictionary in this build.
+supply the FreeType, HarfBuzz, Unihan and jieba archives. Both desktops
+stage the same pinyin dictionary and licences. The native build needs
+no Wayland scanner or protocol generation. The [Wayland bridge](../apps/wayland-bridge/README.md)
+remains a separate optional package.
 
 The target stages the programs in `stage/bin` and fonts, licences, launchers,
 samples and the names registry in `stage/share`. Keep this build separate from the

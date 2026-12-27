@@ -31,7 +31,7 @@ and the subset font set they use.
       (tests/desktop/run_host_tests.py): the libraries, wlterm and wledit, the
       unit tests and the reference renderer (tests/desktop).
 
-The native backend builds the desktop without Wayland or the input method.
+The native backend builds the desktop and pinyin without Wayland.
 Its host build links the window service model and repaint comparisons.
 
 Archives are admitted by the SHA-256 pins in ports/{freetype,harfbuzz,
@@ -65,8 +65,9 @@ LIB_PORTS = TEXT_PORTS + ("wayland", "wayland-protocols")
 FONT_PORTS = ("noto-sans", "noto-sans-mono-cjk")
 # The input method's dictionary (tools/desktop/pinyin_dict.py).
 DICTIONARY_PORTS = ("unihan", "jieba")
-NATIVE_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop")
-PROGRAMS = NATIVE_PROGRAMS + ("wlime",)
+COMMON_PROGRAMS = ("wlterm", "wledit", "wlfiles", "wllogs", "wlsettings", "wltasks", "desktop-settings", "wlgreeter", "wldesktop")
+PROGRAMS = COMMON_PROGRAMS + ("wlime",)
+NATIVE_PROGRAMS = COMMON_PROGRAMS + ("pinyin",)
 # What the hosted repaint comparison stands in for (tests/desktop/repaint_driver.h).
 REPAINT_WRAPS = ("open", "opendir", "unlink", "rmdir", "mkdir", "rename", "kill", "fork", "execv", "read", "__read_chk", "write",
                  "time", "sc_start", "sc_read", "sc_stop")
@@ -295,7 +296,9 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
     })
     if sdk is None:
         programs["wlime"] = builder.link("wlime", ime + ime_core, toolkit, system)
-    if sdk is not None:
+    else:
+        engine = builder.objects("native-ime", native_ime.ENGINE, app_flags)
+        programs["pinyin"] = builder.link("pinyin", engine, toolkit, system)
         if host:
             test = builder.objects("native-tests", [NATIVE_TEST], app_flags)
             wraps = ("open", "close", "read", "ioctl", "mmap", "munmap", "poll", "clock_gettime",
@@ -364,7 +367,7 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 def source_hashes(native: bool = False) -> dict:
     if native:
         files = [*GUI, *GUI_NATIVE, Path(native_ime.__file__).resolve(),
-                 *[h for h in native_ime.HEADERS if h.parent == native_ime.GUI], ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
+                 *native_ime.HEADERS, *native_ime.ENGINE, *PINYIN, ROOT / "lib/gui/native/window.h", ROOT / "lib/gui/native.h",
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
                  *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
@@ -372,8 +375,8 @@ def source_hashes(native: bool = False) -> dict:
                  NAMES, *ports.tree_files(SAMPLES), *ports.tree_files(ENTRIES), *ports.tree_files(CXX_SHIM),
                  *[path for paths in RUNTIME.values() for path in paths],
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-                 ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS]]
-        return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS)
+                 ROOT / "tools/kernel_sdk.py", *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS]]
+        return ports.source_hashes(files, TEXT_PORTS + FONT_PORTS + DICTIONARY_PORTS)
     files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
              *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *ports.tree_files(ENTRIES), NAMES, *HEADERS, FONTSUBSET,
@@ -485,7 +488,7 @@ def check_components(stage: Path) -> None:
             raise ValueError(f"staged name longer than {COMPONENT_LIMIT} bytes: {path.relative_to(stage)}")
 
 
-def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path, native: bool = False) -> dict:
+def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict:
     """Fills stage/share; returns what the pinyin dictionary was made of."""
     share = out / "stage/share"
     shutil.copytree(fonts_dir / "share", share)
@@ -501,9 +504,6 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path, native:
             shutil.copyfile(source, share / destination / source.name)
     (share / "okgui").mkdir()
     shutil.copyfile(NAMES, share / "okgui/names.tsv")
-    if native:
-        check_components(out / "stage")
-        return {}
     data, summary = pinyin_dict.build(archives)
     (share / "okgui/pinyin.dat").write_bytes(data)
     found = descriptors()
@@ -570,7 +570,7 @@ def command_build(args) -> int:
     fonts = admit_fonts(args.fonts, args.fonts_manifest_sha256)
     out = wl.new_output(args.out)
     validate_build_path(out)
-    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out)
+    profile = ports.driver_profile(args.arch, musl, musl_manifest, toolchain, frontend, supplements, out, *([sdk] if sdk else []))
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     ar = str(Path(toolchain["bindir"]) / f"{toolchain['triple']}-ar")
@@ -595,9 +595,7 @@ def command_build(args) -> int:
             generate(scanner, prepared["trees"], out / "generated", builder.run)
             result = build_all(builder, prepared["trees"], out / "generated",
                                cxx_include_dirs(toolchain, frontend, profile["abi_flags"]), host=False, arch=args.arch, sdk=sdk)
-            dictionary = stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve(), bool(sdk))
-            if not sdk:
-                manifest["pinyin"] = dictionary
+            manifest["pinyin"] = stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve())
             manifest["commands"] = builder.commands
             for name, path in result["libraries"].items():
                 manifest["libraries"][f"lib/{name}"] = wl.digest(path)
@@ -638,6 +636,11 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if sorted(manifest.get("programs", [])) != sorted(programs):
         raise ValueError("desktop-apps build lacks a program")
     files = manifest.get("files", {})
+    if backend == "native":
+        if "stage/share/okgui/pinyin.dat" not in files:
+            raise ValueError("native desktop lacks the pinyin dictionary")
+        if not all(manifest.get(k) for k in ("kernel_sdk_manifest_sha256", "window_header_sha256", "kernel_sdk_abi")):
+            raise ValueError("native desktop lacks Kernel SDK identity")
     ports.check_inventory(build_dir, files)
     for name, expected in files.items():
         target = build_dir / name
@@ -694,7 +697,7 @@ def command_host(args) -> int:
 
         builder.link = link
         result = build_all(builder, prepared["trees"], out / "generated", [], host=True, sanitize=args.sanitize, sdk=sdk)
-        stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve(), bool(sdk))
+        stage_share(out, args.fonts.resolve(), prepared["trees"], args.archives.resolve())
     manifest = {"schema_version": SCHEMA, "name": "desktop-apps-host", "ports": prepared["records"],
                 "cc": args.cc, "cxx": args.cxx, "sanitize": bool(args.sanitize), "sources": source_hashes(bool(sdk)),
                 "fonts_manifest_sha256": wl.digest(args.fonts.resolve() / "manifest.json"),

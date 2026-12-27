@@ -16,8 +16,9 @@ It paints wallpaper and panel into the same picture. Panel damage stays
 within the strip along the top. The launcher uses the staged entries and
 their toolkit icons. The launcher, power menu, confirmation and notices
 are separate transparent popups with their own frame and buffer lifetimes.
-The parent routes keys to the active menu. The native desktop does not
-start the input method.
+The parent routes keys to the active menu. The native build stages
+`pinyin`. Starting and authorizing it belongs to session management.
+The native shell does not launch the Wayland engine or open its panel socket.
 
 ABI 102 has no shell role, layer requests, work area reservation, window
 icon field or list of other programs' windows. Clicking the desktop can
@@ -31,6 +32,8 @@ the login or unlock form in a maximized window. Only the manager can lock,
 isolate or show a desktop. The greeter window has no exclusive input or
 stacking privilege. The greeter requests the text cursor over password
 fields and suppresses the frame digest when a password is present.
+Only the first account's name has a text input callback. Both passwords
+stay out of [native text input](NATIVE_IME.md), including on Tab and Enter.
 The session switch and default image remain step 5.
 
 ## Processes
