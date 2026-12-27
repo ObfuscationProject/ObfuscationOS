@@ -5,6 +5,7 @@
 #include <ok/core/module_abi.hpp>
 #include "../module_interfaces.hpp"
 #include "block.hpp"
+#include "reset.hpp"
 
 namespace
 {
@@ -35,18 +36,25 @@ Block block;
 
 Status init(NativeModuleContext& context)
 {
-    auto device = os::drivers::probe_virtio_block();
-    if (!device)
-    {
-        return device.status();
-    }
-    block.device_ = device.value();
-    return native_module_publish_device(
+    return os::drivers::virtio::start_module(
         context,
-        ModuleDeviceClass::block,
-        os::drivers::block_device,
-        os::drivers::block_interface,
-        static_cast<os::drivers::BlockDriver*>(&block)
+        [&]() -> Status
+        {
+            auto device = os::drivers::probe_virtio_block();
+            if (!device)
+            {
+                return device.status();
+            }
+            block.device_ = device.value();
+            return native_module_publish_device(
+                context,
+                ModuleDeviceClass::block,
+                os::drivers::block_device,
+                os::drivers::block_interface,
+                static_cast<os::drivers::BlockDriver*>(&block)
+            );
+        },
+        os::drivers::abort_virtio_block_probe
     );
 }
 } // namespace

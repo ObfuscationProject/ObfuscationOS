@@ -5,6 +5,7 @@
 #include "ok/interrupt/platform.hpp"
 #include "ok/smp/gate.hpp"
 #include "poll.hpp"
+#include "reset.hpp"
 
 #include <array>
 #include <new>
@@ -620,6 +621,12 @@ public:
     {
     }
 
+    Status abort_probe()
+    {
+        ready_ = false;
+        return claimed_ ? virtio::reset_device(transport_) : Status::success();
+    }
+
     Status initialize()
     {
         if (shutdown_started_)
@@ -630,6 +637,7 @@ public:
         {
             return result;
         }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
@@ -1001,6 +1009,7 @@ private:
 
     Transport transport_{};
     Queue& queue_;
+    bool claimed_{};
     bool interrupt_attempted_{}, interrupt_bound_{};
     interrupt::IrqLine line_{};
     detail::DeviceSignal signalled_{};
@@ -1020,6 +1029,7 @@ using NativeDisk = VirtioBlock<PciTransport>;
 #endif
 alignas(NativeDisk) std::byte disk_storage[sizeof(NativeDisk)];
 NativeDisk* disk{};
+NativeDisk* candidate{};
 Queue native_queue{};
 bool disk_probe_attempted{};
 Status disk_probe_result{};
@@ -1037,7 +1047,7 @@ Result<driver::BlockDevice*> probe_virtio_block()
     }
     disk_probe_attempted = true;
     disk_probe_result = Status::busy("original Virtio block probe is active");
-    auto* candidate = new (disk_storage) NativeDisk(native_queue);
+    candidate = new (disk_storage) NativeDisk(native_queue);
     disk_probe_result = candidate->initialize();
     if (!disk_probe_result)
     {
@@ -1045,6 +1055,11 @@ Result<driver::BlockDevice*> probe_virtio_block()
     }
     disk = candidate;
     return static_cast<driver::BlockDevice*>(disk);
+}
+
+Status abort_virtio_block_probe()
+{
+    return candidate ? candidate->abort_probe() : Status::success();
 }
 
 Status preflight_virtio_block_shutdown(const driver::BlockDevice& device)

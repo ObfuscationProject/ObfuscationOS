@@ -649,6 +649,15 @@ halt is still refused there. `scripts/test_halt_after_udp.py` runs
 clean with a virtio-net whose host end takes frames; with a stalled backend
 EBUSY first and clean after the stall interval.
 
+## Failed block and entropy probes
+
+The disk and RNG expose their static rings before publication. Neither
+posts a request until a consumer starts I/O. On probe or publication
+failure the module resets a claimed device and waits for status zero.
+The same startup charge as on the GPU keeps the image resident on failed
+reset. This rollback precedes consumer ownership, so it also works for
+read-only disks and legacy MMIO where clean shutdown is unavailable.
+
 ## Limits
 
 - Display and input modules are never unloaded at run time: seat0 holds

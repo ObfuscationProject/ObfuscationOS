@@ -22,6 +22,9 @@ class VirtioDriverTests(unittest.TestCase):
                             "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=30)
 
+    def test_probe(self):
+        self.run_model("probe")
+
     def test_input(self):
         self.run_model("input")
 

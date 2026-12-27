@@ -5,6 +5,7 @@
 #include <ok/smp/gate.hpp>
 #include "../pci/window.hpp"
 #include "poll.hpp"
+#include "reset.hpp"
 
 #include <array>
 #include <cstddef>
@@ -624,17 +625,27 @@ public:
     {
     }
 
+    Status abort_probe()
+    {
+        ready_ = false;
+        return claimed_ ? virtio::reset_device(transport_) : Status::success();
+    }
+
     Status initialize()
     {
         if (auto status = transport_.discover(); !status)
         {
             return status;
         }
+        claimed_ = true;
         if (auto status = arch::initialize_clock(); !status)
         {
             return status;
         }
-        transport_.status(0);
+        if (auto status = virtio::reset_device(transport_); !status)
+        {
+            return status;
+        }
         transport_.status(3);
         transport_.features(0, 0);
         if (!(transport_.features(1) & 1))
@@ -875,6 +886,7 @@ private:
 
     Queue& queue_;
     u16 available_{}, used_{};
+    bool claimed_{};
     bool interrupt_attempted_{}, interrupt_bound_{};
     interrupt::IrqLine line_{};
     detail::DeviceSignal signalled_{};
@@ -887,6 +899,7 @@ private:
 Queue native_queue{};
 alignas(VirtioRng) std::byte rng_storage[sizeof(VirtioRng)];
 VirtioRng* rng{};
+VirtioRng* candidate{};
 bool rng_probe_attempted{};
 Status rng_probe_result{};
 } // namespace
@@ -903,7 +916,7 @@ Result<driver::EntropySource*> probe_virtio_rng()
     }
     rng_probe_attempted = true;
     rng_probe_result = Status::busy("original Virtio RNG probe is active");
-    auto* candidate = new (rng_storage) VirtioRng(native_queue);
+    candidate = new (rng_storage) VirtioRng(native_queue);
     rng_probe_result = candidate->initialize();
     if (!rng_probe_result)
     {
@@ -911,6 +924,11 @@ Result<driver::EntropySource*> probe_virtio_rng()
     }
     rng = candidate;
     return static_cast<driver::EntropySource*>(rng);
+}
+
+Status abort_virtio_rng_probe()
+{
+    return candidate ? candidate->abort_probe() : Status::success();
 }
 
 Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
