@@ -5,7 +5,7 @@
  *
  * Lists a directory (folders first), opens folders, opens files in the editor
  * (a separate wledit process on the same compositor), copies a file to the
- * name in the name field (a durable write: temporary, fsync, rename,
+ * name in the name field (a durable write: temporary, fsync, link,
  * directory fsync), renames to that name, makes a folder of that name and
  * deletes the selection after a second Delete. Every change syncs its
  * directory. Keys: Enter open, Backspace parent, F2 rename, F5 copy, F7 new
@@ -149,29 +149,15 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
     return 0;
 }
 
-static int exists(const char* path)
-{
-    struct stat status;
-    return lstat(path, &status) == 0;
-}
-
 static int real_copy(void* context, const char* from, const char* to)
 {
     (void)context;
-    int error = 0;
     char* data = NULL;
     size_t length = 0;
-    if (exists(to))
-    {
-        error = EEXIST;
-    }
+    int error = gui_read_regular(from, COPY_LIMIT, &data, &length);
     if (!error)
     {
-        error = gui_read_file(from, COPY_LIMIT, &data, &length);
-    }
-    if (!error)
-    {
-        error = gui_durable_write(to, data, length);
+        error = gui_durable_create(to, data, length);
     }
     free(data);
     return error;
@@ -180,8 +166,7 @@ static int real_copy(void* context, const char* from, const char* to)
 static int real_rename(void* context, const char* from, const char* to)
 {
     (void)context;
-    int error = exists(to) ? EEXIST : rename(from, to) ? errno : gui_sync_parent(to);
-    return error;
+    return gui_move_file(from, to);
 }
 
 static int real_remove(void* context, const char* path, int directory)

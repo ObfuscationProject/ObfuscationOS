@@ -796,11 +796,14 @@ extern "C"
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
     /* The tail of a regular file, or available bytes of a kernel log stream. */
     int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream);
-    /* The durable replacement of `path`: a private temporary file in the same
-     * directory, written, fsync'ed and closed, renamed over PATH, then the
-     * directory fsync'ed. Returns 0 or an errno value; success means all of it. */
+    /* Refuse a final symbolic link. */
+    int gui_read_regular(const char* path, size_t limit, char** data, size_t* length);
+    /* Publish only into a vacant name. Moves are within one directory. */
+    int gui_durable_create(const char* path, const void* data, size_t length);
+    int gui_move_file(const char* from, const char* to);
+    /* Sync the temporary, publish and sync the parent. ESTALE signals a conflict. */
     int gui_durable_write(const char* path, const void* data, size_t length);
-    /* Also reports whether rename succeeded, even on a later sync error. */
+    /* Also reports whether publication succeeded, even on a later sync error. */
     int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */
     int gui_sync_parent(const char* path);

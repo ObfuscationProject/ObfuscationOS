@@ -13,7 +13,21 @@
 #include <string.h>
 
 static int overlap, stalled;
-static int foreign, ownership_error, owners;
+static int foreign, ownership_error, owners, change_mode;
+static ino_t owned;
+
+int __real_fstat(int fd, struct stat* status);
+
+int __wrap_fstat(int fd, struct stat* status)
+{
+    int result = __real_fstat(fd, status);
+    if (!result && foreign && status->st_ino == owned)
+    {
+        status->st_uid = getuid() + 1;
+        status->st_gid = getgid() + 1;
+    }
+    return result;
+}
 
 int __real_fstatat(int parent, const char* name, struct stat* status, int flags);
 
@@ -34,6 +48,12 @@ int __wrap_fchown(int fd, uid_t uid, gid_t gid)
     assert(uid == getuid() + 1 || uid == (uid_t)-1);
     assert(gid == getgid() + 1 || gid == (gid_t)-1);
     owners |= (uid != (uid_t)-1) | ((gid != (gid_t)-1) << 1);
+    struct stat status;
+    assert(!__real_fstat(fd, &status));
+    if (!ownership_error && foreign == 1)
+    {
+        owned = status.st_ino;
+    }
     errno = ownership_error;
     return ownership_error ? -1 : 0;
 }
@@ -58,6 +78,11 @@ int __real_fsync(int fd);
 
 int __wrap_fsync(int fd)
 {
+    if (change_mode)
+    {
+        assert(!chmod("note", 0400));
+        change_mode = 0;
+    }
     if (overlap)
     {
         overlap = 0;
@@ -82,8 +107,20 @@ int main(void)
     assert(fd >= 0 && write(fd, "busy", 4) == 4);
     close(fd);
     overlap = 1;
-    assert(!gui_durable_write("note", "first", 5));
-    expect("note", "first");
+    assert(gui_durable_create("note", "first", 5) == EEXIST);
+    expect("note", "second");
+    assert(gui_durable_create("note", "lost", 4) == EEXIST);
+    assert(gui_move_file(occupied, "note") == EEXIST);
+    assert(!gui_move_file("note", "moved") && access("note", F_OK));
+    assert(!gui_move_file("moved", "note"));
+    overlap = 1;
+    assert(gui_durable_write("note", "lost", 4) == ESTALE);
+    change_mode = 1;
+    assert(gui_durable_write("note", "lost", 4) == ESTALE);
+    assert(gui_durable_write("note", "lost", 4) == EACCES);
+    assert(!chmod("note", 06755));
+    assert(gui_durable_write("note", "lost", 4) == EPERM);
+    expect("note", "second");
     expect(occupied, "busy");
     mode_t mask = umask(0);
     struct stat status;
@@ -92,16 +129,23 @@ int main(void)
     assert(!stat("note", &status) && (status.st_mode & 07777) == 0600);
     umask(0077);
     assert(!chmod("note", 0751));
+    assert(!stat("note", &status));
+    owned = status.st_ino;
+    foreign = 2;
+    assert(gui_durable_write("note", "lost", 4) == EPERM);
     foreign = 1;
     assert(!gui_durable_write("note", "first", 5) && owners == 3);
     assert(!stat("note", &status) && (status.st_mode & 07777) == 0751);
     ownership_error = EPERM;
-    assert(!gui_durable_write("note", "first", 5));
+    assert(gui_durable_write("note", "lost", 4) == EPERM);
     ownership_error = EIO;
     assert(gui_durable_write("note", "lost", 4) == EIO);
     foreign = 0;
     assert(!symlink("note", "link") && gui_durable_write("link", "lost", 4));
     assert(!lstat("link", &status) && S_ISLNK(status.st_mode));
+    assert(gui_durable_create("link", "lost", 4) == EEXIST);
+    assert(gui_move_file("note", "link") == EEXIST);
+    assert(gui_move_file("link", "moved") == EOPNOTSUPP);
     unlink("link");
     expect("note", "first");
     umask(mask);

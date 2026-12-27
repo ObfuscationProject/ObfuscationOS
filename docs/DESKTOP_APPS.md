@@ -237,17 +237,23 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   With unsaved changes, repeat Open
   or Reload for the same path to discard them. Editing cancels confirmation
   and prevents a pending load from replacing the changed document.
-- Editor and Files save through `gui_durable_write` in lib/gui/fileio.c.
-  The writer opens the destination directory once and uses `openat` to
-  create an exclusive temporary file with a short independent name.
-  New files use 0644 subject to umask. For an existing regular file
-  the temporary starts at 0600. After writing, the writer restores
-  owner and group where permitted, then restores and checks the mode.
-  It refuses to replace a symbolic link or other non-regular file.
-  It syncs and closes the file, then uses `renameat` and syncs the
-  same directory. Long names need no room for an appended suffix. A
-  failure shows the errno and invalidates the clean undo position until
-  a successful save or open. The rename may already have succeeded.
+- The shared writer in `lib/gui/fileio.c` creates a short exclusive
+  temporary in the destination directory. It writes, syncs and closes
+  the file before publication and syncs the directory afterwards.
+  New documents use 0644 subject to umask. Create-only writes and
+  replacement of a missing file use `linkat` with zero flags, then
+  remove the temporary. An occupied name always wins.
+  Replacement requires a writable regular file without set-ID bits.
+  The temporary starts at 0600. The writer restores and verifies owner,
+  group and mode and fails before publication if it cannot keep them.
+  Cooperating writers lock the directory across the final device, inode,
+  owner, group and mode check and `renameat`. A mismatch means a conflict.
+  **Checking then renaming cannot guarantee protection against foreign
+  programs.** They can change the name between calls. In-place edits
+  that leave the checked fields unchanged can also go undetected.
+  Settings and learned words refuse final symbolic links.
+  A failure invalidates the clean undo position until a successful save
+  or open. Publication may already have succeeded.
   Only the current, fully synced version gets a saved message.
   A write of zero bytes with data outstanding fails with `EIO` and
   leaves the destination intact.
@@ -321,8 +327,13 @@ navigates, a file starts `wledit FILE` as another client of the same
 compositor), Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
-Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses a durable write (`gui_durable_write`); rename, delete
-and mkdir sync their directory. Until the listing refreshes, Files ignores
+Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
+`gui_durable_create`. Copy and Rename refuse links and occupied destinations.
+The Linux personality on all ten profiles supports `linkat` with zero flags
+but rejects `renameat2` with `RENAME_NOREPLACE`. Rename links a regular file,
+syncs the directory, drops the old name and syncs again. Interruption can
+leave both names. Directory rename is unavailable. Files reports errors
+on filesystems without hard links. Delete and mkdir sync their directory. Until the listing refreshes, Files ignores
 further file commands. Each operation uses the names selected when it
 started. A refresh keeps later edits to the name and path fields and
 follows a newly selected entry by name if it still exists. Delete still
