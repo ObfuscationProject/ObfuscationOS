@@ -51,6 +51,8 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_hid_shutdown(self):
         self.run_driver("usb_hid_shutdown")
+        self.run_driver("usb_hid_shutdown", "-DTEST_PARTIAL_HID")
+        self.run_driver("usb_hid_shutdown", "-DTEST_BUSY_HID")
 
     def test_distribution_shutdown(self):
         self.run_driver("distribution_shutdown")

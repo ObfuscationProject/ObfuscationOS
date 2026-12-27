@@ -1877,6 +1877,11 @@ Result<u64> arch::monotonic_nanoseconds()
     return ticks;
 }
 
+Status native_module_withdraw_device(const NativeModuleContext&, std::string_view)
+{
+    std::abort();
+}
+
 Status native_module_publish_device(
     const NativeModuleContext&,
     ModuleDeviceClass type,

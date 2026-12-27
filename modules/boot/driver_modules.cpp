@@ -382,6 +382,10 @@ ok::Status attach_seat_devices()
             report("OK_USB host=xhci0 devices=");
             ok_platform_console_write_char(static_cast<char>('0' + host.value()->device_count()));
             report(status ? " hid=bound\n" : " hid=failed\n");
+            if (!status)
+            {
+                return ok::Status::success();
+            }
         }
     }
     for (const auto device : drivers::usb::input_devices)
