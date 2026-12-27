@@ -128,12 +128,21 @@ int main()
     assert(unused.initialize(context));
     platform = Status::busy();
     assert(unused.shutdown(capability).code() == StatusCode::busy);
-    assert(unused.shutdown(preflight).code() == StatusCode::busy);
+    assert(unused.shutdown(preflight));
     assert(inspections == 2 && !finishes);
     assert(unused.shutdown(stop).code() == StatusCode::busy && finishes == 1);
     platform = Status::io_error();
     assert(unused.shutdown(stop) && finishes == 2 && !submissions);
+    RamFb late;
+    assert(late.initialize(context));
+    platform = Status::fault();
+    assert(late.shutdown(preflight).code() == StatusCode::fault);
     platform = {};
+    assert(late.shutdown(capability));
+    platform = Status::busy();
+    assert(late.shutdown(preflight) && finishes == 2);
+    platform = {};
+    assert(late.shutdown(stop) && finishes == 3 && !submissions);
     auto* backing = ramfb.framebuffer();
     assert(ramfb.activate() && visible == reinterpret_cast<uptr>(backing));
     assert(ramfb.deactivate());
@@ -141,7 +150,7 @@ int main()
     assert(exit(context).code() == StatusCode::busy && !withdrawals && submissions == 1);
     platform = {};
     assert(exit(context).code() == StatusCode::busy && withdrawals == 1 && visible == 0x8000);
-    assert(finishes == 4 && submitted_at_finish == 1 && submissions == 2);
+    assert(finishes == 5 && submitted_at_finish == 1 && submissions == 2);
 
     assert(ramfb.activate() && ramfb.deactivate());
     assert(registered_shutdown(capability) && registered_shutdown(preflight) && submissions == 3);
@@ -149,10 +158,10 @@ int main()
     assert(registered_shutdown(stop).code() == StatusCode::busy && submissions == 3);
     platform = Status::io_error();
     assert(registered_shutdown(stop) && visible == 0x8000 && submissions == 4);
-    assert(inspections == 4 && finishes == 6 && submitted_at_finish == 3);
+    assert(inspections == 7 && finishes == 7 && submitted_at_finish == 3);
     platform = {};
     assert(ramfb.framebuffer() == backing && !ramfb.activate());
-    assert(exit(context) && withdrawals == 2 && finishes == 7 && submissions == 4);
+    assert(exit(context) && withdrawals == 2 && finishes == 8 && submissions == 4);
     RamFb rejected;
     assert(rejected.initialize(context) && rejected.activate() && rejected.deactivate());
     refused = true;
@@ -164,6 +173,10 @@ int main()
     assert(!failed.shutdown(stop) && failed.pending() && !armed && !failed.activate());
     RamFb pending;
     assert(pending.initialize(context) && !pending.activate() && !pending.shutdown(capability));
+    platform = Status::busy();
+    assert(pending.shutdown(preflight).code() == StatusCode::busy);
+    assert(pending.shutdown(stop).code() == StatusCode::busy && finishes == 10);
+    platform = {};
     stall = false;
     Activation activation;
     activation.selector = 2;

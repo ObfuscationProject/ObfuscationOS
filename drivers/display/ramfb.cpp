@@ -356,10 +356,10 @@ public:
         {
             case ModuleShutdownPhase::capability:
             case ModuleShutdownPhase::preflight:
-                return settle(false);
+                return settle(phase);
             case ModuleShutdownPhase::stop:
             {
-                auto status = settle(true);
+                auto status = settle(phase);
                 stopped_ = status.code() != StatusCode::busy;
                 return status;
             }
@@ -368,14 +368,20 @@ public:
 #endif
     }
 
-    Status settle(bool finish)
+    Status settle(ModuleShutdownPhase phase)
     {
 #if !defined(OS_RAMFB_ABSENT)
         if (pending() || (bswap32(activation_.dma.control) & ~dma_error))
         {
             return Status::busy("ramfb firmware transfer pending");
         }
+        const bool finish = phase == ModuleShutdownPhase::stop;
         auto status = display::settle_rescue_console(finish);
+        // The last lease is gone. Stop can wait for its platform reclaim.
+        if (phase == ModuleShutdownPhase::preflight && status.code() == StatusCode::busy)
+        {
+            return {};
+        }
         // A refused platform write has already returned its descriptor.
         if (!finish || (!status && status.code() != StatusCode::io_error))
         {
@@ -391,7 +397,7 @@ public:
             restore_required_ = false;
         }
 #else
-        static_cast<void>(finish);
+        static_cast<void>(phase);
 #endif
         return {};
     }
@@ -443,7 +449,7 @@ Status init(NativeModuleContext& context)
 
 Status exit(NativeModuleContext& context)
 {
-    if (auto status = ramfb.settle(true); !status)
+    if (auto status = ramfb.settle(ModuleShutdownPhase::stop); !status)
     {
         return status;
     }
