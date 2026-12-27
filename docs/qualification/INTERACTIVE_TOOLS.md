@@ -9,7 +9,10 @@ Do not count either applet as a second copy.
 On a matching Linux host, run
 `python3 -B tests/userland/interactive.py BUILD/stage/bin/busybox`.
 The test uses real controlling PTYs, two temporary homes, a narrow window
-and both prompt styles. This covers the programs on the host kernel.
+and both prompt styles. Seeded edits compare vi's saved bytes and ash's
+echoed arguments with a list of characters and their combining suffixes.
+Invalid file bytes survive vi edits. The shell ignores invalid input bytes.
+This covers the programs on the host kernel.
 
 ## Guest checks still required
 
@@ -41,8 +44,8 @@ their base for movement and deletion, and repaints multibyte rows without
 splitting a glyph at either edge. Long lines scroll horizontally as in
 BusyBox vi. Invalid bytes display as a question mark and keep their file
 bytes. This covers ordinary UTF-8 editing, not full grapheme segmentation
-or bidirectional layout. The PTY tests exercise multibyte insertion, motion,
-deletion and horizontal scrolling at a wide right margin.
+or bidirectional layout. The PTY tests exercise multibyte
+insertion, motion, deletion and horizontal scrolling at a wide margin.
 
 ## vi write errors
 

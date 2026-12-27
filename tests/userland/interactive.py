@@ -4,6 +4,7 @@ import errno
 import fcntl
 import os
 from pathlib import Path
+import random
 import resource
 import select
 import signal
@@ -73,7 +74,8 @@ class Session:
 
     def exit(self, keys):
         self.send(keys)
-        self.child.wait(timeout=5)
+        # A save waits for fsync on the host filesystem.
+        self.child.wait(timeout=30 if keys.endswith(":wq\r") else 5)
         if self.child.returncode:
             raise AssertionError(f"exit status {self.child.returncode}")
 
@@ -171,6 +173,58 @@ class Interactive(unittest.TestCase):
         while os.tcgetpgrp(sh.master) == sh.child.pid:
             self.assertLess(time.monotonic(), deadline)
             time.sleep(.01)
+
+    def vi_edit(self, line, keys, expected):
+        path = self.home / "note"
+        path.write_bytes((line + "\n").encode(errors="surrogateescape"))
+        vi = Session(self, self.home, "vi", "note", cols=80)
+        vi.expect(b"note")
+        if keys.endswith("\033"):
+            vi.send(keys)
+            vi.expect(b"- note [Modified]")
+            keys = ""
+        vi.exit(keys + ":wq\r")
+        self.assertEqual(path.read_bytes(), (expected + "\n").encode(errors="surrogateescape"), (line, keys))
+
+    def test_vi_random_edits(self):
+        rng = random.Random(20261227)
+        # Each entry is one motion, including an invalid byte in the file.
+        alphabet = ["a", "é", "界", "e\u0301", "𠀀", "a\u0301\u0302", "\udcff", "\udc80"]
+        for trial in range(12):
+            cells = alphabet * 3
+            rng.shuffle(cells)
+            line = "".join(cells)
+            pos = 0
+            keys = []
+            for _ in range(40):
+                key = rng.choice(["0", "$", "h", "l", "r", "r", "x", "dl", "d2l"])
+                if key == "0":
+                    pos = 0
+                elif key == "$":
+                    pos = len(cells) - 1
+                elif key == "h":
+                    pos = max(0, pos - 1)
+                elif key == "l":
+                    pos = min(pos + 1, len(cells) - 1)
+                elif key == "r":
+                    cells[pos] = rng.choice(["b", "à", "語", "𠀁"])
+                    key += cells[pos]
+                else:
+                    del cells[pos:pos + (2 if key == "d2l" else 1)]
+                    pos = min(pos, len(cells) - 1)
+                keys.append(key)
+                if not cells:
+                    break
+            with self.subTest(trial=trial):
+                self.vi_edit(line, "".join(keys), "".join(cells))
+
+    def test_vi_forward_range(self):
+        for keys, expected in (("dl", "文字x"), ("d2l", "字x"), ("4dl", ""),
+                               ("clZ\033", "Z文字x"), ("ylP", "界界文字x")):
+            with self.subTest(keys=keys):
+                self.vi_edit("界文字x", keys, expected)
+        self.vi_edit("éàx", "d ", "àx")
+        self.vi_edit("e\u0301àx", "dl", "àx")
 
     def test_vi_unicode(self):
         path = self.home / "note"

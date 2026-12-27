@@ -199,7 +199,12 @@ Insertion positions refer to the archive pinned by port.json.
 +	bytes[n] = 0;
 +	return vi_decode(bytes, bytes + n, &width) == n && width >= 0 ? n : 0;
 +}
-@@ -3721,0 +3897,15 @@
+@@ -3626,1 +3801,3 @@
+-		if (tmpcnt == dot - p)
++		for (t = p; tmpcnt > 0 && t < dot; --tmpcnt)
++			t += vi_span(t);
++		if (tmpcnt == 0 && t == dot)
+@@ -3721,0 +3899,15 @@
 +	if (cmd_mode && c >= 128 && c <= 255) {
 +		char bytes[5];
 +		int n = vi_key_bytes(bytes, c);
@@ -215,13 +220,13 @@ Insertion positions refer to the archive pinned by port.json.
 +		dot += n;
 +		goto dc1;
 +	}
-@@ -4162,0 +4353,2 @@
+@@ -4162,0 +4355,2 @@
 +			dot += vi_span(dot) - 1;
 +		if (dot < end && *dot != '\n')
-@@ -4313,0 +4506,2 @@
+@@ -4313,0 +4508,2 @@
 +			if (dir < 0 && dot <= text)
 +				break;
-@@ -4471,0 +4666,24 @@
+@@ -4471,0 +4668,24 @@
 +			if ((unsigned char)*dot >= 128 || (c1 >= 128 && c1 <= 255)
 +				|| vi_multibyte(dot, end)) {
 +				char bytes[5];
@@ -246,8 +251,8 @@ Insertion positions refer to the archive pinned by port.json.
 +				dot_left();
 +				goto dc6;
 +			}
-@@ -4495,0 +4714,2 @@
+@@ -4495,0 +4716,2 @@
 +			if (dot > text && dot < end && (*dot & 0xc0) == 0x80)
 +				dot += vi_span(dot - 1) - 1;
-@@ -4578,0 +4799,1 @@
+@@ -4578,0 +4801,1 @@
 +	dot = vi_start(dot);
