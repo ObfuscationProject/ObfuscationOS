@@ -403,11 +403,12 @@ void comp_xdg_request_size(struct comp_surface* surface, int32_t width, int32_t 
 {
     struct comp_xdg_surface* xdg = surface->xdg;
 #ifdef OK_WAYLAND_BRIDGE
-    if (xdg && xdg->popup && xdg->configured_once)
+    if (xdg && xdg->popup && !xdg->configured_once)
     {
         xdg->positioner.width = width;
         xdg->positioner.height = height;
         send_configure(xdg);
+        xdg->first_configure = xdg->last_configure;
         return;
     }
 #endif
@@ -925,6 +926,20 @@ int comp_xdg_commit(struct comp_surface* surface, int buffer_attached)
     {
         return 0;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (xdg->native.dismissed)
+    {
+        return 0;
+    }
+    if (xdg->popup && !xdg->configured_once)
+    {
+        if (!xdg->native.window)
+        {
+            bridge_popup_open(surface);
+        }
+        return 0;
+    }
+#endif
     if (!xdg->configured_once)
     {
         /* The initial commit: answer with the first configure. */

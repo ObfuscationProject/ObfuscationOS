@@ -35,6 +35,7 @@ struct bridge_role
     int dismissed;
 };
 
+void bridge_popup_open(struct comp_surface* surface);
 void bridge_configure(struct comp_xdg_surface* xdg);
 int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial);
 int bridge_positioner_valid(struct comp_xdg_surface* parent, struct comp_positioner* p);

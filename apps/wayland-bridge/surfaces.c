@@ -276,7 +276,7 @@ void comp_damage_window(struct comp_surface* surface)
     /* Frame changes belong to the native compositor. */
 }
 
-void comp_surface_map(struct comp_surface* root)
+static void open_role(struct comp_surface* root)
 {
     struct bridge_peer* peer = peer_of(root->server);
     struct bridge_role* role = &root->xdg->native;
@@ -300,8 +300,16 @@ void comp_surface_map(struct comp_surface* root)
     role->window = window;
     window->root = root;
     wl_list_init(&window->presenting);
-    root->mapped = 1;
     wl_list_insert(peer->session.stack.prev, &root->stack_link);
+}
+
+void comp_surface_map(struct comp_surface* root)
+{
+    if (!root->xdg->native.window)
+    {
+        open_role(root);
+    }
+    root->mapped = root->xdg->native.window != NULL;
 }
 
 static void finish_callbacks(struct wl_list* list, int done, uint32_t time)
@@ -420,6 +428,17 @@ static int create_window(struct bridge_window* window, int fd, gui_rect box)
     }
     window->picture.native.window = request.window;
     return 0;
+}
+
+void bridge_popup_open(struct comp_surface* root)
+{
+    struct comp_xdg_surface* xdg = root->xdg;
+    open_role(root);
+    gui_rect box = {0, 0, xdg->positioner.width, xdg->positioner.height};
+    if (xdg->native.window && create_window(xdg->native.window, peer_of(root->server)->fd, box))
+    {
+        dismiss(root);
+    }
 }
 
 static int attributes(struct bridge_window* window, int fd)
@@ -570,6 +589,10 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
     }
     wl_list_for_each(root, &peer->session.stack, stack_link)
     {
+        if (!root->mapped)
+        {
+            continue;
+        }
         struct bridge_window* window = root->xdg->native.window;
         struct picture* picture = &window->picture;
         gui_rect box;
@@ -578,6 +601,17 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         {
             bridge_fail(peer);
             break;
+        }
+        if (root->xdg->popup)
+        {
+            if (box.width > root->xdg->positioner.width)
+            {
+                box.width = root->xdg->positioner.width;
+            }
+            if (box.height > root->xdg->positioner.height)
+            {
+                box.height = root->xdg->positioner.height;
+            }
         }
         picture_place(picture, box);
         if (!picture->native.pending.count && callbacks(root, NULL))
@@ -660,6 +694,25 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                     window->attributes.state = event->values[2];
                     xdg->maximized = !!(event->values[2] & OK_WINDOW_STATE_MAXIMIZED);
                     xdg->minimized = !!(event->values[2] & OK_WINDOW_STATE_MINIMIZED);
+                }
+                else if (xdg->popup)
+                {
+                    int x = xdg->popup_x, y = xdg->popup_y;
+#ifdef OK_WINDOW_CREATE_GRABBED
+                    x = event->values[2];
+                    y = event->values[3];
+#endif
+                    if (xdg->configured_once)
+                    {
+                        if (x != xdg->popup_x || y != xdg->popup_y || xdg->positioner.width != event->values[0]
+                            || xdg->positioner.height != event->values[1])
+                        {
+                            dismiss(root);
+                        }
+                        break;
+                    }
+                    xdg->popup_x = x;
+                    xdg->popup_y = y;
                 }
                 comp_xdg_request_size(root, event->values[0], event->values[1], 0);
                 break;

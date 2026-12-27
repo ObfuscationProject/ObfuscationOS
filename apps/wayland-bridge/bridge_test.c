@@ -237,7 +237,12 @@ static void size_top(void* data, struct xdg_toplevel* object, int width, int hei
 
 static void size_popup(void* data, struct xdg_popup* object, int x, int y, int width, int height)
 {
+#ifdef OK_WINDOW_CREATE_GRABBED
+    assert(x == 3 && y == 4);
+#else
     assert(x == 2 && y == 5);
+#endif
+    assert(width == 7 && height == 6);
 }
 static const struct xdg_surface_listener xdg_listener = {.configure = configure};
 static const struct xdg_toplevel_listener top_listener = {.configure = size_top, .close = close_top};
@@ -260,19 +265,23 @@ static void popup_test(struct wl_buffer* buffer)
     xdg_positioner_set_anchor_rect(position, 4, 6, 4, 6);
     struct xdg_popup* popup = xdg_surface_get_popup(child, xdg, position);
     xdg_popup_add_listener(popup, &popup_listener, NULL);
+    unsigned initial = config;
     wl_surface_commit(surface);
     exchange();
+    assert(created.kind == OK_WINDOW_KIND_POPUP && created.parent == 1 && created.x == 2 && created.y == 5);
+    assert(config == initial && present.window == 1);
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 7, 7, 6, 3, 4);
+    exchange();
+    assert(config != initial);
+    initial = config;
     xdg_surface_ack_configure(child, config);
     wl_surface_attach(surface, buffer, 0, 0);
     wl_surface_commit(surface);
     exchange();
-    assert(created.kind == OK_WINDOW_KIND_POPUP && created.parent == 1 && created.x == 2 && created.y == 5);
-    unsigned initial = config;
-    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 7, 8, 8, 0, 0);
+    assert(present.window == created.window && present.serial == 7);
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 8, 7, 6, 3, 4);
     exchange();
-    assert(config != initial);
-    xdg_surface_ack_configure(child, config);
-    exchange();
+    assert(config == initial);
     event(OK_WINDOW_EVENT_DISMISSED, created.window, 0, 0, 0, 0, 0);
     exchange();
     assert(dismissed == 1 && destroyed == 1);
