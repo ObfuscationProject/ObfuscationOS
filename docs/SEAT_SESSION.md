@@ -128,8 +128,8 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | `AUTHENTICATE user= secret=` | greeter | `CREATED id=N`, `ERROR code=denied\|unconfigured\|busy\|display\|failed` |
 | `LOCK id=N` | the session's user, root | `OK` once the compositor confirmed it |
 | `UNLOCK id=N secret=` | greeter | `OK`, `ERROR code=denied\|not-locked\|busy\|display` |
-| `LOGOUT id=N` | the session's user, root | `OK`; the end is an event |
-| `SHUTDOWN`, `REBOOT` | root, greeter, the session's user | `OK`, then the orderly path |
+| `LOGOUT id=N` | graphical leader, root | `OK`; the end is an event |
+| `SHUTDOWN`, `REBOOT` | root, login greeter with no graphical session, graphical leader | `OK`, then the orderly path |
 | `WATCH` | any | `OK`, then `OKSESS1 EVENT ...` lines |
 
 Every request may also get `ERROR code=permission\|no-session\|invalid\|busy\|shutdown\|timeout`.

@@ -89,8 +89,8 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `AUTHENTICATE user=NAME secret=HEX` | greeter | `CREATED id=N`, `ERROR code=denied` after a fixed delay |
 | `LOCK id=N` | the session's uid or root | `OK` |
 | `UNLOCK id=N secret=HEX` | greeter | `OK` or `ERROR code=denied` |
-| `LOGOUT id=N` | the session's uid or root | `OK` |
-| `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
+| `LOGOUT id=N` | the graphical session leader or root | `OK` |
+| `SHUTDOWN`, `REBOOT` | root, the greeter without a graphical session, or the graphical session leader | `OK`, then the orderly PID1 path |
 | `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is

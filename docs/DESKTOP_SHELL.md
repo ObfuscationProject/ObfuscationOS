@@ -51,6 +51,8 @@ seconds, a refusal, hung program or unknown list cancels automatic
 teardown. A separate warning offers Force exit with Cancel selected.
 Only an explicit force decision accepts loss of unsaved work. On ABI 102
 the list is always unknown. Save and close programs manually there.
+Sessiond accepts ordinary logout and power requests for a graphical
+session only from its leader. A lock greeter must unlock first.
 An administrator ending a session, service loss or a fatal signal can
 still terminate programs without this exchange.
 

@@ -508,7 +508,11 @@ class SessiondTests(unittest.TestCase):
         self.greeter()
         session, leader = self.login('bob', '796f')
         (self.base / 'power-answer').write_text('1')
-        self.assertEqual(self.ask('REBOOT', 1000), ['OKSESS1 OK'])
+        for uid in (72, 1000):
+            for request in ('REBOOT', 'SHUTDOWN', f'LOGOUT id={session}'):
+                self.assertEqual(self.ask(request, uid), ['OKSESS1 ERROR code=permission'])
+        self.assertTrue(self.alive(leader['pid']))
+        self.assertEqual(self.ask('REBOOT'), ['OKSESS1 OK'])
         self.assertEqual(self.ask('AUTHENTICATE user=ada secret=6869', 72), ['OKSESS1 ERROR code=shutdown'])
         self.until(lambda: (self.base / 'power').exists(), 'the request to PID1')
         self.assertEqual([pid for pid in self.started() if self.alive(pid)], [])

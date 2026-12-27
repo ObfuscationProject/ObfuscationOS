@@ -1273,12 +1273,14 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             allowed = greeting;
             break;
         case SS_LOCK:
-        case SS_LOGOUT:
             allowed = root || (s && s->uid == peer->uid);
+            break;
+        case SS_LOGOUT:
+            allowed = ss_can_end(g, peer->uid, peer->pid, 0);
             break;
         case SS_SHUTDOWN:
         case SS_REBOOT:
-            allowed = root || greeting || (g && g->phase != SS_ENDING && g->uid == peer->uid);
+            allowed = ss_can_end(g, peer->uid, peer->pid, greeting);
             break;
         default:
             break;

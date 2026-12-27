@@ -7,7 +7,7 @@
  *   sessionctl activate ID                    give seat0 to session ID (root)
  *   sessionctl terminate ID                   SIGTERM session ID (root)
  *   sessionctl state                          accounts, greeter, active session
- *   sessionctl lock ID | logout ID            a graphical session (its user, root)
+ *   sessionctl lock ID | logout ID            lock as owner or root, logout as root
  *   sessionctl shutdown | reboot              end the sessions, then PID1's path
  *   sessionctl watch                          session events until sessiond ends
  *
