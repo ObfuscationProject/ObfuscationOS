@@ -99,6 +99,14 @@ file can refuse writable mappings (`ModuleMapping::read_only`), and the display
 seat asks its input taker whether to blank the screens; both layouts change.
 Modules need only the rebuild.
 
+Module ABI 103, with public UAPI 0.23.0 (ObfuscationKernel
+`feat/next-batch`), changes the input device, display seat, scheduler and
+process layouts. Rebuild all modules against the matching SDK. The TCP
+profile has 192 streams, 160 connections, 32 listeners, a backlog of 64,
+16 KiB each for send and receive and a 1460-byte segment limit. The window
+requests through `GET_TITLE` and their records stay unchanged. Native
+parents can poll for child exits with `OK_SYS_CHILD_EVENTS` (1036, version 1).
+
 The drivers take kernel locks since smp-scaling (the `block_request` gates and
 the `device` locks), whose header-inline code keeps state in inline variables
 (`ok::smp::lock_debug_cpus`, `check_cpus`, `spin_service` and others). Each
