@@ -203,3 +203,9 @@ until no new states appear, injects errors at every operation flush and checks
 the serial, links, tree, exports and a second recovery before retry. This models
 the durable writer's ordered operations. Device persistence and journal replay
 still require guest cuts and offline filesystem checks.
+
+`test_two_managers_in_both_orders` runs a second installer after every
+distinct prefix of the first, including normal completion. Both repository
+orders must preserve the accepted serial and the correct rollback target.
+Each read command also holds its lock while real readers and writers try
+to enter. Only other readers may proceed.

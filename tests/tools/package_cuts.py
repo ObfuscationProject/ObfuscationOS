@@ -5,7 +5,6 @@ import shutil
 import subprocess
 
 
-
 def image(root):
     return tuple((p.relative_to(root), p.lstat().st_mode & 0o7777,
                   os.readlink(p) if p.is_symlink() else None if p.is_dir() else p.read_bytes())
@@ -27,7 +26,7 @@ def restore(root, state):
         p.chmod(mode)
 
 
-def trace(case, args, repo, submit, *, contend=False, **extra):
+def trace(case, args, repo, submit, *, contend=False, shared=False, **extra):
     """An overlap has just two observable orders. Either process can win the lock.
     Probe both lock classes at every step and real contenders at acquisition."""
     reader, writer = os.pipe()
@@ -42,12 +41,18 @@ def trace(case, args, repo, submit, *, contend=False, **extra):
         try:
             while event := events.read(1):
                 for mode in (fcntl.LOCK_EX, fcntl.LOCK_SH):
-                    with case.assertRaises(BlockingIOError):
+                    if shared and mode == fcntl.LOCK_SH:
                         fcntl.flock(fd, mode | fcntl.LOCK_NB)
+                        fcntl.flock(fd, fcntl.LOCK_UN)
+                    else:
+                        with case.assertRaises(BlockingIOError):
+                            fcntl.flock(fd, mode | fcntl.LOCK_NB)
                 if event == b"L" and contend:
                     for other in (("install", "greet"), ("recover",), ("list",), ("verify",)):
-                        result = case.run_pkg(*other, repo=repo, ok=False)
-                        case.assertIn("lock root", result.stderr)
+                        allowed = shared and other[0] in ("list", "verify")
+                        result = case.run_pkg(*other, repo=repo, ok=allowed)
+                        if not allowed:
+                            case.assertIn("lock root", result.stderr)
                 if event == b"F":
                     flushes += 1
                 submit(image(case.root))
@@ -129,6 +134,40 @@ def explore(case):
         case.run_pkg("recover")
         case.assertEqual(image(case.root), clean)
     case.assertGreater(len(seen), 100)
+
+
+def explore_pairs(case):
+    for first, second in ((case.repo1, case.repo2), (case.repo2, case.repo1)):
+        restore(case.root, ())
+        cuts = set()
+        trace(case, ("install", "greet"), first, cuts.add, contend=True)
+        cuts.add(image(case.root))
+        case.assertGreater(len(cuts), 20)
+        for state in cuts:
+            restore(case.root, state)
+            serial = case.root / "var/pkg/serial"
+            floor = int(serial.read_bytes()) if serial.exists() else 0
+            cur = case.state()[0]
+            stale = second == case.repo1 and floor == 2
+            result = case.run_pkg("install", "greet", repo=second, ok=not stale, PKG_MODEL_FAST="1")
+            if stale:
+                case.assertIn("replayed index", result.stderr)
+                case.assertEqual(case.state()[:2], (cur, None))
+            else:
+                version = "1.0" if second == case.repo1 else "2.0"
+                case.assertEqual(case.state()[:2], (version, cur))
+                floor = int(version[0])
+            case.assertEqual(int(serial.read_bytes()), floor)
+            case.assert_consistent()
+
+    restore(case.root, ())
+    case.run_pkg("install", "greet", repo=case.repo2)
+    before = image(case.root)
+    for args in (("list",), ("verify",), ("search",), ("info", "greet")):
+        events = []
+        trace(case, args, case.repo2, events.append, shared=True, contend=True)
+        case.assertEqual(events, [before])
+        case.assertEqual(image(case.root), before)
 
 
 def explore_update(case):

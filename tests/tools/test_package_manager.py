@@ -516,6 +516,10 @@ class HostedPackages(unittest.TestCase):
         from package_cuts import explore
         explore(self)
 
+    def test_two_managers_in_both_orders(self):
+        from package_cuts import explore_pairs
+        explore_pairs(self)
+
     def test_remote_update_and_offline_reuse(self):
         peer = self.work / "peer"
         peer.mkdir()
