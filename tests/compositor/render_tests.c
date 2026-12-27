@@ -4,6 +4,7 @@
 
 #include <assert.h>
 #include <stdio.h>
+#include <string.h>
 
 static int pixels, failures;
 static pixman_image_t* reject;
@@ -25,6 +26,37 @@ static pixman_bool_t counted_clip(pixman_image_t* image, const pixman_region32_t
         }
     }
     return pixman_image_set_clip_region32(image, clip);
+}
+
+/* The fills of one repaint, and the one that never has memory (-1: none). */
+static struct
+{
+    pixman_box32_t box;
+    pixman_color_t colour;
+} filled[1024];
+
+static int fills, recording, short_fill = -1;
+
+static pixman_bool_t counted_fill(
+    pixman_op_t op,
+    pixman_image_t* image,
+    const pixman_color_t* colour,
+    int count,
+    const pixman_box32_t* box
+)
+{
+    if (recording)
+    {
+        assert(count == 1 && fills < 1024);
+        filled[fills].box = *box;
+        filled[fills++].colour = *colour;
+    }
+    if (short_fill >= 0 && !memcmp(&filled[short_fill].box, box, sizeof(*box))
+        && !memcmp(&filled[short_fill].colour, colour, sizeof(*colour)))
+    {
+        return 0;
+    }
+    return pixman_image_fill_boxes(op, image, colour, count, box);
 }
 
 int comp_tracing;
@@ -49,6 +81,7 @@ void comp_control_presented(struct comp_server* server, uint32_t serial)
 #define wl_event_source_timer_update(source, delay) ((void)0)
 #define frame_digest_rect(...) (++hashes, frame_digest_rect(__VA_ARGS__))
 #define pixman_image_set_clip_region32 counted_clip
+#define pixman_image_fill_boxes counted_fill
 #include "../../apps/compositor/render.c"
 
 int comp_surface_visible(struct comp_surface* surface)
@@ -58,30 +91,35 @@ int comp_surface_visible(struct comp_surface* surface)
 
 int comp_window_shadow(struct comp_surface* surface)
 {
-    return 0;
+    return surface->role == COMP_ROLE_TOPLEVEL;
 }
 
 void comp_window_box(struct comp_surface* surface, int box[4])
 {
-    assert(0);
+    box[0] = surface->x - COMP_BORDER;
+    box[1] = surface->y - COMP_TITLE_HEIGHT;
+    box[2] = surface->width + 2 * COMP_BORDER;
+    box[3] = surface->height + COMP_TITLE_HEIGHT + COMP_BORDER;
 }
 
 int comp_frame_close_x(int width)
 {
-    return 0;
+    return width - 30;
 }
 
 int comp_frame_minimize_x(int width)
 {
-    return 0;
+    return width - 60;
 }
 
 int comp_frame_button_y(void)
 {
-    return 0;
+    return 6;
 }
 
-void comp_title_draw(
+static int titles, title_fails;
+
+int comp_title_draw(
     struct comp_server* server,
     pixman_image_t* target,
     struct comp_xdg_surface* xdg,
@@ -91,7 +129,8 @@ void comp_title_draw(
     uint32_t rgb
 )
 {
-    assert(0);
+    ++titles;
+    return !title_fails;
 }
 
 static pixman_image_t* picture(int width, int height, pixman_format_code_t format, uint32_t colour)
@@ -110,6 +149,80 @@ static void damage(struct comp_server* server, int x, int y, unsigned width, uns
     pixman_region32_clear(&server->damage);
     pixman_region32_union_rect(&server->damage, &server->damage, x, y, width, height);
     pixels = 0;
+}
+
+static void repaint(struct comp_server* server)
+{
+    server->retry_waiting = 0;
+    comp_repaint(server);
+}
+
+/* A window with a frame and a shadow. Without memory for any one part of them
+ * nothing is shown, and the damage waits for the next try. */
+static void test_frame(void)
+{
+    enum
+    {
+        WIDTH = 160,
+        HEIGHT = 100
+    };
+
+    struct comp_session session = {.kind = COMP_SESSION_USER};
+    struct comp_server server = {.shown = &session, .width = WIDTH, .height = HEIGHT, .background = 0x203040};
+    server.scene = picture(WIDTH, HEIGHT, PIXMAN_x8r8g8b8, 0);
+    server.frame = picture(WIDTH, HEIGHT, PIXMAN_x8r8g8b8, 0);
+    server.seat.cursor_hidden = 1;
+    pixman_region32_init(&server.damage);
+    wl_list_init(&server.surfaces);
+    wl_list_init(&server.presenting);
+    wl_list_init(&session.stack);
+    wl_list_init(&session.input_popups);
+    for (int i = 0; i < COMP_LAYERS; ++i)
+    {
+        wl_list_init(&session.layers[i]);
+    }
+    struct comp_xdg_surface xdg = {.ssd = 1};
+    struct comp_surface window = {
+        .role = COMP_ROLE_TOPLEVEL,
+        .xdg = &xdg,
+        .mapped = 1,
+        .x = 20,
+        .y = 40,
+        .width = 110,
+        .height = 40,
+        .image = picture(110, 40, PIXMAN_x8r8g8b8, 0xffffffff)
+    };
+    wl_list_init(&window.children);
+    wl_list_insert(&session.stack, &window.stack_link);
+    server.seat.keyboard_focus = &window;
+    static uint32_t good[WIDTH * HEIGHT];
+    recording = 1;
+    damage(&server, 0, 0, WIDTH, HEIGHT);
+    repaint(&server);
+    recording = 0;
+    assert(server.present_pending && titles == 1);
+    memcpy(good, pixman_image_get_data(server.frame), sizeof(good));
+    const int count = fills, presented = presents;
+    assert(count > 20);
+    for (int i = 0; i <= count; ++i)
+    {
+        server.present_pending = 0;
+        memset(pixman_image_get_data(server.scene), 0, sizeof(good));
+        damage(&server, 0, 0, WIDTH, HEIGHT);
+        short_fill = i < count ? i : -1;
+        title_fails = i == count;
+        repaint(&server);
+        assert(!server.present_pending && server.retry_waiting && pixman_region32_not_empty(&server.damage));
+        short_fill = -1;
+        title_fails = 0;
+        repaint(&server);
+        assert(server.present_pending && !memcmp(good, pixman_image_get_data(server.frame), sizeof(good)));
+        assert(presents == presented + i + 1);
+    }
+    pixman_region32_fini(&server.damage);
+    pixman_image_unref(server.scene);
+    pixman_image_unref(server.frame);
+    pixman_image_unref(window.image);
 }
 
 int main(void)
@@ -251,6 +364,7 @@ int main(void)
     pixman_image_unref(base.image);
     pixman_image_unref(top.image);
     pixman_image_unref(child.image);
-    puts("renderer: opaque, alpha, subsurfaces, movement and cursor passed");
+    test_frame();
+    puts("renderer: opaque, alpha, subsurfaces, movement, cursor and frames without memory passed");
     return 0;
 }

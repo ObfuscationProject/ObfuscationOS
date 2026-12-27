@@ -561,7 +561,8 @@ void comp_cursor_changed(struct comp_server* server);
 int comp_cursor_init(struct comp_server* server);
 
 /* title.c */
-void comp_title_draw(
+/* 0 when there was no memory for the title. */
+int comp_title_draw(
     struct comp_server* server,
     pixman_image_t* target,
     struct comp_xdg_surface* xdg,

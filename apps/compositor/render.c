@@ -18,6 +18,9 @@
 
 /* Rendering */
 
+/* Everything here that needs memory returns 0 without it, and the caller goes
+ * on: comp_repaint keeps the damage then and draws all of it again later. The
+ * target has a clip inside the output, which the fills need. */
 static int fill(pixman_image_t* target, uint32_t rgb, int x, int y, int width, int height)
 {
     if (width <= 0 || height <= 0)
@@ -30,14 +33,8 @@ static int fill(pixman_image_t* target, uint32_t rgb, int x, int y, int width, i
         .blue = (uint16_t)((rgb & 0xff) * 0x101),
         .alpha = 0xffff,
     };
-    pixman_image_t* solid = pixman_image_create_solid_fill(&colour);
-    if (!solid)
-    {
-        return 0;
-    }
-    pixman_image_composite32(PIXMAN_OP_SRC, solid, NULL, target, 0, 0, 0, 0, x, y, width, height);
-    pixman_image_unref(solid);
-    return 1;
+    pixman_box32_t box = {x, y, x + width, y + height};
+    return pixman_image_fill_boxes(PIXMAN_OP_SRC, target, &colour, 1, &box);
 }
 
 /* Walk in reverse paint order. Only XRGB promises to hide every pixel. */
@@ -81,9 +78,9 @@ static void cover_tree(struct comp_surface* surface, pixman_region32_t* remainin
 }
 
 /* The fallback has one clip for the whole pass and no scratch regions. */
-static int set_clip(pixman_image_t* target, pixman_region32_t* visible, int* valid)
+static int set_clip(pixman_image_t* target, pixman_region32_t* visible, int regions, int* valid)
 {
-    if (!valid)
+    if (!regions)
     {
         return 1;
     }
@@ -95,19 +92,19 @@ static int set_clip(pixman_image_t* target, pixman_region32_t* visible, int* val
     return *valid;
 }
 
-static void draw_tree(pixman_image_t* target, struct comp_surface* surface, int* valid)
+static void draw_tree(pixman_image_t* target, struct comp_surface* surface, int regions, int* valid)
 {
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
         if (!sub->above && sub->surface->mapped)
         {
-            draw_tree(target, sub->surface, valid);
+            draw_tree(target, sub->surface, regions, valid);
         }
     }
     if (surface->image)
     {
-        if (set_clip(target, &surface->visible_pixels, valid))
+        if (set_clip(target, &surface->visible_pixels, regions, valid))
         {
             pixman_op_t op =
                 pixman_image_get_format(surface->image) == PIXMAN_x8r8g8b8 ? PIXMAN_OP_SRC : PIXMAN_OP_OVER;
@@ -126,7 +123,7 @@ static void draw_tree(pixman_image_t* target, struct comp_surface* surface, int*
                 surface->height
             );
         }
-        if (valid)
+        if (regions)
         {
             pixman_region32_fini(&surface->visible_pixels);
         }
@@ -135,7 +132,7 @@ static void draw_tree(pixman_image_t* target, struct comp_surface* surface, int*
     {
         if (sub->above && sub->surface->mapped)
         {
-            draw_tree(target, sub->surface, valid);
+            draw_tree(target, sub->surface, regions, valid);
         }
     }
 }
@@ -144,11 +141,11 @@ static void draw_tree(pixman_image_t* target, struct comp_surface* surface, int*
  * disc of that radius, 8x8 samples per pixel. */
 #define RADIUS_MAX OK_THEME_RADIUS_WINDOW
 
-static void corner_pixel(pixman_image_t* target, uint32_t rgb, int x, int y, int coverage)
+static int corner_pixel(pixman_image_t* target, uint32_t rgb, int x, int y, int coverage)
 {
     if (coverage <= 0)
     {
-        return;
+        return 1;
     }
     uint32_t alpha = (uint32_t)coverage * 0x101u;
     pixman_color_t colour = {
@@ -158,22 +155,13 @@ static void corner_pixel(pixman_image_t* target, uint32_t rgb, int x, int y, int
         .alpha = (uint16_t)alpha,
     };
     pixman_box32_t box = {x, y, x + 1, y + 1};
-    pixman_image_fill_boxes(PIXMAN_OP_OVER, target, &colour, 1, &box);
+    return pixman_image_fill_boxes(PIXMAN_OP_OVER, target, &colour, 1, &box);
 }
 
 /* A rectangle with rounded top corners and, with `bottom`, bottom corners.
  * Corner pixels blend by coverage: the shapes stay flat, only their edge is
  * smooth. */
-static void fill_round(
-    pixman_image_t* target,
-    uint32_t rgb,
-    int x,
-    int y,
-    int width,
-    int height,
-    int radius,
-    int bottom
-)
+static int fill_round(pixman_image_t* target, uint32_t rgb, int x, int y, int width, int height, int radius, int bottom)
 {
     static uint8_t coverage[RADIUS_MAX + 1][RADIUS_MAX][RADIUS_MAX];
     static uint8_t known[RADIUS_MAX + 1];
@@ -183,8 +171,7 @@ static void fill_round(
     }
     if (width < 2 * radius || height < 2 * radius)
     {
-        fill(target, rgb, x, y, width, height);
-        return;
+        return fill(target, rgb, x, y, width, height);
     }
     if (!known[radius])
     {
@@ -204,34 +191,35 @@ static void fill_round(
             }
         }
     }
-    fill(target, rgb, x + radius, y, width - 2 * radius, radius);
-    fill(target, rgb, x, y + radius, width, height - radius - (bottom ? radius : 0));
+    int valid = fill(target, rgb, x + radius, y, width - 2 * radius, radius);
+    valid &= fill(target, rgb, x, y + radius, width, height - radius - (bottom ? radius : 0));
     if (bottom)
     {
-        fill(target, rgb, x + radius, y + height - radius, width - 2 * radius, radius);
+        valid &= fill(target, rgb, x + radius, y + height - radius, width - 2 * radius, radius);
     }
     for (int row = 0; row < radius; ++row)
     {
         for (int column = 0; column < radius; ++column)
         {
             int value = coverage[radius][row][column];
-            corner_pixel(target, rgb, x + column, y + row, value);
-            corner_pixel(target, rgb, x + width - 1 - column, y + row, value);
+            valid &= corner_pixel(target, rgb, x + column, y + row, value);
+            valid &= corner_pixel(target, rgb, x + width - 1 - column, y + row, value);
             if (bottom)
             {
-                corner_pixel(target, rgb, x + column, y + height - 1 - row, value);
-                corner_pixel(target, rgb, x + width - 1 - column, y + height - 1 - row, value);
+                valid &= corner_pixel(target, rgb, x + column, y + height - 1 - row, value);
+                valid &= corner_pixel(target, rgb, x + width - 1 - column, y + height - 1 - row, value);
             }
         }
     }
+    return valid;
 }
 
 /* The hard shadow: the window's outline, offset, under it. */
-static void draw_shadow(pixman_image_t* target, struct comp_surface* surface)
+static int draw_shadow(pixman_image_t* target, struct comp_surface* surface)
 {
     int box[4];
     comp_window_box(surface, box);
-    fill_round(
+    return fill_round(
         target,
         OK_THEME_SHADOW,
         box[0] + COMP_SHADOW,
@@ -246,33 +234,34 @@ static void draw_shadow(pixman_image_t* target, struct comp_surface* surface)
 /* A server-side frame (theme.h, as okgui's client-side chrome): the ink
  * border, the aged title bar with the cinnabar focus line, a paper minimize
  * box, a cinnabar close box and the title in what is left of the bar. */
-static void draw_frame(struct comp_server* server, pixman_image_t* target, struct comp_surface* surface)
+static int draw_frame(struct comp_server* server, pixman_image_t* target, struct comp_surface* surface)
 {
     int box[4];
     comp_window_box(surface, box);
     const int focused = server->seat.keyboard_focus == surface, square = surface->xdg->maximized;
     const int radius = square ? 0 : OK_THEME_RADIUS_WINDOW, inner = square ? 0 : radius - COMP_BORDER;
     const int x = box[0], y = box[1], width = box[2], height = box[3], size = OK_THEME_CLOSE_SIZE;
-    fill_round(target, OK_THEME_INK, x, y, width, height, radius, 0);
+    int valid = fill_round(target, OK_THEME_INK, x, y, width, height, radius, 0);
     if (focused)
     {
         /* The focus line follows the outline's top edge; the sides stay ink. */
         const int below = square ? OK_THEME_FOCUS_LINE : radius;
-        fill_round(target, OK_THEME_CINNABAR, x, y, width, COMP_TITLE_HEIGHT, radius, 0);
-        fill(target, OK_THEME_INK, x, y + below, COMP_BORDER, COMP_TITLE_HEIGHT - below);
-        fill(target, OK_THEME_INK, x + width - COMP_BORDER, y + below, COMP_BORDER, COMP_TITLE_HEIGHT - below);
+        valid &= fill_round(target, OK_THEME_CINNABAR, x, y, width, COMP_TITLE_HEIGHT, radius, 0);
+        valid &= fill(target, OK_THEME_INK, x, y + below, COMP_BORDER, COMP_TITLE_HEIGHT - below);
+        valid &= fill(target, OK_THEME_INK, x + width - COMP_BORDER, y + below, COMP_BORDER, COMP_TITLE_HEIGHT - below);
     }
     const int line = focused ? OK_THEME_FOCUS_LINE : COMP_BORDER;
     const uint32_t bar = focused ? OK_THEME_AGED : OK_THEME_TITLE_INACTIVE;
-    fill_round(target, bar, x + COMP_BORDER, y + line, width - 2 * COMP_BORDER, COMP_TITLE_HEIGHT - line, inner, 0);
-    fill(target, OK_THEME_AGED_LINE, x + COMP_BORDER, y + COMP_TITLE_HEIGHT - 1, width - 2 * COMP_BORDER, 1);
+    valid &=
+        fill_round(target, bar, x + COMP_BORDER, y + line, width - 2 * COMP_BORDER, COMP_TITLE_HEIGHT - line, inner, 0);
+    valid &= fill(target, OK_THEME_AGED_LINE, x + COMP_BORDER, y + COMP_TITLE_HEIGHT - 1, width - 2 * COMP_BORDER, 1);
     const int top = y + comp_frame_button_y(), close = x + comp_frame_close_x(width),
               minimize = x + comp_frame_minimize_x(width);
     if (minimize < x + COMP_BORDER + 8)
     {
-        return; /* no room for the boxes */
+        return valid; /* no room for the boxes */
     }
-    comp_title_draw(
+    valid &= comp_title_draw(
         server,
         target,
         surface->xdg,
@@ -281,15 +270,16 @@ static void draw_frame(struct comp_server* server, pixman_image_t* target, struc
         minimize - 12 - (x + COMP_BORDER + 12),
         focused ? OK_THEME_TEXT : OK_THEME_TITLE_INACTIVE_TEXT
     );
-    fill_round(target, OK_THEME_INK, minimize, top, size, size, 4, 1);
-    fill_round(target, OK_THEME_PAPER_HI, minimize + 1, top + 1, size - 2, size - 2, 3, 1);
-    fill(target, OK_THEME_INK, minimize + 7, top + size - 9, size - 14, 2);
-    fill_round(target, OK_THEME_CINNABAR, close, top, size, size, 4, 1);
+    valid &= fill_round(target, OK_THEME_INK, minimize, top, size, size, 4, 1);
+    valid &= fill_round(target, OK_THEME_PAPER_HI, minimize + 1, top + 1, size - 2, size - 2, 3, 1);
+    valid &= fill(target, OK_THEME_INK, minimize + 7, top + size - 9, size - 14, 2);
+    valid &= fill_round(target, OK_THEME_CINNABAR, close, top, size, size, 4, 1);
     for (int step = 8; step < size - 9; ++step)
     {
-        fill(target, OK_THEME_PAPER_HI, close + step, top + step, 2, 2);
-        fill(target, OK_THEME_PAPER_HI, close + size - 2 - step, top + step, 2, 2);
+        valid &= fill(target, OK_THEME_PAPER_HI, close + step, top + step, 2, 2);
+        valid &= fill(target, OK_THEME_PAPER_HI, close + size - 2 - step, top + step, 2, 2);
     }
+    return valid;
 }
 
 static int decorated(struct comp_surface* surface)
@@ -297,7 +287,7 @@ static int decorated(struct comp_surface* surface)
     return comp_window_shadow(surface) || (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg->ssd);
 }
 
-static void draw_layers(struct comp_server* server, struct wl_list** layers, size_t count, int* valid)
+static void draw_layers(struct comp_server* server, struct wl_list** layers, size_t count, int regions, int* valid)
 {
     struct comp_surface* surface;
     for (size_t i = 0; i < count; ++i)
@@ -310,23 +300,23 @@ static void draw_layers(struct comp_server* server, struct wl_list** layers, siz
             }
             if (decorated(surface))
             {
-                if (set_clip(server->scene, &surface->visible_frame, valid))
+                if (set_clip(server->scene, &surface->visible_frame, regions, valid))
                 {
                     if (comp_window_shadow(surface))
                     {
-                        draw_shadow(server->scene, surface);
+                        *valid &= draw_shadow(server->scene, surface);
                     }
                     if (surface->role == COMP_ROLE_TOPLEVEL && surface->xdg->ssd)
                     {
-                        draw_frame(server, server->scene, surface);
+                        *valid &= draw_frame(server, server->scene, surface);
                     }
                 }
-                if (valid)
+                if (regions)
                 {
                     pixman_region32_fini(&surface->visible_frame);
                 }
             }
-            draw_tree(server->scene, surface, valid);
+            draw_tree(server->scene, surface, regions, valid);
         }
     }
 }
@@ -373,13 +363,13 @@ static int draw_scene(struct comp_server* server)
             }
         }
     }
-    if (set_clip(server->scene, &remaining, &valid))
+    if (set_clip(server->scene, &remaining, 1, &valid))
     {
         valid = fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
     }
     pixman_region32_fini(&remaining);
     /* Finish the walk even on failure to release every scratch region. */
-    draw_layers(server, layers, count, &valid);
+    draw_layers(server, layers, count, 1, &valid);
     if (!valid)
     {
         comp_log("OK_COMPOSITOR repaint=retry-clip\n");
@@ -387,7 +377,7 @@ static int draw_scene(struct comp_server* server)
         if (valid)
         {
             valid = fill(server->scene, server->background, 0, 0, (int)server->width, (int)server->height);
-            draw_layers(server, layers, count, NULL);
+            draw_layers(server, layers, count, 0, &valid);
         }
     }
     pixman_image_set_clip_region32(server->scene, NULL);
