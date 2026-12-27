@@ -528,6 +528,18 @@ int main()
     assert(gpu.activate());
     duplicates();
     malformed_replies();
+    for (auto stage : {transfer_to_host_2d, resource_flush})
+    {
+        rejected = stage;
+        gpu.framebuffer()[0] = stage;
+        assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+        rejected = 0;
+        assert(gpu.flush(4, 4, 1, 1) && received == stage);
+        assert(request<Flush>().rect == rect(0, 0, 5, 5));
+    }
+    reported_length = sizeof(Header) - 1;
+    assert(gpu.flush(0, 0, 1, 1).code() == StatusCode::would_block);
+    assert(gpu.flush(0, 0, 1, 1));
     delayed = transfer_to_host_2d;
     gpu.framebuffer()[0] = 41;
     assert(!gpu.flush(0, 0, 1, 1));

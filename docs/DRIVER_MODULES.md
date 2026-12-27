@@ -206,7 +206,10 @@ The probe retries both with the bounded delays used by
   up to 100 ms, with a shared 250 ms budget for a mode change. Timeout
   or clock failure leaves the command on the queue. A later submission
   gets its normal polling budget after reclaim. Both compositors retry
-  refused presents on EAGAIN. There is no hardware vblank.
+  refused presents on EAGAIN. A malformed fenced frame result, unspecified
+  device error or host allocation failure requests a retry with the missed
+  damage. Invalid request parameters or resource IDs remain hard errors.
+  There is no hardware vblank.
   With SDK shutdown callbacks, stop and module exit both require reset
   acknowledgement before releasing either resource or its DMA mapping.
   A refused initial size query uses the default. A malformed reply

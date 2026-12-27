@@ -45,6 +45,7 @@ enum : u32
     response_ok_nodata = 0x1100,
     response_ok_display_info = 0x1101,
     response_error = 0x1200,
+    response_out_of_memory = 0x1201,
     response_invalid_resource = 0x1203,
     response_error_invalid_parameter = 0x1205,
 };
@@ -863,13 +864,15 @@ private:
         {
             return Status::would_block("virtio-gpu command pending");
         }
-        if (!reply_)
-        {
-            return Status::io_error("invalid virtio-gpu response");
-        }
         if (reply_ != expected)
         {
-            return Status::io_error("virtio-gpu refused a command");
+            const auto type = vio::little(fenced.type);
+            if ((type == transfer_to_host_2d || type == resource_flush)
+                && (!reply_ || reply_ == response_error || reply_ == response_out_of_memory))
+            {
+                return Status::would_block("virtio-gpu frame needs retransmission");
+            }
+            return Status::io_error(reply_ ? "virtio-gpu refused a command" : "invalid virtio-gpu response");
         }
         return Status::success();
     }
