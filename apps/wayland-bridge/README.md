@@ -86,8 +86,9 @@ popups are passive on the extended service.
 
 Up to 64 outstanding configures pair Wayland serials with native offers.
 An acknowledgement consumes the entry and all earlier entries. Unknown
-or repeated serials are errors. A dismissed popup can still acknowledge
-an issued offer without remapping. A null buffer, dismissal or destruction
+or repeated serials are errors. An acknowledgement crossing an unmap
+or popup dismissal consumes its old offer without authorizing a new
+mapping or changing the new native serial. A null buffer, dismissal or destruction
 retires descendants first, including children still waiting for configure.
 A racing popup refusal ends that popup. CLOSE asks the toplevel to exit.
 

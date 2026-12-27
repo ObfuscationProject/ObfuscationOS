@@ -1507,9 +1507,21 @@ int main(int argc, char** argv)
     exchange();
     assert(peer->grab && peer->server.seat.keyboard_focus == peer->grab);
 #endif
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 313, 10, 10, 0, 0);
+    exchange();
+    unsigned crossing = config;
     wl_surface_attach(root, NULL, 0, 0);
     wl_surface_commit(root);
     exchange();
+    wl_surface_commit(root);
+    exchange();
+    assert(config != crossing);
+    xdg_surface_ack_configure(xdg, crossing);
+    exchange();
+    assert(!mapped->xdg->acked && !mapped->xdg->native.acknowledged);
+    xdg_surface_ack_configure(xdg, config);
+    exchange();
+    assert(mapped->xdg->acked && !mapped->xdg->native.count);
     assert(dismissed == 4 && !peer->grab && !bridge.windows);
     xdg_popup_destroy(pending);
     xdg_surface_destroy(role);

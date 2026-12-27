@@ -170,7 +170,13 @@ int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial)
     {
         if (role->sent[i].wayland == serial)
         {
-            role->acknowledged = role->sent[i].native;
+            if (i >= role->retired && !role->dismissed)
+            {
+                role->acknowledged = role->sent[i].native;
+                xdg->acked = 1;
+                xdg->last_ack = serial;
+            }
+            role->retired = i < role->retired ? role->retired - i - 1 : 0;
             role->count -= i + 1;
             memmove(role->sent, role->sent + i + 1, role->count * sizeof(role->sent[0]));
             return 1;
@@ -367,7 +373,9 @@ void comp_surface_unmap(struct comp_surface* surface)
     }
     else
     {
-        *role = (struct bridge_role){0};
+        struct bridge_role retired = {.count = role->count, .retired = role->count};
+        memcpy(retired.sent, role->sent, role->count * sizeof(role->sent[0]));
+        *role = retired;
     }
     struct bridge_peer* peer = peer_of(surface->server);
     struct comp_surface* other;

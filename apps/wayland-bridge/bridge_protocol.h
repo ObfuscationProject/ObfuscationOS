@@ -30,7 +30,7 @@ struct bridge_role
     } sent[64];
 
     int min_width, min_height, max_width, max_height;
-    unsigned count;
+    unsigned count, retired; /* prefix belonging to earlier mappings */
     int requested_maximum;
     uint32_t grab_serial;
     int dismissed;
