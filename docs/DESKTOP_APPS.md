@@ -64,21 +64,26 @@ thread does the work immediately. It may block until the disk answers.
 Both paths report the same completion. Closing can interrupt reads
 and listings. During a save or a Files change the window stays open
 and shows that it is waiting for disk. Repeating Close keeps waiting.
-Esc cancels the close and leaves the work running. While waiting,
-Ctrl+Shift+Q forces termination, which can lose the pending change and
-leave a temporary file. A failed write keeps the window open.
+Esc cancels the close and leaves the work running. Once this wait was
+announced, Ctrl+Shift+Q forces termination for as long as work is
+outstanding, even after a refused key and without any memory left. It can
+lose the pending change and leave a temporary file. A failed write keeps
+the window open.
 
 Editor and Files also finish writes on SIGTERM, SIGHUP and SIGINT,
 including a queued save. While the display remains available, a failed
 last write keeps the window open for retry, even after a second signal
-or foreground fallback. Ctrl+Shift+Q can force Files to quit after failure.
+or foreground fallback. The editor also asks about text typed after the last
+save, as for Close, instead of discarding it on a signal.
+Ctrl+Shift+Q can force Files to quit after failure.
 After shutdown drains the writes, the last requested write determines
 exit status (0 for success, 1 for failure), even on display loss. Without
 a write the display loop supplies the status. The session can still kill a program after
 its logout grace period. If the display connection breaks, the program
-tries to report the wait and its PID. Editor and Files make one
-nonblocking attempt per console message. A full pipe can drop diagnostics
-and replay markers. Signal handlers are installed before the first file
+tries to report the wait and its PID. In the editor, Files and the input
+method one thread writes the console messages, so a full pipe holds up
+neither files nor keys. Up to 64 KiB wait, whole messages that do not fit
+are dropped, and exit waits at most 200 ms for the rest. Signal handlers are installed before the first file
 job. When no exit pipe can be watched, the window checks a lock-free
 flag every 100 ms. Send SIGQUIT to the waiting PID
 to force termination. There is no automatic deadline that discards work.
@@ -118,6 +123,9 @@ emoji, a flag. Ctrl+A/C/X/V, Ctrl+Insert, Shift+Insert and Shift+Delete work
 in both; in wlterm Ctrl+C is the program's, so it copies with Ctrl+Shift+C or
 Ctrl+Insert and pastes with Ctrl+Shift+V or Shift+Insert.
 
+A paste without any usable text is a failure and leaves the selection in
+place. A program that ends before writing its text looks the same.
+
 A cut removes the selection only if the clipboard accepts the copy.
 A missing clipboard or failed copy leaves the selection in place and
 reports the failure. On Wayland success means the client offered the text.
@@ -145,8 +153,10 @@ when the window has the focus and such a field, sends 256 bytes of text on
 each side of the caret or the selection (at most 1024 bytes of it), cut at
 characters, and applies each `done` as one edit: delete, commit, preedit. The
 preedit is drawn inline, underlined, at the caret; it is no part of the
-document, undo or the selection, and goes with the focus. A commit undoes as
-typing does. The terminal draws it over the cells
+document, undo or the selection, and goes with the focus. A selection is
+replaced by the commit, not while composing. If memory for a part of an edit
+is missing, none of it is applied and the editor reports refused input. A
+commit undoes as typing does. The terminal draws it over the cells
 at the cursor and sends a commit to the PTY as typed text. A password field
 (`GUI_SECRET`), an open menu and the greeter report no field, so no engine
 sees their keys.
@@ -231,7 +241,9 @@ the path field and Ctrl+Q quits. A close request warns about
 unsaved changes. Only a fresh Ctrl+Q after presentation confirms discard. F10 opens
 the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
 menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
-erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
+erasing is one step. The editor keeps up to 512 steps or 4 MiB. An edit
+whose undo step finds no memory is refused, so undo never goes back past
+it. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: a regular file through exactly 1 MiB. Only an extra byte exceeds
@@ -241,7 +253,9 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   keys, selection, input method edits, clipboard commands, Save and Close
   during loading, writing and ordinary use. Each Save seals a typing run.
   Paste asks only after earlier commands and blocks later operations until
-  the reply or failure. Display loss fails pending pastes. Refused input,
+  the reply or failure. Copy and Cut in the path field are refused while
+  document input waits, so an earlier paste cannot get their text.
+  Display loss fails pending pastes. Refused input,
   including buffer overflow, prevents automatic close and suppresses the
   saved message. Esc acknowledges the error and cancels a waiting close.
   One input method replacement either applies both the deletion and the
@@ -257,7 +271,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   the file before publication and syncs the directory afterwards.
   New documents use 0644 subject to umask. Create-only writes and
   replacement of a missing file use `linkat` with zero flags, then
-  remove the temporary. An occupied name always wins.
+  remove the temporary. An occupied name always wins. The temporary is
+  published and removed only while its name still is the file made there.
   Replacement requires a writable regular file without set-ID bits.
   The temporary starts at 0600. The writer restores and verifies owner,
   group and mode and fails before publication if it cannot keep them.
@@ -324,9 +339,14 @@ keys it does not use go back.
   least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode
   0600) is text with a CRC-32, replaced durably two seconds after a change
   and at the end. Replacement resets even an older shared file to 0600.
+  One input method owns the file through `pinyin-learned.lock`; another
+  keeps its words in memory. A file that someone else replaced or changed
+  is not overwritten: this input method then stops saving and logs
+  `error=conflict`.
   Failed writes log an error and retry after two seconds even when idle,
   and again at exit. A retry repeats outstanding directory syncs. Only success reports `OK_IME saved`.
-  A damaged file is renamed to `pinyin-learned.bad`.
+  A damaged or oversized file is renamed to `pinyin-learned.bad`, or
+  `.bad1` to `.bad9` if that name is taken. None is replaced.
 - Fields for digits, numbers, telephones, addresses, dates and times get
   their keys unchanged. Traditional characters and fuzzy pinyin are not
   supported.
@@ -353,12 +373,12 @@ name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
 Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses
 `gui_durable_create`. Copy and Rename refuse links and occupied destinations.
-The Linux personality on all ten profiles supports `linkat` with zero flags
-but rejects `renameat2` with `RENAME_NOREPLACE`. Rename links a regular file,
-syncs the directory, drops the old name and syncs again. Interruption can
-leave both names. A directory is renamed after checking that the new name is
-free. If a foreign program takes it in between, only an empty directory can be
-replaced. Files reports errors for files on filesystems without hard links. Delete and mkdir sync their directory. Each mutation reports its own result. Closing waits only for the mutation.
+Rename asks the kernel for a rename that refuses an occupied name
+(`renameat2` with `RENAME_NOREPLACE`). A kernel without it refuses to
+rename folders; a regular file is linked to the new name, the directory
+synced, the old name dropped if it still is the same file, and the directory
+synced again. Interruption can leave both names. Files reports errors for files on filesystems without hard links. Delete and mkdir take
+the same directory lock as the writers and sync their directory. Each mutation reports its own result. Closing waits only for the mutation.
 The follow-up listing runs separately when staying open. A failed refresh
 reports the error alongside the operation result. Failure to build any row
 clears the entire listing so commands cannot act on the wrong file.

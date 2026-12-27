@@ -36,7 +36,9 @@
   splice and document replacement. Preserve both in-flight and queued
   history positions through eviction, branching and history loss.
 - In the native input method collect the previous writer before the final
-  save. Apply private mode, parent sync retries and timed retries there too.
+  save. Use `apps/gui/ime/store.c` there too: one owner, private mode, parent
+  sync retries, no overwriting of a foreign file.
+- Selections are replaced on commit only. Both branches agree; keep it.
 
 ## Guest checks
 
@@ -44,8 +46,9 @@ Build all ten profiles against matching SDKs. Exercise slow initial loads,
 repeated saves, undo, interleaved clipboard and input method edits, exhausted
 memory and disk, Close, signals, display loss and explicit force. Verify
 saved bytes, owner, group, mode, symlinks and directory persistence after
-reboot. Race independent copies and saves in the same directory. Check
-hard-link support, advisory directory locks and the console under pressure.
+reboot. Race independent copies and saves in the same directory. Rename a
+folder onto a free, an occupied and an empty directory name once the kernel
+has `RENAME_NOREPLACE` on ext4 and FAT. Check hard-link support, advisory directory locks and the console under pressure.
 Repeat with both window backends after integration.
 
 The desktop reaps without blocking after SIGKILL. Sessiond still needs the
