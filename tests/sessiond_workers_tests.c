@@ -124,6 +124,12 @@ void pr_close_from(int keep, int other)
     }
 }
 
+int pr_runtime_remove(uint32_t uid)
+{
+    (void)uid;
+    abort();
+}
+
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
 {
     (void)uid;

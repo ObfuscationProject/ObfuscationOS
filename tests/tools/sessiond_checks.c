@@ -33,6 +33,7 @@ static void check_launch(const char* scenario)
     assert(!pipe(records));
     guard.fd = records[1];
     control.fd = compositor[1];
+    login.phase = LAUNCH_REQUESTED;
     login.id = ss_reserve(&table);
     strcpy(login.name, "ada");
     clients[0] = (struct client){.fd = client[1], .state = WAIT_START};
@@ -41,8 +42,13 @@ static void check_launch(const char* scenario)
     assert(!ss_count(&table) && clients[0].state == WAIT_START);
     struct pollfd wait = {.fd = login.exec_fd, .events = POLLIN};
     assert(poll(&wait, 1, 5000) == 1);
+    struct stat runtime;
     if (success)
     {
+        struct ss_session* console = ss_create(&table, 0, 0, 451, 451, "console");
+        assert(console);
+        ended(console);
+        assert(!stat("/run/user/0", &runtime));
         compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
     }
     if (!strcmp(scenario, "late"))
@@ -67,7 +73,7 @@ static void check_launch(const char* scenario)
     {
         assert(!strcmp(reply, "OKSESS1 CREATED id=1\n"));
         struct ss_session* s = ss_find_graphical(&table);
-        assert(s && s->id == 1 && graphical.mapped);
+        assert(s && s->id == 1 && login.phase == LAUNCH_SHOWING);
         assert(!kill(s->leader, SIGKILL));
         assert(waitpid(s->leader, NULL, 0) == s->leader);
     }
@@ -76,11 +82,13 @@ static void check_launch(const char* scenario)
         assert(!strcmp(reply, shutdown ? "OKSESS1 ERROR code=shutdown\n" : "OKSESS1 ERROR code=failed\n"));
         power_step();
         assert(power.next == (shutdown ? now : 0));
-        assert(!ss_count(&table) && collecting > 0);
-        while (collecting)
+        assert(!ss_count(&table) && login.phase == LAUNCH_FAILED);
+        while (login.phase == LAUNCH_FAILED)
         {
             reap_children();
+            launch_step();
         }
+        assert(stat("/run/user/0", &runtime) < 0 && errno == ENOENT);
         power_step();
         assert(power.next == (shutdown ? UINT64_MAX : 0));
         int32_t changes[4];

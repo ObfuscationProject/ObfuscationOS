@@ -150,21 +150,35 @@ static struct
     unsigned count;
 } control = {.fd = -1};
 
-/* An authenticated user waiting for the session socket or desktop exec. */
+enum launch_phase
+{
+    LAUNCH_IDLE,
+    LAUNCH_REQUESTED,
+    LAUNCH_STARTING,
+    LAUNCH_EARLY_MAP, /* The compositor can beat the startup pipe. */
+    LAUNCH_RUNNING,
+    LAUNCH_SHOWING,
+    LAUNCH_FAILED
+};
+
 static struct
 {
+    enum launch_phase phase;
     uint32_t id, uid, gid;
     char name[SS_NAME];
     struct client* enrolling;
     pid_t pid;
-    int exec_fd, mapped;
+    int exec_fd;
     uint64_t deadline;
 } login;
 
+static int starting(void)
+{
+    return login.phase == LAUNCH_STARTING || login.phase == LAUNCH_EARLY_MAP;
+}
+
 static struct
 {
-    int mapped; /* the compositor reported the first surface */
-    uint64_t mapped_by;
     int closed; /* END was answered, or there is no compositor to ask */
     int leader_alive;
     struct pr_kill kill;
@@ -416,15 +430,38 @@ static int control_open(pid_t* pid)
 
 static void end_session(struct ss_session* s, const char* reason);
 
-static pid_t collecting; /* Cancelled leader, until reaped. */
+static void release_launch(void)
+{
+    uint32_t uid = login.uid;
+    ok_password_clear(&login, sizeof(login));
+    for (unsigned i = 0; i < SS_SESSIONS; ++i)
+    {
+        if (table.sessions[i].id && table.sessions[i].uid == uid)
+        {
+            return;
+        }
+    }
+    pr_runtime_remove(uid);
+}
 
 static void cancel_launch(void)
 {
-    if (login.pid)
+    if (login.phase == LAUNCH_REQUESTED)
     {
-        close(login.exec_fd);
-        kill(login.pid, SIGKILL);
-        collecting = login.pid;
+        ok_password_clear(&login, sizeof(login));
+    }
+    else if (starting())
+    {
+        login.phase = LAUNCH_FAILED;
+        if (login.pid)
+        {
+            close(login.exec_fd);
+            kill(login.pid, SIGKILL);
+        }
+        else
+        {
+            release_launch();
+        }
     }
 }
 
@@ -440,7 +477,6 @@ static void compositor_dead(void)
     if (login.id)
     {
         cancel_launch();
-        ok_password_clear(&login, sizeof(login));
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
     struct ss_session* s = ss_find_graphical(&table);
@@ -455,12 +491,11 @@ static void compositor_dead(void)
 static void resume(void)
 {
     struct ss_session* s = ss_find_graphical(&table);
-    if (login.id)
+    if (login.phase == LAUNCH_REQUESTED || starting())
     {
         /* Whether START was carried out is unknown: take it back. */
         control_send(CP_END, login.id, 0);
         cancel_launch();
-        ok_password_clear(&login, sizeof(login));
         answer_waiting(WAIT_START, SS_ERROR, 0, "display");
     }
     if (!s)
@@ -562,7 +597,8 @@ static void ended(struct ss_session* s)
 {
     struct ss_session gone = *s;
     int last = ss_remove(&table, s);
-    int removed = last && pr_runtime_remove(gone.uid) == 0;
+    int launching = (starting() || login.phase == LAUNCH_FAILED) && login.uid == gone.uid;
+    int removed = last && !launching && pr_runtime_remove(gone.uid) == 0;
     struct text_line t;
     event_begin(&t, "ended");
     text_kv(&t, "id", gone.id);
@@ -614,30 +650,48 @@ static void finish_start(const char* code)
     }
     if (!s)
     {
-        cancel_launch();
         control_send(CP_END, login.id, 0);
+        cancel_launch();
     }
     else
     {
         close(login.exec_fd);
         memset(&graphical, 0, sizeof(graphical));
         graphical.leader_alive = 1;
-        graphical.mapped_by = now + READY_MS;
-        graphical.mapped = login.mapped;
+        int mapped = login.phase == LAUNCH_EARLY_MAP;
+        /* The published session now owns the runtime directory. */
+        ok_password_clear(&login, sizeof(login));
+        login.phase = mapped ? LAUNCH_SHOWING : LAUNCH_RUNNING;
+        login.deadline = mapped ? 0 : now + READY_MS;
         created(s);
-        if (graphical.mapped)
+        if (mapped)
         {
             event_id("ready", s->id);
         }
     }
     answer_waiting(WAIT_START, s ? SS_CREATED : SS_ERROR, s ? s->id : 0, code);
-    ok_password_clear(&login, sizeof(login));
 }
 
 /* EOF also follows a signal during setup. Only the new image can answer. */
 static void launch_step(void)
 {
-    if (!login.pid)
+    if (login.phase == LAUNCH_FAILED && !login.pid)
+    {
+        unsigned left;
+        int32_t sid = graphical.kill.sid;
+        if (pr_kill_step(&graphical.kill, now, &left))
+        {
+            if (left)
+            {
+                pr_kill_begin(&graphical.kill, sid, now);
+                return;
+            }
+            pr_guard_record(guard.fd, sid, 0);
+            release_launch();
+        }
+        return;
+    }
+    if (!starting())
     {
         return;
     }
@@ -671,7 +725,8 @@ static void launch_step(void)
     if (exited == login.pid || (exited < 0 && errno == ECHILD))
     {
         close(login.exec_fd);
-        pr_guard_record(guard.fd, login.pid, 0);
+        pr_kill_begin(&graphical.kill, login.pid, now);
+        login.phase = LAUNCH_FAILED;
         login.pid = 0;
     }
     finish_start(exited == 0 && !st_clock(&now) && now < login.deadline ? 0 : "failed");
@@ -711,6 +766,7 @@ static void start_session(const char* display)
             .gid = login.gid,
             .session = login.id
         };
+        login.phase = LAUNCH_STARTING;
         login.pid = pr_spawn(&launch, guard.fd, &login.exec_fd);
         if (login.pid > 0)
         {
@@ -761,7 +817,7 @@ static enum wanted greeter_wanted(uint32_t* id)
         return WANT_LOCK;
     }
     /* It covers the screen until the session has something to show. */
-    if (s->phase == SS_RUNNING && !greeter.lock && !graphical.mapped && now < graphical.mapped_by)
+    if (s->phase == SS_RUNNING && !greeter.lock && login.phase == LAUNCH_RUNNING && now < login.deadline)
     {
         return WANT_KEEP;
     }
@@ -880,13 +936,14 @@ static void compositor_line(const struct cp_message* m)
     struct ss_session* s = ss_find_graphical(&table);
     if (m->kind == CP_READY)
     {
-        if (login.pid && login.id == m->id)
+        if (starting() && login.id == m->id)
         {
-            login.mapped = 1; /* The first surface can race the pipe. */
+            login.phase = LAUNCH_EARLY_MAP;
         }
-        if (s && s->id == m->id && !graphical.mapped)
+        if (s && s->id == m->id && login.phase == LAUNCH_RUNNING)
         {
-            graphical.mapped = 1;
+            login.phase = LAUNCH_SHOWING;
+            login.deadline = 0;
             event_id("ready", s->id);
         }
         return;
@@ -944,7 +1001,7 @@ static void compositor_line(const struct cp_message* m)
             }
             break;
         case CP_START:
-            if (login.id != id)
+            if (login.phase != LAUNCH_REQUESTED || login.id != id)
             {
                 break;
             }
@@ -1242,6 +1299,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
         {
             return;
         }
+        login.phase = LAUNCH_REQUESTED;
         login.enrolling = kind == SS_ENROLL_LOGIN ? job->client : 0;
         login.id = s || power.operation ? 0 : ss_reserve(&table);
         login.uid = r->uid;
@@ -1300,7 +1358,7 @@ static void start_worker(struct client* c, struct ss_message* m, const char* nam
 {
     int reading = m->kind == SS_STATE || m->kind == SS_USERS;
     struct account_worker* job = reading ? &query : &worker;
-    if (job->fd >= 0 || (!reading && (login.id || collecting)) || power.operation)
+    if (job->fd >= 0 || (!reading && login.id) || power.operation)
     {
         refuse(c, "busy");
         return;
@@ -1391,7 +1449,7 @@ static int seat_status(const struct ss_session* s, uint64_t* client, const char*
             if ((pid_t)pid == control.pid)
             {
                 owner = ss_find_graphical(&table);
-                if (!graphical.mapped || (owner && owner->phase != SS_RUNNING))
+                if (login.phase != LAUNCH_SHOWING || (owner && owner->phase != SS_RUNNING))
                 {
                     owner = 0;
                 }
@@ -1892,17 +1950,17 @@ static void reap_children(void)
         {
             greeter_exited(status);
         }
-        else if (pid == collecting)
-        {
-            pr_guard_record(guard.fd, pid, 0);
-            collecting = 0;
-        }
         else if (pid == login.pid)
         {
-            close(login.exec_fd);
-            pr_guard_record(guard.fd, pid, 0);
+            if (starting())
+            {
+                close(login.exec_fd);
+                control_send(CP_END, login.id, 0);
+                answer_waiting(WAIT_START, SS_ERROR, 0, "failed");
+            }
+            login.phase = LAUNCH_FAILED;
             login.pid = 0;
-            finish_start("failed");
+            pr_kill_begin(&graphical.kill, pid, now);
         }
         else if (pid == guard.pid)
         {
@@ -1967,6 +2025,7 @@ static void graphical_step(void)
     }
     pr_guard_record(guard.fd, s->sid, 0);
     ended(s);
+    ok_password_clear(&login, sizeof(login));
 }
 
 /* The sessions are over: PID1 stops the services, seals the root and powers
@@ -1989,7 +2048,7 @@ static int power_unsupported(const struct nc_buffer* reply)
 static void power_step(void)
 {
     if (!power.operation || now < power.next || ss_find_graphical(&table) || greeter.pid || greeter.kill.sid
-        || worker.fd >= 0 || collecting || login.id)
+        || worker.fd >= 0 || login.id)
     {
         return;
     }
@@ -2130,7 +2189,7 @@ int main(int argc, char** argv, char** environment)
             worker_at = used;
             wait[used++] = (struct pollfd){.fd = worker.fd, .events = POLLIN};
         }
-        if (login.pid)
+        if (starting())
         {
             wait[used++] = (struct pollfd){.fd = login.exec_fd, .events = POLLIN};
         }

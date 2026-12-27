@@ -40,6 +40,12 @@ pid_t pr_spawn(const struct pr_launch* launch, int fd, int* exec_fd)
     return 451;
 }
 
+int pr_runtime_remove(uint32_t uid)
+{
+    (void)uid;
+    abort();
+}
+
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
 {
     (void)uid;
@@ -66,6 +72,7 @@ int main(void)
     control.fd = 100;
     clients[0] = (struct client){.fd = 101, .state = WAIT_START};
     clients[1].fd = 102;
+    login.phase = LAUNCH_REQUESTED;
     login.id = ss_reserve(&table);
     strcpy(login.name, "alice");
     assert(!control_send(CP_START, login.id, 0));

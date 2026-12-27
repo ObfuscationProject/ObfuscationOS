@@ -120,7 +120,10 @@ after 5 s, and one user may hold five of the twelve connections.
 
 A session is bound to a kernel session ID. It creates the user's runtime
 directory `/run/user/UID` (0700, owned by the user) and removes it, with its
-contents, when the user's last session ends.
+contents, when the user's last session ends. A launch holds a reference
+from runtime preparation until publication transfers it to the session.
+On failure the reference lasts through child and session cleanup. A shared
+console session can end in either interval without removing a live directory.
 
 **Console sessions** register themselves: `CREATE tty=NAME`, and sessiond
 takes pid and uid from the peer and requires `getsid(pid) == pid`. The console
