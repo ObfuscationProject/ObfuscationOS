@@ -91,7 +91,7 @@ def product_seed(root: Path, manifest: dict) -> dict:
             or not (root / "bin/pkg").stat().st_mode & 0o111
             or any((root / "srv" / name).exists() for name in build_packages.REPOSITORIES)):
         raise SystemExit("product package inventory mismatch")
-    return seed
+    return {**seed, "catalogue_sha256": sha(encoded(seed["sources"]["catalogue"]))}
 
 
 def protocols() -> dict:
@@ -259,6 +259,7 @@ def check_record(record: dict, expected: str | None) -> None:
     sources = seed["sources"]
     if (not 1 <= seed["serial"] <= 0xffffffff or not re.fullmatch("[a-f0-9]{16}", seed["signer"])
             or not re.fullmatch("[a-f0-9]{64}", seed["index_sha256"])
+            or seed.get("catalogue_sha256") != sha(encoded(sources["catalogue"]))
             or sources != package_seed.source_inventory(sources["catalogue"])):
         raise SystemExit("inconsistent package source inventory")
     if record["pins"] != pins(sources["ports"]) or record["protocols"] != protocols():

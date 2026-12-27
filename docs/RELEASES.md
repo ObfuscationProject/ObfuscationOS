@@ -59,6 +59,8 @@ Disposable fixture builds cannot supply product trust. All profiles in one
 release set use the same source closure and track. Include the archives for
 all package ports and their dependencies in `$A`. BUILD.json records the
 per-package inventory, source pins, recipes, notices and minimum ABI.
+The product record pins the complete catalogue by SHA-256. Repackaging
+checks this digest even when several versions share all source inputs.
 SOURCES.txt lists the packages and LICENSES/packages holds their notices.
 Use the real desktop session without fixtures or
 startup acceptance. Keep `--journal_root=durable --net_probe=n --virtio_polling=n`.

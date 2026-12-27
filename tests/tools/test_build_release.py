@@ -366,6 +366,13 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "source inventory"):
             self.package()
 
+    def test_catalogue_cannot_drop_a_package_with_shared_sources(self):
+        record = json.loads(self.record.read_bytes())
+        del record["seed"]["sources"]["catalogue"]["packages"]["greet-1.0.okpkg"]
+        self.record.write_text(json.dumps(record))
+        with self.assertRaisesRegex(SystemExit, "source inventory"):
+            self.package()
+
     def test_record_requires_pinned_packages_and_seed(self):
         with self.assertRaisesRegex(SystemExit, "after staging"):
             self.build_record(changed=True)
