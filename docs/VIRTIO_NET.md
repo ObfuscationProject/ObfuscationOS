@@ -42,7 +42,10 @@ samples is reserved for accounting. Dropped software frames and
 unconfirmed submissions count as abandoned. Final preflight validates
 late completions on a copy of the ledger. A healthy NIC may still own
 descriptors until reset. A device fault, invalid completion or missing
-reset acknowledgement prevents a clean storage seal.
+reset acknowledgement prevents a clean storage seal. For a stalled backend,
+the halt harness requires the durable seal followed by a positive
+`abandoned_frames` count with `abandoned_stages=0`, then `clean=1 action=halt`.
+This applies to both open-close and send-close workloads.
 
 A synchronous `transmit()` waits up to 120 s (`detail::request_deadline_ns`)
 for its completion; resets keep a 2 s register poll. QEMU completes a transmit

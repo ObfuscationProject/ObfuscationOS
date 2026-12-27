@@ -64,6 +64,7 @@ PROMPT = b"oksh> "
 MMIO = {"aarch64", "arm32", "rv64", "rv32"}
 STORAGE = re.compile(rb"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable")
 SEAL = b"OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable"
+SEAL_LINE = re.compile(SEAL + rb"\r?\n")
 CLEAN = b"OK_SHUTDOWN clean=1 action=halt"
 CLEAN_LINE = re.compile(CLEAN + rb"\r?\n")
 NIC_FAULTS = {
@@ -222,7 +223,8 @@ def main() -> int:
             (args.out / "serial.log").write_bytes(bytes(serial))
         tail = bytes(serial[start:])
         record["result"] = halt_result(tail) or "timeout"
-        record["sealed"] = SEAL in tail
+        seal = SEAL_LINE.search(tail)
+        record["sealed"] = seal is not None
         losses = list(LOSS.finditer(tail))
         loss = losses[0] if losses else None
         if loss:
@@ -253,9 +255,10 @@ def main() -> int:
                 problems.append("expected a NIC fault and abandoned stages without a seal")
         elif expect == "clean":
             clean = CLEAN_LINE.search(tail)
-            if record["result"] != "clean-halt" or not clean or SEAL not in tail[:clean.start()]:
+            if record["result"] != "clean-halt" or not clean or not seal or seal.end() > clean.start():
                 problems.append(f"halt was {record['result']} sealed={record['sealed']}")
-            if loss and (int(loss[2]) or not clean or loss.end() > clean.start()):
+            if loss and (int(loss[2]) or not seal or seal.end() > loss.start()
+                         or not clean or loss.end() > clean.start()):
                 problems.append("invalid shutdown loss report for a clean halt")
             if args.nic == "stalled" and args.workload != "none" and (not loss or not int(loss[1])):
                 problems.append("stalled NIC did not report abandoned frames")

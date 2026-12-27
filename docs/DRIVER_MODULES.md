@@ -497,8 +497,9 @@ with `--nic virtio` for a draining backend and `--nic stalled` for a
 backend holding frames. Both require socket success, a four-byte send
 and successful close. The virtio host sink checks the Ethernet, IPv4
 and UDP headers, checksums and exact `HALT` payload to 192.0.2.1:12345.
-The stalled run requires positive abandoned frames and zero abandoned
-stages. Both require a sealed root, clean halt, no journal recovery
+On a stalled run the loss report follows the seal and precedes clean
+halt. It must show positive abandoned frames and zero abandoned stages.
+Both runs require a sealed root, clean halt, no journal recovery
 and a successful `e2fsck -fn`. With an injected corrupt TX completion
 or NIC reset timeout use `--expect nic-fault` to require the specific
 unclean failure with abandoned stages and no seal.

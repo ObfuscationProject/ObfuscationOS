@@ -67,7 +67,7 @@ class HaltAfterUdpScriptTests(unittest.TestCase):
 
     def test_waits_for_the_terminal_result(self):
         self.assertIsNone(halt.halt_result(b"OK_INIT_CONTROL 1 OK\n" + halt.SEAL))
-        failure = b"OK_SHUTDOWN clean=0 failed=NIC transmit drain timed out"
+        failure = b"OK_SHUTDOWN clean=0 failed=Virtio net reset timed out"
         self.assertIsNone(halt.halt_result(failure))
         loss = b"OK_SHUTDOWN abandoned_frames=1 abandoned_stages=3\r\n"
         self.assertEqual(halt.halt_result(loss + failure + b"\r\n"), "shutdown-failed")
@@ -78,8 +78,12 @@ class HaltAfterUdpScriptTests(unittest.TestCase):
         loss = b'OK_SHUTDOWN abandoned_frames=2 abandoned_stages=0\r\n'
         seal, clean = halt.SEAL + b'\n', halt.CLEAN + b'\r\n'
         good = seal + loss + clean
-        self.assertEqual(self.run_harness('stalled', good)['status'], 'pass')
-        for bad in (seal + clean, loss + good, good.replace(b'=2', b'=0'), good.replace(b'stages=0', b'stages=3'),
+        for workload in ('open-close', 'send-close'):
+            result = self.run_harness('stalled', good, workload=workload)
+            self.assertEqual((result['status'], result['sealed'], result['abandoned_frames'],
+                              result['abandoned_stages']), ('pass', True, 2, 0))
+        for bad in (loss + seal + clean, good.replace(b'durable', b'durable-failed'),
+                    seal + clean, loss + good, good.replace(b'=2', b'=0'), good.replace(b'stages=0', b'stages=3'),
                     loss + clean, seal + loss, seal + clean + loss, good.replace(b'action=halt', b'action=reboot'),
                     loss + b'OK_SHUTDOWN clean=0 failed=Virtio net TX is not idle\n'):
             with self.subTest(tail=bad):

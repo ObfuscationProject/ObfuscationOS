@@ -54,6 +54,7 @@ int main()
     }
     assert(device.shutdown_preflight());
 
+    assert(tx.ownership.owns(0) && tx.ownership.owns(1));
     auto& used = tx.ring.used;
     used.ring[0] = {little(u32{1}), 0};
     used.index = little(u16{1});
@@ -73,8 +74,18 @@ int main()
     transport.status(15);
     assert(tx.ownership.count() == 2 && !tx.ownership.consumed());
 
+    // The live drain can return one credit before giving up the other.
+    used.index = little(u16{1});
+    assert(device.shutdown_transmit_idle(pending).code() == StatusCode::would_block && pending == 1);
+    assert(device.shutdown_preflight() && tx.ownership.owns(0) && !tx.ownership.owns(1));
+    used.index = little(u16{2});
+    used.ring[1] = used.ring[0];
+    assert(device.shutdown_preflight().code() == StatusCode::fault);
+    used.ring[1] = {};
+    assert(device.shutdown_preflight() && device.shutdown_preflight());
+    assert(tx.ownership.consumed() == 1 && tx.ownership.owns(0));
     assert(!device.stop() && !device.shutdown_preflight());
-    assert(tx.ownership.count() == 2 && owner == &device);
+    assert(tx.ownership.count() == 1 && tx.ownership.owns(0) && owner == &device);
     arch::clock_ready = true;
     assert(device.stop() && !transport.status() && !tx.ownership.count() && !owner);
 }
