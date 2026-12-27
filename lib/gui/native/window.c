@@ -178,18 +178,21 @@ static int read_events(gui_window* window)
     }
     if (!bytes || bytes % sizeof(*events))
     {
+        gui_wipe(events, sizeof(events));
         return protocol_error();
     }
     for (size_t i = 0; i < (size_t)bytes / sizeof(*events) && !window->quit && !window->lost; ++i)
     {
         if (dispatch(window, &events[i]) < 0)
         {
+            gui_wipe(events, sizeof(events));
             return -1;
         }
         native_menu(window);
         native_collect(window);
         sync_input(window);
     }
+    gui_wipe(events, sizeof(events));
     return (int)((size_t)bytes / sizeof(*events));
 }
 
@@ -614,6 +617,7 @@ static int run(gui_window* window)
             if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key))
             {
                 native_key(window, &key);
+                gui_wipe(&key, sizeof(key));
             }
             if (!window->quit && window->paste_pending)
             {

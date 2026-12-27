@@ -69,6 +69,20 @@ static struct service
 }* seat;
 
 static enum app self;
+static unsigned wiped_keys, wiped_batches;
+
+void __real_gui_wipe(void* data, size_t n);
+
+void __wrap_gui_wipe(void* data, size_t n)
+{
+    __real_gui_wipe(data, n);
+    if (self == GREETER)
+    {
+        wiped_keys += n == sizeof(gui_key);
+        wiped_batches += n == 16 * sizeof(struct ok_window_event);
+    }
+}
+
 static int windows = -1, listener[2], control[2], streams[STREAMS][2];
 static gui_window* root;
 static int answer, session_pending;
@@ -440,6 +454,10 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     }
     if (answer && !session_pending)
     {
+        if (self == GREETER && root->press)
+        {
+            assert(wiped_keys && wiped_batches);
+        }
         snapshot();
         answer = 0;
     }

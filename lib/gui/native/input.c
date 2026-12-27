@@ -184,6 +184,7 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
                 window->repeat_menu = ui->menu_open;
             }
             native_key(window, &key);
+            gui_wipe(&key, sizeof(key));
             break;
         }
         case OK_WINDOW_EVENT_BUTTON:
