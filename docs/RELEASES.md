@@ -107,7 +107,8 @@ python3 tools/build_release.py sums --archives "$A" --kernel-repo ../Obfuscation
 The package and source commands revalidate the SDK, revisions, pins and image hashes.
 They check both images, every ZIP member and the generated archives for
 recorded build and worktree directories, home and media paths and Windows
-drive paths. The Git exports are uncompressed. Pinned upstream archives are
+drive paths. ZIP members are checked unpacked; compressed bytes are not read as
+text. The Git exports are uncompressed. Pinned upstream archives are
 checked as supplied. `tools/release_paths.py` lists the allowed guest strings
 and source examples. A kernel path failure requires a corrected kernel input.
 For relocated files use `--sdk`,
