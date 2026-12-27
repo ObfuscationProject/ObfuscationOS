@@ -28,6 +28,11 @@ Increments:
    OKCOMP1 control socket, the seatd client, `ok_shell_v1`, minimize and
    maximize, resizing from every edge, and frames in the desktop's theme.
 
+The optional [Wayland bridge](../apps/wayland-bridge/README.md) also builds
+the surface, xdg, seat, output, text-input and data-device handlers here.
+Only that target defines OK_WAYLAND_BRIDGE. The remaining sections describe
+the seat-owning compositor that ships today.
+
 ## Processes
 
 ```

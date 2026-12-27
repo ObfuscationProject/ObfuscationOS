@@ -169,7 +169,7 @@ int bridge_main(int argc, char** argv)
         return 1;
     }
     int monitor = program(session.desktop);
-    if (monitor < 0 || bridge_init(&session.bridge, "/usr/share/X11/xkb"))
+    if (monitor < 0 || bridge_init(&session.bridge, "/var/pkg/store/wayland-bridge/cur/files/share/X11/xkb"))
     {
         return 1;
     }

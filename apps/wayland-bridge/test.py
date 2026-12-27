@@ -1,14 +1,43 @@
 """Hosted checks using a tools/build_compositor.py host build and an exported SDK."""
 import argparse
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
-import kernel_sdk
+import build_compositor as wl
+import okpkg
+
+
+def package_test(host, out, arch, cc, sources, libs):
+    # Compile the actual entry point. This temporary host package is never installed.
+    with tempfile.TemporaryDirectory(dir=out) as directory:
+        scratch = Path(directory)
+        stage = scratch / "stage"
+        program = stage / "bin/wayland-bridge"
+        program.parent.mkdir(parents=True)
+        subprocess.run([*cc, *sources, "-Wl,--gc-sections", *libs, "-lm", "-o", program], check=True)
+        assert subprocess.run([program], env={**os.environ, "OK_DESKTOP": "0"}).returncode == 2
+        for name in wl.STAGED_XKB:
+            relative = Path("share/X11/xkb") / name
+            dest = stage / relative
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes((host / "stage" / relative).read_bytes())
+        package = okpkg.parse(wl.bridge_package(scratch, arch).read_bytes())
+        assert package["exports"] == ["bin/wayland-bridge"] and package["arch"] == arch
+        assert sum(e["kind"] == "file" for e in package["entries"]) == 1 + len(wl.STAGED_XKB)
+        dest.unlink()
+        try:
+            wl.bridge_package(scratch, arch)
+        except ValueError as exc:
+            assert "incomplete" in str(exc)
+        else:
+            raise AssertionError("packaged an incomplete keymap")
 
 
 def main():
@@ -20,33 +49,38 @@ def main():
     args = parser.parse_args()
     sdk = args.kernel_sdk.resolve()
     manifest = json.loads((sdk / "manifest.json").read_text())
-    sdk_info = kernel_sdk.validate_sdk(sdk, manifest["arch"], manifest["mode"])
-    for name in ("input.h", "window.h"):
-        assert "include/ok/uapi/" + name in sdk_info["files"]
+    arch, mode = manifest["arch"], manifest["mode"]
+    wl.bridge_sdk(sdk, arch, mode, None)
+    try:
+        wl.bridge_sdk(sdk, "i386" if arch != "i386" else "x86_64", mode, None)
+    except ValueError as exc:
+        assert "arch mismatch" in str(exc)
+    else:
+        raise AssertionError("admitted another architecture")
+    hashes = wl.bridge_inputs()["sources"]
+    assert all(str(p.relative_to(ROOT)) in hashes for p in wl.BRIDGE_HEADERS)
     host = args.host.resolve()
     build = json.loads((host / "manifest.json").read_text())
     assert build["name"] == "compositor-host"
     flags = [arg for cmd in build["commands"] if str(ROOT / "apps/compositor/seat.c") in cmd
              for arg in cmd if arg.startswith("-I")]
     args.out.mkdir(parents=True, exist_ok=True)
-    cc = [build["cc"], "-std=c11", "-g", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter",
-          "-DOK_HOSTED_GUI_TEST", *flags, "-I" + str(sdk / "include")]
+    cc = [build["cc"], *wl.APP_CFLAGS, "-g", *flags, "-I" + str(sdk / "include")]
     if args.sanitize or build["sanitize"]:
         cc += ["-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-no-pie"]
-    common = [HERE / "picture.c", ROOT / "lib/gui/canvas.c"]
     libs = [host / "lib" / name for name in ("libwayland-server.a", "libpixman-1.a")]
     binary = args.out / "picture-test"
-    subprocess.run([*cc, *common, HERE / "picture_test.c", "-Wl,--wrap=ioctl", *libs, "-lm", "-o", binary], check=True)
+    subprocess.run([*cc, HERE / "picture.c", ROOT / "lib/gui/canvas.c", HERE / "picture_test.c",
+                    "-Wl,--wrap=ioctl", *libs, "-lm", "-o", binary], check=True)
     subprocess.run([binary], check=True)
-    shared = [ROOT / "apps/compositor" / name for name in
-              ("surface.c", "xdg.c", "seat.c", "text_input.c", "output.c", "data_device.c")]
-    protocols = [host / "generated" / (name + "-protocol.c") for name in
-                 ("xdg-shell", "xdg-decoration-unstable-v1", "text-input-unstable-v3")]
-    sources = [*common, *shared, *protocols, HERE / "server.c", HERE / "surfaces.c", HERE / "input.c", HERE / "clipboard.c", HERE / "session.c"]
-    libs.extend(host / "lib" / name for name in ("libwayland-client.a", "libxkbcommon.a"))
+    cc.extend(wl.BRIDGE_FLAGS)
+    sources = wl.BRIDGE + [host / "generated" / (name + "-protocol.c") for name in wl.BRIDGE_PROTOCOLS]
+    libs.append(host / "lib/libxkbcommon.a")
+    package_test(host, args.out, arch, cc, sources, libs)
     binary = args.out / "bridge-test"
-    subprocess.run([*cc, "-DOK_WAYLAND_BRIDGE", "-I" + str(HERE), "-ffunction-sections", *sources,
-                    HERE / "bridge_test.c", "-Wl,--gc-sections,--wrap=ioctl,--wrap=wl_os_socket_peercred", *libs, "-lm", "-o", binary], check=True)
+    subprocess.run([*cc, "-DOK_HOSTED_GUI_TEST", *sources, HERE / "bridge_test.c",
+                    "-Wl,--gc-sections,--wrap=ioctl,--wrap=wl_os_socket_peercred", *libs,
+                    host / "lib/libwayland-client.a", "-lm", "-o", binary], check=True)
     subprocess.run([binary, host / "stage/share/X11/xkb", host / "stage/bin/wlgrow"], check=True, timeout=60)
 
 

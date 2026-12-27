@@ -1,6 +1,6 @@
 # Native windows
 
-Status: accepted by the project owner on 2026-12-22. No code yet. Decision:
+Status: accepted by the project owner on 2026-12-22. Decision:
 [0011](../decisions/0011-native-window-protocol.md).
 
 ## Goal
@@ -162,8 +162,8 @@ First values, each with its own error, checked before anything is allocated:
 | | |
 | --- | --- |
 | Desktops | 8, plus the greeter's |
-| Connections | 64 per desktop, 128 for one user other than root, 256 in the system |
-| Windows | 64 per connection, 256 per desktop |
+| Connections | 64 per opening PID, 224 programs per desktop, 224 per non-root opening uid, 256 in the system |
+| Windows | 64 per connection, 128 per opening PID, 256 per desktop |
 | Buffers | 3 per window |
 | Buffer memory | half of RAM together, a quarter for one desktop, an eighth kept for the greeter |
 | Unread keys and buttons | 256 per connection (step 2) |
@@ -187,7 +187,7 @@ First values, each with its own error, checked before anything is allocated:
 
 ## Wayland and X11
 
-The bridge is one process per session. It runs as the session's user, not as the
+[The optional bridge](../../apps/wayland-bridge/README.md) is one process per session. It runs as the session's user, not as the
 display user, and is started when the first Wayland program connects.
 
 - It speaks Wayland to its programs and the native interface to the kernel. A
@@ -233,7 +233,11 @@ until step 5 passes; an image has one or the other, never both stacking orders.
 5. **Switch.** sessiond, the default image, and the workflow gate (account,
    login, network, Chinese input, task manager, lock, log out, shut down).
    libwayland leaves the base image.
-6. **Wayland bridge** as a package, tested with an unmodified foreign program.
+6. **Wayland bridge** as a package. `xmake wayland-bridge-build` selects
+   the program backend for the shared Wayland protocol handlers. Hosted
+   checks include unmodified wlgrow. The native session launcher supplies
+   the listening socket for on-demand startup. Guest qualification and
+   testing an external toolkit application remain open.
 7. **X11** through XWayland.
 
 Steps 1 to 3 raise the module ABI and the public UAPI version.

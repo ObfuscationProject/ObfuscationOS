@@ -1,5 +1,33 @@
 # Wayland bridge
 
+This is the optional package in step 6 of
+[NATIVE_WINDOWS](../../docs/plans/NATIVE_WINDOWS.md). It runs as a
+program on the native desktop. The existing desktop and images stay
+unchanged. The package does not start a native session or provide X11.
+
+## Package
+
+Use the same six pinned archives and host scanner as the compositor.
+Build the scanner with this revision of tools/build_compositor.py.
+The target checks the supplied SDK, profile, compiler and hashed UAPI
+with tools/kernel_sdk.py. The normal musl, ppc frontend and mips64
+runtime checks apply to all ten profiles.
+
+```sh
+xmake wayland-bridge-build --arch="$ARCH" --mode=debug --musl-build="$MUSL" \
+    --toolchain="$TC" --kernel-sdk="$SDK" --scanner="$TMPDIR/scanner" \
+    --archives="$ARCHIVES" --out="$BUILD"
+```
+
+Add the compositor build's --ppc-clang or --softfp-build and
+--softfp-manifest-sha256 as appropriate. BUILD must be new. The result
+is wayland-bridge-1.0.okpkg and its hash in manifest.json. Use the
+[repository signing and installation procedure](../../docs/PACKAGES.md)
+for the target architecture. Only bin/wayland-bridge is exported. Its
+keymap data lives under the package's cur/files/share/X11/xkb. The
+binary links the static server, pixman and xkbcommon. No additional
+client library or drawing daemon is installed.
+
 ## Pictures
 
 One native picture contains the committed tree of a toplevel or popup.
@@ -25,9 +53,12 @@ this worktree. All output directories below are under the caller's TMPDIR.
 ```sh
 python3 tools/build_compositor.py scanner --archives "$ARCHIVES" --out "$TMPDIR/scanner"
 python3 tools/build_compositor.py host --scanner "$TMPDIR/scanner" --archives "$ARCHIVES" --out "$TMPDIR/host"
-python3 apps/wayland-bridge/test.py --kernel-sdk "$SDK" --host "$TMPDIR/host" --out "$TMPDIR/check" --sanitize
+xmake wayland-bridge-host-test --kernel-sdk "$SDK" --host "$TMPDIR/host" --out "$TMPDIR/check" --sanitize
 ```
 
+The test validates the SDK, rejects the wrong profile, builds the
+entry point and checks a disposable host package and a missing keymap
+file. It expects two protocol errors from the negative clients.
 The picture model applies only the submitted rectangles to a separate
 screen. It compares that screen and the full mapped buffer with an
 independent per-pixel calculation over 5,000 changes of content, order,
