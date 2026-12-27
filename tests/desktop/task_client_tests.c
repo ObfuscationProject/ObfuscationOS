@@ -21,6 +21,7 @@ static int format_line(char* line, size_t size, const char* format, ...)
 #define snprintf format_line
 #define main task_main
 #define gui_window_damage queue_damage
+#define gui_window_redraw queue_redraw
 #define gui_message record_message
 #include "../../apps/gui/taskmgr/main.c"
 #undef main
@@ -54,6 +55,11 @@ void record_message(const char* format, ...)
             decoded[used++] = (char)value;
         }
     }
+}
+
+void queue_redraw(gui_window* window)
+{
+    (void)window; /* the test has none */
 }
 
 void queue_damage(gui_window* window, const gui_damage* changed)
