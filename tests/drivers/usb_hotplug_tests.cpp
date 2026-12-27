@@ -84,6 +84,7 @@ struct Controller
     static inline Slot slots[5]{};
     static inline u32 allocated{}, disabled{}, cancelled{}, posted{}, fail{}, delay{};
     static inline Trb deferred{};
+    static inline u8 delay_address{}, unplug_on_protocol{}, motion_on_post{};
     static inline u32 accesses{}, submissions{}, descriptors{}, dequeue{};
     static inline bool hold_reset{}, hold_control{}, hold_descriptor{}, unsupported{}, refuse_descriptor{};
     static inline bool unplug_control{}, change_during_reset{}, bad_length{}, bad_packet{};
@@ -186,6 +187,11 @@ struct Controller
             {
                 CHECK(value == 3 && slots[slot].interrupt.next);
                 ++posted;
+                if (motion_on_post)
+                {
+                    report(motion_on_post, {0, 9, 0});
+                    motion_on_post = 0;
+                }
             }
         }
     }
@@ -227,6 +233,11 @@ struct Controller
                 slot.port = little(words[9]) >> 16;
                 CHECK(slot.port && slot.port <= 5 && kind[slot.port]);
                 slot.control = endpoint(words + 16);
+                if (slot.port == delay_address)
+                {
+                    delay = type;
+                    delay_address = 0;
+                }
             }
             else if (type == trb_configure_endpoint)
             {
@@ -311,6 +322,11 @@ struct Controller
             }
         }
         auto* status = slot.control.take(trb_status);
+        if (unplug_on_protocol && device == mouse && (setup & 0xffff) == 0x0b21)
+        {
+            change(unplug_on_protocol, empty);
+            unplug_on_protocol = 0;
+        }
         if (unplug_control)
         {
             unplug_control = false;
@@ -485,7 +501,12 @@ void open_reader()
     Model::report(3, {5, 0, 4, 0, 0, 0, 0, 0});
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 4);
     Model::change(3, empty);
-    CHECK(!seat.service(ticks) && seat.input_readable(1, 0));
+    CHECK(!seat.service(ticks));
+    if constexpr (kernel_module_abi_version == 102)
+    {
+        CHECK(!seat.input_readable(1, 0) && !seat.service(ticks));
+    }
+    CHECK(seat.input_readable(1, 0));
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 4);
     CHECK(batch[0].code == 29 && !batch[0].value && batch[2].code == 56 && !batch[2].value);
     CHECK(seat.read_input(1, 0, ticks, batch).status().code() == StatusCode::would_block);
@@ -498,6 +519,7 @@ void open_reader()
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 2);
     CHECK(batch[0].code == 14 && batch[0].value == 1);
     Model::change(5, empty);
+    CHECK(!seat.service(ticks));
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 2);
     CHECK(seat.input_count() == 3 && seat.release(1));
     settle();
@@ -563,6 +585,27 @@ void failures()
     check_empty();
 }
 
+void takeover()
+{
+    Model::change(1, keyboard);
+    settle();
+    Model::change(2, keyboard);
+    settle();
+    CHECK(controller.device_count() == 2);
+    const auto posted = Model::posted;
+    Model::fail = trb_disable_slot;
+    Model::change(1, empty);
+    settle();
+    CHECK(!Model::fail && memory_.dcbaa[1] && Model::posted == posted + 1);
+    Model::report(2, {0, 0, 4, 0, 0, 0, 0, 0});
+    CHECK(once() == 2);
+    expect(0, OK_INPUT_TYPE_KEY, OK_INPUT_KEY_A, 1);
+    Model::change(2, empty);
+    ticks += timeout_ns;
+    CHECK(poll() == 2);
+    check_empty();
+}
+
 void tablet_retry()
 {
     for (bool timeout : {true, false})
@@ -571,7 +614,7 @@ void tablet_retry()
         Model::hold_descriptor = timeout;
         Model::refuse_descriptor = !timeout;
         Model::change(1, tablet);
-        settle();
+        settle(2);
         CHECK(Model::descriptors == reads + 1);
         if (timeout)
         {
@@ -584,13 +627,13 @@ void tablet_retry()
         check_empty();
         Model::refuse_descriptor = false;
         ticks += timeout_ns;
-        settle();
+        settle(2);
         CHECK(Model::descriptors == reads + 2);
         Model::report(1, {100, 0});
         CHECK(once(2) == 3);
         expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, 32767);
         Model::change(1, empty);
-        settle();
+        settle(2);
         check_empty();
     }
 
@@ -619,7 +662,7 @@ void nonblocking()
     CHECK(Model::dequeue == Model::event_index);
 
     Model::change(2, mouse);
-    settle();
+    settle(1);
     Model::hold_reset = true;
     Model::change(1, keyboard);
     CHECK(!once() && Model::submissions == 1);
@@ -650,7 +693,7 @@ void nonblocking()
     }
     Model::resume();
     Model::change(2, empty);
-    settle();
+    settle(1);
     check_empty();
 }
 
@@ -692,6 +735,103 @@ void full_queues()
     Model::change(1, empty);
     Model::change(2, empty);
     CHECK(poll() == 2);
+    check_empty();
+}
+
+void lease_backlog()
+{
+    Model::change(1, keyboard);
+    Model::change(2, mouse);
+    settle();
+    // Place the press beyond the normal budget, across the cycle boundary.
+    for (usize i = 0; i < event_ring_size - 3; ++i)
+    {
+        Model::event(0, 1u << 24, trb_port_change << 10);
+    }
+    Model::report(1, {0, 0, 4, 0, 0, 0, 0, 0});
+    const auto end = Model::event_index;
+    Model::motion_on_post = 2;
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    // A new completion during replenishment belongs to this lease, even on
+    // a node whose activation follows the keyboard's.
+    CHECK(!Model::motion_on_post && Model::dequeue == end);
+    CHECK(!seat.service(ticks) && !seat.input_readable(1, 0));
+    ok_input_event batch[4]{};
+    CHECK(seat.read_input(1, 1, ticks, batch).value() == 2);
+    CHECK(batch[0].type == OK_INPUT_TYPE_REL && batch[0].value == 9);
+    CHECK(seat.release(1));
+
+    // Keep both decoded records and more ready reports than fit in one HID queue.
+    for (u8 i = 0; i < buffers; ++i)
+    {
+        const u8 first = i % 2 ? 4 : 10;
+        Model::report(1, {0, 0, first, u8(first + 1), u8(first + 2), u8(first + 3), u8(first + 4), u8(first + 5)});
+        CHECK(!once(i ? 1 : 0, 0));
+    }
+    // A full ring has the same producer and consumer index.
+    for (usize i = 0; i < event_ring_size - 1; ++i)
+    {
+        Model::event(0, 1u << 24, trb_port_change << 10);
+    }
+    Model::report(1, {0, 0, 0, 0, 0, 0, 0, 0});
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    for (int i = 0; i < 4; ++i)
+    {
+        CHECK(!seat.service(ticks) && !seat.input_readable(1, 0));
+    }
+    CHECK(seat.release(1));
+    Model::change(1, empty);
+    Model::change(2, empty);
+    settle();
+    check_empty();
+}
+
+void dropped_release()
+{
+    Model::change(1, keyboard);
+    settle();
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    auto info = seat.input_info(0).value();
+    Model::report(1, {2, 0, 0, 0, 0, 0, 0, 0});
+    ok_input_event batch[2]{};
+    CHECK(seat.read_input(1, 0, ticks, batch).value() == 2);
+    comp_pressed pressed{};
+    CHECK(batch[0].code == 42 && comp_pressed_change(&pressed, 0, batch[0].code, batch[0].value));
+    Model::report(1, {0, 0, 0, 0, 0, 0, 0, 0});
+    CHECK(!seat.service(ticks));
+    for (u32 i = 0; i < info.queue_capacity / 4; ++i)
+    {
+        Model::report(1, {0, 0, 4, 0, 0, 0, 0, 0});
+        Model::report(1, {0, 0, 0, 0, 0, 0, 0, 0});
+        CHECK(!seat.service(ticks));
+    }
+    Model::change(1, empty);
+    CHECK(!seat.service(ticks));
+    // Another device still owns the same button. Drop only the partial frame and Shift.
+    comp_pointer_frame pending{};
+    pending.dx = 8;
+    CHECK(comp_frame_button(&pending, OK_INPUT_BTN_RIGHT, 1));
+    CHECK(comp_pressed_change(&pressed, 0, OK_INPUT_BTN_LEFT, 1));
+    CHECK(!comp_pressed_change(&pressed, 1, OK_INPUT_BTN_LEFT, 1));
+    const auto dropped = seat.input_info(0).value().dropped;
+    CHECK(dropped == info.dropped + 2);
+    u32 released = 0;
+    comp_input_lost(
+        &pressed,
+        &pending,
+        0,
+        [](void* data, u32 code)
+        {
+            CHECK(code == 42);
+            ++*static_cast<u32*>(data);
+        },
+        &released
+    );
+    CHECK(released == 1 && !pending.dx && !pending.buttons);
+    CHECK(comp_pressed_change(&pressed, 1, 42, 1) && comp_pressed_change(&pressed, 1, 42, 0));
+    CHECK(comp_pressed_change(&pressed, 1, OK_INPUT_BTN_LEFT, 0));
+    CHECK(seat.release(1));
+    settle();
     check_empty();
 }
 
@@ -747,6 +887,162 @@ void reserved_nodes()
     CHECK(seat.release(1));
     check_empty();
 }
+
+void boot(std::string_view scenario)
+{
+    Model::change(1, tablet);
+    if (scenario == "retry")
+    {
+        Model::hold_descriptor = true;
+    }
+    else if (scenario == "disconnect")
+    {
+        Model::change(1, keyboard);
+        Model::change(2, mouse);
+        Model::change(3, tablet);
+        Model::unplug_on_protocol = 1;
+    }
+    else if (scenario == "late")
+    {
+        Model::change(2, mouse);
+        Model::change(3, other);
+        Model::delay_address = 3;
+    }
+    else
+    {
+        CHECK(scenario == "priority" || scenario == "gone");
+        Model::refuse_descriptor = true;
+        Model::unplug_on_protocol = scenario == "gone" ? 1 : 0;
+        Model::change(2, mouse);
+    }
+    CHECK(controller.initialize(Model::base));
+    CHECK(driver->bind(controller, scenario == "priority" ? 1 : 2));
+    if (scenario == "priority" || scenario == "gone")
+    {
+        CHECK((inputs[0] != nullptr) == (scenario == "gone") && inputs[1] && !inputs[2]);
+        Model::report(2, {0, 7, 0});
+        CHECK(once(1) == 2);
+        return;
+    }
+    CHECK(inputs[2]);
+    if (scenario == "retry")
+    {
+        CHECK(Model::descriptors == 1 && !controller.device_count());
+        Model::resume();
+        ticks += timeout_ns;
+        settle(2);
+        CHECK(Model::descriptors == 2);
+    }
+    else
+    {
+        CHECK(!inputs[0] && inputs[1] && controller.device_count() == 2);
+        if (scenario == "late")
+        {
+            CHECK(!Model::posted && !Model::descriptors);
+            Model::resume();
+            settle(2);
+            CHECK(Model::disabled == 1 && Model::allocated == 3 && Model::posted == 2);
+        }
+        Model::report(2, {0, 7, 0});
+        CHECK(once(1) == 2);
+    }
+    Model::report(scenario == "disconnect" ? 3 : 1, {100, 0});
+    CHECK(once(2) == 3);
+    expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, scenario == "disconnect" ? 100 : 32767);
+}
+
+#if __has_include(<ok/window/input.hpp>)
+// The native seat cancels frame actions on loss, but commits them on release.
+struct Window final : display::InputTaker
+{
+    bool grabbed{}, closed{};
+    unsigned losses{}, presses{};
+
+    bool takes() override
+    {
+        return true;
+    }
+
+    void input_lost(u32 device, u64) override
+    {
+        CHECK(device == 1 && grabbed);
+        grabbed = false;
+        ++losses;
+    }
+
+    bool input(u32 device, std::span<const ok_input_event> events, const std::array<display::InputAxis, 2>&) override
+    {
+        CHECK(device == 1);
+        for (const auto& event : events)
+        {
+            if (event.type == OK_INPUT_TYPE_KEY && event.code == OK_INPUT_BTN_LEFT)
+            {
+                if (event.value)
+                {
+                    CHECK(presses == losses);
+                    ++presses;
+                }
+                else if (grabbed)
+                {
+                    closed = true;
+                }
+                grabbed = event.value;
+            }
+        }
+        return true;
+    }
+
+    void seat_lost(u32, bool) override
+    {
+    }
+
+    void retirement_blanked(u32) override
+    {
+    }
+
+    void finish_input() override
+    {
+    }
+
+    u64 blanks(u64) override
+    {
+        return 0;
+    }
+
+    void blanked(u64, bool) override
+    {
+    }
+
+    bool begin_present(u32) override
+    {
+        return true;
+    }
+
+    void presented(u32) override
+    {
+    }
+};
+
+void native_loss()
+{
+    static Window window;
+    Model::change(1, mouse);
+    settle();
+    CHECK(seat.acquire(1, [](auto) { return false; }));
+    seat.set_input_taker(window);
+    Model::report(1, {1, 0, 0});
+    CHECK(!seat.service(ticks) && window.grabbed);
+    Model::change(1, mouse);
+    settle(2); // Replacement already active when the mouse node is next polled.
+    Model::report(1, {1, 0, 0});
+    CHECK(!seat.service(ticks) && window.losses == 1 && !window.grabbed);
+    CHECK(!seat.service(ticks) && window.presses == 2 && !window.closed);
+    Model::change(1, empty);
+    CHECK(!seat.service(ticks) && window.losses == 2 && !window.grabbed);
+    CHECK(!seat.service(ticks) && !window.closed);
+    CHECK(seat.release(1));
+}
+#endif
 
 void reuse()
 {
@@ -828,10 +1124,16 @@ Status native_module_publish_device(
 }
 } // namespace ok
 
-int main(int argc, char**)
+int main(int argc, char** argv)
 {
     NativeModuleContext context{};
     CHECK(ok_native_module_descriptor.init(context));
+    if (argc > 1 && std::string_view(argv[1]) != "limited")
+    {
+        boot(argv[1]);
+        std::printf("USB_HOTPLUG_PASS scope=boot scenario=%s checks=%zu\n", argv[1], checks);
+        return 0;
+    }
     if (argc > 1)
     {
         Model::ports = 255;
@@ -868,12 +1170,18 @@ int main(int argc, char**)
         reconnect();
         open_reader();
         failures();
+        takeover();
         tablet_retry();
         nonblocking();
         full_queues();
+        lease_backlog();
         lease_change();
+        dropped_release();
         reserved_nodes();
         reuse();
+#if __has_include(<ok/window/input.hpp>)
+        native_loss();
+#endif
     }
     std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);
 }

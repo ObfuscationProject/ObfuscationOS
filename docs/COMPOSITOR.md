@@ -147,6 +147,10 @@ The seat records which devices hold each key or button. The first press
 and last release reach the merged seat. Suspension clears ownership, so a
 release from a device whose press was discarded during lease acquisition
 cannot release another keyboard's modifier or end another pointer's drag.
+The seat0 backend checks each node's `OK_INPUT_IOC_GET_INFO` dropped-record
+counter on input. A change discards that node's partial frame and releases
+only codes that have no other owner. A batch that races an overflow is
+discarded because the loss could have happened before or after the read.
 
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its

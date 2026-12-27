@@ -13,6 +13,7 @@
 #define OK_COMPOSITOR_POINTER_FRAME_H
 
 #include <stdint.h>
+#include <string.h>
 
 #define COMP_FRAME_BUTTONS 8
 
@@ -53,6 +54,25 @@ struct comp_pointer_frame
         int32_t value;
     } button[COMP_FRAME_BUTTONS];
 };
+
+/* A missing release cannot be reconstructed from the surviving frames. */
+static inline void comp_input_lost(
+    struct comp_pressed* pressed,
+    struct comp_pointer_frame* pending,
+    unsigned device,
+    void (*release)(void*, uint32_t),
+    void* data
+)
+{
+    memset(pending, 0, sizeof(*pending));
+    for (uint32_t code = 0; code < sizeof(pressed->owners); ++code)
+    {
+        if (comp_pressed_change(pressed, device, code, 0))
+        {
+            release(data, code);
+        }
+    }
+}
 
 /* Position `value` on an axis as an output coordinate, 24.8 fixed point: the
  * axis' maximum - minimum + 1 positions cover `extent` pixels, so the first

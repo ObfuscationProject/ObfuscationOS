@@ -16,10 +16,10 @@ namespace os::drivers::usb
 
 inline constexpr std::string_view host_module{"xhci"};
 inline constexpr std::string_view host_device{"xhci0"};
-inline constexpr std::string_view host_interface{"os.usb.host.v4"};
+inline constexpr std::string_view host_interface{"os.usb.host.v5"};
 inline constexpr std::string_view hid_module{"usb-hid"};
 inline constexpr std::string_view hid_device{"usb-hid"};
-inline constexpr std::string_view class_interface{"os.usb.class-driver.v3"};
+inline constexpr std::string_view class_interface{"os.usb.class-driver.v4"};
 
 constexpr std::string_view input_devices[]{"usb-keyboard0", "usb-mouse0", "usb-tablet0"};
 inline constexpr ok::usize max_devices = 4;
@@ -64,6 +64,10 @@ public:
     // would_block while busy. Otherwise returns the last class request's
     // result (success if idle) and allows one new submission.
     virtual ok::Status service() = 0;
+    // Consume just the event backlog at the start of a lease.
+    virtual void acquire_input() = 0;
+    // A failed class request can leave a connected port without a live slot.
+    [[nodiscard]] virtual bool connected_port(ok::u8 port) const = 0;
     // Retire a device whose class setup failed.
     virtual void discard(ok::usize index) = 0;
     [[nodiscard]] virtual ok::usize device_count() const = 0;

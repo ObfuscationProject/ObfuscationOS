@@ -4,7 +4,7 @@
 // port, enables a slot for each device, addresses it, reads its device and
 // configuration descriptors, selects the first interface with an interrupt IN
 // endpoint and sets the configuration. It publishes the result as "xhci0"
-// (os.usb.host.v4, drivers/usb/usb.hpp); class drivers issue their own class
+// (os.usb.host.v5, drivers/usb/usb.hpp); class drivers issue their own class
 // requests and start interrupt transfers through it. Their service calls
 // retire disconnected slots and enumerate replacement devices.
 //
@@ -261,12 +261,32 @@ public:
             const auto port = next_port_;
             next_port_ = port == ports_ ? 1 : port + 1;
             probe(port, now);
-            if (step_ != Step::idle || scan_)
+            if (step_ != Step::idle)
             {
                 return Status::would_block();
             }
+            if (scan_)
+            {
+                break;
+            }
         }
         return Status::success();
+    }
+
+    void acquire_input() override
+    {
+        // Count before ringing any doorbells: replenishment can complete immediately.
+        usize count = 0;
+        for (; count < event_ring_size; ++count)
+        {
+            const auto at = event_index_ + count;
+            const auto cycle = event_cycle_ ^ (at >= event_ring_size);
+            if ((event_control(at % event_ring_size) & 1) != cycle)
+            {
+                break;
+            }
+        }
+        process_events(count);
     }
 
     void discard(usize index) override
@@ -507,15 +527,20 @@ private:
                    && code != code_success && code != code_short_packet);
     }
 
+    static u32 event_control(usize index)
+    {
+        wmb();
+        return little(*reinterpret_cast<volatile u32*>(&memory_.events[index].control));
+    }
+
     // A continuously replenished ring must still yield to the seat.
-    void process_events()
+    void process_events(usize budget = event_budget)
     {
         bool consumed = false;
-        for (usize count = 0; count < event_budget; ++count)
+        for (usize count = 0; count < budget; ++count)
         {
             auto& event = memory_.events[event_index_];
-            wmb();
-            const auto control = little(*reinterpret_cast<volatile u32*>(&event.control));
+            const auto control = event_control(event_index_);
             if ((control & 1) != event_cycle_)
             {
                 break;
@@ -768,7 +793,12 @@ private:
 
     bool present(const Device& device) const
     {
-        const auto state = read32(port_register(device.info.port));
+        return connected_port(device.info.port);
+    }
+
+    bool connected_port(u8 port) const override
+    {
+        const auto state = read32(port_register(port));
         return (state & (connected | enabled | connection_change)) == (connected | enabled);
     }
 

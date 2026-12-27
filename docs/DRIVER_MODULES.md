@@ -17,8 +17,8 @@ into `distro_image` or the fixture images.
 | `ramfb` | `drivers/display/ramfb.cpp` | `ramfb0` (display) | `ok.display.scanout.v1` |
 | `virtio-input` | `drivers/input/virtio_input.cpp` | `virtio-input0` to `virtio-input3` (input) | `ok.input.device.v1` |
 | `ps2` | `drivers/input/ps2.cpp` | `ps2-keyboard0`, `ps2-mouse0` (input) | `ok.input.device.v1` |
-| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v4` |
-| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v3`; `ok.input.device.v1` |
+| `xhci` | `drivers/usb/xhci.cpp` | `xhci0` (generic) | `os.usb.host.v5` |
+| `usb-hid` | `drivers/usb/usb_hid.cpp` | `usb-hid` (generic); then `usb-keyboard0`, `usb-mouse0`, `usb-tablet0` (input) | `os.usb.class-driver.v4`; `ok.input.device.v1` |
 | `files-fixture` (test) | `drivers/test/files_fixture.cpp` | `/dev/okfixture/files0` (character device) | module files (`files_fixture.h`); staged only in the module-files fixture image |
 
 `module-<name>` object targets compile the sources with the SDK manifest's
@@ -155,9 +155,12 @@ After the three Virtio drivers, `preload_driver_modules` loads `virtio-gpu`,
 `virtio-input0` to `virtio-input3`, `ps2-keyboard0` and `ps2-mouse0` in that
 order, then binds HID to xHCI (`OK_USB host=xhci0 devices=N hid=bound`).
 N counts configured USB devices at boot. Within seat0's eight input slots,
-HID publishes nodes for connected kinds first and reserves spare nodes for
-hotplug. The glue attaches published USB nodes in keyboard, mouse, tablet
-order. Each attachment prints `OK_SEAT_DEVICE name=<device> node=<node>`.
+HID gives places first to attached kinds, then to still-connected kinds
+waiting for retry or a busy host, then to spare nodes for hotplug. It
+rechecks attachments during setup and recalculates priorities after each
+attempt. A disconnect frees its provisional place. An unsupported report
+layout earns no priority. The glue attaches published USB nodes in keyboard,
+mouse, tablet order. Each attachment prints `OK_SEAT_DEVICE name=<device> node=<node>`.
 The attach order numbers `/dev/displayN` and `/dev/input/eventN`. User space
 reaches the devices only through the kernel UAPI (`ok/uapi/display.h`, `ok/uapi/input.h`;
 kernel `docs/modules/display-input.md`): seat lease, dumb buffers, modes,
@@ -217,7 +220,7 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `xhci`: polled xHCI host for qemu-xhci on the PCI profiles: controller
   reset, command and event rings, root-port reset, a slot per device,
   descriptors, SET_CONFIGURATION; root-hub devices only; publishes
-  `os.usb.host.v4` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
+  `os.usb.host.v5` (`drivers/usb/usb.hpp`). `drivers/pci/pci.hpp` is its PCI
   helper.
 - `usb-hid`: the boot keyboard and boot mouse class driver, bound to the
   host by the boot glue (modules cannot import from each other through the
@@ -231,15 +234,23 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 ### USB input hotplug
 
 Polling any USB input node services the shared xHCI host, including when
-all its ports were empty at boot. Seat0 polls on lease acquisition, during
-service while a lease is held and on reads. With no lease, changes wait for
-the next poll. Boot alone drives setup synchronously. At runtime the host
-and HID share one outstanding setup or retirement request. Each service
-call submits at most one port reset, command or EP0 transfer and returns
-without waiting. A later call checks for completion or the one-second
-deadline. A port event requests a scan, as does the 10 ms timer. Scans
-resume at the next port. A latched connection change retires the old
-attachment even if the port already reads connected.
+all its ports were empty at boot. On lease acquisition the first USB
+activation counts the contiguous entries owned by software on the event
+ring, at most 64, before any transfer can be reposted. It consumes exactly
+that snapshot once for all nodes. Each node's acquisition poll discards
+its queued records and decodes and discards its ready reports without
+servicing the ring again. Completions arriving during replenishment wait
+for ordinary service under the new lease.
+
+Seat0 polls during service while a lease is held and on reads. With no
+lease, changes wait for acquisition. Boot alone drives setup synchronously.
+At runtime the host and HID share one outstanding setup or retirement
+request. Each service call submits at most one port reset, command or
+EP0 transfer and returns without waiting. A later call checks for
+completion or the one-second deadline. A port event requests a scan,
+as does the 10 ms timer. Scans resume at the next port. A latched
+connection change retires the old attachment even if the port already
+reads connected.
 
 One runtime HID service call, including the host, has the following upper
 bounds. They count work under the kernel lock, independent of device latency.
@@ -248,8 +259,9 @@ bounds. They count work under the kernel lock, independent of device latency.
   one port read and one interrupt doorbell each, plus two writes for the
   event dequeue pointer. Four live ports can be checked. A scan reads and
   acknowledges at most eight ports, with at most one recheck and one
-  submission. A class submission after a scan uses the same two-access
-  allowance. Advancing an outstanding request skips the scan. There are
+  submission. A recheck requires a free device slot, so at most three
+  live ports were checked in that case. A class submission uses up to two
+  accesses. Advancing an outstanding request skips the scan. There are
   at most two monotonic clock samples.
 - Interrupt completions queue buffer indices without copying payloads.
   Class setup copies at most one 256-byte descriptor or eight slot words.
@@ -268,12 +280,15 @@ enumeration gets a new generation. On removal or failed setup the host stops
 reposting transfers, drops buffered reports and issues Disable Slot. The
 completion on the single event ring fences outstanding transfers before the
 host clears the context pointer and reuses the slot, address and DMA memory.
-A failed disable keeps the storage reserved for retry. A timed-out command
-blocks new commands until its completion arrives. A controller that never
-completes it needs recovery outside this driver. A timed-out control
-transfer retires its device before EP0 can be used again. A failed tablet
-report descriptor read triggers retirement and retry even without another
-port change. A successfully read but unsupported layout stays unbound.
+A failed disable keeps the storage reserved for retry. A pending rescan
+leaves the idle host available to set up a waiting duplicate. A timed-out
+command blocks new commands until its completion arrives. A controller
+that never completes it needs recovery outside this driver. HID defers
+submission on a busy host and leaves healthy devices eligible for setup.
+A timed-out control transfer retires its device before EP0 can be used
+again. A failed tablet report descriptor read triggers retirement and retry
+even without another port change. A successfully read but unsupported
+layout stays unbound.
 
 Each active interrupt endpoint has four posted buffers and eight spares.
 As reports arrive the driver posts spares and keeps the completed buffers
@@ -287,12 +302,18 @@ keeps its name, capabilities and seat reference until shutdown. A replacement
 uses its own kind's node, including when it uses another port. Kinds without
 a reserved seat slot cannot be added later. On detach the driver drops
 undelivered records and releases keys and buttons already sent to seat0,
-followed by SYN_REPORT. Already queued seat events remain readable. An open
-descriptor stays valid and can read a replacement of the same kind. An empty
-node behaves like an idle input device. Tablet axes retain their boot ranges
-(0..32767 if initially absent), with new reports scaled to those ranges
-because the compositor caches them at open. The compositor tracks presses
-per input node and ignores unmatched releases after a lease change.
+followed by SYN_REPORT. ABI 100 keeps already queued seat events readable.
+With the native window SDK (ABI 102), the first poll on loss calls
+`report_loss()` and returns zero. The seat clears the old queue and cancels
+native grabs without activating a frame button. Raw releases follow on
+the next poll, ahead of replacement input.
+
+An open descriptor stays valid and can read a replacement of the same
+kind. An empty node behaves like an idle input device. Tablet axes retain
+their boot ranges (0..32767 if initially absent). New reports are scaled
+to those ranges because the compositor caches them at open. The compositor
+tracks presses per input node, ignores unmatched releases after a lease
+change and clears a node's ownership when its seat queue drops records.
 
 `seatprobe` skips absolute devices and polls all keyboards and relative
 pointers together under `--input-wait-ms`, including the first event. Only
@@ -304,9 +325,12 @@ absolute input.
 `OK_TEST_KERNEL_SDK` runs the hosted MMIO, ring and seat model. It checks
 transfer cancellation, connection changes during setup, rapid replacement,
 sparse slot reuse, delayed resets, commands and control transfers, descriptor
-retry, service budgets, full queues, lease transitions, the compositor's
-press tracking and 1,024 cycles beside a live mouse. It drives the real
-`seatprobe` input loop with simulated file operations.
+retry with limited seat capacity, disconnects during binding, takeover
+during disable retries, service budgets, full queues, lease snapshots
+with immediate replenishment, compositor ownership after overflow and
+1,024 cycles beside a live mouse. With ABI 102 it also checks native
+loss ordering. It drives the real `seatprobe` input loop with simulated
+file operations.
 
 #### Kernel contract needed for physical node removal
 

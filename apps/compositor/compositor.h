@@ -593,6 +593,7 @@ const char* comp_token(const char* text, char* out, size_t capacity);
 
 /* seat.c */
 int comp_seat_init(struct comp_server* server);
+void comp_seat_input_lost(struct comp_server* server, unsigned device);
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,

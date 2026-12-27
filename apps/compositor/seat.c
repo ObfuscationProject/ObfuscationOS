@@ -720,6 +720,28 @@ static void pointer_frame(struct comp_server* server, unsigned device, uint32_t 
     }
 }
 
+static int keyboard_code(uint32_t code)
+{
+    return code < COMP_BTN_MISC || code >= 0x160u;
+}
+
+static void release_code(void* data, uint32_t code)
+{
+    if (keyboard_code(code))
+    {
+        comp_seat_key(data, comp_now_ms(), code, 0);
+    }
+    else
+    {
+        pointer_button(data, comp_now_ms(), code, 0);
+    }
+}
+
+void comp_seat_input_lost(struct comp_server* server, unsigned device)
+{
+    comp_input_lost(&server->seat.pressed, &server->seat.pending[device], device, release_code, server);
+}
+
 void comp_seat_input(
     struct comp_server* server,
     unsigned device,
@@ -741,7 +763,7 @@ void comp_seat_input(
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
     if (type == COMP_EV_KEY)
     {
-        if (code < COMP_BTN_MISC || code >= 0x160u)
+        if (keyboard_code(code))
         {
             if (comp_pressed_change(&server->seat.pressed, device, code, value))
             {

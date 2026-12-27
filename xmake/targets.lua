@@ -484,7 +484,9 @@ target("usb-hotplug-test")
             path.join(project, "tests/drivers/usb_hotplug_tests.cpp"),
             path.join(project, "drivers/usb/usb_hid.cpp"), probe, "-o", out})
         batchcmds:vrunv(out, {})
-        batchcmds:vrunv(out, {"limited"})
+        for _, scenario in ipairs({"limited", "retry", "priority", "gone", "disconnect", "late"}) do
+            batchcmds:vrunv(out, {scenario})
+        end
     end)
 target_end()
 

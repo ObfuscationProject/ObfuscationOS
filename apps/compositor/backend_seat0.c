@@ -28,6 +28,7 @@ static struct
     uint64_t pending_sequence;
     int input_fds[OK_INPUT_MAX_DEVICES];
     uint32_t capabilities[OK_INPUT_MAX_DEVICES];
+    uint32_t dropped[OK_INPUT_MAX_DEVICES];
     char nodes[OK_INPUT_MAX_DEVICES][24];
     /* On the loop only while the lease is held: without it the nodes poll as
      * errors, which a level-triggered loop would spin on. */
@@ -83,6 +84,23 @@ static int display_event(int fd, uint32_t mask, void* data)
     }
 }
 
+static int check_drops(struct comp_server* server, unsigned device, int fd)
+{
+    struct ok_input_device_info info = {.size = sizeof(info)};
+    if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
+    {
+        comp_seat_input_lost(server, device);
+        return -1;
+    }
+    if (seat0.dropped[device] == info.dropped)
+    {
+        return 0;
+    }
+    seat0.dropped[device] = info.dropped;
+    comp_seat_input_lost(server, device);
+    return 1;
+}
+
 static int input_event(int fd, uint32_t mask, void* data)
 {
     struct comp_server* server = data;
@@ -92,6 +110,10 @@ static int input_event(int fd, uint32_t mask, void* data)
     {
         ++device;
     }
+    if (device == seat0.inputs || check_drops(server, device, fd) < 0)
+    {
+        return 0;
+    }
     for (;;)
     {
         struct ok_input_event events[16];
@@ -99,6 +121,16 @@ static int input_event(int fd, uint32_t mask, void* data)
         if (count <= 0)
         {
             return 0;
+        }
+        /* A loss racing read can fall on either side of this batch. */
+        int lost = check_drops(server, device, fd);
+        if (lost < 0)
+        {
+            return 0;
+        }
+        if (lost)
+        {
+            continue;
         }
         for (size_t index = 0; index < (size_t)count / sizeof(events[0]); ++index)
         {
@@ -243,6 +275,7 @@ int backend_open(struct comp_server* server)
         }
         memcpy(seat0.nodes[seat0.inputs], node, sizeof(node));
         seat0.capabilities[seat0.inputs] = info.capabilities;
+        seat0.dropped[seat0.inputs] = info.dropped;
         seat0.input_fds[seat0.inputs++] = fd;
     }
     server->device_count = seat0.inputs;
