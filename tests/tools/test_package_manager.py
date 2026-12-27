@@ -500,6 +500,23 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("recover")
         self.assert_consistent()
 
+    def test_offline_archive_across_local_advance(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for path in self.repo2.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("install", "greet=2.0", repo=URL, HTTP_PEER=str(peer))
+        self.run_pkg("remove", "greet")
+        cut = self.run_pkg("--fault", "serial", "install", "greet=1.0", repo=self.repo3, ok=False)
+        self.assertEqual(cut.returncode, 99)
+        self.run_pkg("recover", PKG_DENY="B1")
+        for path in self.repo3.iterdir():
+            if path.name.startswith("INDEX"):
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        self.run_pkg("install", "greet=2.0")
+        self.assertEqual(self.greet(), "2.0")
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 

@@ -622,6 +622,9 @@ static int stored_serial(uint32_t* result)
     return 0;
 }
 
+static char location[PATH_CAPACITY], origin[PATH_CAPACITY];
+static int carry_archives(uint32_t seen, char* destination);
+
 static int store_serial(uint32_t serial)
 {
     uint32_t seen;
@@ -634,6 +637,11 @@ static int store_serial(uint32_t serial)
         return 0;
     }
     char path[PATH_CAPACITY], text[16];
+    /* Local media have no staged HTTP snapshot to carry the payloads. */
+    if (!*origin && seen && (rpath(path, "/var/pkg/cache/%u", serial) || carry_archives(seen, path)))
+    {
+        return -1;
+    }
     /* The old identity must survive a cut before the serial rename. */
     if (make_directories("/var/pkg/accepted") || rpath(path, "/var/pkg/accepted/%u", serial)
         || write_atomic(path, index_hash, sizeof(index_hash), 0644) || commit())
@@ -654,8 +662,6 @@ static int store_serial(uint32_t serial)
 }
 
 /* ---- repository -------------------------------------------------------------- */
-
-static char location[PATH_CAPACITY], origin[PATH_CAPACITY];
 
 static enum
 {
@@ -901,17 +907,17 @@ static int compare_accepted(uint32_t serial)
 }
 
 /* Stage verified copies while the old serial still selects a complete cache. */
-static int carry_archives(uint32_t seen)
+static int carry_archives(uint32_t seen, char* destination)
 {
     char source[PATH_CAPACITY], target[PATH_CAPACITY], temporary[PATH_CAPACITY];
-    if (join(temporary, location, "carry"))
+    if (join(temporary, destination, "carry"))
     {
         return -1;
     }
     for (size_t i = 0; i < index_loaded.count; ++i)
     {
         const struct okpkg_index_row* row = &index_loaded.rows[i];
-        if (rpath(source, "/var/pkg/cache/%u/%s", seen, row->file) || join(target, location, row->file))
+        if (rpath(source, "/var/pkg/cache/%u/%s", seen, row->file) || join(target, destination, row->file))
         {
             return -1;
         }
@@ -937,7 +943,7 @@ static int carry_archives(uint32_t seen)
         uint8_t digest[32];
         sha256(data, size, digest);
         int match = size == row->size && !memcmp(row->sha256, digest, sizeof(digest));
-        int status = match && write_atomic(temporary, data, size, 0600);
+        int status = match && (directories(destination, CREATE) || write_atomic(temporary, data, size, 0600));
         free(data);
         if (status || (match && rename(temporary, target)))
         {
@@ -1047,7 +1053,7 @@ static int load_index(int refresh)
                 return error("remote system package");
             }
         }
-        if (staged && seen && seen < index_loaded.serial && carry_archives(seen))
+        if (staged && seen && seen < index_loaded.serial && carry_archives(seen, location))
         {
             return -1;
         }

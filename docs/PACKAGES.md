@@ -169,7 +169,10 @@ transaction as offline installs. Matching seed files and cached archives
 work offline, even after removal. Before switching snapshots, update
 copies cached payloads matching the new rows by name, size and SHA-256.
 It needs space for both copies until publication. A copy error leaves the
-old snapshot selected.
+old snapshot selected. A local serial advance also carries matching
+archives before the serial rename. Its cache may contain only payloads.
+Use explicit local media until a matching HTTP update publishes the
+metadata and origin. No server is inferred from the older catalogue.
 
 A snapshot at the seed serial must match the seed index. The manager
 saves the origin for later refreshes. At an unchanged serial, the
