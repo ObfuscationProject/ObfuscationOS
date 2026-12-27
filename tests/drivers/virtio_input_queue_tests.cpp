@@ -184,7 +184,9 @@ int main()
         }
         CHECK(device.dropped == 200 - size);
         device.harvest(staging);
-        CHECK(staging.size() == size && !in_order(drain(staging), 100));
+        CHECK(!staging.size() && staging.take_loss() && staging.dropped() == size);
+        send_key(device, 0);
+        CHECK(device.harvest(staging) == 2 && in_order(drain(staging), 1));
     }
     // Interrupts that coalesce: a harvest every 20 records never runs the
     // device dry (64 buffers), and seat0 consuming meanwhile keeps the order.

@@ -113,9 +113,9 @@ public:
     }
 
     // Both sides are excluded while the gap replaces the unread backlog.
-    void lose_event()
+    void lose_event(u32 count = 1)
     {
-        dropped_.store(dropped() + size() + 1, std::memory_order_relaxed);
+        dropped_.store(dropped() + size() + count, std::memory_order_relaxed);
         tail_.store(head_.load(std::memory_order_relaxed), std::memory_order_release);
         lost_ = true;
     }
@@ -174,6 +174,12 @@ usize harvest(
     }
     // The device publishes the elements and payloads before the index.
     barrier();
+    // The backend may have dropped releases after consuming its last buffer.
+    const bool exhausted = count == outstanding;
+    if (exhausted)
+    {
+        staging.lose_event(count);
+    }
     bool seen[Size]{};
     for (u16 index = 0; index < count; ++index)
     {
@@ -186,6 +192,11 @@ usize harvest(
             return 0;
         }
         seen[id] = true;
+        ring.available.ring[(available + index) % Size] = little(static_cast<u16>(id));
+        if (exhausted)
+        {
+            continue;
+        }
         if (little(element.length) != sizeof(Event) || staging.full())
         {
             staging.lose_event();
@@ -195,7 +206,6 @@ usize harvest(
             const auto& event = buffers[id];
             staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
         }
-        ring.available.ring[(available + index) % Size] = little(static_cast<u16>(id));
     }
     available += count;
     barrier();

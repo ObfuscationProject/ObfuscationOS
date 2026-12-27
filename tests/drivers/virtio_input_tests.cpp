@@ -182,7 +182,7 @@ int main()
     for (usize index = 0; index < staging_capacity; ++index)
     {
         send(30, 1);
-        if (!(used % queue_size))
+        if (!(used % (queue_size / 2)))
         {
             interrupt_keyboard();
         }
@@ -219,6 +219,17 @@ int main()
     overrun();
     assert(!keyboard.poll(records) && keyboard.losses == 2);
     assert(keyboard.activate() && !keyboard.poll(records));
+    send(29, 1);
+    send(56, 1);
+    assert(keyboard.poll(records) == 2);
+    for (usize i = 0; i < queue_size; ++i)
+    {
+        send(30, 1);
+    }
+    // Modifier releases can disappear while the backend has no credits.
+    assert(!keyboard.poll(records) && keyboard.losses == 3);
+    send(14, 1);
+    assert(keyboard.poll(records) == 2 && records[0].code == 3 && records[1].code == 14);
     vio::claimed = vio::kicks = 0;
 
     vio::missing_config = true;

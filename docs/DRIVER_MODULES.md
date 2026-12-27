@@ -219,9 +219,12 @@ The probe retries both with the bounded delays used by
   the same lock. Each harvest validates one batch before publishing
   reposts. The driver reports loss and retires the queue if progress
   exceeds the posted credits or descriptor ownership is ambiguous.
-  Overflow discards
-  the unread backlog and the lost record, then continues reposting. The
-  next poll reports loss to seat0 and returns zero so the seat clears its queue and rescue
+  If all posted buffers have completed, the backend may have dropped
+  later releases. The driver conservatively discards the batch and backlog
+  and signals loss even if nothing was dropped. Unobserved device losses
+  can still go undetected. Staging overflow discards the unread backlog
+  and the lost record, then continues reposting. The next poll reports
+  loss to seat0 and returns zero so the seat clears its queue and rescue
   modifiers. On the following poll, SYN_DROPPED carries
   the driver's cumulative discarded record count ahead of later events.
   The seat's own drop count covers records it discards itself. A device with absolute

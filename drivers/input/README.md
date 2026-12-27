@@ -11,8 +11,11 @@ At activation Virtio discards staged and device-side input, pending loss
 and any undelivered marker under the queue lock. An ordinary zero poll
 ends the seat's discard pass. Virtio checks the used ring even with an
 interrupt pending. During a lease, staging overflow invalidates the
-backlog. The driver reports loss to seat0 with a zero poll.
-The next records start with SYN_DROPPED.
+backlog. The driver reports loss to seat0 with a zero poll. A full
+device queue can hide dropped releases, so the driver also discards that
+batch and the backlog before reposting. This can cancel a burst even if
+no event was lost. The next records start with SYN_DROPPED.
+
 The PS/2 controller looks past batches of bytes for the other port. On USB
 disconnect, HID drops undelivered records. With ABI 102 it reports the loss
 to the seat first, so native windows can cancel the device's grabs. The next
