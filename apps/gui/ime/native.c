@@ -46,8 +46,17 @@ int ime_answer(struct ime_service* service, struct ime_stream* stream, struct ti
     }
     int row = key.utf8[0] - '1';
     int page = engine->selected / IME_PAGE * IME_PAGE;
-    if (ime_engine_composing(engine) && key.sym == GUI_KEY_CHAR && key.utf8[0] >= '0' && key.utf8[0] <= '9'
-        && (row < 0 || row >= IME_PAGE || page + row >= ime_engine_candidates(engine)))
+    if (ime_engine_composing(engine)
+        && (gui_edit_command(&key) != GUI_EDIT_NONE || (key.sym >= GUI_KEY_F1 && key.sym <= GUI_KEY_F12)
+            || (key.mods & GUI_MOD_SHIFT && (key.sym == GUI_KEY_PAGE_UP || key.sym == GUI_KEY_PAGE_DOWN))))
+    {
+        gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};
+        ime_engine_key(engine, &enter, reply->commit);
+    }
+    else if (
+        ime_engine_composing(engine) && key.sym == GUI_KEY_CHAR && key.utf8[0] >= '0' && key.utf8[0] <= '9'
+        && (row < 0 || row >= IME_PAGE || page + row >= ime_engine_candidates(engine))
+    )
     {
         /* An unassigned digit is ordinary typing. Finish the spelling first. */
         gui_key enter = {.sym = GUI_KEY_ENTER, .pressed = 1};

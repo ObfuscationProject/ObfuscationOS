@@ -36,6 +36,13 @@ int main(void)
     struct ime_stream a = {.peer = 22};
     assert(!answer(&a, 49, 0).taken);
     assert(answer(&a, 57, GUI_MOD_CTRL).chinese);
+    const unsigned commands[] = {110, 111, 60, 63, 65, 68, 104, 109};
+    for (unsigned i = 0; i < sizeof(commands) / sizeof(*commands); ++i)
+    {
+        assert(answer(&a, 49, 0).taken);
+        struct ti_reply pass = answer(&a, commands[i], GUI_MOD_SHIFT);
+        assert(!pass.taken && !strcmp(pass.commit, "n") && !pass.preedit[0]);
+    }
     assert(answer(&a, 49, 0).taken);
     struct ti_reply reply = answer(&a, 23, 0);
     assert(!strcmp(reply.preedit, "ni") && reply.rows == 1 && !strcmp(reply.candidates[0], "你"));
