@@ -149,8 +149,10 @@ reference's frames bit for bit on every profile.
 
 The CJK subset holds the 6763 hanzi of GB 2312 (both levels), so that every
 character the input method can write is drawn. It is 1852052 bytes, 823928
-more than with level 1 alone (3755 hanzi); a program that draws text reads
-the file into its memory.
+more than with level 1 alone (3755 hanzi); each ordinary application reads
+the two font files once. The content, bold title and status faces share
+those bytes until the window closes. The terminal keeps its monospaced
+content face, and controls that need bold text still use the title face.
 
 ## wlterm (apps/gui/terminal)
 

@@ -690,6 +690,8 @@ extern "C"
 
     typedef struct gui_chrome
     {
+        gui_font_data* data;
+        gui_fontset* content;
         gui_fontset* title;  /* bold UI faces, OK_THEME_FONT_TITLE */
         gui_fontset* status; /* UI faces, OK_THEME_FONT_STATUS */
         char name[128];      /* the display name */
@@ -705,6 +707,14 @@ extern "C"
     };
 
     int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name);
+    /* All three sets, including the returned content fonts, belong to the chrome. */
+    gui_fontset* gui_chrome_open_app(
+        gui_chrome* chrome,
+        const char* font_dir,
+        const char* name,
+        enum gui_face face,
+        int size
+    );
     void gui_chrome_close(gui_chrome* chrome);
     /* Title bar and border, drawn last (over the content's edges). */
     void gui_chrome_draw(const gui_chrome* chrome, gui_canvas* canvas, int width, int height, const char* document);

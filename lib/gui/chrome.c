@@ -15,8 +15,13 @@ int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name)
 {
     memset(chrome, 0, sizeof(*chrome));
     snprintf(chrome->name, sizeof(chrome->name), "%s", name ? name : "");
-    chrome->title = gui_open_bold_fonts(font_dir, OK_THEME_FONT_TITLE);
-    chrome->status = gui_open_ui_fonts(font_dir, OK_THEME_FONT_STATUS);
+    chrome->data = gui_font_data_load(font_dir);
+    if (!chrome->data)
+    {
+        return -1;
+    }
+    chrome->title = gui_font_data_open(chrome->data, GUI_FACE_BOLD, OK_THEME_FONT_TITLE);
+    chrome->status = gui_font_data_open(chrome->data, GUI_FACE_UI, OK_THEME_FONT_STATUS);
     if (!chrome->title || !chrome->status)
     {
         gui_chrome_close(chrome);
@@ -25,11 +30,34 @@ int gui_chrome_open(gui_chrome* chrome, const char* font_dir, const char* name)
     return 0;
 }
 
+gui_fontset* gui_chrome_open_app(
+    gui_chrome* chrome,
+    const char* font_dir,
+    const char* name,
+    enum gui_face face,
+    int size
+)
+{
+    if (gui_chrome_open(chrome, font_dir, name))
+    {
+        return NULL;
+    }
+    chrome->content = gui_font_data_open(chrome->data, face, size);
+    if (!chrome->content)
+    {
+        gui_chrome_close(chrome);
+    }
+    return chrome->content;
+}
+
 void gui_chrome_close(gui_chrome* chrome)
 {
+    gui_fontset_close(chrome->content);
     gui_fontset_close(chrome->title);
     gui_fontset_close(chrome->status);
-    chrome->title = chrome->status = NULL;
+    gui_font_data_free(chrome->data);
+    chrome->data = NULL;
+    chrome->content = chrome->title = chrome->status = NULL;
 }
 
 static int close_x(int width)

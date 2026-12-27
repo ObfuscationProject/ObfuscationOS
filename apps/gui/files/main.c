@@ -461,9 +461,9 @@ int main(int argc, char** argv)
     /* Editors started from here are reaped by the kernel. */
     signal(SIGCHLD, SIG_IGN);
     app.font_dir = font_dir;
-    gui_fontset* fonts = gui_open_ui_fonts(font_dir, size);
     const char* name = gui_display_name("files", "Files");
-    if (!fonts || gui_chrome_open(&app.chrome, font_dir, name))
+    gui_fontset* fonts = gui_chrome_open_app(&app.chrome, font_dir, name, GUI_FACE_UI, size);
+    if (!fonts)
     {
         return fail("fonts");
     }
@@ -525,7 +525,6 @@ int main(int argc, char** argv)
     files_free(&app.files);
     free(resolved);
     gui_chrome_close(&app.chrome);
-    gui_fontset_close(fonts);
     gui_report("OK_FILES exit=%d\n", status);
     return status;
 }

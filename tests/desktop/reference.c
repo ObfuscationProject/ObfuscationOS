@@ -211,8 +211,8 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
         free(chunk);
     }
     gui_chrome chrome;
-    gui_fontset* mono = gui_open_mono_fonts(font_dir, size);
-    if (gui_chrome_open(&chrome, font_dir, (const char*)default_title) || !mono)
+    gui_fontset* mono = gui_chrome_open_app(&chrome, font_dir, (const char*)default_title, GUI_FACE_MONO, size);
+    if (!mono)
     {
         fprintf(stderr, "reference: fonts: %s\n", strerror(errno));
         return 2;
@@ -318,7 +318,6 @@ static int run_terminal(const struct line_list* script, const char* font_dir)
     free(default_title);
     vt_free(&term);
     gui_chrome_close(&chrome);
-    gui_fontset_close(mono);
     return failures ? 1 : 0;
 }
 
@@ -557,10 +556,9 @@ static int open_app(
     {
         return 2;
     }
-    *fonts = gui_open_ui_fonts(font_dir, size);
-    int failed = !*fonts || gui_chrome_open(chrome, font_dir, (const char*)title);
+    *fonts = gui_chrome_open_app(chrome, font_dir, (const char*)title, GUI_FACE_UI, size);
     free(title);
-    return failed ? 2 : 0;
+    return *fonts ? 0 : 2;
 }
 
 static int replay_events(
@@ -832,7 +830,6 @@ static int run_editor(const struct line_list* script, const char* font_dir)
     printf("editor io_failed=%d\n", replay.failed);
     editor_free(&ed);
     gui_chrome_close(&chrome);
-    gui_fontset_close(fonts);
     return failures || replay.failed ? 1 : 0;
 }
 
@@ -926,7 +923,6 @@ static int run_files(const struct line_list* script, const char* font_dir)
     printf("files io_failed=%d\n", replay.failed);
     files_free(&app);
     gui_chrome_close(&chrome);
-    gui_fontset_close(fonts);
     return failures || replay.failed ? 1 : 0;
 }
 
@@ -1005,7 +1001,6 @@ static int run_logs(const struct line_list* script, const char* font_dir)
     printf("logs io_failed=%d\n", replay.failed);
     logs_free(&app);
     gui_chrome_close(&chrome);
-    gui_fontset_close(fonts);
     return failures || replay.failed ? 1 : 0;
 }
 
@@ -1100,7 +1095,6 @@ static int run_settings(const struct line_list* script, const char* font_dir)
     printf("settings io_failed=%d\n", replay.failed);
     prefs_free(&app);
     gui_chrome_close(&chrome);
-    gui_fontset_close(fonts);
     return failures || replay.failed ? 1 : 0;
 }
 
@@ -1193,7 +1187,6 @@ static int run_tasks(const struct line_list* script, const char* font_dir)
     printf("tasks io_failed=%d\n", replay.failed);
     tasks_free(&app);
     gui_chrome_close(&chrome);
-    gui_fontset_close(fonts);
     return failures || replay.failed ? 1 : 0;
 }
 

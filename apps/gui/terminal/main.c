@@ -819,9 +819,9 @@ int main(int argc, char** argv)
         return fail("size");
     }
     terminal.default_title = gui_display_name("terminal", "Terminal");
-    terminal.mono = gui_open_mono_fonts(font_dir, size);
+    terminal.mono = gui_chrome_open_app(&terminal.chrome, font_dir, terminal.default_title, GUI_FACE_MONO, size);
     terminal.font_size = size;
-    if (gui_chrome_open(&terminal.chrome, font_dir, terminal.default_title) || !terminal.mono)
+    if (!terminal.mono)
     {
         return fail("fonts");
     }
@@ -887,7 +887,6 @@ int main(int argc, char** argv)
     }
     vt_free(&terminal.term);
     gui_chrome_close(&terminal.chrome);
-    gui_fontset_close(terminal.mono);
     free(terminal.picture.cells);
     free(terminal.drawn_rows);
     free(terminal.row_report);

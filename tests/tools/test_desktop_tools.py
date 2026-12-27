@@ -278,6 +278,9 @@ class ReadTests(unittest.TestCase):
                             "-Wl,--gc-sections", "-Ilib/gui", *sources, "-o", str(binary)], check=True, cwd=ROOT)
             subprocess.run([str(binary)], check=True, timeout=60, cwd=directory)
 
+    def test_chrome_fonts(self):
+        self.run_model("tests/desktop/chrome_fonts.c", "lib/gui/chrome.c")
+
     def test_greeter_memory(self):
         self.run_model("tests/desktop/greeter_memory_tests.c", "-Iapps/gui/greeter", "-Iapps/gui/session",
                        "apps/gui/greeter/greeter.c", "apps/gui/session/client.c", "lib/gui/widget.c",
