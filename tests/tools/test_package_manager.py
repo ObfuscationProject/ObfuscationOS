@@ -445,6 +445,24 @@ class HostedPackages(unittest.TestCase):
             self.run_pkg("recover", PKG_DENY="B1")
             self.assertEqual(self.state(), (None, None, [], []))
 
+    def test_legacy_admin_command(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        generation = self.root / "var/pkg/store/greet/1.0"
+        info = generation / "info"
+        info.write_bytes(info.read_bytes().replace(b"file bin/greet 0755", b"file bin/greet 0700"))
+        (generation / "files/bin/greet").chmod(0o700)
+        self.run_pkg("info", "greet")
+        self.run_pkg("verify", ok=False)
+        result = self.run_pkg("--fault", "journal", "upgrade", repo=self.repo2, ok=False)
+        self.assertEqual(result.returncode, 99)
+        txn = self.root / "var/pkg/txn"
+        txn.write_bytes(txn.read_bytes().replace(b"TXN 2", b"TXN 1"))
+        self.run_pkg("recover", PKG_DENY="B1")
+        self.assertEqual(self.greet(), "1.0")
+        self.run_pkg("upgrade", repo=self.repo2)
+        self.run_pkg("rollback", "greet", ok=False)
+        self.assertEqual(self.greet(), "2.0")
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 

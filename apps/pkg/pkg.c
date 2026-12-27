@@ -1265,7 +1265,7 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
     {
         return error("read %s: %s", path, strerror(errno));
     }
-    int status = okpkg_parse_manifest((char*)text, size, manifest, err, sizeof(err));
+    int status = okpkg_decode_manifest((char*)text, size, manifest, err, sizeof(err));
     free(text);
     if (status)
     {
@@ -1277,6 +1277,12 @@ static int load_installed(const char* name, const char* version, struct okpkg_ma
         return error("%s: identity differs from its location", path);
     }
     return 0;
+}
+
+static int check_activation(const struct okpkg_manifest* manifest)
+{
+    char err[160];
+    return okpkg_check_activation(manifest, err, sizeof(err)) ? error("%s: %s", manifest->name, err) : 0;
 }
 
 static void export_target(char* out, size_t capacity, const char* name, const char* command)
@@ -1724,8 +1730,9 @@ static int publish_previous(const struct transaction* t)
 /* After the commit point: prune exports, drop old versions, end. */
 static int finish_switch(const struct transaction* t)
 {
-    if (load_installed(t->name, t->to, &manifest_old) || verify_generation(&manifest_old) || add_exports(&manifest_old)
-        || publish_previous(t) || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
+    if (load_installed(t->name, t->to, &manifest_old) || (!t->legacy && check_activation(&manifest_old))
+        || verify_generation(&manifest_old) || add_exports(&manifest_old) || publish_previous(t)
+        || prune_exports(t->name, &manifest_old) || collect_garbage(t->name))
     {
         return -1;
     }
@@ -2286,7 +2293,7 @@ static int command_rollback(const char* name)
     {
         return error("%s has no previous version to roll back to", name);
     }
-    if (load_installed(name, prev, &manifest_new) || verify_generation(&manifest_new)
+    if (load_installed(name, prev, &manifest_new) || check_activation(&manifest_new) || verify_generation(&manifest_new)
         || check_export_conflicts(&manifest_new))
     {
         return -1;
@@ -2527,7 +2534,7 @@ static int verify_one(const char* name, void* context)
         return -1;
     }
     size_t checked = 0;
-    int problems = verify_tree(&manifest_old, base, &checked);
+    int problems = check_activation(&manifest_old) || verify_tree(&manifest_old, base, &checked);
     for (size_t i = 0; i < manifest_old.count; ++i)
     {
         if (!manifest_old.entries[i].exported)

@@ -406,7 +406,13 @@ static int executable_export(const struct okpkg_manifest* manifest, const char* 
     return 0;
 }
 
-int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* manifest, char* error, size_t error_size)
+int okpkg_decode_manifest(
+    const char* text,
+    size_t size,
+    struct okpkg_manifest* manifest,
+    char* error,
+    size_t error_size
+)
 {
     static char copy[OKPKG_MANIFEST_MAX + 1];
     memset(manifest, 0, sizeof(*manifest));
@@ -505,7 +511,7 @@ int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* m
             }
             struct okpkg_entry* entry = (struct okpkg_entry*)find_entry(manifest, fields[0]);
             if (!entry || entry->kind == OKPKG_DIR || strncmp(fields[0], "bin/", 4) || strchr(fields[0] + 4, '/')
-                || strlen(fields[0] + 4) > OKPKG_NAME_MAX || entry->exported || !executable_export(manifest, fields[0]))
+                || strlen(fields[0] + 4) > OKPKG_NAME_MAX || entry->exported)
             {
                 return fail(error, error_size, "bad export: %s", fields[0]);
             }
@@ -584,6 +590,28 @@ int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* m
     }
     manifest->payload = offset;
     return 0;
+}
+
+int okpkg_check_activation(const struct okpkg_manifest* manifest, char* error, size_t error_size)
+{
+    for (size_t i = 0; i < manifest->count; ++i)
+    {
+        const struct okpkg_entry* entry = &manifest->entries[i];
+        if (entry->exported && !executable_export(manifest, entry->path))
+        {
+            return fail(error, error_size, "bad export: %s", entry->path);
+        }
+    }
+    return 0;
+}
+
+int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* manifest, char* error, size_t error_size)
+{
+    if (okpkg_decode_manifest(text, size, manifest, error, error_size))
+    {
+        return -1;
+    }
+    return okpkg_check_activation(manifest, error, error_size);
 }
 
 int okpkg_parse_package(

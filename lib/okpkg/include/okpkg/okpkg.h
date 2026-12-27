@@ -107,7 +107,16 @@ int okpkg_check_path(const char* path);
 /* <0, 0, >0 like strcmp; both versions must be valid. */
 int okpkg_version_compare(const char* left, const char* right);
 
-/* The manifest text alone (as stored with an installed package). */
+/* Decode installed OKPKG 1 records without admitting them for activation. */
+int okpkg_decode_manifest(
+    const char* text,
+    size_t size,
+    struct okpkg_manifest* manifest,
+    char* error,
+    size_t error_size
+);
+int okpkg_check_activation(const struct okpkg_manifest* manifest, char* error, size_t error_size);
+/* Decode and check current activation policy. */
 int okpkg_parse_manifest(
     const char* text,
     size_t size,
