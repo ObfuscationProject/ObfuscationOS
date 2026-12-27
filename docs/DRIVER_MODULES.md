@@ -488,6 +488,10 @@ and a successful `e2fsck -fn`. With an injected corrupt TX completion
 or NIC reset timeout use `--expect nic-fault` to require the specific
 unclean failure with abandoned stages and no seal.
 
+For a baseline use `--workload none --expect clean` with any NIC. This
+skips the socket probe and requires no frame evidence. The storage and
+terminal checks still apply.
+
 ## Limits
 
 - Display and input modules are never unloaded at run time: seat0 holds

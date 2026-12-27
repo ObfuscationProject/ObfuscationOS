@@ -120,10 +120,18 @@ class HaltAfterUdpScriptTests(unittest.TestCase):
             self.assertFalse(halt.probe_frame(bad))
         self.assertEqual(self.run_harness('virtio', clean, workload='open-close')['status'], 'pass')
 
+    def test_no_workload_skips_the_probe_but_requires_a_clean_seal(self):
+        clean = halt.CLEAN + b'\n'
+        for nic in ('virtio', 'stalled', 'default', 'none'):
+            with self.subTest(nic=nic):
+                baseline = self.run_harness(nic, halt.SEAL + b'\n' + clean, workload='none')
+                self.assertEqual(baseline['status'], 'pass')
+                self.assertNotIn('socket', baseline)
+                self.assertEqual(self.run_harness(nic, clean, workload='none')['status'], 'fail')
+
     def test_explicit_nic_requires_completed_workload(self):
-        self.assertTrue(halt.probe_ok("none", "none", None))
         for nic in ("virtio", "stalled"):
-            self.assertFalse(halt.probe_ok(nic, "none", None))
+            self.assertFalse(halt.probe_ok(nic, "open-close", None))
             self.assertFalse(halt.probe_ok(nic, "send-close", None))
         for workload, sent in (("send-close", 4), ("open-close", 0)):
             def probe(result):

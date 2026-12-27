@@ -23,6 +23,8 @@ Explicit virtio and stalled workloads must open and close the socket and
 report the requested send length. With virtio, send-close must also deliver
 the HALT datagram to the host. A clean stalled run with a workload must
 report abandoned frames and zero abandoned stages.
+--workload none skips the probe for any NIC. A clean baseline still
+requires a sealed root, clean halt and filesystem checks.
 --settle waits that many seconds between the workload and the halt.
 
 --nic default keeps the QEMU command of scripts/qemu_distro.command_for (the
@@ -79,7 +81,7 @@ CHECKS = re.compile(rb"OK_SMP_KERNEL_CHECKS scope=hardware [^\r\n]*")
 
 def probe_ok(nic: str, workload: str, probe: re.Match | None) -> bool:
     if probe is None:
-        return workload == "none" and nic not in ("virtio", "stalled")
+        return workload == "none"
     if probe[1].decode() != workload:
         return False
     if nic not in ("virtio", "stalled"):
