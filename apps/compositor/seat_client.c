@@ -230,7 +230,8 @@ static int seat_readable(int fd, uint32_t mask, void* data)
 {
     struct comp_server* server = data;
     ssize_t count = recv(fd, seat.input + seat.used, sizeof(seat.input) - seat.used, MSG_DONTWAIT);
-    if (count < 0 && (errno == EAGAIN || errno == EINTR) && !(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
+    if (count < 0 && (errno == EAGAIN || errno == EINTR || errno == EBUSY)
+        && !(mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR)))
     {
         return 0;
     }

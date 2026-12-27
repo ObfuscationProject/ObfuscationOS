@@ -34,6 +34,7 @@ enum
 {
     CONNECTIONS = SB_CLIENTS + 2,
     OUTPUT = 1024,
+    INPUT_PASS = 65536, /* more than the kernel queues for a socket */
     CONTROL_MS = 1000,
     TICK_MS = 50
 };
@@ -382,39 +383,43 @@ static void drop(struct connection* c, uint64_t now)
     }
 }
 
+/* A control peer has one request. After it only the answer matters, even to a
+ * peer that has shut down its side. */
+static int listening(const struct connection* c)
+{
+    return c->fd >= 0 && (c->client || !(c->closing || c->handoff));
+}
+
 static void service_input(struct connection* c, uint64_t now)
 {
-    int more, open;
-    do
+    int open = 1;
+    /* All that was there when the pass began, so all of a dead client, but no
+     * end of it: one that keeps sending must not keep seatd from its deadlines. */
+    for (size_t left = INPUT_PASS; left && open && listening(c);)
     {
         ssize_t count = st_receive(c->fd, c->input + c->used, sizeof(c->input) - c->used);
-        more = count > 0 || (count < 0 && errno == EINTR);
-        open = more || (count < 0 && errno == EAGAIN);
-        if (count > 0)
+        if (count <= 0)
         {
-            c->used += (size_t)count;
+            open = count < 0 && (errno == EINTR || errno == EAGAIN);
+            left = open && errno == EINTR ? left - 1 : 0;
+            continue;
         }
+        left -= left < (size_t)count ? left : (size_t)count;
+        c->used += (size_t)count;
         int length;
         while ((length = sp_line(c->input, c->used)) > 0)
         {
             struct sp_message m;
-            int parsed = sp_parse(c->input, (size_t)length, &m);
+            open = open && !sp_parse(c->input, (size_t)length, &m);
             c->used -= (size_t)length;
             memmove(c->input, c->input + length, c->used);
-            if (parsed < 0)
+            if (open)
             {
-                drop(c, now);
-                return;
+                handle(c, &m, now);
             }
-            handle(c, &m, now);
         }
-        if (length < 0)
-        {
-            drop(c, now);
-            return;
-        }
-        /* A control peer gets one request, so it cannot keep seatd reading. */
-    } while (more && (c->client || !(c->closing || c->handoff)));
+        open = open && !length;
+    }
     if (!open || (c->client && c->closing))
     {
         drop(c, now);
@@ -544,7 +549,9 @@ int main(int argc, char** argv, char** environment)
         for (int i = 0; i < CONNECTIONS; ++i)
         {
             struct connection* c = &connections[i];
-            wait[1 + i] = (struct pollfd){.fd = c->fd, .events = (short)(POLLIN | (c->queued ? POLLOUT : 0))};
+            const int events = (listening(c) ? POLLIN : 0) | (c->queued ? POLLOUT : 0);
+            /* An unread end of file would wake us all the time. */
+            wait[1 + i] = (struct pollfd){.fd = events ? c->fd : -1, .events = (short)events};
         }
         if (poll(wait, 1 + CONNECTIONS, TICK_MS) < 0 && errno != EINTR)
         {
@@ -568,7 +575,7 @@ int main(int argc, char** argv, char** environment)
         /* The poll only ends the wait. What it saw may be old by now. */
         for (int i = 0; i < CONNECTIONS; ++i)
         {
-            if (connections[i].fd >= 0)
+            if (listening(&connections[i]))
             {
                 service_input(&connections[i], now);
             }

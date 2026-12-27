@@ -218,6 +218,10 @@ ssize_t st_receive(int fd, void* bytes, size_t size)
     message.vectors = (uintptr_t)&vector;
     message.vector_count = 1;
     ssize_t count = ok_recvmsg(fd, &message, OK_MSG_DONTWAIT);
+    if (count < 0 && errno == EBUSY)
+    {
+        errno = EINTR; /* The peer sent more meanwhile; nothing was taken. */
+    }
     /* No ancillary data or truncation is part of this protocol. */
     if (count >= 0 && (message.flags || message.control_length || (size_t)count > size))
     {
