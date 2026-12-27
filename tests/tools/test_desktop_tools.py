@@ -288,7 +288,7 @@ class ReadTests(unittest.TestCase):
                        "lib/gui/utf8.c", "lib/gui/preedit.c", "-Wl,--wrap=realloc")
 
     def test_overlapping_writers(self):
-        self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync")
+        self.run_model("tests/desktop/writer_tests.c", "lib/gui/fileio.c", "-Wl,--wrap=fsync", "-Wl,--wrap=write")
 
     def test_whole_file(self):
         self.run_model("tests/desktop/fileio_tests.c", "lib/gui/fileio.c")

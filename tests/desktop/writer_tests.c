@@ -1,6 +1,7 @@
 /* Let another writer complete between the first writer's write and rename. */
 #include "gui.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -10,7 +11,13 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int overlap;
+static int overlap, stalled;
+ssize_t __real_write(int fd, const void* data, size_t size);
+
+ssize_t __wrap_write(int fd, const void* data, size_t size)
+{
+    return stalled ? 0 : __real_write(fd, data, size);
+}
 
 static void expect(const char* path, const char* contents)
 {
@@ -50,6 +57,13 @@ int main(void)
     close(fd);
     overlap = 1;
     assert(!gui_durable_write("note", "first", 5));
+    expect("note", "first");
+    expect(occupied, "busy");
+    stalled = 1;
+    alarm(2);
+    assert(gui_durable_write("note", "stalled", 7) == EIO);
+    alarm(0);
+    stalled = 0;
     expect("note", "first");
     expect(occupied, "busy");
     char full[256];

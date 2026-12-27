@@ -226,6 +226,8 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   writes, syncs and closes the file, then uses `renameat` and syncs the
   same directory. Long names need no room for an appended suffix. A
   failure keeps the document modified and shows the errno.
+  A write of zero bytes with data outstanding fails with `EIO` and
+  leaves the destination intact.
   An interrupted save may leave a temporary file. Later writers skip
   occupied names and fail after 128 attempts. Save writes a snapshot.
   Later edits remain modified. A close during a save waits for success

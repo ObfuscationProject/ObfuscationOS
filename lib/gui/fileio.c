@@ -124,6 +124,10 @@ static int write_all(int fd, const char* data, size_t length)
             }
             return errno;
         }
+        if (!wrote)
+        {
+            return EIO;
+        }
         data += wrote;
         length -= (size_t)wrote;
     }
