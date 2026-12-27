@@ -507,7 +507,9 @@ Its popups use that connection and its poll loop.
   Refusal of a popup slot or first buffer for lack of space selects the
   inline menu. Shell popups and their limits are described
   in [Desktop shell](DESKTOP_SHELL.md#native-windows).
-- The US keymap and repeat code handle direct text entry. Focus loss and
+- The US keymap and repeat code handle direct text entry. A late
+  release cannot stop a newer repeat or click with a different press
+  serial on the same desktop. Focus loss and
   `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate
   the press serial. Leaving the window cancels the pointer press. A matching
   release inside supplies the last drag position even after coalesced

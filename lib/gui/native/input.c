@@ -85,7 +85,7 @@ static void button(gui_window* window, const struct ok_window_event* event)
     }
     uint32_t bit = 1u << (code - OK_INPUT_BTN_LEFT);
     int pressed = event->values[1];
-    if (!pressed && !(window->buttons & bit))
+    if (!pressed && (!(window->buttons & bit) || window->button_serial[code - OK_INPUT_BTN_LEFT] != event->serial))
     {
         return; /* The grab was cancelled. */
     }
@@ -107,6 +107,7 @@ static void button(gui_window* window, const struct ok_window_event* event)
             cancel_buttons(window);
             return;
         }
+        window->button_serial[code - OK_INPUT_BTN_LEFT] = event->serial;
         window->buttons |= bit;
         int again = window->clicks && window->clicks < 3 && code == window->click_button
                     && event->milliseconds - window->click_time <= 400
@@ -155,6 +156,11 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             break;
         case OK_WINDOW_EVENT_KEY:
         {
+            if (!value[1] && window->repeat.held && window->repeat.code == (uint32_t)value[0]
+                && window->repeat_serial != event->serial)
+            {
+                break;
+            }
             if (value[1] && !window->focused)
             {
                 break;

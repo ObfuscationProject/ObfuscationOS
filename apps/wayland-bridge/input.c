@@ -286,20 +286,14 @@ static void button(struct bridge_peer* peer, const struct ok_window_event* event
         release_pointer(peer);
         return;
     }
-    if (code >= sizeof(peer->buttons) * 8 || !seat->pointer_focus)
-    {
-        return;
-    }
-    uint8_t bit = 1u << (code % 8);
-    uint8_t* byte = &peer->buttons[code / 8];
-    if (!!(*byte & bit) == pressed)
+    if (!seat->pointer_focus || !!peer->buttons[code] == pressed)
     {
         return;
     }
     uint32_t serial = wl_display_next_serial(peer->server.display);
     if (pressed)
     {
-        *byte |= bit;
+        peer->buttons[code] = event->serial;
         seat->last_button_serial = serial;
         ++seat->buttons_down;
         peer->press = event->serial;
@@ -308,7 +302,7 @@ static void button(struct bridge_peer* peer, const struct ok_window_event* event
     }
     else
     {
-        *byte &= ~bit;
+        peer->buttons[code] = 0;
         --seat->buttons_down;
     }
     seat->button_grab = seat->buttons_down != 0;
@@ -350,6 +344,15 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
     struct comp_seat* seat = &server->seat;
     const int32_t* v = event->values;
     uint32_t ms = event->milliseconds;
+    if (event->type == OK_WINDOW_EVENT_KEY || event->type == OK_WINDOW_EVENT_BUTTON)
+    {
+        unsigned code = v[0];
+        uint32_t* serials = event->type == OK_WINDOW_EVENT_KEY ? peer->keys : peer->buttons;
+        if (code >= 768 || !event->serial || (!v[1] && serials[code] != event->serial))
+        {
+            return;
+        }
+    }
     if ((event->type == OK_WINDOW_EVENT_BUTTON || event->type == OK_WINDOW_EVENT_WHEEL
          || (event->type == OK_WINDOW_EVENT_KEY && !modifier_key(v[0]) && peer->keyboard_root == root))
         && modifiers(seat, event->modifiers))
@@ -359,6 +362,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
     switch (event->type)
     {
         case OK_WINDOW_EVENT_SYNC_LOST:
+            memset(peer->keys, 0, sizeof(peer->keys));
             release_pointer(peer);
             peer->press = 0;
             comp_seat_focus_keyboard(server, NULL);
@@ -367,6 +371,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             comp_seat_focus_keyboard(server, root && peer->grab ? peer->grab : root);
             break;
         case OK_WINDOW_EVENT_FOCUS:
+            memset(peer->keys, 0, sizeof(peer->keys));
             modifiers(seat, event->modifiers);
             peer->keyboard_root = v[0] ? root : NULL;
             comp_seat_focus_keyboard(server, v[0] ? (peer->grab ? peer->grab : root) : NULL);
@@ -375,6 +380,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             if (root && peer->keyboard_root == root && seat->keyboard_focus
                 && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
+                peer->keys[v[0]] = v[1] ? event->serial : 0;
                 comp_seat_virtual_key(server, ms, v[0], v[1]);
                 if (v[1])
                 {
@@ -406,9 +412,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             if (!v[1] && (event->flags & OK_WINDOW_RELEASE_CANCELLED))
             {
                 /* A leave ends the client's grab without a click. */
-                unsigned code = v[0];
-                if (peer->pointer_root == root && code < sizeof(peer->buttons) * 8
-                    && (peer->buttons[code / 8] & (1u << (code % 8))))
+                if (peer->pointer_root == root)
                 {
                     if (peer->button)
                     {
@@ -416,12 +420,6 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
                     }
                     release_pointer(peer);
                 }
-                break;
-            }
-            if (!v[1]
-                && ((unsigned)v[0] >= sizeof(peer->buttons) * 8
-                    || !(peer->buttons[(unsigned)v[0] / 8] & (1u << (v[0] % 8)))))
-            {
                 break;
             }
             point(peer, root, v[2], v[3], ms);

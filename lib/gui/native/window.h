@@ -42,7 +42,7 @@ struct gui_window
     uint32_t digest;
 
     int focused;
-    uint32_t press, mods;
+    uint32_t press, mods, button_serial[8];
     gui_repeat repeat;
     uint32_t repeat_serial;
     struct gui_text_input* input;

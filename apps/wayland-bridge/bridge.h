@@ -56,7 +56,7 @@ struct bridge_peer
     uint32_t cursor_frame;
     int cursor_started;
     int button;
-    uint8_t buttons[96];
+    uint32_t buttons[768], keys[768];
 };
 
 struct bridge_window

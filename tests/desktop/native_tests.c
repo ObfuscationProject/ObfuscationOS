@@ -457,6 +457,7 @@ static int compose(struct pollfd* fds, nfds_t count, int timeout)
         case 0:
             send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
             key_event(49, 1, 1, 0);
+            key_event(49, 0, 99, 0);
             break;
         case 1:
             CHECK(!model.edits && count == 1 && timeout == 400);
