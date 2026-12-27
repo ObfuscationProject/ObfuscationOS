@@ -101,7 +101,10 @@ int __real_statvfs(const char* path, struct statvfs* info);
 int __wrap_statvfs(const char* path, struct statvfs* info)
 {
     int result = __real_statvfs(path, info);
-    if (!result && getenv("PKG_BLOCKS"))
+    const char* obsolete = getenv("PKG_OBSOLETE");
+    const char* selected = getenv("PKG_SELECTED");
+    if (!result
+        && (getenv("PKG_BLOCKS") || (obsolete && selected && !access(obsolete, F_OK) && !access(selected, F_OK))))
     {
         info->f_bavail = 0;
     }

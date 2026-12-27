@@ -168,7 +168,9 @@ the indexed size and SHA-256 and pass through the same package parser and
 transaction as offline installs. Matching seed files and cached archives
 work offline, even after removal. Before switching snapshots, update
 copies cached payloads matching the new rows by name, size and SHA-256.
-It needs space for both copies until publication. A copy error leaves the
+It needs space for both copies until publication. A direct HTTP install
+or upgrade reclaims the old cache after durable selection and before
+checking extraction space. A copy error leaves the
 old snapshot selected. A local serial advance also carries matching
 archives before the serial rename. Its cache may contain only payloads.
 Use explicit local media until a matching HTTP update publishes the

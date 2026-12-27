@@ -517,6 +517,20 @@ class HostedPackages(unittest.TestCase):
         self.run_pkg("install", "greet=2.0")
         self.assertEqual(self.greet(), "2.0")
 
+    def test_reclaim_before_extract(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        for repo in (self.repo1, self.repo2):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            if repo == self.repo1:
+                self.run_pkg("install", "greet", repo=URL, HTTP_PEER=str(peer))
+        cache = self.root / "var/pkg/cache"
+        self.run_pkg("upgrade", repo=URL, HTTP_PEER=str(peer),
+                     PKG_OBSOLETE=str(cache / "1"), PKG_SELECTED=str(cache / "2"))
+        self.assertEqual(self.greet(), "2.0")
+        self.assertFalse((cache / "1").exists())
+
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
 

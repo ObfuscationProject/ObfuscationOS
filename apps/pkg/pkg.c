@@ -856,7 +856,7 @@ static int publish_cache(void)
         return -1;
     }
     fault("snapshot");
-    return store_serial(index_loaded.serial);
+    return store_serial(index_loaded.serial) || clean_cache();
 }
 
 static int compare_accepted(uint32_t serial)
