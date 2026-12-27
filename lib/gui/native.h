@@ -164,7 +164,7 @@ static inline enum gui_native_action gui_native_event(struct gui_native* client,
             {
                 break;
             }
-            if (event->values[1])
+            if (event->values[1] == 1)
             {
                 client->left_serial = event->serial;
                 client->left_down = 1;
@@ -173,6 +173,12 @@ static inline enum gui_native_action gui_native_event(struct gui_native* client,
             if (client->left_down && event->serial == client->left_serial)
             {
                 client->left_down = 0;
+                /* A coalesced pointer leave can follow the queued release. */
+                if (event->values[1] || (uint32_t)event->values[2] >= (uint32_t)client->width
+                    || (uint32_t)event->values[3] >= (uint32_t)client->height)
+                {
+                    return GUI_NATIVE_CANCEL;
+                }
                 return GUI_NATIVE_RELEASE;
             }
             break;

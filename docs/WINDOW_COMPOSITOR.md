@@ -160,7 +160,12 @@ unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
 
 The kernel routes input and handles device loss. The client cancels a held
 left button on `SYNC_LOST` across the connection, loss of focus or pointer
-leave. Only a release matching the press serial changes the probe's mark.
+leave. Only an in-bounds button-up with the press serial activates the mark,
+even when the leave is still queued. The window service must order loss
+before release or distinguish a cancelled button from an ordinary up.
+A zero-state synthetic release with the original serial and coordinates
+is indistinguishable on the existing UAPI. The probe requests a minimum
+51×35 content area so the animated mark fits inside its border.
 An unmatched release or cancellation schedules no drawing.
 
 ## Drawing
