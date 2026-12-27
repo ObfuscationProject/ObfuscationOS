@@ -65,7 +65,10 @@ interval-ms 250                # rescan interval, 100..10000
 The file is optional; when present it must be a root-owned regular file not
 writable by group or others, and any malformed line refuses the whole file
 (devd then exits and PID1 reports the failure). `node` rules are applied with
-chown/chmod whenever the node appears or changes, and the result is recorded:
+chown/chmod on every scan that finds a mismatch, even if the previous
+attempt left the node unchanged. Readiness waits until the rules for present
+seat, display and input event nodes are verified. Absent devices and refusals
+on unrelated nodes do not hold up startup. Policy attempts are recorded as
 `OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
 The kernel lets root change the seat's nodes (`/dev/seat0`, `/dev/display*`,
 `/dev/input/event*`), which it creates `root:root` 0600; other device nodes
@@ -77,7 +80,9 @@ loader (`OK_SYS_LOAD_MODULE`) and record `OK_DEVD module name=X load=pass|fail e
 
 - Hosted (`tests/tools/test_devd_inventory.py`): sorting (numeric CPUs),
   differences (add, remove, change including inode), the published text,
-  capacity, cpulist parsing and every configuration refusal.
+  capacity, cpulist parsing and every configuration refusal. With an exported
+  SDK, a simulated keyboard exercises failed ownership changes, replacement
+  during verification, readiness and retries after startup.
 - QEMU (`scripts/test_session_devices.py`): devd under PID1 with the policy
   above; cold inventory with the seat nodes, the applied seat0 policy, a PTY
   pair reported added then removed, and on x86_64, aarch64 and rv64 with two

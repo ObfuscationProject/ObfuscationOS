@@ -10,8 +10,8 @@
  * allocated, a seat device attached) is seen by the next scan.
  *
  * /etc/devd.conf (apps/devd/inventory.h) adds policy: `node` rules give the
- * owner and mode a /dev node should have, applied with chown/chmod whenever
- * the node appears or changes. `load` asks the kernel for a driver module
+ * owner and mode a /dev node should have, checked on every scan and applied
+ * with chown/chmod until verified. `load` asks the kernel for a driver module
  * from /lib/modules at startup and records its answer.
  *
  * Records:
@@ -367,12 +367,11 @@ static void mode_text(struct text_line* t, uint32_t mode, uint32_t uid, uint32_t
     text_u64(t, gid);
 }
 
-/* Apply the node rule for one entry that appeared or changed. */
-static void apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
+static int apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
 {
     if (e->kind != DD_NODE)
     {
-        return;
+        return 0;
     }
     for (unsigned i = 0; i < config.rules; ++i)
     {
@@ -383,7 +382,7 @@ static void apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
         }
         if (rule->mode == e->mode && rule->uid == e->uid && rule->gid == e->gid)
         {
-            return;
+            return 0;
         }
         int result = 0, error = 0;
         if ((rule->uid != e->uid || rule->gid != e->gid) && chown(e->name, rule->uid, rule->gid) < 0)
@@ -395,6 +394,19 @@ static void apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
         {
             result = -1;
             error = errno;
+        }
+        struct stat after;
+        if (!result && lstat(e->name, &after) < 0)
+        {
+            result = -1;
+            error = errno;
+        }
+        if (!result
+            && (after.st_ino != e->inode || after.st_uid != rule->uid || after.st_gid != rule->gid
+                || (after.st_mode & 07777) != rule->mode))
+        {
+            result = -1;
+            error = EIO;
         }
         struct text_line t;
         text_reset(&t);
@@ -408,38 +420,48 @@ static void apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
         text_kv(&t, "errno", (uint64_t)error);
         text_add(&t, "\n");
         text_emit(STDOUT_FILENO, &t);
-        struct stat after;
-        if (!result && !lstat(e->name, &after) && after.st_uid == rule->uid && after.st_gid == rule->gid
-            && (after.st_mode & 07777) == rule->mode)
+        if (!result)
         {
             dd_policy_applied(snapshot, rule, after.st_ino);
         }
-        return;
+        return result;
     }
+    return 0;
+}
+
+/* A refused change may leave no inventory difference to trigger a retry. */
+static int apply_rules(struct dd_snapshot* snapshot)
+{
+    int ready = 1;
+    for (unsigned i = 0; i < snapshot->count; ++i)
+    {
+        const struct dd_entry* e = &snapshot->entries[i];
+        if (apply_policy(snapshot, e) < 0
+            && (!strcmp(e->name, "/dev/seat0") || !strncmp(e->name, "/dev/display", 12)
+                || !strncmp(e->name, "/dev/input/event", 16)))
+        {
+            ready = 0;
+        }
+    }
+    return ready;
 }
 
 static void report(void* context, enum dd_change change, const struct dd_entry* e)
 {
-    if (generation > 1)
+    (void)context;
+    struct text_line t;
+    text_reset(&t);
+    text_add(&t, "OK_DEVD event=");
+    text_add(&t, change == DD_ADDED ? "added" : change == DD_REMOVED ? "removed" : "changed");
+    text_ks(&t, "kind", kind_name(e->kind));
+    text_ks(&t, "name", e->name);
+    text_kv(&t, "generation", generation + 1);
+    if (e->kind == DD_CPU)
     {
-        struct text_line t;
-        text_reset(&t);
-        text_add(&t, "OK_DEVD event=");
-        text_add(&t, change == DD_ADDED ? "added" : change == DD_REMOVED ? "removed" : "changed");
-        text_ks(&t, "kind", kind_name(e->kind));
-        text_ks(&t, "name", e->name);
-        text_kv(&t, "generation", generation);
-        if (e->kind == DD_CPU)
-        {
-            text_add(&t, e->type == '1' ? " online=1" : " online=0");
-        }
-        text_add(&t, "\n");
-        text_emit(STDOUT_FILENO, &t);
+        text_add(&t, e->type == '1' ? " online=1" : " online=0");
     }
-    if (change != DD_REMOVED)
-    {
-        apply_policy(context, e);
-    }
+    text_add(&t, "\n");
+    text_emit(STDOUT_FILENO, &t);
 }
 
 static int load_config(void)
@@ -553,10 +575,12 @@ int main(int argc, char** argv, char** environment)
             perror("devd: scan");
             return 1;
         }
-        if (!ready || dd_diff(&current, &next, 0, 0))
+        int changed = ready && dd_diff(&current, &next, report, 0);
+        int verified = apply_rules(&next);
+        /* A successful retry can itself be the only change. */
+        if (ready ? changed || dd_diff(&current, &next, report, 0) : verified)
         {
             ++generation;
-            dd_diff(&current, &next, report, &next);
             if (publish(&next) < 0)
             {
                 perror("devd: publish");
@@ -564,7 +588,7 @@ int main(int argc, char** argv, char** environment)
             }
             current = next;
         }
-        if (!ready)
+        if (!ready && verified)
         {
             ready = 1;
             if (ready_fd >= 0)

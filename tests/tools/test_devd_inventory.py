@@ -9,6 +9,22 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class DevdInventoryTests(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get('OK_TEST_KERNEL_SDK'), 'requires OK_TEST_KERNEL_SDK')
+    def test_policy_retry_and_readiness(self):
+        with tempfile.TemporaryDirectory(prefix='ok-devd-policy-') as temporary:
+            base = Path(temporary)
+            (base / 'dev/input').mkdir(parents=True)
+            (base / 'dev/input/event0').touch()
+            binary = base / 'devd'
+            subprocess.run(['cc', '-std=c11', '-Wall', '-Wextra', '-Werror', '-fsanitize=address,undefined',
+                            '-idirafter', ROOT / 'sdk/include', '-idirafter', ROOT / 'lib/okcrt/include',
+                            '-idirafter', Path(os.environ['OK_TEST_KERNEL_SDK']) / 'include',
+                            ROOT / 'tests/devd_policy_tests.c', ROOT / 'apps/devd/inventory.c', '-o', binary],
+                           check=True)
+            result = subprocess.run([binary], cwd=base, capture_output=True, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('mode=0600 uid=71 gid=71', (base / 'published').read_text())
+
     def test_inventory_cpulist_and_configuration(self):
         with tempfile.TemporaryDirectory(prefix='ok-devd-') as temporary:
             binary = Path(temporary) / 'devd-inventory'
