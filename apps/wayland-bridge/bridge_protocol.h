@@ -29,10 +29,15 @@ struct bridge_role
         uint32_t wayland, native;
     } sent[64];
 
+    int min_width, min_height, max_width, max_height;
     unsigned count;
+    int requested_maximum;
+    uint32_t grab_serial;
     int dismissed;
 };
 
+void bridge_grab(struct comp_xdg_surface* xdg, struct wl_resource* seat, uint32_t serial);
+void bridge_popup_open(struct comp_surface* surface);
 void bridge_configure(struct comp_xdg_surface* xdg);
 int bridge_ack(struct comp_xdg_surface* xdg, uint32_t serial);
 int bridge_positioner_valid(struct comp_xdg_surface* parent, struct comp_positioner* p);
@@ -42,7 +47,7 @@ void bridge_commit(struct comp_surface* surface);
 void bridge_forget(struct comp_surface* surface);
 void bridge_damage(struct comp_surface* surface, int x, int y, int width, int height);
 int bridge_allow_copy(struct comp_surface* surface, struct wl_shm_buffer* shm);
-int bridge_charge_image(struct comp_surface* surface, pixman_image_t* image);
+pixman_image_t* bridge_image(struct comp_surface* surface, pixman_format_code_t code, int width, int height);
 int bridge_clip_damage(struct comp_surface* surface, int* x, int* y, int* width, int* height);
 int bridge_budget(struct comp_surface* surface, pixman_region32_t* damage);
 void bridge_merge_cache(struct comp_surface* surface);

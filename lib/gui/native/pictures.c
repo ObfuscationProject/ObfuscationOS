@@ -57,6 +57,11 @@ static int allocate(gui_window* window, struct picture* picture)
     return 0;
 }
 
+int native_reserve(gui_window* window)
+{
+    return allocate(window, &window->pictures[0]);
+}
+
 static void paint(void* user, gui_canvas* canvas)
 {
     gui_window* window = user;
@@ -83,10 +88,6 @@ int native_draw(gui_window* window)
 {
     struct gui_native* client = &window->client;
     int slot = gui_native_slot(client);
-    if (slot < 0 || gui_native_timeout(client, gui_now_ms()) > 0)
-    {
-        return 0;
-    }
     /* Release all idle old sizes before charging a replacement. */
     for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
     {
@@ -97,10 +98,14 @@ int native_draw(gui_window* window)
             return -1;
         }
         /* A release can make another allocation unnecessary during backoff. */
-        if (!window->pictures[slot].number && old->number && !client->busy[i])
+        if (slot >= 0 && !window->pictures[slot].number && old->number && !client->busy[i])
         {
             slot = (int)i;
         }
+    }
+    if (slot < 0 || gui_native_timeout(client, gui_now_ms()) > 0)
+    {
+        return 0;
     }
     struct picture* picture = &window->pictures[slot];
     if (!picture->number && allocate(window, picture) < 0)
@@ -127,6 +132,10 @@ int native_draw(gui_window* window)
     }
     window->digest = gui_frame_digest(&picture->canvas, window->secret && window->secret(window->user));
     int result = gui_native_present(client, window->fd, slot, picture->number, gui_now_ms());
+    if (result < 0 && errno == EINVAL && window->parent)
+    {
+        window->stale = 1;
+    }
     gui_window_damage(window, &window->next);
     window->next.count = 0;
     return result;

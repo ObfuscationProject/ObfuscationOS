@@ -15,6 +15,9 @@
  */
 #define _GNU_SOURCE
 #include "compositor.h"
+#ifdef OK_WAYLAND_BRIDGE
+#include <ok/uapi/window.h>
+#endif
 #include "xdg-decoration-unstable-v1-server-protocol.h"
 #include "xdg-shell-server-protocol.h"
 
@@ -256,8 +259,13 @@ static void toplevel_set_max_size(struct wl_client* client, struct wl_resource* 
     {
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    xdg->native.max_width = width;
+    xdg->native.max_height = height;
+#else
     xdg->max_width = width;
     xdg->max_height = height;
+#endif
 }
 
 static void toplevel_set_min_size(struct wl_client* client, struct wl_resource* resource, int32_t width, int32_t height)
@@ -268,8 +276,13 @@ static void toplevel_set_min_size(struct wl_client* client, struct wl_resource* 
     {
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    xdg->native.min_width = width;
+    xdg->native.min_height = height;
+#else
     xdg->min_width = width;
     xdg->min_height = height;
+#endif
 }
 
 void comp_xdg_clamp(const struct comp_xdg_surface* xdg, int32_t* width, int32_t* height)
@@ -393,11 +406,12 @@ void comp_xdg_request_size(struct comp_surface* surface, int32_t width, int32_t 
 {
     struct comp_xdg_surface* xdg = surface->xdg;
 #ifdef OK_WAYLAND_BRIDGE
-    if (xdg && xdg->popup && xdg->configured_once)
+    if (xdg && xdg->popup && !xdg->configured_once)
     {
         xdg->positioner.width = width;
         xdg->positioner.height = height;
         send_configure(xdg);
+        xdg->first_configure = xdg->last_configure;
         return;
     }
 #endif
@@ -608,7 +622,15 @@ static void popup_grab(
     uint32_t serial
 )
 {
+#ifdef OK_WAYLAND_BRIDGE
+    struct comp_xdg_surface* xdg = wl_resource_get_user_data(resource);
+    if (xdg && xdg->surface)
+    {
+        bridge_grab(xdg, seat, serial);
+    }
+#else
     (void)client, (void)resource, (void)seat, (void)serial;
+#endif
 }
 
 static const struct xdg_popup_interface popup_implementation = {
@@ -915,6 +937,20 @@ int comp_xdg_commit(struct comp_surface* surface, int buffer_attached)
     {
         return 0;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (xdg->native.dismissed)
+    {
+        return 0;
+    }
+    if (xdg->popup && !xdg->configured_once)
+    {
+        if (!xdg->native.window)
+        {
+            bridge_popup_open(surface);
+        }
+        return 0;
+    }
+#endif
     if (!xdg->configured_once)
     {
         /* The initial commit: answer with the first configure. */
@@ -946,6 +982,10 @@ int comp_xdg_commit(struct comp_surface* surface, int buffer_attached)
         /* xdg-shell starts over: an initial commit, a configure, then a buffer. */
         xdg->acked = xdg->configured_once = 0;
         comp_surface_unmap(surface);
+#ifdef OK_WAYLAND_BRIDGE
+        xdg->title[0] = xdg->app_id[0] = 0;
+        xdg->min_width = xdg->min_height = xdg->max_width = xdg->max_height = 0;
+#endif
         xdg->minimized = xdg->maximized = 0;
         xdg->configure_width = xdg->configure_height = 0;
         xdg->restore[2] = 0;
@@ -1085,10 +1125,16 @@ static void decoration_set_mode(struct wl_client* client, struct wl_resource* re
         wl_resource_post_error(resource, ZXDG_TOPLEVEL_DECORATION_V1_ERROR_INVALID_MODE, "unknown decoration mode");
         return;
     }
-#ifdef OK_WAYLAND_BRIDGE
-    int ssd = 1; /* Native toplevels always have frames. */
+#if defined(OK_WAYLAND_BRIDGE) && !defined(OK_WINDOW_CREATE_UNDECORATED)
+    int ssd = 1;
 #else
     int ssd = mode != ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE;
+#endif
+#ifdef OK_WAYLAND_BRIDGE
+    if (xdg->native.window)
+    {
+        ssd = xdg->ssd; /* Decoration belongs to the native mapping. */
+    }
 #endif
     if (xdg->surface && xdg->surface->mapped && ssd != xdg->ssd)
     {

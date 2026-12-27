@@ -91,6 +91,8 @@ struct comp_surface
     struct wl_resource* pending_buffer;
     struct wl_listener pending_buffer_destroy;
     int pending_attached;
+    pixman_region32_t input, pending_input, cached_input;
+    int input_pending, input_cached;
     pixman_region32_t pending_damage;
     struct wl_list pending_frames;
     /* A synchronized subsurface's commit is cached until its parent commits. */
@@ -115,7 +117,12 @@ struct comp_surface
     struct comp_subsurface* sub;  /* this surface as a subsurface */
     struct wl_list children;      /* comp_subsurface.link, bottom to top */
 #ifdef OK_WAYLAND_BRIDGE
-    struct wl_list pending_order, parent_plane;
+    struct wl_list pending_order, parent_plane, commits;
+    struct wl_list hit_link;
+    int hit_x, hit_y, hit_width, hit_height;
+    pixman_region32_t hit_input;
+    uint64_t generation;
+    unsigned queued;
     int order_pending;
 #endif
     struct wl_list stack_link; /* session->stack or session->layers[] while mapped, bottom to top */
@@ -351,6 +358,9 @@ struct comp_server
      * bytes per row) behind `frame`. */
     uint32_t width, height, pitch, refresh_mhz;
     char output_name[32];
+#ifdef OK_WAYLAND_BRIDGE
+    struct wl_list outputs;
+#endif
     const char* requested_display; /* --display NAME, or NULL: the first display */
     uint64_t lease_generation;
     uint32_t* frame_pixels;
@@ -476,6 +486,9 @@ void comp_seat_client_fini(struct comp_server* server);
 void comp_seat_client_revoked(struct comp_server* server);
 
 /* output.c */
+#ifdef OK_WAYLAND_BRIDGE
+void comp_output_resize(struct comp_server* server, unsigned width, unsigned height);
+#endif
 int comp_output_init(struct comp_server* server); /* wl_output and the present watchdog */
 
 /* launch.c: the `-- CLIENT` mode */

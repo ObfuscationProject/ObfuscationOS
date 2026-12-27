@@ -9,13 +9,75 @@
 struct comp_surface* comp_surface_at(struct comp_server* server, int x, int y, int* sx, int* sy)
 {
     struct comp_surface* root = peer_of(server)->pointer_root;
-    struct comp_surface* hit = root ? comp_tree_at(root, x, y) : NULL;
-    if (hit)
+    if (!root || !root->xdg || !root->xdg->native.window)
     {
-        *sx = x - hit->x;
-        *sy = y - hit->y;
+        return NULL;
     }
-    return hit;
+    struct bridge_window* window = root->xdg->native.window;
+    int px = x - window->accepted_x, py = y - window->accepted_y;
+    if (px < 0 || py < 0 || px >= window->picture.native.displayed_width
+        || py >= window->picture.native.displayed_height)
+    {
+        return NULL;
+    }
+    struct comp_surface* hit;
+    wl_list_for_each_reverse(hit, &window->hits, hit_link)
+    {
+        *sx = x - hit->hit_x;
+        *sy = y - hit->hit_y;
+        if (*sx >= 0 && *sy >= 0 && *sx < hit->hit_width && *sy < hit->hit_height
+            && pixman_region32_contains_point(&hit->hit_input, *sx, *sy, NULL))
+        {
+            return hit;
+        }
+    }
+    return NULL;
+}
+
+static void capture(struct bridge_window* window, struct comp_surface* surface)
+{
+    struct comp_subsurface* sub;
+    wl_list_for_each(sub, &surface->children, link) if (!sub->above && sub->surface->mapped)
+        capture(window, sub->surface);
+    surface->hit_x = surface->x;
+    surface->hit_y = surface->y;
+    surface->hit_width = surface->width;
+    surface->hit_height = surface->height;
+    if (!pixman_region32_copy(&surface->hit_input, &surface->input))
+    {
+        wl_resource_post_no_memory(surface->resource);
+    }
+    wl_list_insert(window->hits.prev, &surface->hit_link);
+    wl_list_for_each(sub, &surface->children, link) if (sub->above && sub->surface->mapped)
+        capture(window, sub->surface);
+}
+
+void bridge_accepted(struct bridge_window* window, uint32_t now)
+{
+    struct comp_surface* root = window->root;
+    struct bridge_peer* peer = peer_of(root->server);
+    while (!wl_list_empty(&window->hits))
+    {
+        struct wl_list* link = window->hits.next;
+        wl_list_remove(link);
+        wl_list_init(link);
+    }
+    capture(window, root);
+    int dx = window->picture.x - window->accepted_x, dy = window->picture.y - window->accepted_y;
+    window->accepted_x = window->picture.x;
+    window->accepted_y = window->picture.y;
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+    if ((dx || dy) && peer->keyboard_root == root && peer->field.id)
+    {
+        comp_input_method_update(&peer->session, comp_text_input_active(&peer->session), 0);
+    }
+#endif
+    if (peer->pointer_root == root)
+    {
+        peer->server.seat.pointer_x += wl_fixed_from_int(dx);
+        peer->server.seat.pointer_y += wl_fixed_from_int(dy);
+        comp_seat_pointer_update(&peer->server, now);
+    }
 }
 
 void comp_cursor_changed(struct comp_server* server)
@@ -48,6 +110,8 @@ static void release_pointer(struct bridge_peer* peer)
 
 void bridge_forget(struct comp_surface* surface)
 {
+    wl_list_remove(&surface->hit_link);
+    wl_list_init(&surface->hit_link);
     struct bridge_peer* peer = peer_of(surface->server);
     struct comp_seat* seat = &peer->server.seat;
     if (peer->pointer_root == surface || seat->pointer_focus == surface)
@@ -155,10 +219,10 @@ static void point(struct bridge_peer* peer, struct comp_surface* root, int x, in
         }
         peer->pointer_root = root;
     }
-    struct picture* picture = &root->xdg->native.window->picture;
+    struct bridge_window* window = root->xdg->native.window;
     struct comp_seat* seat = &peer->server.seat;
-    seat->pointer_x = wl_fixed_from_int(x + picture->x);
-    seat->pointer_y = wl_fixed_from_int(y + picture->y);
+    seat->pointer_x = wl_fixed_from_int(x + window->accepted_x);
+    seat->pointer_y = wl_fixed_from_int(y + window->accepted_y);
     comp_seat_pointer_update(&peer->server, ms);
 }
 
@@ -214,12 +278,38 @@ static wl_fixed_t wheel(int64_t steps)
     return wl_fixed_from_int((int)(steps > 800000 ? 800000 : steps < -800000 ? -800000 : steps) * 10);
 }
 
+static int modifier_key(int code)
+{
+    switch (code)
+    {
+        case 29:
+        case 97:
+        case 42:
+        case 54:
+        case 56:
+        case 100:
+        case 125:
+        case 126:
+        case 58:
+        case 69:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const struct ok_window_event* event)
 {
     struct comp_server* server = &peer->server;
     struct comp_seat* seat = &server->seat;
     const int32_t* v = event->values;
     uint32_t ms = event->milliseconds;
+    if ((event->type == OK_WINDOW_EVENT_BUTTON || event->type == OK_WINDOW_EVENT_WHEEL
+         || (event->type == OK_WINDOW_EVENT_KEY && !modifier_key(v[0]) && peer->keyboard_root == root))
+        && modifiers(seat, event->modifiers))
+    {
+        comp_seat_sync_modifiers(server);
+    }
     switch (event->type)
     {
         case OK_WINDOW_EVENT_SYNC_LOST:
@@ -227,14 +317,17 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             peer->press = 0;
             comp_seat_focus_keyboard(server, NULL);
             modifiers(seat, event->modifiers);
-            comp_seat_focus_keyboard(server, root);
+            peer->keyboard_root = root;
+            comp_seat_focus_keyboard(server, root && peer->grab ? peer->grab : root);
             break;
         case OK_WINDOW_EVENT_FOCUS:
             modifiers(seat, event->modifiers);
-            comp_seat_focus_keyboard(server, v[0] ? root : NULL);
+            peer->keyboard_root = v[0] ? root : NULL;
+            comp_seat_focus_keyboard(server, v[0] ? (peer->grab ? peer->grab : root) : NULL);
             break;
         case OK_WINDOW_EVENT_KEY:
-            if (root && seat->keyboard_focus == root && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
+            if (root && peer->keyboard_root == root && seat->keyboard_focus
+                && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
                 if (!wl_list_empty(&seat->keyboards))
                 {
@@ -253,7 +346,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             }
             break;
         case OK_WINDOW_EVENT_POINTER:
-            if (v[2])
+            if (v[2] || (peer->pointer_root == root && seat->button_grab))
             {
                 point(peer, root, v[0], v[1], ms);
             }
@@ -267,7 +360,8 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             {
                 break;
             }
-            if (gui_native_cancelled_release(&root->xdg->native.window->picture.native, event))
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+            if (!v[1] && (event->flags & OK_WINDOW_RELEASE_CANCELLED))
             {
                 /* A leave ends the client's grab without a click. */
                 unsigned code = v[0];
@@ -282,8 +376,23 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
                 }
                 break;
             }
+#endif
+            if (!v[1]
+                && ((unsigned)v[0] >= sizeof(peer->buttons) * 8
+                    || !(peer->buttons[(unsigned)v[0] / 8] & (1u << (v[0] % 8)))))
+            {
+                break;
+            }
             point(peer, root, v[2], v[3], ms);
             button(peer, event);
+            if (!seat->button_grab && gui_native_cancelled_release(&root->xdg->native.window->picture.native, event))
+            {
+                if (peer->button)
+                {
+                    peer->press = 0;
+                }
+                release_pointer(peer);
+            }
             break;
         case OK_WINDOW_EVENT_WHEEL:
             point(peer, root, v[2], v[3], ms);
@@ -297,9 +406,4 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             }
             break;
     }
-}
-
-/* Window v1 has no input-method role. The keyboard stays with the application. */
-void comp_input_method_update(struct comp_session* session, struct comp_text_input* input, int restarted)
-{
 }

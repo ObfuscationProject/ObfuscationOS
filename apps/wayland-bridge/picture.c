@@ -111,6 +111,22 @@ void picture_finish(struct picture* picture)
     }
 }
 
+int picture_reclaim(struct picture* picture, int fd)
+{
+    int freed = 0;
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        if (!picture->native.busy[i] && picture->slots[i].image
+            && !ioctl(fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)picture->slots[i].record.buffer))
+        {
+            unmap_slot(picture, i);
+            picture->native.age[i] = (gui_buffer_age){0};
+            ++freed;
+        }
+    }
+    return freed;
+}
+
 static int prepare_slot(struct picture* picture, int slot, int fd)
 {
     struct gui_native* native = &picture->native;
@@ -141,6 +157,9 @@ static int prepare_slot(struct picture* picture, int slot, int fd)
     void* pixels = mmap(NULL, (size_t)record->length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, (off_t)record->offset);
     if (pixels == MAP_FAILED)
     {
+        int error = errno;
+        ioctl(fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)record->buffer);
+        errno = error;
         return -1;
     }
     picture->slots[slot].image =
@@ -148,6 +167,8 @@ static int prepare_slot(struct picture* picture, int slot, int fd)
     if (!picture->slots[slot].image)
     {
         munmap(pixels, (size_t)record->length);
+        ioctl(fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)record->buffer);
+        errno = ENOMEM;
         return -1;
     }
     return 0;

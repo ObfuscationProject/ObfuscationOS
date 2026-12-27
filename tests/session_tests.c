@@ -172,6 +172,10 @@ static void graphical(void)
         g && g->id == 1 && g->sid == 50 && g->phase == SS_RUNNING && ss_find_graphical(&t) == g
         && !strcmp(g->name, "ada")
     );
+    assert(ss_can_end(g, 1000, 50, 0) && ss_can_end(g, 0, 101, 0));
+    assert(!ss_can_end(g, 1000, 51, 0) && !ss_can_end(g, 1001, 50, 0));
+    assert(!ss_can_end(g, 72, 90, 1) && ss_can_end(NULL, 72, 90, 1));
+    assert(!ss_can_end(NULL, 1000, 50, 0));
     assert(!ss_create_graphical(&t, ss_reserve(&t), 1001, 1001, 60, "bob") && errno == EBUSY);
     assert(!ss_create_graphical(&t, 1, 1001, 1001, 60, "bob") && errno == EINVAL);
     assert(!ss_create(&t, 1000, 1000, 50, 50, "pts0") && errno == EEXIST);

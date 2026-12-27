@@ -43,12 +43,8 @@ uint32_t bridge_number(const char* value)
 
 static int program(uint32_t desktop)
 {
-    struct ok_window_connect request = {
-        .size = sizeof(request),
-        .version = OK_WINDOW_UAPI_VERSION,
-        .role = OK_WINDOW_ROLE_PROGRAM,
-        .desktop = desktop
-    };
+    struct ok_window_connect request =
+        {.size = sizeof(request), .version = GUI_NATIVE_VERSION, .role = OK_WINDOW_ROLE_PROGRAM, .desktop = desktop};
     int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (fd >= 0 && ioctl(fd, OK_WINDOW_IOC_CONNECT, &request))
     {
@@ -99,17 +95,56 @@ static int accept_peer(int fd, uint32_t mask, void* data)
     return 0;
 }
 
-static int ended(int fd, uint32_t mask, void* data)
+static int output(struct bridge* bridge, int fd)
 {
-    struct session* session = data;
-    /* This program connection owns no windows. Only desktop end wakes it. */
-    session->bridge.globals.quit = 1;
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+    struct ok_window_output info = {.size = sizeof(info)};
+    int result;
+    do
+    {
+        result = ioctl(fd, OK_WINDOW_IOC_GET_OUTPUT, &info);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0)
+    {
+        return -1;
+    }
+    comp_output_resize(&bridge->globals, info.width, info.height);
+#endif
+    return 0;
+}
+
+int bridge_monitor(int fd, uint32_t mask, void* data)
+{
+    struct bridge* bridge = data;
+    if (mask & (WL_EVENT_HANGUP | WL_EVENT_ERROR))
+    {
+        bridge->globals.quit = 1;
+        return 0;
+    }
+    gui_native_wire event;
+    ssize_t n = read(fd, &event, sizeof(event));
+    if (n < 0 && (errno == EINTR || errno == EAGAIN))
+    {
+        return 0;
+    }
+    if (n != sizeof(event) || event.size != sizeof(event) || event.type == OK_WINDOW_EVENT_DESKTOP_ENDED)
+    {
+        bridge->globals.quit = 1;
+    }
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+    else if (event.type == OK_WINDOW_EVENT_OUTPUT_CHANGED && output(bridge, fd))
+    {
+        bridge->globals.quit = 1;
+    }
+#endif
     return 0;
 }
 
 static int terminate(int number, void* data)
 {
-    return ended(-1, 0, data);
+    struct session* session = data;
+    session->bridge.globals.quit = 1;
+    return 0;
 }
 
 static int listener(struct sockaddr_un* address)
@@ -173,9 +208,16 @@ int bridge_main(int argc, char** argv)
     {
         return 1;
     }
+    if (output(&session.bridge, monitor))
+    {
+        bridge_finish(&session.bridge);
+        close(monitor);
+        return 1;
+    }
     int fd = inherited ? (int)inherited : listener(&address);
     struct comp_server* server = &session.bridge.globals;
-    struct wl_event_source* end = wl_event_loop_add_fd(server->loop, monitor, WL_EVENT_READABLE, ended, &session);
+    struct wl_event_source* end =
+        wl_event_loop_add_fd(server->loop, monitor, WL_EVENT_READABLE, bridge_monitor, &session.bridge);
     struct wl_event_source* stop = wl_event_loop_add_signal(server->loop, SIGTERM, terminate, &session);
     struct wl_event_source* listen_source =
         fd < 0 ? NULL : wl_event_loop_add_fd(server->loop, fd, WL_EVENT_READABLE, accept_peer, &session);

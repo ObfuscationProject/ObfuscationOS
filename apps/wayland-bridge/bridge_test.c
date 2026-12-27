@@ -32,6 +32,39 @@ int __wrap_wl_os_socket_peercred(int fd, uid_t* uid, gid_t* gid, pid_t* pid)
     return 0;
 }
 
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+#define FIELD_ID UINT64_C(0x100000042)
+static int engine[2], starts, updates, ends, edits, acks;
+
+int __wrap_ti_socket(int listen)
+{
+    assert(!listen && !socketpair(AF_UNIX, SOCK_NONBLOCK | SOCK_STREAM, 0, engine));
+    return engine[0];
+}
+
+int __wrap_ti_peer(int fd, pid_t* pid)
+{
+    assert(fd == engine[0]);
+    *pid = 912;
+    return 1;
+}
+
+static void preedit(void* data, struct zwp_text_input_v3* input, const char* text, int begin, int end)
+{
+    assert(!strcmp(text, "ni") && begin == 2 && end == 2);
+}
+
+static void inserted(void* data, struct zwp_text_input_v3* input, const char* text)
+{
+    assert(!strcmp(text, "one"));
+    ++edits;
+}
+
+static void text_done(void* data, struct zwp_text_input_v3* input, uint32_t serial)
+{
+}
+#endif
+
 static unsigned item_id, item_length;
 static char item[OK_WINDOW_MAX_CLIPBOARD];
 static struct wl_data_device_manager* manager;
@@ -41,6 +74,7 @@ static struct ok_window_create created;
 static struct ok_window_action action;
 static struct ok_window_set attributes;
 static struct ok_window_present present;
+static unsigned pressure, reclaimed, refuse_popup;
 static unsigned windows, buffers, presents, destroyed, cursor;
 static uint32_t pixels[1024];
 
@@ -50,6 +84,54 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
     va_start(ap, op);
     switch (op)
     {
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+        case OK_WINDOW_IOC_GET_OUTPUT:
+        {
+            struct ok_window_output* o = va_arg(ap, struct ok_window_output*);
+            o->width = 832;
+            o->height = 612;
+            break;
+        }
+#endif
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+        case OK_WINDOW_IOC_SET_TEXT_FIELD:
+        {
+            struct ok_window_text_field* field = va_arg(ap, struct ok_window_text_field*);
+            assert(field->window == 1 && field->size == sizeof(*field));
+            if (field->action == OK_WINDOW_FIELD_BEGIN)
+            {
+                assert(!field->field);
+                ++starts;
+                field->field = FIELD_ID;
+            }
+            else
+            {
+                assert(field->field == FIELD_ID);
+                if (field->action == OK_WINDOW_FIELD_UPDATE)
+                {
+                    assert(field->caret.width == 2 && field->caret.height == 3);
+                    ++updates;
+                }
+                else if (field->action == OK_WINDOW_FIELD_CHECK)
+                {
+                    assert(field->peer_pid == 912);
+                }
+                else
+                {
+                    assert(field->action == OK_WINDOW_FIELD_END);
+                    ++ends;
+                }
+            }
+            break;
+        }
+        case OK_WINDOW_IOC_RETURN_KEY:
+        {
+            struct ok_window_return_key* key = va_arg(ap, struct ok_window_return_key*);
+            assert(key->action == OK_WINDOW_KEY_DISPATCHED && key->field == FIELD_ID && key->serial == 441);
+            ++acks;
+            break;
+        }
+#endif
         case OK_WINDOW_IOC_GET_CLIPBOARD:
         {
             struct ok_window_clipboard* get = va_arg(ap, struct ok_window_clipboard*);
@@ -98,6 +180,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_buffer* b = va_arg(ap, struct ok_window_buffer*);
             assert(b->width * b->height <= 1024);
+            if (pressure && !reclaimed)
+            {
+                va_end(ap);
+                errno = ENOSPC;
+                return -1;
+            }
             b->buffer = ++buffers;
             b->pitch = b->width * 4;
             b->length = 4096;
@@ -106,6 +194,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         }
         case OK_WINDOW_IOC_DESTROY_BUFFER:
+            ++reclaimed;
             break;
         case OK_WINDOW_IOC_SET_WINDOW:
         {
@@ -125,6 +214,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         case OK_WINDOW_IOC_PRESENT:
             present = *va_arg(ap, struct ok_window_present*);
+            if (refuse_popup && present.window != 1)
+            {
+                va_end(ap);
+                errno = ENXIO;
+                return -1;
+            }
             assert(pread(fd, pixels, 4096, present.buffer * 4096) == 4096);
             ++presents;
             break;
@@ -148,6 +243,39 @@ static struct xdg_toplevel* top;
 static struct xdg_surface* xdg;
 static unsigned config, frames, released, closed, dismissed;
 
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+static int modes;
+static struct wl_output* output;
+
+static void mode(void* data, struct wl_output* out, uint32_t flags, int width, int height, int refresh)
+{
+    assert(width == 832 && height == 612);
+    ++modes;
+}
+
+static void geometry(
+    void* data,
+    struct wl_output* out,
+    int x,
+    int y,
+    int w,
+    int h,
+    int sub,
+    const char* make,
+    const char* model,
+    int transform
+)
+{
+}
+
+static void scale(void* data, struct wl_output* out, int factor)
+{
+}
+
+static void output_done(void* data, struct wl_output* out)
+{
+}
+#endif
 static void global(void* data, struct wl_registry* registry, uint32_t name, const char* interface, uint32_t version)
 {
 #define BIND(var, kind)                                                                                                \
@@ -161,6 +289,15 @@ static void global(void* data, struct wl_registry* registry, uint32_t name, cons
     BIND(wm, xdg_wm_base)
     BIND(decorations, zxdg_decoration_manager_v1)
     BIND(seat, wl_seat)
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+    if (!strcmp(interface, wl_output_interface.name))
+    {
+        static const struct wl_output_listener events =
+            {.geometry = geometry, .mode = mode, .done = output_done, .scale = scale};
+        output = wl_registry_bind(registry, name, &wl_output_interface, version);
+        wl_output_add_listener(output, &events, NULL);
+    }
+#endif
     BIND(manager, wl_data_device_manager)
     BIND(text, zwp_text_input_manager_v3)
 #undef BIND
@@ -229,7 +366,12 @@ static void size_top(void* data, struct xdg_toplevel* object, int width, int hei
 
 static void size_popup(void* data, struct xdg_popup* object, int x, int y, int width, int height)
 {
+#ifdef OK_WINDOW_CREATE_GRABBED
+    assert(x == 3 && y == 4);
+#else
     assert(x == 2 && y == 5);
+#endif
+    assert(width == 7 && height == 6);
 }
 static const struct xdg_surface_listener xdg_listener = {.configure = configure};
 static const struct xdg_toplevel_listener top_listener = {.configure = size_top, .close = close_top};
@@ -252,25 +394,66 @@ static void popup_test(struct wl_buffer* buffer)
     xdg_positioner_set_anchor_rect(position, 4, 6, 4, 6);
     struct xdg_popup* popup = xdg_surface_get_popup(child, xdg, position);
     xdg_popup_add_listener(popup, &popup_listener, NULL);
+    unsigned initial = config;
     wl_surface_commit(surface);
     exchange();
+    assert(created.kind == OK_WINDOW_KIND_POPUP && created.parent == 1 && created.x == 2 && created.y == 5);
+    assert(config == initial && present.window == 1);
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 7, 7, 6, 3, 4);
+    exchange();
+    assert(config != initial);
+    initial = config;
     xdg_surface_ack_configure(child, config);
     wl_surface_attach(surface, buffer, 0, 0);
     wl_surface_commit(surface);
     exchange();
-    assert(created.kind == OK_WINDOW_KIND_POPUP && created.parent == 1 && created.x == 2 && created.y == 5);
-    unsigned initial = config;
-    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 7, 8, 8, 0, 0);
+    assert(present.window == created.window && present.serial == 7);
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 8, 7, 6, 3, 4);
     exchange();
-    assert(config != initial);
-    xdg_surface_ack_configure(child, config);
+    assert(config == initial);
+    refuse_popup = 1;
+    event(OK_WINDOW_EVENT_FRAME, created.window, 0, 0, 0, 0, 0);
+    frame(surface);
+    wl_surface_commit(surface);
     exchange();
+    assert(dismissed == 1 && !peer->failed);
+    refuse_popup = 0;
     event(OK_WINDOW_EVENT_DISMISSED, created.window, 0, 0, 0, 0, 0);
     exchange();
     assert(dismissed == 1 && destroyed == 1);
     wl_surface_commit(surface);
     exchange();
     assert(windows == 2);
+    xdg_popup_destroy(popup);
+    xdg_surface_destroy(child);
+    wl_surface_destroy(surface);
+    surface = wl_compositor_create_surface(compositor);
+    child = xdg_wm_base_get_xdg_surface(wm, surface);
+    xdg_surface_add_listener(child, &xdg_listener, NULL);
+    popup = xdg_surface_get_popup(child, xdg, position);
+    xdg_popup_add_listener(popup, &popup_listener, NULL);
+    wl_surface_commit(surface);
+    exchange();
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 9, 7, 6, 3, 4);
+    exchange();
+    unsigned stale = config;
+    event(OK_WINDOW_EVENT_DISMISSED, created.window, 0, 0, 0, 0, 0);
+    xdg_surface_ack_configure(child, stale);
+    wl_surface_commit(surface);
+    exchange();
+    assert(dismissed == 2 && bridge.windows == 1);
+    xdg_popup_destroy(popup);
+    xdg_surface_destroy(child);
+    wl_surface_destroy(surface);
+    surface = wl_compositor_create_surface(compositor);
+    child = xdg_wm_base_get_xdg_surface(wm, surface);
+    xdg_surface_add_listener(child, &xdg_listener, NULL);
+    popup = xdg_surface_get_popup(child, xdg, position);
+    xdg_popup_add_listener(popup, &popup_listener, NULL);
+    xdg_popup_grab(popup, seat, 0);
+    wl_surface_commit(surface);
+    exchange();
+    assert(dismissed == 3 && windows == 3 && !peer->grab);
     xdg_popup_destroy(popup);
     xdg_surface_destroy(child);
     xdg_positioner_destroy(position);
@@ -287,7 +470,11 @@ static void commit(struct wl_surface* surface, struct wl_buffer* buffer, int x, 
 
 static void decoration_mode(void* data, struct zxdg_toplevel_decoration_v1* object, uint32_t mode)
 {
+#ifdef OK_WINDOW_CREATE_UNDECORATED
+    assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+#else
     assert(mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+#endif
 }
 
 static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
@@ -308,6 +495,9 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     frame(root);
     commit(root, buffer, 0, 0);
     exchange();
+#ifdef OK_WINDOW_CREATE_UNDECORATED
+    assert(created.flags == OK_WINDOW_CREATE_UNDECORATED);
+#endif
     assert(windows == 1 && created.width == 6 && created.height == 5 && presents == 1 && !present.serial);
     assert(
         !strcmp(attributes.title, "one") && !strcmp(attributes.application, "app") && attributes.minimum_height == 3
@@ -346,6 +536,18 @@ static void surfaces(struct wl_buffer* buffer, uint32_t* memory)
     exchange();
     assert(frames == 3);
     unsigned before = presents;
+    unsigned prior = config;
+    xdg_toplevel_unset_maximized(top);
+    exchange();
+    assert(config != prior);
+    xdg_surface_ack_configure(xdg, config);
+    xdg_toplevel_set_min_size(top, 5, 4);
+    xdg_toplevel_set_max_size(top, 10000, 30);
+    exchange();
+    assert(attributes.minimum_width == 4);
+    wl_surface_commit(root);
+    exchange();
+    assert(attributes.minimum_width == 5 && attributes.maximum_height == 30 && !attributes.maximum_width);
     xdg_toplevel_set_title(top, "two");
     exchange();
     assert(!strcmp(attributes.title, "two") && presents == before);
@@ -382,6 +584,22 @@ static void child_order(struct wl_shm_pool* pool, uint32_t* memory)
     exchange();
     child_frame(&last);
     assert(pixels[0] == 0xff000002);
+    struct comp_surface* tree = wl_container_of(peer->session.stack.next, tree, stack_link);
+    struct comp_surface* hit = comp_tree_at(tree, 1, 2);
+    assert(hit && hit != tree);
+    struct wl_region* region = wl_compositor_create_region(compositor);
+    wl_region_add(region, 0, 0, 5, 5);
+    wl_region_subtract(region, -1, -1, 2, 2);
+    wl_surface_set_input_region(b, region);
+    wl_region_add(region, 0, 0, 1, 1);
+    wl_region_destroy(region);
+    wl_surface_commit(b);
+    exchange();
+    assert(comp_tree_at(tree, 1, 2) == hit);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(comp_tree_at(tree, 1, 2) != hit);
     unsigned before = presents;
     wl_subsurface_place_above(one, b);
     exchange();
@@ -414,6 +632,32 @@ static void child_order(struct wl_shm_pool* pool, uint32_t* memory)
     exchange();
     child_frame(&last);
     assert(pixels[0] == 0xff000003);
+    struct wl_surface* g = wl_compositor_create_surface(compositor);
+    struct wl_subsurface* grand = wl_subcompositor_get_subsurface(subs, g, a);
+    memory[129] = 9;
+    frame(g);
+    commit(g, second, 0, 0);
+    unsigned shown = frames;
+    wl_surface_commit(root);
+    exchange();
+    assert(present.buffer == last && frames == shown);
+    wl_surface_commit(a);
+    exchange();
+    memory[129] = 10;
+    wl_subsurface_set_position(grand, 1, 0);
+    commit(g, second, 0, 0);
+    wl_surface_commit(root);
+    exchange();
+    child_frame(&last);
+    assert(pixels[0] == 0xff000009);
+    wl_surface_commit(a);
+    wl_surface_commit(root);
+    exchange();
+    assert(frames == shown + 1);
+    child_frame(&last);
+    assert(pixels[0] == 0xff000003 && pixels[1] == 0xff00000a);
+    wl_subsurface_destroy(grand);
+    wl_surface_destroy(g);
     wl_subsurface_destroy(one);
     wl_surface_destroy(a);
     wl_buffer_destroy(first);
@@ -504,7 +748,7 @@ static void keymap(void* data, struct wl_keyboard* keyboard, unsigned format, in
 
 static void key(void* data, struct wl_keyboard* keyboard, unsigned serial, unsigned time, unsigned code, unsigned state)
 {
-    assert(code == 30 && state == 1 && time == 123);
+    assert(code == 30 && state == 1 && time == 123 && masks);
     ++keys;
 }
 
@@ -558,7 +802,7 @@ static void pointer_button(
     unsigned state
 )
 {
-    assert(state && code == 272);
+    assert(code == 272);
     button_serial = serial;
     ++buttons;
 }
@@ -583,7 +827,14 @@ static void text_leave(void* data, struct zwp_text_input_v3* input, struct wl_su
 
 static void key_enter(void* data, struct wl_keyboard* k, unsigned s, struct wl_surface* surface, struct wl_array* held)
 {
-    assert(!held->size);
+    if (data)
+    {
+        assert(held->size == sizeof(uint32_t) && *(uint32_t*)held->data == 30);
+    }
+    else
+    {
+        assert(!held->size);
+    }
 }
 
 static void key_leave(void* data, struct wl_keyboard* k, unsigned s, struct wl_surface* surface)
@@ -672,7 +923,7 @@ static void clipboard_test(void)
     assert(writer == -1 && cancelled == 1);
     wl_data_source_destroy(source);
     source = select_item(device, button_serial);
-    assert(writer >= 0 && !offer);
+    assert(writer >= 0 && !offer && peer->bytes > OK_WINDOW_MAX_CLIPBOARD);
     assert(write(writer, "hello", 5) == 5);
     close(writer);
     writer = -1;
@@ -718,6 +969,15 @@ static void clipboard_test(void)
     exchange();
     assert(cancelled == 3 && item_length == 6);
     wl_data_source_destroy(source);
+    source = select_item(device, button_serial);
+    assert(write(writer, "late", 4) == 4);
+    exchange();
+    peer->clipboard.read.started = comp_now_ms() - 5000;
+    close(writer);
+    writer = -1;
+    exchange();
+    assert(cancelled == 4 && item_length == 6);
+    wl_data_source_destroy(source);
     event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0, 0, 0);
     exchange();
     reader = receive();
@@ -748,7 +1008,15 @@ static void input_test(struct wl_buffer* buffer)
         .frame = pointer_frame,
         .button = pointer_button
     };
-    static const struct zwp_text_input_v3_listener text_listener = {.enter = text_enter, .leave = text_leave};
+    static const struct zwp_text_input_v3_listener text_listener = {
+        .enter = text_enter,
+        .leave = text_leave,
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+        .preedit_string = preedit,
+        .commit_string = inserted,
+        .done = text_done
+#endif
+    };
     struct wl_keyboard* keyboard = wl_seat_get_keyboard(seat);
     struct wl_pointer* pointer = wl_seat_get_pointer(seat);
     struct zwp_text_input_v3* input = zwp_text_input_manager_v3_get_text_input(text, seat);
@@ -768,11 +1036,56 @@ static void input_test(struct wl_buffer* buffer)
     zwp_text_input_v3_commit(input);
     exchange();
     assert(cursor == OK_WINDOW_CURSOR_HIDDEN);
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+    struct bridge_edit proposal = {.commit = "one", .preedit = "ni"};
+    struct bridge_tag* tag = &proposal.tag;
+    assert(starts == 1);
+    assert(peer->field.id == FIELD_ID);
+    assert(read(engine[1], tag, sizeof(*tag)) == sizeof(*tag));
+    assert(tag->field == FIELD_ID && tag->window == 1 && !tag->serial && tag->version == 2);
+    zwp_text_input_v3_set_cursor_rectangle(input, 4, 5, 2, 3);
+    zwp_text_input_v3_commit(input);
+    exchange();
+    assert(updates == 1);
+    tag->sequence = 1;
+    tag->serial = 441;
+    tag->size = sizeof(proposal);
+    assert(write(engine[1], &proposal, sizeof(proposal)) == sizeof(proposal));
+    exchange();
+    assert(!edits && read(engine[1], tag, sizeof(*tag)) == sizeof(*tag) && tag->serial == 441);
+    gui_native_wire decision = {
+        .size = sizeof(decision),
+        .type = OK_WINDOW_EVENT_KEY_CONSUMED,
+        .window = 1,
+        .serial = 441,
+        .field = FIELD_ID,
+        .values = {0, 0, OK_WINDOW_KEY_CONSUME}
+    };
+    bridge_text_event(peer, &decision);
+    exchange();
+    assert(edits == 1 && acks == 1);
+    zwp_text_input_v3_set_content_type(input, 0, ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD);
+    zwp_text_input_v3_commit(input);
+    exchange();
+    bridge_text_event(peer, &decision);
+    exchange();
+    assert(ends == 1 && !peer->field.id && edits == 1 && acks == 1);
+    close(engine[1]);
+#endif
     struct wl_surface* bitmap = wl_compositor_create_surface(compositor);
     wl_pointer_set_cursor(pointer, enter_serial, bitmap, 1, 1);
     commit(bitmap, buffer, 0, 0);
     exchange();
     assert(cursor == OK_WINDOW_CURSOR_ARROW);
+    wl_pointer_set_cursor(pointer, enter_serial, NULL, 0, 0);
+    frame(bitmap);
+    wl_surface_commit(bitmap);
+    exchange();
+    struct comp_surface* cursor_surface;
+    int pending = 0;
+    wl_list_for_each(cursor_surface, &peer->server.surfaces, link) if (cursor_surface->role == COMP_ROLE_CURSOR)
+        pending = !wl_list_empty(&cursor_surface->frames);
+    assert(pending);
     wl_surface_destroy(bitmap);
     bridge_event(
         peer,
@@ -788,7 +1101,12 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_WHEEL, 1, 0, 2, 1, 2, 2);
     event(OK_WINDOW_EVENT_BUTTON, 1, 72, 272, 1, 2, 2);
     exchange();
-    assert(keys == 1 && masks && buttons == 1 && axes == 2);
+    assert(keys == 1 && !masks && buttons == 1 && axes == 2);
+    struct wl_keyboard* second = wl_seat_get_keyboard(seat);
+    wl_keyboard_add_listener(second, &keyboard_listener, second);
+    exchange();
+    assert(keymaps == 2);
+    wl_keyboard_release(second);
     xdg_toplevel_move(top, seat, button_serial + 1);
     exchange();
     assert(!action.action);
@@ -811,6 +1129,8 @@ static void input_test(struct wl_buffer* buffer)
     commit(pointer_child, buffer, 0, 0);
     wl_surface_commit(root);
     exchange();
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+    exchange();
     unsigned before = buttons;
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 1, 2, 2);
     exchange();
@@ -825,9 +1145,11 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 1, 2, 2);
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 273, 0, -1, 2);
     assert(peer->server.seat.buttons_down == 1 && peer->press == 87);
+    event(OK_WINDOW_EVENT_POINTER, 1, 0, -5, 2, 0, 0);
+    assert(peer->server.seat.button_grab && wl_fixed_to_int(peer->server.seat.pointer_x) == -4);
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 0, -1, 2);
     exchange();
-    assert(buttons == before + 2 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
+    assert(buttons == before + 3 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
 #ifdef OK_WINDOW_RELEASE_CANCELLED
     event(OK_WINDOW_EVENT_BUTTON, 1, 88, 272, 1, 2, 2);
     bridge_event(
@@ -842,7 +1164,7 @@ static void input_test(struct wl_buffer* buffer)
         }
     );
     exchange();
-    assert(buttons == before + 3 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
+    assert(buttons == before + 4 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
 #endif
     wl_pointer_release(pointer);
     wl_keyboard_release(keyboard);
@@ -975,7 +1297,21 @@ static void admission(void)
     wl_display_disconnect(fill(65, 1));
     assert(!bridge.windows && wl_list_empty(&bridge.peers));
     struct wl_display* a = fill(64, 0);
+    struct comp_surface* idle = wl_container_of(peer->session.stack.next, idle, stack_link);
+    struct picture* picture = &idle->xdg->native.window->picture;
+    event(OK_WINDOW_EVENT_FRAME, picture->native.window, 0, 0, 0, 0, 0);
+    unsigned old = picture->native.busy[0];
+    picture_damage(picture, (gui_rect){0, 0, 1, 1});
+    bridge_dispatch(&bridge, 0);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, picture->native.window, 0, old, 0, 0, 0);
+    assert(bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
+    assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 1024}));
+    assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 990}));
+    pressure = 1;
+    reclaimed = 0;
     struct wl_display* b = fill(64, 0);
+    assert(reclaimed == 1 && !picture->slots[0].image && !picture->native.age[0].valid && picture->native.busy[1]);
+    pressure = 0;
     assert(bridge.windows == 128);
     wl_display_disconnect(fill(1, 1));
     assert(bridge.windows == 128 && wl_list_length(&bridge.peers) == 2);
@@ -1060,7 +1396,7 @@ static void end_desktop(void)
     display = fill(2, 0);
     int fds[2];
     assert(!pipe2(fds, O_CLOEXEC | O_NONBLOCK));
-    struct ok_window_event end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
+    gui_native_wire end = {.size = sizeof(end), .type = OK_WINDOW_EVENT_DESKTOP_ENDED};
     assert(write(fds[1], &end, sizeof(end)) == sizeof(end));
     bridge_read(fds[0], WL_EVENT_READABLE, peer);
     assert(bridge.globals.quit);
@@ -1084,6 +1420,19 @@ int main(int argc, char** argv)
     wl_registry_add_listener(registry, &registry_listener, NULL);
     exchange();
     assert(compositor && wm && subs && seat && shm && text);
+#ifdef OK_WINDOW_IOC_GET_OUTPUT
+    assert(output && !modes);
+    int channel[2];
+    assert(!pipe(channel));
+    gui_native_wire changed = {.size = sizeof(changed), .type = OK_WINDOW_EVENT_OUTPUT_CHANGED};
+    assert(write(channel[1], &changed, sizeof(changed)) == sizeof(changed));
+    bridge_monitor(channel[0], WL_EVENT_READABLE, &bridge);
+    exchange();
+    assert(!bridge.globals.quit && modes == 1);
+    wl_output_release(output);
+    close(channel[0]);
+    close(channel[1]);
+#endif
     int fd = memfd_create("shm", MFD_CLOEXEC);
     assert(fd >= 0 && !ftruncate(fd, 4096));
     uint32_t* memory = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
@@ -1106,9 +1455,66 @@ int main(int argc, char** argv)
     random_commits(pool, buffer, memory);
     input_test(buffer);
     popup_test(buffer);
+    struct comp_surface* accepted = wl_container_of(peer->session.stack.next, accepted, stack_link);
+    struct bridge_window* window = accepted->xdg->native.window;
+    window->picture.native.waiting = 1;
+    xdg_surface_set_window_geometry(xdg, 2, 1, 6, 5);
+    wl_surface_commit(root);
+    exchange();
+    event(OK_WINDOW_EVENT_POINTER, 1, 0, 2, 2, 1, 0);
+    assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 3 && window->picture.x == 2);
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, 1, 0, window->picture.native.busy[0], 0, 0, 0);
+    exchange();
+    assert(wl_fixed_to_int(peer->server.seat.pointer_x) == 4);
+    xdg_surface_set_window_geometry(xdg, 0, 0, 12, 10);
+    wl_surface_commit(root);
+    exchange();
+    struct comp_surface* mapped = wl_container_of(peer->session.stack.next, mapped, stack_link);
+    assert(mapped->xdg->native.geometry.width == 8);
+    struct wl_buffer* wider = wl_shm_pool_create_buffer(pool, 0, 12, 10, 48, WL_SHM_FORMAT_XRGB8888);
+    commit(root, wider, 0, 0);
+    exchange();
+    assert(mapped->xdg->native.window->picture.native.width == 8);
+    wl_buffer_destroy(wider);
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
     exchange();
     assert(closed == 1);
+    event(OK_WINDOW_EVENT_FOCUS, 1, 0, 1, 0, 0, 0);
+    exchange();
+    struct xdg_positioner* pos = xdg_wm_base_create_positioner(wm);
+    xdg_positioner_set_size(pos, 8, 8);
+    xdg_positioner_set_anchor_rect(pos, 4, 6, 4, 6);
+    struct wl_surface* child = wl_compositor_create_surface(compositor);
+    struct xdg_surface* role = xdg_wm_base_get_xdg_surface(wm, child);
+    xdg_surface_add_listener(role, &xdg_listener, NULL);
+    struct xdg_popup* pending = xdg_surface_get_popup(role, xdg, pos);
+    xdg_popup_add_listener(pending, &popup_listener, NULL);
+#ifdef OK_WINDOW_CREATE_GRABBED
+    peer->press = 919;
+    peer->serial = 81;
+    xdg_popup_grab(pending, seat, 81);
+#endif
+    wl_surface_commit(child);
+    exchange();
+    assert(bridge.windows == 2);
+#ifdef OK_WINDOW_CREATE_GRABBED
+    assert(created.flags == OK_WINDOW_CREATE_GRABBED && created.serial == 919);
+    event(OK_WINDOW_EVENT_CONFIGURE, created.window, 17, 7, 6, 3, 4);
+    exchange();
+    xdg_surface_ack_configure(role, config);
+    commit(child, buffer, 0, 0);
+    exchange();
+    assert(peer->grab && peer->server.seat.keyboard_focus == peer->grab);
+#endif
+    wl_surface_attach(root, NULL, 0, 0);
+    wl_surface_commit(root);
+    exchange();
+    assert(dismissed == 4 && !peer->grab && !bridge.windows);
+    xdg_popup_destroy(pending);
+    xdg_surface_destroy(role);
+    wl_surface_destroy(child);
+    xdg_positioner_destroy(pos);
     xdg_toplevel_destroy(top);
     xdg_surface_destroy(xdg);
     wl_surface_destroy(root);
@@ -1123,7 +1529,13 @@ int main(int argc, char** argv)
     xdg_wm_base_destroy(wm);
     wl_registry_destroy(registry);
     exchange();
-    assert(!bridge.windows && !peer->bytes && destroyed == windows);
+    assert(!bridge.windows && !peer->bytes && !bridge.bytes && destroyed == windows);
+    struct bridge_peer other = {.bridge = &bridge};
+    assert(bridge_reserve(&other, 8u << 20));
+    struct comp_surface image = {.server = &peer->server};
+    assert(!bridge_image(&image, PIXMAN_a8r8g8b8, 1024, 1025));
+    assert(!peer->bytes && bridge.bytes == (8u << 20));
+    bridge_refund(&other, 8u << 20);
     wl_display_disconnect(display);
     bridge_dispatch(&bridge, 0);
     admission();

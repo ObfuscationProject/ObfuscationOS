@@ -237,11 +237,9 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    builds the terminal, files, editor, settings, tasks, logs, desktop,
    greeter, settings helper and pinyin engine with
    `xmake desktop-build --backend=native --kernel-sdk=SDK`.
-   The role and request tables above describe the goal. Version 1 has
-   manager, compositor and program roles only. The [native shell](../DESKTOP_SHELL.md#native-windows)
-   uses a maximized toplevel with local panel and background, and service
-   popups. Independent layer stacking, the window list and its controls,
-   service window icons and exclusive greeter input need kernel support.
+   ABI 102 uses local shell composition. With the paired ABI 103 shell
+   contract the [native shell](../DESKTOP_SHELL.md#native-windows) uses
+   layers, task controls and the extended event stream.
    [Native text input](../NATIVE_IME.md) exchanges text over a socket bound to
    a kernel field number. The kernel orders decisions, dispatch and recovery.
    ABI 102 lacks the field and engine role, so typing stays local on this SDK.
@@ -260,15 +258,15 @@ Steps 1 to 3 raise the module ABI and the public UAPI version.
 ## Integration points for the next service
 
 The current desktop uses only validated SDK records. The following are
-the places to adopt the shell worktree's interface once it is exported.
+the consumers to qualify against the final shell SDK export.
 
 | Service feature | Consumer |
 | --- | --- |
-| Shell role, panel, background, lock, exclusive zones, output and work area | `lib/gui/native/shell.c` opens layers and reports the output. Replace local maximized composition here. `native/window.c` connects the role and dispatches events. |
-| Window list, activation, minimization and close | Replace the four unsupported functions in `native/shell.c`, subscribe in `apps/gui/desktop/main.c` and remove immediate restore in `native/window.c`. |
+| Shell role, panel, background, lock, exclusive zones, output and work area | `lib/gui/native/shell.c` opens layers and reports the output. `native/window.c` connects the role and dispatches events. |
+| Window list, activation, minimization and close | `native/shell.c` enumerates and controls tasks for `apps/gui/desktop/main.c`. Immediate restore is limited to ABI 102. |
 | Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
 | Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. `textinput_native.c` stages authenticated edits. The engine loop in `apps/gui/ime/native_main.c` reads offered keys and returns decisions. |
-| Bridged fields | `apps/wayland-bridge/input.c` currently passes keys to the Wayland client. Its input method callback is where eligible text-input v3 fields would join. |
+| Bridged fields | `apps/wayland-bridge/text.c` binds eligible text-input v3 fields, stages proposals and processes service decisions. The matching engine remains to be integrated. |
 | Session policy | The manager must authorize the engine, isolate the greeter and supply the bridge listener at step 5. No step 4 build changes the image default. |
 
 See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)

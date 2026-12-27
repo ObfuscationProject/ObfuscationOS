@@ -94,6 +94,8 @@ struct desktop
     dk_powermenu power;
     dk_confirm confirm;
     dk_notice notice;
+    int listed, waiting, operation;
+    uint64_t close_deadline;
     int leaving;     /* sessiond granted a log out, restart or shut down */
     int notice_left; /* seconds */
     dk_net net;
@@ -259,6 +261,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
+    if (s->kind == SURFACE_CONFIRM)
+    {
+        s->desktop->confirm.presented = 1;
+    }
     gui_report(
         "OK_DESKTOP frame=%u surface=%s size=%dx%d digest=0x%08x locale=%d style=%d %s\n",
         frame,
@@ -581,25 +587,71 @@ static void session_reply(struct desktop* d)
     }
 }
 
+static int open_windows(struct desktop* d)
+{
+    return d->listed ? d->panel.task_count : -1;
+}
+
+static int live_programs(struct desktop* d)
+{
+    for (int i = 0; i < d->programs.count; ++i)
+    {
+        if (d->programs.children[i].entry != INPUT_METHOD_ENTRY)
+        {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void confirm_power(struct desktop* d, int what, int windows)
+{
+    open_popup(d, SURFACE_CONFIRM);
+    if (d->surfaces[SURFACE_CONFIRM].layer && dk_confirm_open(&d->confirm, &d->fonts, (enum dk_power)what, windows))
+    {
+        close_popups(d);
+    }
+}
+
 static void choose_power(struct desktop* d, int what)
 {
+    d->waiting = 0;
     if (what == DK_LOCK)
     {
         close_popups(d);
         ask_session(d, SC_LOCK);
         return;
     }
-    open_popup(d, SURFACE_CONFIRM);
-    struct surface* s = &d->surfaces[SURFACE_CONFIRM];
-    if (s->layer && dk_confirm_open(&d->confirm, &d->fonts, (enum dk_power)what, d->panel.task_count))
+    confirm_power(d, what, open_windows(d));
+}
+
+static const enum sc_request requests[DK_POWERS] = {SC_LOCK, SC_LOGOUT, SC_REBOOT, SC_SHUTDOWN};
+
+static void check_leave(struct desktop* d)
+{
+    if (!d->waiting)
     {
-        close_popups(d);
+        return;
+    }
+    enum dk_leave action = dk_leave_policy(open_windows(d), live_programs(d), gui_now_ms(), d->close_deadline);
+    if (action == DK_WAIT)
+    {
+        return;
+    }
+    d->waiting = 0;
+    if (action == DK_PROCEED)
+    {
+        ask_session(d, requests[d->operation]);
+    }
+    else
+    {
+        confirm_power(d, d->operation, -2);
     }
 }
 
 static void confirm_answered(struct desktop* d)
 {
-    static const enum sc_request requests[DK_POWERS] = {SC_LOCK, SC_LOGOUT, SC_REBOOT, SC_SHUTDOWN};
+    int force = d->confirm.windows == -2;
 
     int answer = d->confirm.answer;
     enum dk_power what = d->confirm.what;
@@ -610,7 +662,18 @@ static void confirm_answered(struct desktop* d)
     close_popups(d);
     if (answer > 0)
     {
-        ask_session(d, requests[what]);
+        if (force || (!open_windows(d) && !live_programs(d)))
+        {
+            ask_session(d, requests[what]);
+            return;
+        }
+        d->waiting = 1;
+        d->operation = what;
+        d->close_deadline = gui_now_ms() + 5000;
+        for (int i = 0; i < d->panel.task_count; ++i)
+        {
+            gui_shell_close_toplevel(d->shell, d->panel.tasks[i].id);
+        }
     }
 }
 
@@ -619,6 +682,7 @@ static void confirm_answered(struct desktop* d)
 static void menu_open_entry(struct desktop* d, int entry)
 {
     close_popups(d);
+    d->waiting = 0;
     start_program(d, entry);
 }
 
@@ -1120,6 +1184,7 @@ static void read_settings(struct desktop* d)
 static void tick(void* user)
 {
     struct desktop* d = user;
+    check_leave(d);
     time_t now = time(NULL);
     struct tm local;
     localtime_r(&now, &local);
@@ -1262,9 +1327,7 @@ int main(int argc, char** argv)
         .exclusive = OK_THEME_PANEL_HEIGHT
     };
     if (open_surface(&d, SURFACE_BACKGROUND, &background) || open_surface(&d, SURFACE_PANEL, &panel)
-#ifndef OK_GUI_SERVER_FRAME
-        || gui_shell_list_toplevels(d.shell)
-#endif
+        || (!(d.listed = gui_shell_list_toplevels(d.shell) == 0) && errno != ENOTSUP)
         || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
     {
         return fail("surfaces");

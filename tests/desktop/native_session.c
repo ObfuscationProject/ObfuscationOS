@@ -54,7 +54,7 @@ struct client
 {
     pid_t pid;
     int events[2], ready[2];
-    unsigned root, popup, frames, front, candidates;
+    unsigned root, popup, frames, front, candidates, panel;
     uint64_t candidate_field;
     int active, secret, filled;
     char text[256], preedit[512];
@@ -70,6 +70,20 @@ static struct service
 }* seat;
 
 static enum app self;
+static unsigned wiped_keys, wiped_batches;
+
+void __real_gui_wipe(void* data, size_t n);
+
+void __wrap_gui_wipe(void* data, size_t n)
+{
+    __real_gui_wipe(data, n);
+    if (self == GREETER)
+    {
+        wiped_keys += n == sizeof(gui_key);
+        wiped_batches += n == 16 * sizeof(ti_event);
+    }
+}
+
 static int windows = -1, listener[2], control[2], streams[STREAMS][2], decisions[2];
 static gui_window* root;
 static int answer, session_pending;
@@ -276,13 +290,58 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_CONNECT:
         {
             struct ok_window_connect* r = va_arg(args, struct ok_window_connect*);
-            assert(r->role == OK_WINDOW_ROLE_PROGRAM && r->desktop == 7);
+            unsigned role = OK_WINDOW_ROLE_PROGRAM;
+#ifdef OK_WINDOW_ROLE_SHELL
+            if (self == DESKTOP || self == GREETER)
+            {
+                role = OK_WINDOW_ROLE_SHELL;
+            }
+#endif
+            assert(r->version == TI_WINDOW_VERSION && r->role == role && r->desktop == 7);
             break;
         }
+#ifdef OK_WINDOW_ROLE_SHELL
+        case OK_WINDOW_IOC_GET_OUTPUT:
+        {
+            struct ok_window_output* o = va_arg(args, struct ok_window_output*);
+            o->width = 1024;
+            o->height = 700;
+            break;
+        }
+        case OK_WINDOW_IOC_GET_TOPLEVEL:
+            break;
+        case OK_WINDOW_IOC_SET_LAYER:
+        {
+            struct ok_window_layer* r = va_arg(args, struct ok_window_layer*);
+            if (!c->root)
+            {
+                c->root = r->window;
+            }
+            else
+            {
+                c->panel = r->window;
+            }
+            ti_event e = {
+                .size = sizeof(e),
+                .type = OK_WINDOW_EVENT_CONFIGURE,
+                .window = r->window,
+                .serial = 1,
+                .values = {1024, r->height ? r->height : 700}
+            };
+            put(c->events[1], &e, sizeof(e));
+            break;
+        }
+#endif
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* r = va_arg(args, struct ok_window_create*);
             r->window = ++next_window;
+#ifdef OK_WINDOW_ROLE_SHELL
+            if (r->kind == OK_WINDOW_KIND_LAYER)
+            {
+                break;
+            }
+#endif
 #if TI_ENABLED
             if (self == ENGINE)
             {
@@ -342,7 +401,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_CREATE_BUFFER:
         {
             struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
-            assert(b->window && (b->window == c->root || b->window == c->popup));
+            assert(b->window && (b->window == c->root || b->window == c->popup || b->window == c->panel));
             b->buffer = ++next_buffer;
             assert(b->buffer < BUFFERS);
             buffers[b->buffer] = b->window;
@@ -357,6 +416,10 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_present* p = va_arg(args, struct ok_window_present*);
             assert(p->buffer < BUFFERS && buffers[p->buffer] == p->window);
+            if (p->window == c->panel)
+            {
+                break;
+            }
             if (p->window == c->root)
             {
                 assert(!c->front);
@@ -376,6 +439,11 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_DESTROY_WINDOW:
         {
             unsigned id = va_arg(args, unsigned long);
+            if (id == c->panel)
+            {
+                c->panel = 0;
+                break;
+            }
             if (id == c->root)
             {
                 assert(!c->popup);
@@ -494,14 +562,19 @@ static void snapshot(void)
         assert(state.length < sizeof(c->text));
         snprintf(c->text, sizeof(c->text), "%.*s", (int)state.length, state.text ? state.text : "");
     }
-    gui_ui* ui = root->handlers.widgets;
+    gui_window* target = root->shell && root->popups ? root->popups : root;
+    gui_ui* ui = target->handlers.widgets;
+    if (ui && self == GREETER && target != root)
+    {
+        c->active = gui_ui_text_state(ui, &state);
+    }
     if (ui)
     {
         gui_widget* widget = gui_focused(ui);
         c->secret = widget && widget->kind == GUI_SECRET;
         if (c->secret)
         {
-            assert(!root->repeat.held);
+            assert(!target->repeat.held);
         }
         c->filled = c->secret && widget->password->length;
         assert(!c->secret || !c->active);
@@ -530,6 +603,10 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     }
     if (answer && !session_pending && !binding)
     {
+        if (self == GREETER && root->press)
+        {
+            assert(wiped_keys && wiped_batches);
+        }
         snapshot();
         answer = 0;
     }
@@ -629,6 +706,10 @@ static void deliver(enum app id, ti_event e, int closing)
     {
         assert(id == seat->focus);
         e.values[1] = 0;
+#if TI_ENABLED
+        e.field = 0;
+        e.values[2] = 0;
+#endif
         batch[count++] = e;
     }
     if (id == BRIDGE)
@@ -842,10 +923,28 @@ int main(int argc, char** argv)
     focus(EDITOR);
     deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
     assert(ed->root && !strcmp(ed->text, TI_ENABLED ? "你i" : "ni"));
-    focus(NONE);
+    deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
+    assert(ed->root);
     for (enum app id = DESKTOP; id < BRIDGE; ++id)
     {
-        deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
+        if (id == DESKTOP || id == GREETER)
+        {
+            deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
+            assert(seat->app[id].root && ed->root);
+            deliver(id, event(OK_WINDOW_EVENT_DESKTOP_ENDED, 0, 0), 1);
+        }
+        else if (id == EDITOR)
+        {
+            ti_event discard = event(OK_WINDOW_EVENT_KEY, 16, 1);
+            discard.modifiers = OK_WINDOW_MODIFIER_CONTROL;
+            discard.serial = ++serial;
+            deliver(id, discard, 1);
+            seat->focus = NONE;
+        }
+        else
+        {
+            deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
+        }
     }
     puts(
         TI_ENABLED ? "PASS native session with pinyin, Wayland, recovery and close"

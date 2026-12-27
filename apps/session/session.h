@@ -22,8 +22,8 @@
  *   OKSESS1 AUTHENTICATE user=NAME secret=HEX   start a graphical session (greeter)
  *   OKSESS1 LOCK id=N              (the session's user, root)
  *   OKSESS1 UNLOCK id=N secret=HEX (greeter)
- *   OKSESS1 LOGOUT id=N            (the session's user, root)
- *   OKSESS1 SHUTDOWN | REBOOT      (root, greeter, the active session's user)
+ *   OKSESS1 LOGOUT id=N            (the graphical leader, root)
+ *   OKSESS1 SHUTDOWN | REBOOT      (root, login greeter, graphical leader)
  *   OKSESS1 WATCH                  OK, then EVENT lines until either side closes
  * sessiond to client:
  *   OKSESS1 CREATED id=N
@@ -106,6 +106,19 @@ struct ss_session
     char tty[SS_TTY];
     char name[SS_NAME]; /* a graphical session's account */
 };
+
+static inline int ss_can_end(const struct ss_session* graphical, uint32_t uid, int32_t pid, int login)
+{
+    if (!uid)
+    {
+        return 1;
+    }
+    if (!graphical)
+    {
+        return login;
+    }
+    return graphical->uid == uid && graphical->leader == pid && graphical->phase != SS_ENDING;
+}
 
 struct ss_table
 {

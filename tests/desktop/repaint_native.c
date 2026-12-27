@@ -36,7 +36,7 @@ struct surface
 static struct surface surfaces[OK_WINDOW_MAX_WINDOWS];
 static ti_event queue[32];
 static unsigned head, tail, frames, ticks, last_window, last_buffer, press, held, held_window;
-static int connected, focused, desktop, editor, terminal, greeter;
+static int connected, focused, desktop, editor, terminal, greeter, layers;
 static int refused, raced;
 static gui_window* root;
 static char clipboard[OK_WINDOW_MAX_CLIPBOARD];
@@ -120,7 +120,13 @@ ssize_t repaint_read(void* data, size_t size)
                 .type = OK_WINDOW_EVENT_CONFIGURE,
                 .window = s->id,
                 .serial = s->serial,
-                .values = {s->width, s->height, s->serial > 1 ? OK_WINDOW_STATE_MAXIMIZED : 0}
+                .values = {
+                    s->width,
+                    s->height,
+                    i && !layers && TI_ENABLED ? 603
+                    : s->serial > 1            ? OK_WINDOW_STATE_MAXIMIZED
+                                               : 0
+                }
             };
             return sizeof(*out);
         }
@@ -128,6 +134,18 @@ ssize_t repaint_read(void* data, size_t size)
     while (head < tail)
     {
         *out = queue[head++];
+        if (editor && repaint_step == 4 && out->type == OK_WINDOW_EVENT_BUTTON)
+        {
+            if (out->values[1])
+            {
+                assert(root->handlers.widgets->menu_open >= 0);
+            }
+            else
+            {
+                assert(!root->buttons && !root->repeat.held);
+                assert(root->handlers.widgets->menu_open < 0 && !root->menu);
+            }
+        }
         if (lookup(out->window))
         {
             return sizeof(*out);
@@ -167,10 +185,10 @@ int __wrap_munmap(void* address, size_t size)
     abort();
 }
 
-static void compare(struct surface* s)
+static gui_window* owner(struct surface* s)
 {
     gui_window* w = root;
-    if (s != surfaces)
+    if (s->id != root->client.window)
     {
         w = root->popups;
         while (w && w->client.window != s->id)
@@ -179,6 +197,12 @@ static void compare(struct surface* s)
         }
     }
     assert(w && !w->closing && w->handlers.draw);
+    return w;
+}
+
+static void compare(struct surface* s)
+{
+    gui_window* w = owner(s);
     gui_canvas canvas;
     gui_canvas_init(&canvas, s->full, s->width, s->height, s->width);
     gui_fill(&canvas, 0, 0, s->width, s->height, GUI_CANVAS_BG);
@@ -264,21 +288,59 @@ static int request(unsigned long command, void* data)
     {
         struct ok_window_connect* r = data;
         assert(!connected && r->size == sizeof(*r) && r->version == TI_WINDOW_VERSION);
-        assert(r->role == OK_WINDOW_ROLE_PROGRAM && r->desktop == 7);
+#ifdef OK_WINDOW_ROLE_SHELL
+        layers = desktop = r->role == OK_WINDOW_ROLE_SHELL;
+#endif
+        assert((layers || r->role == OK_WINDOW_ROLE_PROGRAM) && r->desktop == 7);
         connected = 1;
         return 0;
     }
     assert(connected);
+#ifdef OK_WINDOW_ROLE_SHELL
+    if (command == OK_WINDOW_IOC_GET_OUTPUT)
+    {
+        struct ok_window_output* o = data;
+        assert(layers);
+        o->width = 1024;
+        o->height = 700;
+        return 0;
+    }
+    if (command == OK_WINDOW_IOC_GET_TOPLEVEL)
+    {
+        assert(layers);
+        return 0;
+    }
+    if (command == OK_WINDOW_IOC_SET_LAYER)
+    {
+        struct ok_window_layer* layer = data;
+        struct surface* s = lookup(layer->window);
+        assert(layers && s && layer->size == sizeof(*layer));
+        greeter |= layer->layer == OK_WINDOW_LAYER_LOCK;
+        s->width = layer->width ? layer->width : 1024;
+        s->height = layer->height ? layer->height : 700;
+        ++s->serial;
+        s->configure = 1;
+        return 0;
+    }
+#endif
     if (command == OK_WINDOW_IOC_CREATE_WINDOW)
     {
         struct ok_window_create* r = data;
         struct surface* s = lookup(0);
-        if (!s || (editor && s != surfaces && repaint_step == 1))
+        if (!s)
         {
             ++refused;
             errno = ENOSPC;
             return -1;
         }
+#ifdef OK_WINDOW_ROLE_SHELL
+        if (layers)
+        {
+            assert(r->kind == OK_WINDOW_KIND_LAYER && !r->width && !r->height);
+            r->window = s->id = ++last_window;
+            return 0;
+        }
+#endif
         assert(
             r->size == sizeof(*r) && r->width && r->height && r->width <= OK_WINDOW_MAX_EDGE
             && r->height <= OK_WINDOW_MAX_EDGE
@@ -338,7 +400,18 @@ static int request(unsigned long command, void* data)
         struct ok_window_buffer* r = data;
         struct surface* s = lookup(r->window);
         assert(s && !s->dismissed && r->size == sizeof(*r) && r->width == s->width && r->height == s->height);
-        assert(!r->source && r->format == (s == surfaces ? OK_WINDOW_FORMAT_XRGB8888 : OK_WINDOW_FORMAT_ARGB8888));
+        if (editor && s != surfaces && repaint_step == 1)
+        {
+            ++refused;
+            errno = ENOSPC;
+            return -1;
+        }
+        assert(
+            !r->source
+            && r->format
+                   == ((layers ? owner(s)->transparent : s != surfaces) ? OK_WINDOW_FORMAT_ARGB8888
+                                                                        : OK_WINDOW_FORMAT_XRGB8888)
+        );
         for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
         {
             if (!s->buffers[i].id)
@@ -356,6 +429,14 @@ static int request(unsigned long command, void* data)
     if (command == OK_WINDOW_IOC_PRESENT)
     {
         struct ok_window_present* r = data;
+        if (editor && r->window != 1 && repaint_step == 3 && r->serial == 1)
+        {
+            struct surface* popup = lookup(r->window);
+            ++popup->serial;
+            popup->configure = 1;
+            errno = EINVAL;
+            return -1;
+        }
         if (editor && r->window != 1 && repaint_step == 5)
         {
             /* Dismissal between drawing and presentation. */
@@ -462,11 +543,12 @@ static void input(void)
     if (greeter)
     {
         static int field;
-        gui_ui* ui = root->handlers.widgets;
+        gui_window* lock = owner(surfaces);
+        gui_ui* ui = lock->handlers.widgets;
         assert(ui);
         if (field == 1)
         {
-            assert(root->cursor == OK_WINDOW_CURSOR_TEXT);
+            assert(lock->cursor == OK_WINDOW_CURSOR_TEXT);
             field = 2;
         }
         for (int i = 0; !field && i < ui->count; ++i)
@@ -493,8 +575,9 @@ static void input(void)
                 assert(s != surfaces && ui->menu_popup);
                 send_event(OK_WINDOW_EVENT_DISMISSED, s->id, 0, 0, 0, 0)->serial = ++press;
                 s->dismissed = 1;
-                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 1, 14, 12)->serial = press;
-                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 0, 14, 12)->serial = press;
+                send_event(OK_WINDOW_EVENT_KEY, 1, 14, 1, 0, 0)->serial = press - 1;
+                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 1, 510, 12)->serial = press;
+                send_event(OK_WINDOW_EVENT_BUTTON, 1, OK_INPUT_BTN_LEFT, 0, 510, 12)->serial = press;
                 return;
             case 5:
                 assert(!root->popups && ui->menu_open < 0);
@@ -526,7 +609,7 @@ static void input(void)
         send_event(OK_WINDOW_EVENT_KEY, 1, 68, 0, 0, 0)->serial = press;
         return;
     }
-    if (desktop && !greeter && s == surfaces && !held && (repaint_step == 2 || choice < 12))
+    if (desktop && !greeter && s == surfaces + layers && !held && (repaint_step == 2 || choice < 12))
     {
         x = repaint_below(2) ? 15 : s->width - 15;
         y = 14;
@@ -555,11 +638,12 @@ static void input(void)
         if (!held)
         {
             held = ++press;
-            if (s != surfaces && !repaint_below(3))
+            if (s > surfaces + layers && !repaint_below(3))
             {
-                send_event(OK_WINDOW_EVENT_DISMISSED, s->id, 0, 0, 0, 0)->serial = press;
+                send_event(layers ? OK_WINDOW_EVENT_CLOSE : OK_WINDOW_EVENT_DISMISSED, s->id, 0, 0, 0, 0)->serial =
+                    press;
                 s->dismissed = 1;
-                s = surfaces;
+                s = surfaces + layers;
                 x = 14;
                 y = 12;
             }
@@ -605,6 +689,12 @@ static void input(void)
 int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
 {
     assert(root && count && fds[0].fd == REPAINT_FD);
+    if (editor && repaint_step == 3 && root->menu && root->menu->stale)
+    {
+        assert(!timeout && lookup(root->menu->client.window)->configure);
+        fds[0].revents = POLLIN;
+        return 1;
+    }
     for (unsigned i = 0; i < OK_WINDOW_MAX_WINDOWS; ++i)
     {
         struct surface* s = &surfaces[i];

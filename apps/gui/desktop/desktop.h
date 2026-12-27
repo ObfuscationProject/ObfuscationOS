@@ -16,7 +16,7 @@
 
 #include <time.h>
 
-#define DK_MAX_TASKS 48
+#define DK_MAX_TASKS 256
 #define DK_MAX_ENTRIES 32
 #define DK_ENTRIES_DIR "/usr/share/applications"
 #define DK_LINE 24576 /* a described frame: every task's strings in hex */
@@ -168,11 +168,19 @@ void dk_power_draw(const dk_powermenu* menu, const dk_fonts* fonts, gui_canvas* 
 typedef struct dk_confirm
 {
     enum dk_power what;
-    int windows; /* open ones, said in the text */
+    int windows; /* -1 when enumeration is unavailable, -2 for explicit force */
     int answer;  /* 1 yes, -1 no, 0 not yet */
+    int presented;
     gui_ui ui;
 } dk_confirm;
 
+enum dk_leave
+{
+    DK_WAIT,
+    DK_PROCEED,
+    DK_OFFER_FORCE
+};
+enum dk_leave dk_leave_policy(int windows, int children, uint64_t now, uint64_t deadline);
 void dk_confirm_size(int* width, int* height);
 int dk_confirm_open(dk_confirm* confirm, const dk_fonts* fonts, enum dk_power what, int windows);
 void dk_confirm_close(dk_confirm* confirm);

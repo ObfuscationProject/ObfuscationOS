@@ -199,6 +199,20 @@ static void keyboard_send_enter(struct wl_resource* keyboard, struct comp_server
 {
     struct wl_array keys;
     wl_array_init(&keys);
+    for (unsigned code = 0; code < sizeof(server->seat.keys_sent) * 8; ++code)
+    {
+        if (server->seat.keys_sent[code / 8] & (1u << (code % 8)))
+        {
+            uint32_t* held = wl_array_add(&keys, sizeof(*held));
+            if (!held)
+            {
+                wl_array_release(&keys);
+                wl_resource_post_no_memory(keyboard);
+                return;
+            }
+            *held = code;
+        }
+    }
     uint32_t serial = input_serial(server, surface);
     wl_keyboard_send_enter(keyboard, serial, surface->resource, &keys);
     wl_array_release(&keys);
@@ -314,14 +328,21 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms)
     {
         under = seat->pointer_focus;
     }
+#ifndef OK_WAYLAND_BRIDGE
     else
         /* A server-side frame is the compositor's: no client focus there. */
         if (under && (sx < 0 || sy < 0 || sx >= under->width || sy >= under->height))
         {
             under = NULL;
         }
+#endif
+#ifdef OK_WAYLAND_BRIDGE
+    wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->hit_x : 0);
+    wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->hit_y : 0);
+#else
     wl_fixed_t lx = seat->pointer_x - wl_fixed_from_int(under ? under->x : 0);
     wl_fixed_t ly = seat->pointer_y - wl_fixed_from_int(under ? under->y : 0);
+#endif
     struct wl_resource* pointer;
     if (under != seat->pointer_focus)
     {
@@ -942,8 +963,13 @@ static void seat_get_pointer(struct wl_client* client, struct wl_resource* resou
             pointer,
             serial,
             seat->pointer_focus->resource,
+#ifdef OK_WAYLAND_BRIDGE
+            seat->pointer_x - wl_fixed_from_int(seat->pointer_focus->hit_x),
+            seat->pointer_y - wl_fixed_from_int(seat->pointer_focus->hit_y)
+#else
             seat->pointer_x - wl_fixed_from_int(seat->pointer_focus->x),
             seat->pointer_y - wl_fixed_from_int(seat->pointer_focus->y)
+#endif
         );
         pointer_send_frame(pointer);
     }

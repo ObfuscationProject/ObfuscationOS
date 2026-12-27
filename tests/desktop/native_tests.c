@@ -310,7 +310,7 @@ static int request(unsigned long command, void* argument)
                 ++model.failures;
                 return fail(ENOSPC);
             }
-            if (model.test == PRESSURE && r->width == 800)
+            if (model.test == PRESSURE && r->width == 1024 && r->height == 768)
             {
                 CHECK(model.allocated == 1 && picture(71)->busy && picture(71)->digest == digest(picture(71)));
                 return fail(++model.failures % 2 ? ENOSPC : ENOMEM);
@@ -543,7 +543,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     {
         if (!model.step++)
         {
-            send_event(OK_WINDOW_EVENT_CONFIGURE, 800, 600, 0, 0)->serial = 18;
+            send_event(OK_WINDOW_EVENT_CONFIGURE, 1276, 990, 0, 0)->serial = 18;
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
         }
         else if (model.step == 2)
@@ -588,7 +588,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
                 send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
                 break;
             case 1:
-                CHECK(model.draws == 1 && timeout == -1 && model.restores == 1);
+                CHECK(model.draws == 1 && timeout == -1 && model.restores == !TI_ENABLED);
                 send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, state, 0)->serial = 19;
                 break;
             case 2:
@@ -631,7 +631,13 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
     }
     if (model.test == DEFAULT_CLOSE)
     {
+        CHECK(!model.step++);
         send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
+        send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
+        for (unsigned i = 0; i < 20; ++i)
+        {
+            key_event(32, 1, i + 1, 0);
+        }
         return 1;
     }
     CHECK(model.test == SESSION && count == (model.ready ? 1u : 3u));
@@ -649,6 +655,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_REPEAT_STOP, 0, 0, 0, 0)->serial = 32;
             key_event(30, 0, 32, 0); /* This release belongs to an older press. */
 #endif
+            key_event(42, 0, 32, OK_WINDOW_MODIFIER_SHIFT);
             return 3;
         case 1:
             CHECK(model.pastes == 1 && model.ready && timeout == 100 && model.draws == 1);
@@ -699,7 +706,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_BUFFER_RELEASED, 71, 0, 0, 0);
             break;
         case 8:
-            CHECK(model.draws == 3 && !model.destroyed && !model.unmapped);
+            CHECK(model.draws == 3 && model.destroyed == 1 && model.unmapped == 1);
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             button_event(1, 39);
             button_event(0, 38); /* A stale release cannot end the press. */
@@ -859,7 +866,14 @@ static void key(void* user, const gui_key* key)
     }
     else if (!key->pressed)
     {
-        ++model.releases;
+        if (key->code == 42)
+        {
+            CHECK(model.pastes == 1);
+        }
+        else
+        {
+            ++model.releases;
+        }
     }
     else
     {
@@ -1017,6 +1031,7 @@ int main(void)
         CHECK(!open_window() && errno == EINVAL && !model.opened);
     }
     setenv("OK_DESKTOP", "4294967295", 1);
+    CHECK(!gui_window_open("Huge", "test", 2048, 1024, &handlers, &model) && errno == E2BIG && !model.opened);
     for (enum test test = SESSION; test <= DEFAULT_CLOSE; ++test)
     {
         memset(&model, 0, sizeof(model));
@@ -1061,6 +1076,10 @@ int main(void)
                     gui_window_set_timer(model.window, 1);
                 }
                 CHECK(gui_window_run(model.window) == (closes || test == DIRECT_INPUT ? 0 : 1));
+                if (test == DEFAULT_CLOSE)
+                {
+                    CHECK(model.presses == 20);
+                }
                 if (test == LOST_REQUEST)
                 {
                     CHECK(errno == ENXIO && model.cancels == 1 && !model.focused && !model.ups);

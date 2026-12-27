@@ -9,10 +9,29 @@
 #include <errno.h>
 #include <sys/ioctl.h>
 
+#include <string.h>
+
+/* Grabbed popups and resolved coordinates require the extended stream. */
+#ifdef OK_WINDOW_UAPI_VERSION_2
+#define GUI_NATIVE_VERSION OK_WINDOW_UAPI_VERSION_2
+typedef struct ok_window_event_v2 gui_native_wire;
+#else
+#define GUI_NATIVE_VERSION OK_WINDOW_UAPI_VERSION
+typedef struct ok_window_event gui_native_wire;
+#endif
+
+static inline struct ok_window_event gui_native_decode(const gui_native_wire* wire)
+{
+    struct ok_window_event event;
+    memcpy(&event, wire, sizeof(event));
+    event.size = wire->size == sizeof(*wire) ? sizeof(event) : 0;
+    return event;
+}
+
 struct gui_native
 {
     uint32_t window, serial;
-    int width, height;
+    int width, height, displayed_width, displayed_height;
     gui_buffer_age age[OK_WINDOW_MAX_BUFFERS];
     uint32_t busy[OK_WINDOW_MAX_BUFFERS];
     gui_damage pending;
@@ -129,6 +148,8 @@ static inline int gui_native_present(struct gui_native* client, int fd, int slot
     client->retry_ms = 0;
     client->busy[slot] = buffer;
     client->waiting = 1;
+    client->displayed_width = client->width;
+    client->displayed_height = client->height;
     client->pending.count = 0;
     return 1;
 }
@@ -156,7 +177,7 @@ static inline int gui_native_cancelled_release(const struct gui_native* client, 
 #endif
     /* The coalesced leave can arrive after this edge. */
     int x = event->values[2], y = event->values[3];
-    return x < 0 || y < 0 || x >= client->width || y >= client->height;
+    return x < 0 || y < 0 || x >= client->displayed_width || y >= client->displayed_height;
 }
 
 static inline enum gui_native_action gui_native_event(struct gui_native* client, const struct ok_window_event* event)

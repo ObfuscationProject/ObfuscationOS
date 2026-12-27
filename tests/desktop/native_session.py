@@ -36,6 +36,13 @@ def main():
         build["sanitize"] or comp["sanitize"]) else []
     with tempfile.TemporaryDirectory(dir=os.environ["TMPDIR"]) as directory:
         work = Path(directory)
+        model = work / "layers"
+        layers = [ROOT / "lib/gui/native" / (name + ".c")
+                  for name in ("window", "shell", "popup", "pictures", "clipboard", "input")]
+        gui = [native / "lib" / name for name in ("libokgui.a", "libharfbuzz.a", "libfreetype.a")]
+        subprocess.run([*cc, *sanitize, "-include", HERE / "shell_model.h", *layers, HERE / "shell_model.c",
+                        *gui, "-lm", "-Wl,--wrap=ioctl,--wrap=open,--wrap=poll,--wrap=__poll_chk", "-o", model], cwd=ROOT, check=True)
+        subprocess.run([model], check=True, timeout=10)
         entries = {"wlterm": desktop.TERMINAL_MAIN, "wledit": desktop.EDITOR_MAIN, "wlfiles": desktop.FILES_MAIN,
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
                    "wlgreeter": desktop.GREETER_MAIN, "wldesktop": desktop.SHELL_MAIN[0],
@@ -58,7 +65,7 @@ def main():
         bridge = [*wl.BRIDGE, *[host / "generated" / (s + "-protocol.c") for s in wl.BRIDGE_PROTOCOLS]]
         libs = [host / "lib" / name for name in ("libwayland-server.a", "libpixman-1.a", "libxkbcommon.a")]
         libs += [native / "lib" / name for name in ("libokgui.a", "libharfbuzz.a", "libfreetype.a")]
-        wraps = ("open", "ioctl", "read", "__read_chk", "write", "poll", "__poll_chk", "gui_window_run",
+        wraps = ("gui_wipe", "open", "ioctl", "read", "__read_chk", "write", "poll", "__poll_chk", "gui_window_run",
                  "gui_open_ui_fonts", "sc_start", "sc_read", "ti_peer", "ti_socket", "accept4", "send",
                  "wl_os_socket_peercred")
         binary = work / "session"

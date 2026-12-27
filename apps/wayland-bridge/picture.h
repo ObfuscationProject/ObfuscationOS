@@ -22,6 +22,7 @@ void picture_damage(struct picture* picture, gui_rect area);
 /* 1 accepted, 0 waiting, -1 fatal. */
 int picture_present(struct picture* picture, struct comp_surface* root, int fd, uint32_t now);
 /* Destroying the window returns even its busy buffers. */
+int picture_reclaim(struct picture* picture, int fd);
 void picture_finish(struct picture* picture);
 
 #endif

@@ -17,6 +17,7 @@ static void stop(struct transfer* t)
     {
         wl_event_source_remove(t->watch);
         close(t->fd);
+        bridge_refund(t->owner, OK_WINDOW_MAX_CLIPBOARD + 1);
         free(t->data);
         *t = (struct transfer){0};
     }
@@ -96,14 +97,21 @@ static int watch(struct bridge_peer* peer, struct transfer* t, int fd, uint32_t 
     {
         return -1;
     }
+    if (!bridge_reserve(peer, OK_WINDOW_MAX_CLIPBOARD + 1))
+    {
+        return -1;
+    }
+    t->owner = peer;
     t->data = malloc(OK_WINDOW_MAX_CLIPBOARD + 1);
     if (!t->data)
     {
+        bridge_refund(peer, OK_WINDOW_MAX_CLIPBOARD + 1);
         return -1;
     }
     t->watch = wl_event_loop_add_fd(peer->server.loop, fd, mask, function, peer);
     if (!t->watch)
     {
+        bridge_refund(peer, OK_WINDOW_MAX_CLIPBOARD + 1);
         free(t->data);
         t->data = NULL;
         return -1;
@@ -122,6 +130,11 @@ static int send_bytes(int fd, uint32_t mask, void* data)
 {
     struct bridge_peer* peer = data;
     struct transfer* t = &peer->clipboard.write;
+    if (comp_now_ms() - t->started >= TRANSFER_MS)
+    {
+        stop(t);
+        return 0;
+    }
     unsigned left = t->length - t->used;
     ssize_t n = write(fd, t->data + t->used, left < CHUNK ? left : CHUNK);
     if (n > 0)
@@ -161,7 +174,8 @@ static void publish(struct bridge_peer* peer)
     struct clipboard* clip = &peer->clipboard;
     clip->put.length = clip->read.used;
     clip->put.data = clip->put.length ? (uintptr_t)clip->read.data : 0;
-    if (!peer->press || peer->press != clip->put.serial || ioctl(peer->fd, OK_WINDOW_IOC_SET_CLIPBOARD, &clip->put))
+    if ((clip->read.watch && comp_now_ms() - clip->read.started >= TRANSFER_MS) || !peer->press
+        || peer->press != clip->put.serial || ioctl(peer->fd, OK_WINDOW_IOC_SET_CLIPBOARD, &clip->put))
     {
         cancel(clip);
         return;
@@ -175,6 +189,11 @@ static int collect(int fd, uint32_t mask, void* data)
     struct bridge_peer* peer = data;
     struct clipboard* clip = &peer->clipboard;
     struct transfer* t = &clip->read;
+    if (comp_now_ms() - t->started >= TRANSFER_MS)
+    {
+        cancel(clip);
+        return 0;
+    }
     unsigned room = OK_WINDOW_MAX_CLIPBOARD + 1 - t->used;
     ssize_t n = read(fd, t->data + t->used, room < CHUNK ? room : CHUNK);
     if (n > 0)

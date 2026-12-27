@@ -75,7 +75,7 @@ static void resource_created(struct wl_listener* listener, void* data)
 int bridge_read(int fd, uint32_t mask, void* data)
 {
     struct bridge_peer* peer = data;
-    struct ok_window_event events[64];
+    gui_native_wire events[64];
     ssize_t bytes = read(fd, events, sizeof(events));
     if (bytes < 0 && (errno == EINTR || errno == EAGAIN) && !(mask & (WL_EVENT_ERROR | WL_EVENT_HANGUP)))
     {
@@ -97,7 +97,12 @@ int bridge_read(int fd, uint32_t mask, void* data)
             bridge_fail(peer);
             break;
         }
-        bridge_event(peer, &events[i]);
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+        bridge_text_event(peer, &events[i]);
+#else
+        struct ok_window_event event = gui_native_decode(&events[i]);
+        bridge_event(peer, &event);
+#endif
         if (peer->failed || peer->bridge->globals.quit)
         {
             break;
@@ -113,6 +118,9 @@ static void peer_destroy(void* data)
     {
         wl_event_source_remove(peer->events);
     }
+#if OK_WINDOW_INPUT_METHOD_VERSION == 1
+    bridge_text_finish(peer);
+#endif
     clipboard_finish(peer);
     comp_selection_fini(&peer->session.selection);
     wl_list_remove(&peer->link);
@@ -189,8 +197,10 @@ int bridge_init(struct bridge* bridge, const char* xkb_root)
     server->xkb_root = xkb_root;
     server->seat.repeat_rate = 25;
     server->seat.repeat_delay = 400;
+#ifndef OK_WINDOW_IOC_GET_OUTPUT
     server->width = 1024;
     server->height = 768;
+#endif
     server->refresh_mhz = 60000;
     strcpy(server->output_name, "native");
     if (comp_seat_keymap_init(server) || wl_display_init_shm(server->display) || comp_surface_init(server)
@@ -206,6 +216,8 @@ int bridge_init(struct bridge* bridge, const char* xkb_root)
 int bridge_dispatch(struct bridge* bridge, int timeout)
 {
     struct comp_server* globals = &bridge->globals;
+    struct bridge_peer *peer, *next;
+    wl_list_for_each(peer, &bridge->peers, link) peer->copied = 0;
     if (wl_event_loop_dispatch(globals->loop, timeout) < 0 && errno != EINTR)
     {
         return -2;
@@ -214,18 +226,11 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
     {
         return -1;
     }
-    struct bridge_peer *peer, *next;
     int wait = -1;
     wl_list_for_each_safe(peer, next, &bridge->peers, link)
     {
-        peer->copied = 0;
         uint32_t now = comp_now_ms();
         int delay = peer->failed ? -1 : bridge_paint(peer, now);
-        int clip = clipboard_timeout(peer, now);
-        if (clip >= 0 && (wait < 0 || clip < wait))
-        {
-            wait = clip;
-        }
         if (peer->failed)
         {
             wl_client_destroy(peer->client);
@@ -236,5 +241,13 @@ int bridge_dispatch(struct bridge* bridge, int timeout)
         }
     }
     wl_display_flush_clients(globals->display);
+    wl_list_for_each(peer, &bridge->peers, link)
+    {
+        int clip = clipboard_timeout(peer, comp_now_ms());
+        if (clip >= 0 && (wait < 0 || clip < wait))
+        {
+            wait = clip;
+        }
+    }
     return wait;
 }

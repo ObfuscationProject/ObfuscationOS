@@ -2,8 +2,8 @@
  * okgui's shell client (shell.c): the surfaces of the greeter and the desktop
  * on ok_shell_v1 (protocols/ok-shell-v1.xml). One connection carries any
  * number of layer surfaces, the task list, watched descriptors and a timer.
- * Applications use the window in gui.h instead. The native v1 backend
- * composes the base layers locally and uses service popups for overlays.
+ * Applications use the window in gui.h instead. Native shells use service layers
+ * when available. ABI 102 composes the base layers locally.
  */
 #ifndef OK_GUI_SHELL_H
 #define OK_GUI_SHELL_H
@@ -41,7 +41,8 @@ enum
 enum
 {
     GUI_TOPLEVEL_ACTIVATED = 1,
-    GUI_TOPLEVEL_MINIMIZED = 2
+    GUI_TOPLEVEL_MINIMIZED = 2,
+    GUI_TOPLEVEL_UNRESPONSIVE = 4
 };
 
 typedef struct gui_shell_handlers
