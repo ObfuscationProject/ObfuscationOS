@@ -1033,46 +1033,92 @@ int gui_ui_text_state(gui_ui* ui, gui_text_state* out)
     return 1;
 }
 
-int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit)
+static int text_change(gui_ui* ui, const gui_text_edit* edit, int reserve_only)
 {
     gui_widget* widget = gui_focused(ui);
-    ui->preedit.length = 0;
-    ui->preedit.text[0] = 0;
-    ui->dirty = 1;
     if (!widget)
     {
         return 0;
     }
-    if (widget->kind == GUI_ENTRY)
+    if (widget->kind == GUI_SCROLL && widget->content_text_edit)
     {
-        if (edit->before || edit->after)
-        {
-            size_t from = edit->before < widget->caret ? widget->caret - edit->before : 0;
-            size_t to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
-            widget->mark = gui_cluster_floor(widget->text, widget->length, from);
-            widget->caret = gui_cluster_floor(widget->text, widget->length, to);
-            widget->marked = 1;
-            entry_replace(widget, "", 0);
-        }
-        size_t used;
-        char* clean = gui_clean_text(edit->commit, edit->commit_length, 1, &used);
-        /* Composing replaces the selection, as the text it becomes would. */
-        if (clean && (used || (edit->preedit_length && widget->marked)))
-        {
-            entry_replace(widget, clean, used);
-        }
-        free(clean);
+        return widget->content_text_edit(widget, edit, widget->user, reserve_only);
     }
-    else if (widget->kind == GUI_SCROLL && widget->content_text_edit)
-    {
-        widget->content_text_edit(widget, edit, widget->user);
-    }
-    else
+    if (widget->kind != GUI_ENTRY)
     {
         return 0;
     }
-    gui_preedit_set(&ui->preedit, edit);
+    size_t from, to;
+    gui_entry_selection(widget, &from, &to);
+    if (edit->before || edit->after)
+    {
+        from = edit->before < widget->caret ? widget->caret - edit->before : 0;
+        to = edit->after < widget->length - widget->caret ? widget->caret + edit->after : widget->length;
+        from = gui_cluster_floor(widget->text, widget->length, from);
+        to = gui_cluster_floor(widget->text, widget->length, to);
+    }
+    else if (!edit->commit_length)
+    {
+        return 1; /* A preedit never deletes the selection. */
+    }
+    size_t kept = widget->length - (to - from);
+    if (kept > GUI_ENTRY_LIMIT || edit->commit_length > GUI_ENTRY_LIMIT - kept)
+    {
+        return 0;
+    }
+    size_t need = kept + edit->commit_length + 1;
+    if (need > widget->capacity)
+    {
+        char* next = realloc(widget->text, need);
+        if (!next)
+        {
+            return 0;
+        }
+        widget->text = next;
+        widget->capacity = need;
+    }
+    if (!reserve_only)
+    {
+        widget->mark = from;
+        widget->caret = to;
+        widget->marked = 1;
+        entry_replace(widget, edit->commit, edit->commit_length);
+    }
     return 1;
+}
+
+int gui_ui_text_reserve(gui_ui* ui, const gui_text_edit* edit)
+{
+    return text_change(ui, edit, 1);
+}
+
+int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit)
+{
+    gui_text_edit clean = *edit;
+    char* text = NULL;
+    if (!edit->prepared && edit->commit_length)
+    {
+        gui_widget* widget = gui_focused(ui);
+        text = gui_clean_text(
+            edit->commit,
+            edit->commit_length,
+            widget && widget->kind == GUI_ENTRY,
+            &clean.commit_length
+        );
+        if (!text)
+        {
+            return 0;
+        }
+        clean.commit = text;
+    }
+    int applied = text_change(ui, &clean, 0);
+    free(text);
+    if (applied)
+    {
+        gui_preedit_set(&ui->preedit, edit);
+        ui->dirty = 1;
+    }
+    return applied;
 }
 
 int gui_ui_paste(gui_ui* ui, const char* text, size_t length)

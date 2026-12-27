@@ -457,6 +457,7 @@ extern "C"
         size_t commit_length, preedit_length;
         int begin, end;
         unsigned before, after;
+        int prepared; /* validated and reserved by gui_ui_text_reserve */
     } gui_text_edit;
 
     /* What it may know of the field: the text (NULL: not told) with the caret
@@ -568,7 +569,7 @@ extern "C"
         /* scroll view: its text for an input method, the caret in content
          * coordinates, and an edit (the ui keeps the preedit). */
         void (*content_text_state)(gui_widget* scroll, gui_text_state* out, void* user);
-        void (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user);
+        int (*content_text_edit)(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only);
         /* menu: the button that opens it */
         gui_widget* anchor;
     };
@@ -674,6 +675,7 @@ extern "C"
      * field never does), and an edit for it. Reset drops the preedit and starts
      * the field over. */
     int gui_ui_text_state(gui_ui* ui, gui_text_state* out);
+    int gui_ui_text_reserve(gui_ui* ui, const gui_text_edit* edit);
     int gui_ui_text_edit(gui_ui* ui, const gui_text_edit* edit);
     void gui_ui_text_reset(gui_ui* ui);
     /* An entry's selected bytes (from == to: none). */

@@ -524,33 +524,35 @@ static void text_state(gui_widget* scroll, gui_text_state* out, void* user)
     out->height = line_height(ed);
 }
 
-static void text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user)
+static int text_edit(gui_widget* scroll, const gui_text_edit* edit, void* user, int reserve_only)
 {
     (void)scroll;
     editor* ed = user;
+    size_t from, to;
+    editor_selection(ed, &from, &to);
     if (edit->before || edit->after)
     {
-        size_t from = edit->before < ed->caret ? ed->caret - edit->before : 0;
-        size_t to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
-        change(
-            ed,
-            CHANGE_OTHER,
-            gui_cluster_floor(ed->data, ed->length, from),
-            gui_cluster_floor(ed->data, ed->length, to),
-            "",
-            0
-        );
+        from = edit->before < ed->caret ? ed->caret - edit->before : 0;
+        to = edit->after < ed->length - ed->caret ? ed->caret + edit->after : ed->length;
+        from = gui_cluster_floor(ed->data, ed->length, from);
+        to = gui_cluster_floor(ed->data, ed->length, to);
     }
-    size_t used, from, to;
-    editor_selection(ed, &from, &to);
-    char* clean = gui_clean_text(edit->commit, edit->commit_length, 0, &used);
-    /* Composing replaces the selection, as the text it becomes would. */
-    if (clean && (used || (edit->preedit_length && from != to)))
+    else if (!edit->commit_length)
     {
-        replace_selection(ed, CHANGE_TYPED, clean, used);
+        return 1;
     }
-    free(clean);
-    after_change(ed);
+    size_t removed = to - from;
+    if (edit->commit_length > EDITOR_MAX_DOCUMENT - (ed->length - removed)
+        || (edit->commit_length > removed && reserve(ed, edit->commit_length - removed)))
+    {
+        return 0;
+    }
+    if (!reserve_only)
+    {
+        change(ed, removed ? CHANGE_OTHER : CHANGE_TYPED, from, to, edit->commit, edit->commit_length);
+        after_change(ed);
+    }
+    return 1;
 }
 
 static int text_command(editor* ed, int command)
@@ -791,6 +793,7 @@ void editor_open(editor* ed, const char* path)
     ed->path_entry->caret = ed->path_entry->length;
     int error = ed->io.load(ed->io.context, path, &data, &length);
     char message[sizeof(ed->message)];
+    gui_ui_text_reset(&ed->ui);
     free(ed->data);
     ed->data = NULL;
     ed->length = ed->capacity = 0;

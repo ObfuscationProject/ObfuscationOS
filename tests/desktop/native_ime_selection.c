@@ -1,0 +1,66 @@
+/* Exercise the actual callbacks without a display or font data. */
+#include "../../apps/gui/editor/editor.c"
+
+#include <assert.h>
+
+int gui_fontset_line_height(const gui_fontset* fonts)
+{
+    (void)fonts;
+    return 16;
+}
+
+const char* gui_text(const char* en, const char* zh)
+{
+    (void)zh;
+    return en;
+}
+
+int main(void)
+{
+    gui_ui ui;
+    gui_ui_init(&ui, NULL);
+    char full[GUI_ENTRY_LIMIT + 1];
+    memset(full, 'a', GUI_ENTRY_LIMIT);
+    full[GUI_ENTRY_LIMIT] = 0;
+    gui_widget* w = gui_entry(&ui, 0, 0, 20, 20, full, NULL, NULL);
+    gui_focus(&ui, w);
+    w->caret = w->marked = 1;
+    w->mark = 0;
+    gui_text_edit start = {.commit = "", .preedit = "ni", .preedit_length = 2};
+    gui_text_edit cancel = {.commit = "", .preedit = ""};
+    gui_text_edit commit = {.commit = "你", .commit_length = 3, .preedit = ""};
+    assert(gui_ui_text_edit(&ui, &start) && w->marked && !strcmp(w->text, full));
+    assert(gui_ui_text_edit(&ui, &cancel) && w->marked && !strcmp(w->text, full));
+    assert(!gui_ui_text_edit(&ui, &commit) && w->marked && !strcmp(w->text, full));
+    w->caret = 3;
+    assert(gui_ui_text_reserve(&ui, &commit) && !strcmp(w->text, full));
+    assert(gui_ui_text_edit(&ui, &commit) && w->length == GUI_ENTRY_LIMIT && !memcmp(w->text, "你a", 4));
+    gui_ui_free(&ui);
+
+    editor ed = {0};
+    gui_ui_init(&ed.ui, NULL);
+    ed.status = &ed.ui.widgets[1];
+    ed.text = &ed.ui.widgets[0];
+    ed.text->kind = GUI_SCROLL;
+    ed.text->user = &ed;
+    ed.text->content_text_edit = text_edit;
+    ed.text->ui = &ed.ui;
+    ed.ui.count = 2;
+    gui_focus(&ed.ui, ed.text);
+    ed.changes = calloc(EDITOR_MAX_CHANGES, sizeof(*ed.changes));
+    ed.capacity = EDITOR_MAX_DOCUMENT + 1;
+    ed.length = EDITOR_MAX_DOCUMENT;
+    ed.data = malloc(ed.capacity);
+    memset(ed.data, 'x', ed.length);
+    ed.data[ed.length] = 0;
+    ed.mark = ed.marked = 1;
+    assert(gui_ui_text_edit(&ed.ui, &start) && ed.marked && !ed.dirty && !ed.change_count);
+    assert(gui_ui_text_edit(&ed.ui, &cancel) && ed.length == EDITOR_MAX_DOCUMENT && ed.marked);
+    assert(!gui_ui_text_edit(&ed.ui, &commit) && !ed.change_count && ed.marked);
+    ed.mark = 3;
+    assert(gui_ui_text_reserve(&ed.ui, &commit) && !ed.change_count);
+    assert(gui_ui_text_edit(&ed.ui, &commit) && ed.change_count == 1 && !memcmp(ed.data, "你x", 4));
+    assert(!strcmp(ed.changes[0].removed, "xxx") && !strcmp(ed.changes[0].inserted, "你"));
+    editor_free(&ed);
+    puts("native IME selection passed");
+}

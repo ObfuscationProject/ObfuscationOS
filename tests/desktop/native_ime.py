@@ -56,6 +56,9 @@ def main():
             subprocess.run([binary], env=dict(os.environ, XDG_RUNTIME_DIR=str(runtime)), check=True, timeout=60)
 
         protocol = ["lib/gui/textinput_protocol.c", "lib/gui/utf8.c"]
+        run(build("selection", ["tests/desktop/native_ime_selection.c", "lib/gui/widget.c", "lib/gui/preedit.c",
+                                "lib/gui/utf8.c", "lib/gui/edit.c"],
+                  "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"))
         field = ["lib/gui/textinput_field.c"]
         run(build("protocol", ["tests/desktop/native_ime_protocol.c", *protocol, *field], "-Wl,--wrap=getsockopt"))
 

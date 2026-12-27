@@ -2396,10 +2396,10 @@ static void test_text_input(gui_fontset* fonts)
     edit = committing(ZHONG, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, "one" ZHONG) && ed.caret == 6);
-    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: composing replaces the selection */
+    editor_press(&ed, 102, GUI_MOD_SHIFT); /* Shift+Home: only the commit replaces the selection. */
     edit = composing("w");
     editor_text_edit(&ed, &edit);
-    CHECK(document_is(&ed, ""));
+    CHECK(document_is(&ed, "one" ZHONG) && ed.marked);
     edit = committing(WEN, 0);
     editor_text_edit(&ed, &edit);
     CHECK(document_is(&ed, WEN));
