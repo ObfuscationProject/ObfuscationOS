@@ -323,7 +323,15 @@ renderer takes both titles from it), `io=save`, `retitle=HEX`, `ev=`,
 
 ## Markers and the reference renderer
 
-The clients report what determines their pixels: wlterm every chunk read
+Replay markers and client frame digests are off by default. Set
+`OKGUI_TRACE=1` before starting a test client. The guest gates put
+`/etc/okgui.trace` on their scratch disk so this also works across session
+launches. An explicit environment value overrides the file. Keep both out
+of normal sessions since the trace includes document and PTY contents.
+Failures still go to the console. IME key and candidate traces additionally
+require its own `--trace`, which enables reporting for that process.
+
+With tracing the clients report what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
 file result (`OK_EDIT ev=...`, `OK_EDIT io=...`; a paste with its bytes up to
 8 KiB, pointer motion only while it selects), and both every presented

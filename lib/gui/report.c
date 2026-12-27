@@ -1,13 +1,33 @@
 /* okgui reports: marker lines for the harnesses (gui.h). */
 #include "gui.h"
 
+#include <errno.h>
 #include <unistd.h>
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-void gui_report(const char* format, ...)
+int gui_reporting(void)
+{
+    static int enabled = -1;
+    if (enabled < 0)
+    {
+        int saved = errno;
+        const char* trace = getenv("OKGUI_TRACE");
+        enabled = trace ? !strcmp(trace, "1") : access("/etc/okgui.trace", F_OK) == 0;
+        errno = saved;
+    }
+    return enabled;
+}
+
+uint32_t gui_frame_digest(const gui_canvas* canvas, int secret)
+{
+    return !secret && gui_reporting() ? gui_canvas_digest(canvas) : 0;
+}
+
+void gui_message(const char* format, ...)
 {
     static char line[32769];
     va_list arguments;
@@ -61,6 +81,10 @@ uint32_t gui_fnv1a(const void* data, size_t length)
 
 void gui_report_text(const char* marker, unsigned event, const gui_text_edit* edit)
 {
+    if (!gui_reporting())
+    {
+        return;
+    }
     char *preedit = malloc(2 * edit->preedit_length + 1), *commit = malloc(2 * edit->commit_length + 1);
     if (preedit && commit)
     {

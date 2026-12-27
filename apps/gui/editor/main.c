@@ -53,13 +53,16 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_EDIT fail=%s errno=%d\n", step, errno);
+    gui_message("OK_EDIT fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
 static void report_path(char* out, const char* path)
 {
-    gui_hex(out, path, strlen(path));
+    if (gui_reporting())
+    {
+        gui_hex(out, path, strlen(path));
+    }
 }
 
 static int real_load(void* context, const char* path, char** data, size_t* length)
@@ -75,30 +78,33 @@ static int real_load(void* context, const char* path, char** data, size_t* lengt
         gui_report("OK_EDIT io=load path=%s result=%d bytes=0 fnv=0x%08x data=-\n", path_hex, error, gui_fnv1a("", 0));
         return error;
     }
-    if (used <= DATA_REPORT_LIMIT)
+    if (gui_reporting())
     {
-        char* hex = malloc(2 * used + 1);
-        if (hex)
+        if (used <= DATA_REPORT_LIMIT)
         {
-            gui_hex(hex, buffer, used);
+            char* hex = malloc(2 * used + 1);
+            if (hex)
+            {
+                gui_hex(hex, buffer, used);
+                gui_report(
+                    "OK_EDIT io=load path=%s result=0 bytes=%lu fnv=0x%08x data=%s\n",
+                    path_hex,
+                    (unsigned long)used,
+                    gui_fnv1a(buffer, used),
+                    hex
+                );
+                free(hex);
+            }
+        }
+        else
+        {
             gui_report(
-                "OK_EDIT io=load path=%s result=0 bytes=%lu fnv=0x%08x data=%s\n",
+                "OK_EDIT io=load path=%s result=0 bytes=%lu fnv=0x%08x data=-\n",
                 path_hex,
                 (unsigned long)used,
-                gui_fnv1a(buffer, used),
-                hex
+                gui_fnv1a(buffer, used)
             );
-            free(hex);
         }
-    }
-    else
-    {
-        gui_report(
-            "OK_EDIT io=load path=%s result=0 bytes=%lu fnv=0x%08x data=-\n",
-            path_hex,
-            (unsigned long)used,
-            gui_fnv1a(buffer, used)
-        );
     }
     *data = buffer;
     *length = used;
@@ -197,7 +203,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     }
     else
     {
-        char* hex = length <= DATA_REPORT_LIMIT ? malloc(2 * length + 1) : NULL;
+        char* hex = gui_reporting() && length <= DATA_REPORT_LIMIT ? malloc(2 * length + 1) : NULL;
         if (hex)
         {
             gui_hex(hex, text, length);
@@ -240,6 +246,10 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     editor_draw(&app->ed, canvas);
+    if (!gui_reporting())
+    {
+        return;
+    }
     app->drawn_events = app->events;
     app->drawn_length = app->ed.length;
     app->drawn_fnv = gui_fnv1a(app->ed.data, app->ed.length);
@@ -336,18 +346,21 @@ int main(int argc, char** argv)
         return fail("window");
     }
     app.ed.ui.clipboard = (gui_clipboard){.copy = copy_text, .paste = ask_paste, .context = &app};
-    char path_hex[2 * 512 + 1], title_hex[2 * 127 + 1];
-    report_path(path_hex, path);
-    gui_hex(title_hex, name, strlen(name) < 127 ? strlen(name) : 127);
-    gui_report(
-        "OK_EDIT ready window=%dx%d font=%d path=%s language=%d title=%s\n",
-        width,
-        height,
-        size,
-        path_hex,
-        gui_names_locale() == GUI_LOCALE_ZH,
-        title_hex
-    );
+    if (gui_reporting())
+    {
+        char path_hex[2 * 512 + 1], title_hex[2 * 127 + 1];
+        report_path(path_hex, path);
+        gui_hex(title_hex, name, strlen(name) < 127 ? strlen(name) : 127);
+        gui_report(
+            "OK_EDIT ready window=%dx%d font=%d path=%s language=%d title=%s\n",
+            width,
+            height,
+            size,
+            path_hex,
+            gui_names_locale() == GUI_LOCALE_ZH,
+            title_hex
+        );
+    }
     editor_open(&app.ed, path);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);

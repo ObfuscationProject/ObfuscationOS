@@ -76,6 +76,7 @@ typedef struct gui_layer_handlers
     void (*pointer_motion)(void* user, int x, int y);
     void (*wheel)(void* user, int x, int y, int steps);
     void (*focus)(void* user, int focused);
+    int (*secret)(void* user); /* never digest this frame */
     void (*presented)(void* user, unsigned frame, uint32_t digest);
     /* A click outside an overlay, or the compositor removed the surface: the
      * handler closes the layer. */

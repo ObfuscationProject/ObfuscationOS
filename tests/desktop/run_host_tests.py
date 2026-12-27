@@ -1043,7 +1043,7 @@ def main() -> int:
         if unit.returncode != 0 or not counts:
             raise AssertionError("unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
+        env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
                "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
                "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),

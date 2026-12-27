@@ -44,7 +44,7 @@ SERVICES = ("OK_SERVICE_MANIFEST 2\n"
             "service seatd notify /bin/seatd - 0 0\n"
             "service rundir notify /bin/wlshell - 0 0\n"
             "service console simple /bin/oksh - 0 0\n")
-ENVIRONMENT = "export WAYLAND_DISPLAY=$1 XDG_RUNTIME_DIR=/run HOME=/root\n"
+ENVIRONMENT = "export OKGUI_TRACE=1 WAYLAND_DISPLAY=$1 XDG_RUNTIME_DIR=/run HOME=/root\n"
 SCRIPTS = {
     "/bin/gate-editor": ENVIRONMENT + f"/bin/wlime --trace --learned - &\necho $! > /tmp/wlime.pid\n"
                                       f"exec /bin/wledit {DOCUMENT}\n",

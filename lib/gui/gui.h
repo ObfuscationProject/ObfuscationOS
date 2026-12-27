@@ -677,7 +677,11 @@ extern "C"
     /* One marker line on standard output with a single write(2), so lines of
      * the compositor and its clients on the shared serial console do not
      * interleave. Lines longer than 32768 bytes are cut. */
-    void gui_report(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    void gui_message(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    /* Keep expensive arguments out of ordinary frames. Failures use gui_message directly. */
+    int gui_reporting(void);
+#define gui_report(...) (gui_reporting() ? gui_message(__VA_ARGS__) : (void)0)
+    uint32_t gui_frame_digest(const gui_canvas* canvas, int secret);
     /* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
     void gui_hex(char* out, const void* data, size_t length);
     /* An input method's edit as event `event` of the program whose marker is

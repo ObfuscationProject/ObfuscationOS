@@ -57,12 +57,16 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_FILES fail=%s errno=%d\n", step, errno);
+    gui_message("OK_FILES fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
 static char* hex_of(const void* data, size_t length)
 {
+    if (!gui_reporting())
+    {
+        return NULL;
+    }
     char* hex = malloc(2 * length + 1);
     if (hex)
     {
@@ -132,7 +136,7 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
     }
     /* The report: one line per entry, "d|f SIZE NAME". */
     size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
-    char* text = malloc(text_capacity);
+    char* text = gui_reporting() ? malloc(text_capacity) : NULL;
     if (text)
     {
         for (size_t index = 0; index < used && !error; ++index)
@@ -309,19 +313,22 @@ static void paste(void* user, const char* text, size_t length, int error)
     {
         length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
     }
-    char* hex = hex_of(text, length);
-    if (!hex)
+    if (gui_reporting())
     {
-        return;
+        char* hex = hex_of(text, length);
+        if (!hex)
+        {
+            return;
+        }
+        gui_report(
+            "OK_FILES ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
+            ++app->events,
+            length ? hex : "-",
+            (unsigned long)length,
+            gui_fnv1a(text, length)
+        );
+        free(hex);
     }
-    gui_report(
-        "OK_FILES ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
-        ++app->events,
-        length ? hex : "-",
-        (unsigned long)length,
-        gui_fnv1a(text, length)
-    );
-    free(hex);
     files_paste(&app->files, text, length);
     after_event(app);
 }

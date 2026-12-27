@@ -84,7 +84,7 @@ struct terminal
 
 static int fail(const char* step)
 {
-    gui_report("OK_TERM fail=%s errno=%d\n", step, errno);
+    gui_message("OK_TERM fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -123,6 +123,10 @@ static void draw(void* user, gui_canvas* canvas)
         canvas,
         document_of(terminal)
     );
+    if (!gui_reporting())
+    {
+        return;
+    }
     terminal->drawn_select = terminal->select;
     terminal->drawn_preedit = terminal->preedit;
     terminal->drawn_focus = terminal->chrome.focused;
@@ -159,6 +163,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct terminal* terminal = user;
+    if (!gui_reporting())
+    {
+        return;
+    }
     char select[96] = "-";
     if (!term_select_empty(&terminal->drawn_select))
     {
@@ -457,8 +465,11 @@ static void ready(void* user, int fd, short revents)
         ssize_t got = read(terminal->master, data, sizeof(data));
         if (got > 0)
         {
-            gui_hex(hex, data, (size_t)got);
-            gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
+            if (gui_reporting())
+            {
+                gui_hex(hex, data, (size_t)got);
+                gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
+            }
             unsigned long long scrolled = terminal->term.history_total;
             vt_write(&terminal->term, data, (size_t)got);
             term_select_check(&terminal->select, &terminal->term);
@@ -644,26 +655,29 @@ static pid_t spawn(struct terminal* terminal, char** program)
     }
     int flags = fcntl(terminal->master, F_GETFL);
     fcntl(terminal->master, F_SETFL, flags | O_NONBLOCK);
-    char title_hex[2 * 96 + 1];
-    gui_hex(
-        title_hex,
-        terminal->default_title,
-        strlen(terminal->default_title) < 96 ? strlen(terminal->default_title) : 96
-    );
-    gui_report(
-        "OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s title=%s\n",
-        terminal->term.cols,
-        terminal->term.rows,
-        terminal->font_size,
-        terminal->view.cell_width,
-        terminal->view.cell_height,
-        terminal->view.width,
-        terminal->view.height,
-        (int)child,
-        program[0],
-        name,
-        title_hex
-    );
+    if (gui_reporting())
+    {
+        char title_hex[2 * 96 + 1];
+        gui_hex(
+            title_hex,
+            terminal->default_title,
+            strlen(terminal->default_title) < 96 ? strlen(terminal->default_title) : 96
+        );
+        gui_report(
+            "OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s title=%s\n",
+            terminal->term.cols,
+            terminal->term.rows,
+            terminal->font_size,
+            terminal->view.cell_width,
+            terminal->view.cell_height,
+            terminal->view.width,
+            terminal->view.height,
+            (int)child,
+            program[0],
+            name,
+            title_hex
+        );
+    }
     return child;
 }
 

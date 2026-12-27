@@ -267,7 +267,7 @@ class Session(shell.PanelDriver):
         if not command[0].startswith("/"):
             command = [str(self.args.desktop / "stage/bin" / command[0]), *command[1:], "--font-dir",
                        str(self.args.fonts)]
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(self.home), "TZ": "UTC", "SHELL": "/bin/sh", "TERM": "xterm",
+        env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(self.home), "TZ": "UTC", "SHELL": "/bin/sh", "TERM": "xterm",
                "OKGUI_NAMES": str(ROOT / "apps/gui/names/names.tsv"),
                "ASAN_OPTIONS": "detect_leaks=1:abort_on_error=0:exitcode=99", "UBSAN_OPTIONS": "print_stacktrace=1"}
         path = self.work / f"{name}.txt"

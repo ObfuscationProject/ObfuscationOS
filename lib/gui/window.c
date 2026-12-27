@@ -98,7 +98,7 @@ static void draw_frame(gui_window* window)
     {
         window->handlers.draw(window->user, &canvas);
     }
-    window->pending_digest = gui_canvas_digest(&canvas);
+    window->pending_digest = gui_frame_digest(&canvas, 0);
     buffer->busy = 1;
     wl_surface_attach(window->surface, buffer->buffer, 0, 0);
     wl_surface_damage_buffer(window->surface, 0, 0, window->width, window->height);

@@ -49,12 +49,16 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_LOGS fail=%s errno=%d\n", step, errno);
+    gui_message("OK_LOGS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
 static char* hex_of(const void* data, size_t length)
 {
+    if (!gui_reporting())
+    {
+        return NULL;
+    }
     char* hex = malloc(2 * length + 1);
     if (hex)
     {

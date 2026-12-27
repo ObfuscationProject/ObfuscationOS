@@ -125,7 +125,7 @@ static void draw_layer(gui_layer* layer)
             buffer->pixels[index] = buffer->pixels[index] == GUI_TRANSPARENT ? 0 : buffer->pixels[index] | 0xff000000u;
         }
     }
-    layer->pending_digest = gui_canvas_digest(&canvas);
+    layer->pending_digest = gui_frame_digest(&canvas, layer->handlers.secret && layer->handlers.secret(layer->user));
     buffer->busy = 1;
     wl_surface_attach(layer->surface, buffer->buffer, 0, 0);
     wl_surface_damage_buffer(

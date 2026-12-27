@@ -159,6 +159,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-ime-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        desk.trace_clients(disk)
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command

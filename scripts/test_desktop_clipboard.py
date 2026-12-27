@@ -36,7 +36,7 @@ import traceback
 from pathlib import Path
 
 import desktop_session as ds
-from test_desktop_apps import COMPOSITOR, SAMPLE, Guest, boot, checkpoint, end_session, strip
+from test_desktop_apps import COMPOSITOR, SAMPLE, Guest, boot, checkpoint, end_session, strip, trace_clients
 
 DOCUMENT = "/root/copied.txt"
 HANZI = "中文显示测试"
@@ -341,6 +341,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-clip-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        trace_clients(disk)
         try:
             if args.procps:
                 subprocess.run(["debugfs", "-w", "-R", f"write {args.procps.resolve()} /root/busybox-procps", str(disk)],

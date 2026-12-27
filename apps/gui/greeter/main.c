@@ -53,7 +53,7 @@ static int signal_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
-    gui_report("OK_GREETER fail=%s errno=%d\n", step, errno);
+    gui_message("OK_GREETER fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -122,7 +122,7 @@ static void pump(struct greeter* g)
         g->busy_since = gui_now_ms();
         if (error)
         {
-            gui_report("OK_GREETER request=%d result=errno=%d\n", (int)next.request, error);
+            gui_message("OK_GREETER request=%d result=errno=%d\n", (int)next.request, error);
         }
         else
         {
@@ -264,6 +264,11 @@ static void draw(void* user, gui_canvas* canvas)
     g->drawn_filled = gr_filled(&g->app);
 }
 
+static int secret(void* user)
+{
+    return ((struct greeter*)user)->drawn_filled;
+}
+
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct greeter* g = user;
@@ -351,6 +356,7 @@ int main(int argc, char** argv)
         .key = key,
         .pointer_button = pointer_button,
         .wheel = wheel,
+        .secret = secret,
         .presented = presented,
         .closed = closed
     };

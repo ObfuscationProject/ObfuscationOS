@@ -58,7 +58,7 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_TASKS fail=%s errno=%d\n", step, errno);
+    gui_message("OK_TASKS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -213,16 +213,22 @@ static void sample(struct app* app)
     {
         closedir(directory);
     }
-    char* hex = malloc(2 * text.length + 1);
-    if (!text.data || !hex)
+    if (!text.data)
     {
-        free(text.data);
-        free(hex);
         return;
     }
-    gui_hex(hex, text.data, text.length);
-    gui_report("OK_TASKS ev=%u sample=%s\n", ++app->events, hex);
-    free(hex);
+    if (gui_reporting())
+    {
+        char* hex = malloc(2 * text.length + 1);
+        if (!hex)
+        {
+            free(text.data);
+            return;
+        }
+        gui_hex(hex, text.data, text.length);
+        gui_report("OK_TASKS ev=%u sample=%s\n", ++app->events, hex);
+        free(hex);
+    }
     tasks_sample(&app->tasks, text.data, text.length);
     free(text.data);
     gui_window_redraw(app->window);
@@ -332,15 +338,18 @@ static void paste(void* user, const char* text, size_t length, int error)
     {
         length = GUI_ENTRY_LIMIT;
     }
-    static char hex[2 * GUI_ENTRY_LIMIT + 1];
-    gui_hex(hex, text, length);
-    gui_report(
-        "OK_TASKS ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
-        ++app->events,
-        length ? hex : "-",
-        (unsigned long)length,
-        gui_fnv1a(text, length)
-    );
+    if (gui_reporting())
+    {
+        static char hex[2 * GUI_ENTRY_LIMIT + 1];
+        gui_hex(hex, text, length);
+        gui_report(
+            "OK_TASKS ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
+            ++app->events,
+            length ? hex : "-",
+            (unsigned long)length,
+            gui_fnv1a(text, length)
+        );
+    }
     tasks_paste(&app->tasks, text, length);
     after_event(app);
 }
@@ -354,6 +363,10 @@ static void draw(void* user, gui_canvas* canvas)
 {
     struct app* app = user;
     tasks_draw(&app->tasks, canvas);
+    if (!gui_reporting())
+    {
+        return;
+    }
     app->drawn_events = app->events;
     app->drawn_focus = app->chrome.focused;
     snprintf(

@@ -43,7 +43,7 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_PREFS fail=%s errno=%d\n", step, errno);
+    gui_message("OK_PREFS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 

@@ -114,7 +114,7 @@ static int signal_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
-    gui_report("OK_DESKTOP fail=%s errno=%d\n", step, errno);
+    gui_message("OK_DESKTOP fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -239,6 +239,10 @@ static void draw(void* user, gui_canvas* canvas)
         default:
             dk_notice_draw(&d->notice, &d->fonts, canvas);
             break;
+    }
+    if (!gui_reporting())
+    {
+        return;
     }
     s->locale = gui_names_locale();
     s->style = gui_names_style();
@@ -861,7 +865,7 @@ static void im_listen(struct desktop* d)
     umask(mask);
     if (bad)
     {
-        gui_report("OK_DESKTOP fail=panel-socket errno=%d\n", errno);
+        gui_message("OK_DESKTOP fail=panel-socket errno=%d\n", errno);
         if (fd >= 0)
         {
             close(fd);

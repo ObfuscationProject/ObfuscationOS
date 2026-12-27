@@ -73,7 +73,7 @@ class SourceTests(unittest.TestCase):
     def test_no_password_reaches_a_marker(self):
         # gui_report never prints a secret's bytes, or its length.
         for path in SHELL_SOURCES + [ROOT / "lib/gui/secret.c", ROOT / "apps/gui/session/client.c"]:
-            for call in re.findall(r"(?:gui_report|printf|perror)\((.*?)\);", path.read_text(), re.S):
+            for call in re.findall(r"(?:gui_report|gui_message|printf|perror)\((.*?)\);", path.read_text(), re.S):
                 self.assertNotRegex(call, r"secret(?:->|\.)|password\.|again\.", path)
 
 

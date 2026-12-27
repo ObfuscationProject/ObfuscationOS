@@ -620,6 +620,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-day-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        apps.trace_clients(disk)
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command

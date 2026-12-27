@@ -80,6 +80,14 @@ STORAGE = re.compile(rb"OK_STORAGE scope=hardware source=virtio filesystem=ext4 
                      rb"writer=durable csum=\d htree=\d replayed=(\d+) orphans=(\d+)")
 
 
+def trace_clients(disk: Path) -> None:
+    """Opt in on the disposable copy, including sessiond's clean environments."""
+    subprocess.run(["debugfs", "-w", "-R", "write /dev/null /etc/okgui.trace", str(disk)], check=True)
+    check = subprocess.run(["debugfs", "-R", "stat /etc/okgui.trace", str(disk)], capture_output=True, check=True)
+    if b"Inode:" not in check.stdout:
+        raise RuntimeError("could not enable GUI replay markers")
+
+
 class Guest:
     def __init__(self, args, disk: Path, qmp_path: Path, out: Path, label: str):
         self.args, self.out, self.label = args, out, label
@@ -645,6 +653,7 @@ def main() -> int:
     with tempfile.TemporaryDirectory(prefix="ok-desk-") as directory:
         disk = Path(directory) / "rootfs.img"
         shutil.copy2(args.rootfs, disk)
+        trace_clients(disk)
         try:
             guest = Guest(args, disk, Path(directory) / "qmp1.sock", out, "boot1")
             result["command"] = guest.command

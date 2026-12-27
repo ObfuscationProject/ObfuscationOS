@@ -2006,6 +2006,11 @@ int main(int argc, char** argv)
         fprintf(stderr, "unit_tests: fonts: %s\n", strerror(errno));
         return 2;
     }
+    setenv("OKGUI_TRACE", "0", 1);
+    int evaluated = 0;
+    gui_report("unexpected report %d", ++evaluated);
+    CHECK(!evaluated && !gui_reporting());
+    CHECK(gui_frame_digest(NULL, 0) == 0);
     test_utf8();
     test_vt_basic();
     test_vt_scroll();

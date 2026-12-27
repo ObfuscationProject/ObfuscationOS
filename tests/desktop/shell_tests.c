@@ -441,6 +441,8 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(!strstr(state, "ann"));
     app.message = GR_DENIED;
     gr_draw(&app, &second);
+    CHECK(gui_frame_digest(NULL, 1) == 0);
+    CHECK(gui_frame_digest(&first, 0) == gui_canvas_digest(&first));
     CHECK(gui_canvas_digest(&first) != gui_canvas_digest(&second));
     CHECK(gr_restore(&app, state) == 0);
     gr_draw(&app, &second);
@@ -591,6 +593,7 @@ static void test_wallpaper(const gui_font_data* fonts)
 
 int main(int argc, char** argv)
 {
+    setenv("OKGUI_TRACE", "1", 1);
     if (argc != 5)
     {
         fprintf(stderr, "usage: shell_tests FONT_DIR NAMES_TSV ENTRIES_DIR SCRATCH_DIR\n");
