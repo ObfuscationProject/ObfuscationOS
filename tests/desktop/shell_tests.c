@@ -280,6 +280,46 @@ static int wiped(const gr_app* app)
     return !left && !app->secret.length && !app->again.length;
 }
 
+static void test_greeter_focus(const gui_font_data* fonts)
+{
+    static gr_app app;
+    gr_call call;
+    CHECK(!gr_init(&app, fonts, 1024, 768, 0));
+    gr_begin(&app, 0, 0, NULL);
+    CHECK(asks(&app, SC_STATE, &call));
+    reply(&app, "OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
+    tap(&app, K_ENTER);
+    type(&app, "a");
+    CHECK(!gr_resize(&app, 640, 480));
+    type(&app, "b");
+    CHECK(!app.name[0] && app.secret.length == 2 && gui_focused(&app.ui) == app.secret_field);
+    tap(&app, K_ENTER);
+    CHECK(!gr_resize(&app, 1024, 768));
+    type(&app, "a");
+    CHECK(app.again.length == 1 && app.secret.length == 2);
+    for (int i = 0; i < 2; ++i)
+    {
+        gui_widget* language = &app.ui.widgets[app.ui.count - 1];
+        int x = language->x + 4, y = language->y + 4;
+        gr_pointer_button(&app, x, y, 0x110, 1);
+        gr_pointer_button(&app, x, y, 0x110, 0);
+        CHECK(gui_focused(&app.ui) == app.again_field);
+    }
+    type(&app, "b");
+    gui_key held = press(48, 0);
+    held.pressed = 2;
+    int x = app.name_entry->x + 4, y = app.name_entry->y + 4;
+    gr_pointer_button(&app, x, y, 0x110, 1);
+    gr_pointer_button(&app, x, y, 0x110, 0);
+    gr_key(&app, &held);
+    CHECK(!app.name[0] && gui_secret_equal(&app.secret, &app.again));
+    type(&app, "ann");
+    tap(&app, K_ENTER);
+    tap(&app, K_ENTER);
+    CHECK(!gr_resize(&app, 800, 600) && gui_focused(&app.ui) == app.again_field);
+    gr_free(&app);
+}
+
 static void test_greeter(const gui_font_data* fonts)
 {
     static gr_app app;
@@ -699,6 +739,7 @@ int main(int argc, char** argv)
     test_repeat();
     test_settings(argv[4]);
     test_entries(argv[3]);
+    test_greeter_focus(fonts);
     test_greeter(fonts);
     test_panel(fonts, argv[3]);
     test_wallpaper(fonts);

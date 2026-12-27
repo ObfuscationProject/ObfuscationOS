@@ -23,7 +23,7 @@ static const char* const message_names[GR_MESSAGES] = {
     "too-long"
 };
 
-static void layout(gr_app* app);
+static void layout(gr_app* app, int preserve);
 
 /* ---- state ---------------------------------------------------------------------- */
 
@@ -44,7 +44,7 @@ static void enter(gr_app* app, enum gr_mode mode, enum gr_message message)
     app->busy = 0;
     app->elapsed = 0;
     app->confirm = 0;
-    layout(app);
+    layout(app, 0);
 }
 
 static void ask(gr_app* app, enum sc_request request)
@@ -59,7 +59,7 @@ static void check(gr_app* app, enum sc_request request)
     app->elapsed = 0;
     app->message = GR_NOTHING;
     ask(app, request);
-    layout(app);
+    layout(app, 0);
 }
 
 void gr_begin(gr_app* app, int lock, unsigned session, const char* user)
@@ -117,7 +117,7 @@ static void failed(gr_app* app, enum gr_message message)
         app->message = GR_NO_SERVICE;
         app->mode = GR_STARTING;
         app->retry = 1;
-        layout(app);
+        layout(app, 0);
         return;
     }
     clear_secrets(app);
@@ -368,7 +368,7 @@ static void ask_power(gr_app* app, int request)
     clear_secrets(app);
     app->confirm = request;
     app->message = GR_NOTHING;
-    layout(app);
+    layout(app, 0);
 }
 
 static void shut_down(gui_widget* widget, int index, void* user)
@@ -395,7 +395,7 @@ static void power_no(gui_widget* widget, int index, void* user)
     (void)widget, (void)index;
     gr_app* app = user;
     app->confirm = 0;
-    layout(app);
+    layout(app, 0);
 }
 
 static void switch_language(gui_widget* widget, int index, void* user)
@@ -407,7 +407,7 @@ static void switch_language(gui_widget* widget, int index, void* user)
         snprintf(app->name, sizeof(app->name), "%s", app->name_entry->text);
     }
     gui_names_configure(gui_names_style(), gui_names_locale() == GUI_LOCALE_ZH ? GUI_LOCALE_EN : GUI_LOCALE_ZH);
-    layout(app);
+    layout(app, 1);
 }
 
 /* ---- layout --------------------------------------------------------------------- */
@@ -463,9 +463,38 @@ static gui_widget* dark_button(gr_app* app, int right, const char* text, const c
     return button;
 }
 
-static void layout(gr_app* app)
+static void remember_field(gr_app* app)
+{
+    gui_widget* focus = gui_focused(&app->ui);
+    gui_widget** fields[] = {&app->name_entry, &app->secret_field, &app->again_field, &app->user_list};
+    for (size_t i = 0; focus && i < sizeof(fields) / sizeof(fields[0]); ++i)
+    {
+        if (focus == *fields[i])
+        {
+            app->last_field = fields[i];
+            return;
+        }
+    }
+}
+
+static void layout(gr_app* app, int preserve)
 {
     gui_ui* ui = &app->ui;
+    gui_action button = NULL;
+    if (preserve)
+    {
+        remember_field(app);
+        gui_widget* focus = gui_focused(ui);
+        if (focus && focus->kind == GUI_BUTTON && focus->action != switch_language)
+        {
+            button = focus->action;
+        }
+    }
+    else
+    {
+        app->last_field = NULL;
+    }
+    app->allow_repeat = 0;
     gui_ui_free(ui);
     gui_ui_init(ui, app->ui_fonts);
     ui->bold = app->bold;
@@ -584,9 +613,21 @@ static void layout(gr_app* app)
             language->x = edge;
         }
     }
+    if (app->last_field && *app->last_field)
+    {
+        first = *app->last_field;
+    }
+    for (int i = 0; button && i < ui->count; ++i)
+    {
+        if (ui->widgets[i].kind == GUI_BUTTON && ui->widgets[i].action == button)
+        {
+            first = &ui->widgets[i];
+        }
+    }
     if (first)
     {
         gui_focus(ui, first);
+        remember_field(app);
     }
     ui->dirty = 1;
 }
@@ -622,7 +663,7 @@ int gr_resize(gr_app* app, int width, int height)
     {
         return -1;
     }
-    layout(app);
+    layout(app, 1);
     return 0;
 }
 
@@ -661,6 +702,15 @@ void gr_free(gr_app* app)
 
 /* ---- input ---------------------------------------------------------------------- */
 
+static void track_focus(gr_app* app, int previous_focus)
+{
+    if (previous_focus != app->ui.focus)
+    {
+        app->allow_repeat = 0;
+        remember_field(app);
+    }
+}
+
 static void sync_fields(gr_app* app)
 {
     if (app->name_entry)
@@ -683,9 +733,13 @@ void gr_key(gr_app* app, const gui_key* key)
         app->caps = caps;
         app->ui.dirty = 1;
     }
-    if (!key->pressed || app->busy)
+    if (!key->pressed || app->busy || (key->pressed == 2 && !app->allow_repeat))
     {
         return;
+    }
+    if (key->pressed == 1 && key->sym != GUI_KEY_MODIFIER)
+    {
+        app->allow_repeat = 1;
     }
     if (key->sym == GUI_KEY_ESCAPE)
     {
@@ -702,6 +756,7 @@ void gr_key(gr_app* app, const gui_key* key)
         return;
     }
     size_t before = app->secret.length + app->again.length;
+    int focus = app->ui.focus;
     gui_ui_key(&app->ui, key);
     /* Typing answers the complaint. */
     if (app->secret.overflow || app->again.overflow)
@@ -713,6 +768,7 @@ void gr_key(gr_app* app, const gui_key* key)
     {
         app->message = GR_NOTHING;
     }
+    track_focus(app, focus);
     sync_fields(app);
 }
 
@@ -722,7 +778,9 @@ void gr_pointer_button(gr_app* app, int x, int y, uint32_t button, int pressed)
     {
         return;
     }
+    int focus = app->ui.focus;
     gui_ui_pointer_button(&app->ui, x, y, button, pressed);
+    track_focus(app, focus);
     sync_fields(app);
 }
 
@@ -1194,7 +1252,7 @@ int gr_restore(gr_app* app, const char* line)
         style == GUI_NAMES_PLAIN ? GUI_NAMES_PLAIN : GUI_NAMES_FUN,
         locale == GUI_LOCALE_ZH ? GUI_LOCALE_ZH : GUI_LOCALE_EN
     );
-    layout(app);
+    layout(app, 0);
     if (focus >= app->ui.count || pressed >= app->ui.count)
     {
         return -1;

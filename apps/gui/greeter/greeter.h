@@ -83,6 +83,8 @@ typedef struct gr_app
     enum sc_request running;
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
+    gui_widget** last_field; /* The language button takes focus on press. */
+    int allow_repeat;
     int card_y, card_height, compact;
 } gr_app;
 

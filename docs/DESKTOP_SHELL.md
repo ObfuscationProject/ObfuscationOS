@@ -58,6 +58,9 @@ running with the seconds since it started, and the fields are closed. A wrong
 password says so, empties the field and keeps the focus there. Caps Lock is
 shown at the field. Restart and Shut down ask first. The button at the
 bottom left switches between Chinese and English for this greeter only.
+Resizing or switching languages restores the active form field, including
+either password field during enrollment. A held key cannot repeat into
+another field after a focus change or a layout rebuild.
 
 `OK_GREETER_MODE=lock`, `OK_SESSION_ID` and `OK_GREETER_USER` start it as the
 lock screen of a session; a running greeter also follows `sessiond`'s `WATCH`
