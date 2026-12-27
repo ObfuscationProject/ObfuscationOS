@@ -45,7 +45,7 @@ void dk_fonts_close(dk_fonts* fonts)
 
 /* ---- tasks ---------------------------------------------------------------------- */
 
-static int find_task(const dk_panel* panel, uint32_t id)
+int dk_find_task(const dk_panel* panel, uint32_t id)
 {
     for (int index = 0; index < panel->task_count; ++index)
     {
@@ -78,12 +78,12 @@ int dk_panel_task(dk_panel* panel, uint32_t id, uint32_t state, const char* app_
     dk_task next = {.id = id, .state = state};
     copy_text(next.app_id, sizeof(next.app_id), app_id);
     copy_text(next.title, sizeof(next.title), title);
-    int index = find_task(panel, id);
+    int index = dk_find_task(panel, id);
     if (index < 0)
     {
         if (panel->task_count == DK_MAX_TASKS)
         {
-            return 0;
+            return -1;
         }
         index = panel->task_count++;
     }
@@ -97,7 +97,7 @@ int dk_panel_task(dk_panel* panel, uint32_t id, uint32_t state, const char* app_
 
 int dk_panel_task_gone(dk_panel* panel, uint32_t id)
 {
-    int index = find_task(panel, id);
+    int index = dk_find_task(panel, id);
     if (index < 0)
     {
         return 0;
@@ -115,13 +115,6 @@ int dk_panel_task_gone(dk_panel* panel, uint32_t id)
 }
 
 /* ---- geometry -------------------------------------------------------------------- */
-
-struct place
-{
-    int menu_width;
-    int tasks_x, task_width, shown, first, more_x; /* more_x: -1 when all fit */
-    int im_x, net_x, clock_x, clock_width, power_x;
-};
 
 static const char* menu_caption(void)
 {
@@ -168,9 +161,9 @@ static void clock_text(const struct tm* now, int width, char* out, size_t capaci
     }
 }
 
-static struct place place_all(const dk_panel* panel, const dk_fonts* fonts)
+struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts)
 {
-    struct place p;
+    struct dk_layout p = {.width = panel->width};
     char clock[64];
     const char* caption = menu_caption();
     p.menu_width = 10 + OK_THEME_SEAL_PANEL + 8 + gui_text_width(fonts->bold, caption, strlen(caption)) + 12;
@@ -215,9 +208,9 @@ static struct place place_all(const dk_panel* panel, const dk_fonts* fonts)
 
 gui_rect dk_panel_clock(dk_panel* panel, const dk_fonts* fonts, const struct tm* now)
 {
-    struct place old = place_all(panel, fonts);
+    struct dk_layout old = dk_panel_layout(panel, fonts);
     panel->now = *now;
-    struct place next = place_all(panel, fonts);
+    struct dk_layout next = dk_panel_layout(panel, fonts);
     /* A wider date also shifts the tasks, network and input method. */
     if (old.clock_x != next.clock_x)
     {
@@ -228,9 +221,13 @@ gui_rect dk_panel_clock(dk_panel* panel, const dk_fonts* fonts, const struct tm*
 
 enum dk_hit dk_panel_hit(const dk_panel* panel, const dk_fonts* fonts, int x, int y, int* task)
 {
-    struct place p = place_all(panel, fonts);
+    return dk_layout_hit(dk_panel_layout(panel, fonts), x, y, task);
+}
+
+enum dk_hit dk_layout_hit(struct dk_layout p, int x, int y, int* task)
+{
     *task = -1;
-    if (y < 0 || y >= HEIGHT || x < 0 || x >= panel->width)
+    if (y < 0 || y >= HEIGHT || x < 0 || x >= p.width)
     {
         return DK_HIT_NONE;
     }
@@ -269,7 +266,7 @@ enum dk_hit dk_panel_hit(const dk_panel* panel, const dk_fonts* fonts, int x, in
 
 void dk_panel_scroll(dk_panel* panel, const dk_fonts* fonts, int step)
 {
-    struct place p = place_all(panel, fonts);
+    struct dk_layout p = dk_panel_layout(panel, fonts);
     int last = panel->task_count - p.shown;
     if (p.more_x < 0)
     {
@@ -373,7 +370,7 @@ void dk_panel_draw(
 )
 {
     static const char* const net_icons[] = {"network-off", "network-wait", "network"};
-    struct place p = place_all(panel, fonts);
+    struct dk_layout p = dk_panel_layout(panel, fonts);
     char text[64];
     gui_fill(canvas, 0, 0, panel->width, HEIGHT, OK_THEME_DAI);
     if (canvas->clip_x0 >= p.clock_x && canvas->clip_x1 <= p.power_x)

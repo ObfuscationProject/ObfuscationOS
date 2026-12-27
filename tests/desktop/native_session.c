@@ -961,8 +961,16 @@ int main(int argc, char** argv)
             assert(seat->app[id].root && ed->root);
             deliver(id, event(OK_WINDOW_EVENT_DESKTOP_ENDED, 0, 0), 1);
         }
-        else if (id == EDITOR)
+        else if (id == EDITOR || id == TERMINAL)
         {
+            if (id == TERMINAL)
+            {
+                focus(id);
+                deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
+                assert(seat->app[id].root);
+            }
+            /* Complete the warning before a fresh confirmation. */
+            deliver(id, event(OK_WINDOW_EVENT_POINTER, 0, 0), 0);
             ti_event discard = event(OK_WINDOW_EVENT_KEY, 16, 1);
             discard.modifiers = OK_WINDOW_MODIFIER_CONTROL;
             discard.serial = ++serial;

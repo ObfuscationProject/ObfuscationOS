@@ -400,16 +400,22 @@ extern "C"
     uint32_t gui_key_track_mods(uint32_t mods, uint32_t code, int pressed);
 
     /* Key repeat (repeat.c): times are monotonic milliseconds. */
+    typedef struct gui_ui gui_ui;
+
     typedef struct gui_repeat
     {
         int rate, delay; /* per second, ms: wl_keyboard.repeat_info */
         int held;
         uint32_t code;
         uint64_t due;
+        unsigned field;
+        int menu;
     } gui_repeat;
 
     void gui_repeat_configure(gui_repeat* repeat, int rate, int delay);
     void gui_repeat_key(gui_repeat* repeat, const gui_key* key, uint64_t now);
+    void gui_repeat_input(gui_repeat* repeat, const gui_ui* ui, const gui_key* key, uint64_t now);
+    void gui_repeat_sync(gui_repeat* repeat, const gui_ui* ui);
     void gui_repeat_stop(gui_repeat* repeat);
     /* The wait for the next repetition, -1: none. */
     int gui_repeat_timeout(const gui_repeat* repeat, uint64_t now);
@@ -512,7 +518,6 @@ extern "C"
     };
 
     typedef struct gui_widget gui_widget;
-    typedef struct gui_ui gui_ui;
 
     typedef void (*gui_action)(gui_widget* widget, int index, void* user);
 
@@ -583,9 +588,10 @@ extern "C"
         gui_fontset* bold; /* optional: primary buttons, the selected segment */
         gui_widget widgets[GUI_MAX_WIDGETS];
         int count;
-        int focus;      /* index or -1 */
-        int menu_open;  /* index of the open menu or -1 */
-        int menu_popup; /* drawn in a separate native window */
+        int focus;                      /* index or -1 */
+        int menu_open;                  /* index of the open menu or -1 */
+        int menu_managed, menu_pending; /* wait for the window to accept the opening picture */
+        int menu_popup;                 /* drawn in a separate native window */
         int dirty;
         int pointer_x, pointer_y;
         gui_clipboard clipboard;
@@ -943,7 +949,7 @@ int gui_chrome_hit(int width, int x, int y);
 
 /* The clipboard (clipboard.c). Native pastes use a bounded GET in the loop.
  * Wayland transfers run on non-blocking descriptors with a deadline of
- * GUI_CLIPBOARD_TIMEOUT_MS without progress. */
+ * GUI_CLIPBOARD_TIMEOUT_MS from the paste request. */
 #define GUI_PASTE_LIMIT (1u << 20)
 #define GUI_CLIPBOARD_TIMEOUT_MS 5000
     /* Offer text (copied; UTF-8) as the selection. It needs the focus: 0, or -1

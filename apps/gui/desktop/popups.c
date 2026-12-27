@@ -244,11 +244,11 @@ void dk_power_draw(const dk_powermenu* menu, const dk_fonts* fonts, gui_canvas* 
 #define CONFIRM_WIDTH 380
 #define CONFIRM_HEIGHT 172
 
-enum dk_leave dk_leave_policy(int windows, int children, uint64_t now, uint64_t deadline)
+enum dk_leave dk_leave_policy(int windows, int processes, uint64_t now, uint64_t deadline)
 {
-    if (!windows && !children)
+    if (!windows && processes <= 0)
     {
-        return DK_PROCEED;
+        return processes == 0 ? DK_PROCEED : DK_OFFER_FORCE;
     }
     return now < deadline ? DK_WAIT : DK_OFFER_FORCE;
 }
@@ -363,7 +363,7 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
     }
     else if (!confirm->windows)
     {
-        snprintf(body, sizeof(body), "%s", gui_text("Save your work before leaving.", "退出前请保存工作。"));
+        snprintf(body, sizeof(body), "%s", gui_text("Programs unknown. Save your work.", "程序数未知。请保存工作。"));
     }
     else if (gui_names_locale() == GUI_LOCALE_ZH)
     {

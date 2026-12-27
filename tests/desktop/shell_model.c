@@ -85,6 +85,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* w = va_arg(ap, struct ok_window_create*);
+            if (w->kind == OK_WINDOW_KIND_POPUP)
+            {
+                va_end(ap);
+                errno = ENXIO;
+                return -1;
+            }
             assert(w->kind == OK_WINDOW_KIND_LAYER && !w->width && !w->height);
             w->window = ++created;
             break;
@@ -142,6 +148,9 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             ++moves;
             break;
         }
+        case OK_WINDOW_IOC_DESTROY_BUFFER:
+            assert(va_arg(ap, unsigned long) == 77);
+            break;
         case OK_WINDOW_IOC_DESTROY_WINDOW:
             break;
         default:
@@ -170,6 +179,11 @@ static void dismiss(void* user)
     gui_layer_close(overlay);
 }
 
+static void abort_draw(void* user, gui_canvas* canvas)
+{
+    gui_window_quit(user, 1);
+}
+
 static void draw(void* user, gui_canvas* canvas)
 {
     assert(0);
@@ -196,6 +210,9 @@ int main(void)
     native_menu(&parent);
     native_menu(&parent);
     assert(moves == 1 && popup.popup_x == 13);
+    parent.menu = NULL;
+    native_menu(&parent);
+    assert(!parent.lost && !parent.inline_menu && ui.menu_open == -1);
     setenv("OK_DESKTOP", "7", 1);
     gui_shell_handlers events = {.toplevel = task, .toplevel_removed = gone};
     shell = gui_shell_open(&events, NULL);
@@ -231,6 +248,20 @@ int main(void)
     send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
     assert(native_read_events(&connection) == 1);
     assert(layer.client.width == 1024 && layer.client.height == 768);
+    layer.pictures[1].number = 77;
+    layer.client.busy[1] = 77;
+    layer.state = OK_WINDOW_STATE_MINIMIZED;
+    send_event(OK_WINDOW_EVENT_BUFFER_RELEASED, 7, 0, 77, 0);
+    assert(native_read_events(&connection) == 1 && !layer.pictures[1].number);
+    layer.state = 0;
+    uint32_t pixels[16 * 16];
+    gui_native_configure(&layer.client, 16, 16, 7);
+    layer.pictures[0].number = 3;
+    gui_canvas_init(&layer.pictures[0].canvas, pixels, 16, 16, 16);
+    layer.handlers.draw = abort_draw;
+    layer.user = &connection;
+    assert(!native_draw(&layer) && connection.quit && !layer.client.waiting);
+    connection.quit = 0;
     /* A dismissal in the last slot of a read quota must finish without more input. */
     connection.popups = calloc(1, sizeof(*connection.popups));
     assert(connection.popups);

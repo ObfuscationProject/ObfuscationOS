@@ -159,7 +159,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             if (refuse_popup && present.window != 1)
             {
                 va_end(ap);
-                errno = ENXIO;
+                errno = refuse_popup == 2 ? EAGAIN : ENXIO;
                 return -1;
             }
             assert(pread(fd, pixels, 4096, present.buffer * 4096) == 4096);
@@ -302,8 +302,12 @@ static void popup_done(void* data, struct xdg_popup* object)
     ++dismissed;
 }
 
+static int offered_width, offered_height;
+
 static void size_top(void* data, struct xdg_toplevel* object, int width, int height, struct wl_array* states)
 {
+    offered_width = width;
+    offered_height = height;
 }
 
 static void size_popup(void* data, struct xdg_popup* object, int x, int y, int width, int height)
@@ -1011,6 +1015,14 @@ static void input_test(struct wl_buffer* buffer)
     exchange();
     assert(keymaps == 2);
     wl_keyboard_release(second);
+    wl_keyboard_release(keyboard);
+    exchange();
+    assert(wl_list_empty(&peer->server.seat.keyboards));
+    event(OK_WINDOW_EVENT_KEY, 1, 71, 30, 0, 0, 0);
+    keyboard = wl_seat_get_keyboard(seat);
+    wl_keyboard_add_listener(keyboard, &keyboard_listener, NULL);
+    exchange();
+    assert(keymaps == 3);
     xdg_toplevel_move(top, seat, button_serial + 1);
     exchange();
     assert(!action.action);
@@ -1039,6 +1051,8 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 1, 2, 2);
     exchange();
     assert(buttons == before + 1);
+    struct comp_surface* shown = wl_container_of(peer->session.stack.next, shown, stack_link);
+    shown->xdg->native.window->picture.native.waiting = 1;
     wl_subsurface_destroy(sub);
     wl_surface_destroy(pointer_child);
     pointer_child = NULL;
@@ -1046,6 +1060,13 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 272, 0, 2, 2);
     exchange();
     assert(buttons == before + 1 && !peer->server.seat.buttons_down);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 89, 272, 1, 2, 2);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 89, 272, 0, 2, 2);
+    exchange();
+    assert(buttons == before + 1 && !peer->server.seat.pointer_focus);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, 1, 0, shown->xdg->native.window->picture.native.busy[0], 0, 0, 0);
+    event(OK_WINDOW_EVENT_FRAME, 1, 0, 0, 0, 0, 0);
+    exchange();
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 1, 2, 2);
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 273, 0, -1, 2);
     assert(peer->server.seat.buttons_down == 1 && peer->press == 87);
@@ -1104,6 +1125,96 @@ static void drop_globals(struct wl_registry* registry)
     wl_proxy_destroy((struct wl_proxy*)registry);
 }
 
+static void refuse_resize(int width, int height, size_t pressure)
+{
+    struct comp_surface* s = wl_container_of(peer->session.stack.next, s, stack_link);
+    struct bridge_window* w = s->xdg->native.window;
+    pixman_image_t* image = s->image;
+    int old_width = w->picture.native.displayed_width, old_height = w->picture.native.displayed_height;
+    unsigned releases = released, prior = config;
+    size_t bytes = peer->bytes;
+    assert(bridge_reserve(peer, pressure));
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 29, width, height, 0, 0);
+    exchange();
+    assert(config != prior && offered_width == old_width && offered_height == old_height);
+    xdg_surface_ack_configure(xdg, config);
+    int file = memfd_create("resize", MFD_CLOEXEC);
+    int size = width * height * 4;
+    assert(file >= 0 && !ftruncate(file, size));
+    struct wl_shm_pool* pool = wl_shm_create_pool(shm, file, size);
+    close(file);
+    struct wl_buffer* buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4, WL_SHM_FORMAT_XRGB8888);
+    wl_buffer_add_listener(buffer, &buffer_listener, NULL);
+    xdg_surface_set_window_geometry(xdg, 0, 0, width, height);
+    wl_surface_set_input_region(root, NULL);
+    commit(root, buffer, 0, 0);
+    exchange();
+    assert(released == releases + 1 && s->image == image && s->width == 8 && s->height == 8);
+    assert(!s->input_pending && !s->xdg->native.pending.width && s->xdg->native.geometry.x == 1);
+    assert(w->picture.native.displayed_width == old_width && w->picture.native.displayed_height == old_height);
+    assert(!peer->failed && peer->bytes == bytes + pressure);
+    bridge_refund(peer, pressure);
+    wl_buffer_destroy(buffer);
+    wl_shm_pool_destroy(pool);
+}
+
+static void merge_work(void)
+{
+    struct comp_surface surface = {.server = &peer->server, .width = 8, .height = 8};
+    surface.image = pixman_image_create_bits(PIXMAN_a8r8g8b8, 8, 8, NULL, 0);
+    surface.cached_image = pixman_image_create_bits(PIXMAN_a8r8g8b8, 8, 8, NULL, 0);
+    pixman_region32_init_rect(&surface.cached_damage, 1, 1, 2, 3);
+    pixman_region32_union_rect(&surface.cached_damage, &surface.cached_damage, 5, 2, 1, 1);
+    size_t before = peer->copied;
+    bridge_merge_cache(&surface);
+    assert(peer->copied == before + 7 * 4 && surface.cached_image == surface.image);
+    pixman_region32_fini(&surface.cached_damage);
+    pixman_image_unref(surface.image);
+}
+
+static void region_storage(void)
+{
+    size_t base = peer->bytes, total = bridge.bytes;
+    struct wl_surface* parent = wl_compositor_create_surface(compositor);
+    struct wl_surface* leaf = wl_compositor_create_surface(compositor);
+    struct wl_subsurface* outer = wl_subcompositor_get_subsurface(subs, parent, root);
+    struct wl_subsurface* inner = wl_subcompositor_get_subsurface(subs, leaf, parent);
+    struct wl_region* region = wl_compositor_create_region(compositor);
+    exchange();
+    assert(peer->bytes == base + sizeof(pixman_region32_t));
+    for (int i = 0; i < 100; ++i)
+    {
+        wl_region_add(region, i * 2, 0, 1, 1);
+    }
+    exchange();
+    size_t region_bytes = peer->bytes - base;
+    assert(region_bytes >= sizeof(pixman_region32_t) + 100 * sizeof(pixman_box32_t));
+    for (int i = 0; i < 80; ++i)
+    {
+        wl_surface_set_input_region(leaf, region);
+        wl_surface_commit(leaf);
+    }
+    exchange();
+    size_t first = peer->bytes;
+    assert(first > base + region_bytes + 100 * sizeof(pixman_box32_t));
+    wl_surface_commit(parent);
+    wl_surface_set_input_region(leaf, region);
+    wl_surface_commit(leaf);
+    exchange();
+    assert(peer->bytes > first + 100 * sizeof(pixman_box32_t));
+    assert(bridge.bytes - total == peer->bytes - base);
+    wl_surface_commit(root);
+    exchange();
+    assert(peer->bytes == first + 100 * sizeof(pixman_box32_t) + sizeof(pixman_region32_data_t));
+    wl_subsurface_destroy(inner);
+    wl_surface_destroy(leaf);
+    wl_surface_destroy(parent);
+    wl_subsurface_destroy(outer);
+    wl_region_destroy(region);
+    exchange();
+    assert(peer->bytes == base && bridge.bytes == total);
+}
+
 static void rejected_requests(int flood)
 {
     int fd = socket_peer();
@@ -1120,7 +1231,18 @@ static void rejected_requests(int flood)
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     wl_surface_commit(root);
     exchange();
-    if (flood)
+    struct bridge_peer a = {.bridge = &bridge}, b = {.bridge = &bridge};
+    if (flood == 2)
+    {
+        assert(bridge_reserve(&a, 8u << 20) && bridge_reserve(&b, (4u << 20) - 64));
+        struct wl_region* region = wl_compositor_create_region(compositor);
+        for (int i = 0; i < 32; ++i)
+        {
+            wl_region_add(region, 2 * i, 1, 1, 1);
+        }
+        wl_region_destroy(region);
+    }
+    else if (flood)
     {
         for (int i = 0; i < 1024; ++i)
         {
@@ -1138,6 +1260,9 @@ static void rejected_requests(int flood)
         bridge_dispatch(&bridge, 0);
     }
     assert(wl_list_empty(&bridge.peers));
+    assert(bridge.bytes == a.bytes + b.bytes);
+    bridge_refund(&a, a.bytes);
+    bridge_refund(&b, b.bytes);
     wl_proxy_destroy((struct wl_proxy*)top);
     wl_proxy_destroy((struct wl_proxy*)xdg);
     wl_proxy_destroy((struct wl_proxy*)root);
@@ -1187,6 +1312,19 @@ static struct wl_display* fill(unsigned count, int refused)
     return display;
 }
 
+static void expect_limit_error(struct wl_display* client)
+{
+    while (!wl_display_get_error(client))
+    {
+        struct pollfd p = {.fd = wl_display_get_fd(client), .events = POLLIN};
+        assert(poll(&p, 1, 1000) > 0);
+        wl_display_dispatch(client);
+    }
+    assert(wl_display_get_error(client) == EPROTO);
+    assert(wl_display_get_protocol_error(client, NULL, NULL) == WL_DISPLAY_ERROR_IMPLEMENTATION);
+    wl_display_disconnect(client);
+}
+
 static void admission(void)
 {
     assert(!bridge_number(NULL) && !bridge_number("") && !bridge_number("-1") && !bridge_number("10a"));
@@ -1198,7 +1336,8 @@ static void admission(void)
     wrong_uid = 0;
     rejected_requests(0);
     rejected_requests(1);
-    wl_display_disconnect(fill(65, 1));
+    rejected_requests(2);
+    expect_limit_error(fill(65, 1));
     assert(!bridge.windows && wl_list_empty(&bridge.peers));
     struct wl_display* a = fill(64, 0);
     struct comp_surface* idle = wl_container_of(peer->session.stack.next, idle, stack_link);
@@ -1223,7 +1362,7 @@ static void admission(void)
     assert(reclaimed == 1 && !picture->slots[0].image && !picture->native.age[0].valid && picture->native.busy[1]);
     pressure = 0;
     assert(bridge.windows == 128);
-    wl_display_disconnect(fill(1, 1));
+    expect_limit_error(fill(1, 1));
     assert(bridge.windows == 128 && wl_list_length(&bridge.peers) == 2);
     wl_display_disconnect(a);
     bridge_dispatch(&bridge, 0);
@@ -1241,7 +1380,7 @@ static void admission(void)
         event(OK_WINDOW_EVENT_CONFIGURE, windows, i + 1, 1, 1, 0, 0);
     }
     bridge_dispatch(&bridge, 0);
-    wl_display_disconnect(display);
+    expect_limit_error(display);
     assert(!bridge.windows && destroyed == windows);
 }
 
@@ -1361,6 +1500,10 @@ int main(int argc, char** argv)
     top = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_add_listener(top, &top_listener, NULL);
     surfaces(buffer, memory);
+    refuse_resize(32, 32, (8u << 20) - peer->bytes - 1024);
+    refuse_resize(1600, 900, 0);
+    merge_work();
+    region_storage();
     child_order(pool, memory);
     random_commits(pool, buffer, memory);
     input_test(buffer);
@@ -1387,6 +1530,20 @@ int main(int argc, char** argv)
     exchange();
     assert(mapped->xdg->native.window->picture.native.width == 8);
     wl_buffer_destroy(wider);
+    xdg_toplevel_set_minimized(top);
+    exchange();
+#ifdef OK_WINDOW_ROLE_SHELL
+    assert(mapped->xdg->minimized && (attributes.state & OK_WINDOW_STATE_MINIMIZED));
+#else
+    assert(!mapped->xdg->minimized && !(attributes.state & OK_WINDOW_STATE_MINIMIZED));
+#endif
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 31, 8, 8, OK_WINDOW_STATE_MINIMIZED, 0);
+    exchange();
+#ifndef OK_WINDOW_ROLE_SHELL
+    assert(!mapped->xdg->minimized && !(attributes.state & OK_WINDOW_STATE_MINIMIZED));
+#endif
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 32, 8, 8, 0, 0);
+    exchange();
     event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0, 0, 0);
     exchange();
     assert(closed == 1);
@@ -1413,13 +1570,39 @@ int main(int argc, char** argv)
     event(OK_WINDOW_EVENT_CONFIGURE, created.window, 17, 7, 6, 3, 4);
     exchange();
     xdg_surface_ack_configure(role, config);
+    refuse_popup = 2;
     commit(child, buffer, 0, 0);
     exchange();
+    assert(!peer->grab && peer->server.seat.keyboard_focus == mapped);
+    struct comp_surface* popup = wl_container_of(peer->session.stack.prev, popup, stack_link);
+    popup->xdg->native.window->picture.native.refused_at -= 1000;
+    refuse_popup = 0;
+    exchange();
     assert(peer->grab && peer->server.seat.keyboard_focus == peer->grab);
+    event(OK_WINDOW_EVENT_DISMISSED, created.window, 920, 0, 0, 0, 0);
+    event(OK_WINDOW_EVENT_KEY, 1, 919, 28, 1, 0, 0);
+    assert(peer->server.seat.keyboard_focus == popup);
+    event(OK_WINDOW_EVENT_BUTTON, 1, 920, 272, 1, 2, 2);
+    assert(
+        !peer->grab && peer->server.seat.keyboard_focus == mapped && !peer->press
+        && !peer->server.seat.keys_sent[28 / 8]
+    );
 #endif
+    event(OK_WINDOW_EVENT_CONFIGURE, 1, 313, 10, 10, 0, 0);
+    exchange();
+    unsigned crossing = config;
     wl_surface_attach(root, NULL, 0, 0);
     wl_surface_commit(root);
     exchange();
+    wl_surface_commit(root);
+    exchange();
+    assert(config != crossing);
+    xdg_surface_ack_configure(xdg, crossing);
+    exchange();
+    assert(!mapped->xdg->acked && !mapped->xdg->native.acknowledged);
+    xdg_surface_ack_configure(xdg, config);
+    exchange();
+    assert(mapped->xdg->acked && !mapped->xdg->native.count);
     assert(dismissed == 4 && !peer->grab && !bridge.windows);
     xdg_popup_destroy(pending);
     xdg_surface_destroy(role);

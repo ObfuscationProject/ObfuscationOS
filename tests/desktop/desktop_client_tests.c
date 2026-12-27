@@ -5,6 +5,7 @@
 #define gui_layer_close test_close_layer
 #define gui_shell_output test_output
 #define gui_shell_close_toplevel test_close_task
+#define gui_shell_dismissed_press test_dismissed
 #define gui_shell_watch test_watch
 #define sc_start test_start
 #include "../../apps/gui/desktop/main.c"
@@ -52,8 +53,45 @@ int test_start(
 )
 {
     assert(request == SC_REBOOT);
+    call->fd = 10;
+    call->request = request;
     ++calls;
     return 0;
+}
+
+int test_dismissed(const gui_shell* shell)
+{
+    return 0;
+}
+
+static void panel_click(struct desktop* d)
+{
+    memset(d->surfaces, 0, sizeof(d->surfaces));
+    struct surface panel = {.desktop = d, .kind = SURFACE_PANEL};
+    static uint32_t pixels[1280 * OK_THEME_PANEL_HEIGHT];
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, pixels, 1280, OK_THEME_PANEL_HEIGHT, 1280);
+    for (int id = 512; id <= 514; ++id)
+    {
+        toplevel(d, id, 1, 0, "app", "title");
+    }
+    draw(&panel, &canvas);
+    presented(&panel, 1, 0);
+    int task, x = 0;
+    while (x < 1280 && (dk_panel_hit(&d->panel, &d->fonts, x, 10, &task) != DK_HIT_TASK || task != 1))
+    {
+        ++x;
+    }
+    assert(x < 1280);
+    toplevel_removed(d, 512);
+    draw(&panel, &canvas);
+    panel_button(d, x, 10, 0x112, 1);
+    assert(closes == 1);
+    toplevel_removed(d, 513);
+    panel_button(d, x, 10, 0x112, 1);
+    assert(closes == 1);
+    toplevel_removed(d, 514);
+    closes = 0;
 }
 
 static void leave(struct desktop* d)
@@ -61,13 +99,18 @@ static void leave(struct desktop* d)
     memset(d->surfaces, 0, sizeof(d->surfaces));
     d->call.fd = -1;
     assert(open_windows(d) == -1);
-    d->listed = 1;
+    toplevel_done(d);
+    assert(!open_windows(d));
     toplevel(d, 513, 123, 0, "app", "dirty");
+    assert(open_windows(d) == -1);
+    toplevel_done(d);
     choose_power(d, DK_RESTART);
     assert(d->confirm.windows == 1);
     d->confirm.answer = 1;
     confirm_answered(d);
     assert(closes == 1 && !calls && d->waiting);
+    menu_open_entry(d, 0);
+    assert(d->waiting && ending(d));
     check_leave(d);
     assert(closes == 1 && !calls);
     d->close_deadline = 0;
@@ -82,7 +125,27 @@ static void leave(struct desktop* d)
     assert(closes == 2 && !calls);
     toplevel_removed(d, 513);
     check_leave(d);
-    assert(calls == 1 && !d->waiting);
+    assert(!calls && d->waiting);
+    toplevel_done(d);
+    check_leave(d);
+    assert(!calls && d->confirm.windows == -2);
+    d->confirm.answer = 1;
+    confirm_answered(d);
+    assert(calls == 1 && !d->waiting && ending(d));
+    choose_power(d, DK_LOCK);
+    assert(calls == 1);
+    for (int i = 1; i <= DK_MAX_TASKS + 1; ++i)
+    {
+        toplevel(d, i, 1, 0, "app", "title");
+    }
+    toplevel_done(d);
+    assert(open_windows(d) == -1);
+    for (int i = 1; i <= DK_MAX_TASKS; ++i)
+    {
+        toplevel_removed(d, i);
+    }
+    toplevel_done(d);
+    assert(open_windows(d) == -1);
 }
 
 void queue_redraw(gui_layer* layer)
@@ -138,6 +201,7 @@ int main(int argc, char** argv)
     assert(followed == gui_canvas_digest(&canvas));
     dk_confirm_close(&d->confirm);
     free(pixels);
+    panel_click(d);
     leave(d);
     dk_fonts_close(&d->fonts);
     gui_font_data_free(data);

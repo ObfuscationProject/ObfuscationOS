@@ -83,7 +83,7 @@ typedef struct gr_app
     enum sc_request running;
     gui_ui ui;
     gui_widget *name_entry, *secret_field, *again_field, *user_list;
-    int card_y, card_height, compact;
+    int card_y, card_height, compact, failed;
 } gr_app;
 
 /* 0, or -1 when memory or a font fails. */

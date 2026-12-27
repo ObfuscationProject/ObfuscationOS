@@ -69,6 +69,8 @@ struct terminal
     uint64_t (*generation)(int master);
     uint64_t (*bind_field)(int master, uint64_t generation, int windows, uint32_t window);
     ssize_t (*enqueue)(int master, uint64_t generation, const char* text, size_t length);
+    unsigned warning, drawn_warning, shown_warning;
+    int asking, drawn_language;
     int scrollback, font_size;
     term_select select;
     /* output for the PTY that it has not taken yet */
@@ -131,6 +133,20 @@ static void draw(void* user, gui_canvas* canvas)
         canvas,
         document_of(terminal)
     );
+    terminal->drawn_warning = 0;
+    terminal->drawn_language = 0;
+    if (terminal->asking)
+    {
+        const char* message = gui_text("Unsaved changes: Ctrl+Q again to discard", "有未保存的修改：再按 Ctrl+Q 放弃");
+        gui_chrome_status(&terminal->chrome, canvas, canvas->width, canvas->height, message);
+        terminal->drawn_language = 1 + gui_names_locale();
+        /* A clipped instruction cannot authorize hanging up the program. */
+        if (gui_text_width(terminal->chrome.status, message, strlen(message)) + 24 + 2 * OK_THEME_BORDER_WINDOW
+            <= canvas->width)
+        {
+            terminal->drawn_warning = terminal->warning;
+        }
+    }
     if (!gui_reporting())
     {
         return;
@@ -171,6 +187,7 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct terminal* terminal = user;
+    terminal->shown_warning = terminal->drawn_warning;
     if (!gui_reporting())
     {
         return;
@@ -197,7 +214,7 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         terminal->reported_preedit = *preedit;
     }
     gui_report(
-        "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x\n",
+        "OK_TERM frame=%u consumed=%llu view=%d cursor=%d,%d focus=%d select=%s digest=0x%08x warning=%d\n",
         frame,
         terminal->drawn_bytes,
         terminal->drawn_view,
@@ -205,7 +222,8 @@ static void presented(void* user, unsigned frame, uint32_t digest)
         terminal->drawn_y,
         terminal->drawn_focus,
         select,
-        digest
+        digest,
+        terminal->drawn_language
     );
     if (terminal->row_report_length)
     {
@@ -541,10 +559,56 @@ static int clipboard_key(struct terminal* terminal, const gui_key* key)
     return 1;
 }
 
+static void close_request(void* user)
+{
+    struct terminal* terminal = user;
+    if (terminal->child > 0 && !terminal->asking)
+    {
+        terminal->asking = 1;
+        if (!++terminal->warning)
+        {
+            ++terminal->warning;
+        }
+        terminal->shown_warning = 0;
+        gui_window_redraw(terminal->window);
+    }
+}
+
+static int confirm_close(struct terminal* terminal, const gui_key* key)
+{
+    int quit = key->sym == GUI_KEY_CHAR && (key->mods & GUI_MOD_CTRL) && (key->utf8[0] == 'q' || key->utf8[0] == 'Q');
+    if (!terminal->asking)
+    {
+        if (quit && key->pressed == 1)
+        {
+            close_request(terminal);
+        }
+        return quit;
+    }
+    if (key->pressed != 1 || key->sym == GUI_KEY_MODIFIER)
+    {
+        return 1;
+    }
+    if (quit)
+    {
+        if (terminal->shown_warning != terminal->warning)
+        {
+            return 1;
+        }
+        if (terminal->child > 0)
+        {
+            kill(terminal->child, SIGHUP);
+        }
+    }
+    terminal->asking = 0;
+    gui_window_redraw(terminal->window);
+    return quit || key->sym == GUI_KEY_ESCAPE;
+}
+
 static void key(void* user, const gui_key* key_event)
 {
     struct terminal* terminal = user;
-    if (!key_event->pressed)
+    if (!key_event->pressed || confirm_close(terminal, key_event))
     {
         return;
     }
@@ -581,6 +645,7 @@ static void child_exited(struct terminal* terminal)
     pid_t done;
     while ((done = waitpid(terminal->child, &status, 0)) < 0 && errno == EINTR)
         ;
+    terminal->child = 0;
     int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
     if (code || gui_reporting())
     {
@@ -671,8 +736,6 @@ static void focus(void* user, int focused)
     gui_window_redraw(terminal->window);
 }
 
-static void close_request(void* user);
-
 static void selection_changed(struct terminal* terminal, term_select before)
 {
     const term_select* now = &terminal->select;
@@ -693,7 +756,7 @@ static void end_drag(void* user)
     }
 }
 
-/* The title bar's squares: close asks the shell to hang up, minimise asks
+/* The title bar's squares: close asks before hanging up, minimise asks
  * the compositor. On the text, a press starts a selection. */
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
 {
@@ -755,15 +818,6 @@ static void wheel(void* user, int x, int y, int steps)
     (void)x, (void)y;
     struct terminal* terminal = user;
     scroll_view(terminal, terminal->scrollback - 3 * steps);
-}
-
-static void close_request(void* user)
-{
-    struct terminal* terminal = user;
-    if (terminal->child > 0)
-    {
-        kill(terminal->child, SIGHUP);
-    }
 }
 
 static pid_t spawn(struct terminal* terminal, char** program)

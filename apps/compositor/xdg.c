@@ -825,9 +825,9 @@ static void xdg_surface_ack_configure(struct wl_client* client, struct wl_resour
     {
         return; /* it was on its way when the surface unmapped */
     }
-#endif
     xdg->acked = 1;
     xdg->last_ack = serial;
+#endif
 }
 
 static const struct xdg_surface_interface xdg_surface_implementation = {

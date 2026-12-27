@@ -3,8 +3,38 @@
 #include "text_input.h"
 #include "xdg-shell-server-protocol.h"
 
+#include <stdlib.h>
 #include <string.h>
 #include <xkbcommon/xkbcommon.h>
+
+struct bridge_hit
+{
+    struct wl_list link;
+    struct comp_surface* target;
+    gui_rect box;
+    int count;
+    pixman_box32_t input[];
+};
+
+static size_t hit_size(int count)
+{
+    return sizeof(struct bridge_hit) + count * sizeof(pixman_box32_t);
+}
+
+void bridge_clear_hits(struct bridge_window* window)
+{
+    struct bridge_hit *hit, *next;
+    wl_list_for_each_safe(hit, next, &window->hits, link)
+    {
+        if (hit->target)
+        {
+            hit->target->hit = NULL;
+        }
+        wl_list_remove(&hit->link);
+        bridge_refund(peer_of(window->root->server), hit_size(hit->count));
+        free(hit);
+    }
+}
 
 struct comp_surface* comp_surface_at(struct comp_server* server, int x, int y, int* sx, int* sy)
 {
@@ -20,15 +50,23 @@ struct comp_surface* comp_surface_at(struct comp_server* server, int x, int y, i
     {
         return NULL;
     }
-    struct comp_surface* hit;
-    wl_list_for_each_reverse(hit, &window->hits, hit_link)
+    struct bridge_hit* hit;
+    wl_list_for_each_reverse(hit, &window->hits, link)
     {
-        *sx = x - hit->hit_x;
-        *sy = y - hit->hit_y;
-        if (*sx >= 0 && *sy >= 0 && *sx < hit->hit_width && *sy < hit->hit_height
-            && pixman_region32_contains_point(&hit->hit_input, *sx, *sy, NULL))
+        *sx = x - hit->box.x;
+        *sy = y - hit->box.y;
+        if (*sx < 0 || *sy < 0 || *sx >= hit->box.width || *sy >= hit->box.height)
         {
-            return hit;
+            continue;
+        }
+        for (int i = 0; i < hit->count; ++i)
+        {
+            const pixman_box32_t* r = &hit->input[i];
+            if (*sx >= r->x1 && *sy >= r->y1 && *sx < r->x2 && *sy < r->y2)
+            {
+                /* A vanished target still occludes the parent. */
+                return hit->target;
+            }
         }
     }
     return NULL;
@@ -39,15 +77,31 @@ static void capture(struct bridge_window* window, struct comp_surface* surface)
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link) if (!sub->above && sub->surface->mapped)
         capture(window, sub->surface);
+    int count;
+    const pixman_box32_t* boxes = pixman_region32_rectangles(&surface->input, &count);
+    struct bridge_peer* peer = peer_of(surface->server);
+    if (!bridge_reserve(peer, hit_size(count)))
+    {
+        wl_client_post_implementation_error(peer->client, "too much input region storage");
+        bridge_fail(peer);
+        return;
+    }
+    struct bridge_hit* hit = malloc(hit_size(count));
+    if (!hit)
+    {
+        bridge_refund(peer, hit_size(count));
+        wl_resource_post_no_memory(surface->resource);
+        bridge_fail(peer);
+        return;
+    }
+    hit->target = surface;
+    hit->box = (gui_rect){surface->x, surface->y, surface->width, surface->height};
+    hit->count = count;
+    memcpy(hit->input, boxes, count * sizeof(*boxes));
+    surface->hit = hit;
     surface->hit_x = surface->x;
     surface->hit_y = surface->y;
-    surface->hit_width = surface->width;
-    surface->hit_height = surface->height;
-    if (!pixman_region32_copy(&surface->hit_input, &surface->input))
-    {
-        wl_resource_post_no_memory(surface->resource);
-    }
-    wl_list_insert(window->hits.prev, &surface->hit_link);
+    wl_list_insert(window->hits.prev, &hit->link);
     wl_list_for_each(sub, &surface->children, link) if (sub->above && sub->surface->mapped)
         capture(window, sub->surface);
 }
@@ -56,12 +110,7 @@ void bridge_accepted(struct bridge_window* window, uint32_t now)
 {
     struct comp_surface* root = window->root;
     struct bridge_peer* peer = peer_of(root->server);
-    while (!wl_list_empty(&window->hits))
-    {
-        struct wl_list* link = window->hits.next;
-        wl_list_remove(link);
-        wl_list_init(link);
-    }
+    bridge_clear_hits(window);
     capture(window, root);
     int dx = window->picture.x - window->accepted_x, dy = window->picture.y - window->accepted_y;
     window->accepted_x = window->picture.x;
@@ -104,8 +153,11 @@ static void release_pointer(struct bridge_peer* peer)
 
 void bridge_forget(struct comp_surface* surface)
 {
-    wl_list_remove(&surface->hit_link);
-    wl_list_init(&surface->hit_link);
+    if (surface->hit)
+    {
+        surface->hit->target = NULL;
+        surface->hit = NULL;
+    }
     struct bridge_peer* peer = peer_of(surface->server);
     struct comp_seat* seat = &peer->server.seat;
     if (peer->pointer_root == surface || seat->pointer_focus == surface)
@@ -323,10 +375,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             if (root && peer->keyboard_root == root && seat->keyboard_focus
                 && (unsigned)v[0] < sizeof(seat->keys_sent) * 8)
             {
-                if (!wl_list_empty(&seat->keyboards))
-                {
-                    comp_seat_virtual_key(server, ms, v[0], v[1]);
-                }
+                comp_seat_virtual_key(server, ms, v[0], v[1]);
                 if (v[1])
                 {
                     peer->press = wl_list_empty(&seat->keyboards) ? 0 : event->serial;

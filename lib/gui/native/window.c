@@ -112,9 +112,13 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         window->popup_y = window->parent->basic_events ? window->requested.y : event->values[3];
         window->positioning = 0;
         window->stale = 0;
-        return 0;
+        return native_trim(window, 0);
     }
     window->state = event->values[2];
+    if (native_trim(window, 0) < 0)
+    {
+        return -1;
+    }
     if (window->basic_events && (window->state & OK_WINDOW_STATE_MINIMIZED))
     {
         /* No task list yet. Wait for the service's restored configure. */
@@ -129,18 +133,9 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     return 0;
 }
 
-static void sync_repeat(gui_window* window)
-{
-    gui_ui* ui = window->handlers.widgets;
-    if (ui && window->repeat.held && (ui->text_field != window->repeat_field || ui->menu_open != window->repeat_menu))
-    {
-        gui_repeat_stop(&window->repeat);
-    }
-}
-
 static void sync_input(gui_window* window)
 {
-    sync_repeat(window);
+    gui_repeat_sync(&window->repeat, window->handlers.widgets);
     if (window->input)
     {
         gui_text_input_sync(window->input);
@@ -169,11 +164,11 @@ static int dispatch(gui_window* root, const ti_event* record)
     {
         dismiss_pending(root, record->serial);
     }
-    if (root->paste_pending
+    if (root->paste.pending
         && (record->type == OK_WINDOW_EVENT_KEY || record->type == OK_WINDOW_EVENT_BUTTON
             || record->type == OK_WINDOW_EVENT_WHEEL))
     {
-        native_paste(root);
+        gui_paste_before_input(root, &root->paste, native_paste);
         if (root->quit || root->lost)
         {
             return 0;
@@ -243,6 +238,8 @@ static int dispatch(gui_window* root, const ti_event* record)
         enum gui_native_action action = gui_native_event(&window->client, event);
         switch (event->type)
         {
+            case OK_WINDOW_EVENT_BUFFER_RELEASED:
+                return native_trim(window, 0);
             case OK_WINDOW_EVENT_FRAME:
                 if (action == GUI_NATIVE_FRAME)
                 {
@@ -324,9 +321,9 @@ int native_read_events(gui_window* window)
 #if TI_ENABLED
         /* A successful paste ends interception while this dispatch still protects later keys. */
         if (!status && !window->lost && !window->quit && record.field && record.type == OK_WINDOW_EVENT_KEY
-            && record.values[1] && window->paste_pending)
+            && record.values[1] && window->paste.pending)
         {
-            native_paste(window);
+            gui_paste_before_input(window, &window->paste, native_paste);
         }
 #endif
         gui_wipe(&record, sizeof(record));
@@ -337,7 +334,7 @@ int native_read_events(gui_window* window)
         }
         native_menu(window);
         native_collect(window);
-        sync_repeat(window);
+        gui_repeat_sync(&window->repeat, window->handlers.widgets);
         if (window->input)
         {
             gui_text_input_dispatched(window->input);
@@ -507,6 +504,10 @@ gui_window* gui_window_open(
     }
     gui_native_fit(&width, &height, window->max_pixels);
     window->handlers = *handlers;
+    if (handlers->widgets)
+    {
+        handlers->widgets->menu_managed = 1;
+    }
     window->user = user;
     gui_repeat_configure(&window->repeat, 25, 400);
     if (create(window, title, app_id, width, height) < 0)
@@ -698,7 +699,7 @@ static int timeout(gui_window* window)
             return 0;
         }
     }
-    if (window->paste_pending || window->close_pending)
+    if (window->paste.pending || window->close_pending)
     {
         return 0;
     }
@@ -833,7 +834,9 @@ static int run(gui_window* window)
             for (gui_window* target = window; target && !window->quit;
                  target = target == window ? window->popups : target->sibling)
             {
-                if (!target->closing && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
+                gui_repeat_sync(&target->repeat, target->handlers.widgets);
+                if (!target->closing && !window->paste.pending
+                    && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
                 {
                     if (gui_text_input_can_repeat(target->input))
                     {
@@ -843,12 +846,12 @@ static int run(gui_window* window)
                     gui_wipe(&key, sizeof(key));
                 }
             }
-            if (!window->quit && window->paste_pending)
+            if (!window->quit && window->paste.pending)
             {
                 native_paste(window);
             }
             /* CLOSE can overtake an entire queue of older edits. */
-            if (window->close_pending && !window->lost && !window->quit && !window->paste_pending)
+            if (window->close_pending && !window->lost && !window->quit && !window->paste.pending)
             {
                 window->close_pending = 0;
                 if (window->handlers.close)
@@ -897,9 +900,9 @@ int gui_window_run(gui_window* window)
         window->lost = 1;
         ti_event lost = {.size = sizeof(lost), .type = OK_WINDOW_EVENT_SYNC_LOST};
         dispatch(window, &lost);
-        if (window->paste_pending)
+        if (window->paste.pending)
         {
-            window->paste_error = error;
+            window->paste.error = error;
             native_paste(window);
         }
         errno = error;

@@ -348,6 +348,8 @@ def build_all(builder: wl.Builder, trees: dict, generated: Path, cxx_includes: l
             programs[f"repaint_{name}"] = builder.link(f"repaint_{name}", driver + objects + core, headless,
                                                        ["-lm", *wraps])
         if sdk is None:
+            input_test = builder.objects("wayland-input", [ROOT / "tests/desktop/wayland_input_tests.c"], app_flags)
+            programs["wayland_input_tests"] = builder.link("wayland_input_tests", input_test, toolkit, system)
             save_test = builder.objects("ime-save", [ROOT / "tests/desktop/ime_save_tests.c"], app_flags)
             programs["ime_save_tests"] = builder.link("ime_save_tests", save_test + ime_core, toolkit, system)
         # The C++ runtime of the host is linked only where the host compiler
@@ -374,7 +376,7 @@ def source_hashes(native: bool = False) -> dict:
                  *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
                  *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN,
                  *SESSION_CLIENT, NATIVE_SESSION, *GREETER_CORE, GREETER_MAIN, *SHELL_CORE, *SHELL_MAIN,
-                 *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h", "clipboard.h")],
+                 *[h for h in HEADERS if h.parent.name != "ime" and h.name not in ("wayland.h", "textinput.h")],
                  NAMES, *ports.tree_files(SAMPLES), *ports.tree_files(ENTRIES), *ports.tree_files(CXX_SHIM),
                  *[path for paths in RUNTIME.values() for path in paths],
                  Path(__file__).resolve(), Path(wl.__file__).resolve(), Path(freetype_sources.__file__).resolve(),

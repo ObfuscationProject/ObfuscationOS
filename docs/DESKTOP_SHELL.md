@@ -30,7 +30,8 @@ or successful startup of other programs.
 
 The shell follows the service cursor up to 256 toplevels, refreshing on
 list changes. A reused slot removes the previous full ID. Activation,
-minimization and close target the full ID. Focus, minimized state and
+minimization and close use the geometry, full ID and state of the last
+completed panel frame. Clicks on vanished tasks do nothing. Focus, minimized state and
 unresponsive status come from the service. Process inspection in
 `wltasks` is separate.
 
@@ -50,14 +51,18 @@ default image remain step 5.
 The desktop and greeter ignore an ordinary frame close. A task close
 asks just that program. The editor keeps dirty text until a fresh Ctrl+Q
 confirms a completed warning frame, even after several close requests.
+Terminal uses the same warning and confirmation before signaling a live
+program. Cancelling or repeating Close leaves the PTY alone.
 
-Log out, Restart and Shut down start on Cancel. With open windows the
-affirmative action asks each listed window to close once. Desktop keeps
-dispatching input. It proceeds only when the list is known empty and its
-launched programs have exited (except the input method). Starting another
-program or choosing another power operation cancels the wait. After five
-seconds, a refusal, hung program or unknown list cancels automatic
-teardown. A separate warning offers Force exit with Cancel selected.
+Log out, Restart and Shut down start on Cancel. The affirmative action
+asks each listed window to close once. Desktop keeps dispatching input
+but blocks launches while asking, waiting and requesting teardown.
+Until enumeration completes, or after overflow, the window count is
+unknown. The panel and direct children cannot establish session membership.
+Until the session manager can check a session job, the process count is
+unknown even with an empty panel. When the last window closes, or after
+five seconds, a separate warning offers Force exit with Cancel selected.
+Only explicit force consent can end a session with an unknown count.
 Force exit requires fresh input after the warning frame completes.
 A frame callback cannot establish physical scanout. Only an explicit
 force decision accepts loss of unsaved work. On ABI 102
@@ -178,6 +183,12 @@ A button activates only when the left press and release hit the same button.
 Releasing elsewhere cancels the press and repaints it.
 A minute change repaints the panel clock when its bounds stay fixed.
 If the date moves neighbouring controls the whole panel is repainted.
+Resizing the greeter keeps the focused field and clears pending gestures
+and preedit. It builds the replacement form before releasing the old one.
+The first layer draw may cache up to 786,432 wallpaper pixels. A larger
+layer or a failed allocation uses a solid background. A failed form
+ends the greeter without submitting the incomplete native picture.
+
 The greeter updates both old and new clock bounds and clips field edits
 to the card. Resizing resets both buffers. Layers with a transparency
 key still repaint in full.

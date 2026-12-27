@@ -28,9 +28,9 @@ static void focus(gui_window* window, int focused, uint32_t mods)
     window->mods = focused ? mods : 0;
     window->press = 0;
     gui_repeat_stop(&window->repeat);
-    if (window->paste_pending)
+    if (window->paste.pending)
     {
-        window->paste_error = EPERM;
+        window->paste.error = EPERM;
     }
     cancel_buttons(window);
     if (changed && window->handlers.focus && !window->quit)
@@ -166,16 +166,10 @@ void native_input(gui_window* window, const struct ok_window_event* event, enum 
             gui_key key;
             window->mods = window->focused ? modifiers(event->modifiers) : 0;
             gui_key_translate(value[0], window->mods, value[1], &key);
-            gui_repeat_key(&window->repeat, &key, gui_now_ms());
-            gui_ui* ui = window->handlers.widgets;
+            gui_repeat_input(&window->repeat, window->handlers.widgets, &key, gui_now_ms());
             if (window->repeat.held && window->repeat.code == key.code)
             {
                 window->repeat_serial = event->serial;
-                if (ui)
-                {
-                    window->repeat_field = ui->text_field;
-                    window->repeat_menu = ui->menu_open;
-                }
             }
             native_key(window, &key);
             gui_wipe(&key, sizeof(key));

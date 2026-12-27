@@ -118,10 +118,9 @@ struct comp_surface
     struct wl_list children;      /* comp_subsurface.link, bottom to top */
 #ifdef OK_WAYLAND_BRIDGE
     struct wl_list pending_order, parent_plane, commits;
-    struct wl_list hit_link;
-    int hit_x, hit_y, hit_width, hit_height;
-    pixman_region32_t hit_input;
-    uint64_t generation;
+    struct bridge_hit* hit;
+    int hit_x, hit_y;
+    uint64_t generation, captured;
     unsigned queued;
     int order_pending;
 #endif

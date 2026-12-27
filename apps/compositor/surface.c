@@ -36,6 +36,31 @@ struct saved_commit
     struct child_state children[];
 };
 
+static size_t region_bytes(const pixman_region32_t* region)
+{
+    /* Inline boxes and Pixman's shared empty region have no allocation. */
+    return region->data && region->data->size > 0 ? sizeof(*region->data) + region->data->size * sizeof(pixman_box32_t)
+                                                  : 0;
+}
+
+static void track_region(struct wl_resource* resource, pixman_region32_t* region, size_t old)
+{
+    if (!bridge_storage(resource, old, region_bytes(region)))
+    {
+        pixman_region32_clear(region);
+    }
+    else if (pixman_region32_n_rects(region) > 512)
+    {
+        wl_client_post_implementation_error(wl_resource_get_client(resource), "too many region rectangles");
+    }
+}
+
+static void release_region(struct wl_resource* resource, pixman_region32_t* region)
+{
+    bridge_storage(resource, region_bytes(region), 0);
+    pixman_region32_clear(region);
+}
+
 static pixman_image_t* previous_image(struct comp_surface* surface)
 {
     struct saved_commit* saved;
@@ -77,9 +102,17 @@ static void region_change(struct wl_resource* resource, int32_t x, int32_t y, in
     }
     pixman_region32_t r;
     pixman_region32_init_rect(&r, x, y, right - x, bottom - y);
+#ifdef OK_WAYLAND_BRIDGE
+    size_t old = region_bytes(region);
+#endif
     int ok = add ? pixman_region32_union(region, region, &r) : pixman_region32_subtract(region, region, &r);
     pixman_region32_fini(&r);
-    if (!ok || pixman_region32_n_rects(region) > 512)
+#ifdef OK_WAYLAND_BRIDGE
+    track_region(resource, region, old);
+#else
+    ok = ok && pixman_region32_n_rects(region) <= 512;
+#endif
+    if (!ok)
     {
         wl_resource_post_no_memory(resource);
     }
@@ -114,6 +147,10 @@ static void region_subtract(
 static void region_destroyed(struct wl_resource* resource)
 {
     pixman_region32_t* region = wl_resource_get_user_data(resource);
+#ifdef OK_WAYLAND_BRIDGE
+    release_region(resource, region);
+    bridge_storage(resource, sizeof(*region), 0);
+#endif
     pixman_region32_fini(region);
     free(region);
 }
@@ -508,15 +545,22 @@ static void surface_damage(
     {
         return;
     }
+    size_t old = region_bytes(&surface->pending_damage);
 #endif
-    pixman_region32_union_rect(
-        &surface->pending_damage,
-        &surface->pending_damage,
-        x,
-        y,
-        (unsigned)width,
-        (unsigned)height
-    );
+    if (!pixman_region32_union_rect(
+            &surface->pending_damage,
+            &surface->pending_damage,
+            x,
+            y,
+            (unsigned)width,
+            (unsigned)height
+        ))
+    {
+        wl_resource_post_no_memory(resource);
+    }
+#ifdef OK_WAYLAND_BRIDGE
+    track_region(resource, &surface->pending_damage, old);
+#endif
 }
 
 static void callback_unlink(struct wl_resource* resource)
@@ -545,6 +589,9 @@ static void surface_set_region(struct wl_client* client, struct wl_resource* res
 static void surface_set_input(struct wl_client* client, struct wl_resource* resource, struct wl_resource* region)
 {
     struct comp_surface* surface = comp_surface_from_resource(resource);
+#ifdef OK_WAYLAND_BRIDGE
+    size_t old = region_bytes(&surface->pending_input);
+#endif
     if (region)
     {
         if (!pixman_region32_copy(&surface->pending_input, wl_resource_get_user_data(region)))
@@ -557,6 +604,9 @@ static void surface_set_input(struct wl_client* client, struct wl_resource* reso
         pixman_box32_t all = {0, 0, COMP_MAX_SIZE, COMP_MAX_SIZE};
         pixman_region32_reset(&surface->pending_input, &all);
     }
+#ifdef OK_WAYLAND_BRIDGE
+    track_region(resource, &surface->pending_input, old);
+#endif
     surface->input_pending = 1;
 }
 
@@ -566,11 +616,16 @@ static void apply_input(struct comp_surface* surface, pixman_region32_t* input)
     surface->input = *input;
     *input = old;
 #ifdef OK_WAYLAND_BRIDGE
+    release_region(surface->resource, input);
+#endif
     if (surface->mapped)
     {
+#ifdef OK_WAYLAND_BRIDGE
         bridge_damage(surface, surface->x, surface->y, surface->width, surface->height);
-    }
+#else
+        comp_seat_pointer_update(surface->server, comp_now_ms());
 #endif
+    }
 }
 
 static void damage_extent(struct comp_surface* surface)
@@ -657,7 +712,11 @@ static void apply_cache(struct comp_surface* surface)
     /* apply_content takes the cached image's reference (none when it is the current one). */
     apply_content(surface, surface->cached_image, &surface->cached_damage, surface->cached_image != surface->image);
     surface->cached_image = NULL;
+#ifdef OK_WAYLAND_BRIDGE
+    release_region(surface->resource, &surface->cached_damage);
+#else
     pixman_region32_clear(&surface->cached_damage);
+#endif
     wl_list_insert_list(surface->frames.prev, &surface->cached_frames);
     wl_list_init(&surface->cached_frames);
 }
@@ -668,10 +727,37 @@ static void destroy_callbacks(struct wl_list* list);
 /* Each parent records the last commit it saw on each direct child. */
 static void save_commit(struct comp_surface* s, int attached)
 {
-    struct saved_commit* saved =
-        s->queued < 64 ? calloc(1, sizeof(*saved) + wl_list_length(&s->children) * sizeof(struct child_state)) : NULL;
+    /* An uncaptured leaf can fold input and frame requests into its last commit. */
+    if (!attached && s->queued && s->generation != s->captured && wl_list_empty(&s->children))
+    {
+        struct saved_commit* last = wl_container_of(s->commits.prev, last, link);
+        if (s->input_cached)
+        {
+            release_region(s->resource, &last->input);
+            last->input = s->cached_input;
+            pixman_region32_init(&s->cached_input);
+            last->has_input = 1;
+        }
+        wl_list_insert_list(last->frames.prev, &s->cached_frames);
+        wl_list_init(&s->cached_frames);
+        s->cached_image = NULL;
+        s->cached = s->input_cached = 0;
+        return;
+    }
+    size_t bytes = sizeof(struct saved_commit) + wl_list_length(&s->children) * sizeof(struct child_state);
+    if (s->queued >= 64)
+    {
+        wl_client_post_implementation_error(wl_resource_get_client(s->resource), "too many saved commits");
+        return;
+    }
+    if (!bridge_storage(s->resource, 0, bytes))
+    {
+        return;
+    }
+    struct saved_commit* saved = calloc(1, bytes);
     if (!saved)
     {
+        bridge_storage(s->resource, bytes, 0);
         wl_resource_post_no_memory(s->resource);
         return;
     }
@@ -699,6 +785,7 @@ static void save_commit(struct comp_surface* s, int attached)
             continue;
         }
         struct comp_subsurface* sub = wl_container_of(it, sub, pending_link);
+        sub->surface->captured = sub->surface->generation;
         saved->children[saved->count++] = (struct child_state){
             sub->surface->id,
             sub->surface->generation,
@@ -730,16 +817,16 @@ static void apply_through(struct comp_surface* s, uint64_t through, int discard)
                 pixman_image_unref(saved->image);
             }
             destroy_callbacks(&saved->frames);
-            pixman_region32_fini(&saved->damage);
-            pixman_region32_fini(&saved->input);
+            release_region(s->resource, &saved->damage);
+            release_region(s->resource, &saved->input);
         }
         else
         {
             s->cached = 1;
             s->cached_image = saved->attached ? saved->image : s->image;
-            pixman_region32_fini(&s->cached_damage);
+            release_region(s->resource, &s->cached_damage);
             s->cached_damage = saved->damage;
-            pixman_region32_fini(&s->cached_input);
+            release_region(s->resource, &s->cached_input);
             s->cached_input = saved->input;
             s->input_cached = saved->has_input;
             wl_list_insert_list(&s->cached_frames, &saved->frames);
@@ -779,6 +866,7 @@ static void apply_through(struct comp_surface* s, uint64_t through, int discard)
                 }
             }
         }
+        bridge_storage(s->resource, sizeof(*saved) + saved->count * sizeof(struct child_state), 0);
         free(saved);
     }
 }
@@ -873,10 +961,24 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
     }
     surface->pending_attached = 0;
     set_pending_buffer(surface, NULL);
-    pixman_region32_t damage;
-    pixman_region32_init(&damage);
-    pixman_region32_copy(&damage, &surface->pending_damage);
-    pixman_region32_clear(&surface->pending_damage);
+#ifdef OK_WAYLAND_BRIDGE
+    if (attached && buffer && bridge_refuse_resize(surface, wl_shm_buffer_get(buffer)))
+    {
+        release_region(resource, &surface->pending_damage);
+        release_region(resource, &surface->pending_input);
+        surface->input_pending = 0;
+        wl_buffer_send_release(buffer);
+        /* Pace the retry with a fresh present of the retained picture. */
+        wl_list_insert_list(surface->frames.prev, &surface->pending_frames);
+        wl_list_init(&surface->pending_frames);
+        return;
+    }
+#endif
+    pixman_region32_t damage = surface->pending_damage;
+#ifdef OK_WAYLAND_BRIDGE
+    bridge_storage(resource, region_bytes(&damage), 0);
+#endif
+    pixman_region32_init(&surface->pending_damage);
     if (surface->role == COMP_ROLE_SUBSURFACE && subsurface_synchronized(surface))
     {
         if (surface->input_pending)
@@ -917,12 +1019,15 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
         {
             pixman_region32_clear(&damage);
         }
-        else if (pixman_region32_n_rects(&surface->cached_damage) > 512)
-        {
-            wl_client_post_implementation_error(client, "too many cached rectangles");
-        }
+        size_t old = region_bytes(&surface->cached_damage);
 #endif
-        pixman_region32_union(&surface->cached_damage, &surface->cached_damage, &damage);
+        if (!pixman_region32_union(&surface->cached_damage, &surface->cached_damage, &damage))
+        {
+            wl_resource_post_no_memory(resource);
+        }
+#ifdef OK_WAYLAND_BRIDGE
+        track_region(resource, &surface->cached_damage, old);
+#endif
         wl_list_insert_list(surface->cached_frames.prev, &surface->pending_frames);
         wl_list_init(&surface->pending_frames);
 #ifdef OK_WAYLAND_BRIDGE
@@ -1105,6 +1210,7 @@ static void surface_resource_destroyed(struct wl_resource* resource)
 #endif
         }
 #ifdef OK_WAYLAND_BRIDGE
+        apply_through(sub->surface, UINT64_MAX, 1);
         wl_list_remove(&sub->pending_link);
 #endif
         wl_list_remove(&sub->link);
@@ -1115,9 +1221,13 @@ static void surface_resource_destroyed(struct wl_resource* resource)
     comp_seat_surface_gone(server, surface);
     set_pending_buffer(surface, NULL);
 #ifdef OK_WAYLAND_BRIDGE
-    wl_list_remove(&surface->hit_link);
-    pixman_region32_fini(&surface->hit_input);
+    bridge_forget(surface);
     apply_through(surface, UINT64_MAX, 1);
+    release_region(resource, &surface->input);
+    release_region(resource, &surface->pending_input);
+    release_region(resource, &surface->cached_input);
+    release_region(resource, &surface->pending_damage);
+    release_region(resource, &surface->cached_damage);
 #endif
     destroy_callbacks(&surface->pending_frames);
     destroy_callbacks(&surface->cached_frames);
@@ -1170,8 +1280,6 @@ static void compositor_create_surface(struct wl_client* client, struct wl_resour
     wl_list_init(&surface->frames);
     wl_list_init(&surface->children);
 #ifdef OK_WAYLAND_BRIDGE
-    wl_list_init(&surface->hit_link);
-    pixman_region32_init(&surface->hit_input);
     wl_list_init(&surface->commits);
     wl_list_init(&surface->pending_order);
     wl_list_insert(&surface->pending_order, &surface->parent_plane);
@@ -1190,9 +1298,19 @@ static void compositor_create_region(struct wl_client* client, struct wl_resourc
         wl_client_post_no_memory(client);
         return;
     }
+#ifdef OK_WAYLAND_BRIDGE
+    if (!bridge_storage(region, 0, sizeof(pixman_region32_t)))
+    {
+        wl_resource_destroy(region);
+        return;
+    }
+#endif
     pixman_region32_t* rectangles = malloc(sizeof(*rectangles));
     if (!rectangles)
     {
+#ifdef OK_WAYLAND_BRIDGE
+        bridge_storage(region, sizeof(*rectangles), 0);
+#endif
         wl_resource_destroy(region);
         wl_client_post_no_memory(client);
         return;

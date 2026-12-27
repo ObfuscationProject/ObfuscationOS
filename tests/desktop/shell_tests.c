@@ -157,6 +157,17 @@ static void test_repeat(void)
     CHECK(gui_repeat_timeout(&repeat, 2950) == -1);
     gui_repeat_key(&repeat, &enter, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
+    gui_ui ui = {.menu_open = 1, .text_field = 1};
+    gui_key back = press(14, 0);
+    gui_repeat_input(&repeat, &ui, &back, 3000);
+    CHECK(repeat.held);
+    ui.menu_open = -1;
+    gui_repeat_sync(&repeat, &ui);
+    CHECK(!gui_repeat_fire(&repeat, 0, 3400, &out));
+    gui_repeat_input(&repeat, &ui, &back, 3500);
+    ++ui.text_field;
+    gui_repeat_sync(&repeat, &ui);
+    CHECK(!gui_repeat_fire(&repeat, 0, 3900, &out));
     gui_repeat_key(&repeat, &ctrl_a, 3000);
     CHECK(gui_repeat_timeout(&repeat, 3000) == -1);
 }
@@ -315,10 +326,17 @@ static void test_greeter(const gui_font_data* fonts)
     gui_text_edit name = {.commit = "ann", .commit_length = 3, .preedit = ""};
     CHECK(gr_text_state(&app, &entry));
     tap(&app, K_ENTER);
+    unsigned generation = app.ui.text_field;
+    CHECK(!gr_resize(&app, 640, 480) && app.ui.text_field != generation);
+    CHECK(gui_focused(&app.ui) == app.secret_field);
+    type(&app, "a");
+    CHECK(!app.name[0] && app.secret.length == 1);
+    tap(&app, K_ESC);
     CHECK(!gr_text_state(&app, &entry));
     gr_text_edit(&app, &name);
     CHECK(wiped(&app) && !app.name[0]);
     tap(&app, K_ENTER);
+    CHECK(!gr_resize(&app, 1024, 768));
     CHECK(gui_focused(&app.ui) == app.again_field && !gr_text_state(&app, &entry));
     gr_text_edit(&app, &name);
     CHECK(wiped(&app) && !app.name[0]);
@@ -491,11 +509,18 @@ static void test_greeter(const gui_font_data* fonts)
     gui_canvas_init(&first, pixels, 640, 480, 640);
     gui_canvas_init(&second, pixels + 640 * 480, 640, 480, 640);
     char state[400], again[400];
+    CHECK(!gr_resize(&app, 1920, 1080) && !app.backdrop);
     CHECK(gr_resize(&app, 640, 480) == 0 && app.compact);
+    CHECK(gr_resize(&app, 0, 0) < 0 && app.width == 640 && app.height == 480);
     gr_begin(&app, 1, 7, "ann");
     gr_draw(&app, &first);
     gr_describe(&app, state, sizeof(state));
     CHECK(!strstr(state, "ann"));
+    free(app.backdrop);
+    app.backdrop = NULL;
+    gr_draw(&app, &second);
+    CHECK(!app.backdrop && gui_canvas_digest(&first) != gui_canvas_digest(&second));
+    app.backdrop_wallpaper = -1;
     app.message = GR_DENIED;
     gr_draw(&app, &second);
     CHECK(gui_frame_digest(NULL, 1) == 0);
@@ -629,6 +654,7 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_power_hit(20, 12) == DK_LOCK && dk_power_hit(20, 12 + 3 * 38) == DK_SHUTDOWN);
     CHECK(dk_power_key(&power, &down) == 0 && power.selected == DK_LOGOUT);
     /* The confirmation never says yes to a bare Enter. */
+    CHECK(dk_leave_policy(0, -1, 1, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(1, 0, 4999, 5000) == DK_WAIT);
     CHECK(dk_leave_policy(0, 1, 5000, 5000) == DK_OFFER_FORCE);
     CHECK(dk_leave_policy(-1, 0, 5001, 5000) == DK_OFFER_FORCE);

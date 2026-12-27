@@ -78,6 +78,8 @@ activating anything. Clearing a visible press repaints the control. Ending
 a drag with the same selection needs no frame. Keyboard activation and
 confirmation require a fresh press. Text and navigation can repeat, but
 adding Ctrl or Alt to a held character cannot turn it into a shortcut.
+Both backends stop repeat when the original menu or text field changes,
+including when a pointer press dismisses a menu.
 
 ## Selection and clipboard
 
@@ -97,8 +99,10 @@ The protocol has no acknowledgement of ownership. Each window has one
 outstanding paste. A new request replaces an unanswered one, including
 an undelivered error, and only the latest requester gets the result.
 
-On Wayland the window polls non-blocking transfer descriptors and stops
-a transfer after 5 seconds without progress. The last copy goes with
+On both backends a paste finishes at its original field before later
+input or Close can run. Wayland keeps polling the display and transfer
+descriptors while later input stays queued. The receive deadline is five
+seconds from the request, including a slow trickle of bytes. The last copy goes with
 its program. The native service keeps its own copy.
 
 A paste over 1 MiB is refused (EFBIG), as is one that would take a document
@@ -159,6 +163,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
   drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.
+- With a live child, Close or Ctrl+Q shows the editor's discard warning.
+  Only a new Ctrl+Q after the full instruction has been drawn and its
+  frame completed sends SIGHUP. Escape cancels without sending a byte.
+  On a terminal too narrow for the warning, exit the program directly.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
   a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`
@@ -480,7 +488,8 @@ Its popups use that connection and its poll loop.
   and retry after 25 ms, doubling to 1 s. A new size resets that delay.
   A failed mapping releases its buffer. If a suitable buffer comes back
   during the delay, the next attempt can reuse it even at quota.
-  Released obsolete sizes are retired even when there is no damage.
+  Configure and release retire idle obsolete sizes even when minimized.
+  Allocation pressure also trims spare pictures across the connection.
   Input, watched descriptors and timers keep running while drawing waits.
 - The editor's File menu uses a parent-relative popup. Its keys still go
   to the editor. The extended interface grabs with the opening press and
@@ -488,7 +497,11 @@ Its popups use that connection and its poll loop.
   separately from toplevel state. A stale present waits for the newer
   size. Earlier queued keys keep their target through dismissal. The
   parent consumes the matching outside press wherever it lands.
-  Refusal of a popup slot or first buffer selects the inline menu. Shell popups and their limits are described
+  Menu rows ignore keys and clicks until the popup or inline picture
+  is accepted (committed on Wayland). Escape can still cancel.
+  An expired opening press cancels the menu without ending the connection.
+  Refusal of a popup slot or first buffer for lack of space selects the
+  inline menu. Shell popups and their limits are described
   in [Desktop shell](DESKTOP_SHELL.md#native-windows).
 - The US keymap and repeat code handle direct text entry. Focus loss and
   `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate

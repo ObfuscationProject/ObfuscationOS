@@ -52,6 +52,7 @@ typedef struct gui_shell_handlers
     /* The session's toplevels: one appeared or changed, one went away. */
     void (*toplevel)(void* user, uint32_t id, uint32_t pid, uint32_t state, const char* app_id, const char* title);
     void (*toplevel_removed)(void* user, uint32_t id);
+    void (*toplevel_done)(void* user); /* initial enumeration or a batch of changes */
 } gui_shell_handlers;
 
 typedef struct gui_layer_options

@@ -81,6 +81,12 @@ struct file_stamp
     long long size, seconds, nanoseconds, inode;
 };
 
+struct panel_picture
+{
+    struct dk_layout layout;
+    uint32_t id[DK_MAX_TASKS], state[DK_MAX_TASKS];
+};
+
 struct desktop
 {
     gui_shell* shell;
@@ -90,11 +96,12 @@ struct desktop
     struct surface surfaces[SURFACES];
     int wallpaper;
     dk_panel panel;
+    struct panel_picture drawn, visible;
     dk_menu menu;
     dk_powermenu power;
     dk_confirm confirm;
     dk_notice notice;
-    int listed, waiting, operation;
+    int listed, overflow, waiting, operation;
     uint64_t close_deadline;
     int leaving;     /* sessiond granted a log out, restart or shut down */
     int notice_left; /* seconds */
@@ -227,6 +234,12 @@ static void draw(void* user, gui_canvas* canvas)
             break;
         case SURFACE_PANEL:
             d->panel.width = canvas->width;
+            d->drawn.layout = dk_panel_layout(&d->panel, &d->fonts);
+            for (int i = 0; i < d->panel.task_count; ++i)
+            {
+                d->drawn.id[i] = d->panel.tasks[i].id;
+                d->drawn.state[i] = d->panel.tasks[i].state;
+            }
             dk_panel_draw(&d->panel, &d->fonts, d->entries, d->entry_count, canvas);
             break;
         case SURFACE_MENU:
@@ -261,6 +274,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
+    if (s->kind == SURFACE_PANEL)
+    {
+        s->desktop->visible = s->desktop->drawn;
+    }
     if (s->kind == SURFACE_CONFIRM)
     {
         s->desktop->confirm.presented = 1;
@@ -439,8 +456,17 @@ static void program_failed(struct desktop* d, int entry, const char* en, const c
     );
 }
 
+static int ending(const struct desktop* d)
+{
+    return d->waiting || d->leaving || (d->call.fd >= 0 && d->call.request != SC_LOCK);
+}
+
 static void start_program(struct desktop* d, int entry)
 {
+    if (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)
+    {
+        return;
+    }
     char buffer[256], *argv[16] = {(char*)d->input_method};
     pg_child* child = NULL;
     errno = EINVAL;
@@ -589,19 +615,13 @@ static void session_reply(struct desktop* d)
 
 static int open_windows(struct desktop* d)
 {
-    return d->listed ? d->panel.task_count : -1;
+    return d->listed && !d->overflow ? d->panel.task_count : -1;
 }
 
-static int live_programs(struct desktop* d)
+static int session_processes(void)
 {
-    for (int i = 0; i < d->programs.count; ++i)
-    {
-        if (d->programs.children[i].entry != INPUT_METHOD_ENTRY)
-        {
-            return 1;
-        }
-    }
-    return 0;
+    /* Only the session manager can check the session job. Children omit descendants. */
+    return -1;
 }
 
 static void confirm_power(struct desktop* d, int what, int windows)
@@ -615,7 +635,10 @@ static void confirm_power(struct desktop* d, int what, int windows)
 
 static void choose_power(struct desktop* d, int what)
 {
-    d->waiting = 0;
+    if (ending(d))
+    {
+        return;
+    }
     if (what == DK_LOCK)
     {
         close_popups(d);
@@ -633,7 +656,7 @@ static void check_leave(struct desktop* d)
     {
         return;
     }
-    enum dk_leave action = dk_leave_policy(open_windows(d), live_programs(d), gui_now_ms(), d->close_deadline);
+    enum dk_leave action = dk_leave_policy(open_windows(d), session_processes(), gui_now_ms(), d->close_deadline);
     if (action == DK_WAIT)
     {
         return;
@@ -662,7 +685,7 @@ static void confirm_answered(struct desktop* d)
     close_popups(d);
     if (answer > 0)
     {
-        if (force || (!open_windows(d) && !live_programs(d)))
+        if (force)
         {
             ask_session(d, requests[what]);
             return;
@@ -674,6 +697,7 @@ static void confirm_answered(struct desktop* d)
         {
             gui_shell_close_toplevel(d->shell, d->panel.tasks[i].id);
         }
+        check_leave(d);
     }
 }
 
@@ -681,8 +705,11 @@ static void confirm_answered(struct desktop* d)
 
 static void menu_open_entry(struct desktop* d, int entry)
 {
+    if (ending(d) || d->surfaces[SURFACE_CONFIRM].layer)
+    {
+        return;
+    }
     close_popups(d);
-    d->waiting = 0;
     start_program(d, entry);
 }
 
@@ -784,7 +811,7 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
         was = DK_HIT_NONE;
     }
 #endif
-    enum dk_hit hit = dk_panel_hit(&d->panel, &d->fonts, x, y, &task);
+    enum dk_hit hit = dk_layout_hit(d->visible.layout, x, y, &task);
     if (!pressed)
     {
         return;
@@ -792,19 +819,23 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
     d->popup_was = DK_HIT_NONE;
     if (hit == DK_HIT_TASK || hit == DK_HIT_TASK_CLOSE)
     {
-        const dk_task* t = &d->panel.tasks[task];
+        uint32_t id = d->visible.id[task], state = d->visible.state[task];
+        if (dk_find_task(&d->panel, id) < 0)
+        {
+            return;
+        }
         close_popups(d);
         if (button == 0x112u || (hit == DK_HIT_TASK_CLOSE && button == 0x110u))
         {
-            gui_shell_close_toplevel(d->shell, t->id);
+            gui_shell_close_toplevel(d->shell, id);
         }
-        else if (button == 0x110u && (t->state & GUI_TOPLEVEL_ACTIVATED) && !(t->state & GUI_TOPLEVEL_MINIMIZED))
+        else if (button == 0x110u && (state & GUI_TOPLEVEL_ACTIVATED) && !(state & GUI_TOPLEVEL_MINIMIZED))
         {
-            gui_shell_minimize(d->shell, t->id);
+            gui_shell_minimize(d->shell, id);
         }
         else if (button == 0x110u)
         {
-            gui_shell_activate(d->shell, t->id);
+            gui_shell_activate(d->shell, id);
         }
         return;
     }
@@ -930,15 +961,29 @@ static void toplevel(void* user, uint32_t id, uint32_t pid, uint32_t state, cons
 {
     (void)pid;
     struct desktop* d = user;
-    if (dk_panel_task(&d->panel, id, state, app_id, title))
+    d->listed = 0;
+    int changed = dk_panel_task(&d->panel, id, state, app_id, title);
+    if (changed < 0)
+    {
+        /* A delta cannot reconstruct omitted windows. */
+        d->overflow = 1;
+    }
+    else if (changed)
     {
         panel_changed(d);
     }
 }
 
+static void toplevel_done(void* user)
+{
+    struct desktop* d = user;
+    d->listed = 1;
+}
+
 static void toplevel_removed(void* user, uint32_t id)
 {
     struct desktop* d = user;
+    d->listed = 0;
     if (dk_panel_task_gone(&d->panel, id))
     {
         panel_changed(d);
@@ -1297,8 +1342,13 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    const gui_shell_handlers handlers =
-        {.ready = ready, .timer = tick, .toplevel = toplevel, .toplevel_removed = toplevel_removed};
+    const gui_shell_handlers handlers = {
+        .ready = ready,
+        .timer = tick,
+        .toplevel = toplevel,
+        .toplevel_removed = toplevel_removed,
+        .toplevel_done = toplevel_done
+    };
     d.shell = gui_shell_open(&handlers, &d);
     if (!d.shell)
     {
@@ -1327,7 +1377,7 @@ int main(int argc, char** argv)
         .exclusive = OK_THEME_PANEL_HEIGHT
     };
     if (open_surface(&d, SURFACE_BACKGROUND, &background) || open_surface(&d, SURFACE_PANEL, &panel)
-        || (!(d.listed = gui_shell_list_toplevels(d.shell) == 0) && errno != ENOTSUP)
+        || (gui_shell_list_toplevels(d.shell) < 0 && errno != ENOTSUP)
         || gui_shell_watch(d.shell, signal_pipe[0], POLLIN))
     {
         return fail("surfaces");

@@ -310,11 +310,17 @@ static void test_widgets(gui_fontset* fonts)
     CHECK(actions == 20);
     press(&ui, 15, GUI_MOD_SHIFT);
     CHECK(gui_focused(&ui) == entry);
+    ui.menu_managed = 1;
     /* Menu: the anchor opens it, keys select, Enter activates and closes. */
     gui_ui_pointer_button(&ui, 110, 10, 0x110, 1);
     gui_ui_pointer_button(&ui, 110, 10, 0x110, 0);
     CHECK(ui.menu_open == (int)(menu - ui.widgets));
     actions = 0;
+    press(&ui, 108, 0);
+    press(&ui, 28, 0);
+    gui_ui_pointer_button(&ui, menu->x + 3, menu->y + 3, 0x110, 1);
+    CHECK(!actions && menu->visible && !menu->selected && ui.menu_pending);
+    ui.menu_pending = 0;
     gui_key held;
     gui_key_translate(28, 0, 2, &held);
     gui_ui_key(&ui, &held);

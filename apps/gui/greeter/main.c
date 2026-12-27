@@ -295,8 +295,9 @@ static void wheel(void* user, int x, int y, int steps)
 static void draw(void* user, gui_canvas* canvas)
 {
     struct greeter* g = user;
-    if ((canvas->width != g->app.width || canvas->height != g->app.height)
-        && gr_resize(&g->app, canvas->width, canvas->height))
+    if (g->app.failed
+        || ((canvas->width != g->app.width || canvas->height != g->app.height)
+            && gr_resize(&g->app, canvas->width, canvas->height)))
     {
         gui_shell_quit(g->shell, fail("resize"));
         return;

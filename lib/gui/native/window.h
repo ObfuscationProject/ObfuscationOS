@@ -2,6 +2,7 @@
 #ifndef OK_GUI_NATIVE_WINDOW_H
 #define OK_GUI_NATIVE_WINDOW_H
 
+#include "clipboard.h"
 #include "native.h"
 #include "textinput.h"
 
@@ -43,12 +44,10 @@ struct gui_window
     uint32_t press, mods;
     gui_repeat repeat;
     uint32_t repeat_serial;
-    unsigned repeat_field;
-    int repeat_menu;
     struct gui_text_input* input;
     int x, y, clicks, click_x, click_y;
     uint32_t click_time, click_button, buttons;
-    int paste_pending, paste_error;
+    struct gui_paste paste;
 
     int interval;
     uint64_t deadline;
@@ -68,6 +67,7 @@ int native_cursor(gui_window* window, uint32_t cursor);
 int native_maximize(gui_window* window);
 int native_request(gui_window* window, unsigned request, void* record);
 int native_reserve(gui_window* window);
+int native_trim(gui_window* window, int pressure);
 int native_draw(gui_window* window);
 void native_unmap(gui_window* window);
 void native_input(gui_window* window, const struct ok_window_event* event, enum gui_native_action action);

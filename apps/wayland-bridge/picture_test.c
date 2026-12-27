@@ -142,15 +142,28 @@ int main(void)
         base[y][x] = next(256);
         picture_damage(&p, (gui_rect){x, y, 1, 1});
         unsigned old = last.buffer;
+        size_t work = 0;
+        if (!step)
+        {
+            work = BRIDGE_WORK_LIMIT - 16 * 12 * 4;
+            assert(picture_present(&p, &root, fd, now, &work) == PICTURE_DEFERRED);
+            assert(work == BRIDGE_WORK_LIMIT - 16 * 12 * 4 && !last.buffer);
+            work = 0;
+        }
         if (!step || !next(8))
         {
             refuse = EAGAIN;
-            assert(!picture_present(&p, &root, fd, now));
+            assert(!picture_present(&p, &root, fd, now, &work));
             refuse = 0;
-            assert(!picture_present(&p, &root, fd, now + 24));
+            assert(!picture_present(&p, &root, fd, now + 24, &work));
             now += 25;
         }
-        assert(picture_present(&p, &root, fd, now) == 1);
+        assert(picture_present(&p, &root, fd, now, &work) == 1);
+        if (!step)
+        {
+            /* Clear, root, overlapping child. Retry reuses the painted slot. */
+            assert(work == (2 * 16 * 12 + 7 * 5) * 4);
+        }
         if (step == 2)
         {
             assert(last.damage_count == 1 && last.damage[0].width == 1 && last.damage[0].height == 1);
@@ -179,6 +192,9 @@ int main(void)
                 &(struct ok_window_event){.type = OK_WINDOW_EVENT_BUFFER_RELEASED, .window = 42, .values = {(int)old}}
             );
             assert(p.native.waiting);
+            int changed = buffers[old].width != (unsigned)box.width || buffers[old].height != (unsigned)box.height;
+            picture_reclaim(&p, fd, 0);
+            assert((buffers[old].buffer == 0) == changed && buffers[last.buffer].buffer);
         }
         assert(
             gui_native_event(&p.native, &(struct ok_window_event){.type = OK_WINDOW_EVENT_FRAME, .window = 42})

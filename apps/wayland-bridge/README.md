@@ -40,10 +40,10 @@ changes wait for the parent's commit. Switching to desynchronized mode
 can release cached content in that branch only. The hosted client tests
 overlapping siblings, a change of mode and destruction during restacking.
 
-As in [the native probe](../../docs/WINDOW_COMPOSITOR.md), each of at most
-three buffers remembers its missed damage. The first use or a size change
+As in [the native probe](../../docs/WINDOW_COMPOSITOR.md), each
+buffer remembers its missed damage. The first use or a size change
 needs a full paint. Moving the origin also invalidates the whole picture.
-Only the changes since the last acceptance go to PRESENT. More than 16
+Only the changes since the last acceptance go to PRESENT. Too many
 disjoint rectangles can cost a full redraw. FRAME paces the window and
 BUFFER_RELEASED independently permits reuse. A temporary refusal keeps
 the damage and retries after 25 ms, doubling up to one second.
@@ -61,7 +61,7 @@ xmake wayland-bridge-host-test --kernel-sdk "$SDK" --host "$TMPDIR/host" --out "
 
 The test validates the SDK, rejects the wrong profile, builds the
 entry point and checks a disposable host package and a missing keymap
-file. It expects two protocol errors from the negative clients.
+file. The negative clients deliberately provoke protocol errors.
 The picture model applies only the submitted rectangles to a separate
 screen. It compares that screen and the full mapped buffer with an
 independent per-pixel calculation over 5,000 changes of content, order,
@@ -81,13 +81,17 @@ waits for the service to constrain its extent and, on the extended stream,
 resolve its parent-relative coordinates. It gets one xdg-shell v1 offer.
 A later incompatible placement dismisses it. The opening Wayland serial
 maps to the native press on a grabbed popup. An unavailable or invalid
-grab gets popup_done. Nested grabs follow the popup parent chain. Ordinary
+grab gets popup_done. A grab takes keyboard focus on the first accepted
+native picture. Older keys keep their recipient up to the matching outside
+press, which is consumed. Without a serial, ambiguous presses are dropped
+until the connection drains. Nested grabs follow the popup parent chain. Ordinary
 popups are passive on the extended service.
 
-Up to 64 outstanding configures pair Wayland serials with native offers.
+Outstanding configures pair Wayland serials with native offers.
 An acknowledgement consumes the entry and all earlier entries. Unknown
-or repeated serials are errors. A dismissed popup can still acknowledge
-an issued offer without remapping. A null buffer, dismissal or destruction
+or repeated serials are errors. An acknowledgement crossing an unmap
+or popup dismissal consumes its old offer without authorizing a new
+mapping or changing the new native serial. A null buffer, dismissal or destruction
 retires descendants first, including children still waiting for configure.
 A racing popup refusal ends that popup. CLOSE asks the toplevel to exit.
 
@@ -102,20 +106,28 @@ With the shell SDK, the monitor connection subscribes to the real output
 extent. Bound outputs receive mode changes, with the initial mode deferred
 until there is a nonzero size. Client decorations suppress the native
 frame. Frame choice lasts for the mapping. ABI 102 reports a nominal
-1024 × 768 mode and requires native frames. Both paths report 60 Hz.
+1024 × 768 mode and requires native frames. It ignores minimize requests
+and clears reported minimization because it has no task switcher. Both paths report 60 Hz.
 
 The bridge snapshots only damaged shm pixels before releasing the buffer,
 including for synchronized children. Size and format changes take a fresh
-snapshot. Images, cached deltas and clipboard transfers share an 8 MiB
-per-client and 12 MiB process budget. Reserve before allocation and
-refund on destruction. Under native buffer pressure the bridge retires
-idle slots across peers before retrying. Busy pictures stay mapped.
-Native picture admission uses the v2 GET_BUDGET ceiling for two pictures,
-or 2048 pages on ABI 102. It accounts for table pages across peers and
-leaves room to replace the largest picture. Permanent overflow shrinks
-the drawable extent and requests a new toplevel size. A popup that cannot
-fit is dismissed. An oversized first toplevel is a resource failure.
-An existing toplevel keeps its picture and receives its old size again.
+snapshot. Images, cached deltas, clipboard transfers, accepted hit records,
+region objects, their allocated capacity and saved commits with child arrays
+share the storage budget. A synchronized leaf folds input and frame
+requests into its last commit until a parent captures it. Application,
+detachment and destruction return storage as each owner releases it.
+
+Under native buffer pressure the bridge retires idle slots across peers
+before retrying. Size changes and late releases retire obsolete slots
+immediately, including on minimized windows. Busy pictures stay mapped.
+Native picture admission uses the v2 GET_BUDGET ceiling for two pictures
+or 2048 pages on ABI 102. It includes page tables and space to replace
+the largest picture. A popup that cannot fit is dismissed. An oversized first toplevel is a resource failure.
+For an existing toplevel the bridge checks both snapshot overlap and
+native picture space before offering a size and again on attachment.
+A refused resize releases the incoming buffer, keeps the committed image
+and input region, and offers the displayed size. Frame callbacks wait for
+another accepted picture.
 Aligned four-byte ARGB and XRGB pixels, scale one and normal transform
 are required. A callback moves to the in-flight list only on acceptance.
 A callback-only commit requests a one-pixel present. Hidden pictures
@@ -127,11 +139,13 @@ The service supplies modifiers and focus. Only a press on the target
 can request a native move or resize. Loss cancels presses and re-enters
 the reported focus with the recovered masks. The pointer hits the top
 child at the local point and stays there through the last button.
-Unmapping that child cancels its grab. Its release cannot click the
+Unmapping that child cancels its grab. Its accepted region remains
+inert until replacement, even if the child is destroyed. Its release cannot click the
 parent. Outside motion and the last real release precede pointer
 leave. A release flagged `OK_WINDOW_RELEASE_CANCELLED` cancels the grab
 without a click. ABI 102 cannot flag an unplug. Presses without a bound
-input device grant no Wayland serial.
+input device grant no Wayland serial. The seat still tracks physical
+releases between keyboard bindings.
 The hosted test covers both cases and stale and bitmap cursor requests.
 A null cursor with the latest enter serial hides it. A custom bitmap
 uses the native arrow because v1 accepts only shapes. Cursor callbacks
@@ -155,16 +169,15 @@ lifetimes. The native item is the common clipboard, including between
 two Wayland clients. A focused client can set it with the Wayland serial
 of its newest key or button press. The service checks the corresponding
 native serial again at publication. The bridge requests the first offered
-type fitting the service's 63 non-space printable ASCII bytes. It reads
+type that fits the service and contains only non-space printable ASCII. It reads
 through EOF before SET. A null source or zero bytes clears the clipboard.
 The kernel copy survives the source. Failed, stale and oversized transfers
 leave the old item intact.
 
 On focus or CLIPBOARD the bridge reads metadata. A receive rechecks focus
 in the kernel, item number and media type before writing any data.
-A stale offer gives EOF. Each client gets one transfer each way, in
-nonblocking pieces of at most 4096 bytes, with a five-second deadline
-and the native 1 MiB limit. A second receive while busy gives EOF.
+A stale offer gives EOF. Transfers use nonblocking reads and writes.
+A second receive while busy gives EOF.
 Replacement, lost focus, client exit and shutdown close outstanding pipes.
 Drag and drop is cancelled. The hosted client exercises both directions,
 an expired offer, an invalid serial, owner exit, timeout and one byte
@@ -191,24 +204,38 @@ all pictures and closes all descriptors. The standalone socket goes away.
 Suspension or locking leaves the process running. The service controls
 visibility and input and checks clipboard access.
 
-One dispatch reads at most 64 native events per ready connection and
-uses the pinned libwayland's default 4096-byte connection buffers.
-Requests cannot queue an unbounded history of paints. Each window has
-one picture in flight and accumulates damage for the next. A stalled
-client waits on its own socket. Output errors, more than 64 outstanding
-configures per role, more than 1024 live protocol resources or 128
-surfaces, excessive damage fragmentation or over 32 MiB of allocation, copy and
-composition work per dispatch can disconnect that client. A stall without outstanding work
-has no deadline. There is no per-process CPU isolation within the bridge.
+| Resource | Scope | Limit |
+| --- | --- | --- |
+| Retained storage | Client / bridge process | 8 MiB / 12 MiB |
+| Pixel work | Client per dispatch | 32 MiB |
+| Native pictures including replacement space | Bridge process | 2,048 pages of 4 KiB |
+| Native windows including hidden windows and popups | Client / bridge process / desktop | 64 / 128 / 256 |
+| Clients | Bridge process | 20, subject to available descriptors |
+| Live resources / surfaces | Client | 1,024 / 128 |
+| Outstanding configures including retired offers | Role | 64 |
+| Saved commits | Synchronized surface | 64 |
+| Rectangles | Input or damage region | 512 |
+| Buffer edge | Surface | 8,192 pixels |
+| Native slots / submitted damage rectangles | Window | 3 / 16 |
+| Native events | Ready connection per dispatch | 64 |
+| Libwayland connection buffer | Connection | 4,096 bytes |
+| Clipboard transfers | Client | One each way, 1 MiB each, 4,096 bytes per operation, five seconds |
+| Clipboard media type | Item | 63 bytes |
 
-At most 20 clients are admitted, subject to the process's descriptor
-limit. Each peer costs two descriptors before temporary files and pipes.
-All native windows, including hidden ones and popups, count towards 64
-per connection and 128 across this bridge's PID. The service counts 256
-across the whole desktop including independent native programs, and
-enforces memory quotas. A rejected creation or permanent present failure
+Pixel work counts four bytes per pixel allocated in a snapshot, copied
+from shm, merged from a synchronized delta, cleared in a slot or composited
+from each intersecting layer. Only damage missed by the chosen slot needs
+painting. A picture that fits a fresh dispatch waits for one if necessary.
+Excessive request work or a single picture over budget is a protocol error.
+Exceeding the storage, window or outstanding configure limits also sends
+an error to the offending client unless a resize can be refused.
+
+Each window has one picture in flight. A stalled client waits on its own
+socket, with no deadline while idle. Each peer costs two descriptors before
+temporary files and pipes. A rejected creation or permanent present failure
 ends only the offending connection and releases its share. Subsurfaces
-and cursor images use no window slots.
+and cursor images use no window slots. The bridge has no CPU isolation
+between clients.
 
 Tests fill both bridge limits and model 192 unrelated native windows,
 reuse the freed slots, reject another uid, duplicate acknowledgements
