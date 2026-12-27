@@ -253,7 +253,7 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             }
             break;
         case OK_WINDOW_EVENT_POINTER:
-            if (v[2])
+            if (v[2] || (peer->pointer_root == root && seat->button_grab))
             {
                 point(peer, root, v[0], v[1], ms);
             }
@@ -267,7 +267,8 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
             {
                 break;
             }
-            if (gui_native_cancelled_release(&root->xdg->native.window->picture.native, event))
+#ifdef OK_WINDOW_RELEASE_CANCELLED
+            if (!v[1] && (event->flags & OK_WINDOW_RELEASE_CANCELLED))
             {
                 /* A leave ends the client's grab without a click. */
                 unsigned code = v[0];
@@ -282,8 +283,23 @@ void bridge_input(struct bridge_peer* peer, struct comp_surface* root, const str
                 }
                 break;
             }
+#endif
+            if (!v[1]
+                && ((unsigned)v[0] >= sizeof(peer->buttons) * 8
+                    || !(peer->buttons[(unsigned)v[0] / 8] & (1u << (v[0] % 8)))))
+            {
+                break;
+            }
             point(peer, root, v[2], v[3], ms);
             button(peer, event);
+            if (!seat->button_grab && gui_native_cancelled_release(&root->xdg->native.window->picture.native, event))
+            {
+                if (peer->button)
+                {
+                    peer->press = 0;
+                }
+                release_pointer(peer);
+            }
             break;
         case OK_WINDOW_EVENT_WHEEL:
             point(peer, root, v[2], v[3], ms);

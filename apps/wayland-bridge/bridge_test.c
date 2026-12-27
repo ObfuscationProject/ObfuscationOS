@@ -558,7 +558,7 @@ static void pointer_button(
     unsigned state
 )
 {
-    assert(state && code == 272);
+    assert(code == 272);
     button_serial = serial;
     ++buttons;
 }
@@ -825,9 +825,11 @@ static void input_test(struct wl_buffer* buffer)
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 1, 2, 2);
     event(OK_WINDOW_EVENT_BUTTON, 1, 86, 273, 0, -1, 2);
     assert(peer->server.seat.buttons_down == 1 && peer->press == 87);
+    event(OK_WINDOW_EVENT_POINTER, 1, 0, -5, 2, 0, 0);
+    assert(peer->server.seat.button_grab && wl_fixed_to_int(peer->server.seat.pointer_x) == -4);
     event(OK_WINDOW_EVENT_BUTTON, 1, 87, 272, 0, -1, 2);
     exchange();
-    assert(buttons == before + 2 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
+    assert(buttons == before + 3 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
 #ifdef OK_WINDOW_RELEASE_CANCELLED
     event(OK_WINDOW_EVENT_BUTTON, 1, 88, 272, 1, 2, 2);
     bridge_event(
@@ -842,7 +844,7 @@ static void input_test(struct wl_buffer* buffer)
         }
     );
     exchange();
-    assert(buttons == before + 3 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
+    assert(buttons == before + 4 && !peer->server.seat.buttons_down && !peer->pointer_root && !peer->press);
 #endif
     wl_pointer_release(pointer);
     wl_keyboard_release(keyboard);
