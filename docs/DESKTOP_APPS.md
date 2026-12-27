@@ -484,7 +484,10 @@ Its popups use that connection and its poll loop.
   retirement. A resize invalidates all three ages. Each present answers the
   last configure read. A draw can request the next redraw. On `ENOSPC` or
   `ENOMEM` during creation, mapping or present, keep the displayed picture
-  and retry after 25 ms, doubling to 1 s. A new size resets that delay.
+  and retry after 25 ms, doubling the delay. After six failures wait
+  for damage, configure or release. The initial allocation uses the
+  current pair allowance across the PID. A replacement uses the remaining
+  single-picture allowance. A new size resets the delay.
   A failed mapping releases its buffer. If a suitable buffer comes back
   during the delay, the next attempt can reuse it even at quota.
   Configure and release retire idle obsolete sizes even when minimized.

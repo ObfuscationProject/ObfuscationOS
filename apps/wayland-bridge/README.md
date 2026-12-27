@@ -123,7 +123,9 @@ detachment and destruction return storage as each owner releases it.
 Under native buffer pressure the bridge retires idle slots across peers
 before retrying. Size changes and late releases retire obsolete slots
 immediately, including on minimized windows. Busy pictures stay mapped.
-Native picture admission uses the GET_BUDGET ceiling for two pictures. It includes page tables and space to replace
+Native picture admission checks GET_BUDGET for a pair at first use
+and one more picture on replacement. After six allocation failures it
+dismisses a popup, reoffers the displayed size or fails an unstarted client. It includes page tables and space to replace
 the largest picture. A popup that cannot fit is dismissed. An oversized first toplevel is a resource failure.
 For an existing toplevel the bridge checks both snapshot overlap and
 native picture space before offering a size and again on attachment.
@@ -210,7 +212,7 @@ visibility and input and checks clipboard access.
 | --- | --- | --- |
 | Retained storage | Client / bridge process | 8 MiB / 12 MiB |
 | Pixel work | Client per dispatch | 32 MiB |
-| Native pictures including replacement space | Bridge process | 2,048 pages of 4 KiB |
+| Native pictures including replacement space | Bridge process | GET_BUDGET, including all peers |
 | Native windows including hidden windows and popups | Client / bridge process / desktop | 64 / 128 / 256 |
 | Clients | Bridge process | 20, subject to available descriptors |
 | Live resources / surfaces | Client | 1,024 / 128 |

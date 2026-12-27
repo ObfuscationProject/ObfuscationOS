@@ -14,9 +14,9 @@ desktop. The greeter runs only on its dedicated desktop. The manager selects one
 The client subscribes to output changes and waits for a nonzero extent
 before laying out the first form. Each surface waits for its own configure.
 
-The background anchors to all four edges. Background and lock pictures
-use three quarters of the GET_BUDGET picture ceiling to leave
-space for the panel and overlays.
+The background anchors to all four edges. The background or greeter lock
+can take the shell's protected picture for full output coverage.
+Further pictures use ordinary space while that picture is held.
 Full output coverage needs a suitable manager mode.
 The greeter still requires a separate isolated desktop. The top panel reserves 34 pixels after
 its first accepted picture. Updating the clock repaints only the panel.

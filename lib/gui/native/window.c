@@ -36,14 +36,9 @@ void native_fit(gui_window* window, int* width, int* height)
 {
     gui_window* root = window->parent ? window->parent : window;
     uint32_t limit = root->max_pixels;
-    if (!limit)
+    if (!limit || window->essential)
     {
         return;
-    }
-    /* Leave a quarter for the shell's panel and overlays. */
-    if (root->shell)
-    {
-        limit -= limit / 4;
     }
     gui_native_fit(width, height, limit);
     if ((uint32_t)window->minimum_width * window->minimum_height > limit)
@@ -351,7 +346,9 @@ gui_window* native_connect(uint32_t role)
         errno = saved;
         return NULL;
     }
-    window->max_pixels = gui_native_budget(window->fd);
+    struct ok_window_budget space = gui_native_space(window->fd);
+    window->max_pixels = space.max_pixels;
+    window->pair_pixels = space.pair_pixels;
     struct sigaction action;
     if (!sigaction(SIGPIPE, NULL, &action) && action.sa_handler == SIG_DFL)
     {
@@ -432,17 +429,12 @@ gui_window* gui_window_open(
         errno = EINVAL;
         return NULL;
     }
-    if (width * height > 1024 * 768)
-    {
-        errno = E2BIG;
-        return NULL;
-    }
     gui_window* window = native_connect(OK_WINDOW_ROLE_PROGRAM);
     if (!window)
     {
         return NULL;
     }
-    gui_native_fit(&width, &height, window->max_pixels);
+    gui_native_fit(&width, &height, window->pair_pixels ? window->pair_pixels : window->max_pixels);
     window->handlers = *handlers;
     if (handlers->widgets)
     {
@@ -574,6 +566,10 @@ void gui_window_redraw(gui_window* window)
 void gui_window_damage(gui_window* window, const gui_damage* changed)
 {
     struct gui_native* client = &window->client;
+    if (changed->count && !window->painting && client->failures >= GUI_PRESSURE_LIMIT)
+    {
+        client->failures = 0;
+    }
     for (int i = 0; i < changed->count; ++i)
     {
         if (window->painting)

@@ -224,7 +224,10 @@ static int request(unsigned long command, void* argument)
         {
             struct ok_window_budget* b = argument;
             CHECK(b->size == sizeof(*b));
-            b->max_pixels = model.queries++ ? 400000 : 700000;
+            ++model.queries;
+            b->max_pixels = model.test == PRESSURE && model.queries > 3 ? 400000 : 700000;
+            b->pair_pixels = model.test == NO_WINDOW ? 230000 : b->max_pixels;
+            b->available_pixels = b->max_pixels;
             return 0;
         }
         case OK_WINDOW_IOC_CONNECT:
@@ -244,6 +247,7 @@ static int request(unsigned long command, void* argument)
             struct ok_window_create* r = argument;
             if (model.test == NO_WINDOW)
             {
+                CHECK(r->width * r->height <= 230000);
                 return fail(ENOSPC);
             }
             struct ok_window_create wanted =
@@ -311,12 +315,12 @@ static int request(unsigned long command, void* argument)
             if (model.test == PRESSURE && r->width != 80)
             {
                 unsigned pixels = r->width * r->height;
-                if (model.queries == 1)
+                if (model.queries == 3)
                 {
                     CHECK(pixels <= 700000 && pixels > 600000);
                     return fail(EOVERFLOW);
                 }
-                CHECK(model.queries == 2 && pixels <= 400000 && pixels > 300000);
+                CHECK(model.queries >= 4 && pixels <= 400000 && pixels > 300000);
                 CHECK(model.allocated == 1 && picture(71)->busy && picture(71)->digest == digest(picture(71)));
                 return fail(++model.failures % 2 ? ENOSPC : ENOMEM);
             }
@@ -558,17 +562,18 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             fds[0].revents = 0;
             return 0;
         }
-        else if (model.step <= 12)
+        else if (model.step <= 8)
         {
             CHECK(model.timer == 1 && model.failures == model.step - 2);
-            CHECK(model.draws == 1 && timeout > 0 && timeout <= 1000 && timeout >= model.backoff);
-            if (model.step == 12)
+            CHECK(model.draws == 1);
+            if (model.step == 8)
             {
-                CHECK(timeout == model.backoff && timeout > 16);
+                CHECK(timeout == -1 && model.failures == 6);
                 send_event(OK_WINDOW_EVENT_CONFIGURE, 80, 60, 0, 0)->serial = 19;
             }
             else
             {
+                CHECK(timeout > 0 && timeout <= 1000 && timeout >= model.backoff);
                 model.backoff = timeout;
                 model.clock += timeout;
                 fds[0].revents = 0;
@@ -577,7 +582,7 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
         }
         else
         {
-            CHECK(model.step == 13 && model.presents == 2 && model.draws == 2);
+            CHECK(model.step == 9 && model.presents == 2 && model.draws == 2);
             CHECK(picture(71)->busy && picture(71)->digest == digest(picture(71)));
             send_event(OK_WINDOW_EVENT_CLOSE, 0, 0, 0, 0);
         }
@@ -1055,7 +1060,8 @@ int main(void)
         CHECK(!open_window() && errno == EINVAL && !model.opened);
     }
     setenv("OK_DESKTOP", "4294967295", 1);
-    CHECK(!gui_window_open("Huge", "test", 2048, 1024, &handlers, &model) && errno == E2BIG && !model.opened);
+    model.test = NO_WINDOW;
+    CHECK(!gui_window_open("Huge", "test", 2048, 1024, &handlers, &model) && errno == ENOSPC && model.closed);
     for (enum test test = SESSION; test <= DEFAULT_CLOSE; ++test)
     {
         memset(&model, 0, sizeof(model));
@@ -1095,10 +1101,11 @@ int main(void)
                     native_fit(&fixed, &width, &height);
                     CHECK(height == 240 && width == 700000 / 240);
                     fixed.shell = &fixed;
+                    fixed.essential = 1;
                     width = 1024;
                     height = 768;
                     native_fit(&fixed, &width, &height);
-                    CHECK(width * height <= 525000 && width * height > 500000);
+                    CHECK(width == 1024 && height == 768);
                 }
             }
             if (test == SESSION)

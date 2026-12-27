@@ -157,6 +157,13 @@ static int prepare_slot(struct picture* picture, int slot, int fd)
             return -1;
         }
     }
+    struct ok_window_budget space = gui_native_space(fd);
+    unsigned room = native->displayed_width ? space.available_pixels : space.pair_pixels;
+    if ((unsigned)native->width * native->height > room)
+    {
+        errno = ENOSPC;
+        return -1;
+    }
     *record = (struct ok_window_buffer){
         .size = sizeof(*record),
         .window = native->window,

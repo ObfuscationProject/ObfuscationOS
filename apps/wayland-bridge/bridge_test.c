@@ -41,6 +41,7 @@ static struct ok_window_create created;
 static struct ok_window_action action;
 static struct ok_window_set attributes;
 static struct ok_window_present present;
+static unsigned available = 1022 * 1024;
 static unsigned pressure, reclaimed, refuse_popup;
 static unsigned windows, buffers, presents, destroyed, cursor;
 static uint32_t pixels[1024];
@@ -92,6 +93,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             struct ok_window_budget* b = va_arg(ap, struct ok_window_budget*);
             assert(b->size == sizeof(*b));
             b->max_pixels = 1022 * 1024;
+            b->pair_pixels = b->available_pixels = available;
             break;
         }
         case OK_WINDOW_IOC_CREATE_WINDOW:
@@ -1333,6 +1335,10 @@ static void admission(void)
     assert(bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 1024}));
     assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 1024, 990}));
+    available = 400000;
+    assert(!bridge_picture_room(&bridge, NULL, (gui_rect){0, 0, 800, 600}));
+    assert(!bridge_picture_room(&bridge, picture, (gui_rect){0, 0, 800, 600}));
+    available = 1022 * 1024;
     pressure = 1;
     reclaimed = 0;
     struct wl_display* b = fill(64, 0);

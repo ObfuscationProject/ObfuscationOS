@@ -13,7 +13,7 @@
 
 _Static_assert(OK_WINDOW_UAPI_VERSION == 3 && sizeof(struct ok_window_event) == 56, "window interface");
 
-static inline uint32_t gui_native_budget(int fd)
+static inline struct ok_window_budget gui_native_space(int fd)
 {
     struct ok_window_budget b = {.size = sizeof(b)};
     int status;
@@ -21,11 +21,12 @@ static inline uint32_t gui_native_budget(int fd)
     {
         status = ioctl(fd, OK_WINDOW_IOC_GET_BUDGET, &b);
     } while (status < 0 && errno == EINTR);
-    if (!status && b.max_pixels)
-    {
-        return b.max_pixels;
-    }
-    return 0;
+    return status ? (struct ok_window_budget){0} : b;
+}
+
+static inline uint32_t gui_native_budget(int fd)
+{
+    return gui_native_space(fd).max_pixels;
 }
 
 /* Fit the same aspect ratio without floating point or a zero edge. */
@@ -67,7 +68,7 @@ struct gui_native
     gui_buffer_age age[OK_WINDOW_MAX_BUFFERS];
     uint32_t busy[OK_WINDOW_MAX_BUFFERS];
     gui_damage pending;
-    int waiting, retry_ms, retry_slot;
+    int waiting, retry_ms, retry_slot, failures;
     uint32_t refused_at;
     int left_down;
     uint32_t left_serial;
@@ -87,6 +88,10 @@ static inline void gui_native_damage(struct gui_native* client, gui_rect rect)
 
 static inline void gui_native_configure(struct gui_native* client, int width, int height, uint32_t serial)
 {
+    if (client->serial != serial || client->width != width || client->height != height)
+    {
+        client->failures = 0;
+    }
     client->serial = serial;
     if (client->width != width || client->height != height)
     {
@@ -103,9 +108,11 @@ static inline void gui_native_configure(struct gui_native* client, int width, in
 }
 
 /* A frame and the return of a buffer are independent events. */
+#define GUI_PRESSURE_LIMIT 6
+
 static inline int gui_native_slot(const struct gui_native* client)
 {
-    if (!client->waiting && client->pending.count)
+    if (!client->waiting && client->pending.count && client->failures < GUI_PRESSURE_LIMIT)
     {
         /* Reuse the painted buffer even if another was just released. */
         if (client->retry_ms && !client->busy[client->retry_slot])
@@ -144,6 +151,16 @@ static inline void gui_native_retry(struct gui_native* client, int slot, uint32_
     }
 }
 
+static inline void gui_native_pressure(struct gui_native* client, int slot, uint32_t now)
+{
+    if (++client->failures >= GUI_PRESSURE_LIMIT)
+    {
+        client->retry_ms = 0;
+        return;
+    }
+    gui_native_retry(client, slot, now);
+}
+
 /* Send only what changed since acceptance, even after a full buffer repair. */
 static inline int gui_native_present(struct gui_native* client, int fd, int slot, uint32_t buffer, uint32_t now)
 {
@@ -174,10 +191,18 @@ static inline int gui_native_present(struct gui_native* client, int fd, int slot
         {
             client->busy[slot] = buffer; /* The service still owns it. */
         }
-        gui_native_retry(client, slot, now);
+        if (errno == ENOSPC || errno == ENOMEM)
+        {
+            gui_native_pressure(client, slot, now);
+        }
+        else
+        {
+            gui_native_retry(client, slot, now);
+        }
         return 0;
     }
     client->retry_ms = 0;
+    client->failures = 0;
     client->busy[slot] = buffer;
     client->waiting = 1;
     client->displayed_width = client->width;
@@ -228,6 +253,7 @@ static inline enum gui_native_action gui_native_event(struct gui_native* client,
                 if (client->busy[i] == (uint32_t)event->values[0])
                 {
                     client->busy[i] = 0;
+                    client->failures = 0;
                 }
             }
             break;

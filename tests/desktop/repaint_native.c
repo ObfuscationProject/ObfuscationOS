@@ -296,7 +296,8 @@ static int request(unsigned long command, void* data)
     assert(connected);
     if (command == OK_WINDOW_IOC_GET_BUDGET)
     {
-        ((struct ok_window_budget*)data)->max_pixels = 1022 * 1024;
+        struct ok_window_budget* b = data;
+        b->pair_pixels = b->available_pixels = b->max_pixels = b->service_pixels = 1022 * 1024;
         return 0;
     }
     if (command == OK_WINDOW_IOC_GET_OUTPUT)

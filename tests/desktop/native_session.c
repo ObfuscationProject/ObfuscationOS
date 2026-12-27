@@ -292,7 +292,8 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_budget* b = va_arg(args, struct ok_window_budget*);
             assert(b->size == sizeof(*b));
-            b->max_pixels = 800000;
+            b->pair_pixels = b->available_pixels = b->max_pixels = 800000;
+            b->service_pixels = c->front ? 0 : 800000;
             break;
         }
         case OK_WINDOW_IOC_CONNECT:
@@ -401,6 +402,10 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
             assert(b->window && (b->window == c->root || b->window == c->popup || b->window == c->panel));
+            if ((self == DESKTOP || self == GREETER) && b->window == c->root && !c->front)
+            {
+                assert(b->flags == OK_WINDOW_BUFFER_SERVICE);
+            }
             b->buffer = ++next_buffer;
             assert(b->buffer < BUFFERS);
             buffers[b->buffer] = b->window;

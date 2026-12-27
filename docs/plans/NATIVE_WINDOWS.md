@@ -1,7 +1,7 @@
 # Native windows
 
 Accepted by the project owner on 2026-12-22. Steps 1–3 are implemented. Step 4
-has a build for the version 1 service. See decision [0011](../decisions/0011-native-window-protocol.md).
+targets window interface version 3. See decision [0011](../decisions/0011-native-window-protocol.md).
 
 ## Goal
 
@@ -80,29 +80,30 @@ desktop is the only one with a lock layer.
 | input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, update, end, check), `RETURN_KEY` |
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
-On v2 the toolkit, engine and bridge query GET_BUDGET. Fit drawable
+The toolkit, engine and bridge query GET_BUDGET. Fit drawable
 extents to max_pixels, the ceiling for equal replacement pictures.
 EOVERFLOW requires a smaller extent and full repaint. ENOSPC and ENOMEM
 can clear after buffer release. The bridge accounts for the other
 surfaces of the same process before accepting a resize. The snapshot
-reserves no memory. V1 keeps the conservative 64 MiB fallback.
+reserves no memory. Use pair_pixels for first admission and
+available_pixels for replacements. The shell and engine can claim
+one protected picture each within service_pixels.
 
 A program creates a `toplevel` or a `popup` bound to its parent and
-draws its own controls. With v2 a popup waits for resolved parent-relative
-coordinates before drawing or repositioning again. Only toplevels interpret
-the third value as state. A v1 program uses its requested position and
-omits grabs and reposition requests. A click outside dismisses the popup. A `layer`
+draws its own controls. A popup waits for resolved parent-relative
+coordinates before drawing or repositioning again. Toplevels and layers interpret
+the third value as state. A click outside dismisses the popup. A `layer`
 can provide the background, panel, overlay or lock screen. Only the
 engine creates a `candidate` window.
 
 ### Events
 
-Text fields use CONNECT version 2 with a 64-bit field tail. TEXT_FIELD,
+All roles use CONNECT version 3 and 56-byte events. TEXT_FIELD,
 KEY_CONSUMED and REPEAT_STOP coordinate the two endpoints.
 
 `read()` returns whole records: `CONFIGURE`, `CLOSE`, `FOCUS`, `KEY`,
 `POINTER`, `BUTTON`, `WHEEL`, `FRAME`, `BUFFER_RELEASED`, `CLIPBOARD`,
-`LIST_CHANGED`, `POPUP_DISMISSED`, `SYNC_LOST`; `SCENE` for the compositor and
+`LIST_CHANGED`, `DISMISSED`, `SYNC_LOST`; `SCENE` for the compositor and
 `LOCKED` for the manager.
 
 - `CONFIGURE`, `FRAME`, `BUFFER_RELEASED` and pointer motion are kept

@@ -690,8 +690,14 @@ int bridge_picture_room(struct bridge* bridge, const struct picture* replacing, 
             }
         }
     }
-    unsigned budget = bridge->max_pixels ? 2 * pages(bridge->max_pixels, 1) : 2048;
-    return total + largest <= budget;
+    if (total + largest > 2 * pages(bridge->max_pixels, 1) || wl_list_empty(&bridge->peers))
+    {
+        return 0;
+    }
+    peer = wl_container_of(bridge->peers.next, peer, link);
+    struct ok_window_budget space = gui_native_space(peer->fd);
+    unsigned room = replacing && replacing->native.displayed_width ? space.available_pixels : space.pair_pixels;
+    return (unsigned)size.width * size.height <= room;
 }
 
 static void reoffer(struct bridge_window* window)
@@ -821,7 +827,8 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         }
         gui_native_fit(&box.width, &box.height, peer->bridge->max_pixels);
         if ((box.width != picture->native.width || box.height != picture->native.height)
-            && !bridge_picture_room(peer->bridge, picture, box))
+            && !bridge_picture_room(peer->bridge, picture, box)
+            && (!reclaim(peer->bridge) || !bridge_picture_room(peer->bridge, picture, box)))
         {
             if (root->xdg->popup)
             {
@@ -852,9 +859,25 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
             }
             if (result < 0 && (errno == ENOSPC || errno == ENOMEM))
             {
-                gui_native_retry(&picture->native, gui_native_slot(&picture->native), now);
+                gui_native_pressure(&picture->native, gui_native_slot(&picture->native), now);
                 result = 0;
             }
+        }
+        if (!result && picture->native.failures >= GUI_PRESSURE_LIMIT)
+        {
+            if (root->xdg->popup)
+            {
+                dismiss(root);
+                return 0;
+            }
+            if (!picture->native.displayed_width)
+            {
+                wl_client_post_no_memory(peer->client);
+                bridge_fail(peer);
+                break;
+            }
+            reoffer(window);
+            continue;
         }
         if (result < 0 && errno == EOVERFLOW && box.width * box.height > 1)
         {

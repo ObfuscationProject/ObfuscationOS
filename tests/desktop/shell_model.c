@@ -65,8 +65,11 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         }
         break;
         case OK_WINDOW_IOC_GET_BUDGET:
-            va_arg(ap, struct ok_window_budget*)->max_pixels = 1022 * 1024;
-            break;
+        {
+            struct ok_window_budget* b = va_arg(ap, struct ok_window_budget*);
+            b->pair_pixels = b->available_pixels = b->max_pixels = 1022 * 1024;
+        }
+        break;
         case OK_WINDOW_IOC_GET_OUTPUT:
         {
             struct ok_window_output* o = va_arg(ap, struct ok_window_output*);
@@ -284,7 +287,7 @@ int main(void)
     connection.popups = &layer;
     send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
     assert(native_read_events(&connection) == 1);
-    assert(layer.client.width * layer.client.height <= 786432 && layer.client.height > 768);
+    assert(layer.client.width * layer.client.height <= 1024 * 1024 && layer.client.height > 768);
     layer.pictures[1].number = 77;
     layer.client.busy[1] = 77;
     layer.state = OK_WINDOW_STATE_MINIMIZED;

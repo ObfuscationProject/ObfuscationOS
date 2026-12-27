@@ -19,7 +19,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
 {
     va_list ap;
     va_start(ap, op);
-    if (op == OK_WINDOW_IOC_CREATE_BUFFER)
+    if (op == OK_WINDOW_IOC_GET_BUDGET)
+    {
+        struct ok_window_budget* b = va_arg(ap, struct ok_window_budget*);
+        b->available_pixels = b->pair_pixels = b->max_pixels = 65536;
+    }
+    else if (op == OK_WINDOW_IOC_CREATE_BUFFER)
     {
         struct ok_window_buffer* b = va_arg(ap, struct ok_window_buffer*);
         unsigned id = 1;

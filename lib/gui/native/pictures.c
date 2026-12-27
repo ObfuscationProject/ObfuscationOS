@@ -27,7 +27,25 @@ static int retire(gui_window* window, struct picture* picture)
 
 static int allocate(gui_window* window, struct picture* picture)
 {
+    struct gui_native* client = &window->client;
+    struct ok_window_budget space = gui_native_space(window->fd);
+    uint32_t area = client->width * client->height;
+    int service = window->essential && space.service_pixels >= area;
+    /* The snapshot includes all other connections opened by this PID. */
+    uint32_t room = client->displayed_width ? space.available_pixels : space.pair_pixels;
+    if (!service && (!room || (window->essential && room < area)))
+    {
+        errno = ENOSPC;
+        return -1;
+    }
+    if (!service && area > room)
+    {
+        int width = client->width, height = client->height;
+        gui_native_fit(&width, &height, room);
+        gui_native_configure(client, width, height, client->serial);
+    }
     struct ok_window_buffer request = {
+        .flags = service ? OK_WINDOW_BUFFER_SERVICE : 0,
         .size = sizeof(request),
         .window = window->client.window,
         .width = window->client.width,
@@ -38,6 +56,10 @@ static int allocate(gui_window* window, struct picture* picture)
     {
         gui_window* root = window->parent ? window->parent : window;
         uint32_t pixels = request.width * request.height;
+        if (errno == EOVERFLOW && window->essential)
+        {
+            errno = ENOSPC;
+        }
         if (errno != EOVERFLOW || pixels <= 1)
         {
             return -1;
@@ -121,6 +143,19 @@ static void reclaim(gui_window* window)
     }
 }
 
+static void fallback(gui_window* window)
+{
+    gui_window* parent = window->parent;
+    if (window->client.failures >= GUI_PRESSURE_LIMIT && parent && parent->menu == window)
+    {
+        window->closing = 1;
+        parent->menu = NULL;
+        parent->handlers.widgets->menu_popup = 0;
+        parent->inline_menu = 1;
+        gui_window_redraw(parent);
+    }
+}
+
 int native_draw(gui_window* window)
 {
     struct gui_native* client = &window->client;
@@ -152,7 +187,8 @@ int native_draw(gui_window* window)
             return -1;
         }
         reclaim(window);
-        gui_native_retry(client, slot, gui_now_ms());
+        gui_native_pressure(client, slot, gui_now_ms());
+        fallback(window);
         return 0;
     }
     window->painting = 1;
@@ -172,6 +208,7 @@ int native_draw(gui_window* window)
     if (!result && (errno == ENOMEM || errno == ENOSPC))
     {
         reclaim(window);
+        fallback(window);
     }
     gui_window_damage(window, &window->next);
     window->next.count = 0;
