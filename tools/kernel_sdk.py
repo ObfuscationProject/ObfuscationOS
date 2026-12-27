@@ -127,11 +127,9 @@ RESOURCES_HEADER = "ok/sched/resources.hpp"
 FILE_LIMITS_HEADER = "ok/sched/file_limits.hpp"
 
 
-def scheduler_limit(header: Path, name: str) -> int:
-    """Read one freestanding SDK limit before the architecture-specific code."""
-    if not header.is_file():
-        raise ValueError("kernel SDK scheduler header missing: " + str(header))
-    source = shared_file_contract_code(header.read_text(), preserve_strings=False, allow_directives=True)
+def scheduler_limit(source: str, name: str) -> int:
+    """Parse one freestanding limit from a verified scheduler header."""
+    source = shared_file_contract_code(source, preserve_strings=False, allow_directives=True)
     if name == "max_process_fds":
         # The split file limits header also offers a hosted test override.
         source = re.sub(r"^#if defined\(OK_HOSTED_MAX_PROCESS_FDS\) && __STDC_HOSTED__ && "
@@ -150,13 +148,16 @@ def scheduler_limit(header: Path, name: str) -> int:
     return int(matches[0][1])
 
 
-def process_capacity(headers: Path) -> int:
-    return scheduler_limit(headers / TASK_TABLE_HEADER, "max_processes")
-
-
 def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
-    resources = headers / RESOURCES_HEADER
-    source = shared_file_contract_code(resources.read_text(), allow_directives=True)
+    def verified(name: str) -> str:
+        # Exports may be replaced between admission and consumer setup.
+        data = (headers / name).read_bytes()
+        if hashlib.sha256(data).hexdigest() != files.get("include/" + name):
+            raise ValueError("kernel SDK scheduler header checksum mismatch: " + name)
+        return data.decode("utf-8")
+
+    resources = verified(RESOURCES_HEADER)
+    source = shared_file_contract_code(resources, allow_directives=True)
     includes = list(re.finditer(r'^[ \t\v\f]*(?:#|%:)[ \t\v\f]*include[ \t\v\f]*["<]ok/sched/file_limits\.hpp[">].*$',
                                 source, re.MULTILINE))
     code = shared_file_contract_code(source, preserve_strings=False, allow_directives=True)
@@ -170,18 +171,18 @@ def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
             raise ValueError("kernel SDK missing hashed file limits header")
         if re.search(r"\bmax_process_fds\s*=(?!=)", code):
             raise ValueError("kernel SDK conflicting descriptor limits")
-        selected = headers / FILE_LIMITS_HEADER
-    processes = process_capacity(headers)
+        selected = verified(FILE_LIMITS_HEADER)
+    processes = scheduler_limit(verified(TASK_TABLE_HEADER), "max_processes")
     descriptors = scheduler_limit(selected, "max_process_fds")
     if descriptors < 32:
         raise ValueError("kernel SDK lacks the native readiness descriptor range")
     # Only resources.hpp declares the child limit in this SDK layout.
-    if "include/" + RESOURCES_HEADER not in files or len(re.findall(r"\bmax_process_children\b", code)) != 1:
+    if len(re.findall(r"\bmax_process_children\b", code)) != 1:
         raise ValueError("kernel SDK requires one hashed child limit in resources.hpp")
     if scheduler_limit(resources, "max_process_children") < processes - 1:
         raise ValueError("kernel SDK child table cannot hold adopted processes")
     # A fixed bitmap can constrain the table independently of its declaration.
-    scheduler = shared_file_contract_code((headers / "ok/sched/scheduler.hpp").read_text(),
+    scheduler = shared_file_contract_code(verified("ok/sched/scheduler.hpp"),
                                           preserve_strings=False, allow_directives=True)
     for layout, name, value in ((code, "max_process_fds", descriptors), (scheduler, "max_processes", processes)):
         for limit in re.findall(rf"\bstatic_assert\s*\(\s*{name}\s*==\s*([0-9]+)\b", layout):
@@ -190,7 +191,7 @@ def scheduler_limits(headers: Path, files: dict) -> dict[str, int]:
     return {"OK_SDK_MAX_PROCESSES": processes, "OK_SDK_MAX_PROCESS_FDS": descriptors}
 
 
-def validate_native_sessions_profile(headers: Path) -> None:
+def validate_native_sessions_profile(headers: Path, processes: int) -> None:
     """Admit bounded process membership with a derived console or PTY controlling terminal."""
     for name in NATIVE_SESSIONS_HEADERS:
         if not (headers / name).is_file():
@@ -210,7 +211,7 @@ def validate_native_sessions_profile(headers: Path) -> None:
         'inline constexpr u32 native_sessions_version = 4;',
         'inline constexpr u32 native_sessions_module_abi = 103;',
         'inline constexpr u32 native_sessions_pid_bits = 32;',
-        f'inline constexpr u32 native_sessions_process_capacity = {process_capacity(headers)};',
+        f'inline constexpr u32 native_sessions_process_capacity = {processes};',
         'inline constexpr u32 native_sessions_fork_inherits = 1;',
         'inline constexpr u32 native_sessions_exec_preserves = 1;',
         'inline constexpr u32 native_sessions_reparent_preserves = 1;',
@@ -246,7 +247,7 @@ NATIVE_GROUP_SIGNAL_HEADERS = (
 )
 
 
-def validate_native_group_signal_profile(headers: Path) -> None:
+def validate_native_group_signal_profile(headers: Path, processes: int) -> None:
     """Admit serialized group signals with stop/continue and orphaned-group hangups."""
     for name in NATIVE_GROUP_SIGNAL_HEADERS:
         if not (headers / name).is_file():
@@ -266,7 +267,7 @@ def validate_native_group_signal_profile(headers: Path) -> None:
         'inline constexpr u32 native_group_signal_version = 3;',
         'inline constexpr u32 native_group_signal_module_abi = 103;',
         'inline constexpr u32 native_group_signal_pid_bits = 32;',
-        f'inline constexpr u32 native_group_signal_process_capacity = {process_capacity(headers)};',
+        f'inline constexpr u32 native_group_signal_process_capacity = {processes};',
         'inline constexpr u32 native_group_signal_current_group = 1;',
         'inline constexpr u32 native_group_signal_negative_group = 1;',
         'inline constexpr u32 native_group_signal_probe = 1;',
@@ -286,7 +287,7 @@ def validate_native_group_signal_profile(headers: Path) -> None:
     ]
     if lines != expected:
         raise ValueError("kernel SDK native group signal profile mismatch")
-    validate_native_sessions_profile(headers)
+    validate_native_sessions_profile(headers, processes)
     validate_native_termination_profile(headers)
 
 
@@ -314,7 +315,7 @@ NATIVE_CONSOLE_CONTROL_DEFINES = {
 }
 
 
-def validate_native_console_control_profile(headers: Path) -> None:
+def validate_native_console_control_profile(headers: Path, processes: int) -> None:
     """Admit console and PTY foreground control with SIGTTIN/SIGTTOU job control."""
     for name in NATIVE_CONSOLE_CONTROL_HEADERS:
         if not (headers / name).is_file():
@@ -361,8 +362,8 @@ def validate_native_console_control_profile(headers: Path) -> None:
     ]
     if lines != expected:
         raise ValueError("kernel SDK native console control profile mismatch")
-    validate_native_sessions_profile(headers)
-    validate_native_group_signal_profile(headers)
+    validate_native_sessions_profile(headers, processes)
+    validate_native_group_signal_profile(headers, processes)
     validate_native_console_input_profile(headers)
     source = (headers / "ok/uapi/syscall.h").read_text()
     source = re.sub(r"/\*.*?\*/|//[^\n]*", lambda match: re.sub(r"[^\n]", " ", match[0]),
@@ -551,7 +552,7 @@ def require_uapi_records(code: str, records: dict[str, str], label: str) -> None
             raise ValueError(f"kernel SDK {label} UAPI record mismatch: " + name)
 
 
-def validate_native_tty_profile(headers: Path) -> None:
+def validate_native_tty_profile(headers: Path, processes: int) -> None:
     """Admit the bounded N_TTY terminal set: the console and eight PTY slaves."""
     for name in NATIVE_TTY_HEADERS:
         if not (headers / name).is_file():
@@ -631,7 +632,7 @@ def validate_native_tty_profile(headers: Path) -> None:
     require_uapi_defines(directives, NATIVE_TERMIOS_DEFINES, "native termios")
     require_uapi_records(code, NATIVE_TERMIOS_RECORDS, "native termios")
     validate_native_pty_profile(headers)
-    validate_native_console_control_profile(headers)
+    validate_native_console_control_profile(headers, processes)
 
 
 NATIVE_JOB_CONTROL_PROFILE = "bootcpu-overlay-stop-cont-wuntraced-wcontinued-pgrp-wait-nocldstop-owed-kernel-v1"
@@ -653,7 +654,7 @@ NATIVE_JOB_CONTROL_DEFINES = {
 NATIVE_JOB_CONTROL_RECORDS = {"ok_sigaction": "{ uint64_t handler; uint64_t flags; uint64_t mask; }"}
 
 
-def validate_native_job_control_profile(headers: Path) -> None:
+def validate_native_job_control_profile(headers: Path, processes: int) -> None:
     """Admit serialized stop/continue, stop and continue waits and SIG_DFL/SIG_IGN native dispositions."""
     for name in NATIVE_JOB_CONTROL_HEADERS:
         if not (headers / name).is_file():
@@ -673,7 +674,7 @@ def validate_native_job_control_profile(headers: Path) -> None:
         'inline constexpr u32 native_job_control_version = 1;',
         'inline constexpr u32 native_job_control_module_abi = 103;',
         'inline constexpr u32 native_job_control_serialized_boot_cpu = 1;',
-        f'inline constexpr u32 native_job_control_process_capacity = {process_capacity(headers)};',
+        f'inline constexpr u32 native_job_control_process_capacity = {processes};',
         'inline constexpr u32 native_job_control_signal_max = 64;',
         'inline constexpr u32 native_job_control_owed_kernel_records = 64;',
         'inline constexpr u32 native_job_control_sigaction_bytes = 24;',
@@ -714,7 +715,7 @@ def validate_native_job_control_profile(headers: Path) -> None:
     require_uapi_defines(directives, NATIVE_JOB_CONTROL_DEFINES, "native job control")
     require_uapi_records(code, NATIVE_JOB_CONTROL_RECORDS, "native job control")
     validate_native_termination_profile(headers)
-    validate_native_group_signal_profile(headers)
+    validate_native_group_signal_profile(headers, processes)
 
 
 NATIVE_METADATA_PROFILE = "checked-mode-root-owner-u32-v1"
@@ -1674,12 +1675,12 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     validate_native_mount_info_profile(sdk / "include")
     validate_native_power_profile(sdk / "include")
     validate_native_metadata_profile(sdk / "include")
-    validate_native_sessions_profile(sdk / "include")
-    validate_native_group_signal_profile(sdk / "include")
-    validate_native_console_control_profile(sdk / "include")
+    validate_native_sessions_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
+    validate_native_group_signal_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
+    validate_native_console_control_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
     validate_native_pty_profile(sdk / "include")
-    validate_native_tty_profile(sdk / "include")
-    validate_native_job_control_profile(sdk / "include")
+    validate_native_tty_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
+    validate_native_job_control_profile(sdk / "include", limits["OK_SDK_MAX_PROCESSES"])
     validate_native_termination_profile(sdk / "include")
     if image_format == "arm32-linux-image":
         validate_arm32_image((sdk / "image/kernel.bin").read_bytes())

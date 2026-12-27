@@ -52,7 +52,8 @@ from 0 through 2147483647 so it fits the signed `long` of every profile.
 SDK exports use decimal literals with the `ULL` suffix.
 
 The SDK validator reads the process and descriptor limits from the hashed
-scheduler headers. Only an unconditional include selects a split, hashed
+scheduler headers. Validation, image identity, limits and probe compilation
+each parse buffers checked against that manifest's digests. Only an unconditional include selects a split, hashed
 `file_limits.hpp`. The selected limits must agree with the scheduler's
 bitmap assertions. The hashed `resources.hpp` must declare one unconditional
 `max_process_children` using the canonical decimal assignment. PID 1 needs

@@ -1448,20 +1448,46 @@ class KernelSdkTests(unittest.TestCase):
                 validate_sdk(self.sdk, "x86_64", "debug")
             self.manifest["files"][key] = digest
 
+    def test_scheduler_replacement_during_validation_and_after_admission(self):
+        from kernel_sdk import capacity_contract
+        header = self.sdk / "include" / RESOURCES_HEADER
+        original = header.read_bytes()
+        replacement = original.replace(b"max_process_fds = 64;", b"max_process_fds = 128;")
+        self.assertNotEqual(original, replacement)
+        read = Path.read_bytes
+
+        def replace_after_hash(path):
+            data = read(path)
+            if path == header:
+                header.write_bytes(replacement)
+            return data
+
+        with patch.object(Path, "read_bytes", replace_after_hash), self.assertRaisesRegex(ValueError, "checksum"):
+            validate_sdk(self.sdk, "x86_64", "debug")
+        header.write_bytes(original)
+        manifest = validate_sdk(self.sdk, "x86_64", "debug")
+        header.write_bytes(replacement)
+        with self.assertRaisesRegex(ValueError, "checksum"):
+            capacity_contract(self.sdk, manifest)
+
+    def scheduler_header(self, header, source):
+        data = source.encode()
+        (self.sdk / "include" / header).write_bytes(data)
+        self.manifest["files"]["include/" + header] = hashlib.sha256(data).hexdigest()
+
     def test_adoption_bound(self):
         headers = self.sdk / "include"
         files = self.manifest["files"]
-        resources = headers / RESOURCES_HEADER
         direct = "inline constexpr usize max_process_fds = 64;\n"
         children = "inline constexpr usize max_process_children = 63;\n"
         brace = "inline constexpr usize max_process_children{16};\n"
         for source in ("", brace, children + brace, children * 2, children.replace("63", "62"),
                        "#if 0\n" + children + "#endif\n", "/*\n" + children + "*/\n",
                        'auto old = R"(\n' + children + ')";\n'):
-            resources.write_text(direct + source)
+            self.scheduler_header(RESOURCES_HEADER, direct + source)
             with self.subTest(source=source), self.assertRaises(ValueError):
                 scheduler_limits(headers, files)
-        resources.write_text(direct + children)
+        self.scheduler_header(RESOURCES_HEADER, direct + children)
         self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESSES"], 64)
         files.pop("include/" + RESOURCES_HEADER)
         with self.assertRaises(ValueError):
@@ -1473,23 +1499,21 @@ class KernelSdkTests(unittest.TestCase):
         children = "inline constexpr usize max_process_children = 64;\n"
         split = f'#include "{FILE_LIMITS_HEADER}"\n'
         direct = "inline constexpr usize max_process_fds = 64;\n"
-        files["include/" + FILE_LIMITS_HEADER] = "retained"
-        (headers / FILE_LIMITS_HEADER).write_text(direct.replace("64", "32"))
-        resources = headers / RESOURCES_HEADER
+        self.scheduler_header(FILE_LIMITS_HEADER, direct.replace("64", "32"))
         for decoy in ("/*\n" + split + "*/\n", 'auto old = R"(\n' + split + ')";\n'):
-            resources.write_text(children + decoy + direct)
+            self.scheduler_header(RESOURCES_HEADER, children + decoy + direct)
             self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 64)
-        resources.write_text(children + split + 'auto old = "max_process_fds = 64;";\n')
+        self.scheduler_header(RESOURCES_HEADER, children + split + 'auto old = "max_process_fds = 64;";\n')
         self.assertEqual(scheduler_limits(headers, files)["OK_SDK_MAX_PROCESS_FDS"], 32)
         for source in ("#if 0\n" + split + "#endif\n", direct + split, split + direct,
                        direct + split.replace("include ", "include"),
                        split + "static_assert(max_process_fds == 64);\n",
                        direct + "inline constexpr usize max_process_children = 16;\n"):
-            resources.write_text(children + source)
+            self.scheduler_header(RESOURCES_HEADER, children + source)
             with self.subTest(source=source), self.assertRaises(ValueError):
                 scheduler_limits(headers, files)
-        resources.write_text(children + direct)
-        (headers / "ok/sched/scheduler.hpp").write_text("static_assert(max_processes == 128);\n")
+        self.scheduler_header(RESOURCES_HEADER, children + direct)
+        self.scheduler_header("ok/sched/scheduler.hpp", "static_assert(max_processes == 128);\n")
         with self.assertRaises(ValueError):
             scheduler_limits(headers, files)
 
