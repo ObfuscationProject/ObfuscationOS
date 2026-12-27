@@ -81,6 +81,12 @@ struct file_stamp
     long long size, seconds, nanoseconds, inode;
 };
 
+struct panel_picture
+{
+    struct dk_layout layout;
+    uint32_t id[DK_MAX_TASKS], state[DK_MAX_TASKS];
+};
+
 struct desktop
 {
     gui_shell* shell;
@@ -90,6 +96,7 @@ struct desktop
     struct surface surfaces[SURFACES];
     int wallpaper;
     dk_panel panel;
+    struct panel_picture drawn, visible;
     dk_menu menu;
     dk_powermenu power;
     dk_confirm confirm;
@@ -227,6 +234,12 @@ static void draw(void* user, gui_canvas* canvas)
             break;
         case SURFACE_PANEL:
             d->panel.width = canvas->width;
+            d->drawn.layout = dk_panel_layout(&d->panel, &d->fonts);
+            for (int i = 0; i < d->panel.task_count; ++i)
+            {
+                d->drawn.id[i] = d->panel.tasks[i].id;
+                d->drawn.state[i] = d->panel.tasks[i].state;
+            }
             dk_panel_draw(&d->panel, &d->fonts, d->entries, d->entry_count, canvas);
             break;
         case SURFACE_MENU:
@@ -261,6 +274,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct surface* s = user;
+    if (s->kind == SURFACE_PANEL)
+    {
+        s->desktop->visible = s->desktop->drawn;
+    }
     if (s->kind == SURFACE_CONFIRM)
     {
         s->desktop->confirm.presented = 1;
@@ -794,7 +811,7 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
         was = DK_HIT_NONE;
     }
 #endif
-    enum dk_hit hit = dk_panel_hit(&d->panel, &d->fonts, x, y, &task);
+    enum dk_hit hit = dk_layout_hit(d->visible.layout, x, y, &task);
     if (!pressed)
     {
         return;
@@ -802,19 +819,23 @@ static void panel_button(struct desktop* d, int x, int y, uint32_t button, int p
     d->popup_was = DK_HIT_NONE;
     if (hit == DK_HIT_TASK || hit == DK_HIT_TASK_CLOSE)
     {
-        const dk_task* t = &d->panel.tasks[task];
+        uint32_t id = d->visible.id[task], state = d->visible.state[task];
+        if (dk_find_task(&d->panel, id) < 0)
+        {
+            return;
+        }
         close_popups(d);
         if (button == 0x112u || (hit == DK_HIT_TASK_CLOSE && button == 0x110u))
         {
-            gui_shell_close_toplevel(d->shell, t->id);
+            gui_shell_close_toplevel(d->shell, id);
         }
-        else if (button == 0x110u && (t->state & GUI_TOPLEVEL_ACTIVATED) && !(t->state & GUI_TOPLEVEL_MINIMIZED))
+        else if (button == 0x110u && (state & GUI_TOPLEVEL_ACTIVATED) && !(state & GUI_TOPLEVEL_MINIMIZED))
         {
-            gui_shell_minimize(d->shell, t->id);
+            gui_shell_minimize(d->shell, id);
         }
         else if (button == 0x110u)
         {
-            gui_shell_activate(d->shell, t->id);
+            gui_shell_activate(d->shell, id);
         }
         return;
     }

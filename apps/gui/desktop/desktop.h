@@ -115,6 +115,16 @@ typedef struct dk_panel
     int open;    /* DK_HIT_MENU or DK_HIT_POWER while its popup is shown */
 } dk_panel;
 
+struct dk_layout
+{
+    int width, menu_width;
+    int tasks_x, task_width, shown, first, more_x; /* more_x: -1 when all fit */
+    int im_x, net_x, clock_x, clock_width, power_x;
+};
+
+struct dk_layout dk_panel_layout(const dk_panel* panel, const dk_fonts* fonts);
+enum dk_hit dk_layout_hit(struct dk_layout layout, int x, int y, int* task);
+int dk_find_task(const dk_panel* panel, uint32_t id);
 /* 1 changed, 0 unchanged, -1 the task did not fit. */
 int dk_panel_task(dk_panel* panel, uint32_t id, uint32_t state, const char* app_id, const char* title);
 int dk_panel_task_gone(dk_panel* panel, uint32_t id);

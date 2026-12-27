@@ -29,7 +29,8 @@ or successful startup of other programs.
 
 The shell follows the service cursor up to 256 toplevels, refreshing on
 list changes. A reused slot removes the previous full ID. Activation,
-minimization and close target the full ID. Focus, minimized state and
+minimization and close use the geometry, full ID and state of the last
+completed panel frame. Clicks on vanished tasks do nothing. Focus, minimized state and
 unresponsive status come from the service. Process inspection in
 `wltasks` is separate.
 
