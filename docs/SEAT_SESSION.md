@@ -71,33 +71,47 @@ canonical decimals:
 
 Authority comes from `SO_PEERCRED` at connect time, never from a request.
 A connection, a report and a grant belong to a client ID, which is never used
-twice. Nothing refers to a client by its place in the table, so what an old
-connection still says or its end cannot touch the next client.
+twice; registration is refused when the IDs are used up. Nothing refers to a
+client by its place in the table, so what an old connection still says or its
+end cannot touch the next client.
 
 One rule grants a vacant seat, whether it is the first start, a handback or a
 retry. While no hold is in force the seat goes to the pending SWITCH target,
-else to the last confirmed client, else to the oldest waiting one. A client
-whose automatic grant failed waits 1 s from that failure before it is eligible
-again, then 2, 4 and at most 8 s after each further one; its first frame resets
-that. A client whose SWITCH failed or expired waits for another SWITCH. After
-REVOKE or the rescue chord nobody is enabled until a SWITCH. The chord is no
-failure: once a SWITCH ended the hold, that client waits like any other.
+else to the last confirmed client, else to the oldest waiting one. After
+REVOKE or the rescue chord nobody is enabled until a SWITCH.
+
+A grant fails when its client reports `ACQUIRE-FAILED` or its time is over.
+What follows is decided when seatd reads the report, also if a SWITCH or
+REVOKE has just taken the grant back. After an automatic grant the client is
+eligible again 1 s later, then 2, 4 and at most 8 s after each further failure;
+its first frame resets that. A client whose SWITCH failed or expired waits for
+another SWITCH. A SWITCH to a client whose automatic grant is still under way
+joins that grant and makes it an explicit one. The chord is no failure: once a
+SWITCH ended the hold, that client waits like any other.
 
 In each pass seatd first looks whether a killed holder is gone, then reads
-everything its clients have sent, whatever poll had seen, and only then acts on
-exits and deadlines. So a report that was sent before seatd looked always
-counts, also `ACQUIRED` or `DISABLED` at the last moment. A connection is
-closed only after its input was read. A client
-whose connection closes while it is enabled is treated as unresponsive and
-killed if its process still exists. At most four clients; a fifth gets
-`ERROR code=busy`.
+what its clients have sent, whatever poll had seen, and only then acts on
+deadlines and grants the seat. So a report that was sent before seatd looked
+counts, also `ACQUIRED` or `DISABLED` at the last moment: the first pass after
+a deadline is the cutoff, not the deadline itself. From one connection a pass
+reads at most 64 KiB, more than the kernel queues for a socket. The last words
+of a dead client are complete, and one that never stops sending cannot keep
+seatd from its deadlines. A connection is closed only after its input was read.
+
+A client whose connection closes while it is enabled is treated as unresponsive
+and killed if its process still exists, unless the ENABLE had not left seatd.
+At most four clients; a fifth gets `ERROR code=busy`.
 
 `seatctl status | switch ID | revoke` is the control client. STATUS reports
 an outstanding grant as `enabled` and only a confirmed lease as active.
 SWITCH waits up to six seconds, including the old holder's disable and exit
-deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
-cannot confirm a switch; a SWITCH to the client that is already enabled is
-answered by the grant it has. Every ENABLE has a deadline, including automatic
+deadlines. Expiry returns `ERROR code=timeout`. Every handoff has a number,
+and only a SWITCH that joined it takes its answer; a failed, cancelled or
+superseded one is answered `ERROR code=busy`. A SWITCH to a client that already
+shows its picture is answered `ERROR code=already-active`: seatd knows of that
+picture from before and cannot vouch that the chord has not come since.
+sessiond takes it as success. A control peer has one request and may shut down
+its side after it. Every ENABLE has a deadline, including automatic
 grants. On failure or expiry seatd sends DISABLE and waits for retirement
 before it grants the seat again. The rescue chord keeps the seat free. A
 matching REVOKED sets the hold even at generation zero or during retirement.
@@ -113,10 +127,10 @@ for its mapped, running desktop only. STATE still names the login session.
 
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
-present, on DISABLE release and acknowledge). It reports ACQUIRED only
-after PRESENT succeeds. On failure it releases the lease before reporting
-ACQUIRE-FAILED. While it holds the lease it also waits for the display's
-revocation event. Option `--ignore-disable` makes it the
+present, on DISABLE release and acknowledge). It reports ACQUIRED when the
+display's vblank event for its frame arrives. On failure it releases the lease
+before reporting ACQUIRE-FAILED. The same descriptor tells it of a revocation.
+Option `--ignore-disable` makes it the
 misbehaving client the forced revocation is tested with.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
@@ -294,9 +308,9 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 
 | Component | State | Who moves it on and when |
 | --- | --- | --- |
-| seatd | FREE / IDLE | Client opens, owner leaves or root switches. Only a hold or a failed explicit switch waits for a switch. |
+| seatd | FREE / IDLE | Client opens, owner leaves or root switches. Only a hold or a failed explicit switch waits for a switch. The end of each pass grants. |
 | seatd | Vacant after a failed automatic grant | seatd grants again 1, 2, 4, then 8 s after each failure, for a start and a handback alike. |
-| seatd | ACTIVE | Client presents within 6 s including handoff or seatd disables it. Ownership lasts until switch, revoke, disconnect or exit. |
+| seatd | ACTIVE | Client presents by the first pass after 6 s including handoff or seatd disables it. Ownership lasts until switch, revoke, disconnect or exit. |
 | seatd | Hold (chord reported or `REVOKE`) | Root retires any suspended grant with `REVOKE` before switching back to it. |
 | seatd | DISABLING / KILLING | Client acknowledges within 2 s or seatd kills it. Exit or a 3 s timeout, each after reading its last reports, retires the client and its connection. |
 | Compositor | Disconnected / opening | Client retries every 500 ms. seatd answers `OPEN` or closes. PID1 allows 30 s without startup progress. |
@@ -329,7 +343,10 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 The compositor is a seat client: connect to `/run/seatd.sock` (require a
 root peer), send `OKSEAT1 OPEN`, wait for `OKSEAT1 ENABLE grant=G`, then
 `OK_SEAT_IOC_ACQUIRE` and present only while enabled. Report
-`ACQUIRED grant=G generation=N` after the first completed presentation.
+`ACQUIRED grant=G generation=N` when the vblank event of the first frame
+arrives (`OK_DISPLAY_PRESENT_EVENT`): only the holder gets it, and a revocation
+is told first. The success of a PRESENT with `WAIT_VBLANK` proves nothing, for
+the kernel does not look at the lease again after that sleep.
 A failed grant cannot be retried until a fresh ENABLE.
 On `OKSEAT1 DISABLE grant=G` stop presenting, call
 `OK_SEAT_IOC_RELEASE` and send `DISABLED grant=G` within 2 s, or seatd kills
@@ -338,8 +355,8 @@ failed presentation, the display's revocation event or a lost connection.
 There RELEASE returning EACCES means the rescue chord was first, and the client
 sends `REVOKED grant=G` before anything else about that grant.
 Any other release error forces exit without an acknowledgement.
-The kernel keeps the display's revocation event until it is read, even across
-the next ACQUIRE, so a client reads it away before it acquires.
+Kernels of the main line keep the display's revocation event until it is read,
+even across the next ACQUIRE, so a client reads it away before it acquires.
 Buffers survive a DISABLE (they belong to the process); after the next
 ENABLE it acquires again and presents. EOF on the seatd connection means
 seatd went away: release the lease. The graphical image has one seat client,
@@ -351,14 +368,17 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 - Hosted (`tests/tools/test_sessiond_loop.py`, case `model`): a seeded
   scheduler (`tests/seat_loop_model.c`) runs the real main loops of seatd and
-  of two `seatclient`s, stopping them at every system call, the compositor's
-  seat client and seat0 backend, and sessiond's handlers. In between processes
-  crash, exit and are reaped, bytes arrive in pieces, the chord is pressed,
-  another process takes the lease, vblanks stop and an administrator switches
-  and revokes. It checks messages, signals and the lease as they happen, and
-  after each burst lets everybody run and asks for a justified state: an owner
-  that seatd and the kernel agree on, or a hold or failed switch that explains
-  the vacancy. The kernel, sockets, clock and event loop are simulated. Set
+  of two `seatclient`s, stopping them at their socket, device, poll and signal
+  calls, the compositor's seat client and seat0 backend, and sessiond's
+  handlers. In between processes crash, exit and are reaped, bytes arrive in
+  pieces or without end, the chord is pressed, another process takes the lease,
+  vblanks stop and up to three administrators switch and revoke at a time. It
+  checks messages, signals, replies and the lease as they happen, with its own
+  account of who may be asked again. After each burst it lets everybody run and
+  asks for a justified state: an owner that seatd and the kernel agree on, or a
+  hold or failed switch that explains the vacancy. The kernel, sockets, clock
+  and event loop are simulated, as are the compositor's damage and drawing, and
+  sessiond's own loop is not part of the random order. Set
   `OK_TEST_KERNEL_SDK` for the UAPI headers. The binary takes
   `model FIRST COUNT`; `MODEL_TRACE=1` prints the messages of a seed.
 - Hosted (`tests/tools/test_seat_broker_policy.py`, `test_session_table.py`): the
