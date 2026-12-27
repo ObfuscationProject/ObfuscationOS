@@ -161,7 +161,7 @@ pixman.
 
 | Global | Version | State |
 | --- | --- | --- |
-| `wl_compositor` | 5 | surfaces with attach, damage and damage_buffer (both tracked), frame callbacks, commit; regions accepted (input regions not honoured); buffer scale 1 and the normal transform only |
+| `wl_compositor` | 5 | surfaces with attach, damage and damage_buffer (both tracked), frame callbacks, commit; committed input regions including synchronized children; buffer scale 1 and the normal transform only |
 | `wl_subcompositor` | 1 | subsurfaces with position, place_above/below, synchronized (state cached until the parent commits, or until its own first commit that is no longer synchronized) and desynchronized modes |
 | `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888 up to 16,384 pixels on each axis; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
 | `wl_output` | 3 | the leased display's mode |
@@ -404,6 +404,10 @@ xmake compositor-host-test --archives=ARCHIVES --output=OUT2 [--sanitize]
   offers die, none is made, and a client cannot set a new one.
 - `start_drag` cancels its source at once: an aborted drag for the client.
 - Not kept after its owner exits: there is no clipboard manager yet.
+
+An input region change updates focus under a stationary pointer. An
+ungrabbed press checks focus again. A transparent interior passes through
+even when the window has server decorations.
 
 The pointer has an implicit grab: from a press to the last release the
 surface that got the press keeps the pointer, so a text selection may leave

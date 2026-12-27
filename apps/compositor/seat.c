@@ -622,6 +622,10 @@ static void pointer_button(struct comp_server* server, unsigned device, uint32_t
         }
         return;
     }
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED && !seat->button_grab)
+    {
+        comp_seat_pointer_update(server, time_ms);
+    }
     struct comp_surface* focus = seat->pointer_focus;
     comp_trace(
         "OK_COMPOSITOR input=button code=%u state=%u focus=%u x=%d y=%d\n",

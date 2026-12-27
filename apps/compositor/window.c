@@ -543,7 +543,7 @@ static struct comp_surface* list_at(struct wl_list* list, int x, int y)
         {
             return hit;
         }
-        if (framed(root))
+        if (framed(root) && (x < root->x || y < root->y || x >= root->x + root->width || y >= root->y + root->height))
         {
             /* Its frame, and the room outside the border that resizes. */
             int box[4], margin = root->xdg->maximized ? 0 : COMP_RESIZE_MARGIN;

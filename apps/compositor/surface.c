@@ -565,12 +565,14 @@ static void apply_input(struct comp_surface* surface, pixman_region32_t* input)
     pixman_region32_t old = surface->input;
     surface->input = *input;
     *input = old;
-#ifdef OK_WAYLAND_BRIDGE
     if (surface->mapped)
     {
+#ifdef OK_WAYLAND_BRIDGE
         bridge_damage(surface, surface->x, surface->y, surface->width, surface->height);
-    }
+#else
+        comp_seat_pointer_update(surface->server, comp_now_ms());
 #endif
+    }
 }
 
 static void damage_extent(struct comp_surface* surface)
