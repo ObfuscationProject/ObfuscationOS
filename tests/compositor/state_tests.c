@@ -6,6 +6,7 @@
 #include <assert.h>
 
 void test_buffers(void);
+void test_cache(struct comp_server* server);
 void test_resize(struct comp_server* server);
 
 static void init_session(struct comp_session* session, struct comp_server* server)
@@ -101,6 +102,7 @@ int main(void)
     }
     test_held(&server, &user);
     test_buffers();
+    test_cache(&server);
     test_resize(&server);
     wl_display_destroy(server.display);
     pixman_region32_fini(&server.damage);

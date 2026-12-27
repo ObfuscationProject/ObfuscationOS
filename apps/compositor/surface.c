@@ -435,6 +435,22 @@ static void apply_content(struct comp_surface* surface, pixman_image_t* image, p
     }
 }
 
+/* The state a synchronized subsurface kept takes effect. */
+static void apply_cache(struct comp_surface* surface)
+{
+    if (!surface->cached)
+    {
+        return;
+    }
+    surface->cached = 0;
+    /* apply_content takes the cached image's reference (none when it is the current one). */
+    apply_content(surface, surface->cached_image, &surface->cached_damage, surface->cached_image != surface->image);
+    surface->cached_image = NULL;
+    pixman_region32_clear(&surface->cached_damage);
+    wl_list_insert_list(surface->frames.prev, &surface->cached_frames);
+    wl_list_init(&surface->cached_frames);
+}
+
 static void apply_cached_children(struct comp_surface* surface);
 
 /* The children's pending positions and cached states take effect with the
@@ -471,18 +487,8 @@ static void apply_cached_children(struct comp_surface* surface)
     struct comp_subsurface* sub;
     wl_list_for_each(sub, &surface->children, link)
     {
-        struct comp_surface* child = sub->surface;
-        if (child->cached)
-        {
-            child->cached = 0;
-            /* apply_content takes the cached image's reference (none when it is the current one). */
-            apply_content(child, child->cached_image, &child->cached_damage, child->cached_image != child->image);
-            child->cached_image = NULL;
-            pixman_region32_clear(&child->cached_damage);
-            wl_list_insert_list(child->frames.prev, &child->cached_frames);
-            wl_list_init(&child->cached_frames);
-        }
-        commit_children(child);
+        apply_cache(sub->surface);
+        commit_children(sub->surface);
     }
     comp_surface_map_children(surface);
 }
@@ -551,6 +557,10 @@ static void surface_commit(struct wl_client* client, struct wl_resource* resourc
         pixman_region32_fini(&damage);
         return;
     }
+    /* No longer synchronized (an ancestor became desynchronized, or the
+     * wl_subsurface is gone) with a cache still kept: it is older than this
+     * commit, and may name the image this commit replaces. */
+    apply_cache(surface);
     if (attached)
     {
         if (buffer)

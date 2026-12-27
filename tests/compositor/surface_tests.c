@@ -2,6 +2,9 @@
 #define _GNU_SOURCE
 #include "compositor.h"
 
+#include <sys/socket.h>
+#include <unistd.h>
+
 #include <assert.h>
 
 static int buffer_width, buffer_height, errors, releases, refused;
@@ -131,4 +134,88 @@ void test_resize(struct comp_server* server)
     assert(!comp_window_shadow(&window));
     check_outer(&window);
     pixman_image_unref(window.image);
+}
+
+static struct comp_surface* new_surface(struct comp_server* server, struct wl_client* client)
+{
+    struct wl_resource* compositor = wl_resource_create(client, &wl_compositor_interface, 5, 0);
+    assert(compositor);
+    wl_resource_set_implementation(compositor, &compositor_implementation, server, NULL);
+    compositor_create_surface(client, compositor, 0);
+    struct comp_surface* surface = wl_container_of(server->surfaces.next, surface, link);
+    surface->session = server->shown;
+    return surface;
+}
+
+static struct comp_subsurface* new_child(struct comp_surface* surface, struct comp_surface* parent)
+{
+    struct wl_client* client = wl_resource_get_client(surface->resource);
+    struct wl_resource* subcompositor = wl_resource_create(client, &wl_subcompositor_interface, 1, 0);
+    assert(subcompositor);
+    subcompositor_get_subsurface(client, subcompositor, 0, surface->resource, parent->resource);
+    assert(surface->sub);
+    return surface->sub;
+}
+
+/* Attaches a buffer of that size (none for 0) and commits. */
+static void commit(struct comp_surface* surface, int size)
+{
+    if (size)
+    {
+        struct wl_client* client = wl_resource_get_client(surface->resource);
+        buffer_width = buffer_height = size;
+        set_pending_buffer(surface, wl_resource_create(client, &wl_buffer_interface, 1, 0));
+        surface->pending_attached = 1;
+    }
+    surface_commit(NULL, surface->resource);
+}
+
+/* A subsurface that stops being synchronized with a state still cached. */
+void test_cache(struct comp_server* server)
+{
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+    struct wl_client* client = wl_client_create(server->display, pair[0]);
+    assert(client);
+    for (int nested = 0; nested <= 1; ++nested)
+    {
+        struct comp_surface *top = new_surface(server, client), *middle = new_surface(server, client),
+                            *child = new_surface(server, client);
+        top->mapped = 1;
+        struct comp_subsurface* between = new_child(middle, top);
+        struct comp_subsurface* sub = new_child(child, middle);
+        sub->sync = !nested;
+        commit(middle, 8);
+        commit(child, 20);
+        commit(middle, 0);
+        commit(top, 0);
+        assert(child->mapped && child->width == 20 && !child->cached);
+        /* A commit without a buffer caches the image the surface shows. */
+        commit(child, 0);
+        assert(child->cached && child->cached_image == child->image);
+        if (nested)
+        {
+            subsurface_set_desync(NULL, between->resource);
+        }
+        else
+        {
+            wl_resource_destroy(sub->resource);
+        }
+        commit(child, 40);
+        assert(!child->cached && !child->cached_image && child->width == 40);
+        commit(middle, 0);
+        if (nested)
+        {
+            /* The cached picture is older than the commit that finds it. */
+            between->sync = 1;
+            commit(child, 30);
+            assert(child->cached && child->width == 40);
+            between->sync = 0;
+            commit(child, 0);
+            assert(!child->cached && child->width == 30);
+        }
+    }
+    wl_client_destroy(client);
+    close(pair[1]);
+    assert(wl_list_empty(&server->surfaces));
 }
