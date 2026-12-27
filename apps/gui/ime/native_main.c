@@ -294,7 +294,7 @@ int main(int argc, char** argv)
     sigaction(SIGTERM, &action, NULL);
     sigaction(SIGINT, &action, NULL);
     int listener = ti_socket(1);
-    int result = listener < 0 ? 1 : serve(&service, listener, path);
+    int result = listener < 0 || !ti_engine_ready() ? 1 : serve(&service, listener, path);
     if (listener >= 0)
     {
         close(listener);

@@ -65,7 +65,7 @@ def main():
                                    "lib/gui/utf8.c", "lib/gui/edit.c", "lib/gui/preedit.c"],
                       "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections", *backend))
         field = ["lib/gui/textinput_field.c"]
-        run(build("admission", ["tests/desktop/native_ime_admission.c", *field], "-Wl,--wrap=open,--wrap=ioctl"))
+        run(build("admission", ["tests/desktop/native_ime_admission.c", *field], "-DTI_START_MS=250", "-Wl,--wrap=open,--wrap=ioctl"))
         run(build("protocol", ["tests/desktop/native_ime_protocol.c", *protocol, *field], "-Wl,--wrap=getsockopt"))
 
         with (Path(tmp) / "build.log").open("w") as log:
@@ -88,7 +88,7 @@ def main():
         flags[flags.index("-I" + str(sdk / "include"))] = "-I" + str(include)
         flags += ["-DOK_GUI_NATIVE", "-ffunction-sections", "-fdata-sections", "-Wl,--gc-sections"]
         if args.window_include:
-            run(build("designation", ["tests/desktop/native_ime_admission.c", *field], "-Wl,--wrap=open,--wrap=ioctl"))
+            run(build("designation", ["tests/desktop/native_ime_admission.c", *field], "-DTI_START_MS=250", "-Wl,--wrap=open,--wrap=ioctl"))
         else:
             check = build("capability", ["tests/desktop/native_ime_capability.c", *native.CLIENT, *field,
                                          *protocol, "lib/gui/widget.c", "lib/gui/preedit.c", "lib/gui/edit.c"])

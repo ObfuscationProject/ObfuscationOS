@@ -1,6 +1,7 @@
 /* ABI 102 has no text fields. Never substitute a program's own number. */
 #include <ok/uapi/window.h>
 #include "textinput_protocol.h"
+#include "textinput_start.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -10,6 +11,21 @@
 
 #include <limits.h>
 #include <stdlib.h>
+
+static int startup_fd = -1;
+
+int ti_engine_ready(void)
+{
+    int fd = startup_fd;
+    startup_fd = -1;
+    if (fd < 0)
+    {
+        return 0;
+    }
+    int ok = ti_start_byte(fd, 1, 'S', ti_start_time() + TI_START_MS);
+    close(fd);
+    return ok;
+}
 
 int ti_engine_open(void)
 {
@@ -36,11 +52,14 @@ int ti_engine_open(void)
         return -1;
     }
     /* The manager can only designate a live, unconnected opener. */
-    char grant;
-    int granted = send((int)channel, "R", 1, MSG_NOSIGNAL) == 1 && read((int)channel, &grant, 1) == 1 && grant == 'G';
-    close((int)channel);
+    int64_t deadline = ti_start_time() + TI_START_MS;
+    int flags = fcntl((int)channel, F_GETFL);
+    int granted = flags >= 0 && !fcntl((int)channel, F_SETFD, FD_CLOEXEC)
+                  && !fcntl((int)channel, F_SETFL, flags | O_NONBLOCK) && ti_start_byte((int)channel, 1, 'R', deadline)
+                  && ti_start_byte((int)channel, 0, 'G', deadline);
     if (!granted)
     {
+        close((int)channel);
         close(fd);
         errno = EPERM;
         return -1;
@@ -51,13 +70,20 @@ int ti_engine_open(void)
         .role = OK_WINDOW_ROLE_INPUT_METHOD,
         .desktop = (uint32_t)number
     };
-    if (ioctl(fd, OK_WINDOW_IOC_CONNECT, &role))
+    int result;
+    do
+    {
+        result = ioctl(fd, OK_WINDOW_IOC_CONNECT, &role);
+    } while (result < 0 && errno == EINTR);
+    if (result)
     {
         int error = errno;
+        close((int)channel);
         close(fd);
         errno = error;
         return -1;
     }
+    startup_fd = (int)channel;
     return fd;
 #else
     errno = ENOTSUP;

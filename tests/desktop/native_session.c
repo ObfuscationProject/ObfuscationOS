@@ -130,6 +130,11 @@ static void joined(pid_t pid, int code)
 }
 
 /* Use real connected streams. Only the listener and peer credentials are modeled. */
+int ti_engine_ready(void)
+{
+    return 1;
+}
+
 int ti_engine_open(void)
 {
     assert(self == ENGINE);

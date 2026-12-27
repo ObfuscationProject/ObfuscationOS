@@ -75,6 +75,7 @@ int ti_send(int fd, const void* packet, size_t length);
 
 /* Only textinput_field.c knows the window service's field operations. */
 int ti_engine_open(void);
+int ti_engine_ready(void);
 uint64_t ti_begin(int windows, uint32_t window);
 #if TI_ENABLED
 int ti_update(int windows, uint32_t window, uint64_t field, struct ok_window_rectangle caret);

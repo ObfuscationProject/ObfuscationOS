@@ -18,6 +18,11 @@ int ti_return(int fd, uint64_t field, uint32_t serial, uint32_t action)
 
 static int stalled[2], liar[2], client[2];
 
+int ti_engine_ready(void)
+{
+    return 1;
+}
+
 int ti_engine_open(void)
 {
     return -1;

@@ -42,10 +42,11 @@ struct ok_window_input_method method = {
 int result = ioctl(manager, OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &method);
 ```
 
-3. Only on success send one ASCII `G` and close the channel. Close without
-   granting on error, EOF or startup timeout. The child closes its end
-   and calls `OK_WINDOW_IOC_CONNECT` for `OK_WINDOW_ROLE_INPUT_METHOD`
+3. Only on success send one ASCII `G`. Keep the channel open for readiness. Close without
+   granting on error, EOF or startup timeout. The child calls `OK_WINDOW_IOC_CONNECT` for `OK_WINDOW_ROLE_INPUT_METHOD`
    on the same open and desktop. Only then does it load files and listen.
+   It sends `S` and closes the channel after the listener is ready. The
+   grant wait is bounded by a monotonic deadline of ten seconds.
    Exit 3 means busy. A denied or unavailable engine exits 1.
 4. To clear the designation use the same manager ioctl with `pid = 0`.
    Replacement uses a new child and the complete handshake. Stop and reap

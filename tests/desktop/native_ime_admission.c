@@ -84,7 +84,12 @@ static void admission(int allow)
         setenv("OK_IME_START_FD", fd, 1);
         close(pair[0]);
         int opened = ti_engine_open();
-        assert(allow ? opened >= 0 : opened == -1 && errno == EPERM);
+        assert(allow == 1 ? opened >= 0 : opened == -1 && errno == EPERM);
+        if (allow == 1)
+        {
+            assert(fcntl(pair[1], F_GETFD) == FD_CLOEXEC);
+            assert(ti_engine_ready() && !ti_engine_ready());
+        }
         assert(fcntl(pair[1], F_GETFD) == -1 && errno == EBADF);
         _exit(0);
     }
@@ -98,12 +103,24 @@ static void admission(int allow)
     allow_designation = allow;
     if (!ioctl(calls[0], OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD, &designation))
     {
-        assert(write(pair[0], "G", 1) == 1);
+        if (allow == 1)
+        {
+            assert(write(pair[0], "G", 1) == 1);
+            assert(read(pair[0], &c, 1) == 1 && c == 'S');
+        }
+        else if (allow == 2)
+        {
+            assert(write(pair[0], "X", 1) == 1);
+        }
+        else
+        {
+            assert(read(pair[0], &c, 1) == 0);
+        }
     }
     close(pair[0]);
     int status;
     assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && !WEXITSTATUS(status));
-    assert(read(calls[0], &c, 1) == allow && (!allow || c == 'C'));
+    assert(read(calls[0], &c, 1) == (allow == 1) && (allow != 1 || c == 'C'));
     if (allow)
     {
         designation.pid = child = 0;
@@ -120,6 +137,8 @@ int main(void)
     assert(ti_engine_open() == -1 && errno == EINVAL);
     admission(0);
     admission(1);
+    admission(2);
+    admission(3);
     expected = (struct ok_window_text_field){.size = sizeof(expected), .window = 6, .action = OK_WINDOW_FIELD_BEGIN};
     /* A failed final copy may have written a number. Never use it. */
     assert(!ti_begin(70, 6));
