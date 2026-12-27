@@ -50,6 +50,9 @@ def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display:
             command[index] += ",snapshot=on"
         elif item.startswith("rng-random,"):
             command[index] = "rng-builtin," + item.split(",")[1]
+    if "-vga" not in command:
+        # A board's own card would be the first screen, the one a window shows.
+        command += ["-vga", "none"]
     if memory:
         command[command.index("-m") + 1] = memory
     if "ramfb" in command:
