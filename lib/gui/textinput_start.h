@@ -2,16 +2,38 @@
 #ifndef OK_GUI_TEXTINPUT_START_H
 #define OK_GUI_TEXTINPUT_START_H
 #include <errno.h>
+#include <fcntl.h>
 #include <poll.h>
+#include <sys/file.h>
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <stdint.h>
+#include <stdio.h>
 
 #ifndef TI_START_MS
 #define TI_START_MS 10000
 #endif
+
+static inline int ti_lock(const char* dir, const char* name)
+{
+    char path[560];
+    if (!dir || dir[0] != '/' || snprintf(path, sizeof(path), "%s/%s", dir, name) >= (int)sizeof(path))
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    int fd = open(path, O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB))
+    {
+        int error = errno;
+        close(fd);
+        errno = error;
+        return -1;
+    }
+    return fd;
+}
 
 static inline int64_t ti_start_time(void)
 {

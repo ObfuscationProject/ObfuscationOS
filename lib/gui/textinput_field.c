@@ -46,9 +46,16 @@ int ti_engine_open(void)
         errno = EINVAL;
         return -1;
     }
+    /* Keep the publication lock from before designation through process exit. */
+    int lock = ti_lock(getenv("XDG_RUNTIME_DIR"), "ime.lock");
+    if (lock < 0)
+    {
+        return -1;
+    }
     int fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0)
     {
+        close(lock);
         return -1;
     }
     /* The manager can only designate a live, unconnected opener. */
@@ -59,6 +66,7 @@ int ti_engine_open(void)
                   && ti_start_byte((int)channel, 0, 'G', deadline);
     if (!granted)
     {
+        close(lock);
         close((int)channel);
         close(fd);
         errno = EPERM;
@@ -78,6 +86,7 @@ int ti_engine_open(void)
     if (result)
     {
         int error = errno;
+        close(lock);
         close((int)channel);
         close(fd);
         errno = error;

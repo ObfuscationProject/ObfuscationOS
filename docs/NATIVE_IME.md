@@ -28,7 +28,10 @@ use this sequence.
    number. Set `HOME` and an absolute, per-desktop, user-owned mode 0700
    `XDG_RUNTIME_DIR` shared with its programs. The dictionary defaults
    to `/usr/share/okgui/pinyin.dat`.
-2. After exec the child opens `/dev/windows` with
+2. After exec the child takes an exclusive nonblocking flock on
+   `$XDG_RUNTIME_DIR/ime.lock` before asking for designation. It keeps
+   the open through process exit, so a suspended opener cannot resume
+   publication over a newer listener. The child opens `/dev/windows` with
    `O_RDWR | O_NONBLOCK | O_CLOEXEC` and sends one ASCII `R`. Wait for
    this byte on the private channel. Use the live child PID from fork.
    On the root manager's own connected `OK_WINDOW_ROLE_MANAGER` fd call

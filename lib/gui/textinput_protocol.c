@@ -155,7 +155,7 @@ int ti_socket(int listen_for_clients)
     }
     if (listen_for_clients)
     {
-        /* Only the exclusive role holder may recover a socket after a crash. */
+        /* The engine holds ime.lock before it requests the role. */
         if (!lstat(address.sun_path, &st) && S_ISSOCK(st.st_mode) && st.st_uid == geteuid())
         {
             unlink(address.sun_path);

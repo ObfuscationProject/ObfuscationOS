@@ -3,6 +3,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -20,8 +21,14 @@ static uint32_t child;
 static struct ok_window_text_field expected;
 static unsigned ended;
 
+int __real_open(const char* path, int flags, ...);
+
 int __wrap_open(const char* path, int flags, ...)
 {
+    if (strstr(path, "/ime.lock"))
+    {
+        return __real_open(path, flags, 0600);
+    }
     assert(!strcmp(path, "/dev/windows") && flags == (O_RDWR | O_CLOEXEC | O_NONBLOCK));
     assert(write(calls[1], "O", 1) == 1);
     return dup(calls[1]);
@@ -105,6 +112,11 @@ static void admission(int allow)
     {
         if (allow == 1)
         {
+            char path[512];
+            snprintf(path, sizeof(path), "%s/ime.lock", getenv("XDG_RUNTIME_DIR"));
+            int contender = open(path, O_CREAT | O_RDWR, 0600);
+            assert(contender >= 0 && flock(contender, LOCK_EX | LOCK_NB) < 0 && errno == EWOULDBLOCK);
+            close(contender);
             assert(write(pair[0], "G", 1) == 1);
             assert(read(pair[0], &c, 1) == 1 && c == 'S');
         }
