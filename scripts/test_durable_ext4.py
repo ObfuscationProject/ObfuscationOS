@@ -275,11 +275,12 @@ def main() -> int:
             guest.run('touch /home/rounds/sealed-at-halt')
             guest.burst(['service-ctl halt'])
             guest.wait_for(lambda: b'OK_SHUTDOWN clean=1 action=halt' in guest.serial or
-                           b'OK_SHUTDOWN failed=' in guest.serial)
+                           b'OK_SHUTDOWN clean=0 failed=' in guest.serial)
         finally:
             guest.stop()
-        if b'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable' not in guest.serial:
-            failed = re.search(rb'OK_SHUTDOWN failed=([^\r\n]*)', guest.serial)
+        if (b'OK_SHUTDOWN clean=0 failed=' in guest.serial or
+                b'OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable' not in guest.serial):
+            failed = re.search(rb'OK_SHUTDOWN clean=0 failed=([^\r\n]*)', guest.serial)
             raise RuntimeError('halt did not seal the durable root clean: ' +
                                (failed[1].decode(errors='replace') if failed else 'no shutdown verdict'))
         header = subprocess.run(['dumpe2fs', '-h', str(disk)], capture_output=True, text=True).stdout

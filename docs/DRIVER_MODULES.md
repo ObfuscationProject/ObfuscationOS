@@ -475,7 +475,10 @@ resets a started NIC once and the module verifies it stopped.
 
 Run `scripts/test_halt_after_udp.py` with `--nic virtio --expect clean`
 for a draining backend and `--nic stalled --workload send-close --expect
-drain-timeout` for a backend holding frames.
+drain-timeout` for a backend holding frames. Both explicit NICs require
+socket success and a successful close. The send workload must accept
+four bytes. A timeout requires a positive count of abandoned frames
+and stages followed by the unclean halt verdict.
 
 ## Limits
 

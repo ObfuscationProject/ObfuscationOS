@@ -18,7 +18,10 @@ and leaves it configured; without one the socket is refused. Then
 - refused: PREPARE is refused with EOPNOTSUPP (OK_INIT_CONTROL 1 ERROR
   code=unsupported) and nothing is sealed.
 - drain-timeout: the device keeps its TX descriptors through the bounded
-  drain. Shutdown fails before seal and cannot be retried.
+  drain. The kernel reports abandoned frames and stages, then dispatches
+  the halt with clean=0. No storage seal may appear.
+Explicit virtio and stalled workloads must open and close the socket and
+report the requested send length.
 --settle waits that many seconds between the workload and the halt.
 
 --nic default keeps the QEMU command of scripts/qemu_distro.command_for (the
@@ -59,16 +62,31 @@ MMIO = {"aarch64", "arm32", "rv64", "rv32"}
 STORAGE = re.compile(rb"OK_STORAGE scope=hardware source=virtio filesystem=ext4 mode=rw journal=ordered writer=durable")
 SEAL = b"OK_STORAGE_SHUTDOWN scope=provider state=clean_sealed platform=0 writer=durable"
 CLEAN = b"OK_SHUTDOWN clean=1 action=halt"
-FAILURE = re.compile(rb"OK_SHUTDOWN failed=([^\r\n]*)\r?\n")
+FAILURE = re.compile(rb"OK_SHUTDOWN clean=0 failed=([^\r\n]*)\r?\n")
 REFUSAL = re.compile(rb"OK_INIT_CONTROL 1 ERROR code=([a-z]+)\r?\n")
-PROBE = re.compile(rb"OK_NATIVE_UDP mode=[a-z-]+ socket=(\S+)(?: sent=(-?\d+) close=(-?\d+))?")
+PROBE = re.compile(rb"OK_NATIVE_UDP mode=([a-z-]+) socket=(\S+)(?: sent=(-?\d+) close=(-?\d+))?\r?\n")
+LOSS = re.compile(rb"OK_SHUTDOWN abandoned_frames=(\d+) abandoned_stages=(\d+)\r?\n")
 CHECKS = re.compile(rb"OK_SMP_KERNEL_CHECKS scope=hardware [^\r\n]*")
+
+
+def probe_ok(nic: str, workload: str, probe: re.Match | None) -> bool:
+    if probe is None:
+        return workload == "none" and nic not in ("virtio", "stalled")
+    if probe[1].decode() != workload:
+        return False
+    if nic not in ("virtio", "stalled"):
+        return True
+    expected = b"4" if workload == "send-close" else b"0"
+    return probe[2] == b"pass" and probe[3] == expected and probe[4] == b"0"
 
 
 def halt_result(tail: bytes) -> str | None:
     failure = FAILURE.search(tail)
     if failure:
-        return "drain-timeout" if failure[1] == b"NIC transmit drain timed out" else "shutdown-failed"
+        loss = LOSS.search(tail, 0, failure.start())
+        if failure[1] == b"NIC transmit drain timed out" and loss and int(loss[1]) and int(loss[2]):
+            return "drain-timeout"
+        return "shutdown-failed"
     if CLEAN in tail:
         return "clean-halt"
     refusal = REFUSAL.search(tail)
@@ -154,17 +172,25 @@ def main() -> int:
                 raise RuntimeError("guest did not reach the shell")
             if not STORAGE.search(serial):
                 raise RuntimeError("guest did not mount the journalled root with the durable writer")
+            probe = None
             if args.workload != "none":
                 start = send(f"udp-probe {args.workload}")
                 if not wait_for(lambda: PROBE.search(serial[start:]) and PROMPT in serial[start:]):
                     raise RuntimeError(f"udp-probe {args.workload} did not report")
                 probe = PROBE.search(serial[start:])
-                record["socket"] = probe[1].decode()
-                record["sent"] = int(probe[2]) if probe[2] else None
+                record["socket"] = probe[2].decode()
+                record["sent"] = int(probe[3]) if probe[3] else None
+                record["close"] = int(probe[4]) if probe[4] else None
+            record["probe_ok"] = probe_ok(args.nic, args.workload, probe)
+
             def halt() -> tuple[str, bool]:
                 start = send("service-ctl halt")
                 wait_for(lambda: halt_result(serial[start:]) is not None)
                 tail = bytes(serial[start:])
+                loss = LOSS.search(tail)
+                if loss:
+                    record["abandoned_frames"] = int(loss[1])
+                    record["abandoned_stages"] = int(loss[2])
                 return halt_result(tail) or "timeout", SEAL in tail
 
             time.sleep(args.settle)
@@ -187,6 +213,8 @@ def main() -> int:
         record["needs_recovery"] = "needs_recovery" in header
         record["fsck_clean"] = subprocess.run(["e2fsck", "-fn", str(disk)], capture_output=True).returncode == 0
         problems = []
+        if not record["probe_ok"]:
+            problems.append("UDP probe did not complete the requested workload")
         if record["lock_violations"]:
             problems.append(f"lock_violations={record['lock_violations']}")
         if record["bkl_asserts"]:

@@ -209,9 +209,9 @@ def refused(guest: Guest, action: str) -> str:
 def halt(guest: Guest, sealed: bytes = SEALED) -> None:
     guest.send('service-ctl halt')
     guest.wait_for(lambda: b'OK_SHUTDOWN clean=1 action=halt' in guest.serial or
-                   b'OK_SHUTDOWN failed=' in guest.serial, 'the halt verdict')
-    if b'OK_SHUTDOWN failed=' in guest.serial:
-        raise RuntimeError('halt failed: ' + re.search(rb'OK_SHUTDOWN failed=([^\r\n]*)',
+                   b'OK_SHUTDOWN clean=0 failed=' in guest.serial, 'the halt verdict')
+    if b'OK_SHUTDOWN clean=0 failed=' in guest.serial:
+        raise RuntimeError('halt failed: ' + re.search(rb'OK_SHUTDOWN clean=0 failed=([^\r\n]*)',
                                                        guest.serial)[1].decode(errors='replace'))
     if sealed not in guest.serial:
         raise RuntimeError('halt did not seal the durable root clean')
@@ -221,9 +221,9 @@ def poweroff(guest: Guest, args) -> float:
     """service-ctl poweroff with a backend: clean seal, then QEMU exits by itself."""
     start = guest.send('service-ctl poweroff')
     guest.wait_for(lambda: b'OK_SHUTDOWN clean=1 action=poweroff' in guest.serial[start:] or
-                   b'OK_SHUTDOWN failed=' in guest.serial[start:], 'the poweroff verdict')
-    if b'OK_SHUTDOWN failed=' in guest.serial[start:]:
-        raise RuntimeError('poweroff failed: ' + re.search(rb'OK_SHUTDOWN failed=([^\r\n]*)',
+                   b'OK_SHUTDOWN clean=0 failed=' in guest.serial[start:], 'the poweroff verdict')
+    if b'OK_SHUTDOWN clean=0 failed=' in guest.serial[start:]:
+        raise RuntimeError('poweroff failed: ' + re.search(rb'OK_SHUTDOWN clean=0 failed=([^\r\n]*)',
                                                            guest.serial, start)[1].decode(errors='replace'))
     if SEALED not in guest.serial[start:]:
         raise RuntimeError('poweroff did not seal the durable root clean')
@@ -285,8 +285,8 @@ def main() -> int:
             else:
                 start = guest.send('service-ctl reboot')
                 guest.wait_for(lambda: b'OK_SHUTDOWN clean=1 action=reboot' in guest.serial[start:] or
-                               b'OK_SHUTDOWN failed=' in guest.serial[start:], 'the reboot verdict')
-                if b'OK_SHUTDOWN failed=' in guest.serial[start:]:
+                               b'OK_SHUTDOWN clean=0 failed=' in guest.serial[start:], 'the reboot verdict')
+                if b'OK_SHUTDOWN clean=0 failed=' in guest.serial[start:]:
                     raise RuntimeError('reboot failed')
                 if SEALED not in guest.serial[start:]:
                     raise RuntimeError('reboot did not seal the durable root clean')
