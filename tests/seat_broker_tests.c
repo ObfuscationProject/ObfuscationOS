@@ -195,7 +195,8 @@ static void departures(void)
     /* A confirmed client reporting rescue stays suspended until REVOKE. */
     g = sb_find(&b, three)->grant;
     assert(!sb_acquired(&b, three, g, 7, 0));
-    assert(!sb_acquired(&b, three, g, 0, EACCES));
+    assert(sb_acquired(&b, three, g, 0, EACCES) < 0); /* one answer to a grant */
+    assert(!sb_revoked(&b, three, g));
     a.count = 0;
     sb_tick(&b, 10000, &a);
     assert(!a.count && b.hold && sb_switch_result(&b, three, g) < 0);
@@ -274,104 +275,116 @@ static void handback(void)
     }
 }
 
-static void startup_retry(void)
+/* The client's grant fails at `now`; it releases a millisecond later. */
+static void fail_grant(struct sb_broker* b, uint32_t client, uint64_t now, struct sb_actions* a)
 {
-    for (int path = 0; path < 5; ++path)
+    uint64_t grant = sb_find(b, client)->grant;
+    assert(b->active == client && !sb_acquired(b, client, grant, 0, EBUSY));
+    a->count = 0;
+    sb_tick(b, now, a);
+    assert(a->count == 1 && has(a, SB_SEND_DISABLE, client));
+    a->count = 0;
+    assert(!sb_disabled(b, client, grant, now + 1, a));
+}
+
+static void vacant_seat(void)
+{
+    enum
+    {
+        START,
+        HANDBACK,
+        HOLD,
+        SWITCH,
+        LEAVE,
+        NEWCOMER,
+        PATHS
+    };
+
+    for (int path = 0; path < PATHS; ++path)
     {
         struct sb_broker b;
         struct sb_actions a = {0};
         sb_init(&b);
         uint32_t client = sb_open(&b, 10, 71, 71, 0, &a);
-        assert(!sb_acquired(&b, client, 1, 0, EBUSY));
-        a.count = 0;
-        sb_tick(&b, 1, &a);
-        assert(has(&a, SB_SEND_DISABLE, client));
-        assert(!sb_disabled(&b, client, 1, 2, &a));
-        a.count = 0;
-        sb_tick(&b, 1001, &a);
-        assert(!a.count && !b.active);
-        if (path == 1)
+        if (path == HANDBACK)
         {
-            assert(!sb_revoke(&b, 1001, &a));
+            /* It has shown its picture before; another client came and went. */
+            assert(!sb_acquired(&b, client, 1, 7, 0));
+            uint32_t other = sb_open(&b, 11, 71, 71, 0, &a);
+            assert(sb_switch(&b, other, 0, &a) == 2 && !sb_disabled(&b, client, 1, 0, &a));
+            sb_closed(&b, other, 0, 0, &a);
         }
-        if (path == 2)
+        fail_grant(&b, client, 1, &a);
+        sb_tick(&b, SB_RETRY_MS, &a);
+        assert(!b.active && a.count == 1);
+        uint32_t other = 0;
+        if (path == HOLD)
         {
-            assert(sb_switch(&b, client, 1001, &a));
+            assert(!sb_revoke(&b, SB_RETRY_MS, &a));
         }
-        if (path == 3)
+        if (path == SWITCH)
         {
-            sb_closed(&b, client, 0, 1001, &a);
+            assert(sb_switch(&b, client, SB_RETRY_MS, &a));
+            fail_grant(&b, client, SB_RETRY_MS, &a);
         }
-        if (path == 4)
+        if (path == LEAVE)
         {
-            uint32_t other = sb_open(&b, 11, 71, 71, 1001, &a);
-            assert(other && b.active == other);
-            sb_closed(&b, other, 0, 1001, &a);
-            a.count = 0;
+            sb_closed(&b, client, 0, SB_RETRY_MS, &a);
         }
-        sb_tick(&b, 1002, &a);
-        if (path == 1 || path == 3 || path == 4)
+        if (path == NEWCOMER)
         {
-            assert(!b.active && !a.count);
+            other = sb_open(&b, 11, 71, 71, SB_RETRY_MS, &a);
+            fail_grant(&b, other, SB_RETRY_MS - 1, &a);
+        }
+        if (path == HOLD || path == SWITCH || path == LEAVE)
+        {
+            sb_tick(&b, 60000, &a);
+            assert(!b.active);
             continue;
         }
-        assert(b.active == client && a.count == 1 && grant_of(&a, SB_SEND_ENABLE, client) == 2);
-        assert(sb_acquired(&b, client, 1, 1, 0) < 0);
-        assert(!sb_acquired(&b, client, 2, 0, EIO));
-        sb_tick(&b, 1003, &a);
-        assert(!sb_disabled(&b, client, 2, 1004, &a));
-        if (path == 2)
-        {
-            sb_tick(&b, 10000, &a);
-            assert(!b.active && b.enables == 2 && !b.retry_at);
-            continue;
-        }
-        /* A conflict can outlast several grants, including a frame timeout. */
-        const unsigned delays[] = {2000, 4000, 8000, 8000, 8000};
-        uint64_t now = 1004;
+        /* A conflict can outlast several grants. Every client waits its own time. */
+        uint64_t now = 1;
+        const unsigned delays[] = {1000, 2000, 4000, 8000, 8000};
         for (unsigned i = 0; i < sizeof(delays) / sizeof(delays[0]); ++i)
         {
+            assert(sb_find(&b, client)->retry_at == now + delays[i]);
             now += delays[i];
-            a.count = 0;
-            sb_tick(&b, now - 1, &a);
-            assert(!b.active && !a.count && b.retry_at == now);
+            sb_tick(&b, now - 2, &a);
+            if (b.active)
+            {
+                assert(b.active == other);
+                fail_grant(&b, other, now - 2, &a);
+            }
+            assert(!b.active);
             sb_tick(&b, now, &a);
-            uint64_t grant = grant_of(&a, SB_SEND_ENABLE, client);
-            assert(b.active == client && grant == 3 + i && !b.retry_at);
-            if (i == 4)
-            {
-                assert(!sb_acquired(&b, client, grant, 42, 0));
-                sb_tick(&b, now + 60000, &a);
-                assert(b.active == client && sb_find(&b, client)->generation == 42 && !b.startup);
-                break;
-            }
-            if (i == 1)
-            {
-                now += SB_SWITCH_MS;
-            }
-            else
-            {
-                assert(!sb_acquired(&b, client, grant, 0, EBUSY));
-            }
-            sb_tick(&b, now, &a);
-            assert(has(&a, SB_SEND_DISABLE, client));
-            assert(!sb_disabled(&b, client, grant, ++now, &a));
+            fail_grant(&b, client, now, &a);
         }
+        /* The first picture ends it, and the next failure starts afresh. */
+        now += SB_RETRY_CAP_MS;
+        a.count = 0;
+        sb_tick(&b, now, &a);
+        uint64_t grant = grant_of(&a, SB_SEND_ENABLE, client);
+        assert(!sb_acquired(&b, client, grant, 42, 0));
+        sb_tick(&b, now + 60000, &a);
+        assert(b.active == client && !sb_find(&b, client)->retry_ms);
     }
 }
 
-static void waiting_startup(void)
+/* A chord is no failure: once a SWITCH has ended the hold, the client waits like any other. */
+static void after_hold(void)
 {
     struct sb_broker b;
     struct sb_actions a = {0};
     sb_init(&b);
-    uint32_t old = sb_open(&b, 11, 71, 71, 0, &a);
-    uint32_t next = sb_open(&b, 12, 71, 71, 1, &a);
-    sb_closed(&b, old, 0, 2, &a);
-    assert(!sb_acquired(&b, next, 2, 0, EBUSY));
-    sb_tick(&b, 3, &a);
-    assert(!sb_disabled(&b, next, 2, 4, &a));
-    assert(b.retry_at == 4 + SB_RETRY_MS);
+    uint32_t one = sb_open(&b, 10, 71, 71, 0, &a);
+    uint32_t two = sb_open(&b, 11, 71, 71, 0, &a);
+    assert(!sb_revoked(&b, one, 1) && b.hold);
+    assert(sb_switch(&b, two, 1, &a) == 2 && !b.hold);
+    assert(!sb_revoked(&b, one, 1) && b.hold && sb_switch_result(&b, two, 2) < 0);
+    assert(!sb_disabled(&b, one, 1, 2, &a) && !b.active && sb_switch(&b, one, 3, &a) == 2);
+    assert(b.active == one && sb_switch(&b, two, 4, &a) == 3 && !sb_disabled(&b, one, 2, 5, &a));
+    sb_closed(&b, two, 0, 6, &a);
+    assert(b.active == one);
 }
 
 /* A slot is reused; its new client owes nothing to the old one. */
@@ -393,8 +406,8 @@ static void reused_slot(void)
 
 int main(void)
 {
-    startup_retry();
-    waiting_startup();
+    vacant_seat();
+    after_hold();
     reused_slot();
     handback();
     protocol();

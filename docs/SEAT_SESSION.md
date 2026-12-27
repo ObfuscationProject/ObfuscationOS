@@ -74,9 +74,14 @@ A connection, a report and a grant belong to a client ID, which is never used
 twice. Nothing refers to a client by its place in the table, so what an old
 connection still says or its end cannot touch the next client.
 
-Policy: the first registered client is enabled while the seat is free; when
-the holder leaves, the pending SWITCH target or else the oldest waiting
-client is enabled; after REVOKE nobody is enabled until a SWITCH.
+One rule grants a vacant seat, whether it is the first start, a handback or a
+retry. While no hold is in force the seat goes to the pending SWITCH target,
+else to the last confirmed client, else to the oldest waiting one. A client
+whose automatic grant failed waits 1 s from that failure before it is eligible
+again, then 2, 4 and at most 8 s after each further one; its first frame resets
+that. A client whose SWITCH failed or expired waits for another SWITCH. After
+REVOKE or the rescue chord nobody is enabled until a SWITCH. The chord is no
+failure: once a SWITCH ended the hold, that client waits like any other.
 
 In each pass seatd first looks whether a killed holder is gone, then reads
 everything its clients have sent, whatever poll had seen, and only then acts on
@@ -94,16 +99,11 @@ deadlines. Expiry returns `ERROR code=timeout`. A failed or superseded grant
 cannot confirm a switch; a SWITCH to the client that is already enabled is
 answered by the grant it has. Every ENABLE has a deadline, including automatic
 grants. On failure or expiry seatd sends DISABLE and waits for retirement
-before trying the last confirmed client, then the oldest eligible waiter.
-A sole client whose first automatic grant fails gets fresh grants until
-it presents. After each DISABLED the delay doubles from 1 s to a cap of
-8 s. A new registration, disconnect, SWITCH or hold cancels the retry.
-Failed explicit switches and failed contested grants still need a SWITCH
-to try that client again. The rescue chord keeps the seat free. A
+before it grants the seat again. The rescue chord keeps the seat free. A
 matching REVOKED sets the hold even at generation zero or during retirement.
-It cancels any pending handoff. An EACCES from ACQUIRE alone permits normal
-handback. Retire a still outstanding suspended grant with
-REVOKE before switching back to that client.
+It cancels any pending handoff. An EACCES from ACQUIRE is an ordinary
+failure. Retire a still outstanding suspended grant with REVOKE before
+switching back to that client.
 
 Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
 snapshot for both active and seat fields. It reports zero during
@@ -294,10 +294,10 @@ administrative hold are stable states. Only an accepted root `SWITCH` ends a hol
 
 | Component | State | Who moves it on and when |
 | --- | --- | --- |
-| seatd | FREE / IDLE | Client opens, owner leaves or root switches. Failed contested or explicit grants wait for a switch. |
-| seatd | Startup retry | seatd grants again after 1, 2, 4, then 8 s per attempt. |
+| seatd | FREE / IDLE | Client opens, owner leaves or root switches. Only a hold or a failed explicit switch waits for a switch. |
+| seatd | Vacant after a failed automatic grant | seatd grants again 1, 2, 4, then 8 s after each failure, for a start and a handback alike. |
 | seatd | ACTIVE | Client presents within 6 s including handoff or seatd disables it. Ownership lasts until switch, revoke, disconnect or exit. |
-| seatd | Hold | Root retires any suspended grant with `REVOKE` before switching back to it. |
+| seatd | Hold (chord reported or `REVOKE`) | Root retires any suspended grant with `REVOKE` before switching back to it. |
 | seatd | DISABLING / KILLING | Client acknowledges within 2 s or seatd kills it. Exit or a 3 s timeout, each after reading its last reports, retires the client and its connection. |
 | Compositor | Disconnected / opening | Client retries every 500 ms. seatd answers `OPEN` or closes. PID1 allows 30 s without startup progress. |
 | Compositor | Waiting / suspended | seatd enables or retires the grant. Client renews startup every 5 s. |

@@ -34,6 +34,8 @@ enum
     SB_ACTIONS = 8,
 };
 
+#define SB_NEVER UINT64_MAX
+
 enum sb_state
 {
     SB_FREE,      /* unused slot */
@@ -72,10 +74,13 @@ struct sb_client
     uint32_t id; /* nonzero, unique for the broker's lifetime */
     int32_t pid; /* SO_PEERCRED at connect */
     uint32_t uid, gid;
+    int automatic;       /* no SWITCH asked for its grant */
     uint64_t grant;      /* the ENABLE this client holds or held last */
     uint64_t generation; /* kernel lease generation it reported, 0 if none */
     int acquire_error;   /* errno it reported for a failed ACQUIRE */
     uint64_t deadline;   /* grant, disable or exit deadline in milliseconds */
+    unsigned retry_ms;   /* backoff after its last failed grant */
+    uint64_t retry_at;   /* no automatic grant before this, SB_NEVER: wait for a SWITCH */
 };
 
 /* Clients are named by id throughout. A slot is reused, so a late report or a
@@ -87,9 +92,7 @@ struct sb_broker
     uint32_t target;   /* the client a SWITCH asked for, until its grant */
     uint32_t previous; /* last confirmed client */
     int hold;          /* after REVOKE or the chord: enable nobody until a SWITCH */
-    uint32_t startup;  /* sole automatic client until its first frame */
-    unsigned retry_ms;
-    uint64_t retry_at, target_deadline;
+    uint64_t target_deadline;
     uint32_t next_id;
     uint64_t next_grant;
     uint64_t enables, switches, revocations, forced;
