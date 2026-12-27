@@ -229,8 +229,9 @@ until step 5 passes; an image has one or the other, never both stacking orders.
    windows. (Built: module ABI 102, UAPI 0.22.0,
    [WINDOW_COMPOSITOR](../WINDOW_COMPOSITOR.md).)
 4. **lib/gui.** The [native program backend](../DESKTOP_APPS.md#native-programs)
-   builds the terminal, files, editor, settings, tasks, logs, desktop and
-   greeter with `xmake desktop-build --backend=native --kernel-sdk=SDK`.
+   builds the terminal, files, editor, settings, tasks, logs, desktop,
+   greeter, settings helper and pinyin engine with
+   `xmake desktop-build --backend=native --kernel-sdk=SDK`.
    The role and request tables above describe the goal. Version 1 has
    manager, compositor and program roles only. The [native shell](../DESKTOP_SHELL.md#native-windows)
    uses a maximized toplevel with local panel and background, and service
@@ -250,6 +251,23 @@ until step 5 passes; an image has one or the other, never both stacking orders.
 7. **X11** through XWayland.
 
 Steps 1 to 3 raise the module ABI and the public UAPI version.
+
+## Integration points for the next service
+
+The current desktop uses only validated SDK records. The following are
+the places to adopt the shell worktree's interface once it is exported.
+
+| Service feature | Consumer |
+| --- | --- |
+| Shell role, panel, background, lock, exclusive zones, output and work area | `lib/gui/native/shell.c` opens layers and reports the output. Replace local maximized composition here. `native/window.c` connects the role and dispatches events. |
+| Window list, activation, minimization and close | Replace the four unsupported functions in `native/shell.c`, subscribe in `apps/gui/desktop/main.c` and remove immediate restore in `native/window.c`. |
+| Popup bounds, final placement, grabs and repositioning | `native/popup.c` for menus, `lib/gui/textinput_popup.c` for candidates and `apps/wayland-bridge/surfaces.c` for xdg popups and geometry. |
+| Engine role, generation, caret and ordered key return | `lib/gui/textinput_field.c` owns service calls. Switch ownership in `native/input.c` and `textinput_native.c` together with the engine loop in `apps/gui/ime/native_main.c`. Disable the program's socket key offer when the service routes a key. Keep edits on the authenticated stream. |
+| Bridged fields | `apps/wayland-bridge/input.c` currently passes keys to the Wayland client. Its input method callback is where eligible text-input v3 fields would join. |
+| Session policy | The manager must authorize the engine, isolate the greeter and supply the bridge listener at step 5. No step 4 build changes the image default. |
+
+See [the shared hosted session](../NATIVE_IME.md#shared-hosted-session)
+for program, engine and bridge coverage before that switch.
 
 ## Open points
 

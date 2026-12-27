@@ -143,3 +143,22 @@ task("native-ime-build")
              "softfp-manifest-sha256", "out"}, absolute))
     end)
 task_end()
+
+task("native-session-host-test")
+    set_menu {usage = "xmake native-session-host-test --desktop=DIR --host=DIR --kernel-sdk=DIR",
+        description = "Run the native desktop programs, pinyin and a Wayland client on one modeled seat",
+        options = {
+            {nil, "desktop", "kv", nil, "Native desktop host build"},
+            {nil, "host", "kv", nil, "Compositor host build with wlgrow"},
+            {nil, "kernel-sdk", "kv", nil, "Same Kernel SDK as the native host build"}
+        }}
+    on_run(function ()
+        import("core.base.option")
+        local names = {"desktop", "host", "kernel-sdk"}
+        for _, name in ipairs(names) do
+            assert(option.get(name), "native-session-host-test requires --%s", name)
+        end
+        os.execv("python3", desktop_tool_arguments(option, "tests/desktop/native_session.py", nil,
+            names, {desktop = true, host = true, ["kernel-sdk"] = true}))
+    end)
+task_end()

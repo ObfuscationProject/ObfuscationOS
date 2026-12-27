@@ -1,0 +1,722 @@
+/* A single seat shared by the production program loops, pinyin and a bridge peer.
+ * The parent advances one connection at a time, up to its next poll. */
+#define _GNU_SOURCE
+#include "client.h"
+#include "native/window.h"
+#include "textinput_protocol.h"
+
+#include <fcntl.h>
+#include <signal.h>
+#include <sys/eventfd.h>
+#include <sys/mman.h>
+#include <sys/prctl.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#include <assert.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+typedef int program(int, char**);
+extern program session_wldesktop, session_wlgreeter, session_wledit, session_wlterm, session_wlfiles;
+extern program session_wllogs, session_wltasks, session_wlsettings, session_pinyin;
+
+void wayland_start(int fd, const char* xkb, const char* client);
+void wayland_event(const struct ok_window_event* event);
+void wayland_dispatch(void);
+void wayland_finish(void);
+
+enum app
+{
+    NONE,
+    DESKTOP,
+    GREETER,
+    EDITOR,
+    TERMINAL,
+    FILES,
+    LOGS,
+    TASKS,
+    SETTINGS,
+    BRIDGE,
+    ENGINE
+};
+
+enum
+{
+    STREAMS = 16,
+    BUFFERS = 48
+};
+
+struct client
+{
+    pid_t pid;
+    int events[2], ready[2];
+    unsigned root, popup, frames, front, candidates;
+    int active, secret, filled;
+    char text[256], preedit[512];
+};
+
+static struct service
+{
+    struct client app[ENGINE + 1];
+    enum app focus;
+    unsigned next, field;
+    pid_t owner[STREAMS];
+    int online;
+}* seat;
+
+static enum app self;
+static int windows = -1, listener[2], control[2], streams[STREAMS][2];
+static gui_window* root;
+static int answer, session_pending;
+static unsigned serial, next_window, next_buffer, buffers[BUFFERS];
+static off_t end;
+static char* fonts;
+
+int __real_open(const char*, int, ...);
+int __real_ioctl(int, unsigned long, ...);
+ssize_t __real_read(int, void*, size_t);
+ssize_t __real_write(int, const void*, size_t);
+int __real_poll(struct pollfd*, nfds_t, int);
+int __real_gui_window_run(gui_window*);
+gui_fontset* __real_gui_open_ui_fonts(const char*, int);
+
+static void put(int fd, const void* data, size_t size)
+{
+    assert(__real_write(fd, data, size) == (ssize_t)size);
+}
+
+static void get(int fd, void* data, size_t size)
+{
+    struct pollfd p = {.fd = fd, .events = POLLIN};
+    assert(__real_poll(&p, 1, 10000) == 1);
+    assert(__real_read(fd, data, size) == (ssize_t)size);
+}
+
+static pid_t child(void)
+{
+    pid_t pid = fork();
+    assert(pid >= 0);
+    if (!pid)
+    {
+        assert(!prctl(PR_SET_PDEATHSIG, SIGKILL));
+        alarm(45);
+    }
+    return pid;
+}
+
+static void joined(pid_t pid, int code)
+{
+    int status;
+    assert(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == code);
+}
+
+/* Use real connected streams. Only the listener and peer credentials are modeled. */
+int ti_engine_open(void)
+{
+    assert(self == ENGINE);
+    return control[0];
+}
+
+uint64_t ti_begin(int fd, uint32_t window)
+{
+    assert(fd == windows && window == seat->app[self].root && seat->focus == self);
+    assert(self == EDITOR || self == TERMINAL || self == FILES || self == GREETER);
+    if (!seat->online)
+    {
+        return 0;
+    }
+    assert(!seat->field && seat->next < STREAMS);
+    seat->owner[seat->next] = getpid();
+    seat->field = ++seat->next;
+    return seat->field;
+}
+
+void ti_end(int fd, uint32_t window, uint64_t field)
+{
+    assert(fd == windows && window == seat->app[self].root);
+    if (seat->field == field)
+    {
+        seat->field = 0;
+    }
+}
+
+int ti_current(int fd, uint32_t window, uint64_t field, pid_t peer)
+{
+    struct client* c = &seat->app[seat->focus];
+    if (!seat->online || !field || seat->field != field || c->root != window)
+    {
+        return 0;
+    }
+    return self == ENGINE ? fd == control[0] && peer == c->pid
+                          : self == seat->focus && fd == windows && peer == seat->app[ENGINE].pid;
+}
+
+int __wrap_ti_socket(int listening)
+{
+    if (listening)
+    {
+        assert(self == ENGINE);
+        put(seat->app[ENGINE].ready[1], "r", 1);
+        return listener[0];
+    }
+    unsigned i = seat->field - 1;
+    assert(i < STREAMS && self == seat->focus);
+    put(listener[1], &i, sizeof(i));
+    return streams[i][0];
+}
+
+int __wrap_accept4(int fd, struct sockaddr* address, socklen_t* length, int flags)
+{
+    unsigned i;
+    assert(fd == listener[0] && (flags & SOCK_NONBLOCK));
+    get(fd, &i, sizeof(i));
+    return streams[i][1];
+}
+
+int __wrap_ti_peer(int fd, pid_t* pid)
+{
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        if (fd == streams[i][self == ENGINE])
+        {
+            *pid = self == ENGINE ? seat->owner[i] : seat->app[ENGINE].pid;
+            return 1;
+        }
+    }
+    abort();
+}
+
+/* The client maps its pictures on a memfd. Reads and poll see the event pipe. */
+int __wrap_open(const char* path, int flags, ...)
+{
+    if (!strcmp(path, "/dev/windows"))
+    {
+        assert(windows < 0 && (flags & O_NONBLOCK));
+        return windows = memfd_create("windows", MFD_CLOEXEC);
+    }
+    va_list args;
+    va_start(args, flags);
+    int mode = flags & O_CREAT ? va_arg(args, int) : 0;
+    va_end(args);
+    return __real_open(path, flags, mode);
+}
+
+static void configure(struct client* c, unsigned width, unsigned height, unsigned state)
+{
+    struct ok_window_event event = {
+        .size = sizeof(event),
+        .type = OK_WINDOW_EVENT_CONFIGURE,
+        .window = c->root,
+        .serial = 1,
+        .values = {width, height, state}
+    };
+    put(c->events[1], &event, sizeof(event));
+}
+
+int __wrap_ioctl(int fd, unsigned long op, ...)
+{
+    va_list args;
+    va_start(args, op);
+    if (fd != windows)
+    {
+        unsigned long arg =
+            op == TIOCSWINSZ ? (uintptr_t)va_arg(args, struct winsize*) : (unsigned long)va_arg(args, int);
+        va_end(args);
+        return __real_ioctl(fd, op, arg);
+    }
+    struct client* c = &seat->app[self];
+    switch (op)
+    {
+        case OK_WINDOW_IOC_CONNECT:
+        {
+            struct ok_window_connect* r = va_arg(args, struct ok_window_connect*);
+            assert(r->role == OK_WINDOW_ROLE_PROGRAM && r->desktop == 7);
+            break;
+        }
+        case OK_WINDOW_IOC_CREATE_WINDOW:
+        {
+            struct ok_window_create* r = va_arg(args, struct ok_window_create*);
+            r->window = ++next_window;
+            if (r->kind == OK_WINDOW_KIND_TOPLEVEL)
+            {
+                assert(!c->root);
+                c->root = r->window;
+                if (self != BRIDGE)
+                {
+                    configure(c, r->width, r->height, 0);
+                }
+            }
+            else
+            {
+                assert(r->kind == OK_WINDOW_KIND_POPUP && r->parent == c->root && !c->popup);
+                assert(self == seat->focus && seat->field && r->x >= 0 && r->y >= 0);
+                c->popup = r->window;
+            }
+            break;
+        }
+        case OK_WINDOW_IOC_SET_WINDOW:
+        {
+            struct ok_window_set* r = va_arg(args, struct ok_window_set*);
+            assert(r->window == c->root);
+            if (r->fields & OK_WINDOW_SET_STATE && self != BRIDGE)
+            {
+                configure(c, 1024, 700, r->state);
+            }
+            break;
+        }
+        case OK_WINDOW_IOC_CREATE_BUFFER:
+        {
+            struct ok_window_buffer* b = va_arg(args, struct ok_window_buffer*);
+            assert(b->window && (b->window == c->root || b->window == c->popup));
+            b->buffer = ++next_buffer;
+            assert(b->buffer < BUFFERS);
+            buffers[b->buffer] = b->window;
+            b->pitch = b->width * 4;
+            b->length = (b->pitch * b->height + 4095u) & ~4095u;
+            b->offset = end;
+            end += b->length;
+            assert(!ftruncate(fd, end));
+            break;
+        }
+        case OK_WINDOW_IOC_PRESENT:
+        {
+            struct ok_window_present* p = va_arg(args, struct ok_window_present*);
+            assert(p->buffer < BUFFERS && buffers[p->buffer] == p->window);
+            if (p->window == c->root)
+            {
+                assert(!c->front);
+                c->front = p->buffer;
+                ++c->frames;
+            }
+            else
+            {
+                assert(p->window && p->window == c->popup);
+                ++c->candidates;
+            }
+            break;
+        }
+        case OK_WINDOW_IOC_DESTROY_BUFFER:
+            break;
+        case OK_WINDOW_IOC_DESTROY_WINDOW:
+        {
+            unsigned id = va_arg(args, unsigned long);
+            if (id == c->root)
+            {
+                assert(!c->popup);
+                c->root = 0;
+            }
+            else
+            {
+                assert(id == c->popup);
+                c->popup = 0;
+            }
+            break;
+        }
+        case OK_WINDOW_IOC_GET_CLIPBOARD:
+            errno = ENOENT;
+            va_end(args);
+            return -1;
+        default:
+            abort();
+    }
+    va_end(args);
+    return 0;
+}
+
+ssize_t __wrap_read(int fd, void* data, size_t size)
+{
+    if (fd != windows)
+    {
+        return __real_read(fd, data, size);
+    }
+    ssize_t n = __real_read(seat->app[self].events[0], data, size);
+    if (n > 0)
+    {
+        answer = 1;
+    }
+    return n;
+}
+
+ssize_t __wrap___read_chk(int fd, void* data, size_t size, size_t room)
+{
+    assert(size <= room);
+    return __wrap_read(fd, data, size);
+}
+
+ssize_t __wrap_write(int fd, const void* data, size_t size)
+{
+    if (self == TERMINAL && root && root->count && root->watched[0].fd == fd)
+    {
+        char* text = seat->app[self].text;
+        assert(strlen(text) + size < sizeof(seat->app[self].text));
+        strncat(text, data, size);
+        return size;
+    }
+    return __real_write(fd, data, size);
+}
+
+int __wrap_gui_window_run(gui_window* window)
+{
+    root = window;
+    int result = __real_gui_window_run(window);
+    root = NULL;
+    return result;
+}
+
+gui_fontset* __wrap_gui_open_ui_fonts(const char* dir, int size)
+{
+    return __real_gui_open_ui_fonts(dir ? dir : fonts, size);
+}
+
+/* Enrollment allows the name field even under a permissive modeled authority. */
+int __wrap_sc_start(
+    struct sc_call* call,
+    const char* path,
+    enum sc_request request,
+    const char* user,
+    unsigned id,
+    const void* secret,
+    size_t length
+)
+{
+    if (request != SC_STATE)
+    {
+        return ENOENT;
+    }
+    call->request = request;
+    call->fd = eventfd(1, EFD_CLOEXEC);
+    session_pending = 1;
+    return 0;
+}
+
+int __wrap_sc_read(struct sc_call* call, struct sc_reply* reply)
+{
+    assert(session_pending && call->request == SC_STATE);
+    *reply = (struct sc_reply){.kind = SC_STATE_LINE, .unconfigured = 1};
+    session_pending = 0;
+    return 1;
+}
+
+static void snapshot(void)
+{
+    struct client* c = &seat->app[self];
+    gui_text_state state = {0};
+    c->active = root->handlers.text_state && root->handlers.text_state(root->user, &state);
+    if (c->active && self != TERMINAL)
+    {
+        assert(state.length < sizeof(c->text));
+        snprintf(c->text, sizeof(c->text), "%.*s", (int)state.length, state.text ? state.text : "");
+    }
+    gui_ui* ui = root->handlers.widgets;
+    if (ui)
+    {
+        gui_widget* widget = gui_focused(ui);
+        c->secret = widget && widget->kind == GUI_SECRET;
+        if (c->secret)
+        {
+            assert(!root->repeat.held);
+        }
+        c->filled = c->secret && widget->password->length;
+        assert(!c->secret || !c->active);
+        if (self == GREETER && c->secret)
+        {
+            assert(ui->widgets[0].kind == GUI_ENTRY);
+            snprintf(c->text, sizeof(c->text), "%s", ui->widgets[0].text);
+        }
+        strcpy(c->preedit, ui->preedit.text);
+    }
+    put(c->ready[1], "r", 1);
+}
+
+int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
+{
+    if (!root || !count || fds[0].fd != windows)
+    {
+        return __real_poll(fds, count, timeout);
+    }
+    if (answer && !session_pending)
+    {
+        snapshot();
+        answer = 0;
+    }
+    fds[0].fd = seat->app[self].events[0];
+    int n = __real_poll(fds, count, -1);
+    fds[0].fd = windows;
+    if (n > 0 && !seat->online && root->input && gui_text_input_fd(root->input) >= 0)
+    {
+        answer = 1;
+    }
+    return n;
+}
+
+int __wrap___poll_chk(struct pollfd* fds, nfds_t count, int timeout, size_t room)
+{
+    assert(count * sizeof(*fds) <= room);
+    return __wrap_poll(fds, count, timeout);
+}
+
+static void ready(enum app id)
+{
+    char byte;
+    get(seat->app[id].ready[0], &byte, 1);
+    assert(byte == 'r');
+}
+
+static void start(enum app id, program* main, char* a, char* b)
+{
+    struct client* c = &seat->app[id];
+    assert(!pipe2(c->ready, O_CLOEXEC) && !pipe2(c->events, O_CLOEXEC | O_NONBLOCK));
+    pid_t pid = child();
+    if (!pid)
+    {
+        self = id;
+        char* argv[] = {"program", "--font-dir", fonts, a, b, id == LOGS ? "log" : NULL, NULL};
+        int result = main(3 + !!a + !!b + (id == LOGS), argv);
+        assert(!c->root && !c->popup);
+        _exit(result);
+    }
+    c->pid = pid;
+    ready(id);
+    assert(c->frames && c->root);
+}
+
+static void engine(char* dict)
+{
+    assert(!pipe2(listener, O_CLOEXEC) && !pipe2(control, O_CLOEXEC));
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0, streams[i]));
+    }
+    struct client* c = &seat->app[ENGINE];
+    assert(!pipe2(c->ready, O_CLOEXEC));
+    pid_t pid = child();
+    if (!pid)
+    {
+        self = ENGINE;
+        /* Persistence has a separate test. Keep disk sync off the key deadline. */
+        unsetenv("HOME");
+        for (int i = 0; i < STREAMS; ++i)
+        {
+            close(streams[i][0]);
+        }
+        char* argv[] = {"pinyin", "--dict", dict, NULL};
+        _exit(session_pinyin(3, argv));
+    }
+    for (int i = 0; i < STREAMS; ++i)
+    {
+        close(streams[i][1]);
+    }
+    c->pid = pid;
+    ready(ENGINE);
+    seat->online = 1;
+}
+
+static struct ok_window_event event(unsigned type, int a, int b)
+{
+    return (struct ok_window_event){.size = sizeof(struct ok_window_event), .type = type, .values = {a, b}};
+}
+
+static void deliver(enum app id, struct ok_window_event e, int closing)
+{
+    struct client* c = &seat->app[id];
+    assert(c->root);
+    if (!e.window)
+    {
+        e.window = c->root;
+    }
+    struct ok_window_event batch[4];
+    int count = 0;
+    if (c->front)
+    {
+        batch[count++] = event(OK_WINDOW_EVENT_FRAME, 0, 0);
+        batch[count++] = event(OK_WINDOW_EVENT_BUFFER_RELEASED, c->front, 0);
+        batch[0].window = batch[1].window = c->root;
+        c->front = 0;
+    }
+    batch[count++] = e;
+    /* Inspect the focus and repeat state between Tab and its release. */
+    if (e.type == OK_WINDOW_EVENT_KEY && e.values[1] && e.values[0] != 15)
+    {
+        assert(id == seat->focus);
+        e.values[1] = 0;
+        batch[count++] = e;
+    }
+    if (id == BRIDGE)
+    {
+        for (int i = 0; i < count; ++i)
+        {
+            wayland_event(&batch[i]);
+        }
+        return;
+    }
+    put(c->events[1], batch, count * sizeof(*batch));
+    if (closing)
+    {
+        joined(c->pid, id == GREETER || id == DESKTOP);
+        assert(!c->root && !c->popup);
+    }
+    else
+    {
+        ready(id);
+    }
+}
+
+static void focus(enum app id)
+{
+    enum app old = seat->focus;
+    seat->field = 0;
+    seat->focus = id;
+    if (old)
+    {
+        deliver(old, event(OK_WINDOW_EVENT_FOCUS, 0, 0), 0);
+        assert(!seat->app[old].popup);
+    }
+    if (id)
+    {
+        deliver(id, event(OK_WINDOW_EVENT_FOCUS, 1, 0), 0);
+    }
+}
+
+static void key(int code, unsigned modifiers)
+{
+    struct ok_window_event e = event(OK_WINDOW_EVENT_KEY, code, 1);
+    e.modifiers = modifiers;
+    e.serial = ++serial;
+    deliver(seat->focus, e, 0);
+    if (code == 15)
+    {
+        e.values[1] = 0;
+        deliver(seat->focus, e, 0);
+    }
+}
+
+static void ni(void)
+{
+    key(49, 0);
+    key(23, 0);
+    assert(seat->app[seat->focus].popup);
+}
+
+static void bridge_frame(unsigned frame)
+{
+    struct client* c = &seat->app[BRIDGE];
+    for (int i = 0; i < 200 && c->frames < frame; ++i)
+    {
+        wayland_dispatch();
+    }
+    assert(c->frames == frame && c->front);
+}
+
+int main(int argc, char** argv)
+{
+    assert(argc == 5);
+    alarm(60);
+    fonts = argv[1];
+    seat = mmap(NULL, sizeof(*seat), PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+    assert(seat != MAP_FAILED);
+    engine(argv[2]);
+    start(DESKTOP, session_wldesktop, "--entries", "entries");
+    start(GREETER, session_wlgreeter, NULL, NULL);
+    start(EDITOR, session_wledit, "document", NULL);
+    start(TERMINAL, session_wlterm, "--", "/bin/cat");
+    start(FILES, session_wlfiles, "files", NULL);
+    start(LOGS, session_wllogs, "--source", "3");
+    start(TASKS, session_wltasks, "--proc", "proc");
+    start(SETTINGS, session_wlsettings, NULL, NULL);
+    self = BRIDGE;
+    windows = memfd_create("bridge", MFD_CLOEXEC);
+    wayland_start(windows, argv[3], argv[4]);
+    bridge_frame(1);
+
+    struct client* ed = &seat->app[EDITOR];
+    struct client* gr = &seat->app[GREETER];
+    struct client* files = &seat->app[FILES];
+    focus(EDITOR);
+    key(57, OK_WINDOW_MODIFIER_CONTROL);
+    ni();
+    assert(!ed->text[0] && ed->preedit[0] && ed->candidates);
+    struct ok_window_event pick = event(OK_WINDOW_EVENT_BUTTON, OK_INPUT_BTN_LEFT, 1);
+    pick.window = ed->popup;
+    pick.values[2] = pick.values[3] = 8;
+    pick.serial = ++serial;
+    deliver(EDITOR, pick, 0);
+    assert(!strcmp(ed->text, "你") && !ed->preedit[0] && !ed->popup);
+    key(49, 0);
+    focus(BRIDGE);
+    assert(!strcmp(ed->text, "你n") && !ed->preedit[0]);
+    key(57, 0);
+    bridge_frame(2);
+
+    focus(TERMINAL);
+    ni();
+    key(57, 0);
+    assert(!strcmp(seat->app[TERMINAL].text, "你"));
+    focus(FILES);
+    key(49, OK_WINDOW_MODIFIER_CONTROL);
+    assert(files->active);
+    ni();
+    key(57, 0);
+    assert(!strcmp(files->text, "你"));
+    focus(GREETER);
+    assert(gr->active);
+    key(49, 0);
+    key(15, 0);
+    assert(!strcmp(gr->text, "n") && gr->secret && !gr->active && !gr->popup);
+    unsigned before = seat->next;
+    key(57, OK_WINDOW_MODIFIER_CONTROL);
+    key(30, 0);
+    assert(gr->filled);
+    key(15, 0);
+    assert(gr->secret && !gr->filled);
+    key(23, 0);
+    assert(gr->filled && seat->next == before);
+    focus(SETTINGS);
+    key(15, 0);
+    key(106, 0);
+    assert(!seat->app[SETTINGS].active && seat->next == before);
+
+    focus(EDITOR);
+    key(49, 0);
+    assert(ed->popup && seat->field);
+    struct pollfd expired = {.fd = streams[seat->field - 1][0], .events = POLLIN};
+    pid_t pid = seat->app[ENGINE].pid;
+    assert(!kill(pid, SIGSTOP));
+    int status;
+    assert(waitpid(pid, &status, WUNTRACED) == pid && WIFSTOPPED(status));
+    key(23, 0);
+    assert(!strcmp(ed->text, "你nni") && !ed->popup && !ed->preedit[0] && !seat->field);
+    focus(BRIDGE);
+    key(57, 0);
+    bridge_frame(3);
+    assert(!kill(pid, SIGCONT));
+    /* The resumed engine must retire the expired field without replying. */
+    char byte;
+    assert(__real_poll(&expired, 1, 10000) == 1 && __real_read(expired.fd, &byte, 1) == 0);
+    focus(FILES);
+    ni();
+    seat->online = 0;
+    put(control[1], "x", 1);
+    joined(pid, 0);
+    ready(FILES);
+    assert(!strcmp(files->text, "你ni") && !files->popup && !files->preedit[0]);
+    key(30, 0);
+    assert(!strcmp(files->text, "你nia"));
+    focus(BRIDGE);
+    key(1, 0);
+    wayland_finish();
+    assert(!seat->app[BRIDGE].root);
+    seat->focus = NONE;
+    focus(EDITOR);
+    deliver(EDITOR, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 0);
+    assert(ed->root && !strcmp(ed->text, "你nni"));
+    focus(NONE);
+    for (enum app id = DESKTOP; id < BRIDGE; ++id)
+    {
+        deliver(id, event(OK_WINDOW_EVENT_CLOSE, 0, 0), 1);
+    }
+    puts("PASS native session: eight programs, pinyin, Wayland, focus, candidates, stall, exit and close");
+}

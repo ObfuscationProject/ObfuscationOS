@@ -193,6 +193,32 @@ with a padded pitch and a real shared mapping. It checks placement,
 presentation, obsolete clicks, selection, dismissal and allocation failure.
 Verify actual focus, stacking, clipping, pixels and lock in the guest.
 
+## Shared hosted session
+
+Build the native desktop with `desktop-host-test` and the compositor
+with `tools/build_compositor.py host`. Use the same exported SDK that
+built the native desktop. Run with a writable TMPDIR.
+
+```sh
+xmake native-session-host-test --desktop=NATIVE_HOST_OUTPUT/build \
+    --host=COMPOSITOR_HOST_BUILD --kernel-sdk=SDK
+```
+
+The test runs all eight application entry points and the pinyin main
+loop in separate processes. The bridge serves the compositor host build's
+unmodified `wlgrow` over a socket pair. A shared model controls focus,
+generation and frame delivery. It uses memfd pictures, paired streams,
+modeled credentials and admission, a simulated enrollment response and
+a check on bytes destined for the PTY. It allows the enrollment name
+to exercise password exclusion independently of manager policy.
+
+The script selects a candidate, moves focus mid-word, types into Files
+and the terminal, visits both passwords and Settings, suspends the engine
+during composition, then stops it while a field is idle. It checks the
+resulting edits, the bridge client's three pictures and program closure,
+including the editor's unsaved-change prompt. Device access, actual peer
+credentials, lock isolation and scanout still require a guest.
+
 ## Build and guest gate
 
 Wayland remains the default in `desktop-build`. The [native build](DESKTOP_APPS.md#native-programs)
