@@ -324,6 +324,17 @@ static void ordering(void)
     focus(0);
     assert(!field && !ui.preedit.length);
     focus(1);
+    start();
+    e = offer(30, 0);
+    gui_text_input_sync(input);
+    /* The stream fails before the engine sees STAGED. */
+    ime_drop(&service, &stream);
+    assert(decision == OK_WINDOW_KEY_FORWARD);
+    close(engine);
+    engine = -1;
+    gui_text_input_sync(input);
+    dispatch(e);
+    assert(!field && !strcmp(entry->text, "你ina") && !ui.preedit.length);
 }
 
 static uint32_t random_state;

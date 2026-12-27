@@ -404,10 +404,16 @@ int gui_text_input_event(struct gui_text_input* input, const ti_event* event)
             }
             if ((uint32_t)event->values[2] != (consumed ? OK_WINDOW_KEY_CONSUME : OK_WINDOW_KEY_FORWARD)
                 || input->pending != event->serial || !event->serial
-                || (input->rejected ? consumed : (int)input->proposal.taken != consumed))
+                || (consumed && (input->rejected || !input->proposal.taken)))
             {
                 retire(input);
                 return 1;
+            }
+            if (!consumed && input->proposal.taken && !input->rejected)
+            {
+                /* Failure before STAGED reached the engine can turn a consume into a pass. */
+                disconnect(input);
+                input->rejected = 1;
             }
             if (input->rejected)
             {
