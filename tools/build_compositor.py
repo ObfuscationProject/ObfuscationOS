@@ -50,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import freetype_sources  # noqa: E402
+import ports  # noqa: E402
 
 SCHEMA = 1
 PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype")
@@ -125,7 +126,6 @@ def digest(path: Path) -> str:
 
 
 def port_descriptors() -> dict[str, dict]:
-    import ports
     descriptors = ports.load()
     errors = ports.validate(descriptors)
     if errors:
@@ -437,9 +437,12 @@ def new_output(out: Path) -> Path:
 def source_hashes() -> dict:
     files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, LOSS_TESTS, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
-             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
-    return {str(path.relative_to(ROOT)): digest(path) for path in files}
+             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
+    return ports.source_hashes(files, PORT_NAMES)
+
+
+def build_inputs() -> dict:
+    return {**ports.target_inputs(source_hashes()), "session_protocols": ["OKCOMP1-ready", "OKSEAT1-revoked"]}
 
 
 def command_scanner(args) -> int:
@@ -488,7 +491,6 @@ def admit_scanner(directory: Path) -> Path:
 
 
 def command_build(args) -> int:
-    import ports
     from build_musl_probe import admit_musl_build
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
     musl = args.musl_build.resolve()
@@ -529,10 +531,8 @@ def command_build(args) -> int:
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "kernel_sdk": str(sdk),
                 "kernel_sdk_manifest_sha256": digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), "sources": source_hashes(),
-                "bison": bison_version(),
-                "driver_sha256": digest(ROOT / "tools/musl_cc.py"),
-                "linker_script_sha256": digest(ports.LINKER_SCRIPT),
+                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner),
+                "bison": bison_version(), **build_inputs(),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "qualification": "cross-build-only", "status": "building", "executed": False,
                 "files": {}, "elf": {}, "libraries": {}}
@@ -585,6 +585,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("compositor build profile differs from the image profile")
     if manifest.get("status") != "built-not-executed" or manifest.get("personality", {}).get("elf_osabi") != 3:
         raise ValueError("compositor build is not a completed Linux-personality build")
+    ports.check_inputs(manifest, build_inputs())
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("compositor build lacks a program")
     files = manifest.get("files", {})

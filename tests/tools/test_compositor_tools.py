@@ -323,9 +323,18 @@ class AdmissionTests(unittest.TestCase):
             files[f"stage/share/X11/xkb/{relative}"] = hashlib.sha256(path.read_bytes()).hexdigest()
         manifest = {"schema_version": 1, "name": "compositor", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
-                    "programs": list(build_compositor.PROGRAMS), "files": files}
+                    **build_compositor.build_inputs(), "programs": list(build_compositor.PROGRAMS), "files": files}
         (root / "manifest.json").write_text(json.dumps(manifest))
         return root
+
+    def test_stale_control_implementation(self):
+        root = self.build_tree()
+        path = root / "manifest.json"
+        manifest = json.loads(path.read_text())
+        manifest.setdefault("sources", {})["apps/compositor/control.c"] = "0" * 64
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "stale or missing sources"):
+            build_compositor.admit(root, hashlib.sha256(path.read_bytes()).hexdigest(), "x86_64")
 
     def test_a_complete_build_is_admitted(self):
         root = self.build_tree()

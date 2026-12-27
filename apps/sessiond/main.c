@@ -23,7 +23,7 @@
  * the loop keeps serving clients during lock waits, disk I/O and PBKDF2.
  *
  * Records (secrets never appear in one):
- *   OK_SESSIOND ready pid=P
+ *   OK_SESSIOND ready pid=P protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd
  *   OK_SESSIOND event=created id=N uid=U leader=P sid=S tty=NAME runtime=/run/user/U
  *   OK_SESSIOND event=ready|locked|unlocked id=N
  *   OK_SESSIOND event=ending id=N reason=NAME
@@ -2302,6 +2302,7 @@ int main(int argc, char** argv, char** environment)
     text_reset(&t);
     text_add(&t, "OK_SESSIOND ready");
     text_kv(&t, "pid", (uint64_t)getpid());
+    text_add(&t, " protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd");
     emit(&t);
     for (;;)
     {

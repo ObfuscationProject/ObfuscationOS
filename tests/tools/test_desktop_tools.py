@@ -169,7 +169,7 @@ class AdmissionTests(unittest.TestCase):
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
         manifest = {"schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
-                    "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
+                    **build_desktop.build_inputs(), "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
 
@@ -184,6 +184,16 @@ class AdmissionTests(unittest.TestCase):
             (build / "stage/bin/wlterm").write_bytes(b"changed")
             with self.assertRaises(ValueError):
                 build_desktop.admit(build, digest, "x86_64")
+
+    def test_stale_session_programs(self):
+        for name in ("apps/gui/desktop/main.c", "apps/gui/greeter/greeter.c"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                sources = build_desktop.source_hashes()
+                self.assertIn(name, sources)
+                sources[name] = "0" * 64
+                build, digest = self.build(Path(directory), sources=sources)
+                with self.assertRaisesRegex(ValueError, "stale or missing sources"):
+                    build_desktop.admit(build, digest, "x86_64")
 
     def test_admit_refuses_a_failed_build(self):
         with tempfile.TemporaryDirectory() as directory:

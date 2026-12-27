@@ -11,7 +11,7 @@
  * shell without that variable it runs the same way without notifying.
  *
  * Console records (scripts/test_seat_broker.py reads them):
- *   OK_SEATD ready pid=P
+ *   OK_SEATD ready pid=P protocols=OKSEAT1-revoked
  *   OK_SEATD event=NAME id=N pid=P grant=G
  *   OK_SEATD open id=N pid=P uid=U
  *   OK_SEATD acquired id=N grant=G generation=L | acquire_failed id=N grant=G errno=E
@@ -540,6 +540,7 @@ int main(int argc, char** argv, char** environment)
     text_reset(&t);
     text_add(&t, "OK_SEATD ready");
     text_kv(&t, "pid", (uint64_t)getpid());
+    text_add(&t, " protocols=OKSEAT1-revoked");
     text_add(&t, "\n");
     text_emit(1, &t);
     for (;;)

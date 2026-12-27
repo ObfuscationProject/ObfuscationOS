@@ -512,6 +512,16 @@ def main() -> int:
         src = source(app)
         if not src.is_file():
             raise SystemExit(f"missing app: {src}")
+    if args.desktop_session and not args.session_stand_ins:
+        # The native daemons identify their protocols in the readiness record.
+        if (desktop["compositor"].get("session_protocols") != ["OKCOMP1-ready", "OKSEAT1-revoked"] or
+                desktop["desktop"].get("session_protocols") != ["OKSESS1-enroll-login", "desktop-start-fd"] or
+                b" protocols=OKCOMP1-ready,OKSESS1-enroll-login,desktop-start-fd\0" not in source("sessiond").read_bytes() or
+                b" protocols=OKSEAT1-revoked\0" not in source("seatd").read_bytes()):
+            raise SystemExit("incompatible graphical session protocols: rebuild the native and graphical programs")
+        mode = userland.get("mode")
+        if mode not in ("debug", "release") or any(peer.get("mode") != mode for peer in desktop.values()):
+            raise SystemExit("graphical session build modes differ")
     stand_in = apps_dir / f"{SESSION_STAND_IN}.elf" if args.session_stand_ins else None
     if stand_in and not stand_in.is_file():
         raise SystemExit(f"missing session stand-in: {stand_in}")

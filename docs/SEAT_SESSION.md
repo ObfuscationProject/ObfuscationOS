@@ -338,6 +338,14 @@ whenever the compositor, desktop and userland builds are configured:
 ([RUNNING_THE_DESKTOP](RUNNING_THE_DESKTOP.md)). netd is left out when no
 network programs are configured; without one of the three builds the image has
 `config/services-login.conf` and says that it has no desktop.
+Compositor and desktop admission checks current source, driver and linker
+inputs as well as the pinned manifests and artifacts. For the graphical
+graph, staging requires matching build modes and protocol capabilities.
+The compositor provides first-map status and reports seat revocation.
+The greeter uses combined enrollment and the desktop acknowledges startup.
+The native daemons identify the corresponding protocols in their ready
+records. Rebuild mismatched components together. There is no run-time
+negotiation with older peers.
 `--desktop_session=stand-ins` packs the image of the gate above.
 
 ## Kernel interfaces still missing

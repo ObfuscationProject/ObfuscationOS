@@ -130,6 +130,45 @@ def digest(path: Path) -> str:
     return h.hexdigest()
 
 
+def tree_files(directory: Path, pattern: str = "*") -> list[Path]:
+    """Check a source glob against the index, including ignored additions."""
+    files = sorted(directory.glob(pattern))
+    if (ROOT / ".git").exists():
+        relative = directory.relative_to(ROOT)
+        names = subprocess.check_output(["git", "-C", str(ROOT), "ls-files", "-z", "--", str(relative)])
+        tracked = sorted(ROOT / os.fsdecode(name) for name in names.split(b"\0") if name and
+                         Path(os.fsdecode(name)).match(pattern))
+        if files != tracked:
+            raise ValueError(f"untracked or missing build input: {relative}")
+    if any(path.is_symlink() or not path.is_file() for path in files):
+        raise ValueError(f"expected regular build inputs: {directory}")
+    return files
+
+
+def source_hashes(files, names=()) -> dict:
+    paths = set(files)
+    for name in names:
+        descriptor = PORTS / name / "port.json"
+        paths.add(descriptor)
+        recipe = json.loads(descriptor.read_bytes())["build"]
+        paths.update(descriptor.parent / patch for patch in recipe.get("patches", []))
+    return {path.relative_to(ROOT).as_posix(): digest(path) for path in sorted(paths)}
+
+
+def target_inputs(sources: dict) -> dict:
+    from musl_source import musl_inputs
+    common = source_hashes([ROOT / "tools" / name for name in ("ports.py", "mips64_softfp.py", "build_musl_probe.py")] +
+                           [ROOT / "docs/plans/contracts/mips64-softfp.json"])
+    return {"sources": sources | common | musl_inputs(), "driver_sha256": digest(ROOT / "tools/musl_cc.py"),
+            "linker_script_sha256": digest(LINKER_SCRIPT)}
+
+
+def check_inputs(manifest: dict, expected: dict) -> None:
+    for field, value in expected.items():
+        if manifest.get(field) != value:
+            raise ValueError(f"rebuild {manifest['name']}: stale or missing {field}")
+
+
 def config_lines(text: str) -> list[str]:
     """Requested `CONFIG_X=value` lines of a kconfig fragment, in order."""
     lines = [line.strip() for line in text.splitlines() if line.strip() and not line.startswith("#")]
