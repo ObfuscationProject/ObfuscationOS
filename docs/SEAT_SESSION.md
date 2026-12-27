@@ -269,12 +269,35 @@ in the child after use; no record or error contains one.
 | the greeter | started again after 250 ms, doubling to 8 s while it keeps dying within 10 s; a locked session stays locked |
 | the session leader | the session ends |
 | the compositor | the session ends, locked or not; PID1 restarts the compositor, then the greeter starts |
-| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. The launch deadline does not restart. Once mapped, the session has 30 s to recover control. Outstanding lock and unlock requests retain their own 30 s limits across retries. |
+| the control connection only | sessiond retries lock and unlock. It undoes an unanswered `START`. After an answered `START`, it waits for the same compositor to confirm the reserved active, unlocked ID with `STATUS` before accepting desktop startup. Launch, lock, unlock and termination keep their deadlines. Otherwise a remembered compositor has 30 s to answer `STATUS`, including after a failed `START` send or during child collection. |
 | the compositor's answers (30 s) | the compositor is killed, as above. A session that cannot be locked does not stay open |
 | the password check | `ERROR code=failed` |
 | sessiond | its guard, a child that holds the read end of a pipe and a list of the kernel sessions, ends them and exits; PID1 restarts sessiond and with it the compositor |
 
 No failure unlocks: only a granted `UNLOCK` sends the compositor `UNLOCK`.
+
+### Seat and graphical session progress
+
+Deadlines use monotonic time. A confirmed owner, an idle service and an
+administrative hold are stable states. Only an accepted root `SWITCH` ends a hold.
+
+| Component | State | Who moves it on and when |
+| --- | --- | --- |
+| seatd | FREE / IDLE | Client opens, owner leaves or root switches. Failed contested or explicit grants wait for a switch. |
+| seatd | Startup retry | seatd grants again after 1, 2, 4, then 8 s per attempt. |
+| seatd | ACTIVE | Client presents within 6 s including handoff or seatd disables it. Ownership lasts until switch, revoke, disconnect or exit. |
+| seatd | Hold | Root retires any suspended grant with `REVOKE` before switching back to it. |
+| seatd | DISABLING / KILLING | Client acknowledges within 2 s or seatd kills it. Exit or a 3 s timeout frees the slot. |
+| Compositor | Disconnected / opening | Client retries every 500 ms. seatd answers `OPEN` or closes. PID1 allows 30 s without startup progress. |
+| Compositor | Waiting / suspended | seatd enables or retires the grant. Client renews startup every 5 s. |
+| Compositor | Enabled / presented | Client reports failure or first frame by grant expiry, retries lost vblank after 1 s. Disable, chord or EOF suspends it. |
+| Compositor | Disabling | Client releases and replies or exits. seatd enforces 2 s. |
+| sessiond | Control lost / pending | Retry every 250 ms. Keep the current operation deadline or allow 30 s for `STATUS` from a known compositor before killing it. |
+| sessiond | IDLE / REQUESTED | Login triggers `START`. Compositor replies within 30 s or sessiond cancels the request or kills the compositor. |
+| sessiond | STARTING / EARLY_MAP | Desktop writes `R` within 30 s or sessiond cancels, even if already mapped. |
+| sessiond | RUNNING / CHECKING / SHOWING | Desktop maps in 30 s or sessiond allows 30 s for confirmation before ending it. Lock, logout or exit changes a shown session. |
+| sessiond | LOCKING / LOCKED / UNLOCKING | Compositor confirms each change within 30 s. A lock waits for authenticated unlock or termination. |
+| sessiond | FAILED / ENDING | Compositor answers `END` in 30 s or sessiond kills it. sessiond reaps children and repeats collection as needed (3.5 s to KILL, 5 s to recheck). |
 
 ### Limits
 
@@ -310,6 +333,11 @@ implements this ([COMPOSITOR](COMPOSITOR.md), "Sessions").
 
 ## Evidence
 
+- Hosted (`tests/tools/test_sessiond_loop.py`, case `model`): seeded events
+  drive the broker, compositor seat client and seat0 backend, and sessiond.
+  The test checks ownership, holds and deadlines after each event and drains
+  outstanding work at the end of each run. Devices, timers, transport and
+  child processes are simulated. Set `OK_TEST_KERNEL_SDK` for the UAPI headers.
 - Hosted (`tests/tools/test_seat_broker_policy.py`, `test_session_table.py`): the
   broker state machine (handover order, stale grants, deadline kill,
   disconnect, zombie timeout, revoke hold, table limits) and both wire

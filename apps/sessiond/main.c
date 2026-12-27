@@ -365,17 +365,29 @@ static void expect_control(enum cp_request request)
     }
 }
 
+/* Failed launches only collect children. Their old timer no longer runs. */
+static void watch_disconnected(void)
+{
+    if (control.pid && control.fd < 0 && !control.deadline && (!login.deadline || login.phase == LAUNCH_FAILED))
+    {
+        expect_control(CP_STATUS);
+    }
+}
+
+static void clear_launch(void)
+{
+    ok_password_clear(&login, sizeof(login));
+    watch_disconnected();
+}
+
 static void control_close(void)
 {
     if (control.fd >= 0)
     {
         close(control.fd);
     }
-    if (control.pid && !control.deadline && (login.phase == LAUNCH_SHOWING || login.phase == LAUNCH_IDLE))
-    {
-        expect_control(CP_STATUS);
-    }
     control.fd = -1;
+    watch_disconnected();
     control.used = 0;
     control.count = 0;
     control.retry = now + RECONNECT_MS;
@@ -457,7 +469,7 @@ static void end_display(uint32_t id)
 static void release_launch(void)
 {
     uint32_t uid = login.uid;
-    ok_password_clear(&login, sizeof(login));
+    clear_launch();
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
         if (table.sessions[i].id && table.sessions[i].uid == uid)
@@ -472,7 +484,7 @@ static void cancel_launch(void)
 {
     if (login.phase == LAUNCH_REQUESTED)
     {
-        ok_password_clear(&login, sizeof(login));
+        clear_launch();
     }
     else if (starting())
     {
@@ -715,7 +727,7 @@ static void finish_start(const char* code)
         graphical.leader_alive = 1;
         int mapped = login.phase == LAUNCH_EARLY_MAP;
         /* The published session now owns the runtime directory. */
-        ok_password_clear(&login, sizeof(login));
+        clear_launch();
         login.phase = mapped ? LAUNCH_SHOWING : LAUNCH_RUNNING;
         login.deadline = mapped ? 0 : now + READY_MS;
         created(s);
@@ -1113,7 +1125,7 @@ static void compositor_line(const struct cp_message* m)
                     end_display(id);
                     answer_waiting(WAIT_START, SS_ERROR, 0, "display");
                 }
-                ok_password_clear(&login, sizeof(login));
+                clear_launch();
             }
             else if (ok && m->display[0])
             {
@@ -1121,7 +1133,7 @@ static void compositor_line(const struct cp_message* m)
             }
             else
             {
-                ok_password_clear(&login, sizeof(login));
+                clear_launch();
                 answer_waiting(WAIT_START, SS_ERROR, 0, "display");
             }
             break;
@@ -1419,7 +1431,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
         if (!login.id || control_send(CP_START, login.id, login.uid) < 0)
         {
             answer_waiting(WAIT_WORKER, SS_ERROR, 0, login.id ? "display" : "busy");
-            ok_password_clear(&login, sizeof(login));
+            clear_launch();
             return;
         }
         for (unsigned i = 0; i < CLIENTS; ++i)
@@ -2157,7 +2169,7 @@ static void graphical_step(void)
     }
     pr_guard_record(guard.fd, s->sid, 0);
     ended(s);
-    ok_password_clear(&login, sizeof(login));
+    clear_launch();
 }
 
 /* The sessions are over: PID1 stops the services, seals the root and powers

@@ -3,6 +3,7 @@
 #include <ok/uapi/input.h>
 #include "../../apps/compositor/backend.h"
 #include "../../apps/seat/seat_broker.h"
+#include "../seat_session_model.h"
 
 #include <sys/ioctl.h>
 #include <sys/socket.h>
@@ -237,4 +238,288 @@ void seat_client_tests(void)
     release_error = EACCES;
     handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = 4});
     assert(count == 1 && reports[0].kind == SP_REVOKED && reports[0].grant == 4 && !server.quit);
+}
+
+/* One real compositor and a second, cooperative client for handoffs. */
+static struct sb_broker broker;
+static struct sb_actions actions;
+static int slot, other, held, startup;
+static uint64_t disabling;
+
+static void exchange(uint64_t now)
+{
+    for (unsigned i = 0; i < count; ++i)
+    {
+        const struct sp_message* m = &reports[i];
+        if (m->kind == SP_DISABLED)
+        {
+            assert(m->grant == disabling && !server.lease_held);
+            disabling = 0;
+            assert(!sb_disabled(&broker, slot, m->grant, now, &actions));
+        }
+        else if (m->kind == SP_REVOKED)
+        {
+            assert(held && !server.lease_held);
+            assert(!sb_revoked(&broker, slot, m->grant));
+        }
+        else
+        {
+            assert(m->kind == SP_ACQUIRE_FAILED || m->kind == SP_ACQUIRED);
+            int result = sb_acquired(&broker, slot, m->grant, m->generation, (int)m->error);
+            if (disabling)
+            {
+                assert(result < 0);
+            }
+            else
+            {
+                assert(!result);
+                if (m->kind == SP_ACQUIRED)
+                {
+                    startup = 0;
+                }
+            }
+        }
+    }
+    count = 0;
+    for (unsigned i = 0; i < actions.count; ++i)
+    {
+        struct sb_action a = actions.items[i];
+        if (a.kind == SB_SEND_ENABLE)
+        {
+            assert(!held && !server.lease_held && !disabling);
+            if (a.slot == other)
+            {
+                assert(!sb_acquired(&broker, other, a.grant, ++generation, 0));
+            }
+            else
+            {
+                assert(a.slot == slot && seat.fd >= 0 && !seat.grant);
+                handle(&server, &(struct sp_message){.kind = SP_ENABLE, .grant = a.grant});
+            }
+        }
+        else if (a.kind == SB_SEND_DISABLE)
+        {
+            assert(!disabling && a.slot == broker.active);
+            disabling = a.grant;
+        }
+        else if (a.kind == SB_KILL)
+        {
+            disabling = 0;
+            if (a.slot == slot)
+            {
+                lose(&server, "killed");
+                slot = -1;
+                startup = 0;
+            }
+            else
+            {
+                assert(a.slot == other);
+                other = -1;
+            }
+        }
+    }
+    actions.count = 0;
+    if (count)
+    {
+        exchange(now);
+    }
+}
+
+static void check_seat(uint64_t now)
+{
+    assert(held == broker.hold && !server.quit && seat0.leased == server.lease_held);
+    int active = broker.active;
+    assert(active < 0 || broker.clients[active].state >= SB_ACTIVE);
+    assert(!held || (broker.target < 0 && !broker.retry_at));
+    if (server.lease_held)
+    {
+        assert(slot >= 0 && slot == active && seat.grant == broker.clients[slot].grant);
+    }
+    if (seat.grant)
+    {
+        assert(slot >= 0 && slot == active && broker.clients[slot].grant == seat.grant);
+        assert(server.lease_held || held || disabling);
+    }
+    if (slot < 0)
+    {
+        assert(!server.lease_held && seat.fd < 0 && reconnect.delay == RECONNECT_MS);
+    }
+    else if (!server.lease_held && server.ready_fd >= 0 && (!seat.grant || held))
+    {
+        assert(waiting.delay == WAIT_MS || disabling);
+    }
+    if (broker.target >= 0)
+    {
+        assert(!held && active >= 0 && broker.clients[broker.target].state == SB_IDLE);
+    }
+    for (int i = 0; i < SB_CLIENTS; ++i)
+    {
+        const struct sb_client* c = &broker.clients[i];
+        if (c->state == SB_FREE || c->state == SB_IDLE)
+        {
+            assert(i != active && !c->generation && !c->deadline);
+            continue;
+        }
+        assert(i == active && c->grant);
+        if (c->state == SB_ACTIVE && c->generation)
+        {
+            assert(
+                !held
+                && (i == other || (server.lease_held && seat.confirmed && c->generation == server.lease_generation))
+            );
+        }
+        else if (c->state == SB_ACTIVE && held)
+        {
+            assert(c->acquire_error == EACCES && !server.lease_held);
+        }
+        else
+        {
+            unsigned bound = c->state == SB_DISABLING ? SB_DISABLE_MS
+                             : c->state == SB_KILLING ? SB_EXIT_MS
+                                                      : SB_SWITCH_MS;
+            assert(c->deadline > now && c->deadline <= now + bound);
+            assert((c->state == SB_DISABLING) == !!disabling);
+        }
+    }
+    if (broker.retry_at)
+    {
+        assert(startup && !held && active < 0 && broker.target < 0 && slot >= 0);
+        assert(sb_find(&broker, broker.startup) == slot && broker.clients[slot].state == SB_IDLE);
+        assert(broker.retry_at > now && broker.retry_at <= now + SB_RETRY_CAP_MS);
+    }
+    /* Only explicit or contested failures may wait for an administrator. */
+    if (active < 0 && !held && !broker.retry_at)
+    {
+        assert(!startup);
+        assert(other < 0 || broker.clients[other].acquire_error);
+        assert(slot < 0 || broker.clients[slot].acquire_error);
+    }
+}
+
+void model_seat_start(void)
+{
+    if (server.lease_held)
+    {
+        lose(&server, "reset");
+    }
+    sb_init(&broker);
+    actions.count = 0;
+    slot = other = -1;
+    held = startup = 0;
+    disabling = 0;
+    opened();
+    lose(&server, "initial");
+}
+
+int model_seat_step(enum model_event event, uint64_t now)
+{
+    int error;
+    if (event == DENY || event == GRANT)
+    {
+        refuse = event == DENY ? EBUSY : 0;
+    }
+    sb_tick(&broker, now, &actions);
+    exchange(now);
+    if (event == SEAT_BACK && slot < 0)
+    {
+        int conflict = refuse;
+        opened();
+        refuse = conflict;
+        server.ready_fd = 11;
+        slot = sb_open(&broker, 101, 71, 71, now, &actions);
+        assert(slot >= 0);
+        startup = !held && other < 0;
+    }
+    if (event == SEAT_LOST && slot >= 0)
+    {
+        lose(&server, "eof");
+        if (broker.active == slot)
+        {
+            disabling = 0;
+        }
+        sb_closed(&broker, slot, 0, now, &actions);
+        startup = 0;
+        slot = -1;
+    }
+    if (event == HOLD && !sb_revoke(&broker, now, &actions, &error))
+    {
+        held = 1;
+        startup = 0;
+    }
+    if (event == SWITCH && slot >= 0)
+    {
+        if (broker.active == slot && other < 0)
+        {
+            other = sb_open(&broker, 102, 71, 71, now, &actions);
+            assert(other >= 0);
+            startup = 0;
+        }
+        int target = broker.active == slot ? other : slot;
+        if (!sb_switch(&broker, broker.clients[target].id, now, &actions, &error))
+        {
+            held = startup = 0;
+        }
+    }
+    if ((event == CHORD || event == REVOKE) && server.lease_held)
+    {
+        held = 1;
+        startup = 0;
+        if (event == CHORD && disabling)
+        {
+            release_error = EACCES;
+            handle(&server, &(struct sp_message){.kind = SP_DISABLE, .grant = disabling});
+            release_error = 0;
+        }
+        else
+        {
+            seat0.revoked = 1;
+            comp_seat_client_revoked(&server);
+        }
+    }
+    if (event == DISABLE && disabling)
+    {
+        if (broker.active == other)
+        {
+            assert(!sb_disabled(&broker, other, disabling, now, &actions));
+            disabling = 0;
+        }
+        else
+        {
+            handle(&server, &(struct sp_message){.kind = SP_DISABLE, .grant = disabling});
+        }
+    }
+    if (event == FRAME && server.lease_held)
+    {
+        server.lease_presented = 1;
+        comp_seat_client_presented(&server);
+        server.ready_fd = -1;
+    }
+    if (event == TIMEOUT && waiting.delay)
+    {
+        waiting.delay = 0;
+        waiting_for_grant(&server);
+    }
+    exchange(now);
+    sb_tick(&broker, now, &actions);
+    exchange(now);
+    check_seat(now);
+    return server.lease_held && server.lease_presented;
+}
+
+void model_seat_finish(uint64_t now)
+{
+    /* Stop conflicts and deliver every outstanding reply. */
+    model_seat_step(GRANT, now);
+    for (int i = 0; i < 4; ++i)
+    {
+        model_seat_step(DISABLE, now);
+        model_seat_step(FRAME, now);
+        now += SB_RETRY_CAP_MS;
+        model_seat_step(TIMEOUT, now);
+    }
+    assert(!broker.retry_at && !disabling && broker.target < 0);
+    assert(
+        broker.active < 0
+        || (broker.clients[broker.active].state == SB_ACTIVE && (held || broker.clients[broker.active].generation))
+    );
 }

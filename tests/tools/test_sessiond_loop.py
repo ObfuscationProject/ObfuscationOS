@@ -62,7 +62,10 @@ class SessionLoopTests(unittest.TestCase):
                             'apps/seat/seat_broker.c', 'apps/session/session.c',
                             'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], check=True, timeout=10)
-            for case in ('orphan', 'reap-first', 'reconnect-first', 'timeout-launch', 'timeout-map', 'timeout-late-map',
+            result = subprocess.run([binary, 'model'], stdout=subprocess.PIPE, timeout=10)
+            self.assertEqual(result.returncode, 0, result.stdout.rpartition(b'model seed=')[2])
+            for case in ('orphan', 'reap-first', 'reconnect-first', 'start-send', 'collecting',
+                         'timeout-launch', 'timeout-map', 'timeout-late-map',
                          'timeout-session', 'timeout-lock', 'enroll-before-fork', 'enroll-at-ack',
                          'enroll-short', 'enroll-zero', 'enroll-error'):
                 with self.subTest(case=case):
