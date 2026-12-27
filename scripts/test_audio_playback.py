@@ -18,7 +18,7 @@ from test_display_input import client_view, smp_checks
 
 PLAYED = b"OK_AUDIO_PROBE device=virtio-snd0 frames=24000 drain=pass release=pass"
 ABSENT = b"OK_AUDIO_PROBE absent=pass"
-NODE = b"OK_AUDIO device=virtio-snd0 node=/dev/audio0"
+ATTACHED = b"OK_AUDIO device=virtio-snd0 attached=pass"
 EVENTS = re.compile(rb"OK_IRQ_EVENTS scope=hardware [^\r\n]*\baudio=(\d+):(\d+):(\d+):(\d+)\b")
 TONE_FRAMES = 20 * 960
 
@@ -74,11 +74,12 @@ def verify(serial: bytes, start: int, backend: str, expect: str, cpus: int) -> s
     boot, probe = serial[:start], client_view(serial[start:]).replace(b"\r", b"")
     absent = backend == "absent"
     state = b"absent" if absent else b"loaded"
-    if b"OK_DRIVER_MODULE name=virtio-snd state=" + state not in boot or (NODE in boot) == absent:
-        raise RuntimeError("unexpected playback module or node state")
+    if b"OK_DRIVER_MODULE name=virtio-snd state=" + state not in boot or (ATTACHED in boot) == absent:
+        raise RuntimeError("unexpected playback module or attachment state")
     if b"OK_DISTRIBUTION boot=complete" not in boot or b"OK_DRIVER_MODULE code_sync=pass" not in boot:
         raise RuntimeError("missing boot or module synchronization report")
     if any(marker in serial for marker in (b"OK_TEST_FAIL ", b"state=failed", b"OK_AUDIO_PROBE fail",
+                                            b"OK_AUDIO unavailable",
                                             b"OK_SMP_KERNEL_VIOLATION", b"OK_SMP_KERNEL_ASSERT")):
         raise RuntimeError("guest reported a failure")
     marker = ABSENT if absent else PLAYED

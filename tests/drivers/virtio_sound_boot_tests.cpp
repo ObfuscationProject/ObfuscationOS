@@ -1,5 +1,6 @@
-// The kernel's early audio service pass runs before the boot filesystem hook.
+// The kernel registers the node once, after the distribution boot hooks.
 #define OS_AUDIO_PLAYBACK 1
+#include <ok/audio/node.hpp>
 #include "modules/boot/driver_modules.cpp"
 
 #include <cassert>
@@ -8,7 +9,7 @@
 namespace
 {
 std::string output;
-ok::Status load_status, attach, node;
+ok::Status load_status, attach;
 unsigned attached, started;
 } // namespace
 
@@ -52,7 +53,7 @@ Status audio::start_service()
 {
     assert(attached && attach);
     ++started;
-    return node;
+    return {};
 }
 } // namespace ok
 
@@ -70,10 +71,7 @@ int main()
     os::boot::attach_playback();
     assert(attached == 1 && !started);
     attach = {};
-    node = ok::Status::io_error();
     os::boot::attach_playback();
-    assert(started == 1 && output.find("/dev/audio0") == std::string::npos);
-    node = {};
-    os::boot::attach_playback();
-    assert(started == 2 && output.ends_with("OK_AUDIO device=virtio-snd0 node=/dev/audio0\n"));
+    assert(attached == 2 && !started);
+    assert(output.ends_with("OK_AUDIO device=virtio-snd0 attached=pass\n"));
 }

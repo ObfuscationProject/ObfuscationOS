@@ -29,7 +29,7 @@ class GuestTests(unittest.TestCase):
             gate.guest_command(Path("q"), "ppc", Path("k"), Path("d"), "wav", Path("out"), 2)
 
     boot = (b"OK_DRIVER_MODULE name=virtio-snd state=loaded\r\n"
-            b"OK_AUDIO device=virtio-snd0 node=/dev/audio0\r\n"
+            b"OK_AUDIO device=virtio-snd0 attached=pass\r\n"
             b"OK_DRIVER_MODULE code_sync=pass online_cpus=1\r\n"
             b"OK_DISTRIBUTION boot=complete\r\noksh> ")
     probe = b"/bin/audio-probe\r\n" + gate.PLAYED + b"\r\n"
@@ -42,14 +42,14 @@ class GuestTests(unittest.TestCase):
         self.assertEqual(gate.verify(raw + self.irq + self.prompt, len(self.boot), "wav", "irq", 1), "irq")
         poll = self.irq.replace(b"1:17:14:0", b"0:0:0:859")
         self.assertEqual(gate.verify(raw + poll + self.prompt, len(self.boot), "none", "poll", 1), "poll")
-        for response in (self.irq, self.probe, self.irq + self.probe, self.probe + poll,
+        for response in (self.irq, b"OK_AUDIO unavailable\n" + self.probe + self.irq, self.probe, self.irq + self.probe, self.probe + poll,
                          self.probe + self.irq.replace(b"17:14", b"17:0"),
                          self.probe + self.irq + b"OK_SMP_KERNEL_ASSERT cpu=1\n"):
             with self.assertRaises(RuntimeError):
                 gate.verify(self.boot + response + self.prompt, len(self.boot), "wav", "irq", 1)
 
     def test_absence_requires_both_guest_and_boot(self):
-        boot = self.boot.replace(gate.NODE, b"").replace(b"loaded", b"absent")
+        boot = self.boot.replace(gate.ATTACHED, b"").replace(b"loaded", b"absent")
         response = gate.ABSENT + b"\n" + self.prompt
         self.assertEqual(gate.verify(boot + response, len(boot), "absent", "auto", 1), "absent")
         for control in (self.boot, self.boot.replace(b"loaded", b"absent"), boot.replace(b"absent", b"failed")):

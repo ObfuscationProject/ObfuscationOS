@@ -172,9 +172,9 @@ set `REQUIRE_NATIVE_AUDIO` in `tools/kernel_sdk.py` to reject unmarked SDKs.
 Architecture, mode, compiler, ABI and header hash checks still apply.
 
 After the seat devices, before the code synchronization check, boot tries
-`virtio-snd`. A successful load and counted attachment start the node here
-because the paired kernel's first service pass precedes archive mounting.
-The success marker is `OK_AUDIO device=virtio-snd0 node=/dev/audio0`.
+`virtio-snd`. A counted attachment prints
+`OK_AUDIO device=virtio-snd0 attached=pass`. The kernel registers
+`/dev/audio0` after the boot hooks. The user probe checks that it opens.
 A missing device, failed probe or unavailable node leaves boot running.
 The node starts closed to playback and owned by root with mode 0600.
 The driver adds one module and one publication to the 16 and 32 slots

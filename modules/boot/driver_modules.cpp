@@ -2,7 +2,6 @@
 
 #if defined(OS_AUDIO_PLAYBACK)
 #include <ok/audio/device.hpp>
-#include <ok/audio/node.hpp>
 #endif
 
 #include <ok/arch/arch.hpp>
@@ -152,13 +151,9 @@ static void attach_playback()
     report_load(status);
     if (status)
     {
-        // The kernel's early service pass precedes the boot archive mount.
+        // The kernel registers the node after the distribution boot hooks.
         status = ok::audio::attach_module_playback("virtio-snd0");
-        if (status)
-        {
-            status = ok::audio::start_service();
-        }
-        report(status ? "OK_AUDIO device=virtio-snd0 node=/dev/audio0\n" : "OK_AUDIO unavailable\n");
+        report(status ? "OK_AUDIO device=virtio-snd0 attached=pass\n" : "OK_AUDIO unavailable\n");
     }
 }
 #endif
