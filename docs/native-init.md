@@ -481,7 +481,11 @@ These results do not establish authentication, TTY ownership or clean shutdown.
 ## Pending login and synchronized shutdown
 
 The selected login policy is a local account database with password verification
-and interactive first-boot creation of an administrator account. No default
+and interactive first-boot creation of an administrator account. While waiting
+at each first-account prompt, login checks the store under the account lock
+after one second without a complete line. If graphical enrolment has finished,
+login clears the form and exits so the console service restarts at login.
+No default
 password or build-time account import is selected. The `app-login` target implements the selected flow. The explicit console
 profile packages it as the ordinary service; the maintenance default remains
 separate until the general journalled-root default is qualified. Numeric service identities and quiescence alone do not

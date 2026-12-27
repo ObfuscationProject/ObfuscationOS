@@ -1,7 +1,9 @@
 """The machine `xmake qemu-desktop` starts and what it does with its disk.
 QEMU is a stand-in script here; scripts/test_desktop_workflow.py boots it."""
 import os
+from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 import re
 import subprocess
 import sys
@@ -35,6 +37,35 @@ class QemuDesktopTests(unittest.TestCase):
                 if arch in MMIO:  # the kernel's console takes the lowest-addressed keyboard, the last one here
                     self.assertLess(command.index(f"virtio-keyboard-{bus},id=seatkbd,display=gpu0"),
                                     command.index("virtio-keyboard-device"))
+
+    def test_workflow_uses_the_launchers_machine(self):
+        import test_desktop_workflow as workflow
+        for arch in ARCHES:
+            with self.subTest(arch=arch):
+                args = SimpleNamespace(qemu=Path("/q"), kernel=Path("/k.bin"), arch=arch,
+                                       size=workflow.DEFAULT_SIZE, memory=None)
+                guest = SimpleNamespace(offset=timedelta())
+                command, (fd,) = workflow.Guest.machine(guest, args, Path("/d.img"), Path("/qmp"))
+                guest.backend.close()
+                guest.wire.close()
+                expected = desktop.desktop_command(args.qemu, arch, args.kernel, Path("/d.img"),
+                                                   network=f"socket,fd={fd}", restart=True)
+                self.assertEqual(command[:command.index("-rtc")], expected)
+                self.assertIn("rng-builtin,id=entropy0", command)
+                if arch in ("i386", "x86_64"):
+                    self.assertIn("file=/k.bin,format=raw,if=ide,snapshot=on", command)
+
+    def test_workflow_selects_the_tablet_on_boards_with_a_mouse(self):
+        from unittest.mock import Mock
+        import test_desktop_workflow as workflow
+        guest = SimpleNamespace(qmp=Mock())
+        tablet, mouse = {"name": "QEMU Virtio Tablet", "index": 3}, {"name": "board mouse", "index": 0}
+        guest.qmp.command.side_effect = [[tablet, mouse], {}, [mouse, tablet]]
+        workflow.Guest.use_tablet(guest)
+        guest.qmp.command.assert_any_call("human-monitor-command", **{"command-line": "mouse_set 3"})
+        guest.qmp.command.side_effect = [[mouse]]
+        with self.assertRaisesRegex(RuntimeError, "tablet"):
+            workflow.Guest.use_tablet(guest)
 
     def test_options(self):
         for arch in ARCHES:

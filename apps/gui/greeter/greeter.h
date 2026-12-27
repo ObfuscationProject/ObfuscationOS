@@ -43,6 +43,7 @@ enum gr_message
     GR_POWER_FAILED,
     GR_NAME_TAKEN,
     GR_BUSY, /* another check or a session is running */
+    GR_TOO_LONG,
     GR_MESSAGES
 };
 

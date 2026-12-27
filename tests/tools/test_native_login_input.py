@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 BACKEND = r'''
 #include <errno.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -31,6 +32,12 @@ void login_test_begin(const unsigned char *data, size_t size, int options)
     lflag = initial_lflag;
     memset(output, 0, sizeof(output));
     memset(events, 0, sizeof(events));
+}
+int login_test_poll(struct pollfd *fds, nfds_t count, int timeout)
+{
+ if (!fds || count != 1 || timeout <= 0) return -1;
+ events[event_size++] = 'P';
+ return input_size != 0;
 }
 int login_test_flush(int descriptor, int queue)
 {
@@ -97,7 +104,7 @@ class NativeLoginInputTests(unittest.TestCase):
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-U_FORTIFY_SOURCE', '-D_FORTIFY_SOURCE=0',
                         '-fPIC', '-shared', '-fsanitize=undefined', '-fno-sanitize-recover=all',
-                        '-Dread=login_test_read', '-Dwrite=login_test_write',
+                        '-Dpoll=login_test_poll', '-Dread=login_test_read', '-Dwrite=login_test_write',
                         '-Dtcflush=login_test_flush', '-Dtcgetattr=login_test_getattr',
                         '-Dtcsetattr=login_test_setattr', '-I', str(temporary),
                         str(ROOT / 'apps/login/input.c'), str(ROOT / 'apps/login/password.c'),
@@ -115,6 +122,21 @@ class NativeLoginInputTests(unittest.TestCase):
     @classmethod
     def tearDownClass(cls):
         cls.directory.cleanup()
+
+    def test_enrollment_idle_recheck(self):
+        for secret in (0, 1):
+            for state, expected in ((1, 2), (-1, -1)):
+                self.lib.login_test_begin(b'', 0, 0)
+                checks = iter((0, state))
+                enrolled = ctypes.CFUNCTYPE(ctypes.c_int)(lambda: next(checks))
+                output = ctypes.create_string_buffer(b'X' * 128, 128)
+                length = ctypes.c_size_t(99)
+                status = self.lib.ok_login_read_enrollment(17, b'Prompt: ', output, 128, ctypes.byref(length),
+                                                           secret, enrolled)
+                self.assertEqual((status, length.value, output.raw), (expected, 0, bytes(128)))
+                self.assertEqual(self.lib.login_test_events().count(b'P'), 2)
+                self.assertNotIn(b'R', self.lib.login_test_events())
+                self.assertTrue(self.lib.login_test_restored())
 
     def line(self, data, capacity=129, mode=0, secret=True):
         self.lib.login_test_begin(data, len(data), mode)

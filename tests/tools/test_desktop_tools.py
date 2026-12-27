@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -167,11 +168,57 @@ class AdmissionTests(unittest.TestCase):
             data = b"\x7fELF\x01\x01\x01\x03" + b"\0" * 8
             (stage / program).write_bytes(data)
             files[f"stage/bin/{program}"] = hashlib.sha256(data).hexdigest()
-        manifest = {"schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
+        manifest = {**build_desktop.build_inputs(), "schema_version": 1, "name": "desktop-apps", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_desktop.PROGRAMS), "files": files, **changes}
         (directory / "manifest.json").write_text(json.dumps(manifest))
         return directory, hashlib.sha256((directory / "manifest.json").read_bytes()).hexdigest()
+
+    def test_input_inventory_is_exact(self):
+        for edit in ("missing", "extra", "stale"):
+            sources = build_desktop.build_inputs()["sources"]
+            name = next(k for k in sources if k.startswith("ports/wayland/patches/"))
+            if edit == "missing":
+                del sources[name]
+            else:
+                sources[name if edit == "stale" else "apps/gui/samples/backup"] = "0" * 64
+            with self.subTest(edit=edit), tempfile.TemporaryDirectory() as directory:
+                build, digest = self.build(Path(directory), sources=sources)
+                with self.assertRaisesRegex(ValueError, "stale"):
+                    build_desktop.admit(build, digest, "x86_64")
+
+    def test_untracked_samples_and_launchers_are_not_copied(self):
+        for directory in ("SAMPLES", "ENTRIES"):
+            with tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                (root / ".git").touch()
+                samples, entries = root / "samples", root / "entries"
+                samples.mkdir()
+                entries.mkdir()
+                (samples / "tracked").touch()
+                (entries / "tracked").touch()
+                extra = samples if directory == "SAMPLES" else entries
+                (extra / "backup").touch()
+                (root / "share/licenses").mkdir(parents=True)
+                (root / "docs").mkdir()
+                for name in ("LICENSE.TXT", "docs/FTL.TXT", "COPYING"):
+                    (root / name).touch()
+                with patch.object(ports, "ROOT", root), patch.object(build_desktop, "SAMPLES", samples), \
+                        patch.object(build_desktop, "ENTRIES", entries), \
+                        patch.object(ports.subprocess, "check_output", side_effect=lambda cmd: (cmd[-1] + "/tracked\0").encode()), \
+                        self.assertRaisesRegex(ValueError, "untracked"):
+                    build_desktop.stage_share(root, root, {"freetype": root, "harfbuzz": root}, root)
+                self.assertFalse(list((root / "stage").rglob("backup")))
+
+    def test_reject_old_font_recipe(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            inputs = build_desktop.font_inputs()
+            inputs["tools/desktop/fontsubset.c"] = "0" * 64
+            (root / "manifest.json").write_text(json.dumps({
+                "name": "desktop-fonts", "schema_version": 1, "sources": inputs}))
+            with self.assertRaisesRegex(ValueError, "stale"):
+                build_desktop.admit_fonts(root, None)
 
     def test_admit(self):
         with tempfile.TemporaryDirectory() as directory:

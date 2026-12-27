@@ -38,8 +38,8 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import okpkg  # noqa: E402
+import ports  # noqa: E402
 
-LIBRARY = sorted((ROOT / "lib/okpkg/src").glob("*.c")) + [ROOT / "lib/netproto/src/sha256.c"]
 HEADERS = [ROOT / "lib/okpkg/include/okpkg/okpkg.h", ROOT / "lib/netproto/include/netproto/netproto.h"]
 PKG = ROOT / "apps/pkg/pkg.c"
 GREET = ROOT / "apps/pkg/greet.c"
@@ -98,8 +98,16 @@ def repositories(stage: Path, packages: dict[str, Path], arch: str, secret: byte
     srv.chmod(0o755)
 
 
+def library_sources() -> list[Path]:
+    return ports.tree_files(ROOT / "lib/okpkg/src", "*.c") + [ROOT / "lib/netproto/src/sha256.c"]
+
+
+def build_inputs(library=None) -> dict:
+    files = [Path(__file__).resolve(), *(library or library_sources()), *HEADERS, PKG, GREET]
+    return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
+
+
 def build(args) -> dict:
-    import ports
     from build_musl_probe import admit_musl_build
     from mips64_softfp import admit as admit_softfp
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
@@ -144,13 +152,12 @@ def build(args) -> dict:
         key_source = "generated"
     public = okpkg.public_key(secret)
     commands: list[list[str]] = []
+    library = library_sources()
     manifest = {"schema_version": SCHEMA, "name": "packages", "architecture": args.arch, "mode": args.mode,
                 "programs": ["pkg"], "musl_manifest_sha256": digest(musl / "manifest.json"),
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
-                "sources": {str(p.relative_to(ROOT)): digest(p) for p in [*LIBRARY, *HEADERS, PKG, GREET]},
-                "driver_sha256": digest(ROOT / "tools/musl_cc.py"), "linker_script_sha256": digest(ports.LINKER_SCRIPT),
-                "okpkg_sha256": digest(ROOT / "tools/okpkg.py"),
+                **build_inputs(library),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
                 "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": key_source},
                 "repositories": list(REPOSITORIES), "packages": {}, "commands": commands,
@@ -164,7 +171,7 @@ def build(args) -> dict:
                 subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)
 
             objects = []
-            for source in LIBRARY:
+            for source in library:
                 obj = out / "objects" / (source.relative_to(ROOT).as_posix().replace("/", "_")[:-2] + ".o")
                 run([*driver, *CFLAGS, *debug, "-c", str(source), "-o", str(obj)])
                 objects.append(str(obj))
@@ -223,8 +230,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if manifest.get("status") != "built-not-executed" or manifest.get("personality", {}).get("elf_osabi") != 3:
         raise ValueError("packages build is not a completed Linux-personality build")
     files = manifest.get("files", {})
-    from ports import check_inventory
-    check_inventory(build_dir, files)
+    ports.check_inventory(build_dir, files)
     if "stage/bin/pkg" not in files:
         raise ValueError("packages stage differs from its manifest inventory")
     for name, expected in files.items():
@@ -238,6 +244,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     data = (build_dir / "stage/bin/pkg").read_bytes()[:9]
     if data[:4] != b"\x7fELF" or data[7] != 3:
         raise ValueError("pkg is not marked Linux")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

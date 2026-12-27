@@ -1,6 +1,11 @@
 #!/bin/sh
 # Start ObfuscationOS @VERSION@ for @ARCH@. Extra arguments go to QEMU.
-CDPATH= cd -P "$(dirname "$0")" || exit 1
+case $0 in
+    /*) directory=${0%/*}; directory=${directory:-/} ;;
+    */*) directory=./${0%/*} ;;
+    *) directory=. ;;
+esac
+CDPATH= cd -P "$directory" || exit 1
 QEMU=${QEMU:-@QEMU@}
 fail() {
     printf '%s\n' "$1" >&2

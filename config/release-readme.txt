@@ -23,8 +23,13 @@ Start
    full path without flags. For example, on Linux or macOS run
      QEMU="/path/to/@QEMU@" sh ./start.sh
 3. A window opens. The first start asks for a name and a password, twice. The
-   button at the lower left of that screen switches to Chinese. Account
-   creation can take several minutes under emulation.
+   name takes 1 to 31 characters. Start with a-z or _ and continue with
+   a-z, 0-9, _ or -. The desktop uses a US keyboard layout. Passwords use
+   1 to 128 ASCII characters without pinyin input. Check punctuation if
+   your keyboard has another layout. Ctrl+U clears the password field.
+   The lower-left button switches to Chinese. Account creation can take
+   several minutes under emulation. After creation the serial console
+   switches to Login automatically.
 
 The machine needs @RAM@ of memory. The terminal that ran the script is its
 serial console, with a login of its own. disk.img is the machine's disk: what

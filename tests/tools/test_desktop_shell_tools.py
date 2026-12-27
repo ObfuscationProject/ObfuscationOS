@@ -30,6 +30,12 @@ class EntryTests(unittest.TestCase):
             fields = dict(line.split("=", 1) for line in path.read_text().splitlines() if line and line[0] != "#")
             yield path, fields
 
+    def test_first_account_hints(self):
+        greeter = (ROOT / "apps/gui/greeter/greeter.c").read_text()
+        for hint in ("US keyboard", "ASCII passwords, 1–128 bytes", "1–31 characters", "Start with a-z or _",
+                     "then a-z, 0-9, _ or -", "Over 128 bytes", "Ctrl+U"):
+            self.assertIn(hint, greeter)
+
     def test_format(self):
         registry = {line.split("\t")[0] for line in
                     (ROOT / "apps/gui/names/names.tsv").read_text().splitlines() if line and line[0] != "#"}

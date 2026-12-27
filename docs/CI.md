@@ -70,7 +70,8 @@ soft-float `nof` libgcc, and `tools/ports.py` refuses it for ports
 okcrt lane only.
 
 Two jobs cover the Wayland compositor and the desktop applications
-([COMPOSITOR](COMPOSITOR.md), [DESKTOP_APPS](DESKTOP_APPS.md)). Both fetch the
+([COMPOSITOR](COMPOSITOR.md), [DESKTOP_APPS](DESKTOP_APPS.md)). The host job
+also compares the release notice blocks with the pinned archives. Both fetch the
 port archives with `tools/ports.py fetch` into one cache keyed by the port
 descriptors; cached bytes are checked against their SHA-256 pins on every use.
 `desktop-host` (scope=model, no guest) builds the scanner and the font subsets

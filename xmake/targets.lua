@@ -780,6 +780,9 @@ if product then
         set_policy("build.fence", true)
         add_deps("apps", "distro_image")
         on_buildcmd(function (target, batchcmds)
+            assert(get_config("journal_root") == "durable", "rootfs-product requires --journal_root=durable")
+            assert(not get_config("net_probe"), "rootfs-product requires --net_probe=n")
+            assert(not get_config("virtio_polling"), "rootfs-product requires interrupt-driven virtio")
             assert(get_config("net_services_build"), "rootfs-product requires the network programs")
             stage_rootfs(batchcmds, "release", "rootfs-product", false, true)
             local args = {"product", "--build", build, "--arch", arch, "--mode", mode, "--sdk", sdk}

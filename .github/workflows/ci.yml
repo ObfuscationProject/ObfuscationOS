@@ -247,6 +247,8 @@ jobs:
               freetype harfbuzz noto-sans noto-sans-mono-cjk unihan jieba; do
             python3 -B tools/ports.py fetch --name $name --dir "$HOME/desktop-archives"
           done
+      - name: Compare file notices with the pinned archives
+        run: RELEASE_ARCHIVES="$HOME/desktop-archives" python3 -B tests/tools/test_release_notices.py
       - name: Build the scanner and the font subsets
         run: |
           python3 -B tools/build_compositor.py scanner --archives "$HOME/desktop-archives" --out "$PWD/build/desktop/scanner"

@@ -378,8 +378,8 @@ xmake desktop-host-test --archives=ARCHIVES --fonts=FONTS --scanner=SCANNER --ou
 ```
 
 `--desktop_build` stages `/bin/compositor`, `/bin/wlterm` and `/bin/wledit`
-(symbols and debug sections removed with `objcopy --strip-all`; the admitted
-builds keep them) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
+(staging hashes private copies before `objcopy --strip-all` removes symbols
+and debug sections) and `/usr/share/{fonts/okgui,licenses,desktop-apps}`
 into the full maintenance tree, so `rootfs-ext4` (the journalled root) carries
 them; default images are unchanged. Model tests (scope=model): the unit tests
 and the hosted sessions of `tests/desktop/run_host_tests.py`, also under ASan

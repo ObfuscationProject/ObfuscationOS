@@ -176,6 +176,11 @@ def inspect_library(root, pin):
     return sorted(members)
 
 
+def recipe_files():
+    return {name: digest(ROOT / 'tools' / name)
+            for name in ('mips64_softfp.py', 'musl_source.py', 'kernel_sdk.py', 'plan_ledger.py')}
+
+
 def build(args):
     pin = json.loads(PIN.read_text())
     output = args.out.resolve()
@@ -200,13 +205,12 @@ def build(args):
         record['tool_sha256'][str(cc1)] = digest(cc1)
         record['compiler_sha256'] = digest(compiler)
         record['compiler_version'] = subprocess.check_output([str(compiler), '-dumpfullversion'], env=env, text=True).strip()
-        record['recipe_files'] = {}
-        for name in ('mips64_softfp.py', 'musl_source.py', 'kernel_sdk.py', 'plan_ledger.py'):
+        record['recipe_files'] = recipe_files()
+        for name in record['recipe_files']:
             original = ROOT / 'tools' / name
             target = output / 'recipe' / name
             target.parent.mkdir(exist_ok=True)
             shutil.copyfile(original, target)
-            record['recipe_files'][name] = digest(target)
         archive = output / ('gcc-' + pin['version'] + '.tar.xz')
         shutil.copyfile(args.archive, archive)
         source = output / 'source'
@@ -277,7 +281,7 @@ def admit(build_dir, manifest_sha256, arch, mode, compiler):
             or record.get('executed') is not False or record.get('source_pin_sha256') != digest(PIN)
             or record.get('source_archive_sha256') != pin['archive_sha256']
             or record.get('source_version') != pin['version'] or record.get('library') != LIBRARY
-            or record.get('compiler_sha256') != digest(compiler)
+            or record.get('recipe_files') != recipe_files() or record.get('compiler_sha256') != digest(compiler)
             or record.get('abi_macros') != ABI_MACROS or record.get('symbols') != expected_symbols(pin)
             or record.get('undefined_symbols') != []):
         raise ValueError('soft-fp build source/profile/mode/compiler contract mismatch')

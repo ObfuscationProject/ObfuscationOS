@@ -144,8 +144,9 @@ unknown name costs the same derivation as a known one. A console login that
 was interrupted between staging and publishing is completed here in the same
 order, after its owner authenticated. `ENROLL` derives first and then, under
 the lock, requires that no administrator exists. A console enrollment that
-was waiting at the same time looks again after each answer, says that the
-account exists and goes back to the login prompt. Secrets are cleared in the parent once the child has them and
+is waiting at the same time checks after each answer and once a second while
+idle. It reports the new account and returns to the login prompt without
+waiting for Enter. Secrets are cleared in the parent once the child has them and
 in the child after use; no record or error contains one.
 
 ### Lifecycle

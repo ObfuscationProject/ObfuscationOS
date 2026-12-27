@@ -82,8 +82,9 @@ static void test_client(void)
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann", 0, "", 0, line, sizeof(line)));
     CHECK(!sc_encode(SC_AUTHENTICATE, "ann secret=00", 0, "a", 1, line, sizeof(line)));
     CHECK(
-        sc_name_valid("_a-9") && !sc_name_valid("") && !sc_name_valid("9a") && !sc_name_valid("Ann")
-        && !sc_name_valid("a b") && !sc_name_valid("abcdefghijabcdefghijabcdefghijab")
+        sc_name_valid("_a-9") && sc_name_valid("_abcdefghijabcdefghijabcdefghij") && !sc_name_valid("")
+        && !sc_name_valid("9a") && !sc_name_valid("Ann") && !sc_name_valid("a b")
+        && !sc_name_valid("abcdefghijabcdefghijabcdefghijab")
     );
 
     struct sc_reply reply = parsed("OKSESS1 STATE accounts=unconfigured greeter=1 active=0");
@@ -121,9 +122,11 @@ static void test_secret(void)
     {
         gui_secret_key(&secret, &a);
     }
-    CHECK(secret.length == GUI_SECRET_MAX);
+    CHECK(secret.length == GUI_SECRET_MAX && secret.overflow == 73);
+    CHECK(!gui_secret_equal(&secret, &secret));
+    CHECK(gui_secret_key(&secret, &back) && secret.overflow == 72 && secret.length == GUI_SECRET_MAX);
     gui_key ctrl_u = press(K_U, GUI_MOD_CTRL);
-    CHECK(gui_secret_key(&secret, &ctrl_u) && secret.length == 0);
+    CHECK(gui_secret_key(&secret, &ctrl_u) && secret.length == 0 && !secret.overflow);
     int left = 0;
     for (size_t index = 0; index < sizeof(secret.bytes); ++index)
     {
@@ -298,6 +301,27 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.message == GR_BAD_NAME && !gr_take(&app, &call) && gui_focused(&app.ui) == app.name_entry);
     type(&app, "ann");
     tap(&app, K_ENTER);
+    for (int field = 0; field < 2; ++field)
+    {
+        for (unsigned i = 0; i < GUI_SECRET_MAX; ++i)
+        {
+            type(&app, "a");
+        }
+        type(&app, field ? "b" : "a");
+        CHECK(app.message == GR_TOO_LONG);
+        tap(&app, K_ENTER);
+    }
+    CHECK(app.message == GR_TOO_LONG && !gr_take(&app, &call));
+    CHECK(gui_focused(&app.ui) == app.secret_field);
+    tap(&app, K_BACKSPACE);
+    CHECK(app.message == GR_TOO_LONG && !app.secret.overflow);
+    tap(&app, K_ENTER);
+    tap(&app, K_ENTER);
+    CHECK(gui_focused(&app.ui) == app.again_field && !gr_take(&app, &call));
+    tap(&app, K_BACKSPACE);
+    CHECK(app.message == GR_NOTHING && gui_secret_equal(&app.secret, &app.again));
+    tap(&app, K_ESC);
+    gui_focus(&app.ui, app.secret_field);
     type(&app, "secret");
     tap(&app, K_ENTER);
     type(&app, "secres");
@@ -360,6 +384,13 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(app.mode == GR_LOGIN && app.user_count == 2 && app.user_list && gui_focused(&app.ui) == app.secret_field);
     tap(&app, K_ENTER);
     CHECK(app.message == GR_EMPTY && !gr_take(&app, &call));
+    for (unsigned i = 0; i <= GUI_SECRET_MAX; ++i)
+    {
+        type(&app, "a");
+    }
+    tap(&app, K_ENTER);
+    CHECK(app.message == GR_TOO_LONG && !gr_take(&app, &call));
+    tap(&app, K_ESC);
     type(&app, "wrong");
     gui_focus(&app.ui, app.user_list);
     tap(&app, K_DOWN);

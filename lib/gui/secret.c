@@ -19,12 +19,12 @@ void gui_wipe(void* data, size_t length)
 void gui_secret_clear(gui_secret* secret)
 {
     gui_wipe(secret->bytes, sizeof(secret->bytes));
-    secret->length = 0;
+    secret->length = secret->overflow = 0;
 }
 
 int gui_secret_equal(const gui_secret* a, const gui_secret* b)
 {
-    unsigned char difference = a->length != b->length;
+    unsigned char difference = a->overflow || b->overflow || a->length != b->length;
     for (size_t index = 0; index < sizeof(a->bytes); ++index)
     {
         difference |= (unsigned char)a->bytes[index] ^ (unsigned char)b->bytes[index];
@@ -46,15 +46,26 @@ int gui_secret_key(gui_secret* secret, const gui_key* key)
     if (key->sym == GUI_KEY_CHAR && !(key->mods & GUI_MOD_ALT))
     {
         /* The built-in layout yields one ASCII byte per key. */
-        if (key->utf8[0] && !key->utf8[1] && secret->length < GUI_SECRET_MAX)
+        if (key->utf8[0] && !key->utf8[1])
         {
-            secret->bytes[secret->length++] = key->utf8[0];
+            if (secret->length < GUI_SECRET_MAX)
+            {
+                secret->bytes[secret->length++] = key->utf8[0];
+            }
+            else if (secret->overflow < SIZE_MAX)
+            {
+                ++secret->overflow;
+            }
         }
         return 1;
     }
     if (key->sym == GUI_KEY_BACKSPACE)
     {
-        if (secret->length)
+        if (secret->overflow)
+        {
+            --secret->overflow;
+        }
+        else if (secret->length)
         {
             secret->bytes[--secret->length] = 0;
         }

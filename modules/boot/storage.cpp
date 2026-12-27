@@ -711,17 +711,31 @@ extern "C" ok::Status ok_boot_filesystem(ok::fs::VirtualFileSystem& vfs)
 {
     auto status = mount_boot_root(vfs);
 #ifdef OS_PRODUCT_ROOT
-    if (status)
+    const bool mounted = status.ok();
+    if (mounted)
     {
         auto init = vfs.try_stat_absolute("/init", {.uid = 0, .gid = 0}, ok::fs::FinalComponent::no_follow);
-        if (!init.result || init.result.value().type != ok::fs::NodeType::regular || !(init.result.value().mode & 0111))
+        if (!init.result)
         {
-            status = ok::Status::fault("missing executable /init");
+            status = init.result.status();
+        }
+        else if (init.result.value().type != ok::fs::NodeType::regular || !(init.result.value().mode & 0111))
+        {
+            status = ok::Status::fault("expected a regular executable file");
         }
     }
     if (!status)
     {
-        report("Boot stopped: no usable ext4 root. Attach a writable ObfuscationOS disk.img and restart.\n");
+        report(mounted ? "Boot stopped: cannot use /init (status " : "Boot stopped: no usable ext4 root (status ");
+        report_unsigned(static_cast<ok::u32>(status.code()));
+        report("): ");
+        for (char character : status.message())
+        {
+            ok_platform_console_write_char(character);
+        }
+        report("\nAttach a writable ObfuscationOS disk.img and restart.\n");
+        // The kernel tolerates unsupported userland, but the product requires its disk.
+        return ok::Status::fault(status.message());
     }
 #endif
     return status;

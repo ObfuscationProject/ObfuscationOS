@@ -321,11 +321,26 @@ class AdmissionTests(unittest.TestCase):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(f"// {relative}\n")
             files[f"stage/share/X11/xkb/{relative}"] = hashlib.sha256(path.read_bytes()).hexdigest()
-        manifest = {"schema_version": 1, "name": "compositor", "architecture": "x86_64", "mode": "debug",
+        manifest = {**build_compositor.build_inputs(), "schema_version": 1, "name": "compositor", "architecture": "x86_64", "mode": "debug",
                     "status": "built-not-executed", "personality": {"elf_osabi": 3},
                     "programs": list(build_compositor.PROGRAMS), "files": files}
         (root / "manifest.json").write_text(json.dumps(manifest))
         return root
+
+    def test_scanner_rejects_a_changed_wayland_patch(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "bin").mkdir()
+            scanner = root / "bin/wayland-scanner"
+            scanner.touch()
+            sources = build_compositor.scanner_inputs()
+            patch = next(name for name in sources if name.startswith("ports/wayland/patches/"))
+            del sources[patch]
+            (root / "manifest.json").write_text(json.dumps({
+                "name": "wayland-scanner", "archive_sha256": ports.load()["wayland"]["sha256"],
+                "files": {"bin/wayland-scanner": ports.digest(scanner)}, "sources": sources}))
+            with self.assertRaisesRegex(ValueError, "stale"):
+                build_compositor.admit_scanner(root)
 
     def test_a_complete_build_is_admitted(self):
         root = self.build_tree()
@@ -365,6 +380,32 @@ class AdmissionTests(unittest.TestCase):
         share.symlink_to(root / "aside")
         with self.assertRaisesRegex(ValueError, "symlink"):
             build_compositor.admit(root, None, "x86_64")
+
+    def test_strip_only_sees_a_verified_private_copy(self):
+        build = self.build_tree()
+        original = build / "stage/bin/compositor"
+        manifest = build_compositor.admit(build, None, "x86_64")
+        out = build / "out"
+        (out / "bin").mkdir(parents=True)
+        objcopy = out / "objcopy"
+        objcopy.write_text(f'#!/bin/sh\necho replacement >"{original}"\ncp "$2" "$3"\n')
+        objcopy.chmod(0o755)
+        args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy=objcopy)
+        builds = {"compositor": manifest, "desktop": None}
+        stage_rootfs.stage_desktop(out, args, builds)
+        self.assertEqual(build_compositor.digest(out / "bin/compositor"), manifest["files"]["stage/bin/compositor"])
+        with self.assertRaisesRegex(SystemExit, "changed during staging"):
+            stage_rootfs.stage_desktop(out, args, builds)
+
+    def test_changed_wayland_patch_is_refused(self):
+        build = self.build_tree()
+        path = build / "manifest.json"
+        manifest = json.loads(path.read_bytes())
+        patch = next(key for key in manifest["sources"] if key.startswith("ports/wayland/patches/"))
+        manifest["sources"][patch] = "0" * 64
+        path.write_text(json.dumps(manifest))
+        with self.assertRaisesRegex(ValueError, "stale"):
+            build_compositor.admit(build, None, "x86_64")
 
     def test_the_full_root_carries_the_keymap_sources(self):
         # The compositor refuses to start without /usr/share/X11/xkb.

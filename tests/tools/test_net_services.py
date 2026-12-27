@@ -391,7 +391,7 @@ class BuildAdmission(unittest.TestCase):
             target = root / "stage/bin" / program
             target.write_bytes(b"\x7fELF\x02\x01\x01\x03\x00" + program.encode())
             files[f"stage/bin/{program}"] = hashlib.sha256(target.read_bytes()).hexdigest()
-        manifest = {"schema_version": 1, "name": "net-services", "architecture": arch, "mode": "debug",
+        manifest = {**build_net_services.build_inputs(), "schema_version": 1, "name": "net-services", "architecture": arch, "mode": "debug",
                     "programs": list(build_net_services.PROGRAMS), "status": "built-not-executed",
                     "personality": {"elf_osabi": 3}, "files": files}
         (root / "manifest.json").write_text(json.dumps(manifest))

@@ -6,6 +6,7 @@ import re
 import shutil
 import struct
 import subprocess
+import tempfile
 from pathlib import Path
 from service_manifest_config import snapshot as service_config_snapshot
 from console_login_disk import CHECKPOINT0, SERVICES as CONSOLE_SERVICES, hosts_snapshot
@@ -159,12 +160,18 @@ def copy_tree(source: Path, destination: Path) -> None:
             target.chmod(0o755 if path.stat().st_mode & 0o111 else 0o644)
 
 
+def copy_admitted(build: Path, manifest: dict, relative: str, target: Path, mode: int) -> None:
+    shutil.copyfile(build / relative, target)
+    if hashlib.sha256(target.read_bytes()).hexdigest() != manifest["files"][relative]:
+        raise SystemExit(f"file changed during staging: {relative}")
+    target.chmod(mode)
+
+
 def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, project: Path) -> None:
     """Install the admitted musl multicall program as the default /bin contents."""
     name = manifest["name"]
     program = out / "bin" / name
-    shutil.copyfile(build / "stage/bin" / name, program)
-    program.chmod(0o755)
+    copy_admitted(build, manifest, f"stage/bin/{name}", program, 0o755)
     for applet in manifest["applets"]:
         (out / "bin" / applet).symlink_to(name)
     for relative, text in (("etc/passwd", PASSWD), ("etc/group", GROUP)):
@@ -173,7 +180,8 @@ def stage_userland(out: Path, build: Path, manifest: dict, *, tests: bool, proje
     licenses = out / "usr/share/licenses" / name
     licenses.mkdir()
     licenses.chmod(0o755)
-    copy_tree(build / "stage/share/licenses" / name, licenses)
+    for entry in ("LICENSE", "NOTICES"):
+        copy_admitted(build, manifest, f"stage/share/licenses/{name}/{entry}", licenses / entry, 0o644)
     if not tests:
         return
     # The upstream suite runs from <bindir>/testsuite with <bindir>/busybox and
@@ -193,23 +201,27 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
     """/bin/compositor and the desktop programs without symbols or debug
     sections (the admitted builds keep them; HarfBuzz's symbol table alone is
     37 MB on mips64), and their data under /usr/share (docs/DESKTOP_APPS.md)."""
-    programs = [(args.compositor_build.resolve() / "stage/bin/compositor", "compositor")]
-    if builds["desktop"]:
-        build = args.desktop_build.resolve()
-        programs += [(build / "stage/bin" / name, name) for name in builds["desktop"]["programs"]]
-    for source, name in programs:
-        target = out / "bin" / name
-        subprocess.run([str(args.objcopy), "--strip-all", str(source), str(target)], check=True)
-        if target.read_bytes()[7] != 3:
-            raise SystemExit(f"{name}: stripping lost the Linux personality mark")
-        target.chmod(0o755)
+    # objcopy must read the very bytes we verified, even during a concurrent rebuild.
+    with tempfile.TemporaryDirectory() as directory:
+        for component in ("compositor", "desktop"):
+            manifest = builds[component]
+            if not manifest:
+                continue
+            build = getattr(args, component + "_build").resolve()
+            for name in (["compositor"] if component == "compositor" else manifest["programs"]):
+                source, target = Path(directory) / name, out / "bin" / name
+                copy_admitted(build, manifest, f"stage/bin/{name}", source, 0o600)
+                subprocess.run([str(args.objcopy), "--strip-all", str(source), str(target)], check=True)
+                if target.read_bytes()[7] != 3:
+                    raise SystemExit(f"{name}: stripping lost the Linux personality mark")
+                target.chmod(0o755)
     # The compositor's keymap sources (/usr/share/X11/xkb, its default
     # --xkb-root), and the desktop's fonts, licences and samples.
     for name in ("compositor", "desktop"):
         if not builds[name]:
             continue
         build = getattr(args, name + "_build").resolve()
-        for relative, digest in sorted(builds[name]["files"].items()):
+        for relative in sorted(builds[name]["files"]):
             if not relative.startswith("stage/share/"):
                 continue
             target = out / "usr" / Path(relative).relative_to("stage")
@@ -220,10 +232,7 @@ def stage_desktop(out: Path, args, builds: dict) -> None:
             source = build / relative
             if source.is_symlink() or target.exists():
                 raise SystemExit(f"invalid or duplicate desktop file: {relative}")
-            shutil.copyfile(source, target)
-            if hashlib.sha256(target.read_bytes()).hexdigest() != digest:
-                raise SystemExit(f"desktop file changed during staging: {relative}")
-            target.chmod(0o644)
+            copy_admitted(build, builds[name], relative, target, 0o644)
 
 
 def stage_desktop_session(out: Path, project: Path, stand_in: Path | None) -> None:
@@ -265,14 +274,12 @@ def stage_packages(out: Path, build: Path, manifest: dict, *, fixtures: bool) ->
     """The package manager and its trusted key; the full profile also gets
     the gate repositories under /srv (docs/PACKAGES.md). Package state
     (/var/pkg, /usr/pkg) is created by pkg itself."""
-    shutil.copyfile(build / "stage/bin/pkg", out / "bin/pkg")
-    (out / "bin/pkg").chmod(0o755)
+    copy_admitted(build, manifest, "stage/bin/pkg", out / "bin/pkg", 0o755)
     for relative in ("etc/pkg", "etc/pkg/keys"):
         (out / relative).mkdir()
         (out / relative).chmod(0o755)
     key = f"etc/pkg/keys/{manifest['key']['id']}.pub"
-    shutil.copyfile(build / "stage" / key, out / key)
-    (out / key).chmod(0o644)
+    copy_admitted(build, manifest, f"stage/{key}", out / key, 0o644)
     if not fixtures:
         return
     (out / "srv").mkdir()
@@ -571,8 +578,7 @@ def main() -> int:
     if net_services:
         build = args.net_services_build.resolve()
         for program in net_services["programs"]:
-            shutil.copyfile(build / "stage/bin" / program, bin_dir / program)
-            (bin_dir / program).chmod(0o755)
+            copy_admitted(build, net_services, f"stage/bin/{program}", bin_dir / program, 0o755)
         config = "netd-product.conf" if args.profile == "release" else "netd.conf"
         shutil.copyfile(project / "config" / config, etc_dir / "netd.conf")
         (etc_dir / "netd.conf").chmod(0o644)

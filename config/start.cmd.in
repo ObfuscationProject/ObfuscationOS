@@ -5,10 +5,12 @@ set "ERRORLEVEL="
 set "rc=1"
 if not defined QEMU if exist "%ProgramFiles%\qemu\@QEMU@.exe" set "QEMU=%ProgramFiles%\qemu\@QEMU@.exe"
 if not defined QEMU set "QEMU=@QEMU@.exe"
-"%QEMU%" --version >nul 2>&1 || goto missing
+set "probe=%TEMP%\ObfuscationOS-%RANDOM%-%RANDOM%"
+mkdir "%probe%" || goto tempfailed
+"%QEMU%" --version >"%probe%\version" 2>&1 || goto missing
 set "major="
 set "minor="
-for /f "tokens=1-5 delims=. " %%A in ('^""%QEMU%" --version^"') do if "%%A %%B %%C"=="QEMU emulator version" (
+for /f "usebackq tokens=1-5 delims=. " %%A in ("%probe%\version") do if "%%A %%B %%C"=="QEMU emulator version" (
     set "major=%%D"
     set "minor=%%E"
 )
@@ -24,9 +26,11 @@ if "%~1"=="-snapshot" goto display
 type nul >>disk.img || goto writable
 :display
 set "display="
-for /f %%D in ('^""%QEMU%" -display help 2^>^&1^"') do for %%B in (gtk sdl cocoa) do if "%%D"=="%%B" set "display=%%B"
+"%QEMU%" -display help >"%probe%\display" 2>&1
+for /f "usebackq" %%D in ("%probe%\display") do for %%B in (gtk sdl cocoa) do if "%%D"=="%%B" set "display=%%B"
 if not defined display goto graphical
-for /f %%B in ('^""%QEMU%" -netdev help 2^>^&1^"') do if "%%B"=="user" goto online
+"%QEMU%" -netdev help >"%probe%\netdev" 2>&1
+for /f "usebackq" %%B in ("%probe%\netdev") do if "%%B"=="user" goto online
 echo This QEMU has no user networking. Starting offline. 1>&2
 "%QEMU%" -display %display% @OFFLINE@ %*
 set "rc=%errorlevel%"
@@ -50,5 +54,11 @@ goto done
 :graphical
 echo Install a graphical QEMU with GTK, SDL or Cocoa. See README.txt. 1>&2
 :done
+del /q "%probe%\*" >nul 2>&1
+rd "%probe%"
+goto leave
+:tempfailed
+echo Cannot create a temporary folder for the QEMU checks. 1>&2
+:leave
 popd
 exit /b %rc%

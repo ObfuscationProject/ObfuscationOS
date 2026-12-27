@@ -484,6 +484,7 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
     """A tools/build_packages.py output with a stand-in pkg (an ELF header
     marked Linux): enough for admit() and the recovery tree, never executed."""
     import json
+    import build_packages
     build = base / "packages"
     (build / "stage/bin").mkdir(parents=True)
     (build / "stage/etc/pkg/keys").mkdir(parents=True)
@@ -502,7 +503,7 @@ def fake_packages_build(base: Path, secret: bytes) -> tuple[Path, str]:
                                         "exports": spec["exports"]}
     files = {p.relative_to(build).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
              for p in (build / "stage").rglob("*") if p.is_file()}
-    manifest = {"schema_version": 1, "name": "packages", "architecture": ARCH, "mode": "debug",
+    manifest = {**build_packages.build_inputs(), "schema_version": 1, "name": "packages", "architecture": ARCH, "mode": "debug",
                 "status": "built-not-executed", "personality": {"elf_osabi": 3, "name": "linux"},
                 "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": "generated"},
                 "repositories": [], "packages": packages, "files": files}

@@ -33,7 +33,11 @@ that dies ends its session; `sessiond` sees to both.
 | `names.c` | settings of the system and of the user (below); `gui_text(en, zh)` picks a string by the locale |
 
 A password field (`GUI_SECRET`) draws dots, takes no input method, and offers
-nothing to the clipboard.
+nothing to the clipboard. The keyboard uses the US layout. A password takes
+1–128 ASCII bytes. Extra keystrokes count as overflow and prevent enrolment,
+login and unlocking. Backspace removes excess characters first. Ctrl+U
+clears the field. A first account name takes 1–31 characters, starting with
+`a-z` or `_`, followed by `a-z`, `0-9`, `_` or `-`.
 
 ## wlgreeter (apps/gui/greeter)
 

@@ -51,6 +51,7 @@ sys.path.insert(0, str(ROOT / "tools/desktop"))
 import build_compositor as wl  # noqa: E402
 import freetype_sources  # noqa: E402
 import pinyin_dict  # noqa: E402
+import ports  # noqa: E402
 
 SCHEMA = 1
 LIB_PORTS = ("freetype", "harfbuzz", "wayland", "wayland-protocols")
@@ -147,7 +148,6 @@ def codepoint_sets() -> dict[str, list[int]]:
 
 
 def descriptors() -> dict[str, dict]:
-    import ports
     found = ports.load()
     errors = ports.validate(found)
     if errors:
@@ -298,16 +298,27 @@ def cxx_include_dirs(toolchain: dict, frontend: dict | None, abi_flags: list[str
 def source_hashes() -> dict:
     files = [*GUI, *GUI_WAYLAND, *TERMINAL_CORE, TERMINAL_MAIN, *EDITOR_CORE, EDITOR_MAIN, *FILES_CORE, FILES_MAIN,
              *LOGS_CORE, LOGS_MAIN, SETTINGS_MAIN, *PREFS_CORE, PREFS_MAIN, *TASKS_CORE, TASKS_MAIN, *SESSION_CLIENT, *GREETER_CORE, GREETER_MAIN,
-             *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *sorted(ENTRIES.iterdir()), NAMES, *HEADERS, FONTSUBSET,
-             *sorted(CXX_SHIM.iterdir()), *[path for paths in RUNTIME.values() for path in paths],
+             *SHELL_CORE, *SHELL_MAIN, *IME_CORE, IME_MAIN, *PINYIN, *ports.tree_files(ENTRIES), NAMES, *HEADERS, FONTSUBSET,
+             *ports.tree_files(CXX_SHIM), *[path for paths in RUNTIME.values() for path in paths],
              Path(freetype_sources.__file__).resolve(),
-             *sorted(SAMPLES.iterdir()), *HOST_TESTS, REFERENCE, *SHELL_TESTS, *IME_TESTS, wl.OK_SHELL,
+             *ports.tree_files(SAMPLES), *HOST_TESTS, REFERENCE, *SHELL_TESTS, *IME_TESTS, wl.OK_SHELL,
              Path(__file__).resolve(), Path(wl.__file__).resolve(),
-             *[ROOT / "ports" / name / "port.json" for name in LIB_PORTS + FONT_PORTS + DICTIONARY_PORTS]]
-    return {str(path.relative_to(ROOT)): wl.digest(path) for path in files}
+             *[ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS + DICTIONARY_PORTS],
+             wl.PROTOCOL_PINS, wl.INPUT_METHOD, wl.VIRTUAL_KEYBOARD]
+    return ports.source_hashes(files, LIB_PORTS + FONT_PORTS + DICTIONARY_PORTS)
+
+
+def build_inputs() -> dict:
+    return ports.target_inputs(source_hashes())
 
 
 # ---- fonts ------------------------------------------------------------------
+
+def font_inputs() -> dict:
+    files = [FONTSUBSET, NAMES, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+             *(ROOT / "ports" / name / "LICENSE" for name in FONT_PORTS)]
+    return ports.source_hashes(files, ("harfbuzz", *FONT_PORTS))
+
 
 def command_fonts(args) -> int:
     out = wl.new_output(args.out)
@@ -354,9 +365,7 @@ def command_fonts(args) -> int:
                 "host_cc": args.cc, "host_cxx": args.cxx,
                 "host_cxx_version": subprocess.check_output([args.cxx, "--version"], text=True).splitlines()[0],
                 "commands": builder.commands, "fonts": results, "files": files,
-                "sources": {str(FONTSUBSET.relative_to(ROOT)): wl.digest(FONTSUBSET),
-                            str(NAMES.relative_to(ROOT)): wl.digest(NAMES),
-                            str(Path(__file__).resolve().relative_to(ROOT)): wl.digest(Path(__file__).resolve())}}
+                "sources": font_inputs()}
     (out / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     shutil.rmtree(out / "work")
     sizes = ", ".join(f"{name} {result['size']} bytes" for name, result in results.items())
@@ -372,12 +381,12 @@ def admit_fonts(directory: Path, manifest_sha256: str | None) -> dict:
     manifest = json.loads(path.read_text())
     if manifest.get("schema_version") != SCHEMA or manifest.get("name") != "desktop-fonts":
         raise ValueError("not a desktop font build")
+    ports.check_inputs(manifest, {"sources": font_inputs()})
     found = descriptors()
     for name in FONT_PORTS:
         if manifest["fonts"].get(name, {}).get("sha256") != found[name]["sha256"]:
             raise ValueError(f"font build is not from the ports/{name} pin")
-    from ports import check_inventory
-    check_inventory(directory, manifest["files"], "share")
+    ports.check_inventory(directory, manifest["files"], "share")
     for name, expected in manifest["files"].items():
         target = directory / name
         if not target.is_file() or target.is_symlink() or wl.digest(target) != expected:
@@ -408,10 +417,12 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
         shutil.copyfile(trees["freetype"] / name, licenses / "freetype" / Path(name).name)
     (licenses / "harfbuzz").mkdir()
     shutil.copyfile(trees["harfbuzz"] / "COPYING", licenses / "harfbuzz/COPYING")
-    shutil.copytree(SAMPLES, share / "desktop-apps")
+    for directory, destination in ((SAMPLES, "desktop-apps"), (ENTRIES, "applications")):
+        (share / destination).mkdir()
+        for source in ports.tree_files(directory):
+            shutil.copyfile(source, share / destination / source.name)
     (share / "okgui").mkdir()
     shutil.copyfile(NAMES, share / "okgui/names.tsv")
-    shutil.copytree(ENTRIES, share / "applications")
     data, summary = pinyin_dict.build(archives)
     (share / "okgui/pinyin.dat").write_bytes(data)
     found = descriptors()
@@ -426,7 +437,6 @@ def stage_share(out: Path, fonts_dir: Path, trees: dict, archives: Path) -> dict
 # ---- target build -------------------------------------------------------------
 
 def command_build(args) -> int:
-    import ports
     from build_musl_probe import admit_musl_build
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
     musl = args.musl_build.resolve()
@@ -462,9 +472,7 @@ def command_build(args) -> int:
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "scanner_sha256": wl.digest(scanner),
                 "fonts_manifest_sha256": wl.digest(args.fonts.resolve() / "manifest.json"),
-                "fonts": fonts["fonts"], "sources": source_hashes(),
-                "driver_sha256": wl.digest(ROOT / "tools/musl_cc.py"),
-                "linker_script_sha256": wl.digest(ports.LINKER_SCRIPT),
+                "fonts": fonts["fonts"], **build_inputs(),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "qualification": "cross-build-only", "status": "building", "executed": False,
                 "files": {}, "elf": {}, "libraries": {}}
@@ -513,9 +521,8 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("desktop-apps build is not a completed Linux-personality build")
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("desktop-apps build lacks a program")
-    from ports import check_inventory
     files = manifest.get("files", {})
-    check_inventory(build_dir, files)
+    ports.check_inventory(build_dir, files)
     for name, expected in files.items():
         target = build_dir / name
         if not name.startswith("stage/") or not target.is_file() or target.is_symlink() or \
@@ -528,6 +535,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         data = (build_dir / name).read_bytes()[:9]
         if data[:4] != b"\x7fELF" or data[7] != 3:
             raise ValueError(f"desktop-apps program is not marked Linux: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

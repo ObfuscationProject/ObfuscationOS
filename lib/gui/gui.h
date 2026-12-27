@@ -388,7 +388,7 @@ extern "C"
     typedef struct gui_secret
     {
         char bytes[GUI_SECRET_MAX];
-        size_t length;
+        size_t length, overflow;
     } gui_secret;
 
     void gui_wipe(void* data, size_t length); /* clear; never optimised away */

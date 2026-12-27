@@ -15,7 +15,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools"))
 from musl_source import PORTS, VERSION, extract_archive, inspect_archive, source_pin, inspect_elf, validate_build_path
-from musl_source import PPC_CLANG_SHA256, PPC_CLANG_TARGET, ppc_frontend, build_static, digest
+from musl_source import PPC_CLANG_SHA256, PPC_CLANG_TARGET, ppc_frontend, build_static, digest, musl_inputs
 from build_musl_probe import admit_musl_build
 
 
@@ -148,7 +148,7 @@ class MuslSourceTests(unittest.TestCase):
                 ppc_frontend('ppc', compiler)
 
     def build_manifest_fixture(self):
-        record = {'schema_version': 1, 'version': VERSION, 'architecture': 'ppc', 'mode': 'debug',
+        record = {'schema_version': 1, 'sources': musl_inputs(), 'version': VERSION, 'architecture': 'ppc', 'mode': 'debug',
                   'archive_sha256': source_pin()['archive_sha256'], 'status': 'built-not-executed',
                   'native_execution': False, 'files': {}}
         for relative in ('sysroot/usr/lib/crt1.o', 'sysroot/usr/lib/crti.o', 'sysroot/usr/lib/crtn.o',
@@ -164,7 +164,7 @@ class MuslSourceTests(unittest.TestCase):
     def test_probe_source_requires_successful_matching_version_mode(self):
         record = self.build_manifest_fixture()
         self.assertEqual(admit_musl_build(self.root, 'ppc')['mode'], 'debug')
-        for key, invalid in [('status', 'build-failed'), ('status', 'building'), ('version', '1.2.4'),
+        for key, invalid in [('sources', {}), ('status', 'build-failed'), ('status', 'building'), ('version', '1.2.4'),
                              ('version', None), ('mode', None), ('mode', 'checked'), ('schema_version', 2),
                              ('architecture', 'mips'), ('native_execution', True), ('archive_sha256', '0' * 64)]:
             changed = {**record, key: invalid}

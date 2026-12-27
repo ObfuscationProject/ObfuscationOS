@@ -25,15 +25,32 @@ python3 tools/build_release.py sdk-record --arch x86_64 --sdk "$SDK" \
 Keep the adjacent `$SDK.release.json` with the SDK. This binds the kernel
 commit to the validated manifest hash. Per-profile build snapshots can instead
 carry a trusted `.head` containing the full commit ID at the source root
-(OS snapshot or kernel snapshot containing `build/sdk/ARCH/release`). Produce
-these snapshots from the named commits, without local edits. The record relies
-on the exporter and builder for this association. It provides consistency
-checks, not a signed attestation.
+(OS snapshot or kernel snapshot containing `build/sdk/ARCH/release`). Use
+only a trusted producer that exports tracked files from that commit. For
+example, create two new directories from the respective Git histories with
+
+```sh
+python3 tools/build_release.py snapshot --out "$WORK/os"
+python3 tools/build_release.py snapshot --repo ../ObfuscationKernel --out "$WORK/kernel"
+```
+
+This exports HEAD with Git and writes `.head` last. It omits working edits,
+untracked files and `.git`. Build inside each export without editing its
+sources or adding files to source directories. Without Git, the revision
+check relies on that procedure. In a checkout, the recorded tree must be
+clean and source directories must also be free of untracked inputs,
+including ignored headers. Keep build products outside those directories.
 
 Follow [Running the desktop](RUNNING_THE_DESKTOP.md) with release mode
-throughout. Rebuild musl, BusyBox, compositor, desktop and network programs
-using the matching SDK, compiler ABI and pins. Use the real desktop session,
-without fixtures or startup acceptance. Supply `--kernel_sdk="$SDK"` during
+throughout. Rebuild musl, the MIPS64 supplement on mips64, BusyBox, the scanner, font subsets, compositor,
+desktop, network programs and any optional packages using the matching SDK,
+compiler ABI and pins. Each builder records its current inputs. Admission
+recomputes the complete inventory, including recipes, linker script, driver,
+configuration and patches. Staging verifies the copies and strips only private
+verified executables. Use the real desktop session without fixtures or
+startup acceptance. Keep `--journal_root=durable --net_probe=n --virtio_polling=n`.
+The mounted-metadata qualification writer requires 1 KiB blocks and cannot
+mount the product's 4 KiB filesystem. Supply `--kernel_sdk="$SDK"` during
 configuration. To pin the filesystem tools, configure both `e2fsprogs_build`
 and `e2fsprogs_manifest_sha256` as in [Storage](STORAGE.md). Put every
 upstream archive in `$A`, including `gcc-14.3.0.tar.xz` from the
@@ -48,7 +65,8 @@ B=build/x86_64/release
 
 This builds `distro_image` with a drivers-only OKAR and a 256 MiB journalled
 ext4 disk with the desktop, console login and no acceptance programs. Missing
-or unusable root disks stop boot with a recovery message. The development
+or unusable root disks stop boot with the failing status, reason and recovery
+instructions. A missing executable `/init` is fatal too. The development
 `boot-archive` target keeps its rescue shell.
 
 Keep `$B/product.json` with `$B/distro/kernel.bin` and
@@ -68,20 +86,37 @@ python3 tools/build_release.py package --arch x86_64 --record "$B/product.json" 
   --archives "$A" --qemu-version 10.2.0 --out release
 python3 tools/build_release.py sources --record "$B/product.json" \
   --archives "$A" --kernel-repo ../ObfuscationKernel --out release
-python3 tools/build_release.py sums --out release
+python3 tools/build_release.py sums --archives "$A" --kernel-repo ../ObfuscationKernel --out release
 (cd release && sha256sum -c SHA256SUMS)
 ```
 
-Both commands revalidate the SDK, revisions, pins and image hashes and reject
+The package and source commands revalidate the SDK, revisions, pins and image hashes and reject
 recorded build paths in either image. For relocated files use `--sdk`,
 `--kernel` and `--rootfs`. Optional `--os-commit` and `--kernel-commit`
-assert expected revisions. The source command needs both Git histories.
-The ZIP includes the GCC runtime exception, the selected FreeType License
-(FTL), and the notices for the Wayland and wlroots XML used to generate code.
+assert expected revisions. Run `sources` and `sums` from the OS Git checkout
+with both Git histories available. The ZIP records the qualified QEMU version
+in `BUILD.json`. It includes the GCC runtime exception, the selected FreeType
+License (FTL), Wayland and wlroots protocol notices and file-level notices.
+
+Each `ports/COMPONENT/NOTICES` groups identical blocks by upstream path and
+inclusive line range. On a pin, configuration or source list change, review
+the BusyBox target objects (including libbb and bundled compression code),
+musl sources across the ten profiles and the desktop libraries' compilation
+units and included files. Use the build logs and compiler dependency lists.
+Preserve the original bytes. Update the reviewed inventory in
+`tests/tools/test_release_notices.py` and run the archive comparison with
+
+```sh
+RELEASE_ARCHIVES="$A" python3 tests/tools/test_release_notices.py
+```
 
 Each archive is closed and checked before atomic publication. Use an empty
 output directory for a new build. Checksums require the source and all ten
-profiles by default. Repeat `--arch` on `sums` for a trial subset. Other files
+profiles by default. Before writing checksums, `sums` compares both inner
+archives with fresh Git exports and all upstream archives with the pins.
+It regenerates each ZIP's file list, modes, notices, launchers, README and
+source list, checks the public record and verifies both image hashes.
+Repeat `--arch` on `sums` for a trial subset. Other files
 in the output directory are excluded.
 
 ## Reproducibility
@@ -103,12 +138,15 @@ allocation can still affect the result.
   Match both hashes to `BUILD.json`. The workflow enables private diagnostic
   records only on its disposable copy. Keep logs and screenshots private.
 - Also try the actual launchers on Linux, macOS and Windows with fresh copies.
-  The workflow uses QMP, a test network, clock offsets and sometimes a mouse,
-  and defaults to 640×480. Check the shipped 1024×768 window, builtin entropy,
-  user networking and offline fallback, enrolment, persistence, shutdown,
+  The workflow defaults to the shipped 1024×768 tablet machine with builtin
+  entropy, reboot enabled and a temporary IDE kernel overlay on x86. It uses
+  QMP, a test network, a clock offset and no local display. Check the local
+  window, user networking and offline fallback, enrolment, persistence, shutdown,
   snapshot mode and default serial privacy. Check missing or old QEMU,
   headless builds, read-only images and a second launch against a busy disk.
-- Verify missing, unrecognised and invalid root disks stop without a shell.
-  Check the development rescue fixture separately.
+- Verify missing, unrecognised and invalid disks and a missing or
+  non-executable `/init` stop with a reason and no shell or ready markers.
+  Check the development rescue fixture separately. Try a Windows QEMU path
+  containing a literal `%OS%` and check that all probes use that executable.
 - Confirm both commits are available, CI is green, the README limits hold
   and the published downloads independently match the checksum list.

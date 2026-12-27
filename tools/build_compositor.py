@@ -50,6 +50,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 
 import freetype_sources  # noqa: E402
+import ports  # noqa: E402
 
 SCHEMA = 1
 PORT_NAMES = ("wayland", "wayland-protocols", "pixman", "libxkbcommon", "xkeyboard-config", "freetype")
@@ -124,7 +125,6 @@ def digest(path: Path) -> str:
 
 
 def port_descriptors() -> dict[str, dict]:
-    import ports
     descriptors = ports.load()
     errors = ports.validate(descriptors)
     if errors:
@@ -432,9 +432,16 @@ def new_output(out: Path) -> Path:
 def source_hashes() -> dict:
     files = [*COMPOSITOR, SEAT0_BACKEND, FAKE_BACKEND, CLIP_CLIENT, TEXT_CLIENT, *WLPROBE, *WLGROW, *WLSHELL, *APP_HEADERS,
              OK_SHELL, PROTOCOL_PINS, INPUT_METHOD, VIRTUAL_KEYBOARD,
-             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve(),
-             *[ROOT / "ports" / name / "port.json" for name in PORT_NAMES]]
-    return {str(path.relative_to(ROOT)): digest(path) for path in files}
+             Path(__file__).resolve(), Path(freetype_sources.__file__).resolve()]
+    return ports.source_hashes(files, PORT_NAMES)
+
+
+def build_inputs() -> dict:
+    return ports.target_inputs(source_hashes())
+
+
+def scanner_inputs() -> dict:
+    return ports.source_hashes([Path(__file__).resolve()], ("wayland",))
 
 
 def command_scanner(args) -> int:
@@ -462,7 +469,7 @@ def command_scanner(args) -> int:
     if port["version"] not in reported:
         raise ValueError(f"wayland-scanner reports {reported!r}, expected {port['version']}")
     manifest = {"schema_version": SCHEMA, "name": "wayland-scanner", "wayland": port["version"],
-                "archive_sha256": port["sha256"], "host_cc": args.cc,
+                "sources": scanner_inputs(), "archive_sha256": port["sha256"], "host_cc": args.cc,
                 "host_cc_version": subprocess.check_output([args.cc, "--version"], text=True).splitlines()[0],
                 "command": command, "reported": reported,
                 "files": {"bin/wayland-scanner": digest(out / "bin/wayland-scanner")}}
@@ -479,11 +486,11 @@ def admit_scanner(directory: Path) -> Path:
     if (manifest.get("name") != "wayland-scanner" or manifest.get("archive_sha256") != port["sha256"] or
             not scanner.is_file() or digest(scanner) != manifest["files"]["bin/wayland-scanner"]):
         raise ValueError("wayland-scanner build does not match the wayland pin")
+    ports.check_inputs(manifest, {"sources": scanner_inputs()})
     return scanner
 
 
 def command_build(args) -> int:
-    import ports
     from build_musl_probe import admit_musl_build
     from musl_source import inspect_elf, ppc_frontend, validate_build_path
     musl = args.musl_build.resolve()
@@ -524,10 +531,8 @@ def command_build(args) -> int:
                 "musl_build": str(musl), "toolchain": toolchain, "frontend": frontend,
                 "compiler_runtime_supplement": softfp, "kernel_sdk": str(sdk),
                 "kernel_sdk_manifest_sha256": digest(sdk / "manifest.json"),
-                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), "sources": source_hashes(),
+                "kernel_sdk_abi": sdk_manifest.get("abi_version"), "scanner_sha256": digest(scanner), **build_inputs(),
                 "bison": bison_version(),
-                "driver_sha256": digest(ROOT / "tools/musl_cc.py"),
-                "linker_script_sha256": digest(ports.LINKER_SCRIPT),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "linkage": "static",
                 "qualification": "cross-build-only", "status": "building", "executed": False,
                 "files": {}, "elf": {}, "libraries": {}}
@@ -582,9 +587,8 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         raise ValueError("compositor build is not a completed Linux-personality build")
     if sorted(manifest.get("programs", [])) != sorted(PROGRAMS):
         raise ValueError("compositor build lacks a program")
-    from ports import check_inventory
     files = manifest.get("files", {})
-    check_inventory(build_dir, files)
+    ports.check_inventory(build_dir, files)
     expected = {f"stage/bin/{program}" for program in PROGRAMS} | {f"stage/share/X11/xkb/{p}" for p in STAGED_XKB}
     if set(files) != expected:
         raise ValueError("compositor manifest differs from the selected programs and keymap")
@@ -601,6 +605,7 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
         target = build_dir / name
         if name not in files or not target.is_file() or target.is_symlink() or digest(target) != files[name]:
             raise ValueError(f"compositor artifact mismatch: {name}")
+    ports.check_inputs(manifest, build_inputs())
     return manifest
 
 

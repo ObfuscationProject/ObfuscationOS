@@ -166,6 +166,13 @@ def validate_build_path(path: Path) -> None:
         raise ValueError("upstream configure/make requires an absolute path using only letters, digits, /, -, _, ., +")
 
 
+def musl_inputs() -> dict:
+    root = Path(__file__).resolve().parents[1]
+    files = ("tools/musl_source.py", "tools/kernel_sdk.py", "tools/plan_ledger.py",
+             "ports/musl/port.json", "docs/plans/contracts/ledger.json")
+    return {name: digest(root / name) for name in files}
+
+
 def build_static(args) -> dict:
     inspection = inspect_archive(args.archive)
     if args.jobs < 1 or args.jobs > 64:
@@ -193,7 +200,7 @@ def build_static(args) -> dict:
     output.parent.mkdir(parents=True, exist_ok=True)
     work = Path(tempfile.mkdtemp(prefix=".musl-stage-", dir=output.parent))
     commands = []
-    manifest = {**inspection, "architecture": args.arch, "mode": args.mode, "compiler": {"triple": triple, "version": version},
+    manifest = {**inspection, "sources": musl_inputs(), "architecture": args.arch, "mode": args.mode, "compiler": {"triple": triple, "version": version},
                 # musl's inline LL/SC primitives require optimization. At -O0,
                 # LoongArch inserts stack stores between LL and SC and its
                 # clock initialization spins even under Linux user emulation.
