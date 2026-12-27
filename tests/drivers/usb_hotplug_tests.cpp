@@ -561,7 +561,7 @@ void check_empty()
     {
         if (inputs[index])
         {
-            once(index, 0); // With ABI 102 the first poll after a loss returns nothing.
+            once(index, 0); // The first poll reports loss to the seat.
             const auto before = losses;
             const auto count = once(index);
             CHECK(count == losses - before);
@@ -694,10 +694,8 @@ void open_reader()
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 4);
     Model::change(3, empty);
     CHECK(!seat.service(ticks));
-    if constexpr (kernel_module_abi_version == 102)
-    {
-        CHECK(!seat.input_readable(1, 0) && !seat.service(ticks));
-    }
+    CHECK(!seat.input_readable(1, 0));
+    CHECK(!seat.service(ticks));
     CHECK(seat.input_readable(1, 0));
     // The marker first, then the releases and their SYN.
     CHECK(seat.read_input(1, 0, ticks, batch).value() == 5);
@@ -1571,7 +1569,6 @@ void boot(std::string_view scenario)
     expect(0, OK_INPUT_TYPE_ABS, OK_INPUT_ABS_X, scenario == "disconnect" ? 100 : 32767);
 }
 
-#if __has_include(<ok/window/input.hpp>)
 // The native seat cancels frame actions on loss, but commits them on release.
 struct Window final : display::InputTaker
 {
@@ -1663,7 +1660,6 @@ void native_loss()
     CHECK(!seat.service(ticks) && !window.closed);
     CHECK(seat.release(1));
 }
-#endif
 
 void reuse()
 {
@@ -1856,9 +1852,7 @@ int main(int argc, char** argv)
         dropped_release();
         reserved_nodes();
         reuse();
-#if __has_include(<ok/window/input.hpp>)
         native_loss();
-#endif
     }
     std::printf("USB_HOTPLUG_PASS scope=hosted-model checks=%zu\n", checks);
 }

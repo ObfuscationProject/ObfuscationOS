@@ -148,7 +148,7 @@ public:
     // tells what a keyboard still holds, so it is reset; so is a mouse.
     Status activate() override
     {
-        lost_ = false;
+        loss_pending_ = false;
         if (attached() && kind_ == Kind::tablet)
         {
             forget();
@@ -218,17 +218,13 @@ public:
                 draining_ = ++drained_ < stale_reports;
             }
         }
-        if constexpr (requires { this->report_loss(); })
+        if (loss_pending_)
         {
-            if (lost_)
-            {
-                // Cancel native grabs before raw releases or replacement input.
-                lost_ = false;
-                this->report_loss();
-                return 0;
-            }
+            // Cancel native grabs before raw releases or replacement input.
+            loss_pending_ = false;
+            this->report_loss();
+            return 0;
         }
-        lost_ = false;
         usize moved = 0;
         while (queue_.count && moved < out.size())
         {
@@ -287,7 +283,7 @@ private:
     // the replacement's first frame apart.
     void detach()
     {
-        lost_ = true;
+        loss_pending_ = true;
         // A standby or half-configured device had no transfers to drain.
         reset_after_ = host_generation();
         leave();
@@ -491,7 +487,7 @@ private:
     usize index_{0};
     u64 generation_{0}, reset_after_{0};
     u8 port_{0}, returning_{0};
-    bool lost_{false}, draining_{false};
+    bool loss_pending_{false}, draining_{false};
     u32 losses_{0}, drained_{0}, quiet_{0}; // quiet_ counts polls.
     u64 quiet_since_{0};
     bool down_[OK_INPUT_BTN_LEFT + usb::hid::max_buttons]{};

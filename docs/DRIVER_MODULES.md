@@ -363,9 +363,8 @@ On detach the driver drops undelivered records and sends the marker
 `SYN/OS_INPUT_SYN_DROPPED` (`drivers/input/loss.h`), releases of the keys and
 buttons already sent to seat0, and SYN_REPORT. The marker tells the reader that
 what it has of this device is void: the releases after it end no press, so an
-unplugged pointer cancels a drag or a click and never completes it. ABI 100
-keeps already queued seat events readable.
-With the native window SDK (ABI 102), the first poll on loss calls
+unplugged pointer cancels a drag or a click and never completes it. The
+first poll on loss calls
 `report_loss()` and returns zero. For native windows the seat clears the old
 queue and cancels grabs without activating a frame button. The marker, the
 releases and the SYN_REPORT follow on the next poll, ahead of replacement input.
@@ -395,7 +394,7 @@ during disable retries, service budgets, full queues, a full event ring,
 a halted endpoint, DMA after a failed start, input a keyboard or tablet kept
 from before the lease, acquisition during setup, places kept during an input
 reset and the kind that returns to them, stationary tablet clicks and 1,024
-cycles beside a live mouse. With ABI 102 it also checks native loss ordering.
+cycles beside a live mouse. It also checks native loss ordering.
 It drives the real `seatprobe` input loop and the compositor's reader
 (`apps/compositor/input_dispatch.h`) with simulated file operations.
 `tests/compositor/input_marker_tests.c` covers a loss between the reader's calls.
