@@ -44,6 +44,7 @@ static void check(const char* name, const char* text, size_t chunk, int expected
 
 int main(void)
 {
+    const char stat[] = "42 (a)\nb) S 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25\n";
     int sizes[] = {10, 34, 100};
     for (int i = 0; i < 3; ++i)
     {
@@ -53,12 +54,13 @@ int main(void)
         check("meminfo", "MemTotal: 12\nMemAvailable: 4\n", 256, 1);
         for (int pid = 1; pid <= sizes[i]; ++pid)
         {
-            check("1/stat", "1 (a\nb) S 1 2 3\n", 256, 1);
+            check("1/stat", stat, 256, 1);
         }
         assert(reads == sizes[i] + 3);
     }
     check("meminfo", "MemTotal: 12\nMemAvailable: 4\n", 20, 2);
-    check("1/stat", "1 (a\nb) S 1 2 3\n", 9, 2);
+    check("42/stat", stat, 7, (int)((strlen(stat) + 6) / 7));
+    check("42/stat", stat, 1, (int)strlen(stat));
     check("uptime", "20.3 10.1", 256, 2);
     return 0;
 }

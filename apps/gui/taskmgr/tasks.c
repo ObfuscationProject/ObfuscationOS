@@ -543,9 +543,11 @@ int tasks_complete(const char* name, const char* text)
     }
     if (strchr(name, '/'))
     {
-        /* A name in PID/stat can itself contain a newline. */
+        /* Even a closing parenthesis followed by a newline can belong to the name. */
         const char* end = strrchr(text, ')');
-        return end && strchr(end, '\n');
+        const char* newline = end ? strchr(end, '\n') : NULL;
+        tasks_row row;
+        return newline && !tasks_parse_stat(text, (size_t)(newline - text), 1, &row);
     }
     return strchr(text, '\n') != NULL;
 }

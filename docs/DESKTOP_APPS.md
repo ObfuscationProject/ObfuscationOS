@@ -289,6 +289,8 @@ The window speaks the configured language, English or Chinese.
 
 The sampler stops once the needed records are complete, avoiding a second
 procfs generation just to read EOF. Partial lines still require another read.
+A PID stat record needs a newline after a parseable suffix through RSS,
+since names can contain both closing parentheses and newlines.
 It passes typed rows directly to the core. The signal check and the PID and
 start-time check still run. On a stable list only changed visible rows and
 the bottom totals need painting. List size or control changes can redraw

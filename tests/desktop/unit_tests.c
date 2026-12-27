@@ -1823,7 +1823,9 @@ static void paint_tasks(void* user, gui_canvas* canvas)
 static void test_samples(gui_fontset* fonts)
 {
     CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1"));
-    CHECK(tasks_complete("1/stat", "1 (split\nname) S 1\n"));
+    CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1\n"));
+    CHECK(!tasks_complete("42/stat", "42 (a)\n"));
+    CHECK(tasks_complete("42/stat", "42 (a)\nb) S 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25\n"));
     CHECK(tasks_complete("stat", "cpu 1 2 3 4\ncpu0 "));
     CHECK(!tasks_complete("meminfo", "MemTotal: 12\nMemAvailable: 4"));
     CHECK(!tasks_complete("meminfo", "MemAvailable: 4\nMemTotal: 12"));

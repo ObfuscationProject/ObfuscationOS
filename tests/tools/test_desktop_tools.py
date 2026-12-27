@@ -218,7 +218,7 @@ class ReadTests(unittest.TestCase):
             subprocess.run([str(binary)], check=True, timeout=60)
 
     def test_proc_reads(self):
-        self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c")
+        self.run_model("tests/desktop/proc_read_tests.c", "apps/gui/taskmgr/tasks.c", "lib/gui/edit.c", "lib/gui/utf8.c")
 
     def test_terminal_read(self):
         self.run_model("tests/desktop/pty_read_tests.c", "apps/gui/terminal/vt.c", "apps/gui/terminal/select.c",
