@@ -277,8 +277,9 @@ extern "C"
     {
         uint16_t font;
         uint32_t id;
-        int32_t x, y;     /* pen position + offsets, 26.6 */
-        int32_t pen;      /* pen position before the glyph, 26.6 */
+        int64_t x;        /* pen position + horizontal offset, 26.6 */
+        int64_t pen;      /* pen position before the glyph, 26.6 */
+        int32_t y;        /* vertical offset, 26.6 */
         uint32_t cluster; /* byte offset of the cluster in the string */
     } gui_glyph;
 
@@ -286,7 +287,7 @@ extern "C"
     {
         gui_glyph* glyphs;
         size_t count, capacity;
-        int32_t width; /* total advance, 26.6 */
+        int64_t width; /* total advance, 26.6 */
     } gui_shaped;
 
     int gui_shape(gui_fontset* fonts, const char* utf8, size_t length, gui_shaped* out);

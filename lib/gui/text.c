@@ -13,6 +13,7 @@
 #include <errno.h>
 
 #include <ft2build.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -98,7 +99,7 @@ void gui_fontset_close(gui_fontset* fonts)
     free(fonts);
 }
 
-static long round26(long value) /* 26.6 to pixels, rounding half up */
+static int64_t round26(int64_t value) /* 26.6 to pixels, rounding half up */
 {
     return value >= 0 ? (value + 32) >> 6 : -((-value + 32) >> 6);
 }
@@ -140,7 +141,7 @@ gui_fontset* gui_fontset_open_memory(const unsigned char* const* data, const siz
         hb_font_set_scale(font->hb_font, pixel_size * 64, pixel_size * 64);
         hb_font_set_ppem(font->hb_font, (unsigned)pixel_size, (unsigned)pixel_size);
         int ascent = (int)round26(font->face->size->metrics.ascender);
-        int descent = (int)round26(-font->face->size->metrics.descender);
+        int descent = (int)round26(-(int64_t)font->face->size->metrics.descender);
         if (ascent > fonts->ascent)
         {
             fonts->ascent = ascent;
@@ -459,24 +460,22 @@ static void draw_glyph(
     gui_fontset* fonts,
     int font_index,
     uint32_t id,
-    int x,
-    int baseline,
+    int64_t x,
+    int64_t baseline,
     uint32_t rgb
 )
 {
     const struct glyph_entry* entry = glyph(fonts, font_index, id);
     if (entry && entry->bitmap)
     {
-        gui_blend_mask(
-            canvas,
-            x + entry->left,
-            baseline - entry->top,
-            entry->bitmap,
-            entry->width,
-            entry->rows,
-            entry->pitch,
-            rgb
-        );
+        x += entry->left;
+        baseline -= entry->top;
+        if (x >= canvas->clip_x1 || baseline >= canvas->clip_y1 || x + entry->width <= canvas->clip_x0
+            || baseline + entry->rows <= canvas->clip_y0)
+        {
+            return;
+        }
+        gui_blend_mask(canvas, (int)x, (int)baseline, entry->bitmap, entry->width, entry->rows, entry->pitch, rgb);
     }
 }
 
@@ -543,7 +542,7 @@ static int shape_run(
     size_t length,
     size_t start,
     size_t end,
-    int32_t* pen,
+    int64_t* pen,
     gui_shaped* out
 )
 {
@@ -561,6 +560,13 @@ static int shape_run(
     const hb_glyph_position_t* position = hb_buffer_get_glyph_positions(buffer, NULL);
     for (unsigned index = 0; index < count; ++index)
     {
+        /* The pixel APIs return int, even when the fixed-point pen needs more. */
+        int64_t next = *pen + position[index].x_advance;
+        if (next > (int64_t)INT_MAX * 64 || next < (int64_t)INT_MIN * 64 || position[index].y_offset == INT32_MIN)
+        {
+            errno = EOVERFLOW;
+            return -1;
+        }
         gui_glyph value = {
             .font = (uint16_t)font_index,
             .id = info[index].codepoint,
@@ -573,7 +579,7 @@ static int shape_run(
         {
             return -1;
         }
-        *pen += position[index].x_advance;
+        *pen = next;
     }
     return 0;
 }
@@ -582,7 +588,12 @@ int gui_shape(gui_fontset* fonts, const char* utf8, size_t length, gui_shaped* o
 {
     out->count = 0;
     out->width = 0;
-    int32_t pen = 0;
+    if (length > INT_MAX)
+    {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    int64_t pen = 0;
     size_t run_start = 0;
     int run_font = -1;
     for (size_t offset = 0; offset < length;)
@@ -658,15 +669,7 @@ int gui_draw_text(
     for (size_t index = 0; index < shaped.count; ++index)
     {
         const gui_glyph* value = &shaped.glyphs[index];
-        draw_glyph(
-            canvas,
-            fonts,
-            value->font,
-            value->id,
-            x + (int)round26(value->x),
-            baseline + (int)round26(value->y),
-            rgb
-        );
+        draw_glyph(canvas, fonts, value->font, value->id, x + round26(value->x), baseline + round26(value->y), rgb);
     }
     int advance = (int)round26(shaped.width);
     gui_shaped_free(&shaped);
@@ -687,7 +690,7 @@ int gui_text_caret_x(gui_fontset* fonts, const char* utf8, size_t length, size_t
     }
     /* The pen position of the first glyph whose cluster starts at or after
      * the offset (left-to-right runs, monotone clusters). */
-    int32_t result = shaped.width;
+    int64_t result = shaped.width;
     for (size_t index = 0; index < shaped.count; ++index)
     {
         if (shaped.glyphs[index].cluster >= offset)
@@ -711,7 +714,7 @@ size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, i
     /* The nearest pen position among the glyphs' cluster starts and the end
      * (left-to-right runs, monotone clusters), the first of equals. */
     size_t best = 0;
-    int best_distance = 1 << 30;
+    int64_t best_distance = INT64_MAX;
     for (size_t index = 0; index <= shaped.count; ++index)
     {
         int end = index == shaped.count;
@@ -720,8 +723,8 @@ size_t gui_text_offset_at(gui_fontset* fonts, const char* utf8, size_t length, i
         {
             continue; /* a further glyph of the same cluster */
         }
-        int caret = (int)(end ? (shaped.width + 63) >> 6 : round26(shaped.glyphs[index].pen));
-        int distance = caret > x ? caret - x : x - caret;
+        int64_t caret = end ? (shaped.width + 63) >> 6 : round26(shaped.glyphs[index].pen);
+        int64_t distance = caret > x ? caret - x : x - caret;
         if (distance < best_distance)
         {
             best_distance = distance;

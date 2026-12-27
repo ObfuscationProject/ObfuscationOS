@@ -140,7 +140,10 @@ Fonts: `/usr/share/fonts/okgui/NotoSans-Regular-subset.ttf` and
 `NotoSansMonoCJKsc-subset.otf` (names within the kernel's 31-byte path
 component limit), licences under `/usr/share/licenses`, sample text under
 `/usr/share/desktop-apps`. HarfBuzz positions glyphs in its own OpenType
-tables at a 26.6 scale; FreeType rasterizes them. Both compute in integer or
+tables at a 26.6 scale. The pen, horizontal positions and rounding use
+64-bit arithmetic even on 32-bit profiles. This covers a single line of
+full-width characters at 256 px within the editor limit. FreeType
+rasterizes the glyphs. Both compute in integer or
 fixed point on these paths, which is why the guest's frames equal the host
 reference's frames bit for bit on every profile.
 

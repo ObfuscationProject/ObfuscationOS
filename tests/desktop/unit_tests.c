@@ -563,6 +563,35 @@ static void test_entry_selection(gui_fontset* fonts)
     gui_ui_free(&ui);
 }
 
+static void test_long_line(const char* directory)
+{
+    gui_fontset* fonts = gui_open_ui_fonts(directory, 256);
+    const size_t count = 150000, length = 3 * count;
+    char* line = malloc(length);
+    CHECK(fonts && line);
+    if (fonts && line)
+    {
+        for (size_t i = 0; i < length; i += 3)
+        {
+            memcpy(line + i, "\xe4\xb8\xad", 3);
+        }
+        const int width = (int)count * 256;
+        gui_shaped shaped = {0};
+        CHECK(!gui_shape(fonts, line, length, &shaped) && shaped.count == count);
+        CHECK(shaped.width == (int64_t)width * 64);
+        gui_shaped_free(&shaped);
+        CHECK(gui_text_width(fonts, line, length) == width);
+        CHECK(gui_text_caret_x(fonts, line, length, length - 3) == width - 256);
+        CHECK(gui_text_offset_at(fonts, line, length, width - 255) == length - 3);
+        gui_canvas canvas;
+        uint32_t pixel;
+        gui_canvas_init(&canvas, &pixel, 1, 1, 1);
+        CHECK(gui_draw_text(&canvas, fonts, 2, 0, line, length, GUI_TEXT) == width);
+    }
+    free(line);
+    gui_fontset_close(fonts);
+}
+
 static void test_text(gui_fontset* ui, gui_fontset* mono)
 {
     CHECK(gui_fontset_cover(ui, 'A') == 0 && gui_fontset_cover(ui, 0x4e2d) == 1);
@@ -2558,6 +2587,7 @@ int main(int argc, char** argv)
     test_widgets(ui);
     test_edit_helpers();
     test_entry_selection(ui);
+    test_long_line(argv[1]);
     test_text(ui, mono);
     test_terminal_view(ui, mono);
     test_terminal_select();
