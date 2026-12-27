@@ -84,7 +84,8 @@ struct ime
     ime_panel panel;
     int preedit_shown;
     char learned_path[512]; /* "": in memory only */
-    uint64_t save_at;       /* 0: nothing to save */
+    int sync_directories;
+    uint64_t save_at; /* 0: nothing to save */
     char panel_path[108], panel_line[96];
     size_t panel_used;
     int panel_fd, panel_label; /* the mode the panel knows, -1: none */
@@ -120,16 +121,19 @@ static void learned_open(struct ime* ime, const char* option)
     }
     char* data;
     size_t size;
-    int error = gui_read_file(ime->learned_path, IME_LEARNED_FILE, &data, &size);
+    int error = gui_read_regular(ime->learned_path, IME_LEARNED_FILE, &data, &size);
     if (error == ENOENT)
     {
         return;
     }
-    if (!error)
+    if (error)
     {
-        error = ime_learn_parse(&ime->learn, &ime->dict, data, size) ? EINVAL : 0;
-        free(data);
+        gui_message("OK_IME error=load errno=%d\n", error);
+        ime->learned_path[0] = 0;
+        return;
     }
+    error = ime_learn_parse(&ime->learn, &ime->dict, data, size) ? EINVAL : 0;
+    free(data);
     if (error)
     {
         char aside[sizeof(ime->learned_path) + 4];
@@ -143,6 +147,55 @@ static void learned_open(struct ime* ime, const char* option)
     }
 }
 
+static int ensure_directory(const char* directory)
+{
+    if (mkdir(directory, 0700) && errno != EEXIST)
+    {
+        return errno;
+    }
+    /* A previous mkdir may have succeeded before its parent sync failed. */
+    return gui_sync_parent(directory);
+}
+
+static int learned_write(struct ime* ime, const char* data, size_t size)
+{
+    if (!ime->sync_directories)
+    {
+        int error = gui_durable_write_private(ime->learned_path, data, size);
+        if (error != ENOENT)
+        {
+            return error;
+        }
+        ime->sync_directories = 1;
+    }
+    char directory[sizeof(ime->learned_path)];
+    strcpy(directory, ime->learned_path);
+    char* last = strrchr(directory, '/');
+    if (!last || last == directory)
+    {
+        return ENOENT;
+    }
+    *last = 0;
+    char* parent = strrchr(directory, '/');
+    if (parent && parent != directory)
+    {
+        *parent = 0;
+        int error = ensure_directory(directory);
+        if (error)
+        {
+            return error;
+        }
+        *parent = '/';
+    }
+    int error = ensure_directory(directory);
+    if (error)
+    {
+        return error;
+    }
+    ime->sync_directories = 0;
+    return gui_durable_write_private(ime->learned_path, data, size);
+}
+
 static void learned_save(struct ime* ime)
 {
     ime->save_at = 0;
@@ -152,37 +205,12 @@ static void learned_save(struct ime* ime)
     }
     size_t size;
     char* data = ime_learn_format(&ime->learn, &ime->dict, &size);
-    int error = data ? gui_durable_write(ime->learned_path, data, size) : ENOMEM;
-    if (error == ENOENT)
-    { /* a new user: $HOME/.config/okgui */
-        error = 0;
-        char directory[sizeof(ime->learned_path)];
-        snprintf(directory, sizeof(directory), "%s", ime->learned_path);
-        char* last = strrchr(directory, '/');
-        *last = 0;
-        char* parent = strrchr(directory, '/');
-        if (parent && parent != directory)
-        {
-            *parent = 0;
-            if (mkdir(directory, 0755) == 0)
-            {
-                error = gui_sync_parent(directory);
-            }
-            *parent = '/';
-        }
-        if (!error && mkdir(directory, 0755) == 0)
-        {
-            error = gui_sync_parent(directory);
-        }
-        if (!error)
-        {
-            error = gui_durable_write(ime->learned_path, data, size);
-        }
-    }
+    int error = data ? learned_write(ime, data, size) : ENOMEM;
     free(data);
     if (error)
     {
         ime->learn.changed = 1;
+        ime->save_at = gui_now_ms() + SAVE_MS;
         gui_message("OK_IME error=save errno=%d\n", error);
         return;
     }

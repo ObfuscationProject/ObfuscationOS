@@ -808,6 +808,8 @@ extern "C"
     int gui_move_file(const char* from, const char* to);
     /* Sync the temporary, publish and sync the parent. ESTALE signals a conflict. */
     int gui_durable_write(const char* path, const void* data, size_t length);
+    /* Replace with mode 0600 even when the old file was shared. */
+    int gui_durable_write_private(const char* path, const void* data, size_t length);
     /* Also reports whether publication succeeded, even on a later sync error. */
     int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced);
     /* fsync of the directory holding `path`. */

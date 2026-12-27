@@ -392,6 +392,13 @@ static int publish(int parent, const char* leaf, const char* temporary, const st
     return renameat(parent, temporary, parent, leaf) ? errno : 0;
 }
 
+enum write_policy
+{
+    REPLACE,
+    CREATE_ONLY,
+    PRIVATE_REPLACE
+};
+
 static int write_at(
     int parent,
     const char* leaf,
@@ -400,7 +407,8 @@ static int write_at(
     size_t length,
     int* replaced,
     gui_document* doc,
-    const char* path
+    const char* path,
+    enum write_policy policy
 )
 {
     /* Keep the temporary independent of the destination's path budget. */
@@ -415,7 +423,12 @@ static int write_at(
         {
             continue;
         }
-        fd = openat(parent, temporary, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, original ? 0600 : 0644);
+        fd = openat(
+            parent,
+            temporary,
+            O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC,
+            original || policy == PRIVATE_REPLACE ? 0600 : 0644
+        );
         if (fd >= 0)
         {
             break;
@@ -433,7 +446,11 @@ static int write_at(
     error = write_all(fd, data, length);
     if (!error && original)
     {
-        error = keep_permissions(fd, original, original->st_mode & 07777);
+        error = keep_permissions(fd, original, policy == PRIVATE_REPLACE ? 0600 : original->st_mode & 07777);
+    }
+    else if (!error && policy == PRIVATE_REPLACE && fchmod(fd, 0600))
+    {
+        error = errno;
     }
     if (!error && fsync(fd))
     {
@@ -501,7 +518,7 @@ static int write_file(
     const char* path,
     const void* data,
     size_t length,
-    int create_only,
+    enum write_policy policy,
     int* replaced,
     gui_document* doc
 )
@@ -519,7 +536,7 @@ static int write_file(
     }
     struct stat original;
     int exists = !fstatat(parent, leaf, &original, AT_SYMLINK_NOFOLLOW);
-    int error = exists ? (create_only ? EEXIST : 0) : errno == ENOENT ? 0 : errno;
+    int error = exists ? (policy == CREATE_ONLY ? EEXIST : 0) : errno == ENOENT ? 0 : errno;
     if (!error && doc && (exists != (doc->pin >= 0) || (exists && !same_file(&original, &doc->identity))))
     {
         error = ESTALE;
@@ -531,7 +548,7 @@ static int write_file(
     }
     if (!error)
     {
-        error = write_at(parent, leaf, exists ? &original : NULL, data, length, replaced, doc, path);
+        error = write_at(parent, leaf, exists ? &original : NULL, data, length, replaced, doc, path, policy);
     }
     if (pin >= 0)
     {
@@ -544,18 +561,24 @@ static int write_file(
 int gui_durable_create(const char* path, const void* data, size_t length)
 {
     int replaced;
-    return write_file(path, data, length, 1, &replaced, NULL);
+    return write_file(path, data, length, CREATE_ONLY, &replaced, NULL);
+}
+
+int gui_durable_write_private(const char* path, const void* data, size_t length)
+{
+    int replaced;
+    return write_file(path, data, length, PRIVATE_REPLACE, &replaced, NULL);
 }
 
 int gui_durable_write_result(const char* path, const void* data, size_t length, int* replaced)
 {
-    return write_file(path, data, length, 0, replaced, NULL);
+    return write_file(path, data, length, REPLACE, replaced, NULL);
 }
 
 int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length)
 {
     int replaced;
-    return doc ? write_file(path, data, length, 0, &replaced, doc) : EINVAL;
+    return doc ? write_file(path, data, length, REPLACE, &replaced, doc) : EINVAL;
 }
 
 int gui_read_regular(const char* path, size_t limit, char** data, size_t* length)

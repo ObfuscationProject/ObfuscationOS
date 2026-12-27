@@ -308,8 +308,9 @@ keys it does not use go back.
   word of its own, gets cheaper with each use; at most 4096 entries, the
   least recently used go first. `$HOME/.config/okgui/pinyin-learned` (mode
   0600) is text with a CRC-32, replaced durably two seconds after a change
-  and at the end. Failed writes log an error and leave changes pending
-  for a retry, including at exit. Only success reports `OK_IME saved`.
+  and at the end. Replacement resets even an older shared file to 0600.
+  Failed writes log an error and retry after two seconds even when idle,
+  and again at exit. A retry repeats outstanding directory syncs. Only success reports `OK_IME saved`.
   A damaged file is renamed to `pinyin-learned.bad`.
 - Fields for digits, numbers, telephones, addresses, dates and times get
   their keys unchanged. Traditional characters and fuzzy pinyin are not
