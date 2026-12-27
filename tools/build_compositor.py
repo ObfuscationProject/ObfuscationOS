@@ -106,7 +106,7 @@ WLPROBE = [ROOT / "apps/wlprobe/main.c"]
 WLGROW = [ROOT / "apps/wlgrow/main.c"]
 WLSHELL = [ROOT / "apps/wlshell/main.c"]
 APP_HEADERS = [ROOT / "apps/compositor" / name for name in ("compositor.h", "backend.h", "frame_digest.h",
-                                                              "pointer_frame.h", "text_input.h")] + \
+                                                              "pointer_frame.h", "input_batch.h", "text_input.h")] + \
     [ROOT / "apps/wlprobe/pattern.h", ROOT / "apps/seat/seat_protocol.h", ROOT / "lib/gui/theme.h"]
 PROGRAMS = ("compositor", "wlprobe", "wlgrow", "wlshell", "text_client")
 

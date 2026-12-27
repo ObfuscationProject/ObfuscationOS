@@ -10,6 +10,7 @@
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
 #include "compositor.h"
+#include "input_batch.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -92,26 +93,8 @@ static int input_event(int fd, uint32_t mask, void* data)
     {
         ++device;
     }
-    for (;;)
-    {
-        struct ok_input_event events[16];
-        ssize_t count = read(fd, events, sizeof(events));
-        if (count <= 0)
-        {
-            return 0;
-        }
-        for (size_t index = 0; index < (size_t)count / sizeof(events[0]); ++index)
-        {
-            comp_seat_input(
-                server,
-                device,
-                events[index].type,
-                events[index].code,
-                events[index].value,
-                events[index].timestamp_ns
-            );
-        }
-    }
+    comp_read_input(server, device, fd);
+    return 0;
 }
 
 /* The X and Y ranges of an absolute device; an axis without one is ignored. */

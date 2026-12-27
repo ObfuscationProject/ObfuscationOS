@@ -143,6 +143,11 @@ pixman.
 | `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it, drawn from `lib/gui/theme.h` like okgui's own: a 32-pixel title bar with the cinnabar focus line, a 2-pixel ink border, minimize and close boxes, a hard shadow. The title bar moves the window; its border and the 6 pixels outside it resize. The title is drawn with FreeType from the desktop's fonts (`--font-dir`, default `/usr/share/fonts/okgui`; without them the bar is empty), character by character: Latin and GB 2312, no shaping |
 | `ok_shell_v1` | 1 | layer surfaces, exclusive zones and the task list (private: `protocols/ok-shell-v1.xml`) |
 
+Seat reads take up to 64 records, the kernel staging limit. A dispatch
+makes at most nine reads so other devices and display events get a turn.
+Each batch containing activity refreshes the idle clock once. Individual
+event times and unfinished pointer frames survive batch boundaries.
+
 Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at

@@ -729,10 +729,6 @@ void comp_seat_input(
         return;
     }
     struct comp_pointer_frame* pending = &server->seat.pending[device];
-    if (type != COMP_EV_SYN)
-    {
-        server->last_input_ms = comp_now_ms();
-    }
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
     if (type == COMP_EV_KEY)
     {

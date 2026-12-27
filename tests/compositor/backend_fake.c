@@ -82,6 +82,10 @@ static void emit_from(struct comp_server* server, unsigned device, uint32_t type
 {
     if (fake.leased) /* as the kernel: queues fill only for a lease holder */
     {
+        if (type != COMP_EV_SYN)
+        {
+            server->last_input_ms = comp_now_ms();
+        }
         comp_seat_input(server, device, type, code, value, now_ns());
     }
 }
