@@ -19,8 +19,17 @@ class DesktopDrivers(unittest.TestCase):
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
+    def test_block_module(self):
+        self.run_driver("virtio_block_module")
+
+    def test_block_shutdown(self):
+        self.run_driver("virtio_block_shutdown")
+
     def test_poll(self):
         self.run_driver("virtio_poll")
+
+    def test_rng_shutdown(self):
+        self.run_driver("virtio_rng_shutdown")
 
     def test_network_events(self):
         self.run_driver("virtio_net_events")

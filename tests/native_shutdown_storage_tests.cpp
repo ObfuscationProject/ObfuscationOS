@@ -486,6 +486,12 @@ public:
         return disk;
     }
 
+    ok::Status shutdown_capability() const override
+    {
+        ++storage_seam::capabilities;
+        return transport_status;
+    }
+
     ok::Status preflight_shutdown() const override
     {
         ++transport_preflights;

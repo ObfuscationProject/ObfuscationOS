@@ -772,11 +772,38 @@ public:
         return Status::success();
     }
 
-    Status preflight_shutdown() const
+    Status capability_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? capability_locked() : gate.status();
+    }
+
+    Status preflight_shutdown()
+    {
+        const RequestGate::Guard gate(irq_.request_gate());
+        return gate.status() ? preflight_locked() : gate.status();
+    }
+
+private:
+    Status capability_locked()
     {
         if (shutdown_started_ || !ready_)
         {
             return Status::unsupported("Virtio RNG shutdown owner is not active and qualified");
+        }
+        const auto status = transport_.status();
+        if ((status & 15) != 15 || (status & (64 | 128)))
+        {
+            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
+        }
+        return {};
+    }
+
+    Status preflight_locked()
+    {
+        if (auto status = capability_locked(); !status)
+        {
+            return status;
         }
         if (busy_ || available_ != used_)
         {
@@ -788,21 +815,22 @@ public:
         {
             return Status::busy("Virtio RNG shutdown queue ownership differs");
         }
-        const auto status = transport_.status();
-        if ((status & 15) != 15 || (status & (64 | 128)))
-        {
-            return Status::unsupported("Virtio RNG shutdown transport state is not qualified");
-        }
         return {};
     }
 
+public:
     Status stop_shutdown()
     {
+        const RequestGate::Guard gate(irq_.request_gate());
+        if (!gate.status())
+        {
+            return gate.status();
+        }
         if (shutdown_started_)
         {
             return shutdown_finished_ ? shutdown_status_ : Status::busy("Virtio RNG shutdown is active");
         }
-        if (auto status = preflight_shutdown(); !status)
+        if (auto status = preflight_locked(); !status)
         {
             return status;
         }
@@ -911,7 +939,7 @@ Result<driver::EntropySource*> probe_virtio_rng()
     return static_cast<driver::EntropySource*>(rng);
 }
 
-Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
+static Status check_rng_owner(const driver::EntropySource* source)
 {
     if (!rng)
     {
@@ -924,6 +952,24 @@ Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
     if (source != static_cast<const driver::EntropySource*>(rng))
     {
         return Status::unsupported("shutdown entropy source is not the original published Virtio owner");
+    }
+    return {};
+}
+
+Status capability_virtio_rng_shutdown(const driver::EntropySource* source)
+{
+    if (auto status = check_rng_owner(source); !status || !rng)
+    {
+        return status;
+    }
+    return rng->capability_shutdown();
+}
+
+Status preflight_virtio_rng_shutdown(const driver::EntropySource* source)
+{
+    if (auto status = check_rng_owner(source); !status || !rng)
+    {
+        return status;
     }
     return rng->preflight_shutdown();
 }

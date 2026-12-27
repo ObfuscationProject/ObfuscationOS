@@ -19,6 +19,11 @@ public:
         return *source_;
     }
 
+    Status shutdown_capability() const override
+    {
+        return os::drivers::capability_virtio_rng_shutdown(source_);
+    }
+
     Status preflight_shutdown() const override
     {
         return os::drivers::preflight_virtio_rng_shutdown(source_);
@@ -26,16 +31,40 @@ public:
 
     Status stop_shutdown() override
     {
-        return os::drivers::stop_virtio_rng_shutdown(source_);
+        const auto status = os::drivers::stop_virtio_rng_shutdown(source_);
+        stopped_ = status.ok();
+        return status;
     }
 
     driver::EntropySource* source_{};
+    bool stopped_{};
 };
 
 Entropy entropy;
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    if (!entropy.source_)
+    {
+        return Status::unsupported("missing virtio-rng owner");
+    }
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+        case ModuleShutdownPhase::preflight:
+            return entropy.shutdown_capability();
+        case ModuleShutdownPhase::stop:
+            return entropy.stopped_ ? Status{} : Status::busy("virtio-rng reset was not acknowledged");
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     auto source = os::drivers::probe_virtio_rng();
     if (!source)
     {

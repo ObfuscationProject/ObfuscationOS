@@ -30,7 +30,7 @@ public:
 namespace storage_seam
 {
 inline std::vector<unsigned> calls;
-inline unsigned fail_call{}, preflights{}, freezes{}, stops{}, reference_checks{};
+inline unsigned fail_call{}, capabilities{}, preflights{}, freezes{}, stops{}, reference_checks{};
 inline bool bad_seal{}, active_reader{}, bad_policy{}, published{true};
 inline ok::Status failure = ok::Status::io_error("injected original storage failure");
 
