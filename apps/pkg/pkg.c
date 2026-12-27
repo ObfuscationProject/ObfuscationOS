@@ -548,14 +548,14 @@ static int snapshot(const char* path, struct names* names)
 
 static int remove_tree(const char* path)
 {
-    struct stat st;
-    if (lstat(path, &st))
+    /* Unlink never follows a link and needs no allocation metadata. */
+    if (!unlink(path) || errno == ENOENT)
     {
-        return errno == ENOENT ? 0 : error("stat %s: %s", path, strerror(errno));
+        return 0;
     }
-    if (!S_ISDIR(st.st_mode))
+    if (errno != EISDIR)
     {
-        return clear_link(path);
+        return error("unlink %s: %s", path, strerror(errno));
     }
     struct names names;
     if (snapshot(path, &names))

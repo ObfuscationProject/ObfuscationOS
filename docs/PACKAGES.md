@@ -228,7 +228,10 @@ for its device flush.
 
 List, verify, upgrade and cleanup collect complete sorted name snapshots
 before changing directories. Enumeration or allocation errors stop the
-operation. Installed names have no fixed catalogue limit. Each upgrade in
+operation. Cleanup unlinks leaves directly and descends only on EISDIR.
+This works even if Linux stat cannot report the allocated blocks of an
+indexed directory or fragmented file. Verification still needs those
+attributes from the SDK. Installed names have no fixed catalogue limit. Each upgrade in
 a batch is its own transaction.
 
 Install or upgrade of NAME to V (from cur C, prev P):

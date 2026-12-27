@@ -8,6 +8,19 @@
 
 int deny_space(char resource);
 void checkpoint(char event);
+int __real_lstat(const char* path, struct stat* st);
+
+int __wrap_lstat(const char* path, struct stat* st)
+{
+    const char* unsupported = getenv("PKG_NO_BLOCKS");
+    if (unsupported && strstr(path, unsupported))
+    {
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+    return __real_lstat(path, st);
+}
+
 int __real_fsync(int fd);
 
 int __wrap_fsync(int fd)

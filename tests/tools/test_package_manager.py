@@ -189,7 +189,7 @@ class HostedPackages(unittest.TestCase):
         subprocess.run(["cc", *FLAGS, f'-DOKPKG_ARCH="{ARCH}"', *build_packages.library_sources(), *PEER, "-U_FORTIFY_SOURCE", str(ROOT / "apps/pkg/pkg.c"),
                         str(ROOT / "tests/packages/io_faults.c"), str(ROOT / "tests/packages/cuts.c"),
                         "-Wl,--wrap=execve,--wrap=flock,--wrap=open,--wrap=mkdtemp,--wrap=mkdir,--wrap=unlink,--wrap=rmdir,--wrap=symlink,--wrap=rename",
-                        "-Wl,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
+                        "-Wl,--wrap=lstat,--wrap=fsync,--wrap=readdir,--wrap=statvfs,--wrap=write", "-o", str(cls.pkg)], check=True)
         cls.secret = bytes(range(32))
         cls.public = okpkg.public_key(cls.secret)
         cls.keys = base / "keys"
@@ -377,6 +377,19 @@ class HostedPackages(unittest.TestCase):
         self.assertEqual(self.cli("check-name", "lib-c++_2"), "valid")
         for name in ("", "Upper", "-x", "x" * 25):
             self.assertEqual(self.cli("check-name", name), "invalid")
+
+    def test_cleanup_without_allocated_blocks(self):
+        files = {f"large/{i:031}": "x" for i in range(110)}
+        repo = build_repo(self.work / "wide", self.secret, 1, {"1": {"files": files}})
+        cut = self.run_pkg("--fault", "extracted", "install", "greet", repo=repo, ok=False)
+        self.assertEqual(cut.returncode, 99)
+        large = self.root / "var/pkg/store/greet/1/files/large"
+        (large / "link").symlink_to(self.keys)
+        self.run_pkg("recover", PKG_NO_BLOCKS="/files/large")
+        self.assertFalse(large.exists())
+        self.run_pkg("install", "greet", repo=repo)
+        self.run_pkg("remove", "greet", PKG_NO_BLOCKS="/files/large/")
+        self.assertFalse(large.exists())
 
     def test_formatter(self):
         self.assertEqual(self.cli("format"), "abcdef- 12 text|x|-42|0|4294967295|18446744073709551615|7|%|%q")
