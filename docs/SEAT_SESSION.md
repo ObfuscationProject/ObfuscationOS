@@ -91,7 +91,9 @@ ambiguous failure sessiond checks STATUS again and reports only a confirmed
 owner.
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
-present, on DISABLE release and acknowledge); `--ignore-disable` makes it the
+present, on DISABLE release and acknowledge). It reports ACQUIRED only
+after PRESENT succeeds. On failure it releases the lease before reporting
+ACQUIRE-FAILED, or exits if release fails. Option `--ignore-disable` makes it the
 misbehaving client the forced revocation is tested with.
 
 A killed holder that is never reaped stays a zombie whose `kill(pid, 0)`
