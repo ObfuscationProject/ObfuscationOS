@@ -65,7 +65,7 @@ namespace
 {
 u16 posted, acknowledged;
 bool stall, refuse, clock_failed, deny_map;
-u32 rejected, host_width = 640, host_height = 480;
+u32 delayed, rejected, host_width = 640, host_height = 480;
 usize live, limit = 9000000, unrefs;
 
 void complete(u32 type)
@@ -98,6 +98,10 @@ void vio::TestTransport::notify(u16)
         if (type == resource_unref)
         {
             ++unrefs;
+        }
+        if (type == delayed)
+        {
+            return;
         }
         complete(
             refuse || type == rejected ? 0u
@@ -249,6 +253,21 @@ int main()
         assert(gpu.framebuffer() == old && gpu.active_mode() == 2 && live == 1024 * 768 * 4);
     }
     rejected = 0;
+    for (auto type : {resource_create_2d, resource_attach_backing, set_scanout, resource_unref})
+    {
+        delayed = type;
+        const auto before = unrefs;
+        const bool committed = type == resource_unref;
+        assert(gpu.set_mode(7).ok() == committed);
+        assert(live == (1024 * 768 + 1920 * 1080) * 4);
+        assert(!gpu.set_mode(0));
+        complete(response_ok_nodata);
+        delayed = 0;
+        assert(gpu.flush(0, 0, 10, 10));
+        assert(unrefs == before + 1 && live == gpu.mode().pitch * gpu.mode().height);
+        assert(gpu.set_mode(2));
+    }
+    old = gpu.framebuffer();
     deny_map = true;
     assert(!gpu.set_mode(7) && live == 1024 * 768 * 4);
     deny_map = false;
@@ -307,6 +326,12 @@ int main()
         assert(other.initialize({}) && other.mode().width == host_width && other.mode().height == host_height);
         assert(other.reset() && !live);
     }
+    posted = acknowledged = 0;
+    rejected = get_display_info;
+    VirtioGpu missing;
+    assert(missing.initialize({}) && missing.active_mode() == 2);
+    assert(missing.reset() && !live);
+    rejected = 0;
     host_width = 1920;
     host_height = 1080;
     for (usize cap : {3200000, 0})

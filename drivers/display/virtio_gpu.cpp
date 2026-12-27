@@ -220,11 +220,13 @@ public:
         ready_ = true;
 
         auto request = header(get_display_info);
-        if (auto status = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info); !status)
+        auto query = submit(&request, sizeof(request), sizeof(DisplayInfo), response_ok_display_info);
+        if (!query && used_ != available_)
         {
-            return fail(status);
+            reset();
+            return query;
         }
-        const usize hint = preferred_mode();
+        const usize hint = query ? preferred_mode() : 0;
         const usize preferred = hint ? hint : default_mode;
         for (usize i = preferred + 1; i; --i)
         {
@@ -258,7 +260,7 @@ public:
     usize mode_count() const override
     {
         // GET_INFO provides an idle polling point even without presents.
-        if (ready_ && (refresh_ || (transport_.device_read32(0) & 1u)))
+        if (ready_ && !pending_resource_ && (refresh_ || (transport_.device_read32(0) & 1u)))
         {
             transport_.device_write32(4, 1);
             auto request = header(get_display_info);
@@ -332,6 +334,14 @@ public:
         if (!ready_)
         {
             return Status::no_device("virtio-gpu is not ready");
+        }
+        // A late scanout may be displaying the rejected candidate.
+        if (spare_.pixels)
+        {
+            if (auto status = retire(); !status && (restore_ || pending_resource_))
+            {
+                return status;
+            }
         }
         const auto width = modes[active_].width, height = modes[active_].height, pitch = width * 4;
         if (x >= width || y >= height || !w || !h)
@@ -438,6 +448,21 @@ private:
     // Never recycle backing that the host might still own.
     Status retire()
     {
+        // Do not create the same id twice or wait for a second unref.
+        if (pending_resource_)
+        {
+            if (!reclaim())
+            {
+                return Status::io_error("virtio-gpu resource still pending");
+            }
+            const bool success = response_type() == response_ok_nodata;
+            if ((pending_resource_ == resource_create_2d && !success)
+                || (pending_resource_ == resource_unref && success))
+            {
+                spare_.id = 0;
+            }
+            pending_resource_ = 0;
+        }
         if (spare_.id)
         {
             if (restore_)
@@ -448,9 +473,14 @@ private:
                 }
                 restore_ = false;
             }
+            const auto before = available_;
             Unref unref{header(resource_unref), vio::little(spare_.id), 0};
             if (auto status = submit(&unref, sizeof(unref), sizeof(Header), response_ok_nodata); !status)
             {
+                if (before != available_ && used_ != available_)
+                {
+                    pending_resource_ = resource_unref;
+                }
                 return status;
             }
             spare_.id = 0;
@@ -505,6 +535,7 @@ private:
         }
         spare_.bus = bus.value();
         spare_.mapped = true;
+        const auto before = available_;
         Create2d create{
             header(resource_create_2d),
             vio::little(id),
@@ -514,6 +545,11 @@ private:
         };
         if (auto status = submit(&create, sizeof(create), sizeof(Header), response_ok_nodata); !status)
         {
+            if (before != available_ && used_ != available_)
+            {
+                pending_resource_ = resource_create_2d;
+                spare_.id = id;
+            }
             return status;
         }
         spare_.id = id;
@@ -570,7 +606,7 @@ private:
             return Status::invalid_argument("virtio-gpu command exceeds its staging buffer");
         }
         // A timeout or clock failure leaves the old command in flight.
-        if (used_ != available_ && !reclaim())
+        if (pending_resource_ || (used_ != available_ && !reclaim()))
         {
             return Status::io_error("virtio-gpu command still pending");
         }
@@ -618,17 +654,22 @@ private:
                 return Status::io_error("virtio-gpu command timed out");
             }
         }
+        if (response_type() != expected)
+        {
+            return Status::io_error("virtio-gpu refused a command");
+        }
+        return Status::success();
+    }
+
+    u32 response_type() const
+    {
         Header answer{};
         auto* target = reinterpret_cast<std::byte*>(&answer);
         for (usize index = 0; index < sizeof(answer); ++index)
         {
             target[index] = memory_.response[index];
         }
-        if (vio::little(answer.type) != expected)
-        {
-            return Status::io_error("virtio-gpu refused a command");
-        }
-        return Status::success();
+        return vio::little(answer.type);
     }
 
     Status fail(Status status)
@@ -644,6 +685,7 @@ private:
     NativeModuleContext context_{};
     Resource current_{}, spare_{};
     bool restore_{};
+    u32 pending_resource_{};
     usize active_{0};
     bool ready_{false}, showing_{false};
 };

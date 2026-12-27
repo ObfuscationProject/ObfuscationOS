@@ -191,12 +191,14 @@ The probe retries both with the bounded delays used by
   if resources are short. Each resource uses a zeroed module heap allocation
   of width × height × 4 bytes with a streaming DMA mapping. A switch keeps
   the old allocation until the replacement succeeds and the host releases
-  its reference. A refused unref is retried before another switch.
+  its reference. A refused unref is retried on flush or before another switch.
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank. If a command times out or the
   clock fails after submission, new commands fail until the device returns
   the descriptor chain. The driver consumes the late completion before
-  reusing the command buffers. Each retry needs its own completion.
+  reusing the command buffers. After a timeout on create or unref, the
+  late answer decides whether the spare resource still needs an unref.
+  A refused initial size query uses the default. Each retry needs its own completion.
   On `GET_INFO` the seat also polls the virtio display event. It clears
   bit 0 before asking again for the size of scanout 0, retrying failed
   queries. ABI 102 has no preferred-mode field. The optional read-only
