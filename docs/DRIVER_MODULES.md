@@ -166,7 +166,8 @@ present, vblank, poll and blocking reads, input events, the rescue chord.
 - `virtio-gpu`: 2D, control queue polled; modes 640x480, 800x600 and
   1024x768 over module memory (a host resource per mode, switched in place);
   it starts in the largest that fits the host's display (QEMU `xres=`,
-  `yres=`), or in the first when the host names none;
+  `yres=`), and in 1024x768 when not even 800x600 fits: QEMU's GTK window
+  reports the 640x480 it opens with, then takes the guest's size;
   `set_scanout` on activate, transfer and flush per present, scanout
   disabled on deactivate. No hardware vblank.
 - `ramfb`: fw_cfg `etc/ramfb` (PC I/O ports; Arm, RISC-V and LoongArch virt

@@ -71,8 +71,8 @@ xmake qemu-desktop
 ```
 
 This builds the kernel and the image if they changed and opens the machine in a
-window, 1024x768. `--size=800x600` or `640x480` makes it smaller. The pointer
-follows yours without being captured.
+window, 1024x768. `--size=800x600` makes it smaller. The pointer follows
+yours without being captured.
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86
