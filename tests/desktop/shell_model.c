@@ -13,6 +13,30 @@ static gui_shell* shell;
 static gui_layer* overlay;
 static int channel[2], queries, created, removed, listed, focused, closed, clicked;
 static unsigned tasks, moves;
+static int drain;
+
+int __real_poll(struct pollfd* fds, nfds_t count, int timeout);
+
+int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
+{
+    if (drain)
+    {
+        assert(!timeout);
+        drain = 0;
+    }
+    return __real_poll(fds, count, timeout);
+}
+
+int __wrap___poll_chk(struct pollfd* fds, nfds_t count, int timeout, size_t bytes)
+{
+    assert(bytes >= count * sizeof(*fds));
+    return __wrap_poll(fds, count, timeout);
+}
+
+static void complete(void* user)
+{
+    gui_window_quit(user, 0);
+}
 
 static void send_event(unsigned type, unsigned window, unsigned serial, int a, int b)
 {
@@ -202,6 +226,15 @@ int main(void)
     send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
     assert(native_read_events(&connection) == 1);
     assert(layer.client.width == 1024 && layer.client.height == 768);
+    /* A dismissal in the last slot of a read quota must finish without more input. */
+    connection.popups = calloc(1, sizeof(*connection.popups));
+    assert(connection.popups);
+    connection.popups->client.window = 9;
+    connection.popups->dismiss_pending = 1;
+    connection.popups->dismiss = complete;
+    connection.popups->user = &connection;
+    drain = 1;
+    assert(!gui_window_run(&connection) && !drain);
     send_event(OK_WINDOW_EVENT_LIST_CHANGED, 0, 0, 0, 0);
     send_event(OK_WINDOW_EVENT_CLOSE, 1, 0, 0, 0);
     send_event(OK_WINDOW_EVENT_CONFIGURE, 1, 1, 800, 34);

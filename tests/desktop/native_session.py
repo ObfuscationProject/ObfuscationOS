@@ -41,7 +41,7 @@ def main():
                   for name in ("window", "shell", "popup", "pictures", "clipboard", "input")]
         gui = [native / "lib" / name for name in ("libokgui.a", "libharfbuzz.a", "libfreetype.a")]
         subprocess.run([*cc, *sanitize, "-include", HERE / "shell_model.h", *layers, HERE / "shell_model.c",
-                        *gui, "-lm", "-Wl,--wrap=ioctl,--wrap=open", "-o", model], cwd=ROOT, check=True)
+                        *gui, "-lm", "-Wl,--wrap=ioctl,--wrap=open,--wrap=poll,--wrap=__poll_chk", "-o", model], cwd=ROOT, check=True)
         subprocess.run([model], check=True, timeout=10)
         entries = {"wlterm": desktop.TERMINAL_MAIN, "wledit": desktop.EDITOR_MAIN, "wlfiles": desktop.FILES_MAIN,
                    "wllogs": desktop.LOGS_MAIN, "wlsettings": desktop.PREFS_MAIN, "wltasks": desktop.TASKS_MAIN,
