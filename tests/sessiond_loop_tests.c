@@ -20,6 +20,7 @@ static int script_poll(struct pollfd* fds, nfds_t count, int timeout);
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
+#include "../apps/sessiond/members.c"
 
 enum model_event
 {
@@ -192,10 +193,21 @@ ssize_t script_read(int fd, void* data, size_t size)
     return -1;
 }
 
-int pr_zombie(pid_t pid)
+int pr_exited(pid_t pid)
 {
     (void)pid;
     return 0;
+}
+
+int pr_console_term(int32_t sid)
+{
+    return script_kill(-sid, SIGTERM);
+}
+
+int pr_scan_count(struct pr_kill* state, uint64_t start)
+{
+    (void)start;
+    return state->sid != 0;
 }
 
 int pr_display_directory(void)
@@ -315,10 +327,15 @@ pid_t pr_spawn(const struct pr_launch* launch, int fd, int* exec_fd)
     {
         return GREETER;
     }
+    ++launches;
+    if (!strcmp(scenario, "fork-failed"))
+    {
+        errno = EAGAIN;
+        return -1;
+    }
     *exec_fd = STARTUP;
     (void)launch;
     (void)fd;
-    ++launches;
     return DESKTOP;
 }
 
@@ -670,6 +687,13 @@ static int script_poll(struct pollfd* fds, nfds_t count, int timeout)
                 deliver(DISPLAY, "OKCOMP1 OK display=/run/wayland/session-1\n");
                 break;
             default:
+                if (!strcmp(scenario, "fork-failed"))
+                {
+                    assert(launches == 1 && !replies && !login.id && !ss_count(&table));
+                    assert(!sessions[PR_DESKTOP].sid && removed == 1 && ends == 1);
+                    assert(control.ending == 1 && control.deadline == now + COMPOSITOR_MS);
+                    exit(0);
+                }
                 if (enrolling)
                 {
                     enrollment(turn - 6);
@@ -707,7 +731,7 @@ static void check_session(void)
     }
     if (login.phase == LAUNCH_FAILED)
     {
-        assert((login.pid && reap == login.pid) || graphical.kill.sid);
+        assert((login.pid && reap == login.pid) || pr_ending(PR_DESKTOP));
     }
     if (control.fd < 0)
     {
@@ -732,7 +756,7 @@ static void check_session(void)
     }
     if (s && s->phase == SS_ENDING)
     {
-        assert(control.ending || graphical.kill.sid || reap == s->leader);
+        assert(control.ending || pr_ending(PR_DESKTOP) || reap == s->leader);
     }
     if (login.phase == LAUNCH_SHOWING || login.phase == LAUNCH_RUNNING || login.phase == LAUNCH_CHECKING)
     {
@@ -814,7 +838,7 @@ static void session_event(enum model_event event, int frame)
 
 static void run_model(uint32_t first, uint32_t seeds)
 {
-    unsigned phases = 0, sessions = 0;
+    unsigned phases = 0, session_phases = 0;
     for (uint32_t seed = first; seed < first + seeds; ++seed)
     {
         uint32_t bits = seed;
@@ -825,6 +849,7 @@ static void run_model(uint32_t first, uint32_t seeds)
         memset(&control, 0, sizeof(control));
         memset(&login, 0, sizeof(login));
         memset(&graphical, 0, sizeof(graphical));
+        memset(sessions, 0, sizeof(sessions));
         for (unsigned i = 0; i < CLIENTS; ++i)
         {
             clients[i].fd = -1;
@@ -855,7 +880,7 @@ static void run_model(uint32_t first, uint32_t seeds)
             struct ss_session* s = ss_find_graphical(&table);
             if (s)
             {
-                sessions |= 1u << s->phase;
+                session_phases |= 1u << s->phase;
             }
         }
         /* Withhold control replies and let each recovery interval expire. */
@@ -877,7 +902,7 @@ static void run_model(uint32_t first, uint32_t seeds)
         return;
     }
     assert(phases == (1u << (LAUNCH_FAILED + 1)) - 1);
-    assert(sessions == (1u << (SS_ENDING + 1)) - (1u << SS_RUNNING));
+    assert(session_phases == (1u << (SS_ENDING + 1)) - (1u << SS_RUNNING));
 }
 
 void seat_client_tests(void);

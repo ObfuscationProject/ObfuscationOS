@@ -5,7 +5,7 @@
 #include "../seat/seat_text.h"
 #include "../seat/seat_transport.h"
 #include "../session/compositor_protocol.h"
-#include "sessiond.h"
+#include "scanner.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -416,7 +416,7 @@ int pr_runtime_remove(uint32_t uid, uint64_t deadline)
 /* Ending a session */
 
 /* A departed process still answers both getsid and kill until reap. */
-int pr_zombie(pid_t pid)
+static int pr_zombie(pid_t pid)
 {
     char path[sizeof("/proc/2147483647/stat")] = "/proc/";
     number(path + 6, (uint32_t)pid);
@@ -439,6 +439,16 @@ int pr_zombie(pid_t pid)
     /* The name itself can contain spaces and parentheses. */
     const char* end = strrchr(line, ')');
     return end && !strncmp(end, ") Z ", 4);
+}
+
+int pr_exited(pid_t pid)
+{
+    return (kill(pid, 0) < 0 && errno == ESRCH) || pr_zombie(pid);
+}
+
+int pr_console_term(int32_t sid)
+{
+    return kill(-(pid_t)sid, SIGTERM);
 }
 
 /* Recheck after procfs I/O. An uncertain SID permits retry, never a signal. */
@@ -549,7 +559,7 @@ static int discover(struct pr_kill* k, int directory, int sig)
                 {
                     return -1;
                 }
-                if (signal_member((pid_t)pid, k->sid, sig ? sig : SIGTERM))
+                if (signal_member((pid_t)pid, k->sid, sig))
                 {
                     k->member[k->count++] = (pid_t)pid;
                 }
@@ -574,7 +584,7 @@ static int discover(struct pr_kill* k, int directory, int sig)
     return k->cursor > 0 ? 1 : -1;
 }
 
-static int scan(struct pr_kill* k, uint64_t now, int sig)
+static int scan(struct pr_kill* k, uint64_t now, int sig, int newly_found)
 {
     unsigned kept = 0;
     for (unsigned i = 0; i < k->count; ++i)
@@ -594,7 +604,7 @@ static int scan(struct pr_kill* k, uint64_t now, int sig)
     {
         return 0;
     }
-    int result = discover(k, proc_fd, sig);
+    int result = discover(k, proc_fd, newly_found);
     if (result <= 0)
     {
         k->cursor = 0;
@@ -604,10 +614,15 @@ static int scan(struct pr_kill* k, uint64_t now, int sig)
     return k->retry ? -1 : 0;
 }
 
+int pr_scan_count(struct pr_kill* k, uint64_t now)
+{
+    return scan(k, now, 0, 0) < 0 ? -1 : (int)k->count;
+}
+
 void pr_kill_begin(struct pr_kill* k, int32_t sid, uint64_t now)
 {
     *k = (struct pr_kill){.sid = sid, .started = now};
-    scan(k, now, SIGTERM);
+    scan(k, now, SIGTERM, SIGTERM);
 }
 
 int pr_kill_step(struct pr_kill* k, uint64_t now, unsigned* left)
@@ -617,7 +632,8 @@ int pr_kill_step(struct pr_kill* k, uint64_t now, unsigned* left)
         *left = 0;
         return 1;
     }
-    int result = scan(k, now, now - k->started >= PR_TERM_MS ? SIGKILL : 0);
+    int force = now - k->started >= PR_TERM_MS;
+    int result = scan(k, now, force ? SIGKILL : 0, force ? SIGKILL : SIGTERM);
     *left = 0;
     if (result < 0 || k->count)
     {

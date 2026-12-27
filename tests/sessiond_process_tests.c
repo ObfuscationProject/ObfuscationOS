@@ -174,6 +174,8 @@ static int proc_kill(pid_t pid, int sig)
 #define kill proc_kill
 #define fork() (++forks, errno = EAGAIN, -1)
 #include "../apps/sessiond/process.c"
+#undef read
+#include "../apps/sessiond/members.c"
 
 static void guard_faults(void)
 {
@@ -264,6 +266,34 @@ int main(void)
         assert(pass ? (sent == SIGTERM && sweep.sid) : (!sweep.sid && !sent));
         assert(samples >= 2 && batches > 8);
     }
+    /* Counting must neither signal members nor convert an incomplete walk to zero. */
+    churn = sent = 0;
+    fail_read = 1;
+    sessions[PR_DESKTOP].sid = 42;
+    assert(pr_count_live(PR_DESKTOP, 1) < 0 && !sent);
+    fail_read = 0;
+    assert(pr_count_live(PR_DESKTOP, 2) == 1 && !sent);
+    assert(!pr_count_live(PR_GREETER, 2));
+    int records[2];
+    assert(!pipe(records));
+    guard.fd = records[1];
+    assert(pr_start(PR_DESKTOP, 0, 0) < 0 && errno == EBUSY && !forks);
+    member = 0;
+    pr_signal_all(PR_DESKTOP, 3);
+    assert(!sent && pr_ending(PR_DESKTOP));
+    member = 1;
+    assert(pr_count_live(PR_DESKTOP, 4) == 1 && !sent);
+    assert(!pr_wait_empty(PR_DESKTOP, 5, 0, &left) && sent == SIGTERM);
+    assert(!pr_wait_empty(PR_DESKTOP, PR_TERM_MS + 3, 0, &left) && sent == SIGKILL);
+    member = 0;
+    assert(!pr_wait_empty(PR_DESKTOP, PR_TERM_MS + 4, 1, &left));
+    assert(pr_wait_empty(PR_DESKTOP, PR_TERM_MS + 5, 0, &left));
+    assert(!pr_ending(PR_DESKTOP) && !pr_count_live(PR_DESKTOP, PR_TERM_MS + 6));
+    struct guard_record removed;
+    assert(read(records[0], &removed, sizeof(removed)) == sizeof(removed));
+    assert(removed.sid == 42 && !removed.add);
+    close(records[0]);
+    close(records[1]);
     assert(!forks);
     return 0;
 }

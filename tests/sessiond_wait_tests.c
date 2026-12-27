@@ -6,6 +6,7 @@ static ssize_t model_send(int fd, const void* data, size_t size)
 }
 
 #define st_send model_send
+#include "../apps/sessiond/members.c"
 #define main sessiond_main
 #include "../apps/sessiond/main.c"
 #undef main
@@ -102,9 +103,9 @@ int main(void)
     login.phase = LAUNCH_SHOWING;
     login.deadline = 0;
     assert(wait_timeout() == -1);
-    graphical.kill.sid = 42;
+    sessions[PR_DESKTOP].ending = 1;
     assert(wait_timeout() == PROBE_MS);
-    graphical.kill.sid = 0;
+    sessions[PR_DESKTOP].ending = 0;
     table.sessions[0].phase = SS_ENDING;
     control.ending = 1;
     control.deadline = now + 18;

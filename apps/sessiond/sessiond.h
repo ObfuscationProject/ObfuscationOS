@@ -60,54 +60,40 @@ struct pr_launch
     const char* user; /* the greeter's: whose session is locked, or 0 */
 };
 
-/* A new kernel session led by program as uid, registered with the guard.
- * Optional exec_fd receives a nonblocking pipe: only 'R' from the new image succeeds. */
-pid_t pr_spawn(const struct pr_launch* launch, int guard, int* exec_fd);
+/* Sessiond owns these independently of the program it starts in each. */
+enum pr_session
+{
+    PR_DESKTOP,
+    PR_GREETER,
+    PR_SESSIONS
+};
+
+/* Only 'R' on the optional nonblocking exec pipe confirms the new image. */
+pid_t pr_start(enum pr_session session, const struct pr_launch* launch, int* exec_fd);
+void pr_cancel_start(enum pr_session session);
+/* Start TERM for the whole session. Waiting escalates to KILL. */
+void pr_signal_all(enum pr_session session, uint64_t now);
+int pr_ending(enum pr_session session);
+/* A negative count means that membership is still uncertain. */
+int pr_count_live(enum pr_session session, uint64_t now);
+/* Nonblocking. Release ownership only after emptiness and collection. */
+int pr_wait_empty(enum pr_session session, uint64_t now, int leader_alive, unsigned* left);
+
+/* Arrange cleanup on service death. Pass each collected PID, or 0 on a timer.
+ * A nonzero retry deadline suspends new starts. */
+int pr_watch_service(pid_t reaped, uint64_t now);
+uint64_t pr_service_retry(void);
+
+/* Externally registered consoles retain their process-group semantics. */
+int pr_console_term(int32_t sid);
+int pr_exited(pid_t pid);
+
 /* The runtime directory /run/user/UID (0700, the user's). */
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step);
 /* Stop recursive cleanup at the shutdown drain deadline, if set. */
 int pr_runtime_remove(uint32_t uid, uint64_t deadline);
 /* The compositor's directory (display, 0711). */
 int pr_display_directory(void);
-
-/* Ending every process of a kernel session: SIGTERM, then SIGKILL after
- * PR_TERM_MS. While members remain, check /proc for new ones every
- * PR_PROBE_MS. Only a complete scan can establish emptiness.
- * The leader (wldesktop) gives its programs 2 s of
- * their own before it exits: this is longer, or both would end at once and the
- * leader be killed on its way out. */
-enum
-{
-    PR_TERM_MS = 3500,
-    PR_KILL_MS = 5000,
-    PR_PROBE_MS = 500,
-    PR_MEMBERS = OK_SDK_MAX_PROCESSES
-};
-
-struct pr_kill
-{
-    int32_t sid; /* 0: idle */
-    int32_t member[PR_MEMBERS];
-    unsigned count;
-    uint64_t started, probed;
-    int retry, reported;
-    off_t cursor;
-    uint32_t through;
-    int validating;
-};
-
-/* A failed state lookup cannot prove death. */
-int pr_zombie(pid_t pid);
-void pr_kill_begin(struct pr_kill* kill, int32_t sid, uint64_t now);
-/* Only an empty session returns 1. Report survivors once via *left after
- * PR_KILL_MS and keep sending KILL until they disappear. */
-int pr_kill_step(struct pr_kill* kill, uint64_t now, unsigned* left);
-
-/* The guard outlives sessiond by as long as it takes to end the sessions it
- * knows: without sessiond nobody could lock, unlock or end them, and PID1's
- * power-off waits for every process. Returns its pipe's write end. */
-int pr_guard_start(pid_t* pid);
-int pr_guard_record(int guard, int32_t sid, int add);
 
 /* Close every descriptor from 3 up except keep and other. */
 void pr_close_from(int keep, int other);

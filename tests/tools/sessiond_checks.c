@@ -1,4 +1,5 @@
 /* Exercise sessiond with pipe peers and real worker and desktop children. */
+#include "../../apps/sessiond/members.c"
 #define main sessiond_main
 #include "../../apps/sessiond/main.c"
 #undef main
@@ -59,6 +60,12 @@ static void check_launch(const char* scenario)
         assert(console);
         ended(console);
         assert(!stat("/run/user/0", &runtime));
+        int live = -1;
+        for (int pass = 0; pass < 64 && live < 0; ++pass)
+        {
+            live = pr_count_live(PR_DESKTOP, now);
+        }
+        assert(live >= 1 && !pr_ending(PR_DESKTOP));
         if (!strcmp(scenario, "success"))
         {
             compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});

@@ -15,7 +15,7 @@
  *
  * Failures never unlock: a dead greeter is started again (with back-off), a
  * dead session leader ends its session, a dead compositor ends the graphical
- * session, and a guard child ends them all should sessiond itself die. A
+ * session, and service death triggers cleanup of both sessions. A
  * compositor that does not answer a request in time is killed, which is then
  * a dead compositor.
  *
@@ -187,7 +187,6 @@ static int starting(void)
 static struct
 {
     int leader_alive;
-    struct pr_kill kill;
 } graphical;
 
 static struct
@@ -198,15 +197,7 @@ static struct
     int asked;   /* GREETER is on its way */
     uint64_t started, next;
     unsigned backoff;
-    struct pr_kill kill;
 } greeter;
-
-static struct
-{
-    pid_t pid;
-    int fd;
-    uint64_t retry;
-} guard = {.fd = -1};
 
 static struct
 {
@@ -334,44 +325,6 @@ static void announce(const char* name, const struct ss_session* s)
             drop(c);
         }
     }
-}
-
-/* The guard */
-
-static void retire_guard(void)
-{
-    /* Keep the writer until reap. EOF would start a partial orphan sweep. */
-    kill(guard.pid, SIGKILL);
-    guard.retry = now + BACKOFF_MS;
-}
-
-static void guard_forget(int32_t sid)
-{
-    if (!guard.retry && pr_guard_record(guard.fd, sid, 0) < 0)
-    {
-        retire_guard();
-    }
-}
-
-static int guard_start(void)
-{
-    guard.fd = pr_guard_start(&guard.pid);
-    if (guard.fd < 0)
-    {
-        guard.pid = 0;
-        guard.retry = now + BACKOFF_MS;
-        return -1;
-    }
-    struct ss_session* s = ss_find_graphical(&table);
-    int32_t sid = greeter.pid ? greeter.pid : greeter.kill.sid;
-    int32_t desktop = s ? s->sid : login.pid ? login.pid : graphical.kill.sid;
-    if ((desktop && pr_guard_record(guard.fd, desktop, 1) < 0) || (sid && pr_guard_record(guard.fd, sid, 1) < 0))
-    {
-        retire_guard();
-        return -1;
-    }
-    guard.retry = 0;
-    return 0;
 }
 
 /* The compositor */
@@ -519,7 +472,7 @@ static void cancel_launch(void)
         if (login.pid)
         {
             close(login.exec_fd);
-            kill(login.pid, SIGKILL);
+            pr_cancel_start(PR_DESKTOP);
         }
         else
         {
@@ -582,7 +535,7 @@ static void resume(void)
 
 static void connect_compositor(void)
 {
-    if (control.pid && ((kill(control.pid, 0) < 0 && errno == ESRCH) || pr_zombie(control.pid)))
+    if (control.pid && pr_exited(control.pid))
     {
         compositor_dead();
     }
@@ -622,14 +575,6 @@ static void connect_compositor(void)
 
 /* The graphical session */
 
-static void begin_kill(struct ss_session* s)
-{
-    if (!graphical.kill.sid)
-    {
-        pr_kill_begin(&graphical.kill, s->sid, now);
-    }
-}
-
 static void end_session(struct ss_session* s, const char* reason)
 {
     if (s->phase != SS_ENDING)
@@ -649,7 +594,7 @@ static void end_session(struct ss_session* s, const char* reason)
     }
     if (!control.ending)
     {
-        begin_kill(s);
+        pr_signal_all(PR_DESKTOP, now);
     }
 }
 
@@ -785,10 +730,8 @@ static void launch_step(void)
     if (login.phase == LAUNCH_FAILED && !login.pid)
     {
         unsigned left;
-        int32_t sid = graphical.kill.sid;
-        if (pr_kill_step(&graphical.kill, now, &left))
+        if (pr_wait_empty(PR_DESKTOP, now, 0, &left))
         {
-            guard_forget(sid);
             release_launch();
         }
         return;
@@ -831,7 +774,7 @@ static void launch_step(void)
     if (exited == login.pid || (exited < 0 && errno == ECHILD))
     {
         close(login.exec_fd);
-        pr_kill_begin(&graphical.kill, login.pid, now);
+        pr_signal_all(PR_DESKTOP, now);
         login.phase = LAUNCH_FAILED;
         login.pid = 0;
     }
@@ -852,7 +795,7 @@ static void start_session(const char* display)
     {
         code = "cancelled";
     }
-    else if (guard.retry || ss_count(&table) == SS_SESSIONS)
+    else if (pr_service_retry() || ss_count(&table) == SS_SESSIONS)
     {
         code = "busy";
     }
@@ -878,7 +821,7 @@ static void start_session(const char* display)
             finish_start("cancelled");
             return;
         }
-        login.pid = pr_spawn(&launch, guard.fd, &login.exec_fd);
+        login.pid = pr_start(PR_DESKTOP, &launch, &login.exec_fd);
         if (login.pid > 0)
         {
             login.deadline = now + READY_MS;
@@ -940,15 +883,13 @@ static void greeter_step(void)
 {
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    if (greeter.kill.sid)
+    if (pr_ending(PR_GREETER))
     {
-        const int32_t sid = greeter.kill.sid;
         unsigned left;
-        if (!pr_kill_step(&greeter.kill, now, &left))
+        if (!pr_wait_empty(PR_GREETER, now, greeter.pid != 0, &left))
         {
             return;
         }
-        guard_forget(sid);
     }
     if (greeter.pid)
     {
@@ -959,10 +900,10 @@ static void greeter_step(void)
         }
         greeter.backoff = 0;
         greeter.next = now;
-        pr_kill_begin(&greeter.kill, greeter.pid, now);
+        pr_signal_all(PR_GREETER, now);
         return;
     }
-    if (!guard.retry && (want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
+    if (!pr_service_retry() && (want == WANT_LOGIN || want == WANT_LOCK) && !greeter.asked && now >= greeter.next
         && control_send(CP_GREETER, 0, OK_SYSTEM_GREETER_UID) == 0)
     {
         greeter.asked = 1;
@@ -976,7 +917,7 @@ static void start_greeter(const char* display)
     enum wanted want = greeter_wanted(&id);
     const char* step = 0;
     greeter.asked = 0;
-    if (guard.retry || greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
+    if (pr_service_retry() || greeter.pid || (want != WANT_LOGIN && want != WANT_LOCK))
     {
         return;
     }
@@ -992,7 +933,7 @@ static void start_greeter(const char* display)
         .mode = s ? "lock" : "login",
         .user = s ? s->name : 0
     };
-    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_spawn(&launch, guard.fd, 0);
+    pid_t pid = pr_runtime_make(launch.uid, launch.gid, &step) < 0 ? -1 : pr_start(PR_GREETER, &launch, 0);
     if (pid < 0)
     {
         refused(0, "greeter", step ? step : "fork", errno);
@@ -1014,7 +955,7 @@ static void greeter_exited(int status)
 {
     pid_t pid = greeter.pid;
     greeter.pid = 0;
-    if (!greeter.kill.sid)
+    if (!pr_ending(PR_GREETER))
     {
         /* Its own end: whatever it started goes too, then it comes back. */
         if (now - greeter.started >= STABLE_MS)
@@ -1031,7 +972,7 @@ static void greeter_exited(int status)
             wait = BACKOFF_CAP_MS;
         }
         greeter.next = now + wait;
-        pr_kill_begin(&greeter.kill, (int32_t)pid, now);
+        pr_signal_all(PR_GREETER, now);
     }
     struct text_line t;
     event_begin(&t, "greeter-exit");
@@ -1116,7 +1057,7 @@ static void compositor_line(const struct cp_message* m)
                 end_session(s, "first-map-timeout");
             }
             /* A session this sessiond does not know: its processes are gone with
-             * the guard of the one before; close what is left of it. */
+             * the previous service; close what is left of it. */
             if (m->kind == CP_STATUS_REPLY && m->active && !control.ending && !login.id && !ss_find_graphical(&table)
                 && !ss_find(&table, m->active))
             {
@@ -1204,7 +1145,7 @@ static void compositor_line(const struct cp_message* m)
                 control.deadline = 0;
                 if (s && s->phase == SS_ENDING)
                 {
-                    begin_kill(s);
+                    pr_signal_all(PR_DESKTOP, now);
                 }
             }
             break;
@@ -1469,7 +1410,7 @@ static void worker_done(const struct account_worker* job, const struct ac_result
         login.phase = LAUNCH_REQUESTED;
         login.deadline = now + COMPOSITOR_MS;
         login.enrolling = kind == SS_ENROLL_LOGIN ? job->client : 0;
-        login.id = s || control.ending || power.operation || guard.retry ? 0 : ss_reserve(&table);
+        login.id = s || control.ending || power.operation || pr_service_retry() ? 0 : ss_reserve(&table);
         login.uid = r->uid;
         login.gid = r->gid;
         memcpy(login.name, r->name, sizeof(login.name));
@@ -1886,7 +1827,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
         refuse(c, "shutdown");
         return;
     }
-    if (guard.retry && (m->kind == SS_CREATE || m->kind == SS_AUTHENTICATE || m->kind == SS_ENROLL_LOGIN))
+    if (pr_service_retry() && (m->kind == SS_CREATE || m->kind == SS_AUTHENTICATE || m->kind == SS_ENROLL_LOGIN))
     {
         refuse(c, "busy");
         return;
@@ -2014,7 +1955,7 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             }
             else
             {
-                result = kill(-(pid_t)s->sid, SIGTERM);
+                result = pr_console_term(s->sid);
             }
             event_begin(&t, "terminate");
             text_kv(&t, "id", s->id);
@@ -2146,6 +2087,7 @@ static void reap_children(void)
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
         refresh_time();
+        pr_watch_service(pid, now);
         if (pid == worker.pid)
         {
             worker.pid = 0; /* The verdict may still be in the pipe. */
@@ -2168,14 +2110,7 @@ static void reap_children(void)
             }
             login.phase = LAUNCH_FAILED;
             login.pid = 0;
-            pr_kill_begin(&graphical.kill, pid, now);
-        }
-        else if (pid == guard.pid)
-        {
-            close(guard.fd);
-            guard.fd = -1;
-            guard.pid = 0;
-            guard.retry = now + BACKOFF_MS;
+            pr_signal_all(PR_DESKTOP, now);
         }
         else
         {
@@ -2188,17 +2123,7 @@ static void reap_children(void)
             end_session(s, "leader-exit");
         }
     }
-    if (guard.retry && now >= guard.retry)
-    {
-        if (guard.pid)
-        {
-            retire_guard();
-        }
-        else
-        {
-            guard_start();
-        }
-    }
+    pr_watch_service(0, now);
 }
 
 static void console_sessions(void)
@@ -2206,7 +2131,7 @@ static void console_sessions(void)
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
         struct ss_session* s = &table.sessions[i];
-        if (s->id && s->phase == SS_CONSOLE && ((kill(s->leader, 0) < 0 && errno == ESRCH) || pr_zombie(s->leader)))
+        if (s->id && s->phase == SS_CONSOLE && pr_exited(s->leader))
         {
             ended(s);
         }
@@ -2236,8 +2161,8 @@ static void graphical_step(void)
     {
         return;
     }
-    begin_kill(s);
-    if (!pr_kill_step(&graphical.kill, now, &left) || graphical.leader_alive)
+    pr_signal_all(PR_DESKTOP, now);
+    if (!pr_wait_empty(PR_DESKTOP, now, graphical.leader_alive, &left))
     {
         if (left)
         {
@@ -2245,7 +2170,6 @@ static void graphical_step(void)
         }
         return; /* keeps the session, and so the screen, closed */
     }
-    guard_forget(s->sid);
     ended(s);
     clear_launch();
 }
@@ -2254,8 +2178,8 @@ static void graphical_step(void)
 static uint64_t power_due(void)
 {
     if (power.next < power.drain_by
-        && (ss_find_graphical(&table) || login.id || graphical.kill.sid || control.ending || greeter.pid
-            || greeter.kill.sid || worker.fd >= 0 || query.fd >= 0 || activation.fd >= 0))
+        && (ss_find_graphical(&table) || login.id || pr_ending(PR_DESKTOP) || control.ending || greeter.pid
+            || pr_ending(PR_GREETER) || worker.fd >= 0 || query.fd >= 0 || activation.fd >= 0))
     {
         return power.drain_by;
     }
@@ -2343,7 +2267,7 @@ static void power_step(void)
 static int wait_timeout(void)
 {
     /* Console leaders and other session members need not be our children. */
-    int timeout = greeter.kill.sid || graphical.kill.sid ? PROBE_MS : -1;
+    int timeout = pr_ending(PR_GREETER) || pr_ending(PR_DESKTOP) ? PROBE_MS : -1;
     for (unsigned i = 0; i < SS_SESSIONS; ++i)
     {
         const struct ss_session* session = &table.sessions[i];
@@ -2379,11 +2303,11 @@ static int wait_timeout(void)
     }
     uint32_t id;
     enum wanted want = greeter_wanted(&id);
-    if (guard.retry)
+    if (pr_service_retry())
     {
-        timeout = poll_until(timeout, now, guard.retry);
+        timeout = poll_until(timeout, now, pr_service_retry());
     }
-    else if (!greeter.pid && !greeter.kill.sid && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
+    else if (!greeter.pid && !pr_ending(PR_GREETER) && !greeter.asked && (want == WANT_LOGIN || want == WANT_LOCK))
     {
         timeout = poll_until(timeout, now, greeter.next);
     }
@@ -2442,7 +2366,7 @@ int main(int argc, char** argv, char** environment)
         fputs("sessiond: invalid service launch\n", stderr);
         return 1;
     }
-    signal(SIGPIPE, SIG_IGN); /* the guard's pipe; sockets use MSG_NOSIGNAL */
+    signal(SIGPIPE, SIG_IGN); /* child pipes; sockets use MSG_NOSIGNAL */
     ss_init(&table);
     for (unsigned i = 0; i < CLIENTS; ++i)
     {
@@ -2470,9 +2394,9 @@ int main(int argc, char** argv, char** environment)
         perror("sessiond: child events");
         return 1;
     }
-    if (guard_start() < 0)
+    if (pr_watch_service(0, now) < 0)
     {
-        perror("sessiond: guard");
+        perror("sessiond: session ownership");
         return 1;
     }
     if (ready >= 0)

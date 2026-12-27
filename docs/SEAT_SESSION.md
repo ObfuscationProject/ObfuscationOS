@@ -132,7 +132,7 @@ On a busy first PRESENT the compositor keeps the lease and retries every
 the lease and reports `ACQUIRE-FAILED errno=16` unless RELEASE reveals
 a rescue chord, in which case only `REVOKED` is sent.
 
-Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
+Seatd owns the grant record. Outside shutdown, sessiond LIST takes one bounded STATUS
 snapshot for both active and seat fields. It reports zero during
 activation or without a confirmed owner.
 Automatic grants and handbacks need no ACTIVATE. A compositor grant counts
@@ -351,6 +351,29 @@ earlier of one second and 52 s from acceptance. These deadlines take effect
 at the first event-loop opportunity. Scheduling and time spent inside a
 system call can delay that opportunity. PID1 and hardware have separate
 timing.
+
+### Process ownership
+
+Sessiond owns two independent sets of processes, one for the graphical
+session and one for the greeter. `pr_start` retains ownership from fork
+through publication or failed launch cleanup. `pr_cancel_start` targets
+the unconfirmed child. `pr_signal_all` begins termination and
+`pr_wait_empty` advances escalation without blocking. Ownership ends
+only after the scan reports empty and sessiond collects the leader.
+`pr_count_live` observes members without signalling them and returns a
+negative result for an incomplete walk. `pr_watch_service` arranges cleanup
+if sessiond exits and handles replacement on child exits and retry timers.
+Console sessions are registered externally and keep group termination.
+
+The sole implementation in `apps/sessiond/members.c` uses the scanner and
+guard in `process.c` through `scanner.h`. A scan is an observation across
+several calls. Successive forks can escape the final walk, an unreadable
+zombie can hold it open, and a stopped child can retain the guard writer
+before creating its session. The SID check and signal are separate calls.
+
+The planned kernel job will replace that implementation. Sessiond will
+retain the job across shell replacement so applications can continue
+running. The current leader-exit policy below still applies.
 
 ### Failures
 

@@ -67,7 +67,7 @@ class SessionLoopTests(unittest.TestCase):
             binary = self.build_loop(directory)
             subprocess.run([binary], check=True, timeout=10)
             for case in ('orphan', 'reap-first', 'reconnect-first', 'start-send', 'collecting',
-                         'timeout-launch', 'timeout-map', 'timeout-late-map',
+                         'fork-failed', 'timeout-launch', 'timeout-map', 'timeout-late-map',
                          'timeout-session', 'timeout-lock', 'enroll-before-fork', 'enroll-at-ack',
                          'enroll-short', 'enroll-zero', 'enroll-error'):
                 with self.subTest(case=case):

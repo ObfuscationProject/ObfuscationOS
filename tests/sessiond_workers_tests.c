@@ -150,25 +150,40 @@ int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step)
     abort();
 }
 
-int pr_guard_start(pid_t* pid)
+uint64_t pr_service_retry(void)
+{
+    return 0;
+}
+
+int pr_watch_service(pid_t pid, uint64_t start)
 {
     (void)pid;
-    abort();
-}
-
-int pr_guard_record(int fd, int32_t sid, int add)
-{
-    (void)fd;
-    (void)sid;
-    (void)add;
-    abort();
-}
-
-void pr_kill_begin(struct pr_kill* state, int32_t sid, uint64_t start)
-{
-    (void)state;
-    (void)sid;
     (void)start;
+    return 0;
+}
+
+int pr_console_term(int32_t sid)
+{
+    (void)sid;
+    abort();
+}
+
+void pr_signal_all(enum pr_session session, uint64_t start)
+{
+    (void)session;
+    (void)start;
+    abort();
+}
+
+int pr_ending(enum pr_session session)
+{
+    (void)session;
+    return 0;
+}
+
+void pr_cancel_start(enum pr_session session)
+{
+    (void)session;
     abort();
 }
 

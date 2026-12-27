@@ -1,6 +1,6 @@
 """sessiond's actual code as a host process, against stand-in peers.
 
-main.c, accounts.c, process.c and both protocols run unchanged; the kernel's
+main.c, accounts.c, members.c, process.c and both protocols run unchanged; the kernel's
 credentials, /run, the account stores, PBKDF2 and PID1 are stand-ins
 (sessiond_host.c), and so are the compositor, the greeter and the session
 leader. It establishes the service's behaviour, not guest execution:
