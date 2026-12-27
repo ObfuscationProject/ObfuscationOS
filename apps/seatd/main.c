@@ -355,6 +355,12 @@ static void handle(struct connection* c, const struct sp_message* m, uint64_t no
                 }
             }
             return;
+        case SP_REVOKED:
+            if (!sb_revoked(&broker, c->slot, m->grant))
+            {
+                log_client("revoked", client->id, "grant", m->grant, "errno", EACCES, 0, 0);
+            }
+            return;
         case SP_DISABLED:
             sb_disabled(&broker, c->slot, m->grant, now, &actions);
             apply(&actions);

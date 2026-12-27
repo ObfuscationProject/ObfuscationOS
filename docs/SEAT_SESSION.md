@@ -57,7 +57,8 @@ canonical decimals:
 | --- | --- | --- |
 | client to seatd | `OKSEAT1 OPEN` | register as a seat client (root or `display`; keeps the connection) |
 | | `OKSEAT1 ACQUIRED grant=G generation=N` | first presentation completed for grant G |
-| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | acquisition or first presentation failed, or the lease was revoked |
+| | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | acquisition or first presentation failed |
+| | `OKSEAT1 REVOKED grant=G` | the kernel revoked an acquired lease, even before its first presentation |
 | | `OKSEAT1 DISABLED grant=G` | it released the lease after DISABLE |
 | | `OKSEAT1 STATUS` | one-shot status (anyone) |
 | | `OKSEAT1 SWITCH id=N` | root only, answered after the matching grant reports a nonzero lease generation |
@@ -86,7 +87,10 @@ before trying the last confirmed client, then the oldest eligible waiter.
 A sole client whose initial automatic grant fails gets one fresh grant
 one second after acknowledging DISABLED. Another registration, SWITCH or
 REVOKE cancels the retry. Further failures and failed explicit switches
-require an explicit SWITCH. The rescue chord keeps the seat free.
+require an explicit SWITCH. The rescue chord keeps the seat free. A
+matching REVOKED sets the hold even at generation zero. An EACCES from
+ACQUIRE alone permits normal handback. Retire the suspended grant with
+REVOKE before switching back to that client.
 
 Seatd owns the grant record. Each sessiond LIST takes one bounded STATUS
 snapshot for both active and seat fields. It reports zero during

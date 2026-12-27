@@ -216,6 +216,28 @@ int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t gen
     return 0;
 }
 
+int sb_revoked(struct sb_broker* broker, int slot, uint64_t grant)
+{
+    if (slot < 0 || slot >= SB_CLIENTS || slot != broker->active)
+    {
+        errno = ESTALE;
+        return -1;
+    }
+    struct sb_client* client = &broker->clients[slot];
+    /* A timeout may already have sent DISABLE before this report was read. */
+    if (client->grant != grant || broker->target >= 0 || (client->state != SB_ACTIVE && client->state != SB_DISABLING))
+    {
+        errno = ESTALE;
+        return -1;
+    }
+    client->generation = 0;
+    client->acquire_error = EACCES;
+    broker->startup = 0;
+    broker->hold = 1;
+    broker->previous = 0;
+    return 0;
+}
+
 int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now, struct sb_actions* actions)
 {
     if (slot < 0 || slot >= SB_CLIENTS)

@@ -106,6 +106,8 @@ int sb_open(
 );
 /* The client reports the kernel lease it acquired (or the errno of a failed ACQUIRE). */
 int sb_acquired(struct sb_broker* broker, int slot, uint64_t grant, uint64_t generation, int error);
+/* The kernel took the lease, possibly before the first presentation. */
+int sb_revoked(struct sb_broker* broker, int slot, uint64_t grant);
 /* The client released the lease after DISABLE (grant must match). */
 int sb_disabled(struct sb_broker* broker, int slot, uint64_t grant, uint64_t now, struct sb_actions* actions);
 /* The client's socket closed. alive: the process still exists. */

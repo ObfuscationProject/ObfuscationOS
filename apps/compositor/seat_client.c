@@ -11,7 +11,7 @@
  *
  * The rescue chord (Ctrl+Alt+Backspace) takes the lease away in the kernel
  * without seatd. The compositor then keeps its sessions, leaves the screen to
- * the rescue console and tells seatd (ACQUIRE-FAILED errno=13, visible in
+ * the rescue console and tells seatd (REVOKED, visible as errno=13 in
  * `seatctl status`). It does not take the lease back by itself; `seatctl
  * revoke` and then `seatctl switch ID` give it the seat again.
  *
@@ -150,7 +150,7 @@ void comp_seat_client_revoked(struct comp_server* server)
     comp_seat_suspend(server);
     backend_release(server); /* the devices leave the loop; there is no lease left to give back */
     comp_log("OK_COMPOSITOR seat=released reason=rescue-chord\n");
-    struct sp_message report = {.kind = SP_ACQUIRE_FAILED, .grant = seat.grant, .error = EACCES};
+    struct sp_message report = {.kind = SP_REVOKED, .grant = seat.grant};
     if (seat.fd >= 0 && seat.grant)
     {
         say(server, &report);

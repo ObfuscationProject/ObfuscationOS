@@ -10,6 +10,7 @@
  *   OKSEAT1 OPEN                                  register as a seat client
  *   OKSEAT1 ACQUIRED grant=G generation=N         the kernel lease it took
  *   OKSEAT1 ACQUIRE-FAILED grant=G errno=E        its ACQUIRE failed
+ *   OKSEAT1 REVOKED grant=G                     kernel revoked an acquired lease
  *   OKSEAT1 DISABLED grant=G                      it released the lease
  *   OKSEAT1 STATUS                                one-shot status
  *   OKSEAT1 SWITCH id=N                           one-shot control, root only
@@ -56,6 +57,7 @@ enum sp_kind
     SP_OPEN,
     SP_ACQUIRED,
     SP_ACQUIRE_FAILED,
+    SP_REVOKED,
     SP_DISABLED,
     SP_STATUS,
     SP_SWITCH,
