@@ -655,6 +655,13 @@ static void close_request(void* user)
     }
 }
 
+static void shell_defaults(void)
+{
+    /* Ash excludes bracketed escapes from the prompt width. */
+    setenv("LANG", "C.UTF-8", 0);
+    setenv("PS1", geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]", 0);
+}
+
 static pid_t spawn(struct terminal* terminal, char** program)
 {
     terminal->master = posix_openpt(O_RDWR | O_NOCTTY | O_CLOEXEC);
@@ -711,13 +718,7 @@ static pid_t spawn(struct terminal* terminal, char** program)
         snprintf(lines, sizeof(lines), "%d", terminal->term.rows);
         setenv("COLUMNS", columns, 1);
         setenv("LINES", lines, 1);
-        /* The prompt in gamboge (ANSI yellow, theme.h) unless the user set
-         * one; the BusyBox shell has no line editing, so the escapes are
-         * printed as they are and cost no width. */
-        if (!getenv("PS1"))
-        {
-            setenv("PS1", geteuid() ? "\033[33m$ \033[0m" : "\033[33m# \033[0m", 1);
-        }
+        shell_defaults();
         signal(SIGPIPE, SIG_DFL);
         execv(program[0], program);
         _exit(127);

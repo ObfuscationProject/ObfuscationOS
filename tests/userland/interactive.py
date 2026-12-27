@@ -1,0 +1,179 @@
+#!/usr/bin/env python3
+"""Drive a native-host-architecture port build on a hosted controlling PTY."""
+import errno
+import fcntl
+import os
+from pathlib import Path
+import select
+import subprocess
+import sys
+import tempfile
+import termios
+import time
+import unittest
+
+BUSYBOX = Path(sys.argv.pop(1)).resolve()
+PROMPT = b"\033[33m$ \033[0m"
+
+
+class Session:
+    def __init__(self, case, home, *argv, graphical=False):
+        master, slave = os.openpty()
+        self.master = master
+        self.output = b""
+        case.addCleanup(os.close, master)
+        termios.tcsetwinsize(slave, (12, 20))
+        env = dict(HOME=str(home), PATH=str(case.bin), LANG="C.UTF-8", TERM="vt100", PS1="$ ")
+        if graphical:
+            env.update(TERM="xterm", PS1="\\[\033[33m\\]$ \\[\033[0m\\]")
+
+        def acquire():
+            os.setsid()
+            fcntl.ioctl(0, termios.TIOCSCTTY, 0)
+
+        try:
+            self.child = subprocess.Popen([BUSYBOX, *argv], stdin=slave, stdout=slave, stderr=slave,
+                                          env=env, cwd=home, preexec_fn=acquire)
+        finally:
+            os.close(slave)
+        case.addCleanup(self.close)
+
+    def close(self):
+        if self.child.poll() is None:
+            self.child.kill()
+        self.child.wait(timeout=5)
+
+    def send(self, keys):
+        os.write(self.master, keys.encode())
+
+    def expect(self, token):
+        deadline = time.monotonic() + 5
+        while token not in self.output:
+            if not select.select([self.master], [], [], max(0, deadline - time.monotonic()))[0]:
+                self.fail(token)
+            try:
+                data = os.read(self.master, 4096)
+            except OSError as error:
+                if error.errno != errno.EIO:
+                    raise
+                self.fail(token)
+            if not data:
+                self.fail(token)
+            self.output += data
+        prefix, _, self.output = self.output.partition(token)
+        return prefix
+
+    def fail(self, token):
+        raise AssertionError(f"missing {token!r} in {self.output[-512:]!r}")
+
+    def exit(self, keys):
+        self.send(keys)
+        self.child.wait(timeout=5)
+        if self.child.returncode:
+            raise AssertionError(f"exit status {self.child.returncode}")
+
+
+class Interactive(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.home = Path(scratch.name)
+        self.bin = self.home / "bin"
+        self.bin.mkdir()
+        for name in ("cat", "sleep"):
+            (self.bin / name).symlink_to(BUSYBOX)
+
+    def test_home_isolation_and_completion(self):
+        for user in ("alice", "bob"):
+            home = self.home / user
+            home.mkdir()
+            (home / (user + ".txt")).touch()
+            sh = Session(self, home, "sh", "-i")
+            sh.expect(b"$ ")
+            sh.send("echo " + user[:2] + "\t\r")
+            sh.expect(f"\r\n{user}.txt\r\n".encode())
+            sh.exit("exit\r")
+        for user, other in (("alice", "bob"), ("bob", "alice")):
+            history = (self.home / user / ".ash_history").read_text()
+            self.assertIn(user + ".txt", history)
+            self.assertNotIn(other + ".txt", history)
+
+    def test_edit_and_recall(self):
+        for graphical in (False, True):
+            with self.subTest(graphical=graphical):
+                home = self.home / ("gui" if graphical else "serial")
+                home.mkdir()
+                prompt = PROMPT if graphical else b"$ "
+                sh = Session(self, home, "sh", "-i", graphical=graphical)
+                sh.expect(prompt)
+                sh.send("echo café界X!\033[D\033[D\033[3~\033[C\177好\r")
+                sh.expect("café界好\r\n".encode())
+                sh.expect(prompt)
+                sh.exit("exit\r")
+                history = home / ".ash_history"
+                self.assertIn("echo café界好", history.read_text().splitlines())
+                self.assertEqual(history.stat().st_mode & 0o077, 0)
+                sh = Session(self, home, "sh", "-i", graphical=graphical)
+                sh.expect(prompt)
+                sh.send("\033[A\033[A\r")
+                sh.expect("café界好\r\n".encode())
+                sh.expect(prompt)
+                # Two prompt cells leave one column before the ideograph.
+                sh.send("echo 123456789012界")
+                sh.expect("\n界".encode())
+                sh.send("\033[D\033[3~好\r")
+                sh.expect("123456789012好\r\n".encode())
+                sh.exit("exit\r")
+
+    def test_jobs(self):
+        sh = Session(self, self.home, "sh", "-i")
+        sh.expect(b"$ ")
+        sh.send("echo pipe | cat\r")
+        sh.expect(b"pipe\r\n")
+        sh.expect(b"$ ")
+        sh.send("sleep 10\r")
+        self.foreground(sh)
+        sh.send("\032")
+        sh.expect(b"$ ")
+        sh.send("jobs\r")
+        sh.expect(b"Stopped")
+        sh.expect(b"$ ")
+        sh.send("bg\r")
+        sh.expect(b"$ ")
+        sh.send("fg\r")
+        self.foreground(sh)
+        sh.send("\003")
+        sh.expect(b"$ ")
+        sh.exit("exit 0\r")
+
+    def foreground(self, sh):
+        deadline = time.monotonic() + 5
+        while os.tcgetpgrp(sh.master) == sh.child.pid:
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(.01)
+
+    def test_vi(self):
+        path = self.home / "note"
+        path.write_text("first\nsecond\n")
+        vi = Session(self, self.home, "vi", "note")
+        vi.expect(b"first")
+        vi.send("/second\r")
+        vi.expect(b"/second")
+        vi.send("ix\033")
+        vi.expect(b"- note [Modified]")
+        vi.send("uA!\033")
+        vi.expect(b"- note [Modified]")
+        vi.exit(":wq\r")
+        self.assertEqual(path.read_text(), "first\nsecond!\n")
+        vi = Session(self, self.home, "vi", "-R", "note")
+        vi.expect(b"second!")
+        vi.send("ioops\033")
+        vi.expect(b"- note [Readonly] [M")
+        vi.send(":w\r")
+        vi.expect(b"read only")
+        vi.exit(":q!\r")
+        self.assertEqual(path.read_text(), "first\nsecond!\n")
+
+
+if __name__ == "__main__":
+    unittest.main()

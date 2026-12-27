@@ -39,6 +39,14 @@ void gui_window_quit(gui_window* window, int status)
 
 int main(void)
 {
+    unsetenv("LANG");
+    unsetenv("PS1");
+    shell_defaults();
+    assert(!strcmp(getenv("LANG"), "C.UTF-8"));
+    assert(!strcmp(getenv("PS1"), geteuid() ? "\\[\033[33m\\]$ \\[\033[0m\\]" : "\\[\033[33m\\]# \\[\033[0m\\]"));
+    setenv("PS1", "custom> ", 1);
+    shell_defaults();
+    assert(!strcmp(getenv("PS1"), "custom> "));
     setenv("OKGUI_TRACE", "0", 1);
     int fd[2];
     assert(pipe(fd) == 0);

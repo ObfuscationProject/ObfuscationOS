@@ -71,11 +71,25 @@ class PortsFrameworkTests(unittest.TestCase):
         self.assertIn("CONFIG_ASH", names)
         self.assertIn("CONFIG_STATIC", names)
         # Decision 0001 keeps sync on okcrt; the others need unrouted syscalls.
-        for held in ("SYNC", "DF", "MKFIFO", "KILLALL", "ASH_JOB_CONTROL"):
+        for held in ("SYNC", "DF", "MKFIFO", "KILLALL"):
             self.assertNotIn("CONFIG_" + held, names)
         # The kernel routes link, symlink, uname, sysinfo, fchownat and utimensat, and has /proc.
         for routed in ("LN", "UNAME", "UPTIME", "CHOWN", "CHGRP", "HOSTNAME", "TOUCH", "PS", "TOP", "FREE", "PIDOF", "KILL"):
             self.assertIn("CONFIG_" + routed, names)
+
+    def test_busybox_interactive_tools(self):
+        port = ports.load()["busybox"]
+        self.assertEqual(set(port["profiles"]), ports.PROFILES)
+        fragment = ROOT / "ports/busybox" / port["build"]["config"]
+        requested = ports.config_lines(fragment.read_text())
+        self.assertIn("CONFIG_FEATURE_EDITING_HISTORY=128", requested)
+        self.assertIn("CONFIG_LAST_SUPPORTED_WCHAR=0", requested)
+        for symbol in ("ASH_JOB_CONTROL", "FEATURE_EDITING", "FEATURE_EDITING_SAVEHISTORY",
+                       "FEATURE_EDITING_WINCH", "FEATURE_EDITING_FANCY_PROMPT", "FEATURE_TAB_COMPLETION",
+                       "UNICODE_SUPPORT", "UNICODE_USING_LOCALE", "UNICODE_WIDE_WCHARS",
+                       "UNICODE_COMBINING_WCHARS", "VI", "FEATURE_VI_COLON", "FEATURE_VI_SEARCH",
+                       "FEATURE_VI_UNDO", "FEATURE_VI_WIN_RESIZE", "FEATURE_VI_USE_SIGNALS", "FEATURE_VI_READONLY"):
+            self.assertIn(f"CONFIG_{symbol}=y", requested)
 
     def test_cli_validate(self):
         result = subprocess.run([sys.executable, "-B", str(ROOT / "tools/ports.py"), "validate"],

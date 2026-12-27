@@ -1,0 +1,34 @@
+# Interactive shell and editor
+
+Build BusyBox once per profile with the pinned port recipe in
+[ports/README.md](../../ports/README.md). The generated applet list supplies
+both `/bin/sh` and `/bin/vi` as links. Compare the byte size of
+`stage/bin/busybox` in two release builds with matching toolchains and musl.
+Do not count either applet as a second copy.
+
+On a matching Linux host, run
+`python3 -B tests/userland/interactive.py BUILD/stage/bin/busybox`.
+The test uses real controlling PTYs, two temporary homes, a narrow window
+and both prompt styles. This covers the programs on the host kernel.
+
+## Guest checks still required
+
+Repeat on i386, x86_64, aarch64, arm32, rv64, rv32, loongarch64, mips,
+mips64 and ppc. Run the full image's sh acceptance and BusyBox suite
+as in [the Linux personality gate](LINUX_PERSONALITY_GATE.md).
+
+- Log in on serial with a UTF-8 terminal set to 80x24 (getty's PTY size).
+  Run `sh -i`. Also open wlterm. Check the authenticated home, user,
+  package path, terminal type and locale. Type accented text, CJK and
+  four-byte characters across a margin. Move left and right across the
+  break, insert, delete, backspace, complete with Tab and recall with Up.
+- Exit ash and log out. Check recall and private history permissions on
+  return and after a clean reboot. Repeat with another ordinary account
+  and check that neither can see the other's entries.
+- Interrupt a pipeline, stop a foreground sleep, inspect `jobs`, resume
+  with `bg` and `fg`, then interrupt. Check echo, terminal ownership,
+  logout with background jobs and a fresh login.
+- In vi open, insert, search, undo, save, quit and reopen. Check redraw
+  and SIGWINCH on a resizable PTY. Try a read-only file, a full scratch
+  volume and interruption during a save. Check the error, unsaved buffer,
+  on-disk bytes and terminal state before retrying.

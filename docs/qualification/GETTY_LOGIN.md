@@ -143,8 +143,8 @@ console, `oksh -c`, redirected input) job control degrades: no groups, `&`
 jobs read `/dev/null`, and the table still works. The first `exit` with
 stopped jobs warns; the second exits after SIGHUP and SIGCONT to each stopped
 job. The SDK's `sys/wait.h` gained `WUNTRACED`, `WCONTINUED` and the
-stop/continue status macros. BusyBox `ash` keeps `ASH_JOB_CONTROL` disabled;
-enabling it is out of this worktree's scope (decision 0004).
+stop/continue status macros. This run predates BusyBox ash job control
+(decision 0004).
 
 Hosted model tests (no guest execution):
 
@@ -495,7 +495,8 @@ Open after S5:
   `getppid() == 1` check and wraps `ok_login_read_line` for the password
   prompt; it has no runner. `tools/qualify_native_login.py` and
   `tools/read_native_login.py` stay pinned to ABI 69 history.
-- BusyBox `ASH_JOB_CONTROL` and line editing stay disabled (decision 0004).
+- BusyBox `ASH_JOB_CONTROL` and line editing were disabled for this run.
+  Decision 0004 now enables them. The native results here cover only oksh.
 - Receipts are packaged into ObfuscationEvidence in S6.
 
 ## Final review
