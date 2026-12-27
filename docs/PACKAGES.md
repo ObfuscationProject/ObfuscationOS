@@ -155,7 +155,14 @@ and records the origin for later refreshes. A damaged cache entry can be
 replaced only by a verified download. Rollback needs no index. Bootstrap
 accepts only local directories.
 
-The accepted serial selects a complete `/var/pkg/cache/SERIAL` directory.
+Before advancing the serial, the manager saves the verified index SHA-256
+in `/var/pkg/accepted/SERIAL`. This also covers local media, so the identical
+HTTP snapshot can take over even when the seed is older. Different index
+bytes at the same serial are refused across repositories. The seed index
+supplies the original identity on a fresh image. If a legacy installation
+retained only a serial and no matching index, use a higher signed serial.
+
+For HTTP, the accepted serial selects a complete `/var/pkg/cache/SERIAL` directory.
 Its signed index and origin are synced before the serial advances. A cut
 leaves the prior snapshot or the new one. Recovery clears unselected cache
 directories, including partial transfers. Never reuse a serial for different

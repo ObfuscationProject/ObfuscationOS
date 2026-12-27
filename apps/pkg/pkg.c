@@ -65,6 +65,7 @@ static const char* fault_step;
 
 static struct okpkg_manifest manifest_new;
 static struct okpkg_manifest manifest_old;
+static uint8_t index_hash[32];
 static struct okpkg_index index_loaded;
 
 /* ---- utilities ------------------------------------------------------------- */
@@ -635,6 +636,12 @@ static int store_serial(uint32_t serial)
         return 0;
     }
     char path[PATH_CAPACITY], text[16];
+    /* The old identity must survive a cut before the serial rename. */
+    if (make_directories("/var/pkg/accepted") || rpath(path, "/var/pkg/accepted/%u", serial)
+        || write_atomic(path, index_hash, sizeof(index_hash), 0644) || commit())
+    {
+        return -1;
+    }
     if (rpath(path, "/var/pkg/serial"))
     {
         return -1;
@@ -655,12 +662,12 @@ static int staged;
 static int check_space(uint64_t bytes, size_t nodes);
 
 /* The accepted serial selects a complete directory. Unselected trees are private. */
-static int clean_cache(void)
+static int clean_unselected(const char* directory)
 {
     char cache[PATH_CAPACITY], keep[16];
     struct names names;
     uint32_t seen;
-    if (rpath(cache, "/var/pkg/cache") || snapshot(cache, &names))
+    if (rpath(cache, "%s", directory) || snapshot(cache, &names))
     {
         return -1;
     }
@@ -679,6 +686,11 @@ static int clean_cache(void)
     }
     free_names(&names);
     return status;
+}
+
+static int clean_cache(void)
+{
+    return clean_unselected("/var/pkg/accepted") || clean_unselected("/var/pkg/cache");
 }
 
 static int download(const char* name, char* file, uint64_t size, const uint8_t* hash)
@@ -820,6 +832,53 @@ static int publish_cache(void)
     return store_serial(index_loaded.serial);
 }
 
+static int compare_accepted(uint32_t serial)
+{
+    char path[PATH_CAPACITY];
+    struct stat st;
+    size_t size;
+    if (rpath(path, "/var/pkg/accepted/%u", serial))
+    {
+        return -1;
+    }
+    if (!lstat(path, &st))
+    {
+        uint8_t* saved = S_ISREG(st.st_mode) ? read_file(path, sizeof(index_hash), &size) : NULL;
+        int same = saved && size == sizeof(index_hash) && !memcmp(saved, index_hash, size);
+        free(saved);
+        return same ? 0 : error("different index at accepted serial");
+    }
+    /* Seeds and older installations predate the separate digest. */
+    if (errno != ENOENT || rpath(path, "/var/pkg/cache/%u/INDEX", serial))
+    {
+        return error("cannot check accepted index");
+    }
+    if (!exists(path) && rpath(path, "/var/pkg/repo/INDEX"))
+    {
+        return -1;
+    }
+    if (!exists(path))
+    {
+        return error("unknown index at accepted serial");
+    }
+    uint8_t* old = read_file(path, OKPKG_INDEX_MAX, &size);
+    if (!old)
+    {
+        return error("cannot compare current index");
+    }
+    char header[96];
+    size_t length = okpkg_format(header, sizeof(header), "OKPKGINDEX 1\narch %s\nserial %u\n", OKPKG_ARCH, serial);
+    if (size < length || memcmp(old, header, length))
+    {
+        free(old);
+        return error("unknown index at accepted serial");
+    }
+    uint8_t digest[32];
+    sha256(old, size, digest);
+    free(old);
+    return memcmp(digest, index_hash, sizeof(digest)) ? error("different index at accepted serial") : 0;
+}
+
 static int load_index(int refresh)
 {
     if (select_repo(refresh))
@@ -883,7 +942,6 @@ static int load_index(int refresh)
         free(index);
         return error("index signature does not verify");
     }
-    uint8_t index_hash[32];
     sha256(index, index_size, index_hash);
     status = okpkg_parse_index((char*)index, index_size, &index_loaded, err, sizeof(err));
     free(index);
@@ -908,6 +966,10 @@ static int load_index(int refresh)
             seen
         );
     }
+    if (seen == index_loaded.serial && compare_accepted(seen))
+    {
+        return -1;
+    }
     if (*origin)
     {
         for (size_t i = 0; i < index_loaded.count; ++i)
@@ -924,35 +986,8 @@ static int load_index(int refresh)
             {
                 return -1;
             }
-            int cached = exists(previous);
-            if (!cached && rpath(previous, "/var/pkg/repo"))
-            {
-                return -1;
-            }
             if (exists(previous))
             {
-                if (join(path, previous, "INDEX"))
-                {
-                    return -1;
-                }
-                size_t n;
-                uint8_t* old = read_file(path, OKPKG_INDEX_MAX, &n);
-                if (!old)
-                {
-                    return error("cannot compare current index");
-                }
-                uint8_t digest[32];
-                sha256(old, n, digest);
-                free(old);
-                if (memcmp(digest, index_hash, 32))
-                {
-                    return error("different index at accepted serial");
-                }
-                /* Publish the origin even when the seed already has this index. */
-                if (!cached)
-                {
-                    return 0;
-                }
                 if (remove_tree(location))
                 {
                     return -1;

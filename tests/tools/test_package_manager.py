@@ -437,7 +437,7 @@ class HostedPackages(unittest.TestCase):
                 "exports": ["bin/greet.tmp", "bin/.hidden"]}
         other = build_repo(self.work / "other", self.secret, 1, {"1": spec}, name="other")
         self.run_pkg("install", "other", repo=other)
-        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("install", "greet=1.0", repo=self.repo2)
         self.run_pkg("remove", "greet")
         self.assertEqual((self.root / "usr/pkg/bin/greet.tmp").read_text(), "mine")
         self.run_pkg("verify", "other")
@@ -708,6 +708,23 @@ class HostedPackages(unittest.TestCase):
         from package_cuts import explore_download
         explore_download(self)
 
+    def test_local_to_http_identity(self):
+        seed = self.root / "var/pkg/repo"
+        shutil.copytree(self.repo1, seed)
+        (seed.parent / "serial").write_text("1\n")
+        self.run_pkg("install", "greet", repo=self.repo2)
+        peer = self.work / "peer"
+        peer.mkdir()
+        conflict = build_repo(self.work / "conflict", self.secret, 2, {"2.0": GREET["2.0"]})
+        self.run_pkg("install", "greet", repo=conflict, ok=False)
+        for repo in (conflict, self.repo2):
+            for path in repo.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            result = self.run_pkg("update", repo=URL, HTTP_PEER=str(peer), ok=repo == self.repo2)
+            if repo == conflict:
+                self.assertIn("different index", result.stderr)
+        self.assertIn("version=2.0", self.run_pkg("search").stdout)
+
     def test_remote_seed_handoff(self):
         seed = self.root / "var/pkg/repo"
         shutil.copytree(self.repo1, seed)
@@ -827,7 +844,7 @@ class HostedPackages(unittest.TestCase):
         refused("upgrade", repo=self.repo2, message="is not a package export")
         self.assertEqual(self.state()[0], "1.0")
         self.assert_consistent_after_foreign()
-        squatter = build_repo(self.work / "squat", self.secret, 2, {"1.0": GREET["1.0"]}, name="other")
+        squatter = build_repo(self.work / "squat", self.secret, 3, {"1.0": GREET["1.0"]}, name="other")
         refused("install", "other", repo=squatter, message="is exported by greet")
 
     def assert_consistent_after_foreign(self):
