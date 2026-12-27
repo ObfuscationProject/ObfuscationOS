@@ -778,6 +778,10 @@ static int current_link(const char* name, const char* which, char* version, size
     }
     if (read_link(path, version, capacity))
     {
+        if (errno != ENOENT)
+        {
+            return error("readlink %s: %s", path, strerror(errno));
+        }
         okpkg_format(version, capacity, "-");
         return 0;
     }
@@ -1081,8 +1085,8 @@ static int read_transaction(struct transaction* t, int* present)
     };
     char fresh[2] = "";
     fields[6] = fresh;
-    int matched = !strncmp((char*)data, "OKPKGTXN 1\n", 11);
-    char* line = (char*)data + 11;
+    int matched = size >= 11 && !memchr(data, 0, size) && !strncmp((char*)data, "OKPKGTXN 1\n", 11);
+    char* line = (char*)data + (matched ? 11 : 0);
     for (size_t k = 0; matched && k < 7; ++k)
     {
         size_t key = strlen(keys[k]);
@@ -1101,7 +1105,12 @@ static int read_transaction(struct transaction* t, int* present)
     matched = matched && !strcmp(line, "end\n") && (fresh[0] == '0' || fresh[0] == '1');
     t->fresh = fresh[0] == '1';
     free(data);
-    if (!matched || okpkg_check_name(t->name) || (strcmp(t->op, "switch") && strcmp(t->op, "remove")))
+    int removal = !strcmp(t->op, "remove");
+    if (!matched || okpkg_check_name(t->name) || (!removal && strcmp(t->op, "switch")) || (!strcmp(t->from, t->to))
+        || (strcmp(t->from, "-") && okpkg_check_version(t->from))
+        || (removal ? strcmp(t->to, "-") : okpkg_check_version(t->to))
+        || (strcmp(t->prev_before, "-") && okpkg_check_version(t->prev_before))
+        || strcmp(t->prev_after, removal ? "-" : t->from) || (t->fresh && !strcmp(t->to, t->prev_before)))
     {
         return error("transaction record is malformed; inspect %s", path);
     }
@@ -1201,6 +1210,15 @@ static int recover(int verbose)
         }
         return 0;
     }
+    char cur[32], prev[32];
+    if (current_link(t.name, "cur", cur, sizeof(cur)) || current_link(t.name, "prev", prev, sizeof(prev)))
+    {
+        return -1;
+    }
+    if ((strcmp(cur, t.from) && strcmp(cur, t.to)) || (strcmp(prev, t.prev_before) && strcmp(prev, t.prev_after)))
+    {
+        return error("generation links disagree with transaction for %s", t.name);
+    }
     if (!strcmp(t.op, "remove"))
     {
         if (finish_remove(t.name))
@@ -1209,11 +1227,6 @@ static int recover(int verbose)
         }
         out("OK_PKG op=recover action=forward txn=remove name=%s\n", t.name);
         return 0;
-    }
-    char cur[32];
-    if (current_link(t.name, "cur", cur, sizeof(cur)))
-    {
-        return -1;
     }
     if (!strcmp(cur, t.to))
     {
@@ -1395,6 +1408,10 @@ static int install(const char* name, const char* version, int upgrade_only)
     {
         return -1;
     }
+    if (!strcmp(cur, "-") && strcmp(prev, "-"))
+    {
+        return error("previous generation without current");
+    }
     const struct okpkg_index_row* row = find_row(name, version, OKPKG_LAYOUT_STORE);
     if (!row)
     {
@@ -1572,8 +1589,8 @@ static int command_rollback(const char* name)
 
 static int command_remove(const char* name)
 {
-    char cur[32];
-    if (current_link(name, "cur", cur, sizeof(cur)))
+    char cur[32], prev[32];
+    if (current_link(name, "cur", cur, sizeof(cur)) || current_link(name, "prev", prev, sizeof(prev)))
     {
         return -1;
     }
@@ -1585,7 +1602,7 @@ static int command_remove(const char* name)
     okpkg_format(t.name, sizeof(t.name), "%s", name);
     okpkg_format(t.from, sizeof(t.from), "%s", cur);
     okpkg_format(t.to, sizeof(t.to), "-");
-    okpkg_format(t.prev_before, sizeof(t.prev_before), "-");
+    okpkg_format(t.prev_before, sizeof(t.prev_before), "%s", prev);
     okpkg_format(t.prev_after, sizeof(t.prev_after), "-");
     if (write_transaction(&t))
     {

@@ -143,7 +143,9 @@ store directory.
 `/var/pkg/txn`: if `cur` already names `to`, it completes steps 6–8 (roll
 forward); otherwise it restores `cur` and `prev`, removes exports `from`
 does not have, removes `to` if the transaction created it, and clears the
-record (roll back). A removal is always completed. Because the durable
+record (roll back). Only ENOENT denotes an absent link. Recovery validates recorded versions
+and requires both links to match recorded alternatives before cleanup.
+A recorded removal then always completes. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`
 (extracted, journal, exports, prev, serial, flip, cleanup) stops `pkg` at a step, for

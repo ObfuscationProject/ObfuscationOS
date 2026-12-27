@@ -407,6 +407,28 @@ class HostedPackages(unittest.TestCase):
         repo = build_repo(self.work / "last", self.secret, 2, {"2": GREET["1.0"]}, name="p129")
         self.assertIn("name=p129", self.run_pkg("upgrade", repo=repo).stdout)
 
+    def test_recovery_checks_links_before_cleanup(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("--fault", "prev", "upgrade", repo=self.repo2, ok=False)
+        directory = self.root / "var/pkg/store/greet"
+        for link in ("cur", "prev"):
+            path = directory / link
+            path.unlink()
+            path.write_text("oops")
+            self.run_pkg("recover", ok=False)
+            path.unlink()
+            path.symlink_to("9")
+            self.run_pkg("recover", ok=False)
+            self.assertTrue((directory / "2.0/info").exists())
+            path.unlink()
+            path.symlink_to("1.0")
+        self.run_pkg("recover")
+        self.assert_consistent()
+        (directory / "cur").unlink()
+        (directory / "cur").touch()
+        self.run_pkg("list", ok=False)
+        self.run_pkg("remove", "greet", ok=False)
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):
