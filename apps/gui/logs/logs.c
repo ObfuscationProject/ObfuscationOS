@@ -18,9 +18,13 @@ static int line_height(const logs_app* app)
     return gui_fontset_line_height(app->fonts) + 2;
 }
 
-static void set_status(logs_app* app, const char* text)
+/* A look that finds nothing new changes nothing, and asks for no frame. */
+static void set_label(gui_widget* label, const char* text)
 {
-    gui_set_text(app->status, text);
+    if (strcmp(label->text, text))
+    {
+        gui_set_text(label, text);
+    }
 }
 
 static int hex_value(const char* text, size_t digits, unsigned long long* value)
@@ -102,6 +106,7 @@ static void clear_lines(logs_app* app)
     for (int index = 0; index < app->line_count; ++index)
     {
         free(app->lines[index]);
+        app->ui.dirty = 1;
     }
     app->line_count = 0;
 }
@@ -143,8 +148,23 @@ static void load(logs_app* app, const char* data, size_t length, int decode)
         }
         memcpy(copy, decoded, used + 1);
         app->lines[app->line_count++] = copy;
+        app->ui.dirty = 1;
         at += line_length + (end ? 1 : 0);
     }
+}
+
+/* A log may be missing for as long as the window is open: the reason is
+ * reported when it is new, and logs_tick looks again after 1, 2, 4 ... ticks.
+ * A log being rotated is back at once that way. */
+static void unavailable(logs_app* app, const char* step, int error)
+{
+    if (error != app->error && app->io.failed)
+    {
+        app->io.failed(app->io.context, step, error);
+    }
+    app->pause = !app->error ? 1 : app->pause < LOGS_RETRY_TICKS ? 2 * app->pause : LOGS_RETRY_TICKS;
+    app->error = error;
+    app->waited = 0;
 }
 
 /* Reads the current source; `force` reads even when its size is unchanged. */
@@ -152,15 +172,17 @@ static void refresh(logs_app* app, int force)
 {
     const logs_source* source = &app->source_list[app->current];
     char status[256];
+    int missing = 0;
     for (int index = 0; index < source->path_count; ++index)
     {
         unsigned long long size = 0;
         int error = app->io.size(app->io.context, source->paths[index], &size);
         if (error)
         {
+            missing = error;
             continue;
         }
-        if (!force && app->known_size && size == app->size && !strcmp(app->path, source->paths[index]))
+        if (!force && !app->error && app->known_size && size == app->size && !strcmp(app->path, source->paths[index]))
         {
             return;
         }
@@ -176,9 +198,11 @@ static void refresh(logs_app* app, int force)
                 source->paths[index],
                 error
             );
-            set_status(app, status);
+            set_label(app->status, status);
+            unavailable(app, "read", error);
             return;
         }
+        app->error = 0;
         snprintf(app->path, sizeof(app->path), "%s", source->paths[index]);
         app->size = size;
         app->known_size = 1;
@@ -194,8 +218,8 @@ static void refresh(logs_app* app, int force)
             app->line_count,
             app->follow ? gui_text("  following", "  跟随中") : ""
         );
-        set_status(app, status);
-        gui_set_text(app->title, source->label);
+        set_label(app->status, status);
+        set_label(app->title, source->label);
         return;
     }
     clear_lines(app);
@@ -218,8 +242,9 @@ static void refresh(logs_app* app, int force)
     {
         snprintf(status, sizeof(status), gui_text("%s: not present", "%s：不存在"), source->paths[0]);
     }
-    set_status(app, status);
-    gui_set_text(app->title, source->label);
+    set_label(app->status, status);
+    set_label(app->title, source->label);
+    unavailable(app, "size", missing);
 }
 
 void logs_select(logs_app* app, int source)
@@ -232,12 +257,13 @@ void logs_select(logs_app* app, int source)
     app->sources->selected = source;
     app->last_selected = source;
     app->known_size = 0;
+    app->error = 0;
     refresh(app, 1);
 }
 
 void logs_tick(logs_app* app)
 {
-    if (app->follow)
+    if (app->follow && (!app->error || ++app->waited >= app->pause))
     {
         refresh(app, 0);
     }

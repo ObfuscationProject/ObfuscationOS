@@ -9,11 +9,11 @@ lease holder). Each implements the kernel's `ok::display::InputDevice`
 
 A zero poll confirms an empty backlog and ends the discard of input from
 before the lease. Virtio checks the used ring even with an interrupt pending.
-The PS/2 controller looks past batches of bytes for the other port. A USB
-disconnect drops the device's undelivered records and reports the loss to the
-seat, which releases only that device's keys and buttons; the loss marker and
-the releases of its held codes follow
-([DRIVER_MODULES.md](../../docs/DRIVER_MODULES.md), USB input hotplug).
+The PS/2 controller looks past batches of bytes for the other port. On USB
+disconnect, HID drops undelivered records. With ABI 102 it reports the loss
+to the seat first, so native windows can cancel the device's grabs. The next
+poll delivers the loss marker and releases of that device's held codes
+before input from a replacement.
 
 | Module | Source | Device | Profiles |
 | --- | --- | --- | --- |
@@ -23,8 +23,9 @@ the releases of its held codes follow
 
 On xHCI, HID reserves persistent input nodes within the remaining seat
 capacity, even for initially absent devices. While a lease is held, polling
-detects root-port replacement and releases held keys and buttons. An open
-node can receive another device of the same kind. The current SDK cannot
+detects root-port replacement. A loss marker lets the compositor release
+keys and cancel presses that have no remaining owner. An open node can
+receive another device of the same kind. The current SDK cannot
 detach a seat node. See [USB input hotplug](../../docs/DRIVER_MODULES.md#usb-input-hotplug)
 for the limits and required kernel interface.
 

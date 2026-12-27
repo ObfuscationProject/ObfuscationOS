@@ -105,16 +105,33 @@ the hosted compositor without a guest (its header has the commands).
 
 ## Rendering
 
+The event loop flushes queued client messages before composing or
+presenting. A slow present can then overlap client input handling.
+Wayland still handles blocked writes through its event loop.
+
 Every commit copies only the damaged part of the client's buffer (all of it
 when its size changes) into the surface's image, so the client gets
 `wl_buffer.release` at once, and adds that part at the surface's position to
 the output damage; mapping, unmapping, moving, restacking and focus changes
-add the window's outer box. A repaint composes an offscreen scene image
+add the window's outer box. Resizing damages both outer boxes, including
+the old title bar, border and shadow even if the origin stays fixed.
+Changing format or maximizing also invalidates the shadow.
+Even with tracing, greeter frames produce no content, damage or scene
+digests. A repaint composes an offscreen scene image
 inside the damage only: the background colour, then the shown session's
 background layer, its toplevels and popups bottom to top (hard shadow,
 server-side frame, subsurfaces below, itself, subsurfaces above), and the
-panel, overlay and lock layers. The damaged part of the scene plus the cursor's old and new
-rectangles is copied to the leased dumb buffer and the cursor drawn on top:
+panel, overlay and lock layers. A reverse pass removes the area covered by
+each XRGB image from lower images, frames, shadows and the background.
+ARGB images keep their underlay. If coverage, a clip or any part of a frame
+or shadow has no memory, the compositor repaints bottom up with one clip for
+the original damage. If that fails too, or the scanout clip, the compositor
+retains damage and callbacks for a timed retry. No presentation or lock acknowledgement is
+issued for the incomplete frame. The compositor copies damaged scene
+pixels to the leased dumb buffer. It restores the cursor's old and new
+rectangles clipped to the output, even for extreme client hotspots.
+It blends the cursor when its shape, position or visibility
+changes or when scene damage touches it:
 a software cursor plane, so the scene (and the digests the gate compares)
 never contain the cursor. The frame is presented with a vblank event; frame
 callbacks of the commits it shows complete at that vblank, and the next
@@ -125,6 +142,13 @@ doubling up to 1 s. The timer delays repaint while the event loop continues
 to serve clients and the seat. Only an accepted frame advances the serial,
 records content and starts the vblank watchdog. Suspension cancels the retry.
 
+What damage must cover is checked by comparison:
+`tests/compositor/repaint_tests.c` runs the compositor and random clients in
+one process and compares the output after a repaint of the damage with a
+repaint of everything. `tests/compositor/run_host_tests.py` runs a fixed set
+of seeds; `--seeds N` runs more. After a change of what a window shows, run
+some hundreds.
+
 ## Compositor
 
 `apps/compositor` (C, static musl): one output, software composition with
@@ -133,8 +157,8 @@ pixman.
 | Global | Version | State |
 | --- | --- | --- |
 | `wl_compositor` | 5 | surfaces with attach, damage and damage_buffer (both tracked), frame callbacks, commit; regions accepted (input regions not honoured); buffer scale 1 and the normal transform only |
-| `wl_subcompositor` | 1 | subsurfaces with position, place_above/below, synchronized (state cached until the parent commits) and desynchronized modes |
-| `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
+| `wl_subcompositor` | 1 | subsurfaces with position, place_above/below, synchronized (state cached until the parent commits, or until its own first commit that is no longer synchronized) and desynchronized modes |
+| `wl_shm` | 1 | libwayland's, ARGB8888 and XRGB8888 up to 16,384 pixels on each axis; sealed or unsealed pools, grown with `wl_shm_pool.resize` |
 | `wl_output` | 3 | the leased display's mode |
 | `wl_seat` | 5 | keyboard (XKB keymap, modifiers from the seat's xkb_state, repeat info) and pointer (cursor surfaces); no touch |
 | `wl_data_device_manager` | 3 | the clipboard selection (below); a drag is refused by cancelling its source |
@@ -143,6 +167,19 @@ pixman.
 | `xdg_wm_base` | 1 | toplevels (centred in the usable area, stacked, click to focus and raise, `activated`, `resizing` and `maximized` states, minimum and maximum sizes for interactive resizes, `move`/`resize` from every edge on a button press, `set_minimized`; fullscreen is answered with a configure without the state) and popups placed by `xdg_positioner` (anchor, gravity, offset; slide adjustment onto the output), dismissed by a click outside |
 | `zxdg_decoration_manager_v1` | 1 | server-side frames by default for clients that bind it, drawn from `lib/gui/theme.h` like okgui's own: a 32-pixel title bar with the cinnabar focus line, a 2-pixel ink border, minimize and close boxes, a hard shadow. The title bar moves the window; its border and the 6 pixels outside it resize. The title is drawn with FreeType from the desktop's fonts (`--font-dir`, default `/usr/share/fonts/okgui`; without them the bar is empty), character by character: Latin and GB 2312, no shaping |
 | `ok_shell_v1` | 1 | layer surfaces, exclusive zones and the task list (private: `protocols/ok-shell-v1.xml`) |
+
+The compositor requests 64 records per read. The kernel can refill its
+64-record temporary buffer within a larger read, up to the 512-record
+queue capacity. A dispatch makes at most nine reads so other devices and
+display events get a turn.
+Only a batch with non-SYN input after the last loss marker refreshes the
+idle clock, once per batch. Event times and unfinished pointer frames
+survive batch boundaries.
+When the shown session changes, each device with an unfinished pointer
+report discards that report through its next SYN_REPORT.
+The new session starts with no button held and no window grabbed: the
+release of an earlier press may be in a discarded report. A key stays down
+for the modifiers, and its release reaches no client.
 
 Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
@@ -165,8 +202,11 @@ It discards that node's partial frame and gives up its codes that have no other
 owner: a key is released, and a button's press is cancelled. The client gets
 `wl_pointer.leave` and then an enter without a button, never a release, so that
 a lost release cannot act as a click; a window drag ends where it is. A drag
-also ends when the device whose press started it is lost and another device
-holds the same button; that button's release then does nothing.
+also ends on loss of the device whose press started it, even if it has
+already released the button and another device still holds it.
+The remaining release does nothing, and the old
+serial cannot start a new drag. Losing a different device holding another
+button leaves the initiating device's drag alone.
 A batch read while the counter changed is discarded, because the loss could have
 happened before or after the read, unless it holds the marker: then the
 records behind the marker are whole, if the queue is not full.
@@ -181,8 +221,9 @@ opened, onto the output: value v of [min, max] is the position
 (v - min) * extent / (max - min + 1), so every pixel is reachable and
 max lands inside the last one (`apps/compositor/pointer_frame.h`). A device whose ranges the kernel
 does not tell is reported (`axis device=... state=unknown`) and its absolute
-events are ignored. The USB tablet reports both coordinates with every change,
-even if the first click involves no motion. At SYN_REPORT
+events are ignored. The USB driver waits for a valid X and Y together from
+each new tablet before sending input. It then reports both coordinates with
+every change, even if the first click involves no motion. At SYN_REPORT
 the compositor applies each device's position first, then its buttons and
 finally its wheel, whatever order the device sent them in. Clients see
 ordinary `wl_pointer` events. Markers are listed in `apps/compositor/main.c`.

@@ -99,7 +99,9 @@ struct comp_surface
     pixman_image_t* image;
     int width, height;
     struct wl_list frames; /* committed callbacks, done at the next vblank */
-    int content_changed;   /* report its content digest after the repaint */
+    /* Scratch clips between the two passes of a repaint. */
+    pixman_region32_t visible_pixels, visible_frame;
+    int content_changed; /* report its content digest after the repaint */
     /* Placement: absolute output position of the surface's origin. */
     int mapped;
     int x, y;
@@ -312,8 +314,7 @@ struct comp_seat
     enum comp_grab grab;
     struct comp_surface* grab_surface;
     uint32_t grab_edges;
-    unsigned grab_device; /* the press that started it */
-    uint32_t grab_code;
+    unsigned grab_device; /* whose press started it */
     wl_fixed_t grab_pointer_x, grab_pointer_y;
     int grab_x, grab_y, grab_width, grab_height;
     /* Cursor image: a client surface (cursor role) or the built-in arrow. */
@@ -565,7 +566,8 @@ void comp_cursor_changed(struct comp_server* server);
 int comp_cursor_init(struct comp_server* server);
 
 /* title.c */
-void comp_title_draw(
+/* 0 when there was no memory for the title. */
+int comp_title_draw(
     struct comp_server* server,
     pixman_image_t* target,
     struct comp_xdg_surface* xdg,

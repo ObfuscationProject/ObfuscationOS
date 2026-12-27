@@ -13,6 +13,7 @@
 #include <ok/uapi/input.h>
 #include "../../drivers/input/loss.h"
 
+#include <errno.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -26,62 +27,71 @@ static inline void input_baseline(int fd, uint32_t* dropped)
     }
 }
 
-static inline void dispatch_input(struct comp_server* server, unsigned device, int fd, uint32_t* dropped)
+/* Zero skips the batch, a negative result ends this turn. */
+static inline ssize_t read_input_batch(
+    struct comp_server* server,
+    unsigned device,
+    int fd,
+    uint32_t* dropped,
+    struct ok_input_event* events,
+    size_t size
+)
 {
-    for (;;)
+    struct ok_input_device_info info = {.size = sizeof(info)};
+    if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
     {
-        struct ok_input_device_info info = {.size = sizeof(info)};
-        if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
+        comp_seat_input_lost(server, device);
+        return -1;
+    }
+    if (*dropped != info.dropped)
+    {
+        *dropped = info.dropped;
+        comp_seat_input_lost(server, device);
+    }
+    ssize_t bytes = read(fd, events, size);
+    if (bytes < 0 && errno == EINTR)
+    {
+        return 0;
+    }
+    if (bytes <= 0)
+    {
+        return -1;
+    }
+    const size_t count = (size_t)bytes / sizeof(events[0]);
+    size_t first = 0;
+    for (size_t index = 0; index < count; ++index)
+    {
+        if (events[index].type == OK_INPUT_TYPE_SYN && events[index].code == OS_INPUT_SYN_DROPPED)
         {
-            comp_seat_input_lost(server, device);
-            return;
-        }
-        if (*dropped != info.dropped)
-        {
-            *dropped = info.dropped;
-            comp_seat_input_lost(server, device);
-        }
-        struct ok_input_event events[16];
-        ssize_t bytes = read(fd, events, sizeof(events));
-        if (bytes <= 0)
-        {
-            return;
-        }
-        const size_t count = (size_t)bytes / sizeof(events[0]);
-        size_t first = 0;
-        for (size_t index = 0; index < count; ++index)
-        {
-            if (events[index].type == OK_INPUT_TYPE_SYN && events[index].code == OS_INPUT_SYN_DROPPED)
-            {
-                first = index + 1;
-            }
-        }
-        /* The loss can have come during the read, on either side of this batch. */
-        if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
-        {
-            comp_seat_input_lost(server, device);
-            return;
-        }
-        if (*dropped != info.dropped)
-        {
-            *dropped = info.dropped;
-            /* Before the marker, unless the queue is full: then records after the batch are gone. */
-            if (!first || info.queued == info.queue_capacity)
-            {
-                comp_seat_input_lost(server, device);
-                continue;
-            }
-        }
-        if (first)
-        {
-            comp_seat_input_lost(server, device);
-        }
-        for (size_t index = first; index < count; ++index)
-        {
-            const struct ok_input_event* event = &events[index];
-            comp_seat_input(server, device, event->type, event->code, event->value, event->timestamp_ns);
+            first = index + 1;
         }
     }
+    /* The loss can have come during the read, on either side of this batch. */
+    if (ioctl(fd, OK_INPUT_IOC_GET_INFO, &info) != 0)
+    {
+        comp_seat_input_lost(server, device);
+        return -1;
+    }
+    if (*dropped != info.dropped)
+    {
+        *dropped = info.dropped;
+        /* Before the marker, unless the queue is full: then records after the batch are gone. */
+        if (!first || info.queued == info.queue_capacity)
+        {
+            comp_seat_input_lost(server, device);
+            return 0;
+        }
+    }
+    if (first)
+    {
+        comp_seat_input_lost(server, device);
+        for (size_t i = first; i < count; ++i)
+        {
+            events[i - first] = events[i];
+        }
+    }
+    return (ssize_t)(count - first);
 }
 
+#include "input_batch.h"
 #endif

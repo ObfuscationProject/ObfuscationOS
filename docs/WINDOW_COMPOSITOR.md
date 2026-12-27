@@ -37,12 +37,16 @@ A later compositor finds every window where it was.
    the delay up to 1 s. The earliest retry wakes an idle compositor to take a
    fresh scene. New scenes, including a lock, never wait for a mapping retry. A picture
    leaving the scene loses its retry along with its place in the cache.
-4. `difference()` compares the scene with the one before. It accounts for
+4. `difference()` compares the scene with the last accepted one. It accounts for
    windows that came, went, moved, changed size, order or focus, new titles,
-   the pointer and the programs' own damage. A recovered picture redraws its
-   whole window. The result is at most 24 rectangles.
-5. `compose()` draws only those, from the topmost picture that covers the
-   rectangle upwards.
+   the pointer and the programs' own damage. Changes to a missing picture
+   wait for recovery, which redraws the whole window. Opaque pictures above
+   a changed region hide the covered parts until exposure. The result is
+   bounded to 24 rectangles, with extra painting allowed on overflow.
+5. `compose()` divides each rectangle into visible parts. Each starts at
+   the highest opaque picture covering it or at the background. Alpha
+   pictures leave what is below them visible. With more than 24 pieces to
+   track, the remaining work can fall back to bottom-up drawing.
 6. The compositor presents the buffer and answers its vblank with `FRAME_DONE`,
    even for an unchanged scene or a missing picture. This completes the whole
    scene, releases buffers and lets a lock finish. `FRAME` tells a program
@@ -50,14 +54,34 @@ A later compositor finds every window where it was.
    visible. It can arrive while that picture still awaits a mapping.
 
 If `PRESENT` returns `EAGAIN`, the compositor waits 25 ms, doubling up to
-1 s, then gets a fresh scene and redraws the whole buffer. The refused attempt
-may have overwritten the buffer. It advances no frame or trace, waits for no
-vblank and sends no `FRAME_DONE`. A successful present resets the delay.
-Revocation still ends the wait.
+1 s, then gets a fresh scene. Each `GET_SCENE` consumes its picture damage.
+The compositor keeps every rectangle it overwrote and repaints their union
+with the new damage. The first frame and desktop switches cover the entire
+display. A refusal advances no frame or trace, waits for no vblank and sends
+no `FRAME_DONE`. Acceptance clears the accumulated damage and the delay.
+Revocation ends the wait, and `EACCES` on display present ends the lease
+immediately.
 
 The kernel copies the buffer synchronously during `PRESENT`, so the compositor
 can reuse its one buffer as soon as the call returns. Tear-free scanout depends
 on the display backend. A software vblank alone cannot prevent tearing.
+
+## Native client
+
+The probe uses `lib/gui/native.h` for the client side of one window. It waits
+for both a free buffer and the previous frame's completion. Changes accumulate
+while either is missing. Each of the three buffers starts with a full paint
+and keeps the regions it missed until reuse. A resize resets all three ages.
+Only damage since the last accepted picture goes into `PRESENT`, up to 16
+rectangles. An empty change list sends nothing. A refused client present
+(`EAGAIN` or `EBUSY`) retains damage and retries after 25 ms, doubling to
+1 s. After `EAGAIN` the client reuses the painted buffer without drawing
+unchanged pixels again. An `EBUSY` buffer waits for `BUFFER_RELEASED`.
+
+The kernel routes input and handles device loss. The client cancels a held
+left button on `SYNC_LOST` across the connection, loss of focus or pointer
+leave. Only a release matching the press serial changes the probe's mark.
+An unmatched release or cancellation schedules no drawing.
 
 ## Drawing
 
@@ -85,7 +109,9 @@ pictures, solid rectangles and rounded corners are all it draws.
 static musl programs for one profile. Before compiling, it uses
 `tools/kernel_sdk.py` to check the SDK's architecture, mode, ABI, compiler and
 artifact hashes. The display, input and window headers must all be in that
-manifest. The build records the manifest's SHA-256. The fixture packager takes
+manifest. The build records the manifest's SHA-256 and binds the source,
+build tools, compiler driver and linker script to the package. The compiler
+maps build and SDK paths to stable names in the binaries. The fixture packager takes
 the image's `--kernel-sdk`, validates it and requires the same manifest digest
 before staging the programs for `window-compositor-fixture-image`. The output
 must be separate from the inputs. The packager builds alongside the previous
@@ -99,7 +125,9 @@ package and replaces it only after the archive and manifest are complete.
   refused presents, title recovery, mapping retries, replacement and a switch
   to the greeter.
 - `tests/tools/test_window_compositor_tools.py` checks SDK and build admission,
-  fixture packaging, traces and screenshot comparisons.
+  fixture packaging, traces and screenshot comparisons. With
+  `OK_TEST_KERNEL_SDK` it also exercises buffer reuse, retries, cancellation
+  and the order of the programs' first presents under ASan and UBSan.
 - `scripts/test_window_compositor.py` runs the guest checks listed at its top.
   The probe waits for A's first successful present before starting B. The
   click must damage just the 40 × 24 mark, allowing unchanged frames before

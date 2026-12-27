@@ -2,6 +2,7 @@
  * holds the driver's marker is whole after it, any other batch is void. */
 #include <ok/uapi/input.h>
 
+#include <errno.h>
 #include <sys/ioctl.h>
 #include <unistd.h>
 
@@ -10,10 +11,15 @@
 
 struct comp_server
 {
-    unsigned losses, events, after_loss;
+    unsigned losses, events, after_loss, last_input_ms;
 };
 
 static struct comp_server server;
+
+static uint32_t comp_now_ms(void)
+{
+    return server.last_input_ms + 1;
+}
 
 static void comp_seat_input_lost(struct comp_server* s, unsigned device)
 {
@@ -38,7 +44,7 @@ static void comp_seat_input(
 }
 
 static struct ok_input_event batch[4];
-static unsigned batch_events;
+static unsigned batch_events, interrupted;
 static uint32_t dropped_after, dropped_now, queued_after;
 
 static int get_info(int fd, unsigned long request, struct ok_input_device_info* info)
@@ -54,6 +60,12 @@ static ssize_t get_batch(int fd, void* data, size_t bytes)
 {
     const size_t size = batch_events * sizeof(batch[0]);
     assert(fd == 5 && size <= bytes);
+    if (interrupted)
+    {
+        --interrupted;
+        errno = EINTR;
+        return -1;
+    }
     memcpy(data, batch, size);
     batch_events = 0;
     dropped_now = dropped_after;
@@ -80,6 +92,7 @@ int main(void)
     /* The marker alone, as with a seat that keeps its queue. */
     batch[0] = motion, batch[1] = marker, batch[2] = sync, batch_events = 3;
     dispatch_input(&server, 2, 5, &dropped);
+    assert(server.last_input_ms == 1);
     assert(server.losses == 1 && server.events == 3 && server.after_loss == 1);
 
     /* The count changes during the read that returns the marker. */
@@ -95,5 +108,15 @@ int main(void)
     /* No marker: nothing says which part is whole. */
     batch[0] = motion, batch[1] = sync, batch_events = 2, dropped_after = 11, queued_after = 0;
     dispatch_input(&server, 2, 5, &dropped);
+    assert(server.last_input_ms == 2);
     assert(server.losses == 4 && server.events == 5);
+
+    /* Only the last marker starts a usable suffix, even after a retry. */
+    interrupted = 1;
+    batch[0] = marker, batch[1] = motion, batch[2] = marker, batch[3] = sync, batch_events = 4;
+    dispatch_input(&server, 2, 5, &dropped);
+    assert(server.losses == 5 && server.events == 6 && server.last_input_ms == 2);
+    interrupted = 10;
+    dispatch_input(&server, 2, 5, &dropped);
+    assert(interrupted == 1 && server.last_input_ms == 2);
 }

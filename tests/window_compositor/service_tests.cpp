@@ -31,7 +31,7 @@ bool mapped, pending;
 unsigned display_event;
 unsigned long end_at;
 int end_error;
-bool ended, retiring;
+bool ended, retiring, refused;
 unsigned offered, retries;
 
 int device_open(const char* path, int)
@@ -141,6 +141,18 @@ int device_request(int, unsigned long number, void* record)
             item.format = OK_WINDOW_FORMAT_XRGB8888;
             item.pitch = item.width * 4;
             item.title = 9;
+            if (scene == recovered + 1)
+            {
+                const unsigned x = refused ? 9 : 3;
+                picture[x] = 0x123400 + x;
+                item.damage_count = 1;
+                item.damage[0] = {x, 0, 1, 1};
+                if (!refused)
+                {
+                    next.serial = 999;
+                    screen[0] = 0xabcdef; // Neither retry should touch the background.
+                }
+            }
             break;
         }
         case OK_WINDOW_IOC_GET_TITLE:
@@ -165,6 +177,20 @@ int device_request(int, unsigned long number, void* record)
                 pending = true;
                 static_cast<ok_display_present*>(record)->sequence = 1;
                 return 0;
+            }
+            if (scene == recovered + 1)
+            {
+                assert(screen[0] == 0xabcdef && screen[60 * width + 23] == picture[3]);
+                if (!refused)
+                {
+                    refused = true;
+                    screen[60 * width + 23] = 0;
+                    --scene;
+                    errno = EAGAIN;
+                    return -1;
+                }
+                assert(screen[60 * width + 29] == picture[9]);
+                screen[0] = OK_THEME_INK;
             }
             pending = true;
             static_cast<ok_display_present*>(record)->sequence = scene;
@@ -220,6 +246,12 @@ int device_poll(pollfd* sources, nfds_t count, int timeout)
     {
         assert(!(input.events & POLLIN) && retries < std::size(waits));
         assert(timeout == waits[retries++]);
+        elapsed += timeout;
+        return 0;
+    }
+    if (refused && scene == recovered)
+    {
+        assert(!(input.events & POLLIN) && !pending && timeout == 1000);
         elapsed += timeout;
         return 0;
     }
@@ -351,6 +383,9 @@ void service_tests()
     lose_lease(OK_WINDOW_IOC_CONNECT, ENXIO);
     lose_lease(OK_WINDOW_IOC_SET_SCREEN, ENXIO);
     lose_lease(OK_WINDOW_IOC_GET_SCENE, ENXIO);
+    lose_lease(OK_DISPLAY_IOC_PRESENT, EACCES);
+    scene = completed = lookups = attempts = 0;
+    capacity = 8;
     end_at = 0;
     retiring = true;
     char trace[] = "--trace";
@@ -359,5 +394,5 @@ void service_tests()
     ended = false;
     const int result = compositor_main(1, args);
     assert(result == 0 && completed == empty && !mapped && attempts == 12);
-    assert(backoffs == 8 && failures == 9);
+    assert(refused && backoffs == 8 && failures == 9);
 }

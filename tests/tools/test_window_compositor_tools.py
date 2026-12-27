@@ -1,5 +1,5 @@
 """The window compositor's tooling: its build's admission, the guest gate's
-reading of the trace and of screenshots, and (with a kernel checkout) the
+reading of the trace and of screenshots, and (with an SDK) the
 drawing model. No guest or cross compiler is needed here."""
 import json
 import os
@@ -16,7 +16,6 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "scripts"), str(ROOT / "tests/tools")]
 import build_compositor as wl  # noqa: E402
 import build_window_compositor as build  # noqa: E402
-import kernel_checkout  # noqa: E402
 import package_window_compositor_fixture as package  # noqa: E402
 import test_kernel_sdk as fixtures  # noqa: E402
 import test_window_compositor as gate  # noqa: E402
@@ -44,7 +43,11 @@ class TraceTests(unittest.TestCase):
         self.guest.click = lambda: None
         before = self.guest.frames()[0]
         prefix = (LINE + "OK_WINDOW_PROBE program=B button=272 state=1 at=100,80\n"
+                  "OK_WINDOW_PROBE program=B button=272 state=0 at=100,80\n"
                   "OK_WINDOW_PROBE program=B presented=240x160 mark=1\n")
+        self.guest.serial = bytearray(prefix.replace("state=0", "state=1").encode())
+        with self.assertRaisesRegex(RuntimeError, "button states"):
+            self.guest.click_redraw(before)
         for damages in ([960], [0, 960, 0], [0], [960, 100], [961], [480, 480]):
             with self.subTest(damages=damages):
                 self.now = 0.0
@@ -190,6 +193,20 @@ class AdmissionTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.admit()
 
+    def test_stale_tools_and_extra_files(self):
+        with patch.dict(self.manifest, driver_sha256="0" * 64), self.assertRaisesRegex(ValueError, "driver_sha256"):
+            self.admit()
+        for name in ("tools/ports.py", "tools/desktop/cxx/cstdint", "tools/build_window_compositor.py"):
+            inputs = self.manifest["sources"]
+            previous = inputs[name]
+            inputs[name] = "0" * 64
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "stale"):
+                self.admit()
+            inputs[name] = previous
+        (self.root / "stage/bin/spare").touch()
+        with self.assertRaisesRegex(ValueError, "inventory"):
+            self.admit()
+
     def test_missing_file_and_personality(self):
         name = "stage/bin/window-probe"
         (self.root / name).write_bytes(b"\x7fELF\x02\x01\x01\x00")
@@ -234,6 +251,14 @@ class AdmissionTests(unittest.TestCase):
         query = check("reached fonts")
         self.assertEqual([c.args[0] for c in query.call_args_list],
                          [[str(compiler), "-dumpmachine"], [str(compiler), "-dumpfullversion"]])
+        args.out = self.root / "out"
+        with patch("ports.fallback_toolchain", return_value=toolchain), \
+                patch("build_musl_probe.admit_musl_build", return_value=musl), \
+                patch("subprocess.check_output", side_effect=identity), patch("build_desktop.admit_fonts"), \
+                patch("ports.driver_profile", side_effect=ValueError("reached driver")) as profile, \
+                self.assertRaisesRegex(ValueError, "reached driver"):
+            build.build(args)
+        self.assertEqual(profile.call_args.args[-2:], (args.out.resolve(), args.kernel_sdk.resolve()))
         for key, value in (("mode", "release"), ("abi_version", 0)):
             saved = fixture.manifest[key]
             fixture.manifest[key] = value
@@ -312,25 +337,30 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(record["archive_sha256"], wl.digest(out / "boot.okar"))
 
     def test_sources_exist(self):
-        self.assertIn("apps/window-compositor/main.cpp", build.source_hashes())
+        inputs = build.source_hashes()
+        for name in ("apps/window-compositor/main.cpp", "tests/window_compositor/limits.h",
+                     "lib/gui/native.h", "lib/gui/gui.h", "lib/gui/canvas.c"):
+            self.assertEqual(inputs[name], wl.digest(ROOT / name))
 
 
 @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK") and shutil.which("gcc"), "needs SDK and host C compiler")
 class ProbeTests(unittest.TestCase):
-    def test_first_present_before_b(self):
+    def test_client_and_first_present_before_b(self):
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / "probe-tests"
             include = Path(os.environ["OK_TEST_KERNEL_SDK"]) / "include"
             subprocess.run(["gcc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-I", str(include),
+                            "-fsanitize=address,undefined", "-fno-omit-frame-pointer", str(ROOT / "lib/gui/canvas.c"),
                             str(ROOT / "tests/window_compositor/probe_tests.c"), "-o", str(binary)], check=True)
             subprocess.run([str(binary)], check=True, timeout=10)
 
 
 @unittest.skipUnless(shutil.which("g++"), "needs a host C++ compiler")
 class ModelTests(unittest.TestCase):
-    @kernel_checkout.requires_checkout
+    @unittest.skipUnless(os.environ.get("OK_TEST_KERNEL_SDK"), "needs SDK")
     def test_drawing(self):
-        self.assertIn("WINDOW_COMPOSITOR_MODEL_PASS", model.run(kernel_checkout.INCLUDE, sanitize=True))
+        self.assertIn("WINDOW_COMPOSITOR_MODEL_PASS", model.run(
+            Path(os.environ["OK_TEST_KERNEL_SDK"]) / "include", sanitize=True))
 
 
 if __name__ == "__main__":

@@ -282,7 +282,8 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     memmove(ed->data + from + length, ed->data + to, ed->length - to + 1);
     memcpy(ed->data + from, text, length);
     ed->length = ed->length - (to - from) + length;
-    ed->caret = from + length;
+    /* A drag still held selects from the caret on: the text of its press moved. */
+    ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
     ed->quit_armed = 0;
     return 0;
@@ -377,7 +378,7 @@ static void draw_text(gui_widget* scroll, gui_canvas* canvas, int origin_x, int 
     {
         size_t end = line_end(ed, start);
         int y = origin_y + TEXT_PAD + line * height;
-        if (line >= first && y < canvas->clip_y1)
+        if (line >= first && y + height + 2 > canvas->clip_y0 && y < canvas->clip_y1)
         {
             size_t a = from < start ? start : from > end ? end : from, b = to > end ? end : to < a ? a : to;
             const int here = focused && ed->caret >= start && ed->caret <= end;
@@ -624,6 +625,7 @@ static int text_key(gui_widget* scroll, const gui_key* key, void* user)
 {
     editor* ed = user;
     int command = gui_edit_command(key);
+    size_t old_caret = ed->caret, old_length = ed->length;
     if (command)
     {
         return text_command(ed, command);
@@ -694,6 +696,12 @@ static int text_key(gui_widget* scroll, const gui_key* key, void* user)
         default:
             return 0;
     }
+    if (old_caret == ed->caret && !selected && key->sym != GUI_KEY_CHAR && key->sym != GUI_KEY_ENTER
+        && old_length == ed->length)
+    {
+        keep_caret_visible(ed);
+        return 1;
+    }
     after_change(ed);
     return 1;
 }
@@ -755,6 +763,7 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
 {
     editor* ed = user;
     size_t from, to;
+    size_t mark = ed->mark, caret = ed->caret;
     unit_at(ed, scroll->clicks, offset_under(ed, x, y), &from, &to);
     if (from < ed->press_from)
     {
@@ -766,6 +775,7 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
         ed->mark = ed->press_from;
         ed->caret = to > ed->press_to ? to : ed->press_to;
     }
+    ed->ui.dirty |= mark != ed->mark || caret != ed->caret;
     keep_caret_visible(ed);
 }
 
@@ -814,7 +824,7 @@ void editor_open(editor* ed, const char* path)
     {
         ed->data[ed->length] = 0;
     }
-    ed->caret = 0;
+    ed->caret = ed->press_from = ed->press_to = 0;
     ed->marked = 0;
     ed->dirty = 0;
     forget_changes(ed);
@@ -991,6 +1001,41 @@ void editor_key(editor* ed, const gui_key* key)
     {
         set_message(ed, gui_text("Copy failed", "复制失败"));
         update_status(ed);
+    }
+}
+
+/* Reflow, scrolling and commands can also change the scrollbar or chrome. */
+void editor_key_damage(editor* ed, const gui_key* key, gui_damage* damage)
+{
+    if (!key->pressed || key->sym == GUI_KEY_MODIFIER || key->sym == GUI_KEY_NONE)
+    {
+        return;
+    }
+    int local = gui_focused(&ed->ui) == ed->text && ed->ui.menu_open < 0 && !(key->mods & GUI_MOD_CTRL)
+                && key->sym != GUI_KEY_F10 && key->sym != GUI_KEY_TAB;
+    const int w = ed->width, h = ed->height, offset = ed->text->offset, extent = ed->text->content_height;
+    char status[200];
+    snprintf(status, sizeof(status), "%s", ed->status->text);
+    int pending = ed->ui.dirty;
+    ed->ui.dirty = 0;
+    editor_key(ed, key);
+    int changed = ed->ui.dirty;
+    ed->ui.dirty |= pending;
+    if (!changed)
+    {
+        return;
+    }
+    if (!local || ed->text->offset != offset || ed->text->content_height != extent)
+    {
+        gui_damage_add(damage, w, h, (gui_rect){0, 0, w, h});
+        return;
+    }
+    /* The shaped ink can extend past either edge of the old or new line. */
+    const gui_widget* view = ed->text;
+    gui_damage_add(damage, w, h, (gui_rect){view->x + 2, view->y + 2, view->width - 10, view->height - 4});
+    if (strcmp(status, ed->status->text))
+    {
+        gui_damage_add(damage, w, h, (gui_rect){0, h - STATUSBAR, w, STATUSBAR});
     }
 }
 

@@ -340,6 +340,22 @@ static void test_widgets(gui_fontset* fonts)
     gui_ui_draw(&ui, &canvas);
     CHECK(first == gui_canvas_digest(&canvas));
     gui_ui_free(&ui);
+
+    /* A million lines at the end of a document. */
+    gui_ui_init(&ui, fonts);
+    gui_widget* scroll = gui_scroll(&ui, 0, 0, 64, 324, NULL, NULL);
+    scroll->content_height = 20000000;
+    gui_scroll_to(scroll, scroll->content_height);
+    gui_canvas_init(&canvas, pixels, 64, 324, 64);
+    gui_ui_draw(&ui, &canvas);
+    CHECK(pixels[316 * 64 + 58] == GUI_TEXT_SECONDARY);
+    /* Only the first part of this tall view fits on the canvas. */
+    scroll->height = 50004;
+    scroll->content_height = 100000;
+    gui_scroll_to(scroll, 0);
+    gui_ui_draw(&ui, &canvas);
+    CHECK(pixels[100 * 64 + 58] == GUI_TEXT_SECONDARY);
+    gui_ui_free(&ui);
 }
 
 /* ---- clusters, words, pasted text and selections ---- */
@@ -503,10 +519,13 @@ static void test_entry_selection(gui_fontset* fonts)
     int x10 = 8 + gui_text_caret_x(fonts, entry->text, entry->length, 10);
     CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 0);
     gui_ui_pointer_button(&ui, x10, 10, 0x110, 1);
+    ui.dirty = 0;
     gui_ui_pointer_cancel(&ui);
-    CHECK(ui.drag == -1 && !gui_ui_pointer_motion(&ui, x4, 10) && entry->caret == 10);
+    CHECK(!ui.dirty && ui.drag == -1 && !gui_ui_pointer_motion(&ui, x4, 10) && entry->caret == 10);
     gui_ui_pointer_button(&ui, x10, 10, 0x110, 1);
     CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 1);
+    ui.dirty = 0;
+    CHECK(gui_ui_pointer_motion(&ui, x4, 10) == 1 && !ui.dirty);
     gui_ui_pointer_button(&ui, x4, 10, 0x110, 0);
     gui_entry_selection(entry, &from, &to);
     CHECK(from == 4 && to == 10 && entry->caret == 4 && ui.drag == -1);
@@ -786,6 +805,174 @@ static void ctrl(editor* ed, uint32_t code)
     editor_key(ed, &key);
 }
 
+struct pictures
+{
+    int w, h, slot;
+    gui_buffer_age age[2];
+    uint32_t* pixels;
+};
+
+/* Check both the reused buffer and what a consumer of only the damage sees. */
+static void check_picture(struct pictures* pair, const gui_damage* damage, void (*draw)(void*, gui_canvas*), void* user)
+{
+    int w = pair->w, h = pair->h;
+    size_t count = (size_t)w * (size_t)h;
+    uint32_t* actual = pair->pixels + (size_t)pair->slot * count;
+    uint32_t* shown = pair->pixels + 2 * count;
+    uint32_t* full = shown + count;
+    gui_canvas canvas;
+    if (damage->count)
+    {
+        gui_canvas_init(&canvas, actual, w, h, w);
+        gui_paint(&canvas, pair->age, pair->slot, damage, draw, user);
+        pair->slot ^= 1;
+        for (int i = 0; i < damage->count; ++i)
+        {
+            gui_rect r = damage->rects[i];
+            for (int y = r.y; y < r.y + r.height; ++y)
+            {
+                memcpy(shown + y * w + r.x, actual + y * w + r.x, (size_t)r.width * 4);
+            }
+        }
+    }
+    gui_canvas_init(&canvas, full, w, h, w);
+    draw(user, &canvas);
+    CHECK(!damage->count || !memcmp(full, actual, count * 4));
+    CHECK(!memcmp(full, shown, count * 4));
+}
+
+static void paint_editor(void* user, gui_canvas* canvas)
+{
+    editor_draw(user, canvas);
+}
+
+/* Model a positioned mark four pixels above the first line. */
+static void paint_overhang(void* user, gui_canvas* canvas)
+{
+    editor* ed = user;
+    editor_draw(ed, canvas);
+    if (ed->length)
+    {
+        gui_fill(canvas, ed->text->x + 12, ed->text->y + 4, 2, 4, GUI_TEXT);
+    }
+}
+
+struct terminal_case
+{
+    vt term;
+    term_view view;
+    term_select selection;
+};
+
+static void paint_terminal(void* user, gui_canvas* canvas)
+{
+    struct terminal_case* t = user;
+    term_view_draw(&t->view, &t->term, 0, &t->selection, canvas, t->term.title);
+}
+
+static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* directory)
+{
+    gui_chrome chrome;
+    CHECK(gui_chrome_open(&chrome, directory, "Test") == 0);
+    struct fake_fs fs = {0};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    struct pictures pair = {.w = 560, .h = 400 + GUI_CONTENT_Y};
+    pair.pixels = calloc((size_t)pair.w * (size_t)pair.h, 16);
+    CHECK(editor_init(&ed, fonts, &chrome, &io, pair.w, pair.h) == 0);
+    editor_open(&ed, "/root/note.txt");
+    gui_damage damage = {0};
+    for (int i = 0; i < 17; ++i)
+    {
+        gui_damage_add(&damage, pair.w, pair.h, (gui_rect){i * 3, 0, 1, 1});
+    }
+    CHECK(damage.count == 1 && damage.rects[0].width == pair.w && damage.rects[0].height == pair.h);
+    damage.count = 0;
+    gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
+    check_picture(&pair, &damage, paint_editor, &ed);
+    const uint32_t codes[] = {30, 30, 42, 48, 105, 28, 30, 103, 108, 14, 111, 107};
+    for (unsigned i = 0; i < sizeof(codes) / sizeof(codes[0]); ++i)
+    {
+        gui_key key;
+        gui_key_translate(codes[i], i == 7 ? GUI_MOD_SHIFT : 0, i != 1, &key);
+        damage.count = 0;
+        editor_key_damage(&ed, &key, &damage);
+        if (i == 1 || i == 2)
+        {
+            CHECK(!damage.count);
+        }
+        if (i == 3 || i == 4)
+        {
+            CHECK(damage.count == 1 && damage.rects[0].height == ed.text->height - 4);
+        }
+        check_picture(&pair, &damage, paint_editor, &ed);
+    }
+    editor_open(&ed, "/root/empty");
+    type(&ed, "a");
+    damage.count = 0;
+    gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
+    check_picture(&pair, &damage, paint_overhang, &ed);
+    gui_key erase;
+    gui_key_translate(14, 0, 1, &erase);
+    damage.count = 0;
+    editor_key_damage(&ed, &erase, &damage);
+    CHECK(!ed.length);
+    check_picture(&pair, &damage, paint_overhang, &ed);
+    editor_free(&ed);
+    free(pair.pixels);
+
+    struct terminal_case t = {0};
+    CHECK(vt_init(&t.term, 80, 18) == 0);
+    term_view_init(&t.view, &chrome, mono, 80, 18);
+    term_picture before = {.cells = calloc(80 * 18, sizeof(vt_cell))};
+    pair = (struct pictures){.w = t.view.width, .h = t.view.height};
+    pair.pixels = calloc((size_t)pair.w * (size_t)pair.h, 16);
+    gui_preedit preedit = {.text = "test", .length = 4};
+    const char* output[] = {
+        "",
+        "a",
+        "b",
+        "\033[31m",
+        ZHONG,
+        "\r\nline",
+        "\033[10;1H",
+        "",
+        "",
+        "",
+        "",
+        "\033]2;test\007",
+        "\033[18;1H\r\n"
+    };
+    for (unsigned i = 0; i < sizeof(output) / sizeof(output[0]); ++i)
+    {
+        feed(&t.term, output[i]);
+        if (i == 7)
+        {
+            term_select_press(&t.selection, &t.term, 0, 0, 0, 0, 2);
+        }
+        if (i == 8)
+        {
+            term_select_clear(&t.selection);
+        }
+        t.view.preedit = i == 9 ? &preedit : NULL;
+        damage.count = 0;
+        term_view_damage(&t.view, &t.term, 0, &t.selection, &before, &damage);
+        if (i == 3)
+        {
+            CHECK(!damage.count);
+        }
+        if (i == 2 || i == 7 || i == 10)
+        {
+            CHECK(damage.count == 1 && damage.rects[0].height < 50);
+        }
+        check_picture(&pair, &damage, paint_terminal, &t);
+    }
+    free(pair.pixels);
+    free(before.cells);
+    vt_free(&t.term);
+    gui_chrome_close(&chrome);
+}
+
 static void test_editor(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
@@ -794,6 +981,14 @@ static void test_editor(gui_fontset* fonts)
     CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
     editor_open(&ed, "/root/note.txt");
     CHECK(fs.loads == 1 && !strcmp(ed.message, "New file") && ed.length == 0 && !ed.dirty);
+    ed.ui.dirty = 0;
+    gui_key ignored;
+    gui_key_translate(14, 0, 1, &ignored);
+    editor_key(&ed, &ignored);
+    CHECK(!ed.ui.dirty);
+    gui_key_translate(111, 0, 1, &ignored);
+    editor_key(&ed, &ignored);
+    CHECK(!ed.ui.dirty);
     type(&ed, "hello\nworld");
     CHECK(ed.length == 11 && ed.dirty && !memcmp(ed.data, "hello\nworld", 11));
     gui_key key;
@@ -886,6 +1081,50 @@ static void point_of(const editor* ed, int line, size_t start, size_t offset, in
     }
     *x = text->x + 2 + 6 + gui_text_caret_x(ed->fonts, ed->data + start, end - start, offset - start);
     *y = text->y + 2 + 6 + line * (gui_fontset_line_height(ed->fonts) + 2) + 4;
+}
+
+/* The text changes while the button that selected it is still down: what the
+ * drag extends is gone, and the selection never leaves the document. */
+static void test_editor_drag(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.path = "/root/short.txt", .data = "ab", .length = 2, .exists = 1};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y) == 0);
+    editor_open(&ed, "/root/note.txt");
+    type(&ed, "one two\nthree four\nlast");
+    int x0, y0, x1, y1;
+    point_of(&ed, 0, 0, 4, &x0, &y0);
+    point_of(&ed, 2, 19, 23, &x1, &y1);
+    for (int way = 0; way < 3; ++way)
+    {
+        editor_pointer_button(&ed, x1, y1, 0x110, 3);
+        CHECK(ed.mark == 19 && ed.caret == 23);
+        if (way == 0)
+        {
+            editor_press(&ed, 111, 0); /* Delete */
+        }
+        else if (way == 1)
+        {
+            editor_press(&ed, 44, GUI_MOD_CTRL); /* undo, back to the empty document */
+        }
+        else
+        {
+            editor_open(&ed, "/root/short.txt");
+        }
+        CHECK(ed.length < 23);
+        editor_pointer_motion(&ed, x1 + 1, y1);
+        CHECK(ed.mark <= ed.length && ed.caret <= ed.length);
+        editor_pointer_motion(&ed, x0, y0);
+        CHECK(ed.mark <= ed.length && ed.caret <= ed.length);
+        editor_pointer_button(&ed, x0, y0, 0x110, 0);
+        const size_t length = ed.length;
+        type(&ed, "z");
+        CHECK(ed.length <= length + 1);
+        editor_open(&ed, "/root/note.txt");
+        type(&ed, "one two\nthree four\nlast");
+    }
+    editor_free(&ed);
 }
 
 static void test_editor_selection(gui_fontset* fonts)
@@ -1262,7 +1501,8 @@ struct fake_logs
 {
     const char* path;
     char data[512];
-    int reads, sizes;
+    int reads, sizes, failures, error, read_error;
+    char step[8];
 };
 
 static int fake_size(void* context, const char* path, unsigned long long* size)
@@ -1281,6 +1521,10 @@ static int fake_read(void* context, const char* path, char** data, size_t* lengt
 {
     struct fake_logs* logs = context;
     ++logs->reads;
+    if (logs->read_error)
+    {
+        return logs->read_error;
+    }
     if (strcmp(path, logs->path))
     {
         return ENOENT;
@@ -1289,6 +1533,67 @@ static int fake_read(void* context, const char* path, char** data, size_t* lengt
     *data = malloc(*length + 1);
     memcpy(*data, logs->data, *length + 1);
     return 0;
+}
+
+static void fake_failed(void* context, const char* step, int error)
+{
+    struct fake_logs* logs = context;
+    ++logs->failures;
+    logs->error = error;
+    snprintf(logs->step, sizeof(logs->step), "%s", step);
+}
+
+/* A log that is not there is said once and looked for slowly. */
+static void test_missing_log(gui_fontset* fonts)
+{
+    static struct fake_logs fake = {.path = "/later", .data = "here\n"};
+    logs_io io = {.size = fake_size, .read = fake_read, .failed = fake_failed, .context = &fake};
+    static logs_app app;
+    CHECK(logs_init(&app, fonts, NULL, &io, 600, 420 + GUI_CONTENT_Y) == 0);
+    logs_select(&app, 1);
+    CHECK(fake.sizes == 1 && fake.failures == 1 && fake.error == ENOENT && !strcmp(fake.step, "size"));
+    CHECK(strstr(app.status->text, "not present"));
+    app.ui.dirty = 0;
+    for (int tick = 0; tick < 1 + 2 + 4 + 8 + 3 * LOGS_RETRY_TICKS; ++tick)
+    {
+        logs_tick(&app);
+    }
+    CHECK(fake.sizes == 8 && fake.failures == 1 && !app.ui.dirty);
+    gui_key reload;
+    gui_key_translate(19, GUI_MOD_CTRL, 1, &reload); /* asked for: at once */
+    logs_key(&app, &reload);
+    CHECK(fake.sizes == 9 && fake.failures == 1);
+    fake.path = "/var/log/system.log";
+    for (int tick = 0; tick < LOGS_RETRY_TICKS; ++tick)
+    {
+        CHECK(app.line_count == 0);
+        logs_tick(&app);
+    }
+    CHECK(app.line_count == 1 && fake.failures == 1);
+    logs_tick(&app); /* found: every tick again */
+    CHECK(fake.sizes == 11);
+    fake.path = "/later"; /* rotated */
+    logs_tick(&app);
+    CHECK(app.line_count == 0 && fake.failures == 2);
+    fake.path = "/var/log/system.log";
+    logs_tick(&app);
+    CHECK(app.line_count == 1);
+    fake.path = "/later";
+    /* A new choice says it again; one of several paths is no news while another works. */
+    logs_select(&app, 1);
+    CHECK(fake.failures == 3);
+    fake.path = "/tmp/kernel.log";
+    logs_select(&app, 0);
+    logs_tick(&app);
+    CHECK(app.line_count == 1 && fake.failures == 3);
+    /* A failed reload must retry even if the size still matches. */
+    fake.read_error = EIO;
+    logs_key(&app, &reload);
+    CHECK(app.error == EIO && fake.failures == 4);
+    fake.read_error = 0;
+    logs_tick(&app);
+    CHECK(!app.error && app.line_count == 1);
+    logs_free(&app);
 }
 
 static void test_logs(gui_fontset* fonts)
@@ -1725,6 +2030,109 @@ static const char* task_at(const tasks_app* app, int index)
     return index < app->shown_count ? app->rows[app->shown[index]].name : "";
 }
 
+static void paint_tasks(void* user, gui_canvas* canvas)
+{
+    tasks_draw(user, canvas);
+}
+
+static void test_samples(gui_fontset* fonts, const char* directory)
+{
+    CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1"));
+    CHECK(!tasks_complete("1/stat", "1 (split\nname) S 1\n"));
+    CHECK(!tasks_complete("42/stat", "42 (a)\n"));
+    CHECK(tasks_complete("42/stat", "42 (a)\nb) S 7 42 42 0 -1 0 0 0 0 0 120 3 0 0 20 0 3 0 500 102400 25\n"));
+    CHECK(tasks_complete("stat", "cpu 1 2 3 4\ncpu0 "));
+    CHECK(!tasks_complete("meminfo", "MemTotal: 12\nMemAvailable: 4"));
+    CHECK(!tasks_complete("meminfo", "MemAvailable: 4\nMemTotal: 12"));
+    CHECK(tasks_complete("meminfo", "MemTotal: 12\nMemAvailable: 4\n"));
+
+    enum
+    {
+        W = 600,
+        H = 452
+    };
+
+    static tasks_app app;
+    static tasks_snapshot next;
+    static uint32_t pixels[3][W * H];
+    gui_buffer_age age[2] = {0};
+    tasks_io io = {0};
+    gui_chrome chrome;
+    CHECK(!gui_chrome_open(&chrome, directory, "Tasks"));
+    CHECK(tasks_init(&app, fonts, &chrome, &io, W, H) == 0);
+    const int sizes[] = {10, 34, 100};
+    for (int size = 0; size < 3; ++size)
+    {
+        int n = sizes[size];
+        next.count = n;
+        for (int i = 0; i < n; ++i)
+        {
+            next.rows[i] = (tasks_row){
+                .pid = i + 1,
+                .start = 10,
+                .state = 'S',
+                .may = i > 0,
+                .resident_kb = 80,
+                .name = "test",
+                .user = "root"
+            };
+        }
+        for (int frame = 0; frame < 6; ++frame)
+        {
+            gui_damage damage = {0};
+            if (frame == 1 || frame == 3)
+            {
+                next.uptime += 100;
+            }
+            if (frame == 2)
+            {
+                next.rows[2].state = 'R';
+            }
+            if (frame == 4)
+            {
+                next.rows[1].resident_kb = 120;
+            }
+            tasks_apply(&app, &next, &damage);
+            if (frame == 5)
+            {
+                CHECK(!damage.count);
+                continue;
+            }
+            CHECK(damage.count == 1);
+            if (frame)
+            {
+                CHECK(damage.rects[0].height < 80);
+            }
+            gui_canvas canvas;
+            gui_canvas_init(&canvas, pixels[frame % 2], W, H, W);
+            gui_paint(&canvas, age, frame % 2, &damage, paint_tasks, &app);
+            if (frame == 1 || frame == 3)
+            {
+                const int top = H - OK_THEME_BORDER_WINDOW - OK_THEME_STATUS_HEIGHT;
+                const gui_rect r = damage.rects[0];
+                int changed = 0, missed = 0;
+                for (int y = top; y < H - OK_THEME_BORDER_WINDOW; ++y)
+                {
+                    for (int x = 0; x < W; ++x)
+                    {
+                        if (pixels[2][y * W + x] != pixels[frame % 2][y * W + x])
+                        {
+                            ++changed;
+                            missed |= x < r.x || x >= r.x + r.width || y < r.y || y >= r.y + r.height;
+                        }
+                    }
+                }
+                CHECK(changed && !missed);
+            }
+            gui_canvas_init(&canvas, pixels[2], W, H, W);
+            tasks_draw(&app, &canvas);
+            CHECK(!memcmp(pixels[2], pixels[frame % 2], sizeof(pixels[2])));
+        }
+    }
+    tasks_free(&app);
+    gui_chrome_close(&chrome);
+}
+
 static void test_tasks(gui_fontset* fonts)
 {
     enum
@@ -1785,6 +2193,14 @@ static void test_tasks(gui_fontset* fonts)
     tasks_paste(&app, "NET", 3);
     CHECK(!strlen(app.search->text)); /* nothing asked for it */
     tasks_press(&app, 49, 0), tasks_press(&app, 18, GUI_MOD_SHIFT), tasks_press(&app, 20, 0);
+    app.ui.dirty = 0;
+    tasks_press(&app, 42, 0);
+    CHECK(!app.ui.dirty);
+    struct fake_clip clip = {.fail = 1};
+    app.ui.clipboard = (gui_clipboard){.copy = fake_clip_copy, .context = &clip};
+    tasks_press(&app, 30, GUI_MOD_CTRL);
+    tasks_press(&app, 45, GUI_MOD_CTRL);
+    CHECK(!strcmp(app.message, "Copy failed") && !strcmp(app.search->text, "nEt") && app.search->marked);
     CHECK(app.shown_count == 1 && !strcmp(task_at(&app, 0), "netd") && app.selected == 0 && app.end_button->disabled);
     tasks_press(&app, ESC, 0);
     CHECK(app.shown_count == 6 && gui_focused(&app.ui) == app.list);
@@ -2072,6 +2488,11 @@ int main(int argc, char** argv)
         fprintf(stderr, "unit_tests: fonts: %s\n", strerror(errno));
         return 2;
     }
+    setenv("OKGUI_TRACE", "0", 1);
+    int evaluated = 0;
+    gui_report("unexpected report %d", ++evaluated);
+    CHECK(!evaluated && !gui_reporting());
+    CHECK(gui_frame_digest(NULL, 0) == 0);
     test_utf8();
     test_vt_basic();
     test_vt_scroll();
@@ -2083,13 +2504,17 @@ int main(int argc, char** argv)
     test_text(ui, mono);
     test_terminal_view(ui, mono);
     test_terminal_select();
+    test_damage(ui, mono, argv[1]);
     test_editor(ui);
     test_editor_selection(ui);
+    test_editor_drag(ui);
     test_text_input(ui);
     test_files(ui);
     test_logs(ui);
+    test_missing_log(ui);
     test_tasks_text();
     test_tasks(ui);
+    test_samples(ui, argv[1]);
     test_names(argv[2]);
     test_theme(ui, argv[1]);
     test_languages(ui, argv[1]);

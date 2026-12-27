@@ -489,6 +489,8 @@ static void test_greeter(const gui_font_data* fonts)
     CHECK(!strstr(state, "ann"));
     app.message = GR_DENIED;
     gr_draw(&app, &second);
+    CHECK(gui_frame_digest(NULL, 1) == 0);
+    CHECK(gui_frame_digest(&first, 0) == gui_canvas_digest(&first));
     CHECK(gui_canvas_digest(&first) != gui_canvas_digest(&second));
     CHECK(gr_restore(&app, state) == 0);
     gr_draw(&app, &second);
@@ -499,6 +501,22 @@ static void test_greeter(const gui_font_data* fonts)
     type(&app, "abcdef");
     gr_describe(&app, again, sizeof(again));
     CHECK(gr_filled(&app) && !strcmp(state, again));
+    first.bounds = gr_card_area(&app);
+    gui_canvas_unclip(&first);
+    gr_draw(&app, &first);
+    gr_draw(&app, &second);
+    CHECK(first.bounds.width < 640 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
+    first.bounds = gr_clock_area(&app);
+    ++app.now.tm_min;
+    gui_rect next = gr_clock_area(&app);
+    if (next.width > first.bounds.width)
+    {
+        first.bounds = next;
+    }
+    gui_canvas_unclip(&first);
+    gr_draw(&app, &first);
+    gr_draw(&app, &second);
+    CHECK(first.bounds.height < 240 && gui_canvas_digest(&first) == gui_canvas_digest(&second));
     /* Every card fits the small output too. */
     gr_begin(&app, 0, 0, NULL);
     asks(&app, SC_STATE, &call);
@@ -575,6 +593,13 @@ static void test_panel(const gui_font_data* data, const char* directory)
     dk_panel_draw(&panel, &fonts, entries, count, &a);
     dk_panel_draw(&copy, &fonts, entries, count, &b);
     CHECK(gui_canvas_digest(&a) == gui_canvas_digest(&b));
+    struct tm minute = panel.now;
+    ++minute.tm_min;
+    a.bounds = dk_panel_clock(&panel, &fonts, &minute);
+    gui_canvas_unclip(&a);
+    dk_panel_draw(&panel, &fonts, entries, count, &a);
+    dk_panel_draw(&panel, &fonts, entries, count, &b);
+    CHECK(a.bounds.width < 256 && gui_canvas_digest(&a) == gui_canvas_digest(&b));
     CHECK(dk_panel_restore(&copy, "time=1-1-1-1-1 net=0 im=- open=0 first=0 tasks=2 1:1:61:62") == -1);
     CHECK(dk_panel_task_gone(&panel, 3) == 1 && dk_panel_task_gone(&panel, 3) == 0 && panel.task_count == 31);
 
@@ -596,6 +621,15 @@ static void test_panel(const gui_font_data* data, const char* directory)
     /* The confirmation never says yes to a bare Enter. */
     dk_confirm confirm;
     CHECK(dk_confirm_open(&confirm, &fonts, DK_SHUTDOWN, 2) == 0);
+    gui_widget *no = &confirm.ui.widgets[0], *yes = &confirm.ui.widgets[1];
+    dk_confirm_button(&confirm, yes->x + 5, yes->y + 5, 0x110, 1);
+    confirm.ui.dirty = 0;
+    dk_confirm_button(&confirm, no->x + 5, no->y + 5, 0x110, 0);
+    CHECK(confirm.ui.dirty && !yes->pressed && !confirm.answer);
+    dk_confirm_button(&confirm, no->x + 5, no->y + 5, 0x110, 1);
+    confirm.ui.dirty = 0;
+    dk_confirm_button(&confirm, yes->x + 5, yes->y + 5, 0x110, 0);
+    CHECK(confirm.ui.dirty && !no->pressed && !confirm.answer);
     dk_confirm_key(&confirm, &enter);
     CHECK(confirm.answer == -1);
     confirm.answer = 0;
@@ -604,7 +638,7 @@ static void test_panel(const gui_font_data* data, const char* directory)
     space.pressed = 2;
     dk_confirm_key(&confirm, &space);
     CHECK(confirm.answer == 0);
-    gui_widget* yes = gui_focused(&confirm.ui);
+    CHECK(gui_focused(&confirm.ui) == yes);
     dk_confirm_button(&confirm, yes->x + 2, yes->y + 2, 0x110, 1);
     gui_ui_pointer_cancel(&confirm.ui);
     dk_confirm_button(&confirm, yes->x + 2, yes->y + 2, 0x110, 0);
@@ -648,6 +682,7 @@ static void test_wallpaper(const gui_font_data* fonts)
 
 int main(int argc, char** argv)
 {
+    setenv("OKGUI_TRACE", "1", 1);
     if (argc != 5)
     {
         fprintf(stderr, "usage: shell_tests FONT_DIR NAMES_TSV ENTRIES_DIR SCRATCH_DIR\n");

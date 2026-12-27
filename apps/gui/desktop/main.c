@@ -114,7 +114,7 @@ static int signal_pipe[2] = {-1, -1};
 
 static int fail(const char* step)
 {
-    gui_report("OK_DESKTOP fail=%s errno=%d\n", step, errno);
+    gui_message("OK_DESKTOP fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -240,6 +240,10 @@ static void draw(void* user, gui_canvas* canvas)
             dk_notice_draw(&d->notice, &d->fonts, canvas);
             break;
     }
+    if (!gui_reporting())
+    {
+        return;
+    }
     s->locale = gui_names_locale();
     s->style = gui_names_style();
     if (!s->state)
@@ -306,7 +310,10 @@ static void surface_cancel(void* user)
     if (s->kind == SURFACE_CONFIRM && s->layer)
     {
         gui_ui_pointer_cancel(&s->desktop->confirm.ui);
-        gui_layer_redraw(s->layer);
+        if (s->desktop->confirm.ui.dirty)
+        {
+            gui_layer_redraw(s->layer);
+        }
     }
 }
 
@@ -401,6 +408,10 @@ static void notify(struct desktop* d, const char* title, const char* body)
 
 static const char* program_id(const struct desktop* d, int entry)
 {
+    if (!gui_reporting())
+    {
+        return "-";
+    }
     return entry == INPUT_METHOD_ENTRY            ? "input-method"
            : entry >= 0 && entry < d->entry_count ? d->entries[entry].id
                                                   : "-";
@@ -434,7 +445,7 @@ static void start_program(struct desktop* d, int entry)
     if (!child || gui_shell_watch(d->shell, child->status_fd, POLLIN))
     {
         int error = errno;
-        gui_report("OK_DESKTOP start=%s pid=0 result=%d\n", program_id(d, entry), error);
+        gui_message("OK_DESKTOP start=%s pid=0 result=%d\n", program_id(d, entry), error);
         if (!child)
         {
             program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
@@ -447,7 +458,10 @@ static int started(struct desktop* d, int fd, int entry, pid_t pid)
 {
     gui_shell_unwatch(d->shell, fd);
     int error = pg_exec_result(fd);
-    gui_report("OK_DESKTOP start=%s pid=%d result=%d\n", program_id(d, entry), (int)pid, error);
+    if (error || gui_reporting())
+    {
+        gui_message("OK_DESKTOP start=%s pid=%d result=%d\n", program_id(d, entry), (int)pid, error);
+    }
     if (error)
     {
         program_failed(d, entry, "It did not start (error %d).", "没有启动（错误 %d）。", error);
@@ -484,7 +498,10 @@ static void reap(struct desktop* d)
         {
             entry = -1;
         }
-        gui_report("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
+        if (status || gui_reporting())
+        {
+            gui_message("OK_DESKTOP exit pid=%d id=%s status=%d\n", (int)pid, program_id(d, entry), status);
+        }
         if (WIFSIGNALED(status))
         {
             program_failed(
@@ -511,7 +528,7 @@ static const char* request_name(enum sc_request request)
 
 static void request_failed(struct desktop* d, enum sc_request request, const char* code)
 {
-    gui_report("OK_DESKTOP request=%s result=%s\n", request_name(request), code);
+    gui_message("OK_DESKTOP request=%s result=%s\n", request_name(request), code);
     notify(d, gui_text("Session", "会话"), gui_text("The session service refused this.", "会话服务拒绝了这个请求。"));
 }
 
@@ -648,7 +665,7 @@ static void surface_key(void* user, const gui_key* key)
     else if (s->kind == SURFACE_CONFIRM)
     {
         dk_confirm_key(&d->confirm, key);
-        if (key->pressed)
+        if (d->confirm.ui.dirty)
         {
             gui_layer_redraw(s->layer);
         }
@@ -784,7 +801,10 @@ static void surface_button(void* user, int x, int y, uint32_t button, int presse
             break;
         case SURFACE_CONFIRM:
             dk_confirm_button(&d->confirm, x, y, button, pressed);
-            gui_layer_redraw(s->layer);
+            if (d->confirm.ui.dirty)
+            {
+                gui_layer_redraw(s->layer);
+            }
             confirm_answered(d);
             break;
         case SURFACE_NOTICE:
@@ -827,8 +847,12 @@ static void surface_wheel(void* user, int x, int y, int steps)
     struct desktop* d = s->desktop;
     if (s->kind == SURFACE_PANEL)
     {
+        int first = d->panel.first;
         dk_panel_scroll(&d->panel, &d->fonts, steps);
-        panel_changed(d);
+        if (first != d->panel.first)
+        {
+            panel_changed(d);
+        }
     }
 }
 
@@ -872,7 +896,7 @@ static void im_listen(struct desktop* d)
     umask(mask);
     if (bad)
     {
-        gui_report("OK_DESKTOP fail=panel-socket errno=%d\n", errno);
+        gui_message("OK_DESKTOP fail=panel-socket errno=%d\n", errno);
         if (fd >= 0)
         {
             close(fd);
@@ -1077,7 +1101,14 @@ static void read_settings(struct desktop* d)
             gui_layer_redraw(d->surfaces[SURFACE_BACKGROUND].layer);
         }
     }
-    panel_changed(d);
+    /* Names and language are in everything else that is open. */
+    for (int kind = SURFACE_PANEL; kind < SURFACES; ++kind)
+    {
+        if (d->surfaces[kind].layer)
+        {
+            gui_layer_redraw(d->surfaces[kind].layer);
+        }
+    }
 }
 
 static void tick(void* user)
@@ -1088,10 +1119,15 @@ static void tick(void* user)
     localtime_r(&now, &local);
     int changed = local.tm_min != d->panel.now.tm_min || local.tm_hour != d->panel.now.tm_hour
                   || local.tm_yday != d->panel.now.tm_yday || local.tm_year != d->panel.now.tm_year;
-    d->panel.now = local;
-    if (changed)
+    gui_layer* panel = d->surfaces[SURFACE_PANEL].layer;
+    if (changed && panel && d->panel.width > 0)
     {
-        panel_changed(d);
+        gui_rect clock = dk_panel_clock(&d->panel, &d->fonts, &local);
+        gui_layer_damage(panel, clock.x, clock.y, clock.width, clock.height);
+    }
+    else
+    {
+        d->panel.now = local;
     }
     read_settings(d);
     if (d->ticks++ % 5 == 0)
@@ -1263,6 +1299,9 @@ int main(int argc, char** argv)
     }
     dk_fonts_close(&d.fonts);
     gui_font_data_free(fonts);
-    gui_report("OK_DESKTOP exit=%d programs=%d\n", status, programs);
+    if (status || gui_reporting())
+    {
+        gui_message("OK_DESKTOP exit=%d programs=%d\n", status, programs);
+    }
     return status;
 }

@@ -16,7 +16,7 @@
  *   edit BEFORE AFTER BEGIN END COMMIT PREEDIT   one commit with the current serial ("-": empty)
  *   stale                    a commit_string with the serial of the first activation's predecessor
  *   ack                      an empty commit with the current serial
- *   grab | ungrab | popup W H | unpopup
+ *   grab | ungrab | popup W H | unpopup | popup-again (a second one for the surface, which then goes)
  *   keymap | key CODE STATE | mods MASK          the virtual keyboard
  * Both: quit | die
  *
@@ -510,6 +510,12 @@ static int command(const char* line)
             zwp_input_popup_surface_v2_add_listener(app.popup, &popup_listener, NULL);
         }
         fill(app.popup_surface, n[0], n[1], 0x00ff0000);
+    }
+    else if (!strcmp(line, "popup-again"))
+    {
+        zwp_input_method_v2_get_input_popup_surface(app.method, app.popup_surface);
+        wl_surface_destroy(app.popup_surface);
+        app.popup_surface = NULL;
     }
     else if (!strcmp(line, "unpopup"))
     {

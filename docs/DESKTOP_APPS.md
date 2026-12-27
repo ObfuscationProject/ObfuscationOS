@@ -52,14 +52,31 @@ C11, one header (`gui.h`), no global state:
 Widgets dispatch on their kind in one `switch` (a closed set), with no
 per-widget function tables. A window draws a frame only when a redraw was
 requested and the previous frame callback completed, so a client draws at
-most one frame per compositor vblank. Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
+most one frame per compositor vblank.
+
+Local editor keystrokes repaint the text viewport and any changed status
+text. Shaped marks can extend beyond the line metrics, and the editor
+does not retain old glyph bounds. Scrolling and changes to document
+height can also require the scrollbar and chrome to be repainted. The terminal compares the visible cells, cursor, selection,
+preedit and title with the previous request. Output with no visible effect
+can advance the byte count without a new picture. Both use the same
+clipped drawing functions as a full render. Each buffer starts with a full
+paint and accumulates the damage it missed while idle or in use by the
+server. Only changes since the last commit go to the compositor. The list
+holds 16 rectangles and falls back to full damage on overflow.
+The [native window probe](WINDOW_COMPOSITOR.md#native-client) shares the
+canvas repair code through `lib/gui/native.h`. Desktop applications still
+use the Wayland client.
+
+Everything except `window.c`, `textinput.c`, `clipboard.c` and `shell.c` is
 independent of Wayland, so the hosted tests and the reference renderer draw
 the same pixels headless.
 
 A cancelled grab clears pressed buttons and ends selection drags without
-activating anything. Keyboard activation and confirmation require a fresh
-press. Text and navigation can repeat, but adding Ctrl or Alt to a held
-character cannot turn it into a shortcut.
+activating anything. Clearing a visible press repaints the control. Ending
+a drag with the same selection needs no frame. Keyboard activation and
+confirmation require a fresh press. Text and navigation can repeat, but
+adding Ctrl or Alt to a held character cannot turn it into a shortcut.
 
 ## Selection and clipboard
 
@@ -135,12 +152,13 @@ the file into its memory.
 ## wlterm (apps/gui/terminal)
 
 `wlterm [--cols N] [--rows N] [--font-size PX] [--font-dir DIR] [-- PROGRAM ARGS]`,
-default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
+default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
 
 - PTY: `posix_openpt`, `grantpt`, `unlockpt`, `ptsname_r`, `TIOCSWINSZ` on the
   master; the child calls `setsid`, opens the slave, `TIOCSCTTY`, and execs
   with `TERM=xterm`, `COLUMNS` and `LINES`. The master is non-blocking and
-  polled with the Wayland descriptor. EOF or EIO from the master (the slave
+  polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
+  drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
@@ -174,9 +192,9 @@ default 80x18 cells of 7x22 pixels at 14 px (window 572x437), `/bin/sh`.
 a scroll view with a caret, and a status line. Ctrl+S saves, Ctrl+O focuses
 the path field and Ctrl+Q quits. A window close request uses the same
 confirmation as Ctrl+Q when the document has unsaved changes. F10 opens
-the menu. Losing keyboard focus dismisses it. Ctrl+Z undoes and Ctrl+Y or
-Ctrl+Shift+Z redoes. A run of typing or erasing is one step. The editor
-keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
+the menu. Enter on Quit acts on press. Losing keyboard focus dismisses the
+menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
+erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file (at most 1 MiB); a missing file is a new document;
@@ -260,7 +278,12 @@ offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
 decoded to sequence, time, PID and payload. Follow mode (on by default,
 Ctrl+F) checks the source's size every interval (okgui's window timer) and
-rereads it when it changed, keeping the newest line in view.
+rereads it when it changed, keeping the newest line in view. A source without
+a readable file shows an error in the status bar and logs it once. Follow
+mode sleeps between retries for one interval, two, four and so on up to
+sixteen, even if a failed read left the file size unchanged.
+Ctrl+R or choosing the source retries immediately. Turning off Follow stops
+the timer until Follow is enabled again.
 
 ## wltasks (apps/gui/taskmgr)
 
@@ -288,12 +311,24 @@ another process counts in both).
 
 The window speaks the configured language, English or Chinese.
 
-The core (`tasks.c`) is pure; `tasks_io` carries the signal and a sample is
-text (tasks.h). Markers `OK_TASKS ev=N sample=HEX`, `io=kill pid= signal=
-result=`, `frame=... tasks= shown= selected= step= focus= digest=`. A sample
-is two lines of hexadecimal per process, so a serial console carries it every
-interval. `--proc` reads another directory: the hosted test lists its own
-processes there and no one else's.
+The sampler stops once the needed records are complete, avoiding a second
+procfs generation just to read EOF. Partial lines still require another read.
+A PID stat record needs a newline after a parseable suffix through RSS,
+since names can contain both closing parentheses and newlines.
+It passes typed rows directly to the core. The signal check and the PID and
+start-time check still run. On a stable list only changed visible rows and
+the bottom totals need painting. List size or control changes can redraw
+the window. An unchanged event still waits for the latest event that
+requested a redraw, even when the window has no free buffer.
+
+Replay alone serializes the totals and rows (tasks.h). Markers include
+`OK_TASKS ev=N sample=HEX`, `io=kill pid= signal= result=` and
+`frame=... tasks= shown= selected= step= focus= digest=`.
+Above 16 rows, numbered
+`part=N index=I bytes=B data=HEX` records precede one `ev=N sample-parts=K`
+event. Replay rejects missing, truncated or out-of-order parts. The task
+manager applies the typed snapshot before formatting any trace output.
+With `--proc` the hosted test reads a directory listing only its own processes.
 
 ## Display names
 
@@ -348,8 +383,10 @@ nonempty files fail the check. An environment variable cannot enable it.
 
 The guest harnesses install this marker with debugfs on their private copy
 before boot. The RAM compositor fixture carries its own marker and the
-hosted test binaries enable reports for reference replay. Treat transcripts
-as private user data. Hex encoding preserves the original content.
+hosted test clients use `OKGUI_TRACE=1` for reference replay. In the guest,
+even the input method's `--trace` requires the marker. Ordinary failures can
+still log an operation and an error without paths, program IDs or payloads.
+Treat test transcripts as private user data. Hex encoding preserves the original content.
 
 With reports enabled the clients describe what determines their pixels: wlterm every chunk read
 from the PTY (`OK_TERM pty offset=O hex=...`), wledit every input event and
@@ -364,6 +401,11 @@ guest gate and the hosted session test compare: client digest = reference
 digest for every frame, the compositor's digest of each window it drew
 is a client digest, and the window in the QMP screendump (or the hosted
 compositor's frame dump) equals the reference's frame pixel for pixel.
+An event can leave the current picture unchanged. The widget clients
+report `unchanged=N drawn=M` when event N needs no redraw. A checkpoint
+still waits for the frame through M. Releases and modifiers stay in the
+replay stream. Terminal selection releases finish the selection without a
+frame and PTY output only sends a title when it changes.
 wlterm also reports the rows that changed in each frame (UTF-8 and the
 columns of wide cells), which the gates read for the screen contents.
 `scripts/desktop_session.py` holds the parsing shared by both harnesses.
@@ -411,3 +453,11 @@ SIGKILL. It fails when the debug kernel's lock counters are not zero. With
 `--procps BUSYBOX` (a static BusyBox with `ps`, `top`, `free` and `pidof`,
 which the distribution's port does not select yet) those run on the kernel's
 `/proc` first.
+
+What a program damages is checked by comparison:
+`tests/desktop/repaint_programs.py` runs the shipped `main.c` of every program
+of the desktop but the input method on a window that receives random events
+and compares each partial frame with a complete one. The hosted runners run a
+fixed set of seeds and take `--seeds N` for more; after a change of a
+program's damage, run some hundreds of that program (the script's header has
+the command).

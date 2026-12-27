@@ -355,7 +355,7 @@ def tasks_tap(g: Guest, name: str, modifier: str | None = None) -> None:
     """A key, and a frame that shows it."""
     g.tap(name, modifier, ("OK_TASKS ev=", 4 if modifier else 2))
     last = int(re.findall(r"OK_TASKS ev=(\d+) ", g.text())[-1])
-    g.until(lambda: tasks_state(g)["events"] >= last, "a frame showing the key")
+    g.until(lambda: ds.caught_up(g.since("OK_TASKS ready"), "OK_TASKS", tasks_state(g)["events"], last), "a frame showing the key")
 
 
 def samples(g: Guest) -> list[dict]:

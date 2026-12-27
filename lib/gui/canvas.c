@@ -7,15 +7,16 @@ void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height
     canvas->width = width;
     canvas->height = height;
     canvas->stride = stride;
+    canvas->bounds = (gui_rect){0, 0, width, height};
     gui_canvas_unclip(canvas);
 }
 
 void gui_canvas_unclip(gui_canvas* canvas)
 {
-    canvas->clip_x0 = 0;
-    canvas->clip_y0 = 0;
-    canvas->clip_x1 = canvas->width;
-    canvas->clip_y1 = canvas->height;
+    canvas->clip_x0 = canvas->bounds.x;
+    canvas->clip_y0 = canvas->bounds.y;
+    canvas->clip_x1 = canvas->bounds.x + canvas->bounds.width;
+    canvas->clip_y1 = canvas->bounds.y + canvas->bounds.height;
 }
 
 static int max_int(int a, int b)
@@ -28,12 +29,89 @@ static int min_int(int a, int b)
     return a < b ? a : b;
 }
 
+void gui_damage_add(gui_damage* damage, int width, int height, gui_rect rect)
+{
+    int x = max_int(0, rect.x), y = max_int(0, rect.y);
+    if (rect.width <= 0 || rect.height <= 0 || x >= width || y >= height)
+    {
+        return;
+    }
+    int right = rect.x > width - rect.width ? width : rect.x + rect.width;
+    int bottom = rect.y > height - rect.height ? height : rect.y + rect.height;
+    if (x >= right || y >= bottom)
+    {
+        return;
+    }
+    for (int i = 0; i < damage->count;)
+    {
+        gui_rect old = damage->rects[i];
+        if (old.x > right || old.y > bottom || old.x + old.width < x || old.y + old.height < y)
+        {
+            ++i;
+            continue;
+        }
+        x = min_int(x, old.x);
+        y = min_int(y, old.y);
+        right = max_int(right, old.x + old.width);
+        bottom = max_int(bottom, old.y + old.height);
+        damage->rects[i] = damage->rects[--damage->count];
+        i = 0;
+    }
+    if (damage->count == 16)
+    {
+        damage->count = 1;
+        damage->rects[0] = (gui_rect){0, 0, width, height};
+        return;
+    }
+    damage->rects[damage->count++] = (gui_rect){x, y, right - x, bottom - y};
+}
+
+void gui_paint(
+    gui_canvas* canvas,
+    gui_buffer_age age[2],
+    int slot,
+    const gui_damage* changed,
+    void (*draw)(void*, gui_canvas*),
+    void* user
+)
+{
+    for (int i = 0; i < changed->count; ++i)
+    {
+        for (int b = 0; b < 2; ++b)
+        {
+            if (age[b].valid)
+            {
+                gui_damage_add(&age[b].missed, canvas->width, canvas->height, changed->rects[i]);
+            }
+        }
+    }
+    gui_paint_buffer(canvas, &age[slot], draw, user);
+}
+
+void gui_paint_buffer(gui_canvas* canvas, gui_buffer_age* buffer, void (*draw)(void*, gui_canvas*), void* user)
+{
+    if (!buffer->valid)
+    {
+        buffer->valid = 1;
+        gui_damage_add(&buffer->missed, canvas->width, canvas->height, canvas->bounds);
+    }
+    for (int i = 0; i < buffer->missed.count; ++i)
+    {
+        gui_canvas part = *canvas;
+        part.bounds = buffer->missed.rects[i];
+        gui_canvas_unclip(&part);
+        draw(user, &part);
+    }
+    buffer->missed.count = 0;
+}
+
 void gui_canvas_clip(gui_canvas* canvas, int x, int y, int width, int height)
 {
-    canvas->clip_x0 = max_int(0, x);
-    canvas->clip_y0 = max_int(0, y);
-    canvas->clip_x1 = min_int(canvas->width, x + width);
-    canvas->clip_y1 = min_int(canvas->height, y + height);
+    gui_canvas_unclip(canvas);
+    canvas->clip_x0 = max_int(canvas->clip_x0, x);
+    canvas->clip_y0 = max_int(canvas->clip_y0, y);
+    canvas->clip_x1 = min_int(canvas->clip_x1, x + width);
+    canvas->clip_y1 = min_int(canvas->clip_y1, y + height);
     if (canvas->clip_x1 < canvas->clip_x0)
     {
         canvas->clip_x1 = canvas->clip_x0;

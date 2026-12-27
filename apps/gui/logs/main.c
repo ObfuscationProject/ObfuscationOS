@@ -28,6 +28,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -45,16 +46,21 @@ struct app
     gui_window* window;
     unsigned events, drawn_events;
     int drawn_source, drawn_lines;
+    int interval, ticks;
 };
 
 static int fail(const char* step)
 {
-    gui_report("OK_LOGS fail=%s errno=%d\n", step, errno);
+    gui_message("OK_LOGS fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
 static char* hex_of(const void* data, size_t length)
 {
+    if (!gui_reporting())
+    {
+        return NULL;
+    }
     char* hex = malloc(2 * length + 1);
     if (hex)
     {
@@ -142,13 +148,38 @@ static int real_read(void* context, const char* path, char** data, size_t* lengt
     return 0;
 }
 
+static void real_failed(void* context, const char* step, int error)
+{
+    (void)context;
+    gui_operation_error("OK_LOGS", step, error);
+}
+
+static void follow_timer(struct app* app)
+{
+    int ticks = !app->logs.follow ? 0 : app->logs.error ? app->logs.pause : 1;
+    if (ticks != app->ticks)
+    {
+        app->ticks = ticks;
+        long long delay = (long long)ticks * app->interval;
+        gui_window_set_timer(app->window, delay > INT_MAX ? INT_MAX : (int)delay);
+    }
+}
+
 static void after_event(struct app* app)
 {
+    follow_timer(app);
     if (app->logs.quit)
     {
         gui_window_quit(app->window, 0);
     }
-    gui_window_redraw(app->window);
+    else if (app->logs.ui.dirty)
+    {
+        gui_window_redraw(app->window);
+    }
+    else
+    {
+        gui_report("OK_LOGS unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -168,6 +199,10 @@ static void key(void* user, const gui_key* key_event)
 static void focus(void* user, int focused)
 {
     struct app* app = user;
+    if (focused == app->chrome.focused)
+    {
+        return;
+    }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }
@@ -177,7 +212,7 @@ static void pointer_cancel(void* user)
     struct app* app = user;
     gui_report("OK_LOGS ev=%u cancel\n", ++app->events);
     gui_ui_pointer_cancel(&app->logs.ui);
-    gui_window_redraw(app->window);
+    after_event(app);
 }
 
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -207,11 +242,14 @@ static void timer(void* user)
     {
         return;
     }
-    gui_report("OK_LOGS ev=%u tick\n", ++app->events);
-    const int lines = app->logs.line_count;
-    const unsigned long long size = app->logs.size;
-    logs_tick(&app->logs);
-    if (lines != app->logs.line_count || size != app->logs.size)
+    /* Sleep until the retry but replay the same elapsed intervals. */
+    for (int tick = 0; tick < app->ticks; ++tick)
+    {
+        gui_report("OK_LOGS ev=%u tick\n", ++app->events);
+        logs_tick(&app->logs);
+    }
+    follow_timer(app);
+    if (app->logs.ui.dirty)
     {
         gui_window_redraw(app->window);
     }
@@ -299,7 +337,7 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    logs_io io = {.size = real_size, .read = real_read, .context = &app};
+    logs_io io = {.size = real_size, .read = real_read, .failed = real_failed, .context = &app};
     if (logs_init(&app.logs, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
@@ -349,7 +387,8 @@ int main(int argc, char** argv)
     free(title_hex);
     gui_report("OK_LOGS ev=%u select=%d\n", ++app.events, source);
     logs_select(&app.logs, source);
-    gui_window_set_timer(app.window, interval > 0 ? interval : 500);
+    app.interval = interval > 0 ? interval : 500;
+    follow_timer(&app);
     gui_window_redraw(app.window);
     int status = gui_window_run(app.window);
     if (status)

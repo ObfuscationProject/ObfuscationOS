@@ -168,7 +168,11 @@ def clipboard_session(guest: Guest, reference: dict) -> dict:
 def samples(text: str) -> list[dict]:
     """Each sample as {pid: fields}."""
     result = []
-    for data in re.findall(r"OK_TASKS ev=\d+ sample=([0-9a-f]+)\n", text):
+    for record in ds.task_records(text, live=True):
+        match = re.fullmatch(r"OK_TASKS ev=\d+ sample=([0-9a-f]+)", record)
+        if not match:
+            continue
+        data = match[1]
         rows = {}
         for line in bytes.fromhex(data).decode().splitlines():
             if line.startswith("T "):
@@ -199,7 +203,8 @@ def runaway_session(guest: Guest, reference: dict) -> dict:
 
     def drawn() -> None:
         """Until the newest frame shows every event."""
-        guest.until(lambda: state()["events"] == int(re.findall(r"OK_TASKS ev=(\d+) ", guest.view())[-1]),
+        guest.until(lambda: ds.caught_up(guest.view(), "OK_TASKS", state()["events"],
+                                         int(re.findall(r"OK_TASKS ev=(\d+) ", guest.view())[-1])),
                     "a frame showing every input")
 
     first, last = samples(guest.view())[-2:]

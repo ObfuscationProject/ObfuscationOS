@@ -4,7 +4,7 @@
  * kill(2) (`tasks_io`), so the hosted reference renderer replays what the
  * application sampled.
  *
- * A sample is text, one line per fact, so that a marker can carry it:
+ * Replay encodes a sample as text, one line per fact:
  *   T UPTIME_CS BUSY_CS ALL_CS TOTAL_KB FREE_KB
  *   P PID PPID UID STATE MAY START_CS TICKS RSS_KB USER NAME
  * BUSY and ALL are the CPUs' summed time in 1/100 s, MAY whether this user
@@ -46,6 +46,14 @@ typedef struct tasks_row
     char user[TASKS_USER];
     char name[TASKS_NAME];
 } tasks_row;
+
+typedef struct tasks_snapshot
+{
+    unsigned long long uptime, busy, all;
+    unsigned long total_kb, free_kb;
+    int count;
+    tasks_row rows[TASKS_MAX];
+} tasks_snapshot;
 
 typedef struct tasks_io
 {
@@ -92,6 +100,8 @@ typedef struct tasks_app
 
 int tasks_init(tasks_app* app, gui_fontset* fonts, gui_chrome* chrome, const tasks_io* io, int width, int height);
 void tasks_free(tasks_app* app);
+int tasks_complete(const char* name, const char* text);
+void tasks_apply(tasks_app* app, const tasks_snapshot* sample, gui_damage* changed);
 void tasks_sample(tasks_app* app, const char* text, size_t length);
 void tasks_key(tasks_app* app, const gui_key* key);
 void tasks_pointer_button(tasks_app* app, int x, int y, unsigned button, int pressed);

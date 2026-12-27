@@ -246,6 +246,12 @@ void comp_seat_focus_keyboard(struct comp_server* server, struct comp_surface* s
             }
         }
         comp_xdg_set_activated(surface, 1);
+        /* The frame shows the focus. The state may say so already: the first
+         * configure announces it, and a layer surface can have the keyboard then. */
+        if (surface->xdg && surface->xdg->ssd)
+        {
+            comp_damage_window(surface);
+        }
         comp_trace("OK_COMPOSITOR focus=keyboard surface=%u\n", surface->id);
     }
     comp_text_input_focus(server, surface);
@@ -660,10 +666,15 @@ static void pointer_move(struct comp_server* server, wl_fixed_t x, wl_fixed_t y,
     {
         return;
     }
+    if (!seat->cursor_hidden
+        && (wl_fixed_to_int(x) != wl_fixed_to_int(seat->pointer_x)
+            || wl_fixed_to_int(y) != wl_fixed_to_int(seat->pointer_y)))
+    {
+        server->cursor_changed = 1;
+        comp_schedule_repaint(server);
+    }
     seat->pointer_x = x;
     seat->pointer_y = y;
-    server->cursor_changed = 1;
-    comp_schedule_repaint(server);
     if (seat->grab != COMP_GRAB_NONE)
     {
         comp_window_grab_motion(server);
@@ -750,16 +761,14 @@ void comp_seat_input_lost(struct comp_server* server, unsigned device)
     comp_log("OK_COMPOSITOR input=loss device=%s\n", server->device_names[device]);
     struct comp_seat* seat = &server->seat;
     const uint32_t held = seat->buttons_down;
-    /* Another device can hold the same button: the seat then sees no change,
-     * but what this device's press started must not go on, or start late. */
-    const int started = seat->grab != COMP_GRAB_NONE && comp_pressed_by(&seat->pressed, device, seat->grab_code)
-                        && seat->grab_device == device;
+    /* A shared button can outlast the initiating device's own press. */
+    const int started = seat->grab != COMP_GRAB_NONE && seat->grab_device == device;
     if (seat->press_device == device && comp_pressed_by(&seat->pressed, device, seat->press_code))
     {
         seat->last_button_serial = 0;
     }
     comp_input_lost(&seat->pressed, &seat->pending[device], device, release_code, server);
-    if (started || seat->buttons_down != held)
+    if (started || (seat->buttons_down != held && (!seat->buttons_down || seat->grab == COMP_GRAB_NONE)))
     {
         comp_window_grab_end(server, comp_now_ms()); /* also finds what is under the pointer */
     }
@@ -779,10 +788,6 @@ void comp_seat_input(
         return;
     }
     struct comp_pointer_frame* pending = &server->seat.pending[device];
-    if (type != COMP_EV_SYN)
-    {
-        server->last_input_ms = comp_now_ms();
-    }
     uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
     if (type == COMP_EV_KEY && keyboard_code(code))
     {
@@ -795,6 +800,10 @@ void comp_seat_input(
     if (!comp_frame_accept(pending, type, code))
     {
         return;
+    }
+    if (type == COMP_EV_KEY || type == COMP_EV_REL || type == COMP_EV_ABS)
+    {
+        pending->started = 1;
     }
     if (type == COMP_EV_KEY)
     {
@@ -811,6 +820,7 @@ void comp_seat_input(
         if (!comp_frame_button(pending, code, value))
         {
             pointer_frame(server, device, time_ms);
+            pending->started = 1;
             comp_frame_button(pending, code, value);
         }
     }

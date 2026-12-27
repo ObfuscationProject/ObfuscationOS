@@ -1,0 +1,195 @@
+/* Client state for one /dev/windows window. The caller owns the mappings. */
+#ifndef OK_GUI_NATIVE_H
+#define OK_GUI_NATIVE_H
+
+#include <ok/uapi/input.h>
+#include <ok/uapi/window.h>
+#include "gui.h"
+
+#include <errno.h>
+#include <sys/ioctl.h>
+
+struct gui_native
+{
+    uint32_t window, serial;
+    int width, height;
+    gui_buffer_age age[OK_WINDOW_MAX_BUFFERS];
+    uint32_t busy[OK_WINDOW_MAX_BUFFERS];
+    gui_damage pending;
+    int waiting, retry_ms, retry_slot;
+    uint32_t refused_at;
+    int left_down;
+    uint32_t left_serial;
+};
+
+static inline void gui_native_damage(struct gui_native* client, gui_rect rect)
+{
+    gui_damage_add(&client->pending, client->width, client->height, rect);
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        if (client->age[i].valid)
+        {
+            gui_damage_add(&client->age[i].missed, client->width, client->height, rect);
+        }
+    }
+}
+
+static inline void gui_native_configure(struct gui_native* client, int width, int height, uint32_t serial)
+{
+    client->serial = serial;
+    if (client->width != width || client->height != height)
+    {
+        client->width = width;
+        client->height = height;
+        client->pending.count = 0;
+        for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+        {
+            client->age[i] = (gui_buffer_age){0};
+        }
+        gui_native_damage(client, (gui_rect){0, 0, width, height});
+    }
+}
+
+/* A frame and the return of a buffer are independent events. */
+static inline int gui_native_slot(const struct gui_native* client)
+{
+    if (!client->waiting && client->pending.count)
+    {
+        /* Reuse the painted buffer even if another was just released. */
+        if (client->retry_ms && !client->busy[client->retry_slot])
+        {
+            return client->retry_slot;
+        }
+        for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+        {
+            if (!client->busy[i])
+            {
+                return (int)i;
+            }
+        }
+    }
+    return -1;
+}
+
+static inline int gui_native_timeout(const struct gui_native* client, uint32_t now)
+{
+    if (!client->retry_ms || gui_native_slot(client) < 0)
+    {
+        return -1;
+    }
+    uint32_t elapsed = now - client->refused_at;
+    return elapsed >= (uint32_t)client->retry_ms ? 0 : client->retry_ms - (int)elapsed;
+}
+
+/* Send only what changed since acceptance, even after a full buffer repair. */
+static inline int gui_native_present(struct gui_native* client, int fd, int slot, uint32_t buffer, uint32_t now)
+{
+    struct ok_window_present record = {.size = sizeof(record), .window = client->window, .buffer = buffer};
+    _Static_assert(sizeof(client->pending.rects) / sizeof(gui_rect) <= OK_WINDOW_MAX_DAMAGE, "window damage limit");
+    record.serial = client->serial;
+    for (int i = 0; i < client->pending.count; ++i)
+    {
+        gui_rect r = client->pending.rects[i];
+        if (r.width == client->width && r.height == client->height)
+        {
+            break; /* Zero rectangles means everything. */
+        }
+        record.damage[record.damage_count++] = (struct ok_window_rectangle){r.x, r.y, r.width, r.height};
+    }
+    if (ioctl(fd, OK_WINDOW_IOC_PRESENT, &record) != 0)
+    {
+        if (errno != EAGAIN && errno != EBUSY)
+        {
+            return -1;
+        }
+        if (errno == EBUSY)
+        {
+            client->busy[slot] = buffer; /* The service still owns it. */
+        }
+        client->retry_slot = slot;
+        client->refused_at = now;
+        client->retry_ms = client->retry_ms ? 2 * client->retry_ms : 25;
+        if (client->retry_ms > 1000)
+        {
+            client->retry_ms = 1000;
+        }
+        return 0;
+    }
+    client->retry_ms = 0;
+    client->busy[slot] = buffer;
+    client->waiting = 1;
+    client->pending.count = 0;
+    return 1;
+}
+
+enum gui_native_action
+{
+    GUI_NATIVE_NONE,
+    GUI_NATIVE_PRESS,
+    GUI_NATIVE_RELEASE,
+    GUI_NATIVE_CANCEL,
+    GUI_NATIVE_FRAME
+};
+
+static inline enum gui_native_action gui_native_event(struct gui_native* client, const struct ok_window_event* event)
+{
+    /* Loss concerns the whole connection, even when another window has focus. */
+    if (event->type != OK_WINDOW_EVENT_SYNC_LOST && event->window != client->window)
+    {
+        return GUI_NATIVE_NONE;
+    }
+    switch (event->type)
+    {
+        case OK_WINDOW_EVENT_CONFIGURE:
+            gui_native_configure(client, event->values[0], event->values[1], event->serial);
+            break;
+        case OK_WINDOW_EVENT_BUFFER_RELEASED:
+            for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+            {
+                if (client->busy[i] == (uint32_t)event->values[0])
+                {
+                    client->busy[i] = 0;
+                }
+            }
+            break;
+        case OK_WINDOW_EVENT_FRAME:
+            if (client->waiting)
+            {
+                client->waiting = 0;
+                return GUI_NATIVE_FRAME;
+            }
+            break;
+        case OK_WINDOW_EVENT_BUTTON:
+            if (event->values[0] != OK_INPUT_BTN_LEFT)
+            {
+                break;
+            }
+            if (event->values[1])
+            {
+                client->left_serial = event->serial;
+                client->left_down = 1;
+                return GUI_NATIVE_PRESS;
+            }
+            if (client->left_down && event->serial == client->left_serial)
+            {
+                client->left_down = 0;
+                return GUI_NATIVE_RELEASE;
+            }
+            break;
+        case OK_WINDOW_EVENT_SYNC_LOST:
+        case OK_WINDOW_EVENT_FOCUS:
+        case OK_WINDOW_EVENT_POINTER:
+            if (client->left_down
+                && (event->type == OK_WINDOW_EVENT_SYNC_LOST
+                    || (event->type == OK_WINDOW_EVENT_FOCUS && !event->values[0])
+                    || (event->type == OK_WINDOW_EVENT_POINTER && !event->values[2])))
+            {
+                client->left_down = 0;
+                return GUI_NATIVE_CANCEL;
+            }
+            break;
+    }
+    return GUI_NATIVE_NONE;
+}
+
+#endif

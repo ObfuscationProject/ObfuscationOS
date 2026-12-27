@@ -1,0 +1,402 @@
+/*
+ * What a repaint of only the damage shows must be what a full repaint shows.
+ *
+ *   repaint_tests XKB_ROOT FONT_DIR|- [--first N] [--seeds N] [--steps N] [--trace]
+ *
+ * The real compositor runs in this process with three random clients
+ * (random_client.c: two applications and the greeter), random pointer input,
+ * locks and task list actions. After most steps it repaints as its main loop
+ * would, and the output is compared with a repaint of everything. A seed is a
+ * child process, so a crash names its seed too; --trace says every step.
+ */
+#define _GNU_SOURCE
+#define main compositor_main
+#include "../../apps/compositor/main.c"
+#undef main
+#include "random_client.h"
+
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+#include <assert.h>
+
+enum
+{
+    WIDTH = 400,
+    HEIGHT = 300,
+    CLIENTS = 3
+};
+
+static struct comp_server server;
+static struct comp_session* user;
+static struct random_client* clients[CLIENTS];
+static int client_count;
+static FILE* report;
+static uint64_t state;
+
+/* The display of this test: every frame is accepted. */
+
+int backend_open(struct comp_server* unused)
+{
+    return 0;
+}
+
+int backend_acquire(struct comp_server* unused)
+{
+    return 0;
+}
+
+void backend_release(struct comp_server* unused)
+{
+}
+
+int backend_present(struct comp_server* unused)
+{
+    return 0;
+}
+
+void backend_close(struct comp_server* unused)
+{
+}
+
+static unsigned next_random(void)
+{
+    state = state * 6364136223846793005u + 1442695040888963407u;
+    return (unsigned)(state >> 33);
+}
+
+static int below(int limit)
+{
+    return (int)(next_random() % (unsigned)limit);
+}
+
+/* Requests, their events and the answers to those. */
+static void exchange(void)
+{
+    for (int round = 0; round < 4; ++round)
+    {
+        for (int i = 0; i < client_count; ++i)
+        {
+            random_client_dispatch(clients[i]);
+        }
+        wl_event_loop_dispatch(server.loop, 0);
+        wl_display_flush_clients(server.display);
+    }
+}
+
+static void connect_client(struct comp_session* session)
+{
+    int pair[2];
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, pair));
+    server.accepting = session;
+    assert(wl_client_create(server.display, pair[0]));
+    server.accepting = NULL;
+    clients[client_count] = random_client_open(pair[1], session->kind == COMP_SESSION_GREETER, exchange);
+    ++client_count;
+    exchange();
+}
+
+/* As the main loop does. */
+static void repaint(void)
+{
+    if (server.repaint_needed && !server.present_pending && !server.retry_waiting)
+    {
+        comp_repaint(&server);
+        if (server.present_pending)
+        {
+            comp_frame_presented(&server, server.frame_serial, comp_now_ms());
+        }
+    }
+}
+
+static void start(void)
+{
+    server.background = 0x203040;
+    server.width = WIDTH;
+    server.height = HEIGHT;
+    server.pitch = 4 * WIDTH;
+    server.refresh_mhz = 60000;
+    server.seat.repeat_rate = 25;
+    server.seat.repeat_delay = 400;
+    server.device_count = 2;
+    server.device_axes[1][0].maximum = server.device_axes[1][1].maximum = 32767;
+    pixman_region32_init(&server.damage);
+    wl_list_init(&server.surfaces);
+    wl_list_init(&server.presenting);
+    server.display = wl_display_create();
+    assert(server.display);
+    server.loop = wl_display_get_event_loop(server.display);
+    server.frame_pixels = calloc(WIDTH * HEIGHT, 4);
+    server.scene_pixels = calloc(WIDTH * HEIGHT, 4);
+    assert(server.frame_pixels && server.scene_pixels);
+    server.frame = pixman_image_create_bits(PIXMAN_x8r8g8b8, WIDTH, HEIGHT, server.frame_pixels, 4 * WIDTH);
+    server.scene = pixman_image_create_bits(PIXMAN_x8r8g8b8, WIDTH, HEIGHT, server.scene_pixels, 4 * WIDTH);
+    assert(server.frame && server.scene && !comp_cursor_init(&server) && !wl_display_init_shm(server.display));
+    assert(!comp_surface_init(&server) && !comp_subcompositor_init(&server) && !comp_xdg_init(&server));
+    assert(!comp_shell_init(&server) && !comp_seat_init(&server) && !comp_data_device_init(&server));
+    assert(!comp_text_input_init(&server) && !comp_input_method_init(&server) && !comp_output_init(&server));
+    assert(!comp_launch_init(&server, 0) && !comp_session_init(&server));
+    server.lease_held = 1;
+    server.greeter = comp_session_create(&server, COMP_SESSION_GREETER, 0, geteuid(), NULL);
+    user = comp_session_create(&server, COMP_SESSION_USER, 1, geteuid(), NULL);
+    assert(server.greeter && user);
+    server.active = user;
+    comp_session_update_shown(&server);
+    comp_damage_all(&server);
+    connect_client(server.greeter);
+    connect_client(user);
+    connect_client(user);
+}
+
+/* Input and what the session does with it */
+
+static void button(int down)
+{
+    comp_seat_input(&server, 0, COMP_EV_KEY, COMP_BTN_LEFT, down, 0);
+}
+
+static void move_pointer(char* what, size_t size)
+{
+    static int down;
+    const int tablet = below(2);
+    for (int count = 1 + below(3); count > 0; --count)
+    {
+        if (below(4) && tablet)
+        {
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_X, below(32768), 0);
+            comp_seat_input(&server, 1, COMP_EV_ABS, COMP_ABS_Y, below(32768), 0);
+        }
+        else if (!tablet)
+        {
+            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_X, below(81) - 40, 0);
+            comp_seat_input(&server, 0, COMP_EV_REL, COMP_REL_Y, below(81) - 40, 0);
+        }
+        if (!below(3))
+        {
+            down = !down;
+            button(down);
+        }
+        for (unsigned device = 0; device < 2; ++device)
+        {
+            comp_seat_input(&server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+        }
+    }
+    snprintf(
+        what,
+        size,
+        "the pointer at %d,%d, button %s, grab %d",
+        wl_fixed_to_int(server.seat.pointer_x),
+        wl_fixed_to_int(server.seat.pointer_y),
+        down ? "down" : "up",
+        (int)server.seat.grab
+    );
+}
+
+static void lock_or_unlock(char* what, size_t size)
+{
+    user->locked = !user->locked;
+    comp_selection_withhold(&user->selection, user->locked);
+    comp_session_update_shown(&server);
+    snprintf(what, size, "the session %s", user->locked ? "locked" : "unlocked");
+}
+
+/* What the task list asks for. */
+static void change_task(char* what, size_t size)
+{
+    struct comp_surface* surface;
+    wl_list_for_each(surface, &user->stack, stack_link)
+    {
+        if (surface->role != COMP_ROLE_TOPLEVEL || below(3))
+        {
+            continue;
+        }
+        const int minimize = below(2);
+        if (minimize)
+        {
+            comp_window_minimize(surface);
+        }
+        else
+        {
+            comp_window_activate(surface);
+        }
+        snprintf(what, size, "surface %u %s", surface->id, minimize ? "minimized" : "activated");
+        return;
+    }
+}
+
+static void step(char* what, size_t size)
+{
+    const int choice = below(100);
+    if (choice < 55)
+    {
+        random_client_step(clients[1 + below(2)], next_random, what, size);
+    }
+    else if (choice < 60)
+    {
+        random_client_step(clients[0], next_random, what, size);
+    }
+    else if (choice < 95)
+    {
+        move_pointer(what, size);
+    }
+    else if (choice < 97)
+    {
+        lock_or_unlock(what, size);
+    }
+    else
+    {
+        change_task(what, size);
+    }
+}
+
+/* Repaints the damage, then everything; the number of pixels that differ. */
+static int compare(int number, const char* what)
+{
+    static uint32_t partial[WIDTH * HEIGHT];
+    const uint32_t* full = server.frame_pixels;
+    repaint();
+    assert(!server.repaint_needed);
+    memcpy(partial, full, sizeof(partial));
+    comp_damage_all(&server);
+    server.cursor_changed = 1;
+    repaint();
+    int count = 0, left = WIDTH, top = HEIGHT, right = 0, bottom = 0;
+    for (int i = 0; i < WIDTH * HEIGHT; ++i)
+    {
+        if ((partial[i] ^ full[i]) & 0xffffffu)
+        {
+            const int x = i % WIDTH, y = i / WIDTH;
+            ++count;
+            left = x < left ? x : left;
+            right = x > right ? x : right;
+            top = y < top ? y : top;
+            bottom = y > bottom ? y : bottom;
+        }
+    }
+    if (count)
+    {
+        fprintf(
+            report,
+            "step %d: %d stale pixels in %d,%d-%d,%d after %s\n",
+            number,
+            count,
+            left,
+            top,
+            right,
+            bottom,
+            what
+        );
+    }
+    return count;
+}
+
+/* 0, or 1 after saying what went wrong. */
+static int run_seed(unsigned seed, int steps, int trace)
+{
+    state = (uint64_t)seed * 7919 + 1;
+    next_random();
+    start();
+    char last[160] = "the start";
+    for (int number = 0; number < steps; ++number)
+    {
+        char what[160] = "";
+        step(what, sizeof(what));
+        exchange();
+        if (*what)
+        {
+            snprintf(last, sizeof(last), "%s", what);
+        }
+        if (trace)
+        {
+            fprintf(report, "step %d: %s\n", number, what);
+        }
+        for (int i = 0; i < client_count; ++i)
+        {
+            if (random_client_error(clients[i]))
+            {
+                fprintf(report, "step %d: client %d lost its connection after %s\n", number, i, last);
+                return 1;
+            }
+        }
+        if (below(3) && compare(number, last))
+        {
+            return 1;
+        }
+    }
+    wl_display_destroy_clients(server.display);
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    unsigned first = 1, seeds = 40;
+    int steps = 800, trace = 0;
+    for (int i = 3; i < argc; ++i)
+    {
+        const long value = i + 1 < argc ? strtol(argv[i + 1], NULL, 10) : 0;
+        if (!strcmp(argv[i], "--trace"))
+        {
+            trace = 1;
+        }
+        else if (value > 0 && !strcmp(argv[i], "--first"))
+        {
+            first = (unsigned)value;
+            ++i;
+        }
+        else if (value > 0 && !strcmp(argv[i], "--seeds"))
+        {
+            seeds = (unsigned)value;
+            ++i;
+        }
+        else if (value > 0 && !strcmp(argv[i], "--steps"))
+        {
+            steps = (int)value;
+            ++i;
+        }
+        else
+        {
+            argc = 0;
+        }
+    }
+    if (argc < 3)
+    {
+        fprintf(stderr, "usage: repaint_tests XKB_ROOT FONT_DIR|- [--first N] [--seeds N] [--steps N] [--trace]\n");
+        return 2;
+    }
+    server.xkb_root = argv[1];
+    server.font_dir = strcmp(argv[2], "-") ? argv[2] : "/nonexistent";
+    /* The compositor's own lines go to standard output: they are for --trace. */
+    report = fdopen(dup(1), "w");
+    assert(report);
+    setvbuf(report, NULL, _IOLBF, 0);
+    comp_tracing = trace;
+    if (!trace)
+    {
+        const int null = open("/dev/null", O_WRONLY | O_CLOEXEC);
+        assert(null >= 0 && dup2(null, 1) == 1);
+        close(null);
+    }
+    assert(!comp_seat_keymap_init(&server));
+    unsigned failures = 0;
+    for (unsigned seed = first; seed < first + seeds; ++seed)
+    {
+        const pid_t child = fork();
+        assert(child >= 0);
+        if (!child)
+        {
+            const int result = run_seed(seed, steps, trace);
+            fflush(report);
+            _exit(result);
+        }
+        int status = 0;
+        assert(waitpid(child, &status, 0) == child);
+        if (status)
+        {
+            ++failures;
+            fprintf(report, "seed %u failed, status 0x%x\n", seed, (unsigned)status);
+        }
+    }
+    fprintf(report, "repaint: %u seeds of %d steps, %u failures\n", seeds, steps, failures);
+    comp_seat_keymap_fini(&server);
+    return failures != 0;
+}

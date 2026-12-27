@@ -43,16 +43,50 @@ extern "C"
 
     /* ---- canvas ------------------------------------------------------------ */
 
+    typedef struct gui_rect
+    {
+        int x, y, width, height;
+    } gui_rect;
+
+    typedef struct gui_damage
+    {
+        int count;
+        gui_rect rects[16];
+    } gui_damage;
+
+    void gui_damage_add(gui_damage* damage, int width, int height, gui_rect rect);
+
     typedef struct gui_canvas
     {
         uint32_t* pixels;
         int width, height;
-        int stride; /* in pixels */
+        int stride;      /* in pixels */
+        gui_rect bounds; /* painting limit, also after a widget resets its clip */
         /* Clip rectangle; every drawing call stays inside it. */
         int clip_x0, clip_y0, clip_x1, clip_y1;
     } gui_canvas;
 
     void gui_canvas_init(gui_canvas* canvas, uint32_t* pixels, int width, int height, int stride);
+
+    /* Each backing buffer keeps the changes since it was last painted. */
+    typedef struct gui_buffer_age
+    {
+        int valid;
+        gui_damage missed;
+    } gui_buffer_age;
+
+    /* Repair one buffer after recording changes for all its peers. */
+    void gui_paint_buffer(gui_canvas* canvas, gui_buffer_age* buffer, void (*draw)(void*, gui_canvas*), void* user);
+
+    void gui_paint(
+        gui_canvas* canvas,
+        gui_buffer_age age[2],
+        int slot,
+        const gui_damage* changed,
+        void (*draw)(void*, gui_canvas*),
+        void* user
+    );
+
     void gui_canvas_clip(gui_canvas* canvas, int x, int y, int width, int height);
     void gui_canvas_unclip(gui_canvas* canvas);
     void gui_fill(gui_canvas* canvas, int x, int y, int width, int height, uint32_t rgb);
@@ -683,7 +717,12 @@ extern "C"
     /* One marker line on standard output with a single write(2), so lines of
      * the compositor and its clients on the shared serial console do not
      * interleave. Lines longer than 32768 bytes are cut. */
-    void gui_report(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    void gui_message(const char* format, ...) __attribute__((format(printf, 1, 2)));
+    /* Keep expensive arguments out of ordinary frames. Failures use gui_message directly. */
+    int gui_reporting(void);
+    void gui_operation_error(const char* marker, const char* operation, int error);
+#define gui_report(...) (gui_reporting() ? gui_message(__VA_ARGS__) : (void)0)
+    uint32_t gui_frame_digest(const gui_canvas* canvas, int secret);
     /* Lower-case hexadecimal of data into out (2 * length + 1 bytes). */
     void gui_hex(char* out, const void* data, size_t length);
     /* An input method's edit as event `event` of the program whose marker is
@@ -836,6 +875,7 @@ extern "C"
     int gui_window_watch(gui_window* window, int fd, short events);
     void gui_window_unwatch(gui_window* window, int fd);
     void gui_window_redraw(gui_window* window);
+    void gui_window_damage(gui_window* window, const gui_damage* changed);
     /* Call handlers.timer every `interval_ms` (0 stops it); the loop's poll
      * timeout, so a tick may come late but never early. */
     void gui_window_set_timer(gui_window* window, int interval_ms);

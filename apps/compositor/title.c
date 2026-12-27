@@ -207,7 +207,7 @@ void comp_title_changed(struct comp_xdg_surface* xdg)
     xdg->title_mask = NULL;
 }
 
-void comp_title_draw(
+int comp_title_draw(
     struct comp_server* server,
     pixman_image_t* target,
     struct comp_xdg_surface* xdg,
@@ -219,7 +219,7 @@ void comp_title_draw(
 {
     if (!xdg->title[0] || width <= 0)
     {
-        return;
+        return 1;
     }
     if (!fonts.tried)
     {
@@ -227,12 +227,12 @@ void comp_title_draw(
     }
     if (!fonts.count)
     {
-        return;
+        return 1;
     }
     /* As wide as any frame of it can show, so that resizing keeps it. */
     if (!xdg->title_mask && !(xdg->title_mask = title_mask(xdg->title, (int)server->width)))
     {
-        return;
+        return 0;
     }
     pixman_color_t colour = {
         .red = (uint16_t)(((rgb >> 16) & 0xff) * 0x101),
@@ -243,7 +243,7 @@ void comp_title_draw(
     pixman_image_t* ink = pixman_image_create_solid_fill(&colour);
     if (!ink)
     {
-        return;
+        return 0;
     }
     const int height = fonts.ascent + fonts.descent, full = pixman_image_get_width(xdg->title_mask);
     pixman_image_composite32(
@@ -261,6 +261,7 @@ void comp_title_draw(
         height
     );
     pixman_image_unref(ink);
+    return 1;
 }
 
 void comp_title_fini(void)

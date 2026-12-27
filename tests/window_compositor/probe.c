@@ -6,7 +6,7 @@
  * `window-probe limits` fills a desktop instead (limits.h).
  */
 #define _GNU_SOURCE
-#include <ok/uapi/window.h>
+#include "../../lib/gui/native.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -25,8 +25,8 @@
 
 #define USER 1000u
 #define KEY_F 33
-#define MARK_WIDTH 40u
-#define MARK_HEIGHT 24u
+#define MARK_WIDTH 40
+#define MARK_HEIGHT 24
 
 static void need(int condition, const char* what)
 {
@@ -62,27 +62,27 @@ struct picture
     uint32_t number, width, height;
     size_t length;
     uint32_t* pixels;
-    int busy;
 };
 
 static struct
 {
     char name;
     int fd;
-    uint32_t window, width, height, serial, base, mark, format;
-    struct picture pictures[3];
-    int animate, waiting;
+    struct gui_native client;
+    uint32_t base, mark, format;
+    struct picture pictures[OK_WINDOW_MAX_BUFFERS];
+    int animate, animating;
     uint32_t started;
 } program;
 
 /* A checkerboard inside a white line; the mark is a square that changes colour. */
-static uint32_t pattern(uint32_t x, uint32_t y)
+static uint32_t pattern(int x, int y)
 {
     if (program.format == OK_WINDOW_FORMAT_ARGB8888)
     {
         return 0x80000000u | (program.base >> 1 & 0x7f7f7f);
     }
-    if (x == 0 || y == 0 || x == program.width - 1 || y == program.height - 1)
+    if (x == 0 || y == 0 || x == program.client.width - 1 || y == program.client.height - 1)
     {
         return 0xffffff;
     }
@@ -103,80 +103,74 @@ static void drop(struct picture* picture)
     }
 }
 
-/* Draws and presents; `whole` or only the mark counts as changed. */
-static void show(int whole)
+static void draw(void* user, gui_canvas* canvas)
 {
-    struct picture* picture = NULL;
-    for (unsigned i = 0; i < 3 && !picture; ++i)
+    (void)user;
+    for (int y = canvas->clip_y0; y < canvas->clip_y1; ++y)
     {
-        struct picture* each = &program.pictures[i];
-        if (each->busy)
+        for (int x = canvas->clip_x0; x < canvas->clip_x1; ++x)
         {
-            continue;
+            canvas->pixels[y * canvas->stride + x] = pattern(x, y);
         }
-        if (each->width != program.width || each->height != program.height)
-        {
-            drop(each);
-        }
-        picture = each;
     }
-    need(picture != NULL, "free-picture");
+}
+
+static void change_mark(void)
+{
+    ++program.mark;
+    gui_native_damage(&program.client, (gui_rect){10, 10, MARK_WIDTH, MARK_HEIGHT});
+}
+
+static int show(void)
+{
+    struct gui_native* client = &program.client;
+    int slot = gui_native_slot(client);
+    if (slot < 0 || gui_native_timeout(client, now_ms()) > 0)
+    {
+        return 0;
+    }
+    struct picture* picture = &program.pictures[slot];
+    if (picture->width != (uint32_t)client->width || picture->height != (uint32_t)client->height)
+    {
+        drop(picture);
+    }
     if (!picture->number)
     {
-        struct ok_window_buffer record = {.size = sizeof(record), .window = program.window};
-        record.width = program.width;
-        record.height = program.height;
+        struct ok_window_buffer record = {.size = sizeof(record), .window = program.client.window};
+        record.width = program.client.width;
+        record.height = program.client.height;
         record.format = program.format;
         need(ioctl(program.fd, OK_WINDOW_IOC_CREATE_BUFFER, &record) == 0, "create-buffer");
         void* pixels =
             mmap(NULL, (size_t)record.length, PROT_READ | PROT_WRITE, MAP_SHARED, program.fd, (off_t)record.offset);
-        need(pixels != MAP_FAILED && record.pitch == program.width * 4, "map-buffer");
-        *picture = (struct picture){record.buffer, record.width, record.height, (size_t)record.length, pixels, 0};
+        need(pixels != MAP_FAILED && record.pitch == record.width * 4, "map-buffer");
+        *picture = (struct picture){record.buffer, record.width, record.height, (size_t)record.length, pixels};
     }
-    for (uint32_t y = 0; y < program.height; ++y)
+    gui_canvas canvas;
+    gui_canvas_init(&canvas, picture->pixels, client->width, client->height, client->width);
+    gui_paint_buffer(&canvas, &client->age[slot], draw, NULL);
+    int accepted = gui_native_present(client, program.fd, slot, picture->number, now_ms());
+    need(accepted >= 0, "present");
+    if (!accepted)
     {
-        for (uint32_t x = 0; x < program.width; ++x)
-        {
-            picture->pixels[y * program.width + x] = pattern(x, y);
-        }
+        return 0;
     }
-    struct ok_window_present record = {.size = sizeof(record), .window = program.window, .buffer = picture->number};
-    record.serial = program.serial;
-    if (!whole)
-    {
-        record.damage_count = 1;
-        record.damage[0] = (struct ok_window_rectangle){10, 10, MARK_WIDTH, MARK_HEIGHT};
-    }
-    need(ioctl(program.fd, OK_WINDOW_IOC_PRESENT, &record) == 0, "present");
-    picture->busy = 1;
+    program.animating = program.animate != 0;
     printf(
-        "OK_WINDOW_PROBE program=%c presented=%ux%u mark=%u\n",
+        "OK_WINDOW_PROBE program=%c presented=%dx%d mark=%u\n",
         program.name,
-        program.width,
-        program.height,
+        program.client.width,
+        program.client.height,
         program.mark
     );
+    return 1;
 }
 
 static void handle(const struct ok_window_event* event)
 {
+    enum gui_native_action action = gui_native_event(&program.client, event);
     switch (event->type)
     {
-        case OK_WINDOW_EVENT_CONFIGURE:
-            if (event->values[0] != (int32_t)program.width || event->values[1] != (int32_t)program.height)
-            {
-                program.width = (uint32_t)event->values[0];
-                program.height = (uint32_t)event->values[1];
-                program.serial = event->serial;
-                show(1);
-            }
-            break;
-        case OK_WINDOW_EVENT_BUFFER_RELEASED:
-            for (unsigned i = 0; i < 3; ++i)
-            {
-                program.pictures[i].busy &= program.pictures[i].number != (uint32_t)event->values[0];
-            }
-            break;
         case OK_WINDOW_EVENT_BUTTON:
             printf(
                 "OK_WINDOW_PROBE program=%c button=%d state=%d at=%d,%d\n",
@@ -186,29 +180,32 @@ static void handle(const struct ok_window_event* event)
                 event->values[2],
                 event->values[3]
             );
-            if (event->values[1])
+            if (action == GUI_NATIVE_RELEASE)
             {
-                ++program.mark;
-                show(0);
+                change_mark();
             }
             break;
         case OK_WINDOW_EVENT_KEY:
             printf("OK_WINDOW_PROBE program=%c key=%d state=%d\n", program.name, event->values[0], event->values[1]);
             if (event->values[0] == KEY_F && event->values[1])
             {
+                program.animating = 0;
                 program.animate = 30;
                 program.started = now_ms();
-                ++program.mark;
-                show(0);
+                change_mark();
             }
             break;
         case OK_WINDOW_EVENT_FRAME:
-            if (program.animate && --program.animate)
+            if (action != GUI_NATIVE_FRAME || !program.animating)
             {
-                ++program.mark;
-                show(0);
+                break;
             }
-            else if (program.started)
+            program.animating = 0;
+            if (--program.animate)
+            {
+                change_mark();
+            }
+            else
             {
                 printf("OK_WINDOW_PROBE program=%c frames=30 ms=%u\n", program.name, now_ms() - program.started);
                 program.started = 0;
@@ -238,32 +235,36 @@ static _Noreturn void run_program(
     need(uid == 0 || setuid(uid) == 0, "setuid");
     program.name = name;
     program.fd = connect_as(OK_WINDOW_ROLE_PROGRAM, desktop);
-    program.width = width;
-    program.height = height;
+    gui_native_configure(&program.client, (int)width, (int)height, 0);
     program.base = base;
     program.format = OK_WINDOW_FORMAT_XRGB8888;
     struct ok_window_create record = {.size = sizeof(record), .kind = OK_WINDOW_KIND_TOPLEVEL};
     record.width = width;
     record.height = height;
     need(ioctl(program.fd, OK_WINDOW_IOC_CREATE_WINDOW, &record) == 0, "create-window");
-    program.window = record.window;
+    program.client.window = record.window;
     struct ok_window_set set = {.size = sizeof(set), .window = record.window};
     set.fields = OK_WINDOW_SET_TITLE | OK_WINDOW_SET_CURSOR;
     set.cursor = OK_WINDOW_CURSOR_CROSS;
     snprintf(set.title, sizeof(set.title), "%s", title);
     need(ioctl(program.fd, OK_WINDOW_IOC_SET_WINDOW, &set) == 0, "set-window");
-    show(1);
-    if (ready >= 0)
-    {
-        need(write(ready, &name, 1) == 1, "signal-present");
-        close(ready);
-    }
-    printf("OK_WINDOW_PROBE program=%c window=%u base=%06x\n", name, record.window, base);
+    int first = 1;
     for (;;)
     {
+        if (show() && first)
+        {
+            if (ready >= 0)
+            {
+                need(write(ready, &name, 1) == 1, "signal-present");
+                close(ready);
+            }
+            printf("OK_WINDOW_PROBE program=%c window=%u base=%06x\n", name, record.window, base);
+            first = 0;
+        }
         struct ok_window_event event;
         struct pollfd wait = {program.fd, POLLIN, 0};
-        need(poll(&wait, 1, -1) == 1, "poll");
+        int count = poll(&wait, 1, gui_native_timeout(&program.client, now_ms()));
+        need(count >= 0, "poll");
         while (read(program.fd, &event, sizeof(event)) == (ssize_t)sizeof(event))
         {
             handle(&event);

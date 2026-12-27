@@ -224,8 +224,9 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
             damage.add(extent(old));
         }
     }
-    for (const auto& item : now.windows())
+    for (std::size_t index = 0; index < now.count; ++index)
     {
+        const auto& item = now.items[index];
         const auto* const old = find(before, item.window);
         if (!old || old->framed != item.framed || old->alpha != item.alpha || old->maximized != item.maximized
             || !(old->content == item.content) || !old->pixels != !item.pixels)
@@ -244,12 +245,28 @@ void difference(const Scene& before, const Scene& now, Damage& damage)
             const auto frame = outline(item);
             damage.add({frame.x, frame.y, frame.width, OK_THEME_TITLE_HEIGHT});
         }
+        if (!item.pixels)
+        {
+            continue;
+        }
         for (std::size_t i = 0; i < item.damage_count; ++i)
         {
             auto part = item.damage[i];
             part.x += item.content.x;
             part.y += item.content.y;
-            damage.add(part.intersection(item.content));
+            // A change under an opaque picture can wait until it is exposed.
+            visible_parts(
+                now,
+                part.intersection(item.content),
+                [&](Rect area, std::size_t first)
+                {
+                    if (!first)
+                    {
+                        damage.add(area);
+                    }
+                },
+                index + 1
+            );
         }
     }
     // Windows that are above others than before.
@@ -281,28 +298,27 @@ void compose(const Scene& scene, const Canvas& canvas, const Damage& damage)
         {
             continue;
         }
-        // Nothing under a picture that covers all of the part can be seen.
-        std::size_t first = scene.count;
-        while (first
-               && !(
-                   scene.items[first - 1].pixels && !scene.items[first - 1].alpha
-                   && scene.items[first - 1].content.contains(target.clip)
-               ))
-        {
-            --first;
-        }
-        if (first)
-        {
-            --first;
-        }
-        else
-        {
-            fill(target, OK_THEME_INK, target.clip);
-        }
-        for (; first < scene.count; ++first)
-        {
-            draw_window(target, scene.items[first]);
-        }
+        visible_parts(
+            scene,
+            target.clip,
+            [&](Rect area, std::size_t first)
+            {
+                const Canvas piece{target.pixels, target.pitch, area};
+                if (first)
+                {
+                    const auto& base = scene.items[first - 1];
+                    draw(piece, base.pixels, base.pitch, false, base.content);
+                }
+                else
+                {
+                    fill(piece, OK_THEME_INK, area);
+                }
+                for (; first < scene.count; ++first)
+                {
+                    draw_window(piece, scene.items[first]);
+                }
+            }
+        );
         draw_cursor(target, scene);
     }
 }

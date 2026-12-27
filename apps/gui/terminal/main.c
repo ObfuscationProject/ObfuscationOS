@@ -61,6 +61,8 @@ struct terminal
     gui_fontset* mono;
     vt term;
     term_view view;
+    term_picture picture;
+    unsigned long long requested_bytes;
     int master;
     pid_t child;
     int scrollback, font_size;
@@ -84,7 +86,7 @@ struct terminal
 
 static int fail(const char* step)
 {
-    gui_report("OK_TERM fail=%s errno=%d\n", step, errno);
+    gui_message("OK_TERM fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
@@ -123,6 +125,10 @@ static void draw(void* user, gui_canvas* canvas)
         canvas,
         document_of(terminal)
     );
+    if (!gui_reporting())
+    {
+        return;
+    }
     terminal->drawn_select = terminal->select;
     terminal->drawn_preedit = terminal->preedit;
     terminal->drawn_focus = terminal->chrome.focused;
@@ -159,6 +165,10 @@ static void draw(void* user, gui_canvas* canvas)
 static void presented(void* user, unsigned frame, uint32_t digest)
 {
     struct terminal* terminal = user;
+    if (!gui_reporting())
+    {
+        return;
+    }
     char select[96] = "-";
     if (!term_select_empty(&terminal->drawn_select))
     {
@@ -280,6 +290,28 @@ static int send_bytes(struct terminal* terminal, const char* data, size_t length
     return 0;
 }
 
+static void refresh(struct terminal* terminal)
+{
+    gui_damage changed = {0};
+    term_view_damage(
+        &terminal->view,
+        &terminal->term,
+        terminal->scrollback,
+        &terminal->select,
+        &terminal->picture,
+        &changed
+    );
+    if (changed.count)
+    {
+        terminal->requested_bytes = terminal->term.bytes;
+        gui_window_damage(terminal->window, &changed);
+    }
+    else if (terminal->requested_bytes != terminal->term.bytes)
+    {
+        gui_report("OK_TERM unchanged=%llu drawn=%llu\n", terminal->term.bytes, terminal->requested_bytes);
+    }
+}
+
 static void scroll_view(struct terminal* terminal, int view)
 {
     if (view > terminal->term.history_count)
@@ -293,7 +325,7 @@ static void scroll_view(struct terminal* terminal, int view)
     if (view != terminal->scrollback)
     {
         terminal->scrollback = view;
-        gui_window_redraw(terminal->window);
+        refresh(terminal);
     }
 }
 
@@ -306,6 +338,7 @@ static void copy_selection(struct terminal* terminal)
         return;
     }
     int error = gui_window_copy(terminal->window, text, length) ? errno : 0;
+    gui_operation_error("OK_TERM", "copy", error);
     gui_report("OK_TERM copy bytes=%lu fnv=0x%08x result=%d\n", (unsigned long)length, gui_fnv1a(text, length), error);
     free(text);
 }
@@ -315,7 +348,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     struct terminal* terminal = user;
     if (error)
     {
-        gui_report("OK_TERM paste error=%d\n", error);
+        gui_message("OK_TERM paste error=%d\n", error);
         return;
     }
     size_t sent;
@@ -324,7 +357,7 @@ static void paste(void* user, const char* text, size_t length, int error)
     scroll_view(terminal, 0);
     if (!bytes || send_bytes(terminal, bytes, sent))
     {
-        gui_report("OK_TERM paste error=%d\n", bytes ? EAGAIN : ENOMEM);
+        gui_message("OK_TERM paste error=%d\n", bytes ? EAGAIN : ENOMEM);
     }
     else
     {
@@ -362,6 +395,7 @@ static int text_state(void* user, gui_text_state* out)
 static void text_edit(void* user, const gui_text_edit* edit)
 {
     struct terminal* terminal = user;
+    gui_preedit before = terminal->preedit;
     memset(&terminal->preedit, 0, sizeof(terminal->preedit)); /* compared as bytes */
     gui_preedit_set(&terminal->preedit, edit);
     if (edit->commit_length)
@@ -375,7 +409,10 @@ static void text_edit(void* user, const gui_text_edit* edit)
         }
         free(bytes);
     }
-    gui_window_redraw(terminal->window);
+    if (memcmp(&before, &terminal->preedit, sizeof(before)))
+    {
+        refresh(terminal);
+    }
 }
 
 /* Ctrl+Shift+C and V (Ctrl+C belongs to the program), Ctrl+Insert, Shift+Insert. */
@@ -434,7 +471,10 @@ static void child_exited(struct terminal* terminal)
     while ((done = waitpid(terminal->child, &status, 0)) < 0 && errno == EINTR)
         ;
     int code = done < 0 ? -1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status);
-    gui_report("OK_TERM child=exited status=%d\n", code);
+    if (code || gui_reporting())
+    {
+        gui_message("OK_TERM child=exited status=%d\n", code);
+    }
     gui_window_unwatch(terminal->window, terminal->master);
     gui_window_quit(terminal->window, 0);
 }
@@ -452,29 +492,47 @@ static void ready(void* user, int fd, short revents)
     }
     if (revents & POLLIN)
     {
-        uint8_t data[512];
-        char hex[2 * sizeof(data) + 1];
-        ssize_t got = read(terminal->master, data, sizeof(data));
+        uint8_t input[2048];
+        ssize_t got = read(terminal->master, input, sizeof(input));
         if (got > 0)
         {
-            gui_hex(hex, data, (size_t)got);
-            gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
-            unsigned long long scrolled = terminal->term.history_total;
-            vt_write(&terminal->term, data, (size_t)got);
-            term_select_check(&terminal->select, &terminal->term);
-            /* A view into the scrollback stays on its lines. */
-            if (terminal->scrollback)
+            char title[sizeof(terminal->term.title)];
+            strcpy(title, terminal->term.title);
+            /* Drain replies at the same intervals even on a large read. */
+            for (size_t offset = 0; offset < (size_t)got; offset += 512)
             {
-                scroll_view(terminal, terminal->scrollback + (int)(terminal->term.history_total - scrolled));
+                const uint8_t* data = input + offset;
+                size_t bytes = (size_t)got - offset;
+                if (bytes > 512)
+                {
+                    bytes = 512;
+                }
+                if (gui_reporting())
+                {
+                    char hex[2 * 512 + 1];
+                    gui_hex(hex, data, bytes);
+                    gui_report("OK_TERM pty offset=%llu hex=%s\n", terminal->term.bytes, hex);
+                }
+                unsigned long long scrolled = terminal->term.history_total;
+                vt_write(&terminal->term, data, bytes);
+                term_select_check(&terminal->select, &terminal->term);
+                /* A view into the scrollback stays on its lines. */
+                if (terminal->scrollback)
+                {
+                    scroll_view(terminal, terminal->scrollback + (int)(terminal->term.history_total - scrolled));
+                }
+                char reply[128];
+                size_t length = vt_take_response(&terminal->term, reply, sizeof(reply));
+                if (length)
+                {
+                    send_bytes(terminal, reply, length);
+                }
             }
-            char reply[128];
-            size_t length = vt_take_response(&terminal->term, reply, sizeof(reply));
-            if (length)
+            if (strcmp(title, terminal->term.title))
             {
-                send_bytes(terminal, reply, length);
+                gui_window_set_title(terminal->window, title_of(terminal));
             }
-            gui_window_set_title(terminal->window, title_of(terminal));
-            gui_window_redraw(terminal->window);
+            refresh(terminal);
             return;
         }
         if (got < 0 && (errno == EAGAIN || errno == EINTR))
@@ -494,11 +552,26 @@ static void ready(void* user, int fd, short revents)
 static void focus(void* user, int focused)
 {
     struct terminal* terminal = user;
+    if (terminal->chrome.focused == focused)
+    {
+        return;
+    }
     terminal->chrome.focused = focused;
     gui_window_redraw(terminal->window);
 }
 
 static void close_request(void* user);
+
+static void selection_changed(struct terminal* terminal, term_select before)
+{
+    const term_select* now = &terminal->select;
+    if ((!term_select_empty(now) || !term_select_empty(&before))
+        && (now->from.line != before.from.line || now->from.col != before.from.col || now->to.line != before.to.line
+            || now->to.col != before.to.col))
+    {
+        refresh(terminal);
+    }
+}
 
 static void end_drag(void* user)
 {
@@ -506,7 +579,6 @@ static void end_drag(void* user)
     if (terminal->select.dragging)
     {
         term_select_release(&terminal->select, &terminal->term);
-        gui_window_redraw(terminal->window);
     }
 }
 
@@ -539,8 +611,9 @@ static void pointer_button(void* user, int x, int y, uint32_t button, int presse
     }
     int row, cell, edge;
     term_view_cell(&terminal->view, x, y, &row, &cell, &edge);
+    term_select before = terminal->select;
     term_select_press(&terminal->select, &terminal->term, terminal->scrollback, row, cell, edge, pressed);
-    gui_window_redraw(terminal->window);
+    selection_changed(terminal, before);
 }
 
 static void pointer_motion(void* user, int x, int y)
@@ -561,8 +634,9 @@ static void pointer_motion(void* user, int x, int y)
     {
         scroll_view(terminal, terminal->scrollback - 1);
     }
+    term_select before = terminal->select;
     term_select_drag(&terminal->select, &terminal->term, terminal->scrollback, row, cell, edge);
-    gui_window_redraw(terminal->window);
+    selection_changed(terminal, before);
 }
 
 static void wheel(void* user, int x, int y, int steps)
@@ -650,26 +724,29 @@ static pid_t spawn(struct terminal* terminal, char** program)
     }
     int flags = fcntl(terminal->master, F_GETFL);
     fcntl(terminal->master, F_SETFL, flags | O_NONBLOCK);
-    char title_hex[2 * 96 + 1];
-    gui_hex(
-        title_hex,
-        terminal->default_title,
-        strlen(terminal->default_title) < 96 ? strlen(terminal->default_title) : 96
-    );
-    gui_report(
-        "OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s title=%s\n",
-        terminal->term.cols,
-        terminal->term.rows,
-        terminal->font_size,
-        terminal->view.cell_width,
-        terminal->view.cell_height,
-        terminal->view.width,
-        terminal->view.height,
-        (int)child,
-        program[0],
-        name,
-        title_hex
-    );
+    if (gui_reporting())
+    {
+        char title_hex[2 * 96 + 1];
+        gui_hex(
+            title_hex,
+            terminal->default_title,
+            strlen(terminal->default_title) < 96 ? strlen(terminal->default_title) : 96
+        );
+        gui_report(
+            "OK_TERM ready cols=%d rows=%d font=%d cell=%dx%d window=%dx%d pid=%d program=%s pty=%s title=%s\n",
+            terminal->term.cols,
+            terminal->term.rows,
+            terminal->font_size,
+            terminal->view.cell_width,
+            terminal->view.cell_height,
+            terminal->view.width,
+            terminal->view.height,
+            (int)child,
+            program[0],
+            name,
+            title_hex
+        );
+    }
     return child;
 }
 
@@ -727,11 +804,17 @@ int main(int argc, char** argv)
     }
     term_view_init(&terminal.view, &terminal.chrome, terminal.mono, cols, rows);
     terminal.view.preedit = &terminal.preedit;
-    terminal.drawn_rows = calloc((size_t)rows, sizeof(*terminal.drawn_rows));
-    if (!terminal.drawn_rows)
+    terminal.picture.cells = calloc((size_t)rows * (size_t)cols, sizeof(vt_cell));
+    if (gui_reporting())
+    {
+        terminal.drawn_rows = calloc((size_t)rows, sizeof(*terminal.drawn_rows));
+    }
+    if (gui_reporting() && !terminal.drawn_rows)
     {
         return fail("memory");
     }
+    gui_damage initial = {0};
+    term_view_damage(&terminal.view, &terminal.term, 0, &terminal.select, &terminal.picture, &initial);
     gui_window_handlers handlers = {
         .draw = draw,
         .key = key,
@@ -778,6 +861,7 @@ int main(int argc, char** argv)
     vt_free(&terminal.term);
     gui_chrome_close(&terminal.chrome);
     gui_fontset_close(terminal.mono);
+    free(terminal.picture.cells);
     free(terminal.drawn_rows);
     free(terminal.row_report);
     free(terminal.queue);

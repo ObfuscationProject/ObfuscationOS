@@ -935,12 +935,12 @@ static void draw_backdrop(gr_app* app, gui_canvas* canvas)
         gui_wallpaper_draw(&cached, app->wallpaper, NULL);
         app->backdrop_wallpaper = app->wallpaper;
     }
-    for (int row = 0; row < app->height; ++row)
+    for (int row = canvas->clip_y0; row < canvas->clip_y1; ++row)
     {
         memcpy(
-            canvas->pixels + (size_t)row * (size_t)canvas->stride,
-            app->backdrop + (size_t)row * (size_t)app->width,
-            (size_t)app->width * 4
+            canvas->pixels + (size_t)row * (size_t)canvas->stride + canvas->clip_x0,
+            app->backdrop + (size_t)row * (size_t)app->width + canvas->clip_x0,
+            (size_t)(canvas->clip_x1 - canvas->clip_x0) * 4
         );
     }
 }
@@ -984,6 +984,32 @@ static void draw_labels(gr_app* app, gui_canvas* canvas)
             OK_THEME_CINNABAR
         );
     }
+}
+
+gui_rect gr_clock_area(const gr_app* app)
+{
+    if (!shows_clock(app))
+    {
+        return (gui_rect){0};
+    }
+    char text[160];
+    snprintf(text, sizeof(text), "%02d:%02d", app->now.tm_hour, app->now.tm_min);
+    int width = gui_text_width(app->clock, text, strlen(text));
+    date_text(&app->now, text, sizeof(text));
+    int date = gui_text_width(app->date, text, strlen(text));
+    width = (width > date ? width : date) + 16;
+    int y = app->compact ? 12 : 40;
+    return (gui_rect){
+        (app->width - width) / 2,
+        y - 4,
+        width,
+        gui_fontset_line_height(app->clock) + gui_fontset_line_height(app->date) + 8
+    };
+}
+
+gui_rect gr_card_area(const gr_app* app)
+{
+    return (gui_rect){card_x(app), app->card_y, card_width(app), app->card_height};
 }
 
 void gr_draw(gr_app* app, gui_canvas* canvas)

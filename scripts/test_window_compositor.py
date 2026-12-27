@@ -220,10 +220,12 @@ class Guest:
         raise RuntimeError(f"timeout waiting for {what}; the newest frame is {frame}")
 
     def click_redraw(self, before: dict) -> dict:
-        """A release can give us another unchanged scene after B draws."""
+        """The release changes the mark once. Unchanged scenes may surround it."""
         self.click()
-        self.wait(lambda text: "program=B button=272 state=1 at=100,80\n" in text, "B's button")
-        self.wait(lambda text: re.search(r"program=B presented=\d+x\d+ mark=1\n", text), "B's first mark")
+        mark = self.wait(lambda text: re.search(r"program=B presented=\d+x\d+ mark=1\n", text), "B's first mark")
+        buttons = re.findall(r"program=B button=272 state=([01]) at=100,80\n", mark.string[:mark.start()])
+        if buttons != ["1", "0"]:
+            raise RuntimeError(f"B changed its mark after button states {buttons}")
         area = MARK[2] * MARK[3]
         self.wait(lambda text: any(int(m[1]) > before["frame"] and int(m[6]) == area
                                    for m in FRAME.finditer(text)), "B's mark damage")
@@ -320,6 +322,7 @@ def run_checks(guest: Guest) -> dict:
     a = item(frame, "A")
     guest.move_to(a["x"] + 20, a["y"] + 150)
     guest.click()
+    guest.wait(lambda text: re.search(r"program=A presented=\d+x\d+ mark=1\n", text), "A's first mark")
     frame = guest.settled(lambda f: order(f) == "BA*", "A above B")
     check_title(check("raise", frame), item(frame, "A"))
     frame = guest.move_to(a["x"] + a["width"] + 3, a["y"] + a["height"] + 3)

@@ -12,6 +12,7 @@
  *                              abs X Y | absbutton X Y CODE VALUE (one frame, the button first) | abswheel N
  *                              vblank hold | vblank go (presents complete late: on "go") |
  *                              withhold 0|1 (the clipboard, as a session lock does) |
+ *                              block-present (wait for input during the next present) |
  *                              retire (refuse the next two presents) |
  *                              lose (the next present's vblank never comes) |
  *                              unplug (the tablet is lost: marker, SYN)
@@ -25,6 +26,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -77,12 +79,16 @@ static int display_event(int fd, uint32_t mask, void* data)
     return 0;
 }
 
-static int lose_vblank, retiring;
+static int lose_vblank, retiring, block_present;
 
 static void emit_from(struct comp_server* server, unsigned device, uint32_t type, uint32_t code, int32_t value)
 {
     if (fake.leased) /* as the kernel: queues fill only for a lease holder */
     {
+        if (type != COMP_EV_SYN)
+        {
+            server->last_input_ms = comp_now_ms();
+        }
         comp_seat_input(server, device, type, code, value, now_ns());
     }
 }
@@ -147,14 +153,18 @@ static void command(struct comp_server* server, const char* text)
             comp_selection_withhold(&server->shown->selection, a);
         }
     }
-    else if (!strcmp(text, "retire"))
-    {
-        retiring = 2;
-    }
     else if (!strcmp(text, "unplug"))
     {
         comp_seat_input_lost(server, 1);
         emit_from(server, 1, COMP_EV_SYN, COMP_SYN_REPORT, 0);
+    }
+    else if (!strcmp(text, "block-present"))
+    {
+        block_present = 1;
+    }
+    else if (!strcmp(text, "retire"))
+    {
+        retiring = 2;
     }
     else if (!strcmp(text, "lose"))
     {
@@ -327,6 +337,17 @@ int backend_present(struct comp_server* server)
         comp_log("OK_FAKE refused frame=%u pending=%d\n", server->frame_serial, server->present_pending);
         errno = EAGAIN;
         return -1;
+    }
+    if (block_present)
+    {
+        block_present = 0;
+        struct pollfd input = {.fd = fake.input, .events = POLLIN};
+        comp_log("OK_FAKE presenting\n");
+        if (poll(&input, 1, 10000) <= 0)
+        {
+            errno = ETIMEDOUT;
+            return -1;
+        }
     }
     ++fake.sequence;
     dump(server);

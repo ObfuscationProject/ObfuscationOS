@@ -425,6 +425,7 @@ void comp_window_set_maximized(struct comp_surface* surface, int maximized)
     {
         if (!xdg->maximized && surface->mapped)
         {
+            comp_damage_window(surface); /* the shadow goes before the resize arrives */
             xdg->restore[0] = surface->x;
             xdg->restore[1] = surface->y;
             xdg->restore[2] = surface->width;
@@ -700,7 +701,8 @@ void comp_window_grab_begin(
 )
 {
     struct comp_seat* seat = &server->seat;
-    if (!surface || surface->role != COMP_ROLE_TOPLEVEL || !surface->mapped || !comp_surface_visible(surface)
+    if (!seat->last_button_serial || !comp_pressed_by(&seat->pressed, seat->press_device, seat->press_code) || !surface
+        || surface->role != COMP_ROLE_TOPLEVEL || !surface->mapped || !comp_surface_visible(surface)
         || surface->xdg->maximized || (grab == COMP_GRAB_RESIZE && !edges))
     {
         return;
@@ -709,7 +711,6 @@ void comp_window_grab_begin(
     seat->grab_surface = surface;
     seat->grab_edges = edges;
     seat->grab_device = seat->press_device;
-    seat->grab_code = seat->press_code;
     seat->grab_pointer_x = seat->pointer_x;
     seat->grab_pointer_y = seat->pointer_y;
     seat->grab_x = surface->x;

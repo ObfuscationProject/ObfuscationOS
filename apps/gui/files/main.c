@@ -57,12 +57,16 @@ struct app
 
 static int fail(const char* step)
 {
-    gui_report("OK_FILES fail=%s errno=%d\n", step, errno);
+    gui_message("OK_FILES fail=%s errno=%d\n", step, errno);
     return 1;
 }
 
 static char* hex_of(const void* data, size_t length)
 {
+    if (!gui_reporting())
+    {
+        return NULL;
+    }
     char* hex = malloc(2 * length + 1);
     if (hex)
     {
@@ -74,6 +78,7 @@ static char* hex_of(const void* data, size_t length)
 static void report_pair(const char* operation, const char* path, const char* to, int result)
 {
     char *a = hex_of(path, strlen(path)), *b = hex_of(to ? to : "", to ? strlen(to) : 0);
+    gui_operation_error("OK_FILES", operation, result);
     gui_report("OK_FILES io=%s path=%s to=%s result=%d\n", operation, a ? a : "", b && *b ? b : "-", result);
     free(a);
     free(b);
@@ -130,9 +135,10 @@ static int real_list(void* context, const char* path, files_entry** out, size_t*
     {
         closedir(directory);
     }
+    gui_operation_error("OK_FILES", "list", error);
     /* The report: one line per entry, "d|f SIZE NAME". */
     size_t text_capacity = used * (FILES_NAME_MAX + 32) + 1, text_used = 0;
-    char* text = malloc(text_capacity);
+    char* text = gui_reporting() ? malloc(text_capacity) : NULL;
     if (text)
     {
         for (size_t index = 0; index < used && !error; ++index)
@@ -248,7 +254,14 @@ static void after_event(struct app* app)
     {
         gui_window_quit(app->window, 0);
     }
-    gui_window_redraw(app->window);
+    else if (app->files.ui.dirty)
+    {
+        gui_window_redraw(app->window);
+    }
+    else
+    {
+        gui_report("OK_FILES unchanged=%u drawn=%u\n", app->events, app->drawn_events);
+    }
 }
 
 static void key(void* user, const gui_key* key_event)
@@ -268,6 +281,10 @@ static void key(void* user, const gui_key* key_event)
 static void focus(void* user, int focused)
 {
     struct app* app = user;
+    if (focused == app->chrome.focused)
+    {
+        return;
+    }
     app->chrome.focused = focused;
     gui_window_redraw(app->window);
 }
@@ -277,7 +294,7 @@ static void pointer_cancel(void* user)
     struct app* app = user;
     gui_report("OK_FILES ev=%u cancel\n", ++app->events);
     gui_ui_pointer_cancel(&app->files.ui);
-    gui_window_redraw(app->window);
+    after_event(app);
 }
 
 static void pointer_button(void* user, int x, int y, uint32_t button, int pressed)
@@ -324,19 +341,22 @@ static void paste(void* user, const char* text, size_t length, int error)
     {
         length = gui_cluster_floor(text, length, GUI_ENTRY_LIMIT);
     }
-    char* hex = hex_of(text, length);
-    if (!hex)
+    if (gui_reporting())
     {
-        return;
+        char* hex = hex_of(text, length);
+        if (!hex)
+        {
+            return;
+        }
+        gui_report(
+            "OK_FILES ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
+            ++app->events,
+            length ? hex : "-",
+            (unsigned long)length,
+            gui_fnv1a(text, length)
+        );
+        free(hex);
     }
-    gui_report(
-        "OK_FILES ev=%u paste=%s bytes=%lu fnv=0x%08x\n",
-        ++app->events,
-        length ? hex : "-",
-        (unsigned long)length,
-        gui_fnv1a(text, length)
-    );
-    free(hex);
     files_paste(&app->files, text, length);
     after_event(app);
 }

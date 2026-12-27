@@ -2,7 +2,7 @@
 """Hosted model tests of the WT3.3 desktop applications (scope=model).
 
   run_host_tests.py --archives DIR --fonts DIR --scanner DIR --output NEW_DIR
-                    [--cc CC] [--cxx CXX] [--sanitize]
+                    [--cc CC] [--cxx CXX] [--sanitize] [--seeds N]
 
 Builds FreeType, HarfBuzz, libwayland-client, okgui, wlterm, wledit, the unit
 tests and the reference renderer with the host compilers
@@ -11,6 +11,8 @@ tests and the reference renderer with the host compilers
 
   unit       tests/desktop/unit_tests.c: UTF-8 and widths, the VT parser,
              keys, widgets, shaping with fallback, the editor core;
+  repaint    tests/desktop/repaint_programs.py: random events on every
+             program, each partial frame compared with a complete one;
   terminal   compositor -> wlterm -> the host's /bin/sh on a PTY, keys from
              the compositor's scripted input: `echo desk$((6*7))` prints
              desk42, `cat` of the CJK sample puts its ideographs in
@@ -57,6 +59,7 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "scripts"))
 import desktop_session as ds  # noqa: E402
+import repaint_programs  # noqa: E402
 
 MODE = (640, 480)
 
@@ -286,6 +289,13 @@ def editor_session(work: Path, compositor: Path, tools: dict, env: dict, path: P
     session = Session(work, compositor, [str(tools["bin"] / "wledit"), "--font-dir", str(tools["fonts"]), str(path)],
                       env)
     session.until(lambda t: "OK_EDIT ready" in t and "OK_EDIT frame=" in t, "the editor's first frame")
+    session.settle()
+    frames = session.text().count("OK_EDIT frame=")
+    session.tap("ctrl")
+    session.until(lambda t: "OK_EDIT unchanged=2 " in t, "ignored modifier and release")
+    session.settle()
+    if frames != session.text().count("OK_EDIT frame="):
+        raise AssertionError("ignored editor input redrew the window")
     checkpoints = steps(session)
     session.tap("q", "ctrl")
     session.until(lambda t: "OK_EDIT exit=0" in t, "the editor's exit")
@@ -1017,6 +1027,7 @@ def main() -> int:
     parser.add_argument("--cc", default="cc")
     parser.add_argument("--cxx", default="c++")
     parser.add_argument("--sanitize", action="store_true")
+    parser.add_argument("--seeds", type=int, default=repaint_programs.SEEDS, help="of tests/desktop/repaint_programs.py")
     args = parser.parse_args()
     out = args.output.resolve()
     if out.exists():
@@ -1036,6 +1047,10 @@ def main() -> int:
         tools = {"bin": build / "stage/bin", "share": build / "stage/share", "fonts": build / "stage/share/fonts/okgui",
                  "reference": build / "stage/bin/reference", "ime_reference": build / "stage/bin/ime_reference",
                  "dictionary": build / "stage/share/okgui/pinyin.dat"}
+        run([str(tools["bin"] / "editor_client_tests"), str(tools["fonts"])], log)
+        run([str(tools["bin"] / "task_client_tests"), str(tools["fonts"])], log)
+        run([str(tools["bin"] / "logs_client_tests"), str(tools["fonts"])], log, cwd=out)
+        run([str(tools["bin"] / "ime_save_tests")], log)
         unit = subprocess.run([str(tools["bin"] / "unit_tests"), str(tools["fonts"]),
                                str(tools["share"] / "okgui/names.tsv")], capture_output=True, text=True)
         (out / "unit.txt").write_text(unit.stdout + unit.stderr)
@@ -1043,7 +1058,9 @@ def main() -> int:
         if unit.returncode != 0 or not counts:
             raise AssertionError("unit tests failed:\n" + unit.stdout[-2000:] + unit.stderr[-2000:])
         result["results"]["unit"] = {"checks": int(counts.group(1)), "failures": int(counts.group(2))}
-        env = {"PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
+        result["results"]["repaint"] = repaint_programs.compare(build, tools["fonts"], out / "repaint",
+                                                                repaint_programs.APPLICATIONS, args.seeds)
+        env = {"OKGUI_TRACE": "1", "PATH": "/usr/bin:/bin", "HOME": str(out), "PS1": "$ ", "LANG": "C.UTF-8",
                "ASAN_OPTIONS": "detect_leaks=1", "UBSAN_OPTIONS": "print_stacktrace=1",
                "XKB_ROOT": str(out / "compositor/stage/share/X11/xkb"),
                "OKGUI_NAMES": str(tools["share"] / "okgui/names.tsv"),

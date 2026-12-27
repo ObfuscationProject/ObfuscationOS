@@ -67,7 +67,9 @@ come in through `gr_reply` and `gr_event`.
 Passwords: the bytes live in `gui_secret` buffers, go to `sessiond` as the
 contract's lowercase hex and are wiped with the request buffer after the send.
 Markers never carry them. A frame that shows dots reports `secret=filled
-digest=-`, because its digest would tell the length.
+digest=-`, because its digest would tell the length. The compositor skips
+surface, damage and scene digests for the entire greeter session, including
+frames presented after a session switch.
 
 ## wldesktop (apps/gui/desktop)
 
@@ -97,7 +99,8 @@ digest=-`, because its digest would tell the length.
   (`/bin/wlime`, when the image has it) is started once, as the first of them.
 
 It follows its settings files (one-second poll) and the network state
-(five seconds) without a restart.
+(five seconds) without a restart. New names and a new language reach the
+panel and every open popup; an open notice keeps what it said.
 
 ## Settings
 
@@ -108,6 +111,16 @@ greeter reads the system's file only. `wlsettings` chooses names, language and
 wallpaper.
 
 ## Markers and tests
+
+Only [replay runs](DESKTOP_APPS.md#markers-and-the-reference-renderer)
+request frame markers. Password frames skip the digest even then.
+A button activates only when the left press and release hit the same button.
+Releasing elsewhere cancels the press and repaints it.
+A minute change repaints the panel clock when its bounds stay fixed.
+If the date moves neighbouring controls the whole panel is repainted.
+The greeter updates both old and new clock bounds and clips field edits
+to the card. Resizing resets both buffers. Layers with a transparency
+key still repaint in full.
 
 Each frame's marker carries the state that determines its pixels, so a test
 redraws any frame on its own, without a replay of events. `OK_GREETER` and
@@ -121,6 +134,9 @@ redraws any frame on its own, without a replay of events. `OK_GREETER` and
   every frame compared with `tests/desktop/shell_reference.c`, the
   compositor's screen compared at checkpoints, passwords searched for in every
   output. Its two scenarios are described in the file.
+- `tests/desktop/repaint_programs.py` (scope=model), run by the former: random
+  events, tasks, settings and replies of `sessiond`; each partial frame of both
+  programs equals a complete one.
 - `tests/tools/test_desktop_shell_tools.py`: entries, icons, glyph coverage of the
   Chinese strings, marker parsing.
 - `scripts/test_desktop_shell.py` (scope=hardware): the shipped image from

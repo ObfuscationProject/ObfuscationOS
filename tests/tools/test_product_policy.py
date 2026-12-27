@@ -8,6 +8,7 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
+import build_compositor  # noqa: E402
 import musl_cc  # noqa: E402
 import ports  # noqa: E402
 
@@ -21,17 +22,32 @@ class ProductPolicyTests(unittest.TestCase):
                             ROOT / "tests/desktop/report_policy.c", "-o", program], check=True)
             for state in ("absent", "user", "link", "writable", "nonempty"):
                 with self.subTest(state=state):
-                    self.assertEqual(subprocess.check_output([program, state], env=dict(os.environ, GUI_REPORTS="1")), b"")
-            allowed = subprocess.check_output([program, "root"])
+                    env = dict(os.environ, GUI_REPORTS="1", OKGUI_TRACE="1")
+                    self.assertEqual(subprocess.check_output([program, state], env=env), b"")
+            allowed = subprocess.check_output([program, "root"], env=dict(os.environ, OKGUI_TRACE="0"))
             for record in (b"key=42", b"preedit=7879", b"commit=616263", b"row=1 text=616263"):
                 self.assertIn(record, allowed)
         compositor = (ROOT / "apps/compositor/main.c").read_text()
         self.assertIn("comp_reports = gui_reports_enabled()", compositor)
         self.assertIn("comp_tracing = comp_reports &&", compositor)
         self.assertIn("comp_reports ? comp_token", (ROOT / "apps/compositor/window.c").read_text())
-        workflow = (ROOT / "scripts/test_desktop_workflow.py").read_text()
-        self.assertLess(workflow.index("shutil.copy2(args.rootfs, disk)"), workflow.index("ds.enable_reports(disk)"))
-        self.assertLess(workflow.index("ds.enable_reports(disk)"), workflow.index("guest = Guest("))
+
+    def test_reports_are_enabled_on_the_private_disk_before_boot(self):
+        for gate in ("desktop_apps", "desktop_clipboard", "desktop_shell", "desktop_workflow",
+                     "input_method", "input_method_lock", "tablet_input"):
+            with self.subTest(gate=gate):
+                script = (ROOT / f"scripts/test_{gate}.py").read_text()
+                enable = script.index("ds.enable_reports(disk)")
+                self.assertLess(script.index("shutil.copy2(args.rootfs, disk)"), enable)
+                self.assertLess(enable, script.index("Guest(args") if "Guest(args" in script else script.index("Guest(command"))
+                self.assertNotIn("OKGUI_TRACE", script)
+                self.assertNotIn("trace_clients", script)
+
+    def test_compositor_binds_report_and_input_headers(self):
+        sources = build_compositor.build_inputs()["sources"]
+        for header in ("lib/gui/reports.h", "drivers/input/loss.h", "apps/compositor/input_dispatch.h",
+                       "apps/compositor/input_batch.h", "apps/compositor/pointer_frame.h"):
+            self.assertEqual(sources[header], build_compositor.digest(ROOT / header))
 
     def test_driver_maps_assertion_strings_in_c_and_cxx(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -2,18 +2,47 @@
 #include "gui.h"
 #include "reports.h"
 
+#include <errno.h>
 #include <unistd.h>
 
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-void gui_report(const char* format, ...)
+int gui_reporting(void)
 {
-    if (!gui_reports_enabled())
+#ifdef OK_HOSTED_GUI_TEST
+    static int enabled = -1;
+    if (enabled < 0)
     {
-        return;
+        int saved = errno;
+        const char* trace = getenv("OKGUI_TRACE");
+        enabled = trace && !strcmp(trace, "1");
+        errno = saved;
     }
+    return enabled;
+#else
+    return gui_reports_enabled();
+#endif
+}
+
+/* Replay has the full result. Ordinary failures need no paths or payloads. */
+void gui_operation_error(const char* marker, const char* operation, int error)
+{
+    if (error && !gui_reporting())
+    {
+        gui_message("%s error=%s errno=%d\n", marker, operation, error);
+    }
+}
+
+uint32_t gui_frame_digest(const gui_canvas* canvas, int secret)
+{
+    return !secret && gui_reporting() ? gui_canvas_digest(canvas) : 0;
+}
+
+void gui_message(const char* format, ...)
+{
     static char line[32769];
     va_list arguments;
     va_start(arguments, format);
@@ -66,7 +95,7 @@ uint32_t gui_fnv1a(const void* data, size_t length)
 
 void gui_report_text(const char* marker, unsigned event, const gui_text_edit* edit)
 {
-    if (!gui_reports_enabled())
+    if (!gui_reporting())
     {
         return;
     }

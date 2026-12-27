@@ -346,6 +346,9 @@ void dk_confirm_draw(dk_confirm* confirm, const dk_fonts* fonts, gui_canvas* can
     gui_icon_draw(canvas, gui_icon_find(power_icons[confirm->what]), 24, 24, 28, OK_THEME_TEXT, OK_THEME_CINNABAR);
     gui_draw_text(canvas, fonts->heading, 64, middle(fonts->heading, 24, 28), title, strlen(title), OK_THEME_TEXT);
     gui_draw_text(canvas, fonts->ui, 24, middle(fonts->ui, 66, 24), body, strlen(body), OK_THEME_MUTED);
+    /* The language may have changed since the question was opened. */
+    gui_set_text(&confirm->ui.widgets[0], gui_text("Cancel", "取消"));
+    gui_set_text(&confirm->ui.widgets[1], power_label((int)confirm->what));
     gui_ui_draw(&confirm->ui, canvas);
 }
 
