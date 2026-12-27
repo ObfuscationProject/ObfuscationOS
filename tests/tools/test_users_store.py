@@ -215,6 +215,29 @@ class UsersStoreTests(unittest.TestCase):
             self.assertFalse(self.next.exists())
             self.close(store)
 
+    def test_recovery_sync_add_checks_both_names_before_home_work(self):
+        faults = {}
+        for issue in (None, 'database', 'staging', 'file-sync', 'directory-sync'):
+            with self.subTest(issue=issue):
+                self.reset(BASE, ADDED)
+                store = self.open()
+                self.assertNotIn(b'sync:', self.lib.account_test_trace())
+                if issue == 'database':
+                    self.db.write_bytes(CHANGED)
+                if issue == 'staging':
+                    self.next.write_bytes(CHANGED)
+                self.lib.account_test_fault(faults.get(issue, 0), errno.EIO)
+                result = self.lib.ok_users_store_sync_add(ctypes.byref(store))
+                trace = self.lib.account_test_trace().decode().splitlines()
+                self.assertNotIn('rename:users.db', trace)
+                self.assertEqual(result, -1 if issue else 0)
+                self.assertEqual(store.ready, int(not issue))
+                if not issue:
+                    self.assertLess(trace.index('sync:.users.next'), trace.index('sync:etc'))
+                    faults = {'file-sync': trace.index('sync:.users.next') + 1,
+                              'directory-sync': trace.index('sync:etc') + 1}
+                self.close(store)
+
     def test_stage_add_is_durable_selection_without_database_publication(self):
         for before, after, row, index in [(None, registry(ALICE), ALICE, 0),
             (EMPTY, registry(ALICE), ALICE, 0), (BASE, ADDED, record(b'carol', 1001), 1)]:

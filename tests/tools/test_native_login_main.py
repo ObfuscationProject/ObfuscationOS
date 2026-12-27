@@ -470,6 +470,11 @@ int ok_users_store_stage_add(struct ok_users_store *store,const struct ok_user *
  store->change_index=store->users.count;store->users.entries[store->users.count++]=*user;
  store->recovering=1;store->recovery_kind=OK_USERS_ADD;return 0;
 }
+int ok_users_store_sync_add(struct ok_users_store *store)
+{
+ event('Z');check(lock_held && users_live && store->recovering && store->recovery_kind==OK_USERS_ADD && verify_calls);
+ return user_failures&USERS_STAGE_ERROR ? -1 : 0;
+}
 int ok_users_store_recover(struct ok_users_store *store)
 {
  event('Y');check(lock_held && users_live && store->ready && store->recovering && verify_calls);
@@ -1161,6 +1166,12 @@ class NativeLoginMainTests(unittest.TestCase):
         self.assertLess(events.index(b'B'),events.index(b'Y'))
         self.assertNotIn(b'T',events)
         self.assertNotIn(b'E',events)
+
+    def test_staged_add_sync_failure_precedes_home(self):
+        result, events = self.run_login(user_mode=2, user_failures=2)
+        self.assertEqual(result, 1)
+        self.assertIn(b'Z', events)
+        self.assertFalse(set(events) & set(b'BYX'))
 
     def test_staged_add_home_failure_leaves_registry_unpublished(self):
         result,events=self.run_login(user_mode=2,user_failures=4)

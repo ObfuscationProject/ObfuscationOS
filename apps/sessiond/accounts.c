@@ -169,7 +169,7 @@ static int publish(const char* name, const struct candidate* checked)
             }
             if (!result && users.recovering && users.recovery_kind == OK_USERS_ADD)
             {
-                result = users.change_index < users.users.count
+                result = users.change_index < users.users.count && !ok_users_store_sync_add(&users)
                                  && !ok_login_home_prepare(&users.users.entries[users.change_index])
                              ? ok_users_store_recover(&users)
                              : -1;

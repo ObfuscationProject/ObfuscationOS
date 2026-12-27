@@ -36,6 +36,8 @@ struct ok_users_store
  * legacy administrator name is supplied after admitting accounts.db. Missing
  * database AND staging is empty; malformed/unsupported files fail closed. */
 int ok_users_store_open(struct ok_users_store* store, const char* administrator);
+/* After reopening an ADD, restore durable staging before touching the home. */
+int ok_users_store_sync_add(struct ok_users_store* store);
 /* Caller authenticates the administrator for ADD, or the selected staged user
  * at users.entries[change_index] for ROTATE, before recovery publication. */
 int ok_users_store_recover(struct ok_users_store* store);

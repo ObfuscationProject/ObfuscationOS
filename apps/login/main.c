@@ -602,7 +602,7 @@ static int login_authenticate(
         }
         if (users->recovering && users->recovery_kind == OK_USERS_ADD)
         {
-            if (users->change_index >= users->users.count
+            if (users->change_index >= users->users.count || ok_users_store_sync_add(users) < 0
                 || ok_login_home_prepare(&users->users.entries[users->change_index]) < 0
                 || ok_users_store_recover(users) < 0)
             {

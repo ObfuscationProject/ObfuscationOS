@@ -303,7 +303,7 @@ static int current_matches(struct ok_users_store* store)
     return result;
 }
 
-static int publish(struct ok_users_store* store)
+static int staged_matches(struct ok_users_store* store)
 {
     int result = load_named(store, OK_USERS_STAGING, &store->work, LOAD_DURABLE);
     if (!result && !same_users(&store->work, &store->users))
@@ -312,7 +312,30 @@ static int publish(struct ok_users_store* store)
         result = -1;
     }
     ok_password_clear(&store->work, sizeof(store->work));
-    if (result < 0 || current_matches(store) < 0)
+    return result;
+}
+
+int ok_users_store_sync_add(struct ok_users_store* store)
+{
+    if (!store || !store->ready || !store->recovering || store->recovery_kind != OK_USERS_ADD)
+    {
+        errno = EINVAL;
+        return -1;
+    }
+    /* Reopening cannot tell whether staging reached either barrier. */
+    if (protected_directory(store->directory) < 0 || current_matches(store) < 0 || staged_matches(store) < 0
+        || ok_sync_persistent(store->directory) < 0)
+    {
+        store->ready = 0;
+        return -1;
+    }
+    return 0;
+}
+
+static int publish(struct ok_users_store* store)
+{
+    int result;
+    if (staged_matches(store) < 0 || current_matches(store) < 0)
     {
         goto uncertain;
     }

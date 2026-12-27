@@ -21,7 +21,7 @@ import unittest
 ROOT = Path(__file__).resolve().parents[2]
 SDK = os.environ.get('OK_TEST_KERNEL_SDK')
 
-SOURCES = ('apps/sessiond/main.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/session/session.c',
+SOURCES = ('tests/tools/sessiond_checks.c', 'apps/sessiond/accounts.c', 'apps/sessiond/process.c', 'apps/session/session.c',
            'apps/session/compositor_protocol.c', 'apps/seat/seat_protocol.c', 'apps/seat/seat_transport.c',
            'apps/login/system_users.c')
 
@@ -301,6 +301,24 @@ class SessiondTests(unittest.TestCase):
         self.assertEqual(self.ask('ENROLL_LOGIN user=eve secret=796f', 72), ['OKSESS1 ERROR code=configured'])
         self.assertEqual(self.ask('USERS', 72)[0], 'USER uid=0 name=ada')
         self.assertFalse(any(line.startswith('START ') for line in self.commands()))
+
+    def worker(self, kind='login', name='ada', password='hi', expected=0):
+        result = subprocess.run([self.program, kind, name, password], timeout=10,
+                                env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+        self.assertEqual(result.returncode, expected)
+
+    def test_recovery_sync_precedes_home(self):
+        self.worker('enroll')
+        staged, fault = self.base / 'staged-add', self.base / 'fail-stage'
+        staged.touch()
+        fault.touch()
+        self.worker(expected=1)
+        self.assertFalse((self.base / 'prepared-bob').exists())
+        self.assertTrue(staged.exists())
+        fault.unlink()
+        self.worker()
+        self.assertTrue((self.base / 'prepared-bob').is_dir())
+        self.assertFalse(staged.exists())
 
     def test_failed_activation_needs_authenticated_recovery(self):
         self.start(administrator=False)

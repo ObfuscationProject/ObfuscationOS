@@ -371,13 +371,28 @@ int ok_users_store_open(struct ok_users_store* store, const char* administrator)
     store->users.entries[0].uid = store->users.entries[0].gid = 1000;
     keep(store->users.entries[0].verifier, "ordinary");
     store->observed = store->users;
+    snprintf(path, sizeof(path), "%s/staged-add", base());
+    if (!access(path, F_OK))
+    {
+        store->observed.count = 0;
+        store->recovering = 1;
+        store->recovery_kind = OK_USERS_ADD;
+    }
     return 0;
+}
+
+int ok_users_store_sync_add(struct ok_users_store* store)
+{
+    char path[256];
+    snprintf(path, sizeof(path), "%s/fail-stage", base());
+    return store->recovering && access(path, F_OK) < 0 ? 0 : -1;
 }
 
 int ok_users_store_recover(struct ok_users_store* store)
 {
-    (void)store;
-    return -1;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/staged-add", base());
+    return store->recovering ? unlink(path) : -1;
 }
 
 int ok_users_store_close(struct ok_users_store* store)
@@ -399,8 +414,9 @@ int ok_account_name_valid(const char* name, size_t size)
 
 int ok_login_home_prepare(const struct ok_user* user)
 {
-    (void)user;
-    return -1;
+    char path[256];
+    snprintf(path, sizeof(path), "%s/prepared-%s", base(), user->name);
+    return mkdir(path, 0700);
 }
 
 int ok_login_home_enter(const char* name, uint32_t uid, uint32_t gid)

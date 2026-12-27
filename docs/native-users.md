@@ -44,9 +44,11 @@ must authenticate the administrator/administrator/current selected user respecti
 The console workflow uses `stage_add`, which synchronizes the complete successor
 and selects it in memory without renaming `users.db`. The caller checks that the
 home name is absent before staging. After staging, it prepares and synchronizes
-that exact principal's home, then calls `recover` to publish. On restart, an ADD
-requires administrator authentication and completion of the matching home before
-publication. A root-owned 0700 directory or an already exact-owned 0700 directory
+that exact principal's home, then calls `recover` to publish. On restart, both
+login and sessiond authenticate the administrator and, under the account lock,
+recheck the predecessor and exact staged ADD, sync the staging file and then
+sync its directory. Only then may they create or repair the matching home.
+Publication follows home completion. A root-owned 0700 directory or an already exact-owned 0700 directory
 can resume this step; unrelated objects fail closed. The convenience `add` API
 requires the caller to have already prepared and persisted the home.
 
