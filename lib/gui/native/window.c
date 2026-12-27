@@ -74,6 +74,16 @@ static int dispatch(gui_window* root, const ti_event* record)
     {
         return protocol_error();
     }
+#if TI_ENABLED
+    if (record->type == OK_WINDOW_EVENT_REPEAT_STOP)
+    {
+        if (record->serial == root->repeat_serial)
+        {
+            gui_repeat_stop(&root->repeat);
+        }
+        return 0;
+    }
+#endif
     if (root->input && gui_text_input_event(root->input, record))
     {
         gui_repeat_stop(&root->repeat);
@@ -612,10 +622,7 @@ static int run(gui_window* window)
             gui_key key;
             if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key))
             {
-                if (window->input)
-                {
-                    gui_text_input_finish(window->input);
-                }
+                /* A repeat cannot cancel a later intercepted press. */
                 native_key(window, &key);
             }
             if (!window->quit && window->paste_pending)

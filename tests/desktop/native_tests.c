@@ -632,6 +632,9 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             send_event(OK_WINDOW_EVENT_FOCUS, 1, 0, 0, 0);
             model.serial = 33;
             key_event(30, 1, 33, OK_WINDOW_MODIFIER_SHIFT);
+#if TI_ENABLED
+            send_event(OK_WINDOW_EVENT_REPEAT_STOP, 0, 0, 0, 0)->serial = 32;
+#endif
             return 3;
         case 1:
             CHECK(model.pastes == 1 && model.ready && timeout == 100 && model.draws == 1);
@@ -653,6 +656,14 @@ int __wrap_poll(struct pollfd* fds, nfds_t count, int timeout)
             CHECK(model.repeats == 1 && timeout == 40);
             send_event(OK_WINDOW_EVENT_FRAME, 0, 0, 0, 0);
             model.clock += 50;
+#if TI_ENABLED
+            send_event(OK_WINDOW_EVENT_REPEAT_STOP, 0, 0, 0, 0)->serial = 33;
+            model.step = 100;
+            break;
+        case 100:
+            CHECK(timeout == -1 && model.repeats == 1 && !model.releases);
+            model.step = 5;
+#endif
             key_event(30, 0, 33, 0); /* Last keyboard unplugged after repeat was due. */
 #ifdef OK_WINDOW_RELEASE_CANCELLED
             model.queue[model.tail - 1].flags = OK_WINDOW_RELEASE_CANCELLED;

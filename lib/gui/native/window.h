@@ -36,6 +36,7 @@ struct gui_window
     int focused;
     uint32_t press, mods;
     gui_repeat repeat;
+    uint32_t repeat_serial;
     unsigned repeat_field;
     int repeat_menu;
     struct gui_text_input* input;
