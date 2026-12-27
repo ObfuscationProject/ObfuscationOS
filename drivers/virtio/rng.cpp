@@ -353,8 +353,7 @@ private:
             return window.status();
         }
         update_command(7, 0);
-        uptr next = window.value();
-        const auto end = next + ok::arch::pci_driver_slot_size;
+        pci::BarWindow space{window.value()};
         for (u8 bar = 0; bar < 6; ++bar)
         {
             const auto offset = static_cast<u16>(16 + bar * 4);
@@ -392,23 +391,18 @@ private:
                 continue;
             }
             const u32 size = ~mask + 1;
-            if (!size || (size & (size - 1)) || size > 0x100000)
-            {
-                return Status::unsupported("Virtio PCI RNG BAR exceeds platform window");
-            }
-            next = (next + size - 1) & ~uptr(size - 1);
-            if (next > end || size > end - next)
+            const auto address = space.place(size);
+            if (!address)
             {
                 return Status::unsupported("Virtio PCI RNG BARs exceed platform window");
             }
-            bars_[bar] = map_bar(next);
+            bars_[bar] = map_bar(address);
             bar_sizes_[bar] = size;
-            config32(offset, static_cast<u32>(next) | (original & 15));
+            config32(offset, static_cast<u32>(address) | (original & 15));
             if (wide)
             {
                 config32(static_cast<u16>(16 + (++bar) * 4), 0);
             }
-            next += size;
         }
         return Status::success();
     }

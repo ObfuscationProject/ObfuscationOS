@@ -53,17 +53,6 @@ template <typename Read>
             {
                 return true;
             }
-            // In the MiB of its own slot: these drivers put it there, so it
-            // fits that MiB, and the device may be running. It is not probed.
-            const auto in_own_slot = [&](bool spare)
-            {
-                const u64 own = ok::arch::pci_driver_slot(slot, spare);
-                return own && base >= own && base < own + ok::arch::pci_driver_slot_size;
-            };
-            if (in_own_slot(false) || in_own_slot(true))
-            {
-                continue;
-            }
             // A BAR is aligned to its size, which bounds how far it can reach.
             u64 bound = base & (~base + 1);
             // A PC firmware BAR cannot span the fixed APIC and boot ROM mappings.
@@ -145,6 +134,31 @@ template <typename Read>
     function = own_function;
     return !taken;
 }
+
+// Pack downwards so small BARs need not start at a slot boundary.
+// Other modules can then bound their extent by alignment alone.
+class BarWindow
+{
+public:
+    explicit BarWindow(ok::uptr base)
+        : base_(base)
+        , next_(base + ok::arch::pci_driver_slot_size)
+    {
+    }
+
+    [[nodiscard]] ok::uptr place(ok::u32 size)
+    {
+        if (!size || (size & (size - 1)) || size > next_ - base_)
+        {
+            return 0;
+        }
+        next_ = (next_ - size) & ~ok::uptr(size - 1);
+        return next_;
+    }
+
+private:
+    ok::uptr base_, next_;
+};
 
 // The status code is no_space and nothing else a load can fail with: a module's
 // message goes away with its image, so the boot glue names the reason by code

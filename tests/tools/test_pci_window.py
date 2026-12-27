@@ -27,7 +27,7 @@ class PciWindowTests(unittest.TestCase):
         for path in drivers.rglob('*.[ch]pp'):
             text = path.read_text()
             self.assertNotRegex(text, r'(?i)0x(?:cf8|cfc|e000800[04]|bbe00(?:000|cf8|cfc)|20000000)\b', path)
-            if 'slot_window(' in text and 'next = window.value();' in text:
+            if 'slot_window(' in text and 'space.place(size)' in text:
                 self.assertIn('private pci::Configuration', text, path)
                 self.assertIn('update_command(0x400, 0)', text, path)
                 self.assertIn('update_command(7, 0)', text, path)
@@ -35,11 +35,11 @@ class PciWindowTests(unittest.TestCase):
 
     def test_every_driver_that_places_bars_asks_first(self):
         placing = [path for path in (ROOT / 'drivers').rglob('*.[ch]pp')
-                   if 'next = window.value();' in path.read_text()]
+                   if 'space.place(size)' in path.read_text()]
         self.assertEqual(len(placing), 5)
         for path in placing:
             text = path.read_text()
-            self.assertLess(text.index('slot_window('), text.index('next = window.value();'), path)
+            self.assertLess(text.index('slot_window('), text.index('space.place(size)'), path)
             self.assertNotIn('pci_driver_slot(slot_', text, path)
 
 

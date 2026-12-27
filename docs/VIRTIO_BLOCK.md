@@ -27,10 +27,12 @@ slot's MiB in a second window, `0xf8000000..0xfa000000`. Only when that is
 covered as well does it refuse to load
 (`OK_DRIVER_MODULE name=virtio-blk state=failed reason=pci-window-covered`), and
 a refused disk driver stops the boot. The scan never writes another
-function's registers. A BAR in its slot's own MiB counts as placed by
-these drivers. For other BARs the scan reserves the largest extent allowed
-by alignment and the PC's fixed mappings. This can skip a usable window
-when firmware aligned a small BAR to a much larger boundary.
+function's registers. Even in a device's own slot the scan reserves the
+largest BAR extent allowed by alignment and the PC's fixed mappings.
+Drivers pack BARs down from the top of each MiB so small allocations
+usually lie inside the slot, where alignment proves they cannot extend
+into the next one. A BAR at a highly aligned boundary can still make
+a usable window appear occupied.
 `tests/tools/test_pci_window.py` runs the check on a model of a bus.
 `scripts/test_memory_sizes.py` boots an image with a list of `-m` sizes and
 requires the disk, entropy and network drivers, the mounted root and a shell

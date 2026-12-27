@@ -154,9 +154,30 @@ Bus board()
 int main()
 {
     Probe{}.exercise();
+    for (bool spare : {false, true})
+    {
+        const auto base = ok::arch::pci_driver_slot(2, spare);
+        os::drivers::pci::BarWindow space{base};
+        expect(space.place(0x1000) == base + mib - 0x1000, "small BAR avoids the slot boundary");
+        expect(space.place(0x4000) == base + mib - 0x8000, "second BAR aligned below the first");
+        expect(!space.place(mib), "oversized aggregate refused");
+        expect(space.place(mib / 2) == base && !space.place(16), "last fitting BAR consumes the remaining space");
+    }
     {
         auto bus = board();
         expect(bus.free(), "a default PC");
+    }
+    {
+        auto bus = board();
+        bus.slot = 3;
+        auto& neighbour = bus.functions[{2, 0}];
+        neighbour.registers[1] |= 0x406;
+        Bus::bar(neighbour, 1, window, 2 * mib);
+        expect(bus.place() == 0xf8300000, "slot 2 firmware BAR covers slot 3");
+        Bus::bar(neighbour, 2, 0xf8200000, 2 * mib, 4);
+        expect(!bus.place(), "a wide BAR also covers the spare");
+        Bus::bar(neighbour, 1, window + mib / 2, mib / 2);
+        expect(bus.place() == window + mib, "alignment bounds the neighbour to its own slot");
     }
     for (const u32 type : {u32{8}, u32{12}}) // 32-bit and 64-bit prefetchable.
     {
