@@ -218,7 +218,7 @@ just the four status bytes (QEMU 8.2.2) or up to the full writable buffer.
 The driver clears every record before submission and validates direction,
 channel range, formats and rates for every stream before selecting one.
 TX and event completions still require exact lengths. The first compatible
-output gets stereo S16LE at 48 kHz and XRUN notifications if offered.
+output gets stereo S16LE at 48 kHz without requesting XRUN notifications.
 Configuration and prepare happen on the owner's PREPARE. Each of six TX
 chains carries a stream number, 3,840 unmodified PCM bytes and a status.
 The driver tracks tokens outside DMA memory and checks returned heads,
@@ -233,11 +233,9 @@ Five periods suffice for START. Latency describes buffering downstream.
 Only the kernel playback service consumes used entries. The line handler
 acknowledges and posts an audio event, and the service checks one batch,
 reposts event buffers and reports completions by token. It samples events
-again after TX and through RELEASE. A published XRUN wins over simultaneous
-drain completion or inferred exhaustion. Events seen while idle or before
-START belong to no active stream. The wire event carries no epoch, so this
-relies on RELEASE fencing the old stream before the next START. An explicit XRUN
-and an exhausted running queue have distinct kernel counters. Consumption
+again after TX and through RELEASE. The driver validates and recycles
+XRUN events but they have no epoch. They cannot end a drain, change
+the counters or terminate a later stream on the same ID. Consumption
 and exhaustion refer to device-published completions. A delayed last entry
 can allow refill or DRAIN. The interface cannot infer speaker position or
 physical continuity. A late refill sees EPIPE before publication. If all old

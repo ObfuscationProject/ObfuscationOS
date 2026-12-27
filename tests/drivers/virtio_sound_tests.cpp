@@ -335,7 +335,7 @@ struct Bus
             if (model.command == 0x101)
             {
                 assert(little(request.buffer) == 23040 && little(request.period) == 3840);
-                assert(little(request.features) == (model.features & 16));
+                assert(!request.features);
                 assert(request.channels == 2 && request.format == 5 && request.rate == 7 && !request.padding);
             }
         }
@@ -758,7 +758,12 @@ void service()
             }
             assert(service.service() && service.queued() == 5 && model.events_posted == 64);
             model.event(34, 0x1101, 2);
-            assert(service.service() && service.state() == audio::State::xrun && service.progress().underruns == 1);
+            assert(service.service() && service.state() == audio::State::running && service.queued() == 5);
+            for (unsigned i = 0; i < 5; ++i)
+            {
+                model.finish(i);
+            }
+            assert(service.service() && service.state() == audio::State::xrun && !service.progress().underruns);
             assert(service.write(owner, service.epoch(), pcm).code() == ok::StatusCode::broken_pipe);
             continue;
         }
@@ -776,7 +781,7 @@ void service()
         assert(service.service());
         assert(service.state() == (round == 2 ? audio::State::configured : audio::State::xrun));
     }
-    assert(service.progress().missed_refills == 1 && service.progress().completed == 9600);
+    assert(service.progress().missed_refills == 2 && service.progress().completed == 14400);
     assert(service.release(owner) && service.shutdown());
 }
 
@@ -904,7 +909,7 @@ void refill_fence()
     model.event(1, 0x1101, 2);
     assert(service.service() && service.state() == audio::State::xrun);
     assert(service.progress().completed == 6 * 960 && !service.progress().discarded);
-    assert(service.progress().underruns == 1 && !service.progress().missed_refills);
+    assert(!service.progress().underruns && service.progress().missed_refills == 1);
     assert(service.shutdown());
 }
 
@@ -916,9 +921,9 @@ void terminal_events()
     prefill(device);
     assert(device.start());
     model.race_tx = true;
-    assert(device.reap(batch).value() == 2);
-    assert(batch[0].outcome == audio::Outcome::underrun && batch[1].token.serial == 5);
-    assert(device.stop(true) && device.position().flags == (audio::position_uncertain | audio::position_underrun));
+    assert(device.reap(batch).value() == 1);
+    assert(batch[0].outcome == audio::Outcome::consumed && batch[0].token.serial == 5);
+    assert(device.stop(true) && device.position().flags == audio::position_uncertain);
     assert(device.reset());
     for (u32 phase : {0u, 0x105u, 0x103u})
     {
@@ -944,12 +949,21 @@ void terminal_events()
         {
             model.finish(4);
         }
-        assert(service.service() && service.state() == audio::State::xrun);
-        assert(service.progress().underruns == 1 && !service.progress().missed_refills);
+        assert(service.service() && service.state() == audio::State::configured);
+        assert(!service.progress().underruns && !service.progress().missed_refills);
         assert(service.progress().completed == 4800 && !service.progress().discarded);
         model.event(3, 0x1101, 2);
         assert(service.prepare(owner) && !draining.position().flags);
         assert(service.service() && service.state() == audio::State::prepared);
+        for (unsigned i = 0; i < 5; ++i)
+        {
+            assert(service.write(owner, service.epoch(), pcm));
+        }
+        assert(service.start(owner));
+        // An old event can be published after the next START.
+        model.event(4, 0x1101, 2);
+        assert(service.service() && service.state() == audio::State::running && service.queued() == 5);
+        assert(!service.progress().underruns && !draining.position().flags);
         assert(service.shutdown());
     }
 }

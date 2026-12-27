@@ -228,10 +228,10 @@ public:
             return retire();
         }
         u32 count = 0;
-        if ((underrun_ || missed_) && !out.empty())
+        if (missed_ && !out.empty())
         {
-            out[count++] = {{epoch_, 0}, 0, underrun_ ? audio::Outcome::underrun : audio::Outcome::missed_refill};
-            underrun_ = missed_ = false;
+            out[count++] = {{epoch_, 0}, 0, audio::Outcome::missed_refill};
+            missed_ = false;
         }
         while (count < out.size() && completed_)
         {
@@ -240,7 +240,7 @@ public:
             --completed_;
             ++position_.available;
         }
-        if (underrun_ || missed_ || completed_ || queue_[tx].ready() || queue_[events].ready())
+        if (missed_ || completed_ || queue_[tx].ready() || queue_[events].ready())
         {
             post();
         }
@@ -275,7 +275,6 @@ public:
         {
             position_.flags |= audio::position_uncertain;
         }
-        // Keep the old epoch active through the final event snapshot.
         cancel();
         if (!command(release) || !harvest(true) || queue_[tx].pending() || !recycle())
         {
@@ -287,7 +286,7 @@ public:
         }
         state_ = State::idle;
         first_ = completed_ = 0;
-        underrun_ = missed_ = false;
+        missed_ = false;
         position_.available = 0;
         return {};
     }
@@ -412,7 +411,6 @@ private:
             if (stream.supported())
             {
                 stream_ = i;
-                features_ = little(stream.features) & xrun_feature;
                 return {};
             }
         }
@@ -453,7 +451,7 @@ private:
                 little(stream_),
                 little(audio::period_bytes * audio::periods),
                 little(audio::period_bytes),
-                little(features_),
+                0,
                 2,
                 s16,
                 hz48000,
@@ -503,11 +501,7 @@ private:
                     {
                         return false;
                     }
-                    else if (id == stream_ && state_ == State::running)
-                    {
-                        underrun_ = true;
-                        position_.flags |= audio::position_underrun;
-                    }
+                    // XRUN carries no epoch. Only published TX completions establish exhaustion.
                     heads[count++] = head;
                     return true;
                 }
@@ -700,7 +694,7 @@ private:
     Buffers* dma_{};
     SplitQueue queue_[queues]{};
     State state_{};
-    u32 jacks_{}, streams_{}, stream_{}, features_{};
+    u32 jacks_{}, streams_{}, stream_{};
     u16 next_control_{}, next_spare_{}, spare_[event_depth]{}, tx_bank_[audio::periods]{};
     u64 epoch_{};
     Slot slots_[audio::periods]{};
@@ -718,7 +712,7 @@ private:
         },
         &ticks_
     };
-    bool claimed_{}, mapped_{}, underrun_{}, missed_{};
+    bool claimed_{}, mapped_{}, missed_{};
 };
 
 // The module owns the device even if attachment never runs.

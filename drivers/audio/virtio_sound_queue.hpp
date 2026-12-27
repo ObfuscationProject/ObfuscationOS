@@ -41,7 +41,7 @@ enum Command : u32
     stop
 };
 
-constexpr u32 success = 0x8000, xrun = 0x1101, xrun_feature = 1u << 4;
+constexpr u32 success = 0x8000, xrun = 0x1101;
 constexpr u8 s16 = 5, hz48000 = 7;
 constexpr u32 max_streams = 64;
 
