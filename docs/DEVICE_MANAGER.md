@@ -38,7 +38,10 @@ record (`struct ok_stat_v2`) carries none, so on this kernel every node reads
 In the desktop manifest devd starts immediately after the independent console.
 After a successful policy change it verifies the owner, group, mode and inode
 before publishing the updated entry. The next scan therefore sees no change
-from devd's own work. A replacement inode remains a change.
+from devd's own work. A failed verification lookup, a partial correction
+or an inode or attribute mismatch discards the scan even after readiness.
+Devd compares only the final snapshot with the last published one, so a
+successful retry and unrelated changes appear in the same generation.
 
 The generation increases whenever a scan differs from the previous one, and
 each difference is reported on the console:

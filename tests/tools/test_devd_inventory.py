@@ -24,6 +24,12 @@ class DevdInventoryTests(unittest.TestCase):
             result = subprocess.run([binary], cwd=base, capture_output=True, timeout=10)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
             self.assertIn('mode=0600 uid=71 gid=71', (base / 'published').read_text())
+            events = [line for line in result.stdout.decode().splitlines() if line.startswith('OK_DEVD event=')]
+            self.assertEqual(events, [
+                'OK_DEVD event=changed kind=node name=/dev/input/event0 generation=2',
+                'OK_DEVD event=changed kind=node name=/dev/input generation=3',
+                'OK_DEVD event=changed kind=node name=/dev/input/event0 generation=3',
+            ])
 
     def test_inventory_cpulist_and_configuration(self):
         with tempfile.TemporaryDirectory(prefix='ok-devd-') as temporary:

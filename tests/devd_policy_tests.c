@@ -11,6 +11,7 @@
 #include <string.h>
 
 static int scans = -1, attempts, notified, interrupted;
+static int verifications, publications;
 static const char keyboard[] = "/dev/input/event0";
 
 static int model_open(const char* path, int flags, ...)
@@ -35,7 +36,12 @@ static int model_stat(int fd, const char* name, struct stat* info, int flags)
 {
     if (strcmp(name, "event0"))
     {
-        return fstatat(fd, name, info, flags);
+        int status = fstatat(fd, name, info, flags);
+        if (!status && !strcmp(name, "input") && scans >= 5)
+        {
+            info->st_mode ^= 0001;
+        }
+        return status;
     }
     if (scans == -1 || scans == 7)
     {
@@ -48,7 +54,7 @@ static int model_stat(int fd, const char* name, struct stat* info, int flags)
         return -1;
     }
     *info = (struct stat){.st_mode = S_IFCHR | 0600, .st_ino = 42};
-    if (scans == 3 || scans >= 6)
+    if (scans == 3 || scans >= 9)
     {
         info->st_uid = info->st_gid = 71;
     }
@@ -66,6 +72,16 @@ static int model_chown(const char* path, uid_t uid, gid_t gid)
 static int model_verify(const char* path, struct stat* info)
 {
     assert(!strcmp(path, keyboard));
+    if (scans == 6)
+    {
+        errno = EIO;
+        return -1;
+    }
+    if (scans == 8 && !verifications++)
+    {
+        errno = EINTR;
+        return -1;
+    }
     *info = (struct stat){.st_mode = S_IFCHR | 0600, .st_ino = scans == 1 ? 43 : 42, .st_uid = 71, .st_gid = 71};
     return 0;
 }
@@ -81,6 +97,12 @@ static ssize_t model_write(int fd, const void* bytes, size_t size)
     return 1;
 }
 
+static int model_publish(void)
+{
+    ++publications;
+    return rename("next", "published");
+}
+
 static int next_scan(void)
 {
     assert(notified == (scans >= 2));
@@ -88,9 +110,13 @@ static int next_scan(void)
     {
         assert(access("published", F_OK));
     }
-    if (++scans == 8)
+    if (scans >= 5)
     {
-        assert(attempts == 5 && interrupted == 2);
+        assert(publications == 3);
+    }
+    if (++scans == 10)
+    {
+        assert(attempts == 7 && interrupted == 2 && verifications == 2);
         _exit(0);
     }
     return 0;
@@ -101,7 +127,7 @@ static int next_scan(void)
 #define getegid() 0u
 #define open model_open
 #define mkdir(path, mode) 0
-#define rename(old, new) rename("next", "published")
+#define rename(old, new) model_publish()
 #define fstatat model_stat
 #define chown model_chown
 #define chmod(path, mode) (-1)

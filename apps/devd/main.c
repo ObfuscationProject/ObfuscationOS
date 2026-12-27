@@ -401,11 +401,18 @@ static void mode_text(struct text_line* t, uint32_t mode, uint32_t uid, uint32_t
     text_u64(t, gid);
 }
 
-static int apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
+enum policy_result
+{
+    POLICY_APPLIED,
+    POLICY_REFUSED,
+    POLICY_UNVERIFIED
+};
+
+static enum policy_result apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
 {
     if (e->kind != DD_NODE)
     {
-        return 0;
+        return POLICY_APPLIED;
     }
     for (unsigned i = 0; i < config.rules; ++i)
     {
@@ -416,30 +423,41 @@ static int apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
         }
         if (rule->mode == e->mode && rule->uid == e->uid && rule->gid == e->gid)
         {
-            return 0;
+            return POLICY_APPLIED;
         }
-        int result = 0, error = 0;
-        if ((rule->uid != e->uid || rule->gid != e->gid) && chown(e->name, rule->uid, rule->gid) < 0)
+        enum policy_result result = POLICY_APPLIED;
+        int error = 0;
+        int ownership = rule->uid != e->uid || rule->gid != e->gid;
+        if (ownership && chown(e->name, rule->uid, rule->gid) < 0)
         {
-            result = -1;
+            result = POLICY_REFUSED;
             error = errno;
         }
         if (!result && rule->mode != e->mode && chmod(e->name, rule->mode) < 0)
         {
-            result = -1;
+            /* A successful chown already changed the observed entry. */
+            result = ownership ? POLICY_UNVERIFIED : POLICY_REFUSED;
             error = errno;
         }
         struct stat after;
-        if (!result && lstat(e->name, &after) < 0)
+        if (!result)
         {
-            result = -1;
-            error = errno;
+            int status;
+            do
+            {
+                status = lstat(e->name, &after);
+            } while (status < 0 && errno == EINTR);
+            if (status < 0)
+            {
+                result = POLICY_UNVERIFIED;
+                error = errno;
+            }
         }
         if (!result
             && (after.st_ino != e->inode || after.st_uid != rule->uid || after.st_gid != rule->gid
                 || (after.st_mode & 07777) != rule->mode))
         {
-            result = -1;
+            result = POLICY_UNVERIFIED;
             error = EIO;
         }
         struct text_line t;
@@ -460,24 +478,29 @@ static int apply_policy(struct dd_snapshot* snapshot, const struct dd_entry* e)
         }
         return result;
     }
-    return 0;
+    return POLICY_APPLIED;
 }
 
 /* A refused change may leave no inventory difference to trigger a retry. */
-static int apply_rules(struct dd_snapshot* snapshot)
+static enum policy_result apply_rules(struct dd_snapshot* snapshot)
 {
-    int ready = 1;
+    enum policy_result status = POLICY_APPLIED;
     for (unsigned i = 0; i < snapshot->count; ++i)
     {
         const struct dd_entry* e = &snapshot->entries[i];
-        if (apply_policy(snapshot, e) < 0
+        enum policy_result result = apply_policy(snapshot, e);
+        if (result == POLICY_UNVERIFIED)
+        {
+            return result;
+        }
+        if (result == POLICY_REFUSED
             && (!strcmp(e->name, "/dev/seat0") || !strncmp(e->name, "/dev/display", 12)
                 || !strncmp(e->name, "/dev/input/event", 16)))
         {
-            ready = 0;
+            status = POLICY_REFUSED;
         }
     }
-    return ready;
+    return status;
 }
 
 static void report(void* context, enum dd_change change, const struct dd_entry* e)
@@ -611,10 +634,13 @@ int main(int argc, char** argv, char** environment)
             nanosleep(&pause, 0);
             continue;
         }
-        int changed = ready && dd_diff(&current, &next, report, 0);
-        int verified = apply_rules(&next);
-        /* A successful retry can itself be the only change. */
-        if (ready ? changed || dd_diff(&current, &next, report, 0) : verified)
+        enum policy_result policy = apply_rules(&next);
+        if (policy == POLICY_UNVERIFIED || (!ready && policy == POLICY_REFUSED))
+        {
+            nanosleep(&pause, 0);
+            continue;
+        }
+        if (!ready || dd_diff(&current, &next, report, 0))
         {
             ++generation;
             if (publish(&next) < 0)
@@ -624,7 +650,7 @@ int main(int argc, char** argv, char** environment)
             }
             current = next;
         }
-        if (!ready && verified)
+        if (!ready)
         {
             ready = 1;
             if (ready_fd >= 0)
