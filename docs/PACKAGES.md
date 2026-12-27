@@ -151,7 +151,9 @@ Downloads use the OS resolver and HTTP parser, enforce
 the indexed size and SHA-256 and pass through the same package parser and
 transaction as offline installs. Matching seed files and cached archives
 work offline, even after removal. An update matching the seed serial must match its index bytes
-and records the origin for later refreshes. A damaged cache entry can be
+and records the origin for later refreshes. At an unchanged serial, the
+manager replaces each metadata file by rename, with the verified signature
+before the new origin, then flushes. Either signature covers the same index. A damaged cache entry can be
 replaced only by a verified download. Rollback needs no index. Bootstrap
 accepts only local directories.
 

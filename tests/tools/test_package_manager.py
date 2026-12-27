@@ -708,6 +708,31 @@ class HostedPackages(unittest.TestCase):
         from package_cuts import explore_download
         explore_download(self)
 
+    def test_equal_serial_changes_mirror_and_signer(self):
+        peer = self.work / "peer"
+        peer.mkdir()
+        keys = self.work / "keys"
+        shutil.copytree(self.keys, keys)
+        for path in self.repo1.iterdir():
+            (peer / path.name).write_bytes(response(path.read_bytes()))
+        self.run_pkg("update", repo=URL, HTTP_PEER=str(peer))
+        mirror = URL.replace("192.0.2.1", "192.0.2.2")
+        rotated = bytes(range(1, 33))
+        public = okpkg.public_key(rotated)
+        (keys / f"{okpkg.key_id(public)}.pub").write_text(public.hex() + "\n")
+        other = self.work / "other"
+        shutil.copytree(self.repo1, other)
+        okpkg.write_index(other, ARCH, 1, rotated)
+        signature = (other / "INDEX.sig").read_bytes()
+        (peer / "INDEX.sig").write_bytes(response(signature))
+        self.run_pkg("update", repo=mirror, keys=keys, HTTP_PEER=str(peer), PKG_SYNC="io", ok=False)
+        self.run_pkg("update", repo=mirror, keys=keys, HTTP_PEER=str(peer))
+        snapshot = self.root / "var/pkg/cache/1"
+        self.assertEqual((snapshot / "origin").read_text(), mirror)
+        self.assertEqual((snapshot / "INDEX.sig").read_bytes(), signature)
+        (keys / f"{okpkg.key_id(self.public)}.pub").unlink()
+        self.run_pkg("install", "greet", keys=keys, HTTP_PEER=str(peer))
+
     def test_local_to_http_identity(self):
         seed = self.root / "var/pkg/repo"
         shutil.copytree(self.repo1, seed)

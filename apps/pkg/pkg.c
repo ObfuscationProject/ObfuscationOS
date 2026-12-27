@@ -658,7 +658,14 @@ static int store_serial(uint32_t serial)
 /* ---- repository -------------------------------------------------------------- */
 
 static char location[PATH_CAPACITY], origin[PATH_CAPACITY];
-static int staged;
+
+static enum
+{
+    CACHE_IDLE,
+    CACHE_NEW,
+    CACHE_REFRESH
+} staged;
+
 static int check_space(uint64_t bytes, size_t nodes);
 
 /* The accepted serial selects a complete directory. Unselected trees are private. */
@@ -803,7 +810,7 @@ static int select_repo(int refresh)
         return -1;
     }
     repository = location;
-    staged = 1;
+    staged = CACHE_NEW;
     return 0;
 }
 
@@ -812,6 +819,22 @@ static int publish_cache(void)
     if (!staged)
     {
         return 0;
+    }
+    if (staged == CACHE_REFRESH)
+    {
+        /* Both signatures cover identical bytes. Publish the new origin last. */
+        static const char* const files[] = {"INDEX", "INDEX.sig", "origin"};
+        for (size_t i = 0; i < sizeof(files) / sizeof(files[0]); ++i)
+        {
+            char source[PATH_CAPACITY], path[PATH_CAPACITY];
+            if (rpath(source, "/var/pkg/cache/new/%s", files[i]) || join(path, location, files[i])
+                || rename(source, path))
+            {
+                return error("refresh %s: %s", files[i], strerror(errno));
+            }
+        }
+        staged = CACHE_IDLE;
+        return commit();
     }
     char destination[PATH_CAPACITY];
     if (rpath(destination, "/var/pkg/cache/%u", index_loaded.serial) || commit())
@@ -823,7 +846,7 @@ static int publish_cache(void)
         return error("publish snapshot: %s", strerror(errno));
     }
     strcpy(location, destination);
-    staged = 0;
+    staged = CACHE_IDLE;
     if (commit())
     {
         return -1;
@@ -988,11 +1011,7 @@ static int load_index(int refresh)
             }
             if (exists(previous))
             {
-                if (remove_tree(location))
-                {
-                    return -1;
-                }
-                staged = 0;
+                staged = CACHE_REFRESH;
                 strcpy(location, previous);
             }
         }
