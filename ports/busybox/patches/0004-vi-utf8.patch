@@ -50,10 +50,10 @@ Insertion positions refer to the archive pinned by port.json.
 +	return p;
 +}
 +
-+static int vi_span(char *p)
++static int vi_span(const char *p)
 +{
 +	int width;
-+	char *q;
++	const char *q;
 +
 +	if (p >= end || *p == '\n')
 +		return 1;
@@ -120,44 +120,43 @@ Insertion positions refer to the archive pinned by port.json.
 +	p = memchr(p, '\n', end - p);
 +	return p ? p + 1 : end;
 +}
-@@ -808,0 +920,5 @@
-+		if ((unsigned char)*r >= 128) {
-+			int width;
-+			r += vi_decode(r, p, &width) - 1;
-+			co += width < 0 ? 1 : width;
-+		} else
-@@ -886,0 +1003,5 @@
+@@ -808,2 +919,2 @@
+-	for (r = begin_line(p); r < p; r++)
+-		co = next_column(*r, co);
++	for (r = begin_line(p); r < p; r += vi_span(r))
++		co += vi_cells(r, co);
+@@ -886,0 +998,5 @@
 +	if (vi_multibyte(beg_cur, end)) {
 +		co = get_column(d);
 +		if (d < end && *d == '\t' && !cmd_mode)
 +			co = next_tabstop(co);
 +	} else {
-@@ -898,0 +1020,1 @@
+@@ -898,0 +1015,1 @@
 +	}
-@@ -923,0 +1046,4 @@
+@@ -923,0 +1041,4 @@
 +	if (d < end && (unsigned char)*d >= 128 && vi_cells(d, co) == 2
 +		&& co == offset + columns - 1) {
 +		++offset;
 +	}
-@@ -1019,0 +1146,4 @@
+@@ -1019,0 +1141,4 @@
 +		if (vi_multibyte(tp, end)) {
 +			tp = vi_paint(tp, li);
 +			continue;
 +		}
-@@ -1223,0 +1354,1 @@
+@@ -1223,0 +1349,1 @@
 +			i = vi_lead(buf + i - 1, buf, buf + i) - buf + 1;
-@@ -1511,0 +1643,2 @@
+@@ -1511,0 +1638,2 @@
 +		if (undo_q)
 +			undo_queue_spos += bias;
-@@ -1663,0 +1797,2 @@
+@@ -1663,0 +1792,2 @@
 +		if (length > 1 && length + undo_q > CONFIG_FEATURE_VI_UNDO_QUEUE_MAX)
 +			undo_queue_commit();
-@@ -1813,0 +1949,1 @@
+@@ -1813,0 +1944,1 @@
 +	dot = vi_start(dot);
-@@ -1818,0 +1955,2 @@
+@@ -1818,0 +1950,2 @@
 +	if (dot < end && *dot != '\n')
 +		dot += vi_span(dot) - 1;
-@@ -1843,0 +1982,7 @@
+@@ -1843,0 +1977,7 @@
 +		if (vi_span(p) > 1) {
 +			int next = co + vi_cells(p, co);
 +			if (next > l)
@@ -165,21 +164,21 @@ Insertion positions refer to the archive pinned by port.json.
 +			co = next;
 +			p += vi_span(p) - 1;
 +		} else
-@@ -1968,0 +2114,5 @@
+@@ -1968,0 +2109,5 @@
 +	if (start >= text && stop < end) {
 +		start = vi_start(start);
 +		stop = vi_start(stop);
 +		stop += vi_span(stop) - 1;
 +	}
-@@ -2190,0 +2341,1 @@
+@@ -2190,0 +2336,1 @@
 +				p = vi_start(p - 1) + 1;
-@@ -2196,0 +2348,5 @@
+@@ -2196,0 +2343,5 @@
 +			char *prev = vi_start(p - 1);
 +			if (p - prev > 1) {
 +				undo_queue_commit();
 +				return text_hole_delete(prev, p - 1, ALLOW_UNDO);
 +			}
-@@ -2357,0 +2514,19 @@
+@@ -2357,0 +2509,19 @@
 +/* Collect one key before changing the file or its undo record. */
 +static int vi_key_bytes(char *bytes, int key)
 +{
@@ -199,25 +198,25 @@ Insertion positions refer to the archive pinned by port.json.
 +	bytes[n] = 0;
 +	return vi_decode(bytes, bytes + n, &width) == n && width >= 0 ? n : 0;
 +}
-@@ -3457,0 +3633,6 @@
+@@ -3457,0 +3628,6 @@
 +/* Keep UTF-8 runs in one word, including combining suffixes. */
 +static int vi_word(unsigned char ch)
 +{
 +	return ch >= 128 || isalnum(ch) || ch == '_';
 +}
 +
-@@ -3465,1 +3646,1 @@
+@@ -3465,1 +3641,1 @@
 -	ci = p[inc];
 +	ci = (inc < 0 ? p == text : p >= end - 1) ? '\n' : p[inc];
-@@ -3486,1 +3667,1 @@
+@@ -3486,1 +3662,1 @@
 -		test = (isalnum(c) || c == '_');
 +		test = vi_word(c);
-@@ -3626,1 +3807,3 @@
+@@ -3626,1 +3802,3 @@
 -		if (tmpcnt == dot - p)
 +		for (t = p; tmpcnt > 0 && t < dot; --tmpcnt)
 +			t += vi_span(t);
 +		if (tmpcnt == 0 && t == dot)
-@@ -3721,0 +3905,15 @@
+@@ -3721,0 +3900,15 @@
 +	if (cmd_mode && c >= 128 && c <= 255) {
 +		char bytes[5];
 +		int n = vi_key_bytes(bytes, c);
@@ -233,29 +232,29 @@ Insertion positions refer to the archive pinned by port.json.
 +		dot += n;
 +		goto dc1;
 +	}
-@@ -4162,0 +4361,2 @@
+@@ -4162,0 +4356,2 @@
 +			dot += vi_span(dot) - 1;
 +		if (dot < end && *dot != '\n')
-@@ -4173,1 +4373,4 @@
+@@ -4173,1 +4368,4 @@
 -			if (c == 'W' || isspace(dot[dir])) {
 +			int step = dir < 0 ? -1 : vi_span(dot);
 +			if (step < 0 ? dot == text : end - dot <= step)
 +				break;
 +			if (c == 'W' || isspace(dot[step])) {
-@@ -4313,0 +4517,2 @@
+@@ -4313,0 +4512,2 @@
 +			if (dir < 0 && dot <= text)
 +				break;
-@@ -4374,1 +4579,2 @@
+@@ -4374,1 +4574,2 @@
 -			if ((dot + dir) < text || (dot + dir) > end - 1)
 +			int step = dir < 0 ? -1 : vi_span(dot);
 +			if (step < 0 ? dot == text : end - dot <= step)
-@@ -4376,1 +4582,1 @@
+@@ -4376,1 +4577,1 @@
 -			dot += dir;
 +			dot += step;
-@@ -4380,1 +4586,1 @@
+@@ -4380,1 +4581,1 @@
 -			if (isalnum(*dot) || *dot == '_') {
 +			if (vi_word(*dot)) {
-@@ -4471,0 +4678,24 @@
+@@ -4471,0 +4673,24 @@
 +			if ((unsigned char)*dot >= 128 || (c1 >= 128 && c1 <= 255)
 +				|| vi_multibyte(dot, end)) {
 +				char bytes[5];
@@ -280,8 +279,8 @@ Insertion positions refer to the archive pinned by port.json.
 +				dot_left();
 +				goto dc6;
 +			}
-@@ -4489,1 +4719,1 @@
+@@ -4489,1 +4714,1 @@
 -			if (isalnum(*dot) || *dot == '_') {	// we are on ALNUM
 +			if (vi_word(*dot)) {
-@@ -4578,0 +4809,1 @@
+@@ -4578,0 +4804,1 @@
 +	dot = vi_start(dot);

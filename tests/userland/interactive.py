@@ -258,6 +258,16 @@ class Interactive(unittest.TestCase):
         self.vi_edit("界文 abc", "de", " abc")
         self.vi_edit("café abc", "wbx", "afé abc")
 
+    def test_vi_leading_mark(self):
+        path = self.home / "note"
+        path.write_text("\ufeffa\u0301bc\n")
+        vi = Session(self, self.home, "vi", "note")
+        vi.expect("?a\u0301bc".encode())
+        vi.send("$")
+        vi.expect(b"\033[1;4H")
+        vi.exit("x:wq\r")
+        self.assertEqual(path.read_text(), "\ufeffa\u0301b\n")
+
     def test_vi_unicode(self):
         path = self.home / "note"
         path.write_text("a界é𠀀z\n")
