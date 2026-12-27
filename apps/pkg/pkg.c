@@ -1326,8 +1326,7 @@ static int verify_generation(const struct okpkg_manifest* manifest)
     struct stat st;
     size_t checked = 0;
     if (rpath(path, "/var/pkg/store/%s/%s", manifest->name, manifest->version) || lstat(path, &st)
-        || !S_ISDIR(st.st_mode) || join(base, path, "files") || lstat(base, &st) || !S_ISDIR(st.st_mode)
-        || verify_tree(manifest, base, &checked))
+        || !S_ISDIR(st.st_mode) || join(base, path, "files") || verify_tree(manifest, base, &checked))
     {
         return error("damaged generation %s %s", manifest->name, manifest->version);
     }
@@ -2129,10 +2128,33 @@ static int command_info(const char* name)
     return 0;
 }
 
+/* Every listed path is checked separately. Count children to catch extras. */
+static int count_children(const char* path, size_t* remaining)
+{
+    struct names names;
+    if (snapshot(path, &names))
+    {
+        return -1;
+    }
+    free_names(&names);
+    if (names.count > *remaining)
+    {
+        return error("unexpected entries in generation at %s", path);
+    }
+    *remaining -= names.count;
+    return 0;
+}
+
 /* Re-hash every installed entry against the stored manifest. */
 static int verify_tree(const struct okpkg_manifest* manifest, const char* base, size_t* checked)
 {
     int bad = 0;
+    size_t remaining = manifest->count;
+    struct stat directory;
+    if (lstat(base, &directory) || !S_ISDIR(directory.st_mode) || count_children(base, &remaining))
+    {
+        return 1;
+    }
     for (size_t i = 0; i < manifest->count; ++i)
     {
         const struct okpkg_entry* entry = &manifest->entries[i];
@@ -2148,6 +2170,10 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
             || (entry->kind != OKPKG_SYMLINK && (st.st_mode & 07777) != entry->mode))
         {
             error("changed type or mode %s", path);
+            return 1;
+        }
+        if (entry->kind == OKPKG_DIR && count_children(path, &remaining))
+        {
             return 1;
         }
         if (entry->kind == OKPKG_SYMLINK)
@@ -2176,7 +2202,7 @@ static int verify_tree(const struct okpkg_manifest* manifest, const char* base, 
         }
         ++*checked;
     }
-    return bad;
+    return bad || remaining;
 }
 
 static int verify_one(const char* name, void* context)

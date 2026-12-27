@@ -491,12 +491,33 @@ class HostedPackages(unittest.TestCase):
             self.run_pkg("upgrade", repo=self.repo2, ok=False)
             self.assert_consistent()
             self.assertEqual(self.state()[:2], ("1.0", "2.0"))
+            if damage == "type":
+                (tree / "real").unlink()
             if damage == "link":
                 (tree / "greet-extra").unlink()
                 (tree / "greet-extra").symlink_to("greet")
             tool.unlink()
             tool.write_bytes(data)
             tool.chmod(0o755)
+
+    def test_extra_generation_entries(self):
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("upgrade", repo=self.repo2)
+        tree = self.root / "var/pkg/store/greet/2.0/files"
+        for directory in (tree, tree / "bin"):
+            extra = directory / ".unlisted"
+            extra.write_bytes(b"extra")
+            self.run_pkg("verify", ok=False)
+            self.run_pkg("rollback", "greet")
+            self.run_pkg("rollback", "greet", ok=False)
+            self.run_pkg("upgrade", repo=self.repo2, ok=False)
+            self.assert_consistent()
+            extra.unlink()
+            self.run_pkg("upgrade", repo=self.repo2)
+            self.assert_consistent()
+        tree.rename(tree.parent / "other")
+        tree.symlink_to("other")
+        self.run_pkg("verify", ok=False)
 
     def test_sticky_and_exact_modes(self):
         tree = make_tree(self.work / "tree", {"bin/mode": "test"})

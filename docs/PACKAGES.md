@@ -146,10 +146,11 @@ Install and upgrade fetch missing archives on demand from the saved origin.
 An explicit `-r "$URL" install NAME` checks the archive before accepting
 the new snapshot. Downloads use the OS resolver and HTTP parser, enforce
 the indexed size and SHA-256 and pass through the same package parser and
-transaction as offline installs. Matching seed files and cached archives work offline, even after
-removal. An update matching the seed serial must match its index bytes
+transaction as offline installs. Matching seed files and cached archives
+work offline, even after removal. An update matching the seed serial must match its index bytes
 and records the origin for later refreshes. A damaged cache entry can be
-replaced only by a verified download. Rollback needs no index. Bootstrap accepts only local directories.
+replaced only by a verified download. Rollback needs no index. Bootstrap
+accepts only local directories.
 
 The accepted serial selects a complete `/var/pkg/cache/SERIAL` directory.
 Its signed index and origin are synced before the serial advances. A cut
@@ -190,8 +191,8 @@ uses a checked marker file. Any failure stops the operation, including a
 failed final flush after transaction removal. An uncertain extraction
 leaves its transaction for explicit recovery. Forward recovery validates
 the published tree and repairs missing exports before cleanup. Broken
-generation links or a nonregular transaction record block cleanup. Treat the result as uncertain
-and recover before retrying. Formatting a raw device uses the recovery halt
+generation links or a nonregular transaction record block cleanup. Treat
+the result as uncertain and recover before retrying. Formatting a raw device uses the recovery halt
 for its device flush.
 
 List, verify, upgrade and cleanup collect complete sorted name snapshots
@@ -210,9 +211,9 @@ Install or upgrade of NAME to V (from cur C, prev P):
    Reuse an existing generation only with byte-identical `info`.
    Check each entry by type, exact mode (including sticky), symlink target
    or file length and SHA-256 before activation, including rollback. Verify
-   uses the same checks. Damage blocks activation and leaves the current
-   version in place. Roll back
-   failed extractions. Recovery drops private temporary files and any
+   uses the same checks. Reject unlisted entries and a symlink in place
+   of the files directory. Damage blocks activation and leaves the current
+   version in place. Recovery drops private temporary files and any
    incomplete new tree even on a first install.
 5. Create missing exports directly with symlink. Keep exact matches and
    refuse collisions. No command name is scratch space, including names
@@ -235,8 +236,9 @@ removing exports and reclaiming the store directory.
 `/var/pkg/txn`: if `cur` already names `to`, it completes steps 6–8 (roll
 forward); otherwise it restores `cur` and `prev`, removes exports `from`
 does not have, removes `to` if the transaction created it, and clears the
-record (roll back). Only ENOENT denotes an absent link. Recovery validates recorded versions
-and requires both links to match recorded alternatives before cleanup.
+record (roll back). Only ENOENT denotes an absent link. Recovery validates
+recorded versions and requires both links to match recorded alternatives
+before cleanup.
 A recorded removal then always completes. Because the durable
 writer commits operations in order and atomically, a crash leaves a prefix
 of these steps, which is exactly what recovery handles; `--fault STEP`
