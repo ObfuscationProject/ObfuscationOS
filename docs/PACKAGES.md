@@ -117,7 +117,9 @@ Install or upgrade of NAME to V (from cur C, prev P):
    reused).
 4. Write `/var/pkg/txn` (op, name, from C, to V, prev before/after, whether
    `V` is new) through a temporary file, fsync and rename; sync.
-5. Add V's export links (they resolve through `cur`).
+5. Create missing exports directly with symlink. Keep exact matches and
+   refuse collisions. No command name is scratch space, including names
+   ending in `.tmp` and names beginning with a dot.
 6. Point `prev` at C (temporary symlink + rename).
 7. Persist the accepted index serial before publishing (rollback skips this).
    A cut after acceptance can advance the floor even if the switch rolls

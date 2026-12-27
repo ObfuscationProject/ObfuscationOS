@@ -373,6 +373,18 @@ class HostedPackages(unittest.TestCase):
         serial.symlink_to("missing")
         self.run_pkg("install", "greet", repo=self.repo2, ok=False)
 
+    def test_export_names_do_not_collide(self):
+        spec = {"files": {"bin/greet.tmp": "mine", "bin/.hidden": "also mine"},
+                "exports": ["bin/greet.tmp", "bin/.hidden"]}
+        other = build_repo(self.work / "other", self.secret, 1, {"1": spec}, name="other")
+        self.run_pkg("install", "other", repo=other)
+        self.run_pkg("install", "greet", repo=self.repo1)
+        self.run_pkg("remove", "greet")
+        self.assertEqual((self.root / "usr/pkg/bin/greet.tmp").read_text(), "mine")
+        self.run_pkg("verify", "other")
+        self.run_pkg("remove", "other")
+        self.assertEqual(self.state()[2], [])
+
     # apps/pkg ----------------------------------------------------------------------
 
     def test_install_upgrade_rollback_remove(self):

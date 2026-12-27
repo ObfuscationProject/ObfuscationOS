@@ -789,7 +789,9 @@ static int check_export_conflicts(const struct okpkg_manifest* manifest)
             continue;
         }
         export_owner(link, owner, sizeof(owner));
-        if (strcmp(owner, manifest->name))
+        char target[PATH_CAPACITY];
+        export_target(target, sizeof(target), manifest->name, entry->path + 4);
+        if (strcmp(link, target))
         {
             return error("/usr/pkg/%s is exported by %s", entry->path, owner[0] ? owner : "a foreign link");
         }
@@ -820,9 +822,10 @@ static int add_exports(const struct okpkg_manifest* manifest)
         {
             continue;
         }
-        if (set_link(path, target))
+        /* Every sibling name, including CMD.tmp, may be another export. */
+        if (symlink(target, path))
         {
-            return -1;
+            return error("create export %s: %s", path, strerror(errno));
         }
     }
     return 0;
@@ -845,7 +848,7 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
     int status = 0;
     while (!status && (entry = readdir(directory)))
     {
-        if (entry->d_name[0] == '.')
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
         {
             continue;
         }
@@ -859,7 +862,9 @@ static int prune_exports(const char* name, const struct okpkg_manifest* keep)
             continue;
         }
         export_owner(link, owner, sizeof(owner));
-        if (strcmp(owner, name))
+        char target[PATH_CAPACITY];
+        export_target(target, sizeof(target), name, entry->d_name);
+        if (strcmp(owner, name) || strcmp(link, target))
         {
             continue;
         }
