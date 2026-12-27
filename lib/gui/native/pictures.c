@@ -84,19 +84,44 @@ static void paint(void* user, gui_canvas* canvas)
     }
 }
 
-int native_draw(gui_window* window)
+int native_trim(gui_window* window, int pressure)
 {
     struct gui_native* client = &window->client;
-    int slot = gui_native_slot(client);
-    /* Release all idle old sizes before charging a replacement. */
     for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
     {
         struct picture* old = &window->pictures[i];
         if (old->number && !client->busy[i]
-            && (old->canvas.width != client->width || old->canvas.height != client->height) && retire(window, old) < 0)
+            && ((pressure && (!client->retry_ms || client->retry_slot != (int)i))
+                || (window->state & OK_WINDOW_STATE_MINIMIZED) || old->canvas.width != client->width
+                || old->canvas.height != client->height))
         {
-            return -1;
+            if (retire(window, old) < 0)
+            {
+                return -1;
+            }
+            client->age[i] = (gui_buffer_age){0};
         }
+    }
+    return 0;
+}
+
+static void reclaim(gui_window* window)
+{
+    gui_window* root = window->parent ? window->parent : window;
+    native_trim(root, 1);
+    for (gui_window* child = root->popups; child; child = child->sibling)
+    {
+        native_trim(child, 1);
+    }
+}
+
+int native_draw(gui_window* window)
+{
+    struct gui_native* client = &window->client;
+    int slot = gui_native_slot(client);
+    for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
+    {
+        struct picture* old = &window->pictures[i];
         /* A release can make another allocation unnecessary during backoff. */
         if (slot >= 0 && !window->pictures[slot].number && old->number && !client->busy[i])
         {
@@ -120,6 +145,7 @@ int native_draw(gui_window* window)
             errno = error;
             return -1;
         }
+        reclaim(window);
         gui_native_retry(client, slot, gui_now_ms());
         return 0;
     }
@@ -136,6 +162,10 @@ int native_draw(gui_window* window)
     if (result > 0 && owner->handlers.widgets && (owner->menu == window || (owner == window && owner->inline_menu)))
     {
         owner->handlers.widgets->menu_pending = 0;
+    }
+    if (!result && (errno == ENOMEM || errno == ENOSPC))
+    {
+        reclaim(window);
     }
     if (result < 0 && errno == EINVAL && window->parent)
     {

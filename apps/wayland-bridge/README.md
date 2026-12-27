@@ -109,7 +109,8 @@ including for synchronized children. Size and format changes take a fresh
 snapshot. Images, cached deltas and clipboard transfers share an 8 MiB
 per-client and 12 MiB process budget. Reserve before allocation and
 refund on destruction. Under native buffer pressure the bridge retires
-idle slots across peers before retrying. Busy pictures stay mapped.
+idle slots across peers before retrying. Size changes and late releases
+retire obsolete slots immediately, including on minimized windows. Busy pictures stay mapped.
 Native picture admission allows 2048 pages across peers including table
 pages and headroom to replace the largest picture. A popup that cannot
 fit is dismissed. An oversized first toplevel is a resource failure.

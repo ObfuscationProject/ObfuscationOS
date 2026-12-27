@@ -64,6 +64,7 @@ int native_cursor(gui_window* window, uint32_t cursor);
 int native_maximize(gui_window* window);
 int native_request(gui_window* window, unsigned request, void* record);
 int native_reserve(gui_window* window);
+int native_trim(gui_window* window, int pressure);
 int native_draw(gui_window* window);
 void native_unmap(gui_window* window);
 void native_input(gui_window* window, const struct ok_window_event* event, enum gui_native_action action);

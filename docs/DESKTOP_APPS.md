@@ -485,7 +485,8 @@ Its popups use that connection and its poll loop.
   and retry after 25 ms, doubling to 1 s. A new size resets that delay.
   A failed mapping releases its buffer. If a suitable buffer comes back
   during the delay, the next attempt can reuse it even at quota.
-  Released obsolete sizes are retired even when there is no damage.
+  Configure and release retire idle obsolete sizes even when minimized.
+  Allocation pressure also trims spare pictures across the connection.
   Input, watched descriptors and timers keep running while drawing waits.
 - The editor's File menu uses a parent-relative popup. Its keys still go
   to the editor. The extended interface grabs with the opening press and

@@ -674,7 +674,7 @@ static int reclaim(struct bridge* bridge)
     {
         struct comp_surface* surface;
         wl_list_for_each(surface, &peer->session.stack, stack_link) freed +=
-            picture_reclaim(&surface->xdg->native.window->picture, peer->fd);
+            picture_reclaim(&surface->xdg->native.window->picture, peer->fd, 1);
     }
     return freed;
 }
@@ -750,6 +750,7 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
         }
         window->refused_size = 0;
         picture_place(picture, box);
+        picture_reclaim(picture, peer->fd, root->xdg->minimized);
         if (!picture->native.pending.count && callbacks(root, NULL))
         {
             gui_native_damage(&picture->native, (gui_rect){0, 0, 1, 1});
@@ -837,6 +838,7 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                     window->attributes.state = event->values[2];
                     xdg->maximized = !!(event->values[2] & OK_WINDOW_STATE_MAXIMIZED);
                     xdg->minimized = !!(event->values[2] & OK_WINDOW_STATE_MINIMIZED);
+                    picture_reclaim(&window->picture, peer->fd, xdg->minimized);
                 }
                 else if (xdg->popup)
                 {
@@ -873,6 +875,10 @@ void bridge_event(struct bridge_peer* peer, const struct ok_window_event* event)
                 if (gui_native_event(&window->picture.native, event) == GUI_NATIVE_FRAME)
                 {
                     finish_callbacks(&window->presenting, 1, event->milliseconds);
+                }
+                else if (event->type == OK_WINDOW_EVENT_BUFFER_RELEASED)
+                {
+                    picture_reclaim(&window->picture, peer->fd, xdg->minimized);
                 }
                 break;
             default:

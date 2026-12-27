@@ -143,6 +143,9 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             ++moves;
             break;
         }
+        case OK_WINDOW_IOC_DESTROY_BUFFER:
+            assert(va_arg(ap, unsigned long) == 77);
+            break;
         case OK_WINDOW_IOC_DESTROY_WINDOW:
             break;
         default:
@@ -240,6 +243,12 @@ int main(void)
     send_event(OK_WINDOW_EVENT_CONFIGURE, 7, 6, 1280, 1024);
     assert(native_read_events(&connection) == 1);
     assert(layer.client.width == 1024 && layer.client.height == 768);
+    layer.pictures[1].number = 77;
+    layer.client.busy[1] = 77;
+    layer.state = OK_WINDOW_STATE_MINIMIZED;
+    send_event(OK_WINDOW_EVENT_BUFFER_RELEASED, 7, 0, 77, 0);
+    assert(native_read_events(&connection) == 1 && !layer.pictures[1].number);
+    layer.state = 0;
     uint32_t pixels[16 * 16];
     gui_native_configure(&layer.client, 16, 16, 7);
     layer.pictures[0].number = 3;

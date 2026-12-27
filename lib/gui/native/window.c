@@ -70,9 +70,13 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         window->popup_x = event->values[2];
         window->popup_y = event->values[3];
         window->stale = 0;
-        return 0;
+        return native_trim(window, 0);
     }
     window->state = event->values[2];
+    if (native_trim(window, 0) < 0)
+    {
+        return -1;
+    }
 #ifndef OK_WINDOW_ROLE_SHELL
     if (window->state & OK_WINDOW_STATE_MINIMIZED)
     {
@@ -180,6 +184,8 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
         enum gui_native_action action = gui_native_event(&window->client, event);
         switch (event->type)
         {
+            case OK_WINDOW_EVENT_BUFFER_RELEASED:
+                return native_trim(window, 0);
             case OK_WINDOW_EVENT_FRAME:
                 if (action == GUI_NATIVE_FRAME)
                 {

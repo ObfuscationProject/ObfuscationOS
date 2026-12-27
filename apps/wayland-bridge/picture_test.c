@@ -179,6 +179,9 @@ int main(void)
                 &(struct ok_window_event){.type = OK_WINDOW_EVENT_BUFFER_RELEASED, .window = 42, .values = {(int)old}}
             );
             assert(p.native.waiting);
+            int changed = buffers[old].width != (unsigned)box.width || buffers[old].height != (unsigned)box.height;
+            picture_reclaim(&p, fd, 0);
+            assert((buffers[old].buffer == 0) == changed && buffers[last.buffer].buffer);
         }
         assert(
             gui_native_event(&p.native, &(struct ok_window_event){.type = OK_WINDOW_EVENT_FRAME, .window = 42})

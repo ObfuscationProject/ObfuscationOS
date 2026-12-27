@@ -111,12 +111,14 @@ void picture_finish(struct picture* picture)
     }
 }
 
-int picture_reclaim(struct picture* picture, int fd)
+int picture_reclaim(struct picture* picture, int fd, int all)
 {
     int freed = 0;
     for (unsigned i = 0; i < OK_WINDOW_MAX_BUFFERS; ++i)
     {
         if (!picture->native.busy[i] && picture->slots[i].image
+            && (all || picture->slots[i].record.width != (unsigned)picture->native.width
+                || picture->slots[i].record.height != (unsigned)picture->native.height)
             && !ioctl(fd, OK_WINDOW_IOC_DESTROY_BUFFER, (unsigned long)picture->slots[i].record.buffer))
         {
             unmap_slot(picture, i);
