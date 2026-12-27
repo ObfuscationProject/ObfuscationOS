@@ -21,12 +21,17 @@ private ioctl numbers, use an application field counter as authority or
 infer focus from the clipboard. The following additions are requested in
 `ok/uapi/window.h` and the window service, on all ten profiles.
 
-* Add `OK_WINDOW_ROLE_INPUT_METHOD` to CONNECT. A nonzero desktop number
-  selects an ordinary desktop of the effective uid. One live engine (EBUSY
-  for a second), never on the greeter. Restrict admission to the session's
-  designated engine process, e.g. a manager-only designation by desktop and
-  pid, pinned to that process instance and cleared on exit. No window,
-  clipboard, key or scene access for this role. Desktop end wakes its fd.
+* Add manager-only `OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD`. Its 16-byte
+  `struct ok_window_input_method` has uint32_t size, desktop, pid and
+  reserved (zero). The manager names the session engine before letting
+  it connect. Pin the live process instance with the desktop's effective
+  uid. Reject a greeter desktop or uid mismatch. A zero pid clears the
+  designation. Replacement, clearing, process exit and desktop end revoke
+  the old role and field, waking the old role fd with POLLHUP.
+* Add `OK_WINDOW_ROLE_INPUT_METHOD` to CONNECT. Require a nonzero ordinary
+  desktop number, its effective uid and the designated process. One live
+  engine (EBUSY for a second). No window, clipboard, key or scene access
+  for this role. The fd has no readable events other than desktop end.
 * Add `OK_WINDOW_IOC_SET_TEXT_FIELD` with a 24-byte
   `struct ok_window_text_field` consisting, in order, of uint32_t size and
   window, uint64_t field, uint32_t action and peer_pid. Unused inputs are
@@ -111,7 +116,10 @@ a choice or toggled the session mode. Only the client applies edits.
 The hosted engine test drives the production ranker with a two-word
 dictionary, fragmented requests, replay, a second stream, a lying peer,
 a locked desktop and a change of field. It also builds and starts the
-native executable without an authorized role.
+native executable without an authorized role. The session test runs the
+engine poll loop in a child with simulated admission, a stalled peer, a
+false field claim and a real request stream. It checks desktop shutdown,
+0600 learned words, reload and recovery of a damaged file.
 
 ## lib/gui integration
 

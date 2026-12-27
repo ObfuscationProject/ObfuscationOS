@@ -62,6 +62,8 @@ def main():
         engine = ["apps/gui/ime/" + name + ".c" for name in ("native", "engine", "dict", "learn")]
         engine += ["lib/gui/keymap.c", "lib/gui/edit.c", *protocol]
         run(build("engine", ["tests/desktop/native_ime_engine.c", *engine]))
+        run(build("session", ["tests/desktop/native_ime_session.c", "lib/gui/fileio.c", *engine],
+                  "-Wl,--wrap=accept4,--wrap=ti_peer"))
         with (Path(tmp) / "build.log").open("w") as log:
             builder = build_compositor.Builder([os.environ.get("CC", "cc")], "ar", Path(tmp), log, True, True)
             builder.common += sanitize

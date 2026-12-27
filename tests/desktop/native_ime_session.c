@@ -1,0 +1,121 @@
+/* The poll loop with modeled accept and field ownership, real streams and files. */
+#define main pinyin_main
+#include "../../apps/gui/ime/native_main.c"
+#undef main
+#include "native_ime_dict.h"
+
+#include <sys/wait.h>
+
+#include <assert.h>
+
+static int stalled[2], liar[2], client[2];
+
+int ti_engine_open(void)
+{
+    return -1;
+}
+
+int ti_current(int fd, uint32_t window, uint64_t field, pid_t peer)
+{
+    return fd >= 0 && window == 5 && field == 7 && peer == 90;
+}
+
+int __wrap_accept4(int listener, struct sockaddr* address, socklen_t* size, int flags)
+{
+    assert(!address && !size && (flags & SOCK_NONBLOCK));
+    int fd;
+    assert(read(listener, &fd, sizeof(fd)) == sizeof(fd));
+    return fd;
+}
+
+int __wrap_ti_peer(int fd, pid_t* peer)
+{
+    *peer = fd == liar[1] ? 91 : 90;
+    return 1;
+}
+
+static void attach(int listener, int pair[2])
+{
+    assert(!socketpair(AF_UNIX, SOCK_STREAM | SOCK_NONBLOCK, 0, pair));
+    assert(write(listener, &pair[1], sizeof(int)) == sizeof(int));
+}
+
+static void session(const char* path, ime_learn* learn)
+{
+    int listener[2], desktop[2];
+    assert(!pipe(listener) && !pipe(desktop));
+    attach(listener[1], stalled);
+    attach(listener[1], liar);
+    attach(listener[1], client);
+    struct ti_request r = {.tag = {TI_VERSION, 5, 7, 1, sizeof(r)}, .code = 57, .mods = GUI_MOD_CTRL, .pressed = 1};
+    assert(write(stalled[0], &r, 1) == 1);
+    assert(write(liar[0], &r, sizeof(r)) == sizeof(r));
+    pid_t child = fork();
+    assert(child >= 0);
+    if (!child)
+    {
+        close(desktop[1]);
+        close(stalled[0]);
+        close(liar[0]);
+        close(client[0]);
+        struct ime_service service = {.windows = desktop[0]};
+        assert(!ime_engine_init(&service.engine, &dictionary, learn));
+        assert(!serve(&service, listener[0], path));
+        save_words(path, &service.engine);
+        ime_engine_free(&service.engine);
+        _exit(0);
+    }
+    close(desktop[0]);
+    close(stalled[1]);
+    close(liar[1]);
+    close(client[1]);
+    struct pollfd refused = {.fd = liar[0], .events = POLLIN};
+    assert(poll(&refused, 1, 5000) == 1);
+    struct ti_reply reply;
+    assert(read(liar[0], &reply, sizeof(reply)) == 0);
+    assert(ti_exchange(client[0], &r, &reply) && reply.chinese);
+    r.mods = 0;
+    r.code = 49;
+    ++r.tag.sequence;
+    assert(ti_exchange(client[0], &r, &reply) && !strcmp(reply.preedit, "n"));
+    r.code = 23;
+    ++r.tag.sequence;
+    assert(ti_exchange(client[0], &r, &reply) && reply.rows == 1 && !strcmp(reply.candidates[0], "你"));
+    r.code = 57;
+    ++r.tag.sequence;
+    assert(ti_exchange(client[0], &r, &reply) && !strcmp(reply.commit, "你"));
+    close(desktop[1]);
+    int status;
+    assert(waitpid(child, &status, 0) == child && WIFEXITED(status) && !WEXITSTATUS(status));
+    ++r.tag.sequence;
+    assert(!ti_exchange(client[0], &r, &reply));
+    close(stalled[0]);
+    close(liar[0]);
+    close(client[0]);
+    close(listener[0]);
+    close(listener[1]);
+}
+
+int main(void)
+{
+    umask(077);
+    assert(!setenv("HOME", getenv("XDG_RUNTIME_DIR"), 1));
+    char path[512] = "";
+    ime_learn learn;
+    assert(!ime_learn_init(&learn));
+    load_words(path, &learn, &dictionary);
+    assert(*path && !learn.count);
+    session(path, &learn);
+    struct stat st;
+    assert(!stat(path, &st) && (st.st_mode & 0777) == 0600);
+    load_words(path, &learn, &dictionary);
+    assert(learn.count == 1 && learn.entries[0].codes[0] == 0x4f60);
+    assert(!gui_durable_write(path, "damaged", 7));
+    load_words(path, &learn, &dictionary);
+    assert(*path && !learn.count && access(path, F_OK) < 0 && errno == ENOENT);
+    char aside[520];
+    snprintf(aside, sizeof(aside), "%s.bad", path);
+    assert(!stat(aside, &st) && st.st_size == 7);
+    ime_learn_free(&learn);
+    puts("native IME session passed");
+}

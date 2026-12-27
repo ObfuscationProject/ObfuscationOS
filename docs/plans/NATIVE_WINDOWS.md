@@ -77,7 +77,7 @@ desktop is the only one with a lock layer.
 | program | `CONNECT`, `CREATE_WINDOW`, `DESTROY_WINDOW`, `SET_WINDOW` (title, limits, state, cursor shape), `CREATE_BUFFER`, `DESTROY_BUFFER`, `PRESENT`, `ACT` (activate, move, resize) |
 | shell | `SET_LAYER`, `ACTIVATE`, `MINIMIZE`, `CLOSE`; list changes arrive as events |
 | clipboard | `SET_CLIPBOARD`, `GET_CLIPBOARD` |
-| input method | `SET_TEXT_FIELD` (begin, end, check, requested for step 4) |
+| input method | `DESIGNATE_INPUT_METHOD` (manager), `SET_TEXT_FIELD` (begin, end, check), requested for step 4 |
 | compositor | `SET_SCREEN` (its size and the frame metrics), `GET_SCENE`, `GET_TITLE`, `FRAME_DONE`; pictures are mapped at the scene's offsets |
 
 Window kinds: `toplevel`, `popup` (bound to a parent, closed by a click
