@@ -1146,6 +1146,27 @@ static void report_skip(const char* file)
     gui_report("OK_DESKTOP skip=%s\n", file);
 }
 
+static int acknowledge_start(void)
+{
+    const char* value = getenv("OK_DESKTOP_START_FD");
+    if (!value)
+    {
+        return 0;
+    }
+    char* end;
+    long fd = strtol(value, &end, 10);
+    if (*end || fd < 3 || fd >= 64 || unsetenv("OK_DESKTOP_START_FD"))
+    {
+        return -1;
+    }
+    ssize_t count;
+    do
+    {
+        count = write((int)fd, "R", 1);
+    } while (count < 0 && errno == EINTR);
+    return close((int)fd) || count != 1 ? -1 : 0;
+}
+
 int main(int argc, char** argv)
 {
     static struct desktop d;
@@ -1185,6 +1206,10 @@ int main(int argc, char** argv)
     sigaction(SIGCHLD, &action, NULL);
     signal(SIGPIPE, SIG_IGN);
 
+    if (acknowledge_start() < 0)
+    {
+        return fail("startup-pipe");
+    }
     gui_font_data* fonts = gui_font_data_load(font_dir);
     if (!fonts || dk_fonts_open(&d.fonts, fonts))
     {

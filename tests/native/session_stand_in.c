@@ -233,6 +233,12 @@ static int greeter(char** environment)
 
 static int desktop(char** environment)
 {
+    const char* startup = variable(environment, "OK_DESKTOP_START_FD");
+    uint64_t fd;
+    if (sp_unsigned(startup, strlen(startup), 63, &fd) < 0 || fd < 3 || write((int)fd, "R", 1) != 1 || close((int)fd))
+    {
+        return fail("startup-pipe");
+    }
     char last[SS_LINE + 1];
     struct text_line t;
     pid_t child = fork();

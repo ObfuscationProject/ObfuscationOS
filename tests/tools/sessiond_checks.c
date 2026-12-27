@@ -20,12 +20,14 @@ static int run_worker(enum ss_kind kind, const char* name, const char* password)
     return result.verdict;
 }
 
-static void check_launch(int scenario)
+static void check_launch(const char* scenario)
 {
-    int success = scenario == 1, shutdown = scenario == 2;
+    int shutdown = !strcmp(scenario, "shutdown");
+    int success = !strcmp(scenario, "success");
     int client[2], compositor[2], records[2];
     extern int host_pipe_transport;
     host_pipe_transport = 1;
+    assert(!st_clock(&now));
     assert(!pipe(client));
     assert(!pipe(compositor));
     assert(!pipe(records));
@@ -42,6 +44,16 @@ static void check_launch(int scenario)
     if (success)
     {
         compositor_line(&(struct cp_message){.kind = CP_READY, .id = 1});
+    }
+    if (!strcmp(scenario, "late"))
+    {
+        now = login.deadline;
+    }
+    if (!strcmp(scenario, "crossed"))
+    {
+        /* The poll timestamp predates the deadline, the acknowledgment does not. */
+        login.deadline = now;
+        --now;
     }
     if (shutdown)
     {
@@ -63,7 +75,7 @@ static void check_launch(int scenario)
     {
         assert(!strcmp(reply, shutdown ? "OKSESS1 ERROR code=shutdown\n" : "OKSESS1 ERROR code=failed\n"));
         power_step();
-        assert(!power.next);
+        assert(power.next == (shutdown ? now : 0));
         assert(!ss_count(&table) && collecting > 0);
         while (collecting)
         {
@@ -97,7 +109,7 @@ int main(int argc, char** argv, char** env)
     }
     if (argc == 3 && !strcmp(argv[1], "launch"))
     {
-        check_launch(atoi(argv[2]));
+        check_launch(argv[2]);
         return 0;
     }
     assert(argc == 4);

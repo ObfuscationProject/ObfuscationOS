@@ -634,7 +634,7 @@ static void finish_start(const char* code)
     ok_password_clear(&login, sizeof(login));
 }
 
-/* Wait for close-on-exec without stalling the control loop. */
+/* EOF also follows a signal during setup. Only the new image can answer. */
 static void launch_step(void)
 {
     if (!login.pid)
@@ -646,13 +646,35 @@ static void launch_step(void)
         finish_start("cancelled");
         return;
     }
-    int error;
-    ssize_t count = read(login.exec_fd, &error, sizeof(error));
-    if (count < 0 && (errno == EAGAIN || errno == EINTR) && now < login.deadline)
+    if (now >= login.deadline)
+    {
+        finish_start("failed");
+        return;
+    }
+    char ack;
+    ssize_t count = read(login.exec_fd, &ack, 1);
+    if (count < 0 && (errno == EAGAIN || errno == EINTR))
     {
         return;
     }
-    finish_start(count == 0 ? 0 : "failed");
+    if (count != 1 || ack != 'R')
+    {
+        finish_start("failed");
+        return;
+    }
+    int status;
+    pid_t exited;
+    do
+    {
+        exited = waitpid(login.pid, &status, WNOHANG);
+    } while (exited < 0 && errno == EINTR);
+    if (exited == login.pid || (exited < 0 && errno == ECHILD))
+    {
+        close(login.exec_fd);
+        pr_guard_record(guard.fd, login.pid, 0);
+        login.pid = 0;
+    }
+    finish_start(exited == 0 && !st_clock(&now) && now < login.deadline ? 0 : "failed");
 }
 
 /* START was answered with the session's socket. */

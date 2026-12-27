@@ -61,7 +61,7 @@ struct pr_launch
 };
 
 /* A new kernel session led by program as uid, registered with the guard.
- * Optional exec_fd receives a nonblocking pipe: errno on failure, EOF at exec. */
+ * Optional exec_fd receives a nonblocking pipe: only 'R' from the new image succeeds. */
 pid_t pr_spawn(const struct pr_launch* launch, int guard, int* exec_fd);
 /* The runtime directory /run/user/UID (0700, the user's). */
 int pr_runtime_make(uint32_t uid, uint32_t gid, const char** step);

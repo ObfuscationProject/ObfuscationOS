@@ -50,7 +50,7 @@ void pr_close_from(int keep, int other)
 
 /* Children */
 
-static int launch_error = -1; /* Only the child keeps the write end until exec. */
+static int launch_pipe = -1;
 
 static void child_failed(const char* program, const char* step)
 {
@@ -63,12 +63,12 @@ static void child_failed(const char* program, const char* step)
     text_kv(&t, "errno", (uint64_t)error);
     text_add(&t, "\n");
     text_emit(STDOUT_FILENO, &t);
-    if (launch_error >= 0)
+    if (launch_pipe >= 0)
     {
         ssize_t count;
         do
         {
-            count = write(launch_error, &error, sizeof(error));
+            count = write(launch_pipe, "F", 1);
         } while (count < 0 && errno == EINTR);
     }
     _Exit(127);
@@ -169,7 +169,7 @@ pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
     if (exec_fd)
     {
         close(channel[0]);
-        launch_error = channel[1];
+        launch_pipe = channel[1];
     }
     for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); ++i)
     {
@@ -192,7 +192,7 @@ pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
     {
         child_failed(l->program, "stdin");
     }
-    pr_close_from(launch_error, -1);
+    pr_close_from(launch_pipe, -1);
     if (l->uid >= OK_USER_FIRST_UID)
     {
         /* Admits the home, drops the credentials and enters it, umask 0077. */
@@ -232,6 +232,15 @@ pid_t pr_spawn(const struct pr_launch* l, int guard, int* exec_fd)
     {
         number(digits, l->session);
         set(&e, "OK_SESSION_ID", digits);
+    }
+    if (launch_pipe >= 0)
+    {
+        if (fcntl(launch_pipe, F_SETFD, 0) < 0)
+        {
+            child_failed(l->program, "startup-pipe");
+        }
+        number(digits, (uint32_t)launch_pipe);
+        set(&e, "OK_DESKTOP_START_FD", digits);
     }
     if (l->mode)
     {

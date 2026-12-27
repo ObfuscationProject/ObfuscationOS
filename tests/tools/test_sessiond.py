@@ -88,6 +88,10 @@ import json, os, signal, subprocess, sys, time
 base = sys.argv[0].rsplit('/root/', 1)[0]
 name = os.path.basename(sys.argv[0])
 uid = open('%s/uid/%d' % (base, os.getpid())).read()
+if name == 'wldesktop':
+    startup = int(os.environ.pop('OK_DESKTOP_START_FD'))
+    os.write(startup, b'R')
+    os.close(startup)
 fds = [fd for fd in range(3, 64) if os.path.exists('/proc/self/fd/%d' % fd)]
 stubborn = 0
 if name == 'wldesktop':
@@ -319,15 +323,20 @@ class SessiondTests(unittest.TestCase):
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'
         desktop.unlink()
-        for case in ('exec', 'home', 'success', 'shutdown'):
+        for case in ('exec', 'home', 'silent', 'success', 'shutdown', 'late', 'crossed'):
             with self.subTest(case=case):
                 if case == 'home':
                     desktop.write_text('#!/bin/sh\nexec /bin/sleep 10\n')
                     desktop.chmod(0o755)
                     (self.base / 'root/root').rmdir()
-                elif case == 'success':
+                elif case == 'silent':
                     (self.base / 'root/root').mkdir()
-                result = subprocess.run([self.program, 'launch', {'success': '1', 'shutdown': '2'}.get(case, '0')],
+                    desktop.write_text('#!/bin/sh\nexit 0\n')
+                elif case == 'success':
+                    desktop.write_text('#!/usr/bin/python3\nimport os, time\n'
+                                       'fd = int(os.environ["OK_DESKTOP_START_FD"])\n'
+                                       'os.write(fd, b"R")\nos.close(fd)\ntime.sleep(10)\n')
+                result = subprocess.run([self.program, 'launch', case],
                                         env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'},
                                         capture_output=True, timeout=12)
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)

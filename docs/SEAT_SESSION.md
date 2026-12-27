@@ -202,9 +202,10 @@ in the child after use; no record or error contains one.
    `/bin/wlgreeter` as 72.
 3. After `AUTHENTICATE` or `ENROLL_LOGIN` it asks for the session's socket (`START`) and starts
    `/bin/wldesktop` as the user: own kernel session and process group,
-   standard input from `/dev/null`, no other descriptor, umask 0077, in the
-   user's home, with exactly the environment of the contract. A close-on-exec
-   pipe keeps the session pending through setup and exec. Only then are the
+   standard input from `/dev/null`, umask 0077, in the user's home.
+   The new image writes `R` on `OK_DESKTOP_START_FD`, closes the pipe and
+   removes that variable before starting programs. Sessiond checks the
+   launch deadline and the leader's exit status. Only then are the
    session record, `created` event and `CREATED` reply issued. A setup or
    exec error, early exit or 30 s launch timeout ends the compositor session
    and returns `failed`. The greeter goes

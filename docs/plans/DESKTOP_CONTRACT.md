@@ -94,7 +94,10 @@ Verification (PBKDF2, 600000 rounds, slow under emulation) runs in a child so
 | `SHUTDOWN`, `REBOOT` | root, the greeter, or the active session's uid | `OK`, then the orderly PID1 path |
 | `WATCH` | any (own sessions; root and greeter see all) | `OK`, then `OKSESS1 EVENT created\|locked\|unlocked\|ended id=N` and `OKSESS1 EVENT shutdown` lines until close |
 
-For graphical login, `CREATED` follows desktop exec. Setup or exec failure
+For graphical login, `CREATED` requires an acknowledgment from the new
+desktop executable. Only the leader inherits `OK_DESKTOP_START_FD`. It
+writes `R`, closes the pipe and removes the variable. EOF alone or a late
+reply fails the launch. Setup or exec failure
 returns `ERROR code=failed`. The first surface is a separate compositor event.
 
 One request per connection; `sessiond` closes it after the answer. `LOCK` is
