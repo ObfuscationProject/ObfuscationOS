@@ -20,7 +20,7 @@ import shutil
 import subprocess
 import sys
 
-from qemu_distro import command_for, normalize_arch
+from qemu_distro import command_for, normalize_arch, require_sound_version, sound_options
 from test_display_input import MMIO, seat_devices
 
 # The sizes the virtio-gpu driver offers (drivers/display/virtio_gpu.cpp).
@@ -37,13 +37,17 @@ def network_card(arch: str, backend: str) -> list[str]:
 
 def desktop_command(qemu: Path, arch: str, kernel: Path, disk: Path, *, display: str = "none",
                     size: tuple[int, int] = (1024, 768), network: str | None = None, mouse: bool = False,
-                    text_console: bool = False, restart: bool = False, memory: str | None = None) -> list[str]:
+                    text_console: bool = False, restart: bool = False, memory: str | None = None,
+                    sound: str | None = None, sound_wav: Path | None = None, cpus: int = 1) -> list[str]:
     """The desktop's machine. `text_console` adds the ramfb the kernel's text
     console is drawn on where the board has one, a second window; `mouse` a
     relative pointer beside the tablet, for which the RISC-V boards have no
     virtio-mmio slot left; `restart` lets the guest restart;
     `memory` a QEMU -m value in place of the profile's."""
-    command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc")
+    if arch in ("rv32", "rv64") and network and (sound is not None or sound_wav is not None):
+        raise ValueError(f"{arch} has eight virtio-mmio slots. Select --no-network for sound")
+    command = command_for(qemu, arch, kernel, disk, display, native_profile=arch == "ppc", cpus=cpus,
+                          sound=sound, sound_wav=sound_wav)
     # The x86 loader is an IDE disk. Only the root disk should persist writes.
     for index, item in enumerate(command):
         if item == f"file={kernel},format=raw,if=ide":
@@ -90,6 +94,7 @@ def main() -> int:
     parser.add_argument("--size", default="1024x768", choices=SIZES)
     parser.add_argument("--memory", help="RAM as QEMU takes it, such as 1024M (default: what the tests use)")
     parser.add_argument("--display", default="sdl", help="QEMU -display value (sdl, gtk, vnc=:1, none, ...)")
+    sound_options(parser)
     parser.add_argument("--no-network", action="store_true")
     parser.add_argument("--text-console", action="store_true",
                         help="A second window with the kernel's text console, on boards that have one")
@@ -101,6 +106,14 @@ def main() -> int:
         if not path.is_file():
             raise SystemExit(f"missing {name}: {path}")
         setattr(args, name, path)
+    if args.sound is not None or args.sound_wav is not None:
+        if arch in ("rv32", "rv64") and not args.no_network:
+            parser.error(f"{arch} sound needs --no-network (eight virtio-mmio slots)")
+        if not args.print_only:
+            try:
+                require_sound_version(args.qemu)
+            except ValueError as error:
+                parser.error(str(error))
     network = None
     if not args.no_network:
         if has_user_network(args.qemu):
@@ -109,8 +122,12 @@ def main() -> int:
             print(f"[qemu-desktop] {args.qemu} has no user networking: the machine starts without a network. "
                   "Another QEMU can be chosen with --qemu.")
     size = tuple(int(value) for value in re.findall(r"\d+", args.size))
-    command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
-                              network=network, text_console=args.text_console, restart=True, memory=args.memory)
+    try:
+        command = desktop_command(args.qemu, arch, args.kernel, args.disk.resolve(), display=args.display, size=size,
+                                  network=network, text_console=args.text_console, restart=True, memory=args.memory,
+                                  sound=args.sound, sound_wav=args.sound_wav)
+    except ValueError as error:
+        parser.error(str(error))
     if args.print_only:
         print(" ".join(command))
         return 0
