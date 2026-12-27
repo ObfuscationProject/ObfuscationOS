@@ -26,7 +26,13 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
     create.flags = OK_WINDOW_CREATE_GRABBED;
     create.serial = parent->press;
 #endif
-    if (native_request(parent, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
+    /* The opening press can expire between reservation and publication. */
+    int result;
+    do
+    {
+        result = ioctl(parent->fd, OK_WINDOW_IOC_CREATE_WINDOW, &create);
+    } while (result < 0 && errno == EINTR);
+    if (result < 0)
     {
         free(popup);
         return NULL;
@@ -165,6 +171,11 @@ void native_menu(gui_window* window)
         window->menu = native_popup(window, area, &handlers, window);
         if (!window->menu)
         {
+            if (errno == ENXIO)
+            {
+                dismiss_menu(window);
+                return;
+            }
             window->inline_menu = 1; /* Retry on the next opening, not on every event. */
             return;
         }

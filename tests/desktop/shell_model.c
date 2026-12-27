@@ -80,6 +80,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_CREATE_WINDOW:
         {
             struct ok_window_create* w = va_arg(ap, struct ok_window_create*);
+            if (w->kind == OK_WINDOW_KIND_POPUP)
+            {
+                va_end(ap);
+                errno = ENXIO;
+                return -1;
+            }
             assert(w->kind == OK_WINDOW_KIND_LAYER && !w->width && !w->height);
             w->window = ++created;
             break;
@@ -191,6 +197,9 @@ int main(void)
     native_menu(&parent);
     native_menu(&parent);
     assert(moves == 1 && popup.popup_x == 13);
+    parent.menu = NULL;
+    native_menu(&parent);
+    assert(!parent.lost && !parent.inline_menu && ui.menu_open == -1);
     setenv("OK_DESKTOP", "7", 1);
     gui_shell_handlers events = {.toplevel = task, .toplevel_removed = gone};
     shell = gui_shell_open(&events, NULL);

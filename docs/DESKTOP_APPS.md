@@ -485,7 +485,9 @@ Its popups use that connection and its poll loop.
   separately from toplevel state. A stale present waits for the newer
   size. Earlier queued keys keep their target through dismissal. The
   parent consumes the matching outside press wherever it lands.
-  Refusal of a popup slot or first buffer selects the inline menu. Shell popups and their limits are described
+  An expired opening press cancels the menu without ending the connection.
+  Refusal of a popup slot or first buffer for lack of space selects the
+  inline menu. Shell popups and their limits are described
   in [Desktop shell](DESKTOP_SHELL.md#native-windows).
 - The US keymap and repeat code handle direct text entry. Focus loss and
   `SYNC_LOST` stop repeat, cancel grabs and pending pastes and invalidate
