@@ -53,13 +53,15 @@ their base for movement and deletion, and repaints multibyte rows without
 splitting a glyph at either edge. Long lines scroll horizontally as in
 BusyBox vi. Invalid bytes display as a question mark and keep their file
 bytes. A leading zero-width character also paints as a single question
-mark and occupies one cursor column. This covers ordinary UTF-8 editing, not full grapheme segmentation
-or bidirectional layout. The PTY tests exercise multibyte
+mark and occupies one cursor column. Full grapheme segmentation and
+bidirectional layout are out of scope. The PTY tests exercise multibyte
 insertion, motion, deletion and horizontal scrolling at a wide margin.
 
 The `l` and Space motions count whole characters for delete, change and
 yank. For `w`, `b` and `e`, vi treats high-bit bytes like letters. Adjacent
 ideographs form one word. `E` still uses whitespace as the delimiter.
+`f`, `F`, `t` and `T` match a complete UTF-8 character. Repeat with
+`;` or `,`. On mixed lines `r` accepts Enter and Tab as on ASCII lines.
 
 ## vi write errors
 
@@ -76,5 +78,4 @@ before wrapping. Moving left to replace that glyph returns to the spare
 cell. Replacing it with one ASCII character then fills the previous row.
 Zero-width suffixes move and delete with their base. Alt+D and
 Alt+Backspace stop at the word boundary even with multiple marks.
-The window-change
-handler counts columns and skipped cells when it redraws.
+The window-change handler counts columns and skipped cells on redraw.

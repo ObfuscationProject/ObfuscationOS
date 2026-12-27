@@ -328,6 +328,16 @@ class Interactive(unittest.TestCase):
                 sh.expect(b"$ ")
         sh.exit("exit\r")
 
+    def test_vi_find_character(self):
+        self.vi_edit("a文斌b", "f斌x", "a文b")
+        self.vi_edit("aéèb", "fèx", "aéb")
+        self.vi_edit("a斌文b", "$F斌x", "a文b")
+        self.vi_edit("a文斌b", "t斌x", "a斌b")
+        self.vi_edit("a斌文b", "$T斌x", "a斌b")
+        self.vi_edit("aèéèb", "fè;x", "aèéb")
+        self.vi_edit("aèéèb", "2fè,x", "aéèb")
+        self.vi_edit("a𠀀𠀁z", "df𠀁", "z")
+
     def test_vi_unicode(self):
         path = self.home / "note"
         path.write_text("a界é𠀀z\n")
