@@ -31,6 +31,7 @@ typedef struct editor_request
     char* data;
     size_t length;
     int save, error;
+    gui_document* target;
 } editor_request;
 
 /* One undoable change: [at, at + removed) became `inserted`. */
@@ -50,6 +51,7 @@ typedef struct editor
     gui_chrome* chrome; /* title bar and status bar (NULL: not drawn) */
     editor_io io;
     editor_request request, queued;
+    gui_document* target;
     int pending, edited_during_load, saving_at, queued_at, quit_after_save;
     struct editor_input *first_input, *last_input, *save_after;
     size_t input_bytes;

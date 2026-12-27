@@ -251,6 +251,14 @@ modified mark. The core (`editor.c`) uses `editor_io` for file access.
   **Checking then renaming cannot guarantee protection against foreign
   programs.** They can change the name between calls. In-place edits
   that leave the checked fields unchanged can also go undetected.
+  The editor keeps the displayed path and resolves its target at open.
+  Relative links start in the containing directory. Traversal is bounded
+  by `realpath`. Loops, dangling links and links to unwritable or
+  non-regular targets fail to open. A save rechecks the original path,
+  the pinned parent, leaf and opened identity before publishing in the
+  target directory. It leaves the links intact and reports a conflict
+  on redirection. A file created by someone else after opening a new
+  document also causes a conflict. Reload to accept a changed destination.
   Settings and learned words refuse final symbolic links.
   A failure invalidates the clean undo position until a successful save
   or open. Publication may already have succeeded.

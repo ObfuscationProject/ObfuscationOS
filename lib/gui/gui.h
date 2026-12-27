@@ -796,6 +796,11 @@ extern "C"
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
     /* The tail of a regular file, or available bytes of a kernel log stream. */
     int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream);
+    /* A new path returns ENOENT and a target. Other errors leave *out alone. */
+    typedef struct gui_document gui_document;
+    int gui_document_open(gui_document** out, const char* path, size_t limit, char** data, size_t* length);
+    int gui_document_save(gui_document* doc, const char* path, const void* data, size_t length);
+    void gui_document_close(gui_document* doc);
     /* Refuse a final symbolic link. */
     int gui_read_regular(const char* path, size_t limit, char** data, size_t* length);
     /* Publish only into a vacant name. Moves are within one directory. */

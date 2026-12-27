@@ -973,12 +973,14 @@ static void loaded(void* context, int start_error)
     int error = start_error ? start_error : ed->request.error;
     if (ed->queued.save)
     {
+        gui_document_close(ed->request.target);
         free(data);
         start_save(ed);
         return;
     }
     if (ed->edited_during_load)
     {
+        gui_document_close(ed->request.target);
         free(data);
         set_message(ed, gui_text("Open cancelled: document changed", "文档已修改，取消打开"));
         update_status(ed);
@@ -1014,6 +1016,7 @@ static void loaded(void* context, int start_error)
     }
     if (error)
     {
+        gui_document_close(ed->request.target);
         free(data);
         if (!ed->path[0])
         {
@@ -1036,6 +1039,8 @@ static void loaded(void* context, int start_error)
         ed->ui.paste_target = -1;
         gui_ui_text_reset(&ed->ui);
     }
+    gui_document_close(ed->target);
+    ed->target = ed->request.target;
     strcpy(ed->path, copy);
     if (!keep_path)
     {
@@ -1148,6 +1153,15 @@ static void saved(void* context, int start_error)
             ed->dirty ? gui_text("Earlier version written. %lu bytes", "已写入较早的版本。%lu 字节")
                       : gui_text("Saved (probably). %lu bytes", "已保存（大概）。%lu 字节"),
             (unsigned long)ed->request.length
+        );
+    }
+    else if (error == ESTALE || error == EEXIST)
+    {
+        snprintf(
+            message,
+            sizeof(message),
+            "%s",
+            gui_text("Save conflict: destination changed", "保存冲突：目标已更改")
         );
     }
     else
@@ -1314,6 +1328,7 @@ int editor_init(editor* ed, gui_fontset* fonts, gui_chrome* chrome, const editor
 
 void editor_free(editor* ed)
 {
+    gui_document_close(ed->target);
     gui_ui_free(&ed->ui);
     if (ed->changes)
     {

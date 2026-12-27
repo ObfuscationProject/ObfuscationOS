@@ -5,7 +5,7 @@
  *
  * Opens PATH (a missing file is a new document), edits UTF-8 text and saves
  * durably: the document goes to a new temporary file in the same directory,
- * which is written, fsync'ed and closed, renamed over PATH, and then the
+ * which is written, fsync'ed and closed, published at the resolved destination, and then the
  * directory is fsync'ed; success is reported only after all of that. Keys:
  * Ctrl+S save, Ctrl+O the path field (Enter opens), Ctrl+Q quit (twice with
  * unsaved changes), F10 the File menu, Tab moves the focus. The mouse and
@@ -72,14 +72,14 @@ static void report_path(char* out, const char* path)
 
 static int real_load(void* context, const char* path, char** data, size_t* length)
 {
-    (void)context;
-    return gui_read_file(path, EDITOR_MAX_DOCUMENT, data, length);
+    editor* ed = context;
+    return gui_document_open(&ed->request.target, path, EDITOR_MAX_DOCUMENT, data, length);
 }
 
 static int real_save(void* context, const char* path, const char* data, size_t length)
 {
-    (void)context;
-    return gui_durable_write(path, data, length);
+    editor* ed = context;
+    return gui_document_save(ed->target, path, data, length);
 }
 
 static void report_file(const editor_request* request)
@@ -420,7 +420,7 @@ int main(int argc, char** argv)
     {
         return fail("fonts");
     }
-    editor_io io = {.load = real_load, .save = real_save, .context = NULL};
+    editor_io io = {.load = real_load, .save = real_save, .context = &app.ed};
     if (editor_init(&app.ed, fonts, &app.chrome, &io, width, height))
     {
         errno = ENOMEM;
