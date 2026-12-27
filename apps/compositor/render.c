@@ -472,6 +472,7 @@ void comp_repaint(struct comp_server* server)
 
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)
 {
+    server->lease_presented = 1;
     ++server->presents;
     if (server->frame_serial <= 400 || server->frame_serial % 600 == 0)
     {

@@ -76,7 +76,11 @@ PID1 as the user `display` with no arguments, the compositor compiles the
 keymap, opens the devices (no lease yet), makes sure that `/run/wayland` is
 its own (by `fchmod`, which only the owner may do: the kernel does not `stat`
 RAM filesystem nodes for Linux programs), listens on `/run/wayland/control`,
-writes one byte to `OK_SERVICE_READY_FD` and connects to `seatd`. Options:
+and connects to `seatd`. The control socket can serve sessiond while the seat
+is pending. The compositor announces readiness and writes one byte to
+`OK_SERVICE_READY_FD` only after a nonzero lease generation and its first
+completed presentation. The first frame may be the background. Tests that
+type into the greeter must also wait for its focus. Options:
 `--session-dir`, `--seatd PATH|none`, `--control-uid`, `--idle-period`
 (seconds, 60) and `--trace` (all the records of `apps/compositor/main.c`;
 without it no input, frame, title or content record is written, and a key

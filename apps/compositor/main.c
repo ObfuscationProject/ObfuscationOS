@@ -11,8 +11,8 @@
  * The first form, the default without arguments, is the graphical session's
  * display server (docs/plans/DESKTOP_CONTRACT.md): a PID1 notify service of
  * the unprivileged `display` user. It opens the control socket DIR/control
- * (default /run/wayland) for sessiond, writes one byte to
- * OK_SERVICE_READY_FD, asks seatd (default /run/seatd.sock) for the seat, and
+ * (default /run/wayland) for sessiond, asks seatd for the seat, writes one
+ * byte to OK_SERVICE_READY_FD after the first presented frame and
  * opens the greeter's and the sessions' sockets when sessiond says so. It
  * starts no client. The hosted tests run it as their own user (--control-uid)
  * and may take the seat without a broker (--seatd none).
@@ -469,23 +469,25 @@ int main(int argc, char** argv)
             return 1;
         }
     }
-    else
-    {
-        comp_log(
-            "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
-            server.session_dir,
-            server.output_name,
-            server.width,
-            server.height,
-            server.device_count
-        );
-        if (notify_ready(ready) != 0)
-        {
-            return fail("ready-notify", errno);
-        }
-    }
+    int announced = options.local;
     while (!server.quit)
     {
+        if (!announced && server.lease_held && server.lease_generation && server.lease_presented)
+        {
+            if (notify_ready(ready) != 0)
+            {
+                return fail("ready-notify", errno);
+            }
+            announced = 1;
+            comp_log(
+                "OK_COMPOSITOR ready control=%s/control output=%s mode=%ux%u devices=%u\n",
+                server.session_dir,
+                server.output_name,
+                server.width,
+                server.height,
+                server.device_count
+            );
+        }
         if (server.lease_held && server.repaint_needed && !server.present_pending)
         {
             comp_repaint(&server);

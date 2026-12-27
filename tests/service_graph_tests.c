@@ -64,9 +64,10 @@ static void readiness_and_stale_tokens(void)
     struct sg_action stop = sg_next(&graph, 11);
     assert(stop.kind == SG_TERM && stop.token.index == 1);
     assert(sg_signaled(&graph, stop, 11) == 0);
-    assert(sg_reaped(&graph, 11, 1, 12) == 1);
-    assert(graph.services[1].failures == 0 && graph.services[1].phase == SG_WAIT);
     assert(sg_next(&graph, 59).kind == SG_NONE);
+    assert(sg_next(&graph, 60).kind == SG_NONE); /* Backoff ended, the dependent still lives. */
+    assert(sg_reaped(&graph, 11, 1, 60) == 1);
+    assert(graph.services[1].failures == 0 && graph.services[1].phase == SG_WAIT);
     struct sg_token current = start(&graph, 0, 10, 60); /* Numeric PID is reused. */
     assert(current.generation == 2);
     assert(sg_ack(&graph, old, 61) == -1 && sg_exec(&graph, old, 1, 61) == -1);

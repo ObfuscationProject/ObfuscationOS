@@ -109,6 +109,8 @@ void sb_closed(struct sb_broker* broker, int slot, int alive, uint64_t now, stru
 void sb_gone(struct sb_broker* broker, int slot, uint64_t now, struct sb_actions* actions);
 /* Control: give the seat to client `id`. Returns 0, or -1 with *error (ENOENT, EALREADY). */
 int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_actions* actions, int* error);
+/* 1 after ACQUIRED for this grant, 0 while pending, -1 on failure or supersession. */
+int sb_switch_result(const struct sb_broker* broker, uint32_t id, uint64_t grant);
 /* Control: take the seat from the active client and keep it free. */
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error);
 /* Deadlines. */

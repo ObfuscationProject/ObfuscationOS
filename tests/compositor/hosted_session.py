@@ -48,7 +48,7 @@ class Hosted(Peer):
     object is sessiond and starts the clients, all as the invoking user."""
 
     def __init__(self, work: Path, bin_dir: Path, xkb_root: Path, options: list[str] | None = None,
-                 mode: tuple[int, int] = (640, 480), env_extra: dict | None = None):
+                 mode: tuple[int, int] = (640, 480), env_extra: dict | None = None, defer_ready: bool = False):
         super().__init__()
         self.work, self.bin, self.mode = work, bin_dir, mode
         self.greeter_uid = self.user_uid = self.other_session_uid = os.getuid()
@@ -81,14 +81,23 @@ class Hosted(Peer):
             pass_fds=[ready_write])
         os.close(ready_write)
         self.watch(self.process)
+        self.ready = ready
+        if not defer_ready:
+            self.wait_ready()
+        else:
+            self.wait(r"seatd=unreachable path=\S+ errno=\d+\n")
+        self.connect()
+
+    def wait_ready(self) -> None:
+        ready = self.ready
         readable, _, _ = select.select([ready], [], [], 30)
         byte = os.read(ready, 1) if readable else b""
         os.close(ready)
+        self.ready = -1
         if byte != b"R":
             self.pump()
             self.kill()
             raise AssertionError(f"no readiness byte: {byte!r}\n{self.output}")
-        self.connect()
 
     def watch(self, process: subprocess.Popen) -> None:
         self.streams[process.stdout.fileno()] = process
@@ -202,6 +211,8 @@ class Hosted(Peer):
             process.stdout.close()
             if process.stdin:
                 process.stdin.close()
+        if self.ready >= 0:
+            os.close(self.ready)
         os.close(self.fifo)
         (self.work / "output.txt").write_text(self.output)
 
@@ -325,16 +336,17 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
     """OKSEAT1 against a scripted seatd."""
     work.mkdir(parents=True)
     path, busy = work / "seatd.sock", work / "busy"
-    peer = Hosted(work / "c", bin_dir, xkb_root, ["--seatd", str(path)], env_extra={"COMPOSITOR_FAKE_BUSY": str(busy)})
+    peer = Hosted(work / "c", bin_dir, xkb_root, ["--seatd", str(path)], env_extra={"COMPOSITOR_FAKE_BUSY": str(busy)}, defer_ready=True)
     try:
-        # Ready without a seat: sessiond can connect before the seat is granted.
-        peer.wait(r"seatd=unreachable path=\S+ errno=\d+\n")
+        peer.input("vblank hold")
+        # The control socket accepts sessiond before service readiness.
         display = peer.ctl(f"GREETER uid={peer.greeter_uid}", r"OKCOMP1 OK display=(\S+)").group(1)
         peer.client("greeter", peer.greeter_uid, display)
         peer.tell("greeter", "layer lock 3 15 0 0 0 2 0x102030")
         peer.wait(r"name=greeter mapped key=lock\n")
         time.sleep(0.3)
         expect(peer.frame(), None, "a frame without the lease")
+        expect(select.select([peer.ready], [], [], 0)[0], [], "readiness before the lease")
         seatd = Seatd(path, peer)
         seatd.accept()
         expect(seatd.line(), "OKSEAT1 OPEN", "the registration")
@@ -342,6 +354,10 @@ def scenario_seatd(work: Path, bin_dir: Path, xkb_root: Path) -> dict:
         peer.act()
         seatd.say("OKSEAT1 ENABLE grant=11")
         expect(seatd.line(), "OKSEAT1 ACQUIRED grant=11 generation=1", "the acquisition")
+        peer.wait(r"OK_FAKE held sequence=1\n", "the first frame in flight")
+        expect(select.select([peer.ready], [], [], 0)[0], [], "readiness before the first vblank")
+        peer.input("vblank go")
+        peer.wait_ready()
         peer.wait(r"shown=greeter id=0\n")
         peer.wait(r"name=greeter presented key=lock\n")
         peer.pixels({(9, 9): 0x102030}, "the greeter with the lease")

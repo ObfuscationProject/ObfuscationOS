@@ -285,6 +285,25 @@ int sb_switch(struct sb_broker* broker, uint32_t id, uint64_t now, struct sb_act
     return 0;
 }
 
+int sb_switch_result(const struct sb_broker* broker, uint32_t id, uint64_t grant)
+{
+    int slot = sb_find(broker, id);
+    if (slot < 0 || !broker->clients[slot].connected)
+    {
+        return -1;
+    }
+    const struct sb_client* client = &broker->clients[slot];
+    if (slot == broker->target && grant == broker->next_grant + 1)
+    {
+        return 0;
+    }
+    if (slot != broker->active || client->state != SB_ACTIVE || client->grant != grant || client->acquire_error)
+    {
+        return -1;
+    }
+    return client->generation != 0;
+}
+
 int sb_revoke(struct sb_broker* broker, uint64_t now, struct sb_actions* actions, int* error)
 {
     if (broker->active < 0)

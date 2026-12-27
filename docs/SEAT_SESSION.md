@@ -60,7 +60,7 @@ canonical decimals:
 | | `OKSEAT1 ACQUIRE-FAILED grant=G errno=E` | its ACQUIRE failed |
 | | `OKSEAT1 DISABLED grant=G` | it released the lease after DISABLE |
 | | `OKSEAT1 STATUS` | one-shot status (anyone) |
-| | `OKSEAT1 SWITCH id=N` | one-shot: give the seat to client N (root peer) |
+| | `OKSEAT1 SWITCH id=N` | root only, answered after the matching grant reports a nonzero lease generation |
 | | `OKSEAT1 REVOKE` | one-shot: take the seat and keep it free until a SWITCH (root peer) |
 | seatd to client | `OKSEAT1 OPENED id=N` | registration reply |
 | | `OKSEAT1 ENABLE grant=G` | acquire the lease now |
@@ -76,7 +76,12 @@ whose connection closes while it is enabled is treated as unresponsive and
 killed if its process still exists. At most four clients; a fifth gets
 `ERROR code=busy`.
 
-`seatctl status | switch ID | revoke` is the control client.
+`seatctl status | switch ID | revoke` is the control client. STATUS reports
+an outstanding grant as `enabled` and only a confirmed lease as active.
+SWITCH waits up to six seconds, including the old holder's disable and exit
+deadlines. A failed or superseded grant cannot confirm a switch. Sessiond
+keeps serving requests during the handover, clearing LIST's active field
+until seatd confirms the target.
 `apps/seatclient NAME RRGGBB [--ignore-disable]` is a minimal client (the
 pattern a compositor follows: create buffers, OPEN, on ENABLE acquire and
 present, on DISABLE release and acknowledge); `--ignore-disable` makes it the
@@ -117,7 +122,7 @@ PROGRAM` does it for a program. The record goes when the leader does.
 | --- | --- | --- |
 | `CREATE tty=NAME` | a session leader | `CREATED id=N` or `ERROR code=not-session-leader\|exists\|busy\|runtime-directory` |
 | `LIST` | any | `LIST sessions=N active=ID`, `SESSION id= uid= leader= sid= tty= seat=0\|1` lines, `END` |
-| `ACTIVATE id=N` | root | switches seatd to the client in kernel session N; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
+| `ACTIVATE id=N` | root | waits for the client in kernel session N to acquire the lease; `ERROR code=no-seat-client\|seatd-unavailable\|seat-switch-refused` |
 | `TERMINATE id=N` | root | a console session: SIGTERM to its process group; the graphical one: as `LOGOUT` |
 | `STATE` | any | `STATE accounts=unconfigured\|ready greeter=0\|1 active=N` |
 | `USERS` | greeter | `USER uid=U name=NAME` lines, `END` |
@@ -156,7 +161,9 @@ in the child after use; no record or error contains one.
 
 1. sessiond creates `/run/wayland` (71:71, 0711) before it reports ready; the
    compositor, which depends on it, binds `control` there. sessiond connects
-   only if directory, socket and peer belong to `display`.
+   only if directory, socket and peer belong to `display`. The compositor
+   signals PID1 after its first frame on the acquired lease. PID1 waits for
+   retiring dependents to be reaped before relaunching a provider.
 2. While nobody uses the screen it asks for the greeter's socket and starts
    `/bin/wlgreeter` as 72.
 3. After `AUTHENTICATE` it asks for the session's socket (`START`) and starts

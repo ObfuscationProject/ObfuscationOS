@@ -36,6 +36,7 @@
 
 void comp_seat_resume(struct comp_server* server)
 {
+    server->lease_presented = 0;
     server->lease_held = 1;
     server->cursor_drawn = 0;
     server->cursor_changed = 1;

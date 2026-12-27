@@ -119,12 +119,19 @@ static void handover(void)
     assert(sb_switch(&b, b.clients[two].id, 10, &a, &error) == 0);
     assert(has(&a, SB_SEND_DISABLE, one) && !has(&a, SB_SEND_ENABLE, two));
     assert(b.clients[one].state == SB_DISABLING && b.target == two);
+    assert(!sb_switch_result(&b, b.clients[two].id, g1 + 1));
+    assert(sb_switch_result(&b, b.clients[one].id, g1) < 0);
     a.count = 0;
     assert(sb_disabled(&b, one, g1 + 7, 20, &a) < 0 && errno == ESTALE && a.count == 0);
     assert(sb_disabled(&b, one, g1, 20, &a) == 0 && has(&a, SB_SEND_ENABLE, two));
     uint64_t g2 = grant_of(&a, SB_SEND_ENABLE, two);
     assert(g2 > g1 && b.active == two && b.clients[one].state == SB_IDLE && b.target == -1);
     a.count = 0;
+    assert(!sb_switch_result(&b, b.clients[two].id, g2));
+    assert(sb_acquired(&b, two, g1, 7, 0) < 0 && !sb_switch_result(&b, b.clients[two].id, g2));
+    assert(sb_acquired(&b, two, g2, 0, EBUSY) == 0 && sb_switch_result(&b, b.clients[two].id, g2) < 0);
+    assert(sb_acquired(&b, two, g2, 7, 0) == 0 && sb_switch_result(&b, b.clients[two].id, g2) == 1);
+    assert(sb_switch_result(&b, b.clients[two].id, g1) < 0);
     /* Switching to the active client is refused; to an unknown one too. */
     assert(sb_switch(&b, b.clients[two].id, 30, &a, &error) < 0 && error == EALREADY && a.count == 0);
     assert(sb_switch(&b, 999, 30, &a, &error) < 0 && error == ENOENT);

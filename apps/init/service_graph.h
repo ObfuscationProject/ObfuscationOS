@@ -355,7 +355,8 @@ static inline struct sg_action sg_next(struct service_graph* graph, uint64_t now
         {
             unsigned i = graph->order[position];
             struct sg_service* service = &graph->services[i];
-            if (service->phase == SG_WAIT && now >= service->next_ms && sg_dependencies_ready(graph, i))
+            if (service->phase == SG_WAIT && now >= service->next_ms && sg_dependencies_ready(graph, i)
+                && !sg_active_dependent(graph, i))
             {
                 if (service->generation == UINT64_MAX || service->launches == ~0u || !sg_time_budget(now, SG_READY_MS))
                 {

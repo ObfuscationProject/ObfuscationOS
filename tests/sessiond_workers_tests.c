@@ -6,6 +6,40 @@
 #undef main
 
 static char replies[1024];
+static const char* seat_reply;
+
+ssize_t __wrap_st_receive(int fd, void* bytes, size_t size)
+{
+    assert(fd == 103);
+    if (!seat_reply)
+    {
+        errno = EAGAIN;
+        return -1;
+    }
+    size_t length = strlen(seat_reply);
+    assert(length <= size);
+    memcpy(bytes, seat_reply, length);
+    return (ssize_t)length;
+}
+
+static void switch_seat(void)
+{
+    struct ss_session* s = ss_create(&table, 0, 0, 451, 451, "console");
+    assert(s);
+    clients[0] = (struct client){.fd = 101, .state = WAIT_SEAT};
+    activation.fd = 103;
+    activation.id = s->id;
+    activation.deadline = now + 100;
+    activation_step();
+    assert(!table.active && clients[0].fd == 101);
+    seat_reply = "OKSEAT1 ";
+    activation_step();
+    assert(!table.active && clients[0].fd == 101);
+    seat_reply = "OK\n";
+    activation_step();
+    assert(table.active == s->id && clients[0].fd == -1);
+    ss_remove(&table, s);
+}
 
 ssize_t __wrap_st_send(int fd, const void* bytes, size_t size)
 {
@@ -94,6 +128,7 @@ int main(void)
     {
         clients[i].fd = -1;
     }
+    switch_seat();
     ask(SS_STATE);
     assert(clients[0].state == WAIT_QUERY);
     verdict(&query);

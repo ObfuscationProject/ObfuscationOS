@@ -17,7 +17,7 @@ class SessionLoopTests(unittest.TestCase):
             subprocess.run(['cc', '-std=c11', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
                             '-fdata-sections', '-Wl,--gc-sections', '-idirafter', 'lib/okcrt/include',
                             '-I', sdk / 'include', 'tests/sessiond_workers_tests.c', 'tests/tools/sessiond_host.c',
-                            '-D_GNU_SOURCE=', '-Wl,--wrap=st_send', 'apps/sessiond/accounts.c',
+                            '-D_GNU_SOURCE=', '-Wl,--wrap=st_send,--wrap=st_receive', 'apps/sessiond/accounts.c',
                             'apps/login/system_users.c', 'apps/session/session.c', 'apps/session/compositor_protocol.c',
                             'apps/seat/seat_transport.c', 'apps/seat/seat_protocol.c', '-o', binary], cwd=ROOT, check=True)
             subprocess.run([binary], cwd=directory, env=dict(os.environ, SESSIOND_HOST=directory),

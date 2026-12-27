@@ -71,7 +71,8 @@
 enum
 {
     REQUEST_MS = 5000, /* a client's whole request line */
-    SEAT_MS = 1000,    /* seatd's answers for ACTIVATE */
+    SEAT_MS = 1000,    /* seatd status lookup */
+    SWITCH_MS = 8000,  /* includes retirement of the previous holder */
     TICK_MS = 100,
     CLIENTS = 12,
     CLIENTS_PER_USER = 5,
@@ -91,6 +92,7 @@ enum waiting
     READING,
     WAIT_WORKER,
     WAIT_QUERY,
+    WAIT_SEAT,
     WAIT_START,
     WAIT_LOCK,
     WAIT_UNLOCK,
@@ -1217,21 +1219,67 @@ static int activate(const struct ss_session* s, uint64_t* client, const char** c
         }
         return -1;
     }
-    used = 0;
-    int length = st_read_line(fd, buffer, &used, line, deadline);
-    close(fd);
-    struct sp_message reply;
-    if (length <= 0 || sp_parse(line, (size_t)length, &reply) < 0)
+    return fd;
+}
+
+/* SWITCH can span the previous holder's DISABLE and exit deadlines. */
+static struct
+{
+    int fd;
+    uint32_t id;
+    uint64_t client, deadline;
+    char buffer[SP_LINE];
+    size_t used;
+} activation = {.fd = -1};
+
+static void activation_step(void)
+{
+    if (activation.fd < 0)
     {
-        *code = "seatd-unavailable";
-        return -1;
+        return;
     }
-    if (reply.kind == SP_OK)
+    struct ss_session* s = ss_find(&table, activation.id);
+    const char* code = "seatd-unavailable";
+    if (!s || power.operation)
     {
-        return 0;
+        code = s ? "shutdown" : "no-session";
     }
-    *code = reply.kind == SP_ERROR && !strcmp(reply.code, "already-active") ? 0 : "seat-switch-refused";
-    return *code ? -1 : 0;
+    else if (now < activation.deadline)
+    {
+        ssize_t count =
+            st_receive(activation.fd, activation.buffer + activation.used, sizeof(activation.buffer) - activation.used);
+        if (count < 0 && (errno == EINTR || errno == EAGAIN))
+        {
+            return;
+        }
+        if (count > 0)
+        {
+            activation.used += (size_t)count;
+            if (!sp_line(activation.buffer, activation.used))
+            {
+                return;
+            }
+            struct sp_message reply;
+            if (!sp_parse(activation.buffer, activation.used, &reply) && reply.kind == SP_OK)
+            {
+                table.active = s->id;
+                code = 0;
+            }
+            else
+            {
+                code = "seat-switch-refused";
+            }
+        }
+    }
+    close(activation.fd);
+    activation.fd = -1;
+    struct text_line t;
+    event_begin(&t, "activate");
+    text_kv(&t, "id", activation.id);
+    text_kv(&t, "seat_client", activation.client);
+    text_ks(&t, "result", code ? code : "ok");
+    emit(&t);
+    answer_waiting(WAIT_SEAT, code ? SS_ERROR : SS_OK, 0, code);
 }
 
 static void request_create(struct client* c, const struct ok_ucred* peer, const char* tty)
@@ -1457,19 +1505,23 @@ static void request(struct client* c, struct ss_message* m, const struct ok_ucre
             return;
         case SS_ACTIVATE:
         {
-            uint64_t client = 0;
-            const char* code = 0;
-            int result = activate(s, &client, &code);
-            if (!result)
+            if (activation.fd >= 0)
             {
-                table.active = s->id;
+                refuse(c, "busy");
+                return;
             }
-            event_begin(&t, "activate");
-            text_kv(&t, "id", s->id);
-            text_kv(&t, "seat_client", client);
-            text_ks(&t, "result", result ? code : "ok");
-            emit(&t);
-            answer(c, result ? SS_ERROR : SS_OK, 0, result ? code : 0);
+            const char* code = 0;
+            activation.fd = activate(s, &activation.client, &code);
+            if (activation.fd < 0)
+            {
+                refuse(c, code);
+                return;
+            }
+            table.active = 0;
+            activation.used = 0;
+            activation.id = s->id;
+            activation.deadline = now + SWITCH_MS;
+            c->state = WAIT_SEAT;
             return;
         }
         case SS_TERMINATE:
@@ -1895,6 +1947,7 @@ int main(int argc, char** argv, char** environment)
         }
         reap_children();
         console_sessions();
+        activation_step();
         compositor_step();
         graphical_step();
         greeter_step();
