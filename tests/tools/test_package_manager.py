@@ -1125,15 +1125,23 @@ class HostedPackages(unittest.TestCase):
                 copy = (self.root / "var/pkg/cache/1/greet-1.0.okpkg").stat().st_ino
         self.run_pkg("install", "greet=1.0")
         self.assertEqual(self.greet(), "1.0")
+        from package_cuts import image, restore
         cache = self.root / "var/pkg/cache"
         self.assertEqual((cache / "2/greet-1.0.okpkg").stat().st_ino, copy)  # No room for two copies needed.
         self.assertFalse((cache / "1").exists())
         archive = cache / "2/greet-1.0.okpkg"
-        archive.write_bytes(b"x" * archive.stat().st_size)
-        for path in self.repo3.iterdir():
-            (peer / path.name).write_bytes(response(path.read_bytes()))
-        self.run_pkg("update", HTTP_PEER=str(peer))
-        self.assertFalse((cache / "3" / archive.name).exists())
+        # Stat can fail on fragmented files. A damaged download is only a lost copy.
+        for damage in (None, "data", "directory"):
+            before = image(self.root)
+            if damage:
+                data = archive.read_bytes()
+                archive.unlink()
+                archive.mkdir() if damage == "directory" else archive.write_bytes(b"x" * len(data))
+            for path in self.repo3.iterdir():
+                (peer / path.name).write_bytes(response(path.read_bytes()))
+            self.run_pkg("update", HTTP_PEER=str(peer), PKG_NO_BLOCKS=archive.name)
+            self.assertEqual((cache / "3" / archive.name).exists(), not damage)
+            restore(self.root, before)
 
     def test_equal_serial_changes_mirror_and_signer(self):
         peer = self.work / "peer"

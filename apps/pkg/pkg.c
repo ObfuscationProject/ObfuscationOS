@@ -928,6 +928,23 @@ static int compare_accepted(uint32_t serial)
     return memcmp(digest, index_hash, sizeof(digest)) ? error("different index at accepted serial") : 0;
 }
 
+static uint8_t* read_archive(const char* path, const struct okpkg_index_row* row)
+{
+    size_t size;
+    uint8_t* data = read_file(path, (size_t)row->size, &size);
+    if (data)
+    {
+        uint8_t digest[32];
+        sha256(data, size, digest);
+        if (size == row->size && !memcmp(digest, row->sha256, 32))
+        {
+            return data;
+        }
+        free(data);
+    }
+    return NULL;
+}
+
 /* Share verified archives while the old serial still selects a complete cache. */
 static int carry_archives(uint32_t seen, char* destination)
 {
@@ -939,31 +956,12 @@ static int carry_archives(uint32_t seen, char* destination)
         {
             return -1;
         }
-        struct stat st;
-        if (lstat(source, &st))
-        {
-            if (errno == ENOENT)
-            {
-                continue;
-            }
-            return error("stat %s: %s", source, strerror(errno));
-        }
-        if (!S_ISREG(st.st_mode) || (uint64_t)st.st_size != row->size)
-        {
-            continue;
-        }
-        size_t size;
-        uint8_t* data = read_file(source, (size_t)row->size, &size);
-        if (!data)
-        {
-            return error("read %s: %s", source, strerror(errno));
-        }
-        uint8_t digest[32];
-        sha256(data, size, digest);
+        /* What cannot be read is downloaded again when it is needed. */
+        uint8_t* data = read_archive(source, row);
+        const int intact = data != NULL;
         free(data);
         /* A second name needs no room for a second copy. */
-        if (size == row->size && !memcmp(row->sha256, digest, sizeof(digest))
-            && (directories(destination, CREATE) || link(source, target)))
+        if (intact && (directories(destination, CREATE) || link(source, target)))
         {
             return error("cannot retain %s: %s", row->file, strerror(errno));
         }
@@ -1136,23 +1134,6 @@ static const struct okpkg_index_row* find_row(const char* name, const char* vers
         }
     }
     return best;
-}
-
-static uint8_t* read_archive(const char* path, const struct okpkg_index_row* row)
-{
-    size_t size;
-    uint8_t* data = read_file(path, (size_t)row->size, &size);
-    if (data)
-    {
-        uint8_t digest[32];
-        sha256(data, size, digest);
-        if (size == row->size && !memcmp(digest, row->sha256, 32))
-        {
-            return data;
-        }
-        free(data);
-    }
-    return NULL;
 }
 
 /* The single-byte staging component is no longer than any version. */
