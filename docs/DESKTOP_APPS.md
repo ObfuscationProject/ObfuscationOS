@@ -22,7 +22,7 @@ toolkit.
    |  Wayland over AF_UNIX ($XDG_RUNTIME_DIR/wayland-0), wl_shm buffers
    +-- /bin/wlterm ---- PTY master /dev/ptmx
    |                      `-- /bin/sh (BusyBox ash, musl) on /dev/pts/N, session leader
-   +-- /bin/wledit PATH  (durable save: temporary, fsync, rename, directory fsync)
+   +-- /bin/wledit PATH  (durable save: temporary, fsync, publish, directory fsync)
 ```
 
 Every program is a static Linux-personality musl executable; the compositor

@@ -192,6 +192,13 @@ static void test_settings(const char* scratch)
         && !strcmp(text, "# mine\nfuture = 1\nwallpaper=plain\nnames = plain\n")
     );
     free(text);
+    char link_path[544];
+    snprintf(link_path, sizeof(link_path), "%s.link", path);
+    CHECK(!symlink("settings.conf", link_path));
+    setenv("OKGUI_SETTINGS", link_path, 1);
+    CHECK(!gui_settings_get("wallpaper", value, sizeof(value)));
+    CHECK(gui_settings_set(&key, &paper, 1) != 0);
+    CHECK(!unlink(link_path));
     unsetenv("OKGUI_SETTINGS");
 }
 

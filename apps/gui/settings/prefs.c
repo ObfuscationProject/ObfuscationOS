@@ -18,7 +18,11 @@ static void save(prefs_app* app)
 {
     int error = app->io.save(app->io.context, app->plain, app->locale_mode, app->wallpaper_choice);
     char line[160];
-    if (error)
+    if (error == ESTALE || error == EEXIST)
+    {
+        snprintf(line, sizeof(line), "%s", text(app, "Save conflict: settings changed", "保存冲突：设置已更改"));
+    }
+    else if (error)
     {
         snprintf(
             line,

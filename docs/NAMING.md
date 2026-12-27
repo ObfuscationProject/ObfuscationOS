@@ -92,8 +92,12 @@ The Settings window (`wlsettings`) offers 整活名 / 正常名 with 正常名
 selected by default; its own title follows the choice at once ("Settings",
 or "Upsettings" with fun names). `desktop-settings names plain|fun`,
 `desktop-settings locale zh|en|auto` and `desktop-settings show` do the same
-from the command line. Either replaces the file durably (temporary file,
-fsync, rename, directory fsync), so the choice survives a power cut. Other
+from the command line. Settings refuses final symbolic links. The writer
+syncs a temporary file, publishes with a hard link for a new name or a
+checked rename for an existing file, then syncs the directory. The window
+reports a conflict if the destination changed during the write. A check
+followed by a rename cannot exclude interference by foreign programs.
+Other
 applications read the settings when they start: a running window keeps its
 title until it is restarted. `desktop-settings name ID` prints a name as the
 current settings resolve it, with its kind.

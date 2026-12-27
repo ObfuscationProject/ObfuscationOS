@@ -194,7 +194,7 @@ static int read_settings(const char* path, gui_name_style* style, gui_locale* lo
 {
     char* data = NULL;
     size_t length = 0;
-    int error = gui_read_file(path, 4096, &data, &length);
+    int error = gui_read_regular(path, 4096, &data, &length);
     if (error)
     {
         return error;
@@ -388,7 +388,7 @@ int gui_settings_get(const char* key, char* value, size_t capacity)
     {
         char* data = NULL;
         size_t length = 0;
-        if (gui_read_file(paths[index], 4096, &data, &length))
+        if (gui_read_regular(paths[index], 4096, &data, &length))
         {
             continue;
         }
@@ -448,7 +448,7 @@ int gui_settings_set(const char* const* keys, const char* const* values, int cou
     const char* path = gui_settings_path();
     char *old = NULL, text[4096];
     size_t length = 0, used = 0;
-    int error = gui_read_file(path, sizeof(text) - 512, &old, &length);
+    int error = gui_read_regular(path, sizeof(text) - 512, &old, &length);
     if (error && error != ENOENT)
     {
         return error;

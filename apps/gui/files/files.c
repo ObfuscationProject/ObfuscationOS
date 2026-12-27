@@ -260,7 +260,15 @@ static void changed(void* context, int start_error)
             refused = gui_text("Create folder failed (errno %d)", "新建文件夹失败（错误 %d）");
             break;
     }
-    if (error)
+    if (error == EEXIST)
+    {
+        snprintf(message, sizeof(message), "%s", gui_text("Destination already exists", "目标已存在"));
+    }
+    else if (error == EOPNOTSUPP && r->operation == FILES_RENAME)
+    {
+        snprintf(message, sizeof(message), "%s", gui_text("Cannot rename this item safely", "无法安全重命名此项"));
+    }
+    else if (error)
     {
         snprintf(message, sizeof(message), refused, error);
     }

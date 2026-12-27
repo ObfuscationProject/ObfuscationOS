@@ -1075,6 +1075,9 @@ static void test_save_status(gui_fontset* fonts)
     fs.fail_sync = 0;
     editor_save(&ed);
     CHECK(!ed.dirty && strstr(ed.status->text, "Saved"));
+    fs.fail_save = ESTALE;
+    editor_save(&ed);
+    CHECK(ed.dirty && ed.write_error == ESTALE && strstr(ed.status->text, "conflict"));
     editor_free(&ed);
 }
 
@@ -1553,7 +1556,7 @@ static void test_files(gui_fontset* fonts)
     CHECK(!strcmp(app.message, "The new name is the same"));
     gui_set_text(app.name_entry, "b.txt");
     press_mod(&app, 63, 0);
-    CHECK(!strcmp(app.message, "Copy failed (errno 17)"));
+    CHECK(!strcmp(app.message, "Destination already exists"));
     /* Rename the selection; a name the fake refuses as too long. */
     gui_set_text(app.name_entry, "renamed.txt");
     press_mod(&app, 60, 0); /* F2 */
@@ -2612,7 +2615,7 @@ static void test_theme(gui_fontset* ui, const char* font_dir)
     gui_ui_free(&toggles);
 }
 
-static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper;
+static int prefs_saves, prefs_plain, prefs_locale, prefs_wallpaper, prefs_error;
 
 static int fake_prefs_save(void* context, int plain, int locale_mode, int wallpaper)
 {
@@ -2621,7 +2624,7 @@ static int fake_prefs_save(void* context, int plain, int locale_mode, int wallpa
     prefs_plain = plain;
     prefs_locale = locale_mode;
     prefs_wallpaper = wallpaper;
-    return 0;
+    return prefs_error;
 }
 
 static void test_prefs(gui_fontset* fonts)
@@ -2657,6 +2660,10 @@ static void test_prefs(gui_fontset* fonts)
         prefs_saves == 4 && prefs_wallpaper == GUI_WALLPAPER_PAPER && prefs_plain == 1
         && prefs_locale == PREFS_LOCALE_ZH
     );
+    prefs_error = ESTALE;
+    prefs_key(&app, &left);
+    CHECK(strstr(app.status->text, "conflict"));
+    prefs_error = 0;
     static uint32_t pixels[440 * 420];
     gui_canvas canvas;
     gui_canvas_init(&canvas, pixels, 440, 420, 440);
