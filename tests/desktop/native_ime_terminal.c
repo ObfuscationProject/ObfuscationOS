@@ -98,6 +98,12 @@ int main(void)
     echo = 0;
     text_edit(&term, &commit);
     assert(!term.preedit.length && !term.queue && !text_state(&term, &state));
+    echo = 1;
+    assert(text_state(&term, &state));
+    text_edit(&term, &spelling);
+    term.queue_length = QUEUE_LIMIT;
+    text_edit(&term, &commit);
+    assert(reports == 1 && term.preedit.length == 2 && term.queue_length == QUEUE_LIMIT);
     group = -1;
     echo = 1;
     assert(!text_state(&term, &state));

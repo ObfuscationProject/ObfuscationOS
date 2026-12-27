@@ -436,20 +436,28 @@ static void text_edit(void* user, const gui_text_edit* edit)
         reset_field(terminal);
         return;
     }
-    gui_preedit before = terminal->preedit;
-    memset(&terminal->preedit, 0, sizeof(terminal->preedit)); /* compared as bytes */
-    gui_preedit_set(&terminal->preedit, edit);
     if (edit->commit_length)
     {
         size_t sent;
         char* bytes = term_paste_bytes(edit->commit, edit->commit_length, 0, &sent);
-        scroll_view(terminal, 0);
-        if (bytes && send_bytes(terminal, bytes, sent) == 0)
+        if (recipient(terminal) != terminal->recipient)
         {
-            gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
+            free(bytes);
+            reset_field(terminal);
+            return;
         }
+        if (!bytes || send_bytes(terminal, bytes, sent))
+        {
+            gui_message("OK_TERM commit error=%d\n", bytes ? EAGAIN : ENOMEM);
+            free(bytes);
+            return;
+        }
+        gui_report("OK_TERM commit bytes=%lu\n", (unsigned long)sent);
         free(bytes);
     }
+    gui_preedit before = terminal->preedit;
+    memset(&terminal->preedit, 0, sizeof(terminal->preedit));
+    gui_preedit_set(&terminal->preedit, edit);
     if (memcmp(&before, &terminal->preedit, sizeof(before)))
     {
         refresh(terminal);
