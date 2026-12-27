@@ -120,13 +120,26 @@ public:
                 period.pcm[n] = pcm[n];
             }
             period.result = {};
-            slots_[i] = {token, now.value()};
-            epoch_ = token.epoch;
             auto& q = queue_[tx];
             const u16 head = i * 3;
             q.describe(head, period.stream, vio::descriptor_next);
             q.describe(head + 1, period.pcm, vio::descriptor_next);
             q.describe(head + 2, period.result, vio::descriptor_write);
+            const u16 pending = q.pending();
+            if (state_ == State::running)
+            {
+                const u16 ready = q.ready();
+                if (ready > pending)
+                {
+                    return retire();
+                }
+                if (ready == pending)
+                {
+                    return Status::broken_pipe();
+                }
+            }
+            slots_[i] = {token, now.value()};
+            epoch_ = token.epoch;
             q.publish(head);
             if (!bus_.notify(tx))
             {
@@ -134,9 +147,14 @@ public:
             }
             position_.submitted += audio::period_frames;
             --position_.available;
-            if (state_ == State::running && q.pending() == 1)
+            // Once published we cannot retract the period or prove continuity.
+            if (state_ == State::running && q.ready() >= pending)
             {
-                arm(now.value());
+                underrun_ = true;
+                if (bound_)
+                {
+                    post();
+                }
             }
             return {};
         }

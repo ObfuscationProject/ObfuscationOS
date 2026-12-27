@@ -198,16 +198,20 @@ Five periods suffice for START. Latency describes buffering downstream.
 Only the kernel playback service consumes used entries. The line handler
 acknowledges and posts an audio event, and the service checks one batch,
 reposts event buffers and reports completions by token. An explicit XRUN
-and a running queue that went empty have distinct kernel counters. Without
-a bound line or with virtio_polling enabled, the kernel polls on each pass.
+and a running queue that went empty have distinct kernel counters. A late
+refill sees EPIPE before publication. If the last period may have finished
+during publication, the driver latches an underrun even without hardware
+XRUN support. Without a bound line or with virtio_polling enabled, the
+kernel polls on each pass.
 The five-second control deadline is independent of user dispatch. A one-shot
 timer posts if a running TX head stops making progress on a bound device.
 Like other module timers, it runs at the next servicing opportunity.
 
 STOP fences a running stream. The final position includes consumption
 through its reply. RELEASE must return every remaining period before a
-new prepare. Those buffers count as discarded. An uncertain response retires the device and
-the kernel requests reset. Probe and publication failures also reset.
+new prepare. Those buffers count as discarded. An uncertain response
+retires the device and the kernel requests reset. Probe and publication
+failures also reset.
 Unbinding synchronizes the line before reset. If reset cannot be confirmed,
 the module retains the DMA charge and storage.
 

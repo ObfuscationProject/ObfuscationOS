@@ -51,7 +51,7 @@ struct Model
     unsigned resets{}, reset_delay{}, setups{}, events_posted{}, posts{}, acks{};
     u16 submitted{}, controls{};
     u32 delay{}, command{}, fail_at{};
-    bool stuck{}, charged{}, bound{}, driven{}, published{}, pending{}, arm_race{}, stop_race{};
+    bool stuck{}, charged{}, bound{}, driven{}, published{}, pending{}, arm_race{}, stop_race{}, refill_race{};
     bool outstanding[6]{};
     std::vector<u32> commands;
     irq::IrqHandler handler{};
@@ -253,6 +253,10 @@ struct Bus
             check(2, head + 1, period.pcm, 3840, 1);
             check(2, head + 2, &period.result, 8, 2);
             assert(little(period.stream) == 2 && period.result.status == 0 && !model.outstanding[head / 3]);
+            if (model.refill_race)
+            {
+                model.finish(4);
+            }
             model.outstanding[head / 3] = true;
             return model.fault != Fault::notify;
         }
@@ -662,6 +666,64 @@ void stop_fence()
     assert(service.shutdown() && !model.charged);
 }
 
+void refill_fence()
+{
+    for (bool racing : {false, true})
+    {
+        model.clear();
+        model.features = 0;
+        Device device;
+        assert(device.load({}) && device.configure(audio::playback_format));
+        prefill(device);
+        assert(device.start());
+        for (unsigned i = 0; i < 4; ++i)
+        {
+            model.finish(i);
+        }
+        assert(device.reap(batch).value() == 4);
+        const auto posts = model.posts;
+        if (racing)
+        {
+            model.refill_race = true;
+            assert(device.submit({17, 6}, pcm));
+            assert(model.posts == posts + unsigned(model.bound));
+            assert(device.reap(batch).value() == 2);
+            assert(batch[0].outcome == audio::Outcome::underrun && batch[0].token.epoch == 17 && !batch[0].frames);
+            assert(batch[1].outcome == audio::Outcome::consumed && batch[1].token.serial == 5);
+        }
+        else
+        {
+            model.finish(4);
+            assert(device.submit({17, 6}, pcm).code() == ok::StatusCode::broken_pipe);
+            assert(model.submitted == 5 && device.position().submitted == 5 * 960);
+        }
+        assert(device.stop(true) && device.position().completed == 5 * 960 && device.reset());
+    }
+
+    model.clear();
+    Device device;
+    audio::Service service;
+    assert(device.load({}) && service.attach(device, "virtio-snd0"));
+    assert(service.change_session(1, true));
+    const auto owner = service.offer(&device, 7, 1).value();
+    assert(service.acquire(owner, 1) && service.configure(owner, audio::playback_format));
+    assert(service.prepare(owner));
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        assert(service.write(owner, service.epoch(), pcm));
+    }
+    assert(service.start(owner));
+    for (unsigned i = 0; i < 6; ++i)
+    {
+        model.finish(i);
+    }
+    model.event(1, 0x1101, 2);
+    assert(service.service() && service.state() == audio::State::xrun);
+    assert(service.progress().completed == 6 * 960 && !service.progress().discarded);
+    assert(service.progress().underruns == 1 && !service.progress().missed_refills);
+    assert(service.shutdown());
+}
+
 void invalid_completions()
 {
     for (unsigned i = 0; i < 13; ++i)
@@ -773,6 +835,7 @@ int main()
     playback(true);
     service();
     stop_fence();
+    refill_fence();
     invalid_completions();
     teardown();
 }
