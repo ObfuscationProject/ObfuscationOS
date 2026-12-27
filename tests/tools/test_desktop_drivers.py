@@ -14,8 +14,12 @@ class DesktopDrivers(unittest.TestCase):
         sdk = Path(os.environ['OK_TEST_KERNEL_SDK'])
         with tempfile.TemporaryDirectory() as directory:
             binary = Path(directory) / name
+            if name == 'distribution_shutdown':
+                kernel = Path(directory) / 'ok/core/kernel.hpp'
+                kernel.parent.mkdir(parents=True)
+                kernel.write_text('// Kernel service model in the test translation unit.\n')
             subprocess.run(['c++', '-std=c++23', '-O1', '-Wall', '-Wextra', '-Werror', '-ffunction-sections',
-                            '-fdata-sections', '-Wl,--gc-sections', '-I', sdk / 'include', '-I', ROOT,
+                            '-fdata-sections', '-Wl,--gc-sections', '-I', directory, '-I', sdk / 'include', '-I', ROOT,
                             ROOT / 'tests/drivers' / (name + '_tests.cpp'), '-o', binary], check=True)
             subprocess.run([binary], check=True, timeout=10)
 
@@ -27,6 +31,12 @@ class DesktopDrivers(unittest.TestCase):
 
     def test_poll(self):
         self.run_driver("virtio_poll")
+
+    def test_distribution_shutdown(self):
+        self.run_driver("distribution_shutdown")
+
+    def test_driver_inventory(self):
+        self.run_driver("driver_inventory")
 
     def test_rng_shutdown(self):
         self.run_driver("virtio_rng_shutdown")

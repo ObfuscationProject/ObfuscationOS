@@ -410,16 +410,19 @@ Ordinary QUIESCE retains its existing service-only behavior and open control
 endpoint. The kernel owns the final platform action and interrupt-disabled
 terminal fallback if a qualified reset fails.
 
-The storage callback admits HALT and REBOOT for the original owned journalled
-root and runtime attachments, using the same action gate for preflight and
-seal. Original provider, registry/session, device/buffer identity, geometry,
-idle FLUSH-capable transport and exact one-shot barrier checks remain required.
-It detaches `/run`, detaches `/`, freezes that original provider clean, then
-stops its original transport. Poweroff, archive/nonjournalled roots and
-unqualified owners remain unsupported. Storage admission alone does not grant
-platform reboot support: kernel PREPARE must admit every owner and backend
-before the service graph changes. The optional x86_64 PC 8042 reboot backend
-requires an explicit qualified profile; all other profiles retain refusal.
+HALT, REBOOT and POWEROFF require a selected terminal backend and every
+owner's admission. PREPARE checks capabilities on PID 1's current CPU.
+Refusal leaves services running. A queued COMMIT confirms the ticket only.
+CPU 0 must drain work, check producers and storage, retire interrupts and
+stop producers before sealing. An outstanding NIC transmission can delay
+that final check. Exhausting the drain budget prevents seal.
+
+Storage qualifies the original durable root or recovery `/target`, the
+owned journalled root, or the published raw recovery disk. Seal detaches
+`/run`, freezes the durable writer in place or detaches and freezes the
+journalled provider, and resets the original disk. Raw recovery requires
+a checked flush of dirty data before IRQ closure and refuses new dirt at
+seal. An archive root alone cannot qualify.
 
 The public power wrapper uses the existing UAPI and a matching exported SDK.
 Hosted controls in `test_native_halt.py` exercise both actions through the
@@ -570,11 +573,9 @@ The `ok_sync_persistent` wrapper uses UAPI0.9 with
 Its six syscall words are explicit. Strict consumer and rehashed-contract
 rejection tests passed in the prior ABI68 qualification, including twenty
 architecture/mode SDK producers, their independent readers and twenty OS
-consumers. The current shutdown development cohort requires ABI69 and rebuilt
-extensions; those historical ABI68 results do not qualify its changed object
-layouts. Installation has a separate exact evidence gate and reversible
-predecessor retention. Consult the installed SDK manifest for the active cohort.
-UAPI remains 0.9.0 and no native power syscall is assigned by the ABI69 bump.
+consumers. Rebuild the extension and all modules against the matching exported
+SDK for each profile and mode. Earlier ABI results do not qualify changed
+object layouts. These callback changes add no power syscall.
 
 After service quiescence, synchronized shutdown still needs a kernel workload
 admission barrier, complete resource retirement, ordered runtime/root mount
