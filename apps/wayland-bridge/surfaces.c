@@ -283,7 +283,8 @@ void bridge_commit(struct comp_surface* surface)
     }
     if (role->window)
     {
-        role->window->picture.native.serial = role->acknowledged;
+        struct gui_native* native = &role->window->picture.native;
+        gui_native_configure(native, native->width, native->height, role->acknowledged);
     }
 }
 

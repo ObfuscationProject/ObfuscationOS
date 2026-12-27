@@ -52,6 +52,10 @@ void picture_place(struct picture* picture, gui_rect box)
 
 void picture_damage(struct picture* picture, gui_rect area)
 {
+    if (picture->native.failures >= GUI_PRESSURE_LIMIT)
+    {
+        picture->native.failures = 0;
+    }
     area.x -= picture->x;
     area.y -= picture->y;
     gui_native_damage(&picture->native, area);

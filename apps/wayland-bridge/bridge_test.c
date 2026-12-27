@@ -1327,7 +1327,13 @@ static void admission(void)
     struct picture* picture = &idle->xdg->native.window->picture;
     event(OK_WINDOW_EVENT_FRAME, picture->native.window, 0, 0, 0, 0, 0);
     unsigned old = picture->native.busy[0];
+    picture->native.failures = GUI_PRESSURE_LIMIT;
     picture_damage(picture, (gui_rect){0, 0, 1, 1});
+    assert(gui_native_slot(&picture->native) >= 0);
+    picture->native.failures = GUI_PRESSURE_LIMIT;
+    picture->native.serial = idle->xdg->native.acknowledged + 1;
+    bridge_commit(idle);
+    assert(gui_native_slot(&picture->native) >= 0);
     bridge_dispatch(&bridge, 0);
     event(OK_WINDOW_EVENT_BUFFER_RELEASED, picture->native.window, 0, old, 0, 0, 0);
     assert(bridge.max_pixels == 1022 * 1024);

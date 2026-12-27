@@ -125,8 +125,10 @@ before retrying. Size changes and late releases retire obsolete slots
 immediately, including on minimized windows. Busy pictures stay mapped.
 Native picture admission checks GET_BUDGET for a pair at first use
 and one more picture on replacement. After six allocation failures it
-dismisses a popup, reoffers the displayed size or fails an unstarted client. It includes page tables and space to replace
-the largest picture. A popup that cannot fit is dismissed. An oversized first toplevel is a resource failure.
+dismisses a popup, reoffers the displayed size or fails an unstarted client.
+Fresh damage, a new acknowledged configure or a buffer release lets a
+paused toplevel try again at the same size. The budget includes page tables
+and space to replace the largest picture.
 For an existing toplevel the bridge checks both snapshot overlap and
 native picture space before offering a size and again on attachment.
 A refused resize releases the incoming buffer, keeps the committed image
