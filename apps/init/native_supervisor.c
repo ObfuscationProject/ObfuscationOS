@@ -1,17 +1,24 @@
 #include "native_supervisor.h"
 
+#include "../lib/poll_deadline.h"
 #include "native_control.h"
 #include "native_manifest_load.h"
 #include "native_supervisor_protocol.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #include <stdlib.h>
+
+#ifndef NS_HOSTED
+#include <ok/dirent.h>
+#include "../lib/child_events.h"
+#endif
 
 struct ns_channel
 {
@@ -40,28 +47,16 @@ struct ns_runtime
     struct native_control control;
 #endif
     uint64_t now;
-    int clock_seen;
     int terminal_error;
+    int child_fd, proc_fd;
+    int reap_pending;
     uint64_t strays_ms; /* when the next signal to the strays is due */
     int strays_signal;  /* 0: none was sent */
 };
 
 static int ns_now(struct ns_runtime* runtime)
 {
-    struct timespec clock;
-    uint64_t value;
-    if (clock_gettime(CLOCK_MONOTONIC, &clock) < 0)
-    {
-        return -1;
-    }
-    if (ns_clock_value(clock.tv_sec, clock.tv_nsec, &value) || (runtime->clock_seen && value < runtime->now))
-    {
-        errno = EOVERFLOW;
-        return -1;
-    }
-    runtime->now = value;
-    runtime->clock_seen = 1;
-    return 0;
+    return ns_refresh(&runtime->now);
 }
 
 static int ns_quiesce_budget(struct ns_runtime* runtime)
@@ -91,7 +86,14 @@ static int ns_append(char* buffer, size_t capacity, size_t* size, const char* te
     return 0;
 }
 
-static int ns_event(struct ns_runtime* runtime, struct sg_token token, const char* event, int error, int status)
+static int ns_event_at(
+    struct ns_runtime* runtime,
+    struct sg_token token,
+    const char* event,
+    int error,
+    int status,
+    uint64_t observed
+)
 {
     char record[384], number[21];
     size_t size = 0;
@@ -126,7 +128,7 @@ static int ns_event(struct ns_runtime* runtime, struct sg_token token, const cha
     NS_TEXT(" generation=");
     NS_NUMBER(token.generation);
     NS_TEXT(" time_ms=");
-    NS_NUMBER(runtime->now);
+    NS_NUMBER(observed);
     NS_TEXT(" next_ms=");
     NS_NUMBER(index < graph->count ? graph->services[index].next_ms : 0);
     NS_TEXT(" errno=");
@@ -162,6 +164,11 @@ static int ns_event(struct ns_runtime* runtime, struct sg_token token, const cha
     return -1;
 }
 
+static int ns_event(struct ns_runtime* runtime, struct sg_token token, const char* event, int error, int status)
+{
+    return ns_event_at(runtime, token, event, error, status, runtime->now);
+}
+
 static int ns_close(int* owner)
 {
     if (*owner < 0)
@@ -191,7 +198,7 @@ static int ns_close_channel(struct ns_channel* channel)
 
 static int ns_init(struct ns_runtime* runtime, const struct service_manifest* manifest)
 {
-    *runtime = (struct ns_runtime){0};
+    *runtime = (struct ns_runtime){.child_fd = -1, .proc_fd = -1};
 #ifdef OK_NATIVE_INIT_CONTROL
     nc_reset(&runtime->control);
 #endif
@@ -204,12 +211,26 @@ static int ns_init(struct ns_runtime* runtime, const struct service_manifest* ma
         errno = EINVAL;
         return -1;
     }
+    runtime->graph.retry_kill = 1;
     for (unsigned i = 0; i < manifest->count; ++i)
     {
         runtime->identities[i].uid = (uid_t)manifest->records[i].uid;
         runtime->identities[i].gid = (gid_t)manifest->records[i].gid;
     }
-    return ns_now(runtime);
+    if (ns_now(runtime) < 0)
+    {
+        return -1;
+    }
+    runtime->child_fd = child_events_open();
+    if (runtime->child_fd < 0)
+    {
+        return -1;
+    }
+#ifdef OK_NATIVE_INIT_CONTROL
+    /* Descendants can fill the description table before shutdown. */
+    runtime->proc_fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+#endif
+    return 0;
 }
 
 static int ns_drain_exec(struct ns_runtime* runtime, struct ns_channel* channel)
@@ -376,7 +397,7 @@ static int ns_launch(struct ns_runtime* runtime, struct sg_action action)
     if (!pid)
     {
 #ifdef OK_NATIVE_INIT_CONTROL
-        if (nc_close(&runtime->control) < 0)
+        if (ns_close(&runtime->proc_fd) < 0 || nc_close(&runtime->control) < 0)
         {
             ns_child_error(error_pipe[1], errno);
         }
@@ -399,6 +420,20 @@ static int ns_launch(struct ns_runtime* runtime, struct sg_action action)
             ns_child_error(error_pipe[1], errno);
         }
 #endif
+        /* Notify services accept descriptors 3 through 31. */
+        if (ready_pipe[1] > 31)
+        {
+            int low = fcntl(ready_pipe[1], F_DUPFD, 3);
+            if (low < 0 || close(ready_pipe[1]) < 0)
+            {
+                ns_child_error(error_pipe[1], errno);
+            }
+            if (low > 31)
+            {
+                ns_child_error(error_pipe[1], EMFILE);
+            }
+            ready_pipe[1] = low;
+        }
         if (ready_pipe[1] >= 0 && fcntl(ready_pipe[1], F_SETFD, 0) < 0)
         {
             ns_child_error(error_pipe[1], errno);
@@ -451,11 +486,11 @@ static int ns_launch(struct ns_runtime* runtime, struct sg_action action)
     {
         gate_error = errno;
     }
-    if (ns_console_gate_close(&gate) < 0 && !gate_error)
+    if (ns_console_gate_close(&gate) < 0)
     {
-        gate_error = errno;
+        return -1;
     }
-    if (gate_error)
+    if (gate_error && gate_error != ESRCH && gate_error != EACCES && gate_error != EPERM && gate_error != EPIPE)
     {
         errno = gate_error;
         return -1;
@@ -467,12 +502,29 @@ static int ns_launch(struct ns_runtime* runtime, struct sg_action action)
     }
     runtime->graph.services[index].launched_ms = runtime->now;
     runtime->lifecycle.children = NC_CHILDREN_UNKNOWN;
-    return ns_event(runtime, sg_token(&runtime->graph, index), "launch", 0, 0);
+    struct sg_token token = sg_token(&runtime->graph, index);
+    if (ns_event(runtime, token, "launch", 0, 0) < 0)
+    {
+        return -1;
+    }
+#ifdef OK_NATIVE_CONSOLE_LEASE
+    if (gate_error)
+    {
+        /* The child can die before the claim or the epoch write. */
+        if (sg_fail(&runtime->graph, token, runtime->now))
+        {
+            errno = EIO;
+            return -1;
+        }
+        return ns_event(runtime, token, "console-gate-failed", gate_error, 0);
+    }
+#endif
+    return 0;
 }
 
-static int ns_publish_exec(struct ns_runtime* runtime, unsigned index)
+static int ns_publish_exec(struct ns_runtime* runtime, unsigned index, uint64_t observed)
 {
-    sg_settle(&runtime->graph, runtime->now);
+    sg_settle(&runtime->graph, observed);
     struct ns_channel* channel = &runtime->channels[index];
     struct sg_service* service = &runtime->graph.services[index];
     if (channel->exec_published || channel->exec.state == NS_PENDING || service->phase != SG_STARTING)
@@ -480,13 +532,14 @@ static int ns_publish_exec(struct ns_runtime* runtime, unsigned index)
         return 0;
     }
     int success = channel->exec.state == NS_EXEC_CLOSED;
-    if (sg_exec(&runtime->graph, sg_token(&runtime->graph, index), success, runtime->now))
+    struct sg_token token = sg_token(&runtime->graph, index);
+    if (sg_exec(&runtime->graph, token, success, observed))
     {
         errno = EIO;
         return -1;
     }
     channel->exec_published = 1;
-    return success ? 0 : ns_event(runtime, sg_token(&runtime->graph, index), "exec-failed", channel->exec.error, 0);
+    return success ? 0 : ns_event_at(runtime, token, "exec-failed", channel->exec.error, 0, observed);
 }
 
 static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
@@ -513,6 +566,16 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
     if (count < 0)
     {
         return -1;
+    }
+    /* A deadline crossed during the read wins over the byte. */
+    if (ns_quiesce_budget(runtime) < 0)
+    {
+        return -1;
+    }
+    sg_settle(&runtime->graph, runtime->now);
+    if (runtime->graph.services[index].phase == SG_RETIRING)
+    {
+        return 0;
     }
     if (count == 1 && message[0] == 'R' && !channel->notified)
     {
@@ -543,6 +606,13 @@ static int ns_drain_ready(struct ns_runtime* runtime, unsigned index)
 /* Reap before publishing live readiness; a dead simple service is never ready. */
 static int ns_collect(struct ns_runtime* runtime)
 {
+    enum
+    {
+        REAP_BATCH = 8
+    };
+
+    unsigned collected = 0, probe = 0;
+    runtime->reap_pending = 0;
     /* No observation from an earlier launch or reap can prove current emptiness. */
     runtime->lifecycle.children = NC_CHILDREN_UNKNOWN;
     for (unsigned i = 0; i < runtime->graph.count; ++i)
@@ -558,8 +628,23 @@ static int ns_collect(struct ns_runtime* runtime)
         {
             return -1;
         }
+        pid_t target = -1;
+        if (collected == REAP_BATCH)
+        {
+            /* Adopted exits must not hide a dead provider behind the batch. */
+            runtime->reap_pending = 1;
+            while (probe < runtime->graph.count && !runtime->graph.services[probe].pid)
+            {
+                ++probe;
+            }
+            if (probe == runtime->graph.count)
+            {
+                break;
+            }
+            target = runtime->graph.services[probe].pid;
+        }
         int status = 0;
-        pid_t pid = waitpid(-1, &status, WNOHANG);
+        pid_t pid = waitpid(target, &status, WNOHANG);
         if (pid < 0)
         {
             if (errno == EINTR)
@@ -581,7 +666,15 @@ static int ns_collect(struct ns_runtime* runtime)
             runtime->lifecycle.children = NC_CHILDREN_EMPTY;
             break;
         }
-        if (!pid)
+        if (target > 0)
+        {
+            ++probe;
+            if (!pid)
+            {
+                continue;
+            }
+        }
+        else if (!pid)
         {
             runtime->lifecycle.children = NC_CHILDREN_LIVE;
             break;
@@ -590,6 +683,12 @@ static int ns_collect(struct ns_runtime* runtime)
         {
             return -1;
         }
+        if (target < 0)
+        {
+            ++collected;
+        }
+        /* Draining the last exec bytes can cross a service deadline. */
+        const uint64_t observed = runtime->now;
         unsigned index = runtime->graph.count;
         for (unsigned i = 0; i < runtime->graph.count; ++i)
         {
@@ -601,12 +700,7 @@ static int ns_collect(struct ns_runtime* runtime)
         }
         if (index == runtime->graph.count)
         {
-            if (runtime->graph.other_exits == ~0u)
-            {
-                errno = EOVERFLOW;
-                return -1;
-            }
-            (void)sg_reaped(&runtime->graph, pid, 0, runtime->now);
+            (void)sg_reaped(&runtime->graph, pid, 0, observed);
             if (ns_event(runtime, (struct sg_token){index, 0, pid}, "other-child", 0, status) < 0)
             {
                 return -1;
@@ -624,13 +718,13 @@ static int ns_collect(struct ns_runtime* runtime)
             errno = EIO;
             return -1;
         }
-        if (ns_publish_exec(runtime, index) < 0)
+        if (ns_publish_exec(runtime, index, observed) < 0)
         {
             return -1;
         }
         int error = channel->exec.state == NS_EXEC_ERROR ? channel->exec.error : 0;
         int clean = WIFEXITED(status) && WEXITSTATUS(status) == 0;
-        if (sg_reaped(&runtime->graph, pid, clean, runtime->now) != (int)index)
+        if (sg_reaped(&runtime->graph, pid, clean, observed) != (int)index)
         {
             errno = EIO;
             return -1;
@@ -642,7 +736,7 @@ static int ns_collect(struct ns_runtime* runtime)
 #ifdef OK_NATIVE_CONSOLE_LEASE
         channel->console_epoch = 0; /* The kernel revokes before publishing death. */
 #endif
-        if (ns_event(runtime, token, "reap", error, WIFEXITED(status) ? WEXITSTATUS(status) : 128) < 0)
+        if (ns_event_at(runtime, token, "reap", error, WIFEXITED(status) ? WEXITSTATUS(status) : 128, observed) < 0)
         {
             return -1;
         }
@@ -662,7 +756,12 @@ static int ns_collect(struct ns_runtime* runtime)
     }
     for (unsigned i = 0; i < runtime->graph.count; ++i)
     {
-        if (ns_now(runtime) < 0 || ns_publish_exec(runtime, i) < 0)
+        if (runtime->graph.services[i].phase == SG_READY && runtime->channels[i].ready
+            && runtime->channels[i].ready_fd < 0)
+        {
+            continue;
+        }
+        if (ns_now(runtime) < 0 || ns_publish_exec(runtime, i, runtime->now) < 0)
         {
             return -1;
         }
@@ -687,31 +786,132 @@ static int ns_collect(struct ns_runtime* runtime)
     return 0;
 }
 
-/* Before a power action nothing may be left, a program somebody left behind in
- * the background included: SIGTERM, then SIGKILL until none is. The kernel has
- * no kill(-1), but its process IDs only grow, so a new child's is above all. */
-static void ns_end_strays(struct ns_runtime* runtime)
+/* Zero skips a non-PID entry. A missing terminator invalidates the batch. */
+static pid_t ns_proc_pid(const char* name, size_t capacity)
 {
-    if (runtime->strays_signal && runtime->now < runtime->strays_ms)
+    int pid = 0;
+    int decimal = 1;
+    for (size_t i = 0; i < capacity; ++i)
     {
-        return;
+        if (!name[i])
+        {
+            return decimal ? pid : 0;
+        }
+        int digit = name[i] - '0';
+        if (digit < 0 || digit > 9 || pid > (INT32_MAX - digit) / 10)
+        {
+            decimal = 0;
+        }
+        else if (decimal)
+        {
+            pid = 10 * pid + digit;
+        }
+    }
+    return -1;
+}
+
+/* Only waitpid can prove emptiness after a sweep. */
+static int ns_sweep(struct ns_runtime* runtime, int directory, int signal_number)
+{
+    /* New PIDs can keep the directory readable indefinitely. */
+    enum
+    {
+        PROCESS_SLOTS = 64
+    };
+
+    unsigned seen = 0;
+    int retry = 1;
+    char entries[4096];
+    for (;;)
+    {
+        if (ns_quiesce_budget(runtime) < 0)
+        {
+            return -1;
+        }
+        ssize_t count = getdents64(directory, entries, sizeof(entries));
+        if (!count)
+        {
+            return 0;
+        }
+        if (count < 0 || (size_t)count > sizeof(entries))
+        {
+            return retry;
+        }
+        for (size_t offset = 0; offset < (size_t)count;)
+        {
+            if (ns_quiesce_budget(runtime) < 0)
+            {
+                return -1;
+            }
+            size_t left = (size_t)count - offset;
+            if (left < 20)
+            {
+                return retry;
+            }
+            uint16_t length;
+            memcpy(&length, entries + offset + 16, sizeof(length));
+            if (length < 20 || length > left)
+            {
+                return retry;
+            }
+            pid_t pid = ns_proc_pid(entries + offset + 19, length - 19);
+            if (pid < 0)
+            {
+                return retry;
+            }
+            if (pid > 1)
+            {
+                /* A live process need not have a free procfs status node. */
+                if (ns_quiesce_budget(runtime) < 0)
+                {
+                    return -1;
+                }
+                (void)kill(pid, signal_number);
+                /* A later scan error must not restart the TERM stage. */
+                retry = 0;
+            }
+            if (pid > 0 && ++seen == PROCESS_SLOTS)
+            {
+                return 0;
+            }
+            offset += length;
+        }
+    }
+}
+
+static int ns_end_strays(struct ns_runtime* runtime)
+{
+    if (ns_quiesce_budget(runtime) < 0)
+    {
+        return -1;
+    }
+    if (runtime->now < runtime->strays_ms)
+    {
+        return 0;
     }
     const int signal_number = runtime->strays_signal ? SIGKILL : SIGTERM;
-    pid_t end = fork();
-    if (!end)
+    if (runtime->proc_fd >= 0 && lseek(runtime->proc_fd, 0, SEEK_SET) < 0 && ns_close(&runtime->proc_fd) < 0)
     {
-        _Exit(0); /* reaped like any other child */
+        return -1;
     }
-    if (end < 0)
+    if (runtime->proc_fd < 0)
     {
-        return; /* the next step tries again, the deadline holds */
+        runtime->proc_fd = open("/proc", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     }
-    for (pid_t pid = 2; pid < end; ++pid)
+    int retry = runtime->proc_fd < 0 ? 1 : ns_sweep(runtime, runtime->proc_fd, signal_number);
+    if (retry < 0 || ns_quiesce_budget(runtime) < 0)
     {
-        (void)kill(pid, signal_number);
+        return -1;
+    }
+    if (retry)
+    {
+        runtime->strays_ms = pid1_saturating_add(runtime->now, PID1_BACKOFF_BASE_MS);
+        return 0;
     }
     runtime->strays_signal = signal_number;
-    runtime->strays_ms = runtime->now + (signal_number == SIGTERM ? PID1_STOP_TERM_MS : PID1_STOP_KILL_MS);
+    runtime->strays_ms =
+        pid1_saturating_add(runtime->now, signal_number == SIGTERM ? PID1_STOP_TERM_MS : PID1_STOP_KILL_MS);
+    return 0;
 }
 
 static int ns_quiesce_progress(struct ns_runtime* runtime)
@@ -763,7 +963,7 @@ static int ns_quiesce_progress(struct ns_runtime* runtime)
     }
     /* A stopped graph says nothing about adopted descendants. Reset and drain
      * again after the graph boundary, accepting only a fresh actual ECHILD. */
-    if (ns_collect(runtime) < 0)
+    if (!runtime->reap_pending && ns_collect(runtime) < 0)
     {
         return -1;
     }
@@ -771,7 +971,7 @@ static int ns_quiesce_progress(struct ns_runtime* runtime)
     {
         if (lifecycle->power_requested)
         {
-            ns_end_strays(runtime);
+            return ns_end_strays(runtime);
         }
         return 0;
     }
@@ -819,7 +1019,9 @@ static int ns_lifecycle_progress(struct ns_runtime* runtime)
                 return -1;
             }
         }
-        if (ns_quiesce_budget(runtime) < 0 || nc_close(&runtime->control) < 0 || ns_quiesce_budget(runtime) < 0)
+        if (ns_quiesce_budget(runtime) < 0 || ns_close(&runtime->proc_fd) < 0 || ns_quiesce_budget(runtime) < 0
+            || ns_close(&runtime->child_fd) < 0 || ns_quiesce_budget(runtime) < 0 || nc_close(&runtime->control) < 0
+            || ns_quiesce_budget(runtime) < 0)
         {
             return -1;
         }
@@ -836,7 +1038,7 @@ static int ns_lifecycle_progress(struct ns_runtime* runtime)
 
 static int ns_advance(struct ns_runtime* runtime)
 {
-    if (ns_now(runtime) < 0 || ns_collect(runtime) < 0)
+    if (ns_collect(runtime) < 0)
     {
         return -1;
     }
@@ -868,7 +1070,7 @@ static int ns_advance(struct ns_runtime* runtime)
     }
     for (unsigned step = 0; step < 2 * SG_CAPACITY; ++step)
     {
-        if (ns_now(runtime) < 0)
+        if (ns_quiesce_budget(runtime) < 0)
         {
             return -1;
         }
@@ -899,9 +1101,19 @@ static int ns_advance(struct ns_runtime* runtime)
             return -1;
         }
         int signal_number = action.kind == SG_TERM ? SIGTERM : SIGKILL;
-        if (kill(action.token.pid, signal_number) < 0 && errno != ESRCH)
+        if (ns_quiesce_budget(runtime) < 0)
         {
             return -1;
+        }
+        int signal_error = 0;
+        if (kill(action.token.pid, signal_number) < 0 && errno != ESRCH)
+        {
+            /* A caught TERM can be refused while the recipient is blocked. */
+            if (errno != EOPNOTSUPP && errno != EAGAIN && errno != ENOMEM && errno != EINTR)
+            {
+                return -1;
+            }
+            signal_error = errno;
         }
         if (ns_now(runtime) < 0 || sg_signaled(&runtime->graph, action, runtime->now))
         {
@@ -915,7 +1127,7 @@ static int ns_advance(struct ns_runtime* runtime)
                 runtime,
                 action.token,
                 action.kind == SG_TERM ? "term" : "kill",
-                0,
+                signal_error,
                 runtime->graph.services[action.token.index].reason
             )
             < 0)
@@ -947,6 +1159,170 @@ static int ns_step(struct ns_runtime* runtime)
     return result;
 }
 
+struct ns_wait
+{
+    struct pollfd fds[2 * SG_CAPACITY + NC_CLIENTS + 2];
+    nfds_t count;
+    int timed;
+    uint64_t deadline;
+};
+
+static void ns_due(struct ns_wait* wait, uint64_t deadline)
+{
+    if (!wait->timed || deadline < wait->deadline)
+    {
+        wait->timed = 1;
+        wait->deadline = deadline;
+    }
+}
+
+static void ns_watch(struct ns_wait* wait, int fd, short events)
+{
+    if (fd >= 0)
+    {
+        wait->fds[wait->count++] = (struct pollfd){.fd = fd, .events = events};
+    }
+}
+
+static void ns_prepare_wait(const struct ns_runtime* runtime, struct ns_wait* wait)
+{
+    const struct service_graph* graph = &runtime->graph;
+    *wait = (struct ns_wait){0};
+    if (runtime->reap_pending)
+    {
+        ns_due(wait, runtime->now);
+    }
+    for (unsigned i = 0; i < graph->count; ++i)
+    {
+        const struct sg_service* service = &graph->services[i];
+        ns_watch(wait, runtime->channels[i].exec_fd, POLLIN);
+        if (service->phase == SG_STARTING || service->phase == SG_READY)
+        {
+            ns_watch(wait, runtime->channels[i].ready_fd, POLLIN);
+        }
+        if (service->phase == SG_STARTING)
+        {
+            ns_due(wait, pid1_saturating_add(service->launched_ms, SG_READY_MS));
+        }
+        else if (service->phase == SG_WAIT && !graph->stopping && sg_dependencies_ready(graph, i))
+        {
+            ns_due(wait, service->next_ms);
+        }
+        else if (service->phase == SG_RETIRING)
+        {
+            if (service->kill_sent)
+            {
+                ns_due(wait, service->kill_ms + PID1_STOP_KILL_MS);
+            }
+            else if (service->term_sent)
+            {
+                ns_due(wait, service->stop_ms + PID1_STOP_TERM_MS);
+            }
+            else if (!sg_active_dependent(graph, i))
+            {
+                ns_due(wait, runtime->now);
+            }
+        }
+    }
+    const struct nc_lifecycle* life = &runtime->lifecycle;
+    if (life->requested && (!life->completed || life->power_requested))
+    {
+        ns_due(wait, life->deadline_ms);
+        if (life->power_requested && life->graph_stopped && life->children == NC_CHILDREN_LIVE)
+        {
+            ns_due(wait, runtime->strays_ms);
+        }
+    }
+#ifdef OK_NATIVE_INIT_CONTROL
+    const struct native_control* control = &runtime->control;
+    if (control->listener >= 0)
+    {
+        int room = 0;
+        for (unsigned i = 0; i < NC_CLIENTS; ++i)
+        {
+            const struct nc_client* client = &control->clients[i];
+            if (client->fd < 0)
+            {
+                room = 1;
+                continue;
+            }
+            ns_watch(wait, client->fd, client->reply.size ? POLLOUT : POLLIN);
+            ns_due(wait, client->deadline);
+        }
+        if (room && runtime->now < control->retry_ms)
+        {
+            ns_due(wait, control->retry_ms);
+        }
+        else if (room)
+        {
+            ns_watch(wait, control->listener, POLLIN);
+        }
+    }
+#endif
+    ns_watch(wait, runtime->child_fd, POLLIN);
+}
+
+static int ns_wait_events(struct ns_runtime* runtime)
+{
+    struct ns_wait wait;
+    ns_prepare_wait(runtime, &wait);
+    int timeout = -1;
+    if (wait.timed)
+    {
+        if (ns_now(runtime) < 0)
+        {
+            return -1;
+        }
+        timeout = poll_until(-1, runtime->now, wait.deadline);
+    }
+    if (!timeout)
+    {
+        return 0;
+    }
+    int result = poll(wait.fds, wait.count, timeout);
+    if (result >= 0 || errno == EINTR)
+    {
+#ifdef OK_NATIVE_INIT_CONTROL
+        /* Expire a broken client before the next nonblocking receive. */
+        for (nfds_t i = 0; result > 0 && i < wait.count; ++i)
+        {
+            if (wait.fds[i].revents & POLLERR)
+            {
+                for (unsigned j = 0; j < NC_CLIENTS; ++j)
+                {
+                    struct nc_client* client = &runtime->control.clients[j];
+                    if (client->fd == wait.fds[i].fd)
+                    {
+                        client->deadline = 0;
+                    }
+                }
+            }
+        }
+#endif
+        return 0;
+    }
+    if (errno != ENOMEM && errno != EAGAIN)
+    {
+        return -1;
+    }
+    /* A second poll would need the same exhausted pool. */
+    int delay = PID1_BACKOFF_BASE_MS;
+    if (wait.timed)
+    {
+        if (ns_now(runtime) < 0)
+        {
+            return -1;
+        }
+        delay = poll_until(delay, runtime->now, wait.deadline);
+    }
+    if (delay)
+    {
+        struct timespec pause = {.tv_nsec = delay * 1000000L};
+        (void)nanosleep(&pause, 0);
+    }
+    return 0;
+}
+
 static void ns_hold(struct ns_runtime* runtime, int error)
 {
     runtime->lifecycle.completed = 0;
@@ -956,6 +1332,8 @@ static void ns_hold(struct ns_runtime* runtime, int error)
         runtime->terminal_error = error ? error : EIO;
     }
     (void)ns_event(runtime, (struct sg_token){SG_CAPACITY, 0, 1}, "fatal-hold", error, 0);
+    (void)ns_close(&runtime->proc_fd);
+    (void)ns_close(&runtime->child_fd);
     for (unsigned i = 0; i < runtime->graph.count; ++i)
     {
 #ifdef OK_NATIVE_CONSOLE_LEASE
@@ -972,11 +1350,11 @@ static void ns_hold(struct ns_runtime* runtime, int error)
     for (;;)
     {
         int status;
-        while (waitpid(-1, &status, WNOHANG) > 0)
+        if (waitpid(-1, &status, 0) < 0 && errno != EINTR)
         {
+            struct pollfd unused;
+            (void)poll(&unused, 0, errno == ECHILD ? -1 : 100);
         }
-        struct timespec pause = {0, 100000000};
-        (void)nanosleep(&pause, 0);
     }
 }
 
@@ -986,8 +1364,8 @@ static _Noreturn void ns_park(void)
      * execution continues, keep PID1 alive without reopening any admission. */
     for (;;)
     {
-        struct timespec pause = {0, 100000000};
-        (void)nanosleep(&pause, 0);
+        struct pollfd unused;
+        (void)poll(&unused, 0, -1);
     }
 }
 
@@ -1011,7 +1389,7 @@ int native_supervisor_run(void)
     {
         return 1;
     }
-    struct ns_runtime runtime = {0};
+    struct ns_runtime runtime = {.child_fd = -1, .proc_fd = -1};
 #ifdef OK_NATIVE_INIT_CONTROL
     nc_reset(&runtime.control);
 #endif
@@ -1065,8 +1443,7 @@ int native_supervisor_run(void)
         {
             ns_park();
         }
-        struct timespec pause = {0, 10000000};
-        if (nanosleep(&pause, 0) < 0 && errno != EINTR)
+        if (ns_wait_events(&runtime) < 0)
         {
             ns_hold(&runtime, errno);
         }

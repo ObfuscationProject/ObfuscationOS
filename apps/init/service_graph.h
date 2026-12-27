@@ -67,7 +67,8 @@ struct sg_service
     uint64_t generation;
     uint64_t launched_ms, next_ms, stop_ms, kill_ms;
     uint64_t dependency_generations[SG_CAPACITY];
-    unsigned launches, failures, forced_stops;
+    uint64_t launches;
+    unsigned failures, forced_stops;
     unsigned exec_confirmed : 1;
     unsigned ready_ack : 1;
     unsigned term_sent : 1;
@@ -95,6 +96,7 @@ struct service_graph
     uint8_t order[SG_CAPACITY];
     unsigned count, other_exits;
     unsigned stopping : 1;
+    unsigned retry_kill : 1;
     unsigned failed : 1;
 };
 
@@ -295,6 +297,12 @@ static inline void sg_settle(struct service_graph* graph, uint64_t now)
         if (service->phase == SG_RETIRING && service->kill_sent && now >= service->kill_ms
             && now - service->kill_ms >= PID1_STOP_KILL_MS)
         {
+            if (graph->retry_kill)
+            {
+                /* PID 1 retains ownership until reap or its absolute shutdown limit. */
+                service->kill_sent = 0;
+                continue;
+            }
             service->phase = SG_FAILED;
             graph->failed = 1;
         }
@@ -357,7 +365,8 @@ static inline struct sg_action sg_next(struct service_graph* graph, uint64_t now
             struct sg_service* service = &graph->services[i];
             if (service->phase == SG_WAIT && now >= service->next_ms && sg_dependencies_ready(graph, i))
             {
-                if (service->generation == UINT64_MAX || service->launches == ~0u || !sg_time_budget(now, SG_READY_MS))
+                if (service->generation == UINT64_MAX || service->launches == UINT64_MAX
+                    || !sg_time_budget(now, SG_READY_MS))
                 {
                     service->phase = SG_FAILED;
                     graph->failed = 1;
@@ -386,7 +395,7 @@ static inline int sg_launched(struct service_graph* graph, struct sg_token token
     struct sg_service* service = &graph->services[token.index];
     if (service->phase != SG_RESERVED || token.pid != 0 || token.generation != service->generation
         || !sg_dependency_generation_matches(graph, token.index) || now < service->next_ms
-        || !sg_time_budget(now, SG_READY_MS) || service->launches == ~0u)
+        || !sg_time_budget(now, SG_READY_MS) || service->launches == UINT64_MAX)
     {
         return -1;
     }

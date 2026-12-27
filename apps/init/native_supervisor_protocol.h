@@ -3,6 +3,9 @@
 
 #include "service_manifest.h"
 
+#include <errno.h>
+#include <time.h>
+
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -66,6 +69,23 @@ static inline int ns_clock_value(int64_t seconds, int64_t nanoseconds, uint64_t*
         return -1;
     }
     *value = whole + fraction;
+    return 0;
+}
+
+static inline int ns_refresh(uint64_t* now)
+{
+    struct timespec clock;
+    uint64_t value;
+    if (clock_gettime(CLOCK_MONOTONIC, &clock) < 0)
+    {
+        return -1;
+    }
+    if (ns_clock_value(clock.tv_sec, clock.tv_nsec, &value) || value < *now)
+    {
+        errno = EOVERFLOW;
+        return -1;
+    }
+    *now = value;
     return 0;
 }
 

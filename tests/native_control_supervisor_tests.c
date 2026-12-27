@@ -80,7 +80,7 @@ static int actor_control_commit(const struct nc_lifecycle* lifecycle)
     committed_operation = lifecycle->power_operation;
     if (commit_runtime)
     {
-        assert(commit_runtime->control.listener < 0);
+        assert(commit_runtime->control.listener < 0 && commit_runtime->child_fd < 0);
         for (unsigned i = 0; i < NC_CLIENTS; ++i)
         {
             assert(commit_runtime->control.clients[i].fd < 0);
@@ -137,13 +137,64 @@ static int actor_control_step(
     }
     return 0;
 }
+
+static void bounded_collection(void)
+{
+    struct ns_runtime runtime = actor_config(
+        "OK_SERVICE_MANIFEST 1\n"
+        "service dead simple /dead -\n"
+        "service live notify /live -\n"
+        "service next simple /next live\n"
+    );
+    actor_control_open(&runtime.control);
+    assert(!launch_next(&runtime, 0) && !launch_next(&runtime, 1));
+    descriptors[runtime.channels[1].ready_fd] = (struct test_pipe){.bytes = {'R'}, .size = 1};
+    for (int i = 0; i < 15; ++i)
+    {
+        reap(100 + i, 0);
+    }
+    reap(9, 0);
+    control_steps = 0;
+    assert(!ns_step(&runtime) && control_steps == 1 && runtime.graph.other_exits < 15);
+    assert(runtime.graph.services[0].phase == SG_WAIT && !strstr(events, "simple-ready service=dead"));
+    assert(runtime.channels[1].ready && runtime.graph.services[2].pid && forks == 3);
+    assert(runtime.lifecycle.children == NC_CHILDREN_UNKNOWN && !ns_wait_events(&runtime) && !polls);
+    assert(!ns_step(&runtime) && runtime.graph.other_exits == 15 && control_steps == 2);
+    assert(runtime.lifecycle.children == NC_CHILDREN_LIVE);
+}
+
 #ifndef NATIVE_CONTROL_ACTOR_TEST_ENTRY
 #define NATIVE_CONTROL_ACTOR_TEST_ENTRY main
 #endif
 int NATIVE_CONTROL_ACTOR_TEST_ENTRY(void)
 {
+    bounded_collection();
     assert(!previous_actor_controls());
     struct ns_runtime runtime = live_graph();
+    actor_control_open(&runtime.control);
+    struct ns_wait wait;
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.count == 2 && wait.fds[0].fd == 30 && wait.fds[0].events == POLLIN && !wait.timed);
+    runtime.control.clients[0] = (struct nc_client){.fd = 31, .deadline = 1900};
+    runtime.control.clients[1] = (struct nc_client){.fd = 32, .deadline = 1700, .reply.size = 9};
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.count == 3 && wait.fds[0].fd == 31 && wait.fds[0].events == POLLIN);
+    assert(wait.fds[1].fd == 32 && wait.fds[1].events == POLLOUT && wait.deadline == 1700);
+    runtime.channels[1].ready_fd = 33;
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.count == 4 && wait.fds[0].fd == 33 && wait.fds[3].fd == CHILD_FD);
+    assert(!ns_wait_events(&runtime) && polls == 1 && poll_timeout == 700 && forks == 3);
+    poll_broken_fd = 31;
+    assert(!ns_wait_events(&runtime) && !runtime.control.clients[0].deadline);
+    assert(runtime.control.clients[1].deadline == 1700);
+    poll_broken_fd = -1;
+    runtime.control.clients[0].deadline = 1900;
+    runtime.channels[1].ready_fd = -1;
+    runtime.control.clients[1].fd = -1;
+    runtime.control.retry_ms = 1050;
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.count == 2 && wait.deadline == 1050);
+    actor_control_reset(&runtime.control);
     actor_control_open(&runtime.control);
     control_steps = control_closes = 0;
     control_restart = 1;

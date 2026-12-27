@@ -76,6 +76,7 @@ static void fresh_echild_then_closed_descriptors_then_exact_commit(void)
     old_waits = waits;
     assert(ns_step(&runtime) == 1 && runtime.lifecycle.power_committed && runtime.lifecycle.completed);
     assert(waits >= old_waits + 3 && control_commits == 1 && control_closes == 1);
+    assert(runtime.proc_fd < 0);
     assert(committed_token == 0x2abc1234 && runtime.control.listener < 0 && forks == old_forks);
     assert(committed_operation == control_power_operation);
     assert(runtime.lifecycle.started_ms == 1000 && runtime.lifecycle.deadline_ms == 35000);
@@ -101,40 +102,116 @@ static void fresh_echild_then_closed_descriptors_then_exact_commit(void)
     assert(!memcmp(&runtime.graph, &stopped, sizeof(stopped)) && !memcmp(&runtime.lifecycle, &queued, sizeof(queued)));
 }
 
-/* A program left in the background neither ends with the graph nor may it keep
- * the machine on: every process above PID1 is told, then killed. */
-static void strays_are_ended(void)
+static void full_batch_needs_fresh_echild(void)
 {
     struct ns_runtime runtime;
     power_actor(&runtime);
     stop_services(&runtime);
-    unsigned first = 2, count = (unsigned)next_pid - 1 - 2, old_forks = forks;
-    assert(count >= 10 && signals == first + count && runtime.lifecycle.children == NC_CHILDREN_LIVE);
-    for (unsigned i = 0; i < count; ++i)
+    for (int pid = 40; pid < 48; ++pid)
     {
-        assert(signal_calls[first + i].pid == (int)i + 2 && signal_calls[first + i].number == SIGTERM);
+        reap(pid, 0);
     }
-    time_ms(1000 + PID1_STOP_TERM_MS - 1);
-    assert(!ns_step(&runtime) && signals == first + count && forks == old_forks);
+    wait_empty = 1;
+    assert(!ns_step(&runtime) && runtime.graph.other_exits == 8 && !control_commits);
+    assert(runtime.lifecycle.children == NC_CHILDREN_UNKNOWN && !runtime.lifecycle.completed);
+    assert(!ns_wait_events(&runtime) && !polls);
+    assert(ns_step(&runtime) == 1 && runtime.lifecycle.children == NC_CHILDREN_EMPTY && control_commits == 1);
+}
+
+static void strays_are_ended(void)
+{
+    struct ns_runtime runtime;
+    power_actor(&runtime);
+    unsigned old_forks = forks;
+    fork_error = EAGAIN;
+    proc_full = 1;
+    proc_advance_ms = 1;
+    stop_services(&runtime);
+    assert(proc_opens == 1 && forks == old_forks && signals == 8);
+    const int first[] = {22, 23, 24, 25, 26, 1073741823};
+    for (unsigned i = 2; i < signals; ++i)
+    {
+        assert(signal_calls[i].number == SIGTERM && signal_calls[i].pid == first[i - 2]);
+    }
+    struct ns_wait wait;
+    ns_prepare_wait(&runtime, &wait);
+    /* Two directory pages and EOF precede the grace period. */
+    assert(wait.timed && wait.deadline == 1003 + PID1_STOP_TERM_MS);
+    time_ms(1003 + PID1_STOP_TERM_MS - 1);
+    assert(!ns_step(&runtime) && signals == 8 && proc_opens == 1);
+    stopped_pid = "27";
+    proc_advance_ms = 0;
     signals = 0;
-    time_ms(1000 + PID1_STOP_TERM_MS);
-    assert(!ns_step(&runtime) && forks == old_forks + 1);
-    assert(signals == count + 1);
+    time_ms(1003 + PID1_STOP_TERM_MS);
+    assert(!ns_step(&runtime) && forks == old_forks && proc_opens == 1 && rewinds == 2);
+    const int second[] = {22, 23, 24, 25, 27, 1073741823};
+    assert(signals == 6);
+    ns_prepare_wait(&runtime, &wait);
+    assert(wait.timed && wait.deadline == 1003 + PID1_STOP_TERM_MS + PID1_STOP_KILL_MS);
     for (unsigned i = 0; i < signals; ++i)
     {
-        assert(signal_calls[i].pid == (int)i + 2 && signal_calls[i].number == SIGKILL);
+        assert(signal_calls[i].number == SIGKILL && signal_calls[i].pid == second[i]);
     }
-    reap(5, SIGKILL);
+    reap(27, SIGKILL);
     wait_empty = 1;
-    assert(ns_step(&runtime) == 1 && control_commits == 1 && signals == count + 1);
-    /* Without a process to signal the deadline still ends the wait. */
-    power_actor(&runtime);
-    fork_error = ENOMEM;
-    stop_services(&runtime);
-    assert(signals == 2);
-    time_ms(1000 + NC_QUIESCE_MS);
+    assert(ns_step(&runtime) == 1 && control_commits == 1 && signals == 6);
+}
+
+static void changing_directory(void)
+{
+    for (int partial = 0; partial <= 1; ++partial)
+    {
+        struct ns_runtime runtime;
+        power_actor(&runtime);
+        proc_churn = 1;
+        proc_error = partial ? EIO : 0;
+        proc_advance_ms = 1;
+        stop_services(&runtime);
+        unsigned pages = partial ? 1 : 22;
+        unsigned targets = partial ? 2 : 63;
+        assert(proc_batch == pages && signals == 2 + targets && runtime.strays_signal == SIGTERM);
+        assert(runtime.strays_ms == 1000 + pages + PID1_STOP_TERM_MS);
+        time_ms((unsigned)runtime.strays_ms);
+        assert(!ns_step(&runtime) && !control_commits && rewinds == 2);
+        assert(proc_batch == pages && signals == 2 + 2 * targets && runtime.strays_signal == SIGKILL);
+        for (unsigned i = 0; i < targets; ++i)
+        {
+            assert(signal_calls[2 + i].pid == (pid_t)i + 2 && signal_calls[2 + i].number == SIGTERM);
+            assert(
+                signal_calls[2 + targets + i].pid == (pid_t)i + 2 && signal_calls[2 + targets + i].number == SIGKILL
+            );
+        }
+        wait_empty = 1;
+        assert(ns_step(&runtime) == 1 && control_commits == 1);
+    }
+}
+
+static void sweep_errors_and_budget(void)
+{
+    struct ns_runtime runtime;
+    const int errors[] = {EIO, EINVAL, EOVERFLOW};
+    for (unsigned i = 0; i < sizeof(errors) / sizeof(errors[0]); ++i)
+    {
+        power_actor(&runtime);
+        proc_error = errors[i];
+        stop_services(&runtime);
+        assert(signals == 2 && !runtime.strays_signal && !control_commits);
+        struct ns_wait wait;
+        ns_prepare_wait(&runtime, &wait);
+        assert(wait.deadline == 1000 + PID1_BACKOFF_BASE_MS);
+        proc_error = 0;
+        time_ms(1000 + PID1_BACKOFF_BASE_MS);
+        assert(
+            !ns_step(&runtime) && proc_opens == 1 && rewinds == 2 && signals == 8 && signal_calls[2].number == SIGTERM
+        );
+    }
+    unsigned before = closes;
+    /* The second page arrives at the immutable deadline. */
+    time_ms(34998);
+    proc_advance_ms = 1;
     assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits);
-    fork_error = 0;
+    assert(signals == 10 && signal_calls[9].pid == 23 && signal_calls[9].number == SIGKILL);
+    assert(closes == before && proc_batch == 2);
     assert_terminal(&runtime, EIO);
 }
 
@@ -172,6 +249,17 @@ static void terminal_failures_do_not_retry_commit_or_resume_services(void)
     clock_error = EIO;
     assert(ns_step(&runtime) < 0 && !control_commits);
     assert_terminal(&runtime, EIO);
+}
+
+static void graph_signal_budget(void)
+{
+    struct ns_runtime runtime = actor_config("OK_SERVICE_MANIFEST 1\nservice a simple /a -\nservice b simple /b -\n");
+    assert(!ns_step(&runtime) && !ns_step(&runtime));
+    actor_control_open(&runtime.control);
+    control_halt = 1;
+    write_advance_ms = NC_QUIESCE_MS / 2;
+    assert(ns_step(&runtime) < 0 && errno == EIO && !control_commits);
+    assert(signals == 1 && signal_calls[0].number == SIGTERM);
 }
 
 static void one_deadline_includes_echild_closure_and_commit(void)
@@ -214,6 +302,7 @@ static void one_deadline_includes_echild_closure_and_commit(void)
 
 int main(void)
 {
+    graph_signal_budget();
     assert(!previous_halt_actor_controls());
 
     const enum nc_operation operations[] = {NC_HALT, NC_REBOOT, NC_POWEROFF};
@@ -222,7 +311,10 @@ int main(void)
     {
         control_power_operation = operations[i];
         fresh_echild_then_closed_descriptors_then_exact_commit();
+        full_batch_needs_fresh_echild();
         strays_are_ended();
+        changing_directory();
+        sweep_errors_and_budget();
         terminal_failures_do_not_retry_commit_or_resume_services();
         one_deadline_includes_echild_closure_and_commit();
     }

@@ -3,6 +3,7 @@
 #include <ok/power.h>
 #include <ok/socket.h>
 #include <ok/syscall.h>
+#include "native_supervisor_protocol.h"
 
 #include <errno.h>
 #include <sys/stat.h>
@@ -394,25 +395,53 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
     {
         return 0;
     }
+    if (control->retry_ms && ns_refresh(&now) < 0)
+    {
+        return -1;
+    }
+    int accepting = now >= control->retry_ms;
     for (unsigned i = 0; i < NC_CLIENTS; ++i)
     {
         struct nc_client* client = &control->clients[i];
+        if (client->fd >= 0 && ns_refresh(&now) < 0)
+        {
+            return -1;
+        }
         if (client->fd >= 0 && now >= client->deadline && nc_drop(client) < 0)
         {
             return -1;
         }
         if (client->fd < 0)
         {
+            if (!accepting)
+            {
+                continue;
+            }
             int fd = ok_accept4(control->listener, 0, 0, OK_SOCK_NONBLOCK | OK_SOCK_CLOEXEC);
             if (fd < 0)
             {
-                if (errno == EINTR || errno == EAGAIN || errno == EMFILE || errno == ENFILE)
+                accepting = 0;
+                if (errno == EMFILE || errno == ENFILE)
+                {
+                    /* A queued connection would keep the listener readable. */
+                    if (ns_refresh(&now) < 0)
+                    {
+                        return -1;
+                    }
+                    control->retry_ms = pid1_saturating_add(now, PID1_BACKOFF_BASE_MS);
+                    continue;
+                }
+                if (errno == EINTR || errno == EAGAIN)
                 {
                     continue;
                 }
                 return -1;
             }
             *client = (struct nc_client){.fd = fd};
+            if (ns_refresh(&now) < 0)
+            {
+                return -1;
+            }
             struct ok_ucred peer = {0};
             ok_socklen_t length = sizeof(peer);
             if (ok_getsockopt(fd, OK_SOL_SOCKET, OK_SO_PEERCRED, &peer, &length) < 0 || length != sizeof(peer)
@@ -441,7 +470,11 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
             {
                 continue;
             }
-            if (count <= 0)
+            if (ns_refresh(&now) < 0)
+            {
+                return -1;
+            }
+            if (count <= 0 || now >= client->deadline)
             {
                 if (nc_drop(client) < 0)
                 {
@@ -474,6 +507,18 @@ int nc_step(struct native_control* control, struct service_graph* graph, struct 
         }
         if (client->reply.size)
         {
+            if (ns_refresh(&now) < 0)
+            {
+                return -1;
+            }
+            if (now >= client->deadline)
+            {
+                if (nc_drop(client) < 0)
+                {
+                    return -1;
+                }
+                continue;
+            }
             struct ok_iovec vector = {
                 (uintptr_t)(client->reply.bytes + client->sent),
                 client->reply.size - client->sent

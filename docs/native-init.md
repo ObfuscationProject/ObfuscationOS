@@ -66,8 +66,10 @@ getty holds the console lease; login and the shell run on a pseudo-terminal:
    environment.
 3. getty relays console input to the master and master output to the console,
    with `poll` (100 ms ticks) and `waitpid(WNOHANG)`. While the master is
-   full it stops reading the console. The pts line discipline echoes, edits
-   lines and turns ^C, ^\ and ^Z into signals for the foreground group.
+   full it stops reading the console. The child check also catches a shell
+   exit when a descendant keeps the slave open. The pts line discipline
+   echoes, edits lines and turns ^C, ^\ and ^Z into signals for the
+   foreground group.
 4. login accepts only this session: descriptors 0-2 are one read-write pts
    description that it leads (`tcgetsid(0)` and the foreground group are
    login's own), owned by root with no access beyond 0620. Its parent is
@@ -193,14 +195,48 @@ entry independently. Events are complete `NATIVE_PID1` lines and use bounded
 the `direct-child-v1` event profile; other graphs use `dependency-graph-v1`.
 
 The shared graph admits `simple`, `notify` and `oneshot` services. A notify
-service writes one `R` byte to `OK_SERVICE_READY_FD`; a oneshot becomes ready
-only after a successful exit. Dependents launch after their dependencies are
-ready. Losing a dependency retires the affected generation with native TERM,
-then KILL if its deadline expires, and waits for reap before replacement. The
-same retirement mechanism handles startup failure and timeout. Independent
-services retain their own restart state. This requires an SDK with
+service writes one `R` byte to `OK_SERVICE_READY_FD`. The fork child moves a
+writer above descriptor 31 into the range 3 through 31 and closes the original.
+PID1 checks the clock after reading. A byte observed at or beyond 30 seconds
+counts as a startup timeout. A oneshot becomes ready only after a successful
+exit. Dependents launch after their dependencies are ready.
+
+Startup failure, timeout and dependency loss retire the affected generation.
+PID1 attempts TERM, allows 1,500 ms, then retries KILL at 500 ms intervals
+until reap. A blocked recipient can refuse a caught TERM. PID1 records
+refusals and transient delivery errors and continues escalation. A delayed
+exit keeps its PID and blocks replacement while independent services continue.
+Launch counts use 64 bits. The adopted-exit counter saturates without
+interrupting collection. Native termination requires an SDK with
 `native_termination_profile=bootcpu-positive-pid-probe-term-kill-deferred-v1`;
 the module ABI number alone does not establish this service.
+
+PID1 waits for child exits, exec and notify pipes, and control traffic,
+including shutdown requests. It sets a timeout only for the earliest pending
+action. This includes startup, a restart whose dependencies are ready, TERM
+or KILL escalation, client expiry, orphan signals and the overall shutdown
+deadline. A blocked dependent contributes no restart timer. A full control
+table leaves the listener out of the wait until a slot opens.
+
+Before launching services, PID1 opens one native child event descriptor
+(`OK_SYS_CHILD_EVENTS`, syscall 1036, version 1 in UAPI 0.23.0). The kernel omits it
+from fork children. PID1 polls it for `POLLIN` alongside the pipes and
+control sockets in one call. An exit between collection and poll remains
+visible until collected. Stops and continues do not report an exit.
+PID1 collects up to eight exits with `waitpid(-1, ..., WNOHANG)` per batch.
+After a full batch it checks each remaining service PID with a nonblocking
+wait before publishing live readiness. This lets control requests, startup
+and signal escalation make progress during sustained adopted-child exits.
+The child state stays unknown and the next collection runs without sleeping.
+PID1 samples the monotonic clock on each reap and uses that time for the
+graph even if the final exec pipe drain crosses a service deadline. The
+absolute shutdown budget still uses the current clock.
+
+An interrupt returns PID1 to collection. On poll pressure (`ENOMEM` or
+`EAGAIN`), PID1 uses `nanosleep` for at most 50 ms, capped by the time
+remaining until the earliest deadline, then collects again. A descriptor
+shortage backs off control accepts for 50 ms while existing clients remain
+eligible.
 
 Debug and Release both default to production supervision. Configure
 `--native_init_acceptance=y` to run the retained native acceptance before the
@@ -266,7 +302,8 @@ an authentication input.
 Each connection carries one ASCII line: `OK_INIT_CONTROL 1 STATUS`, optionally
 followed by a service name, or `OK_INIT_CONTROL 1 RESTART NAME`, terminated by
 LF. Names contain 1–31 letters, digits, underscores or hyphens. Requests are
-smaller than 96 bytes; responses are at most 2,048 bytes. Replies start with
+smaller than 96 bytes. Full status can list sixteen services, and all
+responses are at most 4,096 bytes. Replies start with
 `OK_INIT_CONTROL 1 STATUS`, `ACCEPTED` or `ERROR`, contain explicit fields, and
 end with an `END` line and connection EOF. The CLI validates complete response
 syntax before printing it. An error response gives the CLI a nonzero exit code.
@@ -283,10 +320,14 @@ oneshots can also be restarted. The bounded quiescence operation below stops
 services; synchronized shutdown remains outside this protocol.
 
 PID1 processes at most two control clients per actor iteration. Each has a fixed
-one-second deadline from acceptance, which activity never extends. Client I/O
-also has a fixed one-second monotonic deadline. Sockets are nonblocking and
-CLOEXEC; writes suppress SIGPIPE, and no received ancillary descriptors are
-admitted. Fork children explicitly close all control descriptors before exec.
+one-second deadline measured immediately after its own accept. PID1 reads the
+monotonic clock after receiving bytes and discards a request that reaches
+its deadline before dispatch. Fragments never extend the budget. The CLI
+checks its own one-second deadline through receipt of EOF. Sockets are
+nonblocking and CLOEXEC. Writes suppress SIGPIPE, and no received ancillary
+descriptors are admitted. A socket error expires just that client before
+the next receive.
+Fork children explicitly close all control descriptors before exec.
 A control setup/transport failure is logged and disables control while service
 supervision continues. Deadline exhaustion is reported as `EAGAIN` by the CLI.
 
@@ -336,10 +377,13 @@ is presently x86_64. All thirteen complete M0-M12 milestone gates remain open.
 ## Native service quiescence
 
 `service-ctl state` reports the lifecycle phase independently of service status.
-`service-ctl quiesce` requires peer effective UID 0 and starts a fixed 18,000 ms
+`service-ctl quiesce` requires peer effective UID 0 and starts a fixed 34,000 ms
 retirement deadline. Repeated requests return the original start and deadline;
 activity and EINTR never extend it. New launches and restarts are rejected.
-PID1 withdraws readiness and uses dependency-first TERM/KILL and exact reap.
+PID1 withdraws readiness and stops dependents before their providers. Each
+TERM attempt starts a 1,500 ms grace period. KILL attempts are 500 ms apart.
+PID1 checks the original deadline before each signal. Retries consume the
+same budget as the sixteen service retirements and the orphan drain.
 
 The version 1 `STATE` reply contains `phase=running|quiescing|quiesced`,
 `graph=running|stopping|stopped`, `children=unknown|live|empty`, `started_ms` and
@@ -392,17 +436,39 @@ unchanged. The `HALT accepted=1 started_ms=... deadline_ms=...` or `REBOOT`
 reply acknowledges the selected request only; it does not establish a clean
 halt or an observed reset. The private positive token never enters a reply.
 
-Both actions use one lifecycle. After PREPARE succeeds, PID1 uses the existing
-reverse dependency retirement and retains one original 18,000 ms deadline,
-including child collection and descriptor closure. Same-action repeats retain
+The 34,000 ms power budget starts at dispatch of the complete request.
+It includes PREPARE, reverse dependency retirement, child collection and
+descriptor closure. Same-action repeats retain
 the selected action, token, start and deadline. A different power request is
 busy and cannot replace the reservation. A prior service-only QUIESCE cannot
-be upgraded to either action. After the graph stops, PID1 requires a fresh
-actual ECHILD, closes every original exec/ready channel and every control
-client/listener with checked results, and calls `ok_power_commit` with the
-exact PREPARE token. A queued COMMIT parks PID1; subsequent actor steps cannot
-restart services or repeat the call. Any failure after power admission enters
-a sticky OS fatal hold, even if the failed operation could later succeed.
+be upgraded to either action.
+
+With control enabled, PID1 opens `/proc` before launching services so a full
+open-file table cannot block shutdown. Fork children close the descriptor.
+If children remain after the graph stops, PID1 rewinds the directory for
+each sweep, reopening it when necessary. Each `getdents64` page resumes
+after the last PID named even if earlier processes have disappeared.
+Each sweep ends at EOF or after 64 positive PIDs across all pages, the
+capacity of the process table. This lets escalation proceed even when new
+PIDs keep appearing. PID1 signals only PIDs above 1. Opening `/proc/PID/status`
+can fail for live processes when other descriptors pin all the nodes.
+The kernel rejects signals to kernel processes and tolerates departed targets.
+
+PID1 sends TERM on the first sweep, waits 1,500 ms from the end of that
+sweep, then sends KILL on fresh sweeps spaced 500 ms apart as needed.
+A scan error before any signal attempt retries after 50 ms. Once PID1
+has attempted a signal, a later scan error ends that pass and starts
+the usual grace period. PID1 checks the original
+shutdown deadline during enumeration and before signalling. It can drain
+a full process table without creating a process or scanning unused PIDs.
+
+Only a fresh ECHILD permits power commit. PID1 checks the closure of every
+exec/ready channel, the child and directory descriptors and all control sockets,
+then calls `ok_power_commit` with the exact PREPARE token.
+A queued COMMIT parks PID1. Subsequent actor steps cannot restart services
+or repeat the call. A missed deadline, a failed close or a failed COMMIT
+leaves PID1 in fatal hold. Temporary poll pressure and directory scan errors
+can retry within the original budget.
 Ordinary QUIESCE retains its existing service-only behavior and open control
 endpoint. The kernel owns the final platform action and interrupt-disabled
 terminal fallback if a qualified reset fails.
@@ -503,7 +569,9 @@ root and old-descendant input/control denial while new input is buffered,
 revocation of blocked read/readv/poll, fresh-epoch input and exact adopted-child
 reaps. Separate source/product/serial readers pass. The ordinary PID1
 console fork blocks on a pipe until its parent registers ownership, claims input
-and sends a complete epoch frame. Unrelated services receive no lease.
+and sends a complete epoch frame. If the child dies before the claim or
+during that write, PID1 retires the generation without publishing readiness
+and reaps it before restarting. Unrelated services receive no lease.
 
 First-boot persistence should use one protected versioned account database with
 explicit unconfigured, pending and active states. A missing or malformed database

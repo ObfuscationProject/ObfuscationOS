@@ -148,6 +148,10 @@ int nc_exchange(const char* request, size_t size, struct nc_buffer* reply)
             }
             if (!count)
             {
+                if (nc_budget(start, &last) < 0)
+                {
+                    goto done;
+                }
                 result = nc_response(reply->bytes, reply->size);
                 if (!result)
                 {

@@ -351,7 +351,7 @@ task("native-init-model-test")
         -- The supervisor model runs once more as the login PID1 (init-login.elf),
         -- whose missing-configuration fallback is getty.
         for _, build in ipairs({{"native_supervisor_tests"}, {"native_supervisor_tests", "login"},
-                                {"native_manifest_load_tests"}, {"pid1_policy_tests"}}) do
+                                {"native_supervisor_wait_tests"}, {"native_manifest_load_tests"}, {"pid1_policy_tests"}}) do
             local name, variant = build[1], build[2]
             local binary = path.join(out, variant and name .. "_" .. variant or name)
             local flags = {"-std=c11", "-Wall", "-Wextra", "-Werror", "-fsanitize=undefined",
