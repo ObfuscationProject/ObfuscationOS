@@ -38,15 +38,53 @@ static int model_accept(void)
 }
 
 static int model_guard(pid_t* pid);
+static uint64_t ticks = 1000, elapsed;
+static int timed_out, killed;
+static pid_t exited;
+
+static int model_clock(uint64_t* sample)
+{
+    *sample = ticks;
+    return 0;
+}
+
+static ssize_t model_send(int fd, const void* data, size_t size)
+{
+    (void)fd;
+    timed_out = size == 27 && !memcmp(data, "OKSESS1 ERROR code=timeout\n", size);
+    return (ssize_t)size;
+}
+
+static pid_t model_wait(pid_t pid, int* status, int flags)
+{
+    assert(pid == -1 && flags == WNOHANG);
+    pid_t result = exited;
+    exited = 0;
+    *status = 0;
+    return result;
+}
+
+static int model_kill(pid_t pid, int sig)
+{
+    assert(pid == 105 && sig == SIGKILL);
+    ++killed;
+    return 0;
+}
 
 static ssize_t model_receive(int fd, void* bytes, size_t size)
 {
+    ticks += elapsed;
     return read(fd, bytes, size);
 }
 
 #undef poll
 #define poll model_poll
 #define st_receive model_receive
+#define st_send model_send
+#define st_clock model_clock
+#define waitpid model_wait
+#define kill model_kill
+#define pr_kill_begin(k, id, time) ((k)->sid = (id))
 #define ok_accept4(fd, address, length, flags) ((void)(fd), model_accept())
 #define pr_guard_start model_guard
 #define child_events_open() 101
@@ -96,6 +134,36 @@ static void run(int error)
     close(client[1]);
 }
 
+static void deadlines(void)
+{
+    assert(!pipe(client) && !pipe(display));
+    now = ticks;
+    elapsed = 1;
+    clients[0] = (struct client){.fd = client[0], .deadline = now + 1};
+    assert(write(client[1], "OKSESS1 WATCH\n", 14) == 14);
+    client_readable(&clients[0]);
+    assert(timed_out && clients[0].fd == -1);
+    close(client[1]);
+
+    now = ticks;
+    control.fd = display[0];
+    control.pid = 105;
+    control.count = 1;
+    control.queue[0].request = CP_END;
+    control.queue[0].deadline = now + 1;
+    assert(write(display[1], "OKCOMP1 OK\n", 11) == 11);
+    compositor_readable();
+    compositor_step();
+    assert(killed && control.fd < 0);
+    close(display[1]);
+
+    ticks += SEAT_MS;
+    greeter.kill.sid = 0;
+    exited = greeter.pid;
+    reap_children();
+    assert(!greeter.pid && greeter.next == ticks + BACKOFF_MS);
+}
+
 int main(void)
 {
     run(ENOMEM);
@@ -103,5 +171,6 @@ int main(void)
     run(-POLLERR);
     run(-POLLNVAL);
     run(-(POLLIN | POLLERR));
+    deadlines();
     return 0;
 }

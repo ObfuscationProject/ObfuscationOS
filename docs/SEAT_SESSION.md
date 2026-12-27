@@ -134,6 +134,9 @@ the listener, clients, account pipe and compositor before timer work.
 The socket is `/run/sessiond.sock`. Authority comes from `SO_PEERCRED`, never
 from a request. A connection carries one request; an incomplete one is dropped
 after 5 s, and one user may hold five of the twelve connections.
+The deadline wins over input observed at or after expiry, including a
+final request byte or a queued compositor reply. Greeter restart delays
+start when sessiond collects the exit, even after a synchronous ACTIVATE.
 Terminal socket errors close even a watcher or a half-closed connection.
 Sessiond reads any signalled input once before disconnecting a valid
 descriptor and reconnects on loss of the compositor channel.

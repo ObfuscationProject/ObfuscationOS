@@ -21,8 +21,8 @@
  *
  * The loop never blocks on a client, the compositor or a password check:
  * checks run in a child (accounts.c), so `now` advances and other requests are
- * served while PBKDF2 runs. Only PID1's control exchange at the very end of a
- * shutdown is synchronous.
+ * served while PBKDF2 runs. ACTIVATE and PID1's control exchange at the
+ * end of shutdown are synchronous.
  *
  * Records (secrets never appear in one):
  *   OK_SESSIOND ready pid=P
@@ -179,6 +179,15 @@ static struct
     unsigned tries;
     uint64_t next;
 } power;
+
+static void refresh_time(void)
+{
+    if (st_clock(&now) < 0)
+    {
+        perror("sessiond: clock");
+        _Exit(1);
+    }
+}
 
 /* Records */
 
@@ -891,10 +900,20 @@ static void compositor_line(const struct cp_message* m)
     }
 }
 
+static int compositor_expired(void)
+{
+    return control.fd >= 0 && control.count && now >= control.queue[0].deadline;
+}
+
 static void compositor_readable(void)
 {
     ssize_t count = st_receive(control.fd, control.buffer + control.used, sizeof(control.buffer) - control.used);
     if (count < 0 && (errno == EAGAIN || errno == EINTR))
+    {
+        return;
+    }
+    refresh_time();
+    if (compositor_expired())
     {
         return;
     }
@@ -919,6 +938,11 @@ static void compositor_readable(void)
             }
             return;
         }
+        refresh_time();
+        if (compositor_expired())
+        {
+            return;
+        }
         struct cp_message m;
         int bad = cp_parse(control.buffer, ++length, &m);
         control.used -= length;
@@ -936,7 +960,8 @@ static void compositor_readable(void)
 
 static void compositor_step(void)
 {
-    if (control.fd >= 0 && control.count && now >= control.queue[0].deadline)
+    refresh_time();
+    if (compositor_expired())
     {
         /* It holds the screen and answers nothing: PID1 starts another. */
         struct text_line t;
@@ -1024,6 +1049,7 @@ static void worker_readable(void)
     {
         return;
     }
+    refresh_time();
     if (count != (ssize_t)sizeof(r) || r.name[SS_NAME - 1])
     {
         r = (struct ac_result){.verdict = AC_FAILED};
@@ -1462,6 +1488,12 @@ static void client_readable(struct client* c)
         drop(c);
         return;
     } /* one request per connection */
+    refresh_time();
+    if (now >= c->deadline)
+    {
+        refuse(c, "timeout");
+        return;
+    }
     c->used += (size_t)count;
     int length = ss_line(c->buffer, c->used);
     if (!length)
@@ -1483,7 +1515,16 @@ static void client_readable(struct client* c)
     }
     else
     {
-        request(c, &m, &peer);
+        refresh_time();
+        if (now >= c->deadline)
+        {
+            refuse(c, "timeout");
+        }
+        else
+        {
+            request(c, &m, &peer);
+            refresh_time();
+        }
     }
     ok_password_clear(&m, sizeof(m));
 }
@@ -1527,6 +1568,7 @@ static void accept_client(int listener)
     slot->fd = fd;
     slot->uid = peer.uid;
     slot->state = READING;
+    refresh_time();
     slot->deadline = now + REQUEST_MS;
 }
 
@@ -1538,6 +1580,7 @@ static void reap_children(void)
     pid_t pid;
     while ((pid = waitpid(-1, &status, WNOHANG)) > 0)
     {
+        refresh_time();
         if (pid == greeter.pid)
         {
             greeter_exited(status);
@@ -1651,6 +1694,7 @@ static void power_step(void)
         text_kv(&t, "errno", (uint64_t)errno);
     }
     emit(&t);
+    refresh_time();
     power.next = now + 1000;
     if (result > 0 && power.operation == NC_POWEROFF && power_unsupported(&reply))
     {
@@ -1830,11 +1874,7 @@ int main(int argc, char** argv, char** environment)
                 wait[used++] = (struct pollfd){.fd = clients[i].fd, .events = POLLIN};
             }
         }
-        if (st_clock(&now) < 0)
-        {
-            perror("sessiond: clock");
-            return 1;
-        }
+        refresh_time();
         int events = poll(wait, used, wait_timeout());
         if (events < 0 && (errno == ENOMEM || errno == EAGAIN))
         {
@@ -1855,11 +1895,7 @@ int main(int argc, char** argv, char** environment)
             perror("sessiond: poll");
             return 1;
         }
-        if (st_clock(&now) < 0)
-        {
-            perror("sessiond: clock");
-            return 1;
-        }
+        refresh_time();
         if (events > 0)
         {
             if (wait[1].revents & (POLLERR | POLLHUP | POLLNVAL))
@@ -1895,7 +1931,7 @@ int main(int argc, char** argv, char** environment)
                 {
                     compositor_readable();
                 }
-                if ((flags & terminal) && control.fd == wait[control_at].fd)
+                if ((flags & terminal) && control.fd == wait[control_at].fd && !compositor_expired())
                 {
                     control_close();
                 }
