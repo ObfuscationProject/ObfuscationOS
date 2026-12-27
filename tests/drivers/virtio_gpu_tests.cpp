@@ -1,6 +1,7 @@
 // Drive the real control queue with a transport that withholds one completion.
 #include "dma_queue_model.hpp"
 #include "drivers/virtio/transport.hpp"
+#include "module_shutdown_model.hpp"
 
 #include <cstring>
 
@@ -54,8 +55,9 @@ ok::Status discover(TestGpu&, u32, usize)
     return ok::Status::success();
 }
 
-ok::Status negotiate(TestGpu&)
+ok::Status negotiate(TestGpu& device)
 {
+    device.status(11);
     return ok::Status::success();
 }
 } // namespace os::drivers::virtio
@@ -88,16 +90,20 @@ int main()
 {
     using Device = vio::TestGpu;
     NativeModuleContext context{};
+    refuse_registration = true;
+    assert(!init(context) && !Device::discoveries);
+    refuse_registration = false;
     Device::stall = Device::stuck_reset = true;
     assert(!init(context) && charges == 1 && !gpu.framebuffer());
     assert(!gpu.initialize(context));
     Device::stuck_reset = false;
     assert(gpu.reset() && charges == 0);
     Device::stall = false;
+    registered_shutdown = nullptr;
     assert(init(context) && gpu.set_mode(1) && gpu.activate());
     Device::stall = true;
     assert(!gpu.flush(0, 0, 1, 1));
-    assert(!gpu.framebuffer());
+    assert(!gpu.framebuffer() && !registered_shutdown(ModuleShutdownPhase::capability));
     auto count = Device::submissions;
     auto request = memory_->request;
     memory_->control.used.index = memory_->control.available.index;
@@ -123,5 +129,19 @@ int main()
     assert(gpu.mode_count() == mode_total);
     Device::stall = false;
     assert(gpu.activate() && gpu.flush(0, 0, 1, 1));
+    using enum ModuleShutdownPhase;
+    assert(registered_shutdown(capability) && registered_shutdown(preflight));
+    Device::state |= 64;
+    assert(!registered_shutdown(capability));
+    Device::state = 15;
+    Device::stuck_reset = true;
+    count = Device::submissions;
+    assert(!registered_shutdown(stop) && charges == 1);
+    assert(gpu.deactivate() && !gpu.activate() && Device::submissions == count);
+    Device::stuck_reset = false;
     assert(gpu.reset() && !charges);
+    VirtioGpu clean;
+    assert(clean.initialize(context) && clean.activate());
+    assert(clean.shutdown(stop) && charges == 1 && Device::state == 0);
+    assert(clean.deactivate() && !clean.activate() && clean.reset() && !charges);
 }

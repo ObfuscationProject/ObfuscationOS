@@ -1,3 +1,5 @@
+#include "module_shutdown_model.hpp"
+#define OS_RAMFB_HOSTED_PORTS
 #include "drivers/display/ramfb.cpp"
 
 #include <cassert>
@@ -17,6 +19,70 @@ Result<u64> monotonic_nanoseconds()
 }
 } // namespace ok::arch
 
+namespace
+{
+u16 selector;
+usize offset, submissions;
+bool stall;
+u64 visible;
+
+void select(u16 file)
+{
+    selector = file;
+    offset = 0;
+}
+
+u8 read8()
+{
+    ++offset;
+    if (!selector)
+    {
+        return "QEMU"[offset - 1];
+    }
+    if (selector == 0x19)
+    {
+        if (offset == 4)
+        {
+            return 1;
+        }
+        if (offset == 10)
+        {
+            return 2;
+        }
+        if (offset >= 13 && offset < 13 + sizeof("etc/ramfb"))
+        {
+            return "etc/ramfb"[offset - 13];
+        }
+        return 0;
+    }
+    assert(selector == 2);
+    return offset == 7 ? 0x80 : 0;
+}
+
+void write_dma_address(uptr address)
+{
+    ++submissions;
+    auto& access = *reinterpret_cast<DmaAccess*>(address);
+    auto& config = *reinterpret_cast<Config*>(bswap64(access.address));
+    visible = bswap64(config.address);
+    if (!stall)
+    {
+        access.control = 0;
+    }
+}
+} // namespace
+
+ok::Status ok::native_module_publish_device(
+    const NativeModuleContext&,
+    ModuleDeviceClass,
+    std::string_view,
+    std::string_view,
+    void*
+)
+{
+    return {};
+}
+
 static ok::KernelTimer* armed;
 
 bool ok::native_module_timer_arm(const NativeModuleContext&, KernelTimer& timer, u64 deadline)
@@ -28,6 +94,24 @@ bool ok::native_module_timer_arm(const NativeModuleContext&, KernelTimer& timer,
 
 int main()
 {
+    NativeModuleContext context{};
+    using enum ModuleShutdownPhase;
+    refuse_registration = true;
+    assert(!init(context) && !offset);
+    refuse_registration = false;
+    assert(init(context) && registered_shutdown);
+    auto* backing = ramfb.framebuffer();
+    assert(ramfb.activate() && visible == reinterpret_cast<uptr>(backing));
+    assert(registered_shutdown(capability) && registered_shutdown(preflight) && submissions == 1);
+    assert(registered_shutdown(stop) && visible == 0x8000 && submissions == 2);
+    assert(ramfb.framebuffer() == backing && !ramfb.activate());
+    RamFb failed;
+    assert(failed.initialize(context) && failed.activate());
+    stall = true;
+    assert(!failed.shutdown(stop) && failed.pending() && !armed && !failed.activate());
+    RamFb pending;
+    assert(pending.initialize(context) && !pending.activate() && !pending.shutdown(capability));
+    stall = false;
     Activation activation;
     activation.selector = 2;
     activation.rescue.address = bswap64(0x8000);

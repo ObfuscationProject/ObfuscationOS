@@ -221,6 +221,10 @@ private:
 
     Status recover()
     {
+        if (stopped_)
+        {
+            return Status::no_device("virtio-gpu shut down");
+        }
         if (ready_)
         {
             return Status::success();
@@ -334,7 +338,7 @@ public:
     Status deactivate() override
     {
         showing_ = false;
-        return scanout(0);
+        return stopped_ ? Status{} : scanout(0);
     }
 
     Status flush(u32 x, u32 y, u32 w, u32 h) override
@@ -374,6 +378,24 @@ public:
             rebuilding_ = false;
         }
         return status;
+    }
+
+    Status shutdown(ModuleShutdownPhase phase)
+    {
+        if (stopped_ || !claimed_ || !ready_ || resetting_ || !memory_ || transport_.status() != 15)
+        {
+            return Status::unsupported("virtio-gpu shutdown owner is not ready");
+        }
+        switch (phase)
+        {
+            case ModuleShutdownPhase::capability:
+            case ModuleShutdownPhase::preflight:
+                return {};
+            case ModuleShutdownPhase::stop:
+                stopped_ = true;
+                return stop();
+        }
+        return Status::unsupported();
     }
 
     Status reset()
@@ -565,6 +587,7 @@ private:
         return status;
     }
 
+    bool stopped_{};
     bool rebuilding_{};
     u64 retry_at_{};
     vio::Transport transport_{};
@@ -577,8 +600,17 @@ private:
 VirtioGpu gpu;
 constexpr std::string_view device_name{"virtio-gpu0"};
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    return gpu.shutdown(phase);
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     auto status = gpu.initialize(context);
     if (status)
     {
