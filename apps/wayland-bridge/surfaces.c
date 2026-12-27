@@ -456,6 +456,19 @@ static int callbacks(struct comp_surface* surface, struct wl_list* move_to)
     return any;
 }
 
+static int reclaim(struct bridge* bridge)
+{
+    struct bridge_peer* peer;
+    int freed = 0;
+    wl_list_for_each(peer, &bridge->peers, link)
+    {
+        struct comp_surface* surface;
+        wl_list_for_each(surface, &peer->session.stack, stack_link) freed +=
+            picture_reclaim(&surface->xdg->native.window->picture, peer->fd);
+    }
+    return freed;
+}
+
 int bridge_paint(struct bridge_peer* peer, uint32_t now)
 {
     int timeout = -1;
@@ -495,6 +508,18 @@ int bridge_paint(struct bridge_peer* peer, uint32_t now)
             gui_native_damage(&picture->native, (gui_rect){0, 0, 1, 1});
         }
         int result = picture_present(picture, root, peer->fd, now);
+        if (result < 0 && (errno == ENOSPC || errno == ENOMEM))
+        {
+            if (reclaim(peer->bridge))
+            {
+                result = picture_present(picture, root, peer->fd, now);
+            }
+            if (result < 0 && (errno == ENOSPC || errno == ENOMEM))
+            {
+                gui_native_retry(&picture->native, gui_native_slot(&picture->native), now);
+                result = 0;
+            }
+        }
         if (result < 0)
         {
             bridge_fail(peer);

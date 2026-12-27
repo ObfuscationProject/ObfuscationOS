@@ -41,6 +41,7 @@ static struct ok_window_create created;
 static struct ok_window_action action;
 static struct ok_window_set attributes;
 static struct ok_window_present present;
+static unsigned pressure, reclaimed;
 static unsigned windows, buffers, presents, destroyed, cursor;
 static uint32_t pixels[1024];
 
@@ -98,6 +99,12 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         {
             struct ok_window_buffer* b = va_arg(ap, struct ok_window_buffer*);
             assert(b->width * b->height <= 1024);
+            if (pressure && !reclaimed)
+            {
+                va_end(ap);
+                errno = ENOSPC;
+                return -1;
+            }
             b->buffer = ++buffers;
             b->pitch = b->width * 4;
             b->length = 4096;
@@ -106,6 +113,7 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             break;
         }
         case OK_WINDOW_IOC_DESTROY_BUFFER:
+            ++reclaimed;
             break;
         case OK_WINDOW_IOC_SET_WINDOW:
         {
@@ -1007,7 +1015,18 @@ static void admission(void)
     wl_display_disconnect(fill(65, 1));
     assert(!bridge.windows && wl_list_empty(&bridge.peers));
     struct wl_display* a = fill(64, 0);
+    struct comp_surface* idle = wl_container_of(peer->session.stack.next, idle, stack_link);
+    struct picture* picture = &idle->xdg->native.window->picture;
+    event(OK_WINDOW_EVENT_FRAME, picture->native.window, 0, 0, 0, 0, 0);
+    unsigned old = picture->native.busy[0];
+    picture_damage(picture, (gui_rect){0, 0, 1, 1});
+    bridge_dispatch(&bridge, 0);
+    event(OK_WINDOW_EVENT_BUFFER_RELEASED, picture->native.window, 0, old, 0, 0, 0);
+    pressure = 1;
+    reclaimed = 0;
     struct wl_display* b = fill(64, 0);
+    assert(reclaimed == 1 && !picture->slots[0].image && !picture->native.age[0].valid && picture->native.busy[1]);
+    pressure = 0;
     assert(bridge.windows == 128);
     wl_display_disconnect(fill(1, 1));
     assert(bridge.windows == 128 && wl_list_length(&bridge.peers) == 2);
