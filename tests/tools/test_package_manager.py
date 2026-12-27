@@ -889,6 +889,31 @@ class RecoveryTree(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, key):
                 ports.admit_programs(build, hashlib.sha256(path.read_bytes()).hexdigest(), ARCH, "e2fsprogs", "debug")
 
+    def test_unsigned_snapshot_and_public_only_builder(self):
+        import build_packages
+        from unittest.mock import patch
+        repo = self.build / "packages"
+        okpkg.unsigned_index(repo, ARCH, 1)
+        self.assertFalse((repo / "INDEX.sig").exists())
+        key = self.build / "key/signing.key"
+        with self.assertRaisesRegex(ValueError, "outside"):
+            okpkg.sign_index(repo, repo / "secret")
+        okpkg.sign_index(repo, key)
+        self.assertEqual(len(okpkg.verify_repo(repo, okpkg.public_key(self.secret))), 2)
+        out = self.base / "product"
+        directory = out / "stage/etc/pkg/keys"
+        directory.mkdir(parents=True)
+        public = self.base / "public"
+        public.write_text(okpkg.public_key(self.secret).hex())
+        other = self.base / "rotation"
+        other.write_text(okpkg.public_key(bytes(32)).hex())
+        with patch.object(okpkg, "read_secret", side_effect=AssertionError):
+            trust, secret = build_packages.trust(out, public, other)
+        self.assertIsNone(secret)
+        self.assertEqual(len(trust["trusted"]), 2)
+        self.assertEqual(len(list(directory.glob("*.pub"))), 2)
+        self.assertFalse((out / "key").exists())
+
     def test_signing_key_must_match(self):
         import recovery_repo
         (self.build / "key/signing.key").write_text(bytes(32).hex() + "\n")

@@ -4,8 +4,8 @@
   okpkg.py keygen  --out DIR                         new Ed25519 signing key pair
   okpkg.py pack    --name N --version V --arch A --layout store|system --root DIR
                    [--export PATH]... [--summary TEXT] --out FILE.okpkg
-  okpkg.py index   --repo DIR --arch A --serial N --key DIR/signing.key
-                   (writes DIR/INDEX and DIR/INDEX.sig over every DIR/*.okpkg)
+  okpkg.py index   --repo DIR --arch A --serial N   write unsigned INDEX
+  okpkg.py sign    --repo DIR --key FILE            recheck and sign INDEX separately
   okpkg.py verify  --repo DIR --pub FILE             check the signature, sizes and hashes
   okpkg.py inspect FILE.okpkg                        print the manifest
 
@@ -440,6 +440,25 @@ def read_public(path: Path) -> bytes:
     return bytes.fromhex(text)
 
 
+def unsigned_index(repo: Path, arch: str, serial: int) -> None:
+    text = index_text(repo, arch, serial)
+    with (repo / "INDEX").open("x", encoding="ascii") as file:
+        file.write(text)
+
+
+def sign_index(repo: Path, key: Path) -> None:
+    if key.resolve().is_relative_to(repo.resolve()):
+        raise ValueError("keep the signing key outside the repository")
+    text = (repo / "INDEX").read_bytes()
+    admit_bytes("index", text)
+    lines = text.decode("ascii").splitlines()
+    if text != index_text(repo, lines[1][5:], int(lines[2][7:])).encode("ascii"):
+        raise ValueError("unsigned index differs from repository")
+    signature = signature_text(read_secret(key), text)
+    with (repo / "INDEX.sig").open("x", encoding="ascii") as file:
+        file.write(signature)
+
+
 def write_index(repo: Path, arch: str, serial: int, secret: bytes) -> dict:
     text = index_text(repo, arch, serial).encode("ascii")
     (repo / "INDEX").write_bytes(text)
@@ -471,8 +490,8 @@ def verify_repo(repo: Path, public: bytes) -> list[dict]:
 def keygen(out: Path) -> bytes:
     out.mkdir(parents=True, exist_ok=False)
     secret = os.urandom(32)
-    (out / "signing.key").write_text(secret.hex() + "\n")
-    (out / "signing.key").chmod(0o600)
+    with os.fdopen(os.open(out / "signing.key", os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as file:
+        file.write(secret.hex() + "\n")
     public = public_key(secret)
     (out / "signing.pub").write_text(public.hex() + "\n")
     return public
@@ -496,6 +515,8 @@ def main() -> int:
     p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--arch", required=True, choices=ARCHES)
     p.add_argument("--serial", type=int, required=True)
+    p = sub.add_parser("sign")
+    p.add_argument("--repo", type=Path, required=True)
     p.add_argument("--key", type=Path, required=True)
     p = sub.add_parser("verify")
     p.add_argument("--repo", type=Path, required=True)
@@ -514,8 +535,9 @@ def main() -> int:
             args.out.write_bytes(blob)
             print(f"[okpkg] {args.out.name}: {len(blob)} bytes {hashlib.sha256(blob).hexdigest()}")
         elif args.command == "index":
-            result = write_index(args.repo, args.arch, args.serial, read_secret(args.key))
-            print(f"[okpkg] index {result['index_sha256']} signed by {result['key_id']}")
+            unsigned_index(args.repo, args.arch, args.serial)
+        elif args.command == "sign":
+            sign_index(args.repo, args.key)
         elif args.command == "verify":
             rows = verify_repo(args.repo, read_public(args.pub))
             print(f"[okpkg] {len(rows)} packages verified")

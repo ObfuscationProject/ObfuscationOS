@@ -92,6 +92,8 @@ def stage(arch: str, build: Path, pin: str, rescue: Path, out: Path, e2fsprogs: 
     if bool(e2fsprogs) != bool(e2fsprogs_pin):
         raise ValueError("the e2fsprogs build and its manifest hash must be supplied together")
     manifest = admit(build, pin, arch, mode)
+    if manifest["key"]["source"] != "generated":
+        raise ValueError("recovery requires disposable gate fixtures")
     secret = okpkg.read_secret(build / "key/signing.key")
     if okpkg.public_key(secret).hex() != manifest["key"]["public"]:
         raise ValueError("the packages build signing key differs from its trusted key")

@@ -4,7 +4,7 @@ never execute target code.
 
   build_packages.py --arch ARCH --mode MODE --musl-build DIR --toolchain DIR
                     [--ppc-clang FILE] [--softfp-build DIR --softfp-manifest-sha256 HEX]
-                    [--key DIR] --out NEW_DIR
+                    [--public-key FILE [--next-public-key FILE]] --out NEW_DIR
 
 `pkg` (apps/pkg/pkg.c over lib/okpkg and the HTTP and DNS client) and the
 demonstration program `greet` (two versions) are static musl C programs for
@@ -19,11 +19,9 @@ the network programs. The output holds:
   stage/srv/badsig                  repo2 with a modified index (signature unchanged)
   manifest.json                     inputs, commands, ELF identities, file hashes
 
-`--key DIR` signs with an existing `okpkg.py keygen` key; without it a new
-key is generated. Either way the signing key is kept as `key/signing.key`
-beside the build (mode 0600, never staged): the recovery repository, whose
-system package is assembled from the image's rescue tree, is signed with it
-at image time by tools/recovery_repo.py. `admit` rechecks a build.
+Product builds take public keys only. Without --public-key this produces
+qualification fixtures with a new disposable signing key, also used by the
+recovery fixture. No release signer is an image build input.
 """
 from __future__ import annotations
 
@@ -108,6 +106,24 @@ def build_inputs(library=None) -> dict:
     return {**ports.target_inputs(ports.source_hashes(files)), "okpkg_sha256": digest(ROOT / "tools/okpkg.py")}
 
 
+def trust(out: Path, public: Path | None, next_public: Path | None) -> tuple[dict, bytes | None]:
+    if not public and next_public:
+        raise ValueError("a rotation key requires a primary public key")
+    secret = None
+    if public:
+        keys = [okpkg.read_public(path) for path in (public, next_public) if path]
+    else:
+        keys = [okpkg.keygen(out / "key")]
+        secret = okpkg.read_secret(out / "key/signing.key")
+    for key in keys:
+        path = out / "stage/etc/pkg/keys" / f"{okpkg.key_id(key)}.pub"
+        with path.open("x") as file:
+            file.write(key.hex() + "\n")
+        path.chmod(0o644)
+    return {"id": okpkg.key_id(keys[0]), "public": keys[0].hex(), "source": "public" if public else "generated",
+            "trusted": [key.hex() for key in keys]}, secret
+
+
 def build(args) -> dict:
     from build_musl_probe import admit_musl_build
     from mips64_softfp import admit as admit_softfp
@@ -139,19 +155,7 @@ def build(args) -> dict:
     (out / "driver.json").write_text(json.dumps(profile, indent=2) + "\n")
     driver = [sys.executable, "-B", str(ROOT / "tools/musl_cc.py"), str(out / "driver.json")]
     debug = ["-g"] if args.mode == "debug" else []
-    # The signing key stays beside the build (never staged): the recovery
-    # repository (tools/recovery_repo.py) is signed with it at image time.
-    if args.key:
-        secret = okpkg.read_secret(args.key.resolve() / "signing.key")
-        (out / "key").mkdir()
-        (out / "key/signing.key").write_text(secret.hex() + "\n")
-        (out / "key/signing.key").chmod(0o600)
-        key_source = "supplied"
-    else:
-        okpkg.keygen(out / "key")
-        secret = okpkg.read_secret(out / "key/signing.key")
-        key_source = "generated"
-    public = okpkg.public_key(secret)
+    key, secret = trust(out, args.public_key, args.next_public_key)
     commands: list[list[str]] = []
     library = library_sources()
     manifest = {"schema_version": SCHEMA, "name": "packages", "architecture": args.arch, "mode": args.mode,
@@ -160,8 +164,8 @@ def build(args) -> dict:
                 "compiler_runtime_supplement": softfp, "cflags": CFLAGS + debug,
                 **build_inputs(library),
                 "personality": {"elf_osabi": 3, "name": "linux"}, "qualification": "cross-build-only",
-                "key": {"id": okpkg.key_id(public), "public": public.hex(), "source": key_source},
-                "repositories": list(REPOSITORIES), "packages": {}, "commands": commands,
+                "key": key,
+                "repositories": list(REPOSITORIES) if secret else [], "packages": {}, "commands": commands,
                 "status": "building", "executed": False, "files": {}, "elf": {}}
     try:
         with (out / "build.log").open("w") as log:
@@ -183,7 +187,7 @@ def build(args) -> dict:
             manifest["elf"]["pkg"] = inspect_elf(out / "stage/bin/pkg", args.arch)
             packages: dict[str, Path] = {}
             (out / "packages").mkdir()
-            for version in GREET_VERSIONS:
+            for version in (GREET_VERSIONS if secret else ()):
                 program = out / "programs" / f"greet-{version}"
                 obj = out / "objects" / f"greet-{version}.o"
                 run([*driver, *CFLAGS, *debug, f'-DGREET_VERSION="{version}"', "-c", str(GREET), "-o", str(obj)])
@@ -196,17 +200,16 @@ def build(args) -> dict:
                 packages[version] = out / "packages" / okpkg.package_filename("greet", version)
                 packages[version].write_bytes(blob)
                 manifest["packages"][f"greet-{version}"] = {"sha256": digest(packages[version]), "exports": exports}
-            repositories(out / "stage", packages, args.arch, secret)
-            key_file = out / "stage/etc/pkg/keys" / f"{okpkg.key_id(public)}.pub"
-            key_file.write_text(public.hex() + "\n")
-            key_file.chmod(0o644)
+            if secret:
+                repositories(out / "stage", packages, args.arch, secret)
             for directory in ("stage/etc", "stage/etc/pkg", "stage/etc/pkg/keys"):
                 (out / directory).chmod(0o755)
         for path in sorted((out / "stage").rglob("*")):
             if path.is_file():
                 manifest["files"][path.relative_to(out).as_posix()] = digest(path)
-        okpkg.verify_repo(out / "stage/srv/repo1", public)
-        okpkg.verify_repo(out / "stage/srv/repo2", public)
+        if secret:
+            for repo in ("repo1", "repo2"):
+                okpkg.verify_repo(out / "stage/srv" / repo, bytes.fromhex(key["public"]))
         manifest["status"] = "built-not-executed"
     except (ValueError, OSError, subprocess.CalledProcessError) as exc:
         manifest["status"] = "build-failed"
@@ -242,6 +245,14 @@ def admit(build_dir: Path, manifest_sha256: str | None, arch: str, mode: str | N
     if files.get(f"stage/etc/pkg/keys/{key.get('id')}.pub") is None or \
             okpkg.key_id(bytes.fromhex(key.get("public", ""))) != key.get("id"):
         raise ValueError("packages build lacks its trusted key")
+    trusted = key.get("trusted", [key["public"]])
+    if not 1 <= len(trusted) <= 2 or trusted[0] != key["public"]:
+        raise ValueError("bad package trust inventory")
+    for item in trusted:
+        public = bytes.fromhex(item)
+        relative = f"stage/etc/pkg/keys/{okpkg.key_id(public)}.pub"
+        if len(public) != 32 or relative not in files or (build_dir / relative).read_bytes() != public.hex().encode() + b"\n":
+            raise ValueError("staged public key mismatch")
     data = (build_dir / "stage/bin/pkg").read_bytes()[:9]
     if data[:4] != b"\x7fELF" or data[7] != 3:
         raise ValueError("pkg is not marked Linux")
@@ -259,11 +270,12 @@ def main() -> int:
     parser.add_argument("--ppc-clang", type=Path)
     parser.add_argument("--softfp-build", type=Path)
     parser.add_argument("--softfp-manifest-sha256")
-    parser.add_argument("--key", type=Path, help="Existing okpkg.py keygen directory")
+    parser.add_argument("--public-key", type=Path)
+    parser.add_argument("--next-public-key", type=Path)
     parser.add_argument("--out", type=Path, required=True)
     args = parser.parse_args()
     manifest = build(args)
-    print(f"[packages] {args.arch}/{args.mode}: built pkg and greet {', '.join(GREET_VERSIONS)}; key "
+    print(f"[packages] {args.arch}/{args.mode}: built pkg; key "
           f"{manifest['key']['id']}; manifest {digest(args.out.resolve() / 'manifest.json')}")
     return 0 if manifest["status"] == "built-not-executed" else 1
 

@@ -82,9 +82,17 @@ srv/repo2/
   root accepted; it survives package removal). A package is accepted only if
   its size and SHA-256 equal the index row, and its manifest identity equals
   the row.
-- Keys are generated per packages build (`okpkg.py keygen` or
-  `build_packages.py --key DIR`); the signing key stays beside the build as
-  `key/signing.key` and is never staged into an image.
+- Give each incompatible release track a distinct trusted key. During a
+  planned rotation include a second public key for that same track. Serials
+  increase per track and architecture, including across key rotation.
+- Build an unsigned directory with `okpkg.py index --repo DIR --arch ARCH
+  --serial N`. On the separate signing host, use `okpkg.py sign --repo DIR
+  --key EXTERNAL_FILE`. It rechecks every input before creating INDEX.sig.
+  Keep signing material outside all build and repository directories.
+  Product image builders take `--public-key FILE` and optionally
+  `--next-public-key FILE`. Omitting both creates disposable qualification
+  fixtures, including the recovery signing key. These are separate from
+  product inputs.
 
 ### Offline and HTTP use
 
