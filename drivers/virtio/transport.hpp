@@ -188,6 +188,16 @@ struct DeviceConfig
         return true;
     }
 
+    template <typename Values, typename Sample>
+    [[nodiscard]] bool snapshot(Values& out, Sample sample) const
+    {
+        if (!generation)
+        {
+            return mmio && read_legacy(out, sample);
+        }
+        return read_stable(out, [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); }, sample);
+    }
+
     template <typename T, usize Count>
     [[nodiscard]] bool load(u32 offset, std::array<T, Count>& out) const
     {
@@ -205,11 +215,7 @@ struct DeviceConfig
             }
             return values;
         };
-        if (!generation)
-        {
-            return mmio && read_legacy(out, sample);
-        }
-        return read_stable(out, [&]() -> u32 { return mmio ? read<u32>(generation) : read<u8>(generation); }, sample);
+        return snapshot(out, sample);
     }
 };
 

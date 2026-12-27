@@ -684,7 +684,8 @@ untouched. Legacy MMIO has no generation register. The shared reader
 requires two identical samples within eight pairs on that transport. The
 block driver uses this path for legacy capacity. GPU and input still claim
 only modern devices. Input requires the selector, size and advertised payload to fit
-before enabling its queue. The GPU does not need device configuration.
+before enabling its queue. Each axis size and its conditional payload
+share one generation check. The GPU does not need device configuration.
 
 ## Failed block and entropy probes
 

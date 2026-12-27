@@ -74,7 +74,7 @@ public:
         for (u16 type = 0; type < 4; ++type)
         {
             u8 bytes{};
-            if (!select(select_event_bits, static_cast<u8>(type), bytes))
+            if (!select(select_event_bits, static_cast<u8>(type)) || !read_size(bytes))
             {
                 return fail(Status::fault("invalid Virtio input configuration"));
             }
@@ -218,12 +218,17 @@ public:
     }
 
 private:
-    bool select(u8 selector, u8 subsel, u8& bytes)
+    bool select(u8 selector, u8 subsel)
+    {
+        const auto config = transport_.configuration();
+        return config.write8(config_subsel, subsel) && config.write8(config_select, selector);
+    }
+
+    bool read_size(u8& bytes)
     {
         const auto config = transport_.configuration();
         std::array<u8, 1> size{};
-        if (!config.write8(config_subsel, subsel) || !config.write8(config_select, selector)
-            || !config.load(config_size, size))
+        if (!config.load(config_size, size))
         {
             return false;
         }
@@ -234,20 +239,31 @@ private:
     // An absent axis answers size zero. A present one has five le32 fields.
     bool read_axis(u16 code)
     {
-        u8 bytes{};
-        if (!select(select_abs_info, static_cast<u8>(code), bytes))
+        if (!select(select_abs_info, static_cast<u8>(code)))
         {
             return false;
         }
-        if (!bytes)
+
+        struct Axis
         {
-            return true;
-        }
-        std::array<u32, 5> words{};
-        if (bytes < 20 || !transport_.configuration().load(config_data, words))
+            bool valid{};
+            std::array<u32, 5> words{};
+            bool operator==(const Axis&) const = default;
+        } axis;
+
+        const auto config = transport_.configuration();
+        auto sample = [&]
+        {
+            Axis result;
+            u8 bytes{};
+            result.valid = read_size(bytes) && (!bytes || (bytes >= 20 && config.load(config_data, result.words)));
+            return result;
+        };
+        if (!config.snapshot(axis, sample) || !axis.valid)
         {
             return false;
         }
+        const auto& words = axis.words;
         axes_[code] = {static_cast<i32>(words[0]), static_cast<i32>(words[1]), words[4]};
         return true;
     }

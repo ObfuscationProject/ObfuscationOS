@@ -10,6 +10,35 @@ namespace os::drivers::virtio
 unsigned claimed, published_count, resets[4], kicks;
 bool pinned, missing_config;
 
+bool tablet, word_generation;
+unsigned size_reads;
+
+struct TestConfig : DeviceConfig
+{
+    template <typename T, usize Count>
+    bool load(u32 offset, std::array<T, Count>& out) const
+    {
+        if (!DeviceConfig::load(offset, out))
+        {
+            return false;
+        }
+        if (tablet && offset == 2 && read<u8>(address) == 0x12 && ++size_reads == 1)
+        {
+            // X disappears between size and payload. The old words remain.
+            write<u8>(address + 2, 0);
+            if (mmio)
+            {
+                write<u32>(generation, 256);
+            }
+            else
+            {
+                write<u8>(generation, 1);
+            }
+        }
+        return true;
+    }
+};
+
 struct TestTransport
 {
     unsigned index{};
@@ -30,13 +59,17 @@ struct TestTransport
     }
 
     alignas(4) u8 config[136]{};
-    u8 generation{};
+    u32 generation{};
 
-    DeviceConfig configuration()
+    TestConfig configuration()
     {
-        return missing_config
-                   ? DeviceConfig{}
-                   : DeviceConfig{reinterpret_cast<uptr>(config), sizeof(config), reinterpret_cast<uptr>(&generation)};
+        return missing_config ? TestConfig{}
+                              : TestConfig{
+                                    {reinterpret_cast<uptr>(config),
+                                     sizeof(config),
+                                     reinterpret_cast<uptr>(&generation),
+                                     word_generation}
+                                };
     }
 
     ok::Status setup(u16, u16, void*, void*, void*)
@@ -67,6 +100,11 @@ struct TestTransport
 ok::Status discover(TestTransport& transport, u32, usize)
 {
     transport.index = claimed++;
+    if (tablet)
+    {
+        transport.config[2] = 20;
+        transport.config[12] = 100;
+    }
     return {};
 }
 
@@ -230,6 +268,16 @@ int main()
     assert(!keyboard.poll(records) && keyboard.losses == 3);
     send(14, 1);
     assert(keyboard.poll(records) == 2 && records[0].code == 3 && records[1].code == 14);
+    vio::tablet = true;
+    for (bool mmio : {false, true})
+    {
+        vio::word_generation = mmio;
+        vio::size_reads = 0;
+        Queue tablet_queue{};
+        VirtioInput tablet(tablet_queue);
+        assert(tablet.initialize(0) && !tablet.axis(0) && vio::size_reads == 3);
+    }
+    vio::tablet = false;
     vio::claimed = vio::kicks = 0;
 
     vio::missing_config = true;
