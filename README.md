@@ -44,6 +44,10 @@ remain historical evidence. The distribution storage extension additionally
 requires the exported mounted FAT32/exFAT headers; rebuild the matching SDK
 before building this consumer.
 
+Both UAPI checks pin the child event calls to `poll` 7, `wait4` 61 and
+`child_events` 1036 (version 1). Every syscall number must be a unique
+integer literal. SDK exports use decimal literals with the `ULL` suffix.
+
 The SDK validator reads the process and descriptor limits from the hashed
 scheduler headers. The sessions, group signal and job control profiles and
 the futex requeue waiter count must agree with the task table.

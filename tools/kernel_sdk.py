@@ -1315,12 +1315,19 @@ def validate_uapi_version(header: Path) -> None:
         definitions = [line for line in directives if re.match(r"#define " + name + r"(?:\s|\(|$)", line)]
         if definitions != ["#define " + name + " " + expected]:
             raise ValueError(f"kernel SDK UAPI version requires UAPI 0.23.0: invalid {component.lower()} version")
-    require_uapi_defines(directives, {"OK_SYS_CHILD_EVENTS": "1036ULL", "OK_NATIVE_CHILD_EVENTS_VERSION": "1U"},
-                         "native child events")
+    require_uapi_defines(directives, {"OK_SYS_CHILD_EVENTS": "1036ULL", "OK_NATIVE_CHILD_EVENTS_VERSION": "1U",
+                                      "OK_SYS_WAIT4": "61ULL", "OK_SYS_POLL": "7ULL"}, "native child events")
+    names, numbers = set(), set()
     for line in directives:
-        match = re.fullmatch(r"#define (OK_SYS_\w+) ([0-9]+)ULL", line)
-        if match and match[1] != "OK_SYS_CHILD_EVENTS" and match[2] == "1036":
-            raise ValueError("kernel SDK child events syscall number collision: " + match[1])
+        if not re.match(r"#\s*define OK_SYS_", line):
+            continue
+        match = re.fullmatch(r"#define (OK_SYS_[A-Z0-9_]+) (0|[1-9][0-9]*)ULL", line)
+        if not match or int(match[2]) >= 2**64:
+            raise ValueError("kernel SDK UAPI version: unsupported child events syscall definition: " + line)
+        if match[1] in names or match[2] in numbers:
+            raise ValueError("kernel SDK UAPI version: child events syscall number collision: " + match[1])
+        names.add(match[1])
+        numbers.add(match[2])
 
 
 def validate_module_abi(header: Path) -> None:

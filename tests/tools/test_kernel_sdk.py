@@ -92,6 +92,7 @@ CREDENTIALS_DEFINITIONS = (
 UAPI_HEADER = ('#ifndef OK_UAPI_SYSCALL_H\n#define OK_UAPI_SYSCALL_H\n#include <stdint.h>\n'
                '#define OK_UAPI_VERSION_MAJOR 0\n#define OK_UAPI_VERSION_MINOR 23\n'
                '#define OK_UAPI_VERSION_PATCH 0\n'
+               '#define OK_SYS_POLL 7ULL\n#define OK_SYS_WAIT4 61ULL\n'
                '#define OK_SYS_CHILD_EVENTS 1036ULL\n#define OK_NATIVE_CHILD_EVENTS_VERSION 1U\n' +
                ''.join('#define ' + name + ' ' + value + '\n'
                        for name, value in CREDENTIALS_DEFINITIONS + CONSOLE_INPUT_DEFINITIONS +
@@ -1362,10 +1363,14 @@ class KernelSdkTests(unittest.TestCase):
     def test_child_event_contract(self):
         name = "include/ok/uapi/syscall.h"
         header = self.sdk / name
-        for symbol, value in (("OK_SYS_CHILD_EVENTS", "1036ULL"), ("OK_NATIVE_CHILD_EVENTS_VERSION", "1U")):
+        for symbol, value in (("OK_SYS_CHILD_EVENTS", "1036ULL"), ("OK_NATIVE_CHILD_EVENTS_VERSION", "1U"),
+                              ("OK_SYS_WAIT4", "61ULL"), ("OK_SYS_POLL", "7ULL")):
             line = f"#define {symbol} {value}\n"
             self.assertIn(line, UAPI_HEADER)
             for replacement in ("", line * 2, "// " + line, line.replace(value, "0"),
+                                line.replace(value, "(1035ULL + 1ULL)"),
+                                line + "#define OK_SYS_OTHER 61ULL\n",
+                                line + "#define OK_SYS_OTHER (6ULL + 1ULL)\n",
                                 line + "#define OK_SYS_OTHER 1036ULL\n"):
                 header.write_text(UAPI_HEADER.replace(line, replacement))
                 self.manifest["files"][name] = hashlib.sha256(header.read_bytes()).hexdigest()

@@ -144,6 +144,10 @@ class UapiFieldsTests(unittest.TestCase):
                         for name, fields in EXPECTED_FIELDS.items())
         good += '#endif\n'
         cases = {
+            'wait4-missing': good.replace('#define OK_SYS_WAIT4 61\n', ''),
+            'wait4-wrong': good.replace('OK_SYS_WAIT4 61', 'OK_SYS_WAIT4 60'),
+            'wait4-expression': good.replace('OK_SYS_WAIT4 61', 'OK_SYS_WAIT4 (1035ULL + 1ULL)'),
+            'unknown-expression': good.replace('#endif', '#define OK_SYS_OTHER (60ULL + 1ULL)\n#endif'),
             'child-event-collision': good.replace('#endif', '#define OK_SYS_OTHER 1036ULL\n#endif'),
             'numeric-prefix-expression': good.replace('#define OK_UAPI_VERSION_MINOR 23',
                                                       '#define OK_UAPI_VERSION_MINOR 23 + 1'),
