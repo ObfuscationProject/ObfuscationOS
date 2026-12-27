@@ -19,9 +19,12 @@ A later compositor finds every window where it was.
 
 ## Mode changes
 
-At startup a failed buffer allocation or mapping steps down the mode list.
+The lease holder first checks for an interrupted trial in
+`/run/wayland/display-previous`, then for a confirmed machine choice in
+`/var/display/size`. Both use the same listed dimensions as the Wayland
+compositor. A failed startup mapping tries the boot mode and smaller modes.
 Once a second on virtio-gpu0, even when idle, the compositor checks for a
-new host suggestion and tries it once. On a switch or a `MODE_CHANGED`
+new host suggestion. This never overrides the chosen size. On a switch or a `MODE_CHANGED`
 event, it checks the actual active mode, maps a replacement before dropping
 the old buffer, and calls `SET_SCREEN` again. This lets the window service
 clamp the pointer, scale tablets, move windows back into reach and resize

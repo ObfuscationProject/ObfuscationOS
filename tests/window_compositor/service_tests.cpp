@@ -1,7 +1,11 @@
 // Run the compositor with a scripted display, window service and clock.
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../../apps/seat/display_size.h"
 #include "../../apps/window-compositor/titles.hpp"
+
+#define DISPLAY_PREFERENCE "size"
+#define DISPLAY_ROLLBACK "display-previous"
 
 #include <cassert>
 #include <cerrno>
@@ -33,11 +37,16 @@ unsigned long end_at;
 int end_error;
 bool ended, retiring, refused;
 unsigned offered, retries;
-bool resizing, busy;
+bool resizing, busy, startup;
 unsigned switches, screens, drops, frames, mode;
 
 int device_request(int, unsigned long number, unsigned long arg)
 {
+    if (startup && number == OK_DISPLAY_IOC_SET_MODE)
+    {
+        mode = arg;
+        return 0;
+    }
     if (number == OK_DISPLAY_IOC_DESTROY_BUFFER)
     {
         assert(arg);
@@ -496,6 +505,17 @@ void service_tests()
         assert(compositor_main(1, args) == 0 && ended);
         ended = false;
     };
+    startup = true;
+    assert(!save_size(DISPLAY_PREFERENCE, {width, 80}));
+    lose_lease(OK_WINDOW_IOC_GET_SCENE, ENXIO);
+    assert(mode == 1);
+    assert(!remember_size(DISPLAY_ROLLBACK, {width, 120}));
+    lose_lease(OK_WINDOW_IOC_GET_SCENE, ENXIO);
+    assert(!mode && access(DISPLAY_ROLLBACK, F_OK));
+    assert(!gui_durable_write(DISPLAY_PREFERENCE, "240x80\nextra", 12));
+    lose_lease(OK_WINDOW_IOC_GET_SCENE, ENXIO);
+    assert(!mode && !unlink(DISPLAY_PREFERENCE));
+    startup = false;
     lose_lease(OK_WINDOW_IOC_CONNECT, EPERM);
     lose_lease(OK_WINDOW_IOC_CONNECT, ENXIO);
     lose_lease(OK_WINDOW_IOC_SET_SCREEN, ENXIO);

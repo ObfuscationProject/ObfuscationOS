@@ -48,7 +48,7 @@ CXXFLAGS = ["-std=c++23", "-O2", "-Wall", "-Wextra", "-Werror", "-fno-exceptions
 
 
 def source_hashes() -> dict[str, str]:
-    files = [*SOURCES, *HEADERS, ROOT / "apps/seat/scanout.h", ROOT / "apps/seat/present.h", *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
+    files = [*SOURCES, *HEADERS, ROOT / "apps/seat/display_size.h", ROOT / "lib/gui/fileio.c", ROOT / "apps/seat/scanout.h", ROOT / "apps/seat/present.h", *PROBE_SOURCES, *PROBE_HEADERS, THEME, Path(__file__).resolve(), Path(wl.__file__).resolve(),
              Path(build_desktop.__file__).resolve(), Path(freetype_sources.__file__).resolve(),
              Path(kernel_sdk.__file__).resolve(), *ports.tree_files(build_desktop.CXX_SHIM)]
     return ports.source_hashes(files, ("freetype",))
@@ -118,6 +118,7 @@ def build(args) -> int:
                 "freetype", [tree / s for s in freetype_sources.SOURCES], freetype_sources.CFLAGS + includes))
             program = builder.objects("window-compositor", SOURCES, CXXFLAGS + build_desktop.cxx_include_dirs(
                 toolchain, frontend, abi) + includes + kernel)
+            program += builder.objects("display-size", [ROOT / "lib/gui/fileio.c"], ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"])
             probe = builder.objects("window-probe", PROBE_SOURCES, ["-std=c11", "-O2", "-Wall", "-Wextra", "-Werror"] + kernel)
             programs = {"window-compositor": builder.link("window-compositor", program, [freetype], []),
                         "window-probe": builder.link("window-probe", probe, [], [])}

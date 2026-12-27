@@ -7,6 +7,7 @@
 
 #include <ok/uapi/display.h>
 #include <ok/uapi/input.h>
+#include "../seat/display_size.h"
 #include "../seat/present.h"
 #include "../seat/scanout.h"
 #include "pictures.hpp"
@@ -26,6 +27,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#ifndef DISPLAY_PREFERENCE
+#define DISPLAY_PREFERENCE "/var/display/size"
+#define DISPLAY_ROLLBACK "/run/wayland/display-previous"
+#endif
 
 namespace ok::screen
 {
@@ -238,13 +244,35 @@ private:
                 continue;
             }
             snprintf(display_name_, sizeof(display_name_), "%s", info.name);
+            mode_count_ = info.mode_count;
+            for (unsigned i = 0; i < mode_count_; ++i)
+            {
+                sizes_[i] = {info.modes[i].width, info.modes[i].height};
+            }
+            const int previous = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
+            const int choice = previous >= 0 ? previous : read_size(DISPLAY_PREFERENCE, sizes_, mode_count_);
             auto index = info.active_mode;
+            if (choice >= 0 && static_cast<unsigned>(choice) != index && !scanout_set(display_, choice))
+            {
+                index = choice;
+            }
+            auto active = index;
+            bool preferred = active != info.active_mode;
             for (;;)
             {
-                if ((index == info.active_mode || scanout_set(display_, index) == 0)
-                    && scanout_map(display_, &info, index, &frame_) == 0)
+                if (index == active || scanout_set(display_, index) == 0)
                 {
-                    break;
+                    active = index;
+                    if (scanout_map(display_, &info, index, &frame_) == 0)
+                    {
+                        break;
+                    }
+                }
+                if (preferred)
+                {
+                    preferred = false;
+                    index = info.active_mode;
+                    continue;
                 }
                 if (!index)
                 {
@@ -252,6 +280,10 @@ private:
                 }
                 --index;
                 printf("OK_WINDOW_COMPOSITOR fallback=%ux%u\n", info.modes[index].width, info.modes[index].height);
+            }
+            if (previous >= 0 && index == static_cast<unsigned>(previous))
+            {
+                unlink(DISPLAY_ROLLBACK);
             }
             use_buffer();
             if (!strcmp(info.name, "virtio-gpu0"))
@@ -307,12 +339,7 @@ private:
         auto index = info.active_mode;
         if (poll_host)
         {
-            auto hint = scanout_hint(&info);
-            if (hint && hint != last_hint_ && hint != index && scanout_set(display_, hint) == 0)
-            {
-                index = hint;
-            }
-            last_hint_ = hint;
+            last_hint_ = scanout_hint(&info);
         }
         if (index == frame_.index)
         {
@@ -567,6 +594,8 @@ private:
     int display_{-1};
     int windows_{-1};
     char display_name_[OK_DISPLAY_NAME_CAPACITY]{};
+    display_size sizes_[OK_DISPLAY_MAX_MODES]{};
+    unsigned mode_count_{};
     scanout frame_{};
     std::uint64_t check_at_{};
     std::uint32_t last_hint_{};
