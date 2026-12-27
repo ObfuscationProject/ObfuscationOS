@@ -402,6 +402,28 @@ private:
         queue_.push({OK_INPUT_TYPE_SYN, OK_INPUT_SYN_REPORT, 0});
     }
 
+    // A 64-bit division is a compiler library call on 32-bit profiles, and
+    // the kernel exports none; this one needs shifts by one only.
+    static constexpr u64 quotient(u64 value, u64 divisor)
+    {
+        u64 result = 0, rest = 0;
+        for (u32 bit = 0; bit < 64; ++bit)
+        {
+            rest = (rest << 1) | (value >> 63);
+            value <<= 1;
+            result <<= 1;
+            if (rest >= divisor)
+            {
+                rest -= divisor;
+                result |= 1;
+            }
+        }
+        return result;
+    }
+
+    static_assert(quotient(0xffffffffull * 32767 + 0x7fffffff, 0xffffffff) == 32767);
+    static_assert(quotient(1000001, 1000) == 1000 && quotient(999, 1000) == 0 && quotient(~0ull, 1) == ~0ull);
+
     static i32 scale(i32 value, const usb::hid::Field& field, display::InputAxis axis)
     {
         if (field.minimum == axis.minimum && field.maximum == axis.maximum)
@@ -411,7 +433,7 @@ private:
         const u64 width = i64{field.maximum} - field.minimum;
         const u64 offset = i64{value} - field.minimum;
         const u64 range = i64{axis.maximum} - axis.minimum;
-        return static_cast<i32>(axis.minimum + static_cast<i64>((offset * range + width / 2) / width));
+        return static_cast<i32>(axis.minimum + static_cast<i64>(quotient(offset * range + width / 2, width)));
     }
 
     void tablet_report(std::span<const u8> report)
