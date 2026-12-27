@@ -84,49 +84,10 @@ static int real_size(void* context, const char* path, unsigned long long* size)
 static int real_read(void* context, const char* path, char** data, size_t* length)
 {
     (void)context;
-    int error = 0;
-    char* buffer = malloc(LOGS_TAIL_BYTES + 1);
+    char* buffer = NULL;
     size_t used = 0;
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (!buffer)
-    {
-        error = ENOMEM;
-    }
-    else if (fd < 0)
-    {
-        error = errno;
-    }
-    else
-    {
-        /* The tail: devices such as /dev/kmsg are read from their start. */
-        struct stat status;
-        if (fstat(fd, &status) == 0 && S_ISREG(status.st_mode) && status.st_size > (off_t)LOGS_TAIL_BYTES)
-        {
-            lseek(fd, status.st_size - (off_t)LOGS_TAIL_BYTES, SEEK_SET);
-        }
-        while (used < LOGS_TAIL_BYTES)
-        {
-            ssize_t got = read(fd, buffer + used, LOGS_TAIL_BYTES - used);
-            if (got < 0)
-            {
-                if (errno == EINTR)
-                {
-                    continue;
-                }
-                error = errno;
-                break;
-            }
-            if (got == 0)
-            {
-                break;
-            }
-            used += (size_t)got;
-        }
-    }
-    if (fd >= 0)
-    {
-        close(fd);
-    }
+    int stream = !strcmp(path, "/dev/kmsg") || !strcmp(path, "/proc/kmsg");
+    int error = gui_read_tail(path, LOGS_TAIL_BYTES, &buffer, &used, stream);
     char *path_hex = hex_of(path, strlen(path)), *hex = error ? NULL : hex_of(buffer, used);
     gui_report(
         "OK_LOGS io=read path=%s result=%d bytes=%lu data=%s\n",
@@ -142,7 +103,6 @@ static int real_read(void* context, const char* path, char** data, size_t* lengt
         free(buffer);
         return error;
     }
-    buffer[used] = 0;
     *data = buffer;
     *length = used;
     return 0;

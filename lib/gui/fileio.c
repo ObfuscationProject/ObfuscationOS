@@ -4,28 +4,43 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
+static int read_file(const char* path, size_t limit, char** data, size_t* length, int tail, int stream)
 {
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOCTTY);
     if (fd < 0)
     {
         return errno;
     }
     char* buffer = NULL;
     size_t used = 0, capacity = 0;
-    int error = 0;
-    for (;;)
+    struct stat status;
+    int error = fstat(fd, &status) ? errno : 0;
+    if (!error && !S_ISREG(status.st_mode) && !(stream && S_ISCHR(status.st_mode)))
+    {
+        error = EINVAL;
+    }
+    if (!error && tail && !stream && status.st_size > 0 && (uintmax_t)status.st_size > limit
+        && lseek(fd, status.st_size - (off_t)limit, SEEK_SET) < 0)
+    {
+        error = errno;
+    }
+    while (!error)
     {
         if (used == capacity)
         {
             if (capacity >= limit)
             {
+                if (tail)
+                {
+                    break;
+                }
                 /* A full buffer may already be at EOF. */
                 char extra;
                 ssize_t got = read(fd, &extra, 1);
@@ -36,7 +51,7 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
                 error = got < 0 ? errno : got ? EFBIG : 0;
                 break;
             }
-            size_t grown = capacity ? capacity * 2 : 4096;
+            size_t grown = capacity ? capacity * 2 : stream ? limit : 4096;
             if (grown > limit)
             {
                 grown = limit;
@@ -56,6 +71,10 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
             if (errno == EINTR)
             {
                 continue;
+            }
+            if (stream && used && errno == EAGAIN)
+            {
+                break;
             }
             error = errno;
             break;
@@ -80,6 +99,16 @@ int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
     *data = buffer;
     *length = used;
     return 0;
+}
+
+int gui_read_file(const char* path, size_t limit, char** data, size_t* length)
+{
+    return read_file(path, limit, data, length, 0, 0);
+}
+
+int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream)
+{
+    return read_file(path, limit, data, length, 1, stream);
 }
 
 static int write_all(int fd, const char* data, size_t length)

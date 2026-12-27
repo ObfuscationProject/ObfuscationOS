@@ -744,9 +744,11 @@ extern "C"
 
     /* ---- files (fileio.c) ---------------------------------------------------- */
 
-    /* Read a whole file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
+    /* Read a regular file (at most `limit` bytes; EFBIG beyond). Returns 0 or an
      * errno value; *data is malloc'd and NUL-terminated. */
     int gui_read_file(const char* path, size_t limit, char** data, size_t* length);
+    /* The tail of a regular file, or available bytes of a kernel log stream. */
+    int gui_read_tail(const char* path, size_t limit, char** data, size_t* length, int stream);
     /* The durable replacement of `path`: a private temporary file in the same
      * directory, written, fsync'ed and closed, renamed over PATH, then the
      * directory fsync'ed. Returns 0 or an errno value; success means all of it. */

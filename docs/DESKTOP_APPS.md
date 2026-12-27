@@ -205,7 +205,7 @@ menu. Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. A run of typing or
 erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to the saved text clears the
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
-- load: the whole file through exactly 1 MiB. Only an extra byte exceeds
+- load: a regular file through exactly 1 MiB. Only an extra byte exceeds
   the limit. A missing new path starts a document. If the current file
   disappears, Reload reports an error. Any failed open keeps the document,
   its save path, selection and history. An initial failure leaves Save
@@ -277,7 +277,7 @@ navigates, a file starts `wledit FILE` as another client of the same
 compositor), Backspace goes to the parent, F5 copies the selection to the
 name field's text, F2 renames it, F7 makes a folder, Delete asks and deletes
 on a second Delete, Ctrl+L and Ctrl+N focus the fields, Escape the list,
-Ctrl+Q quits. A copy is a durable write (`gui_durable_write`); rename, delete
+Ctrl+Q quits. Copy accepts a regular file up to 16 MiB and uses a durable write (`gui_durable_write`); rename, delete
 and mkdir sync their directory. Copies of folders, recursive deletes,
 progress, undo and a trash are later work. The core (`files.c`) is pure;
 `files_io` carries the list, copy, rename, remove, mkdir and open calls.
@@ -286,11 +286,14 @@ progress, undo and a trash are later work. The core (`files.c`) is pure;
 
 `wllogs [--size WxH] [--font-size PX] [--font-dir DIR] [--interval MS] [--source N] [FILE...]`,
 600x420: sources at the left (Kernel log, System log, Previous log, then the
-files named), the newest 400 lines of the source on the right (its last
+regular files named), the newest 400 lines of the source on the right (its last
 8 KiB), and the follow toggle. The kernel log is the first readable of
 `/dev/kmsg`, `/proc/kmsg` and `/tmp/kernel.log`; this kernel has none on the
 ext4 root (it writes `/tmp/kernel.log` into the RAM tree the root covers and
-offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. The system log
+offers no `syslog(2)` or `/dev/kmsg`), so the viewer says so. Reads open
+nonblocking and check the open descriptor. Only the two kernel log paths
+admit streams. An idle FIFO or terminal cannot hold up a document load,
+a copy or the log viewer. The system log
 is logd's `/var/log/system.log`: OKLR1 records (apps/logging/protocol.c) are
 decoded to sequence, time, PID and payload. Follow mode (on by default,
 Ctrl+F) checks the source's size every interval (okgui's window timer) and
