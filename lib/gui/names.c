@@ -496,6 +496,15 @@ static int update_settings(const char* path, const char* const* keys, const char
             used += (size_t)wrote;
         }
     }
+    /* Readers ignore the whole file on a malformed names or locale line. */
+    text[used] = 0;
+    gui_name_style style;
+    gui_locale locale;
+    int locale_set;
+    if (gui_settings_parse(text, &style, &locale, &locale_set))
+    {
+        return EINVAL;
+    }
     return gui_durable_write(path, text, used);
 }
 

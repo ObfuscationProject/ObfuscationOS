@@ -53,6 +53,18 @@ class SettingsWriters(unittest.TestCase):
         self.stop(other)
         self.assertEqual(self.path.read_text(), "first")
 
+    def test_invalid_retained_setting(self):
+        for bad, key, value, repair in (("locale", "names", "fun", "en"),
+                                         ("names", "locale", "zh", "plain")):
+            with self.subTest(bad=bad):
+                old = f"# keep\n{bad} = invalid\n"
+                self.path.write_text(old)
+                rejected = subprocess.run([self.writer, key, value], env=self.env, capture_output=True, timeout=5)
+                self.assertEqual(rejected.returncode, 1)
+                self.assertEqual(self.path.read_text(), old)
+                subprocess.run([self.writer, bad, repair], env=self.env, check=True, timeout=5)
+                self.assertEqual(self.path.read_text(), f"# keep\n{bad} = {repair}\n")
+
     def test_window_and_cli(self):
         window = self.pause("closed", "window")
         with Path(str(self.path) + ".lock").open("r") as lock:
