@@ -1260,8 +1260,54 @@ class KernelSdkTests(unittest.TestCase):
 #define OK_WINDOW_IOC_GET_TOPLEVEL 0x6f570017U
 #define OK_WINDOW_IOC_TASK 0x6f570018U
 #define OK_WINDOW_IOC_REPOSITION 0x6f570019U
+#define OK_WINDOW_UAPI_VERSION 1
+#define OK_WINDOW_INPUT_METHOD_VERSION 1
+#define OK_WINDOW_ROLE_INPUT_METHOD 5U
+#define OK_WINDOW_ROLE_PROGRAM 2U
+#define OK_WINDOW_ROLE_MANAGER 1U
+#define OK_WINDOW_KIND_CANDIDATE 4U
+#define OK_WINDOW_EVENT_TEXT_FIELD 19U
+#define OK_WINDOW_EVENT_KEY_CONSUMED 20U
+#define OK_WINDOW_EVENT_REPEAT_STOP 21U
+#define OK_WINDOW_EVENT_DESKTOPS_CHANGED 16U
+#define OK_WINDOW_FIELD_BEGIN 1U
+#define OK_WINDOW_FIELD_UPDATE 2U
+#define OK_WINDOW_FIELD_END 3U
+#define OK_WINDOW_FIELD_CHECK 4U
+#define OK_WINDOW_KEY_FORWARD 1U
+#define OK_WINDOW_KEY_CONSUME 2U
+#define OK_WINDOW_KEY_DISPATCHED 3U
+#define OK_WINDOW_MAX_DESKTOPS 9U
+#define OK_WINDOW_DESKTOP_INPUT_METHOD 128U
+#define OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE 64U
+#define OK_WINDOW_DESKTOP_READY 16U
+#define OK_WINDOW_DESKTOP_GREETER 1U
+#define OK_WINDOW_IOC_GET_DESKTOPS 0x6f570014U
+#define OK_WINDOW_IOC_SET_TEXT_FIELD 0x6f57001aU
+#define OK_WINDOW_IOC_RETURN_KEY 0x6f57001bU
+#define OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD 0x6f57001cU
+#define OK_WINDOW_IOC_RETIRE_SHELL 0x6f57001dU
+#define OK_WINDOW_IOC_GET_BUDGET 0x6f57001eU
+struct ok_window_event { uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t reserved; };
+struct ok_window_event_v2 { uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t reserved; uint64_t field; };
+struct ok_window_rectangle { uint32_t x; uint32_t y; uint32_t width; uint32_t height; };
+struct ok_window_create { uint32_t size; uint32_t kind; uint32_t parent; uint32_t width; uint32_t height; int32_t x; int32_t y; uint32_t window; uint32_t flags; uint32_t serial; uint64_t field; };
+struct ok_window_text_field { uint32_t size; uint32_t window; uint64_t field; uint32_t action; uint32_t peer_pid; struct ok_window_rectangle caret; };
+struct ok_window_input_method { uint32_t size; uint32_t desktop; uint32_t pid; uint32_t reserved; };
+struct ok_window_return_key { uint32_t size; uint32_t serial; uint64_t field; uint32_t action; uint32_t reserved; };
+struct ok_window_budget { uint32_t size; uint32_t max_pixels; uint32_t available_pixels; uint32_t pair_pixels; };
+struct ok_window_desktop_info { uint32_t desktop; uint32_t uid; uint32_t flags; uint32_t shell_pid; uint64_t activity_ns; uint64_t shell; };
+struct ok_window_desktops { uint32_t size; uint32_t count; struct ok_window_desktop_info entries[OK_WINDOW_MAX_DESKTOPS]; };
+struct ok_window_retire_shell { uint32_t size; uint32_t desktop; uint64_t shell; };
 #endif
 """)
+        display = "include/ok/uapi/display.h"
+        (self.sdk / display).write_text("""#ifndef OK_UAPI_DISPLAY_H
+#define OK_UAPI_DISPLAY_H
+struct ok_display_present { uint32_t size; uint32_t handle; uint32_t flags; uint32_t scene; uint64_t sequence; };
+#endif
+""")
+        self.manifest["files"][display] = hashlib.sha256((self.sdk / display).read_bytes()).hexdigest()
         self.manifest["files"][window] = hashlib.sha256(header.read_bytes()).hexdigest()
         self.save()
         with self.assertRaisesRegex(ValueError, "UAPI version"):
@@ -1275,6 +1321,18 @@ class KernelSdkTests(unittest.TestCase):
                 self.manifest["files"][name] = hashlib.sha256(data).hexdigest()
         self.save()
         self.assertEqual(validate_sdk(self.sdk, "x86_64", "debug")["abi_version"], 103)
+        for key, marker in ((window, "EVENT_REPEAT_STOP"), (window, "uint64_t field"),
+                            (window, "IOC_DESIGNATE_INPUT_METHOD"), (window, "uint64_t shell"),
+                            (window, "KEY_DISPATCHED"), (window, "pair_pixels"), (display, "uint32_t scene")):
+            path = self.sdk / key
+            good = path.read_text()
+            path.write_text(good.replace(marker, marker + "_old"))
+            self.manifest["files"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
+            self.save()
+            with self.subTest(marker=marker), self.assertRaisesRegex(ValueError, "UAPI"):
+                validate_sdk(self.sdk, "x86_64", "debug")
+            path.write_text(good)
+            self.manifest["files"][key] = hashlib.sha256(path.read_bytes()).hexdigest()
         header.write_text(header.read_text().replace("SHELL 4U", "SHELL 3U"))
         self.manifest["files"][window] = hashlib.sha256(header.read_bytes()).hexdigest()
         self.save()

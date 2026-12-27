@@ -7,7 +7,7 @@
 
 #include <sys/types.h>
 
-#if defined(OK_WINDOW_INPUT_METHOD_VERSION) && OK_WINDOW_INPUT_METHOD_VERSION == 1
+#if defined(OK_WINDOW_UAPI_VERSION_2) && OK_WINDOW_INPUT_METHOD_VERSION == 1
 #define TI_ENABLED 1
 typedef struct ok_window_event_v2 ti_event;
 #define TI_WINDOW_VERSION OK_WINDOW_UAPI_VERSION_2

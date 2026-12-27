@@ -8,8 +8,10 @@ delivers keys to its Wayland clients and does not enroll their fields here.
 ## Interface and session startup
 
 Use the Kernel window service's **Text fields and keys** contract.
-`lib/gui/textinput_protocol.h` selects the whole interface at
-`OK_WINDOW_INPUT_METHOD_VERSION == 1`. An exported SDK such as ABI 102
+`lib/gui/textinput_protocol.h` selects the whole interface with
+`OK_WINDOW_INPUT_METHOD_VERSION == 1` and `OK_WINDOW_UAPI_VERSION_2`.
+ABI 103 (UAPI 0.23.0) requires hashed window and display headers with
+the complete event, field, manager, picture budget and presentation records. An exported SDK such as ABI 102
 without it builds direct input and an unavailable engine. Both endpoints
 request CONNECT version 2 for 56-byte events. A program can retry version
 1 for direct input on EINVAL. The engine requires version 2.

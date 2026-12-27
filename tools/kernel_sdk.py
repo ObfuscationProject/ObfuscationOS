@@ -1383,6 +1383,66 @@ def validate_arm32_image(payload: bytes) -> None:
         raise ValueError("ARM image entry branch must land after the header inside the emitted image")
 
 
+def validate_window_profile(headers: Path) -> None:
+    code, directives = uapi_contract_directives(headers / "window.h", "OK_UAPI_WINDOW_H",
+                                              ["#ifndef OK_UAPI_WINDOW_H", "#endif"], "window")
+    require_uapi_defines(directives, {
+        "OK_WINDOW_UAPI_VERSION_2": "2", "OK_WINDOW_RELEASE_CANCELLED": "1U",
+        "OK_WINDOW_ROLE_SHELL": "4U", "OK_WINDOW_KIND_LAYER": "3U",
+        "OK_WINDOW_CREATE_GRABBED": "2U", "OK_WINDOW_CREATE_PASSIVE": "4U",
+        "OK_WINDOW_CREATE_UNDECORATED": "1U", "OK_WINDOW_SCENE_UNDECORATED": "2U",
+        "OK_WINDOW_IOC_GET_OUTPUT": "0x6f570015U", "OK_WINDOW_IOC_SET_LAYER": "0x6f570016U",
+        "OK_WINDOW_IOC_GET_TOPLEVEL": "0x6f570017U", "OK_WINDOW_IOC_TASK": "0x6f570018U",
+        "OK_WINDOW_IOC_REPOSITION": "0x6f570019U",
+        "OK_WINDOW_UAPI_VERSION": "1",
+        "OK_WINDOW_INPUT_METHOD_VERSION": "1",
+        "OK_WINDOW_ROLE_INPUT_METHOD": "5U",
+        "OK_WINDOW_ROLE_PROGRAM": "2U",
+        "OK_WINDOW_ROLE_MANAGER": "1U",
+        "OK_WINDOW_KIND_CANDIDATE": "4U",
+        "OK_WINDOW_EVENT_TEXT_FIELD": "19U",
+        "OK_WINDOW_EVENT_KEY_CONSUMED": "20U",
+        "OK_WINDOW_EVENT_REPEAT_STOP": "21U",
+        "OK_WINDOW_EVENT_DESKTOPS_CHANGED": "16U",
+        "OK_WINDOW_FIELD_BEGIN": "1U",
+        "OK_WINDOW_FIELD_UPDATE": "2U",
+        "OK_WINDOW_FIELD_END": "3U",
+        "OK_WINDOW_FIELD_CHECK": "4U",
+        "OK_WINDOW_KEY_FORWARD": "1U",
+        "OK_WINDOW_KEY_CONSUME": "2U",
+        "OK_WINDOW_KEY_DISPATCHED": "3U",
+        "OK_WINDOW_MAX_DESKTOPS": "9U",
+        "OK_WINDOW_DESKTOP_INPUT_METHOD": "128U",
+        "OK_WINDOW_DESKTOP_SHELL_UNRESPONSIVE": "64U",
+        "OK_WINDOW_DESKTOP_READY": "16U",
+        "OK_WINDOW_DESKTOP_GREETER": "1U",
+        "OK_WINDOW_IOC_GET_DESKTOPS": "0x6f570014U",
+        "OK_WINDOW_IOC_SET_TEXT_FIELD": "0x6f57001aU",
+        "OK_WINDOW_IOC_RETURN_KEY": "0x6f57001bU",
+        "OK_WINDOW_IOC_DESIGNATE_INPUT_METHOD": "0x6f57001cU",
+        "OK_WINDOW_IOC_RETIRE_SHELL": "0x6f57001dU",
+        "OK_WINDOW_IOC_GET_BUDGET": "0x6f57001eU",
+    }, "shell")
+    require_uapi_records(code, {
+        "ok_window_event": "{ uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t reserved; }",
+        "ok_window_event_v2": "{ uint32_t size; uint32_t type; uint32_t window; uint32_t serial; int32_t values[4]; uint32_t modifiers; uint32_t milliseconds; uint32_t flags; uint32_t reserved; uint64_t field; }",
+        "ok_window_rectangle": "{ uint32_t x; uint32_t y; uint32_t width; uint32_t height; }",
+        "ok_window_create": "{ uint32_t size; uint32_t kind; uint32_t parent; uint32_t width; uint32_t height; int32_t x; int32_t y; uint32_t window; uint32_t flags; uint32_t serial; uint64_t field; }",
+        "ok_window_text_field": "{ uint32_t size; uint32_t window; uint64_t field; uint32_t action; uint32_t peer_pid; struct ok_window_rectangle caret; }",
+        "ok_window_input_method": "{ uint32_t size; uint32_t desktop; uint32_t pid; uint32_t reserved; }",
+        "ok_window_return_key": "{ uint32_t size; uint32_t serial; uint64_t field; uint32_t action; uint32_t reserved; }",
+        "ok_window_budget": "{ uint32_t size; uint32_t max_pixels; uint32_t available_pixels; uint32_t pair_pixels; }",
+        "ok_window_desktop_info": "{ uint32_t desktop; uint32_t uid; uint32_t flags; uint32_t shell_pid; uint64_t activity_ns; uint64_t shell; }",
+        "ok_window_desktops": "{ uint32_t size; uint32_t count; struct ok_window_desktop_info entries[OK_WINDOW_MAX_DESKTOPS]; }",
+        "ok_window_retire_shell": "{ uint32_t size; uint32_t desktop; uint64_t shell; }",
+    }, "window")
+    code, _ = uapi_contract_directives(headers / "display.h", "OK_UAPI_DISPLAY_H",
+                                       ["#ifndef OK_UAPI_DISPLAY_H", "#endif"], "display")
+    require_uapi_records(code, {
+        "ok_display_present": "{ uint32_t size; uint32_t handle; uint32_t flags; uint32_t scene; uint64_t sequence; }",
+    }, "display")
+
+
 def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) -> dict:
     sdk = sdk.resolve()
     manifest_path = sdk / "manifest.json"
@@ -1569,17 +1629,9 @@ def validate_sdk(sdk: Path, arch: str, mode: str, compiler: Path | None = None) 
     validate_uapi_version(sdk / "include/ok/uapi/syscall.h", abi)
     validate_module_abi(sdk / "include/ok/core/module.hpp", abi)
     if abi == 103:
-        _, directives = uapi_contract_directives(sdk / window, "OK_UAPI_WINDOW_H",
-                                                  ["#ifndef OK_UAPI_WINDOW_H", "#endif"], "window")
-        require_uapi_defines(directives, {
-            "OK_WINDOW_UAPI_VERSION_2": "2", "OK_WINDOW_RELEASE_CANCELLED": "1U",
-            "OK_WINDOW_ROLE_SHELL": "4U", "OK_WINDOW_KIND_LAYER": "3U",
-            "OK_WINDOW_CREATE_GRABBED": "2U", "OK_WINDOW_CREATE_PASSIVE": "4U",
-            "OK_WINDOW_CREATE_UNDECORATED": "1U", "OK_WINDOW_SCENE_UNDECORATED": "2U",
-            "OK_WINDOW_IOC_GET_OUTPUT": "0x6f570015U", "OK_WINDOW_IOC_SET_LAYER": "0x6f570016U",
-            "OK_WINDOW_IOC_GET_TOPLEVEL": "0x6f570017U", "OK_WINDOW_IOC_TASK": "0x6f570018U",
-            "OK_WINDOW_IOC_REPOSITION": "0x6f570019U",
-        }, "shell")
+        if "include/ok/uapi/display.h" not in manifest["files"]:
+            raise ValueError("kernel SDK display UAPI missing from manifest")
+        validate_window_profile(sdk / "include/ok/uapi")
     validate_module_profile(manifest)
     module_exports(sdk)
     validate_common_profile(sdk, abi)
