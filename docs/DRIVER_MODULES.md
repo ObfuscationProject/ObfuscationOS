@@ -667,6 +667,11 @@ Polling rejects a clock regression and bounds a stationary clock at
 commands. Completion wins a deadline tie. Interrupt waits also check for
 a missed completion every 16 unsignalled wakes.
 
+Modern block queues check activation by readback on PCI and MMIO.
+Block, RNG, GPU and input check the negotiated status before DRIVER_OK
+and require its acceptance before publication. NEEDS_RESET and FAILED
+abort startup. Legacy MMIO block omits FEATURES_OK.
+
 The display and input transport supports split queues 0 through 3 on PCI
 and MMIO. Setup checks the device limit and queue availability. Only
 successful activation enables notification. PCI also checks the full

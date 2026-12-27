@@ -5,7 +5,7 @@
 #include <ok/smp/gate.hpp>
 #include "../pci/window.hpp"
 #include "poll.hpp"
-#include "reset.hpp"
+#include "transport.hpp"
 
 #include <array>
 #include <cstddef>
@@ -663,7 +663,10 @@ public:
         {
             return fail(status.message());
         }
-        transport_.status(transport_.status() | 4);
+        if (!virtio::start_device(transport_))
+        {
+            return fail("Virtio RNG rejected DRIVER_OK");
+        }
         ready_ = true;
         return Status::success();
     }

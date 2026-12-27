@@ -218,9 +218,9 @@ public:
     Status setup(Queue& queue)
     {
         write<u32>(base_ + 0x30, 0);
-        if (read<u32>(base_ + 0x34) < queue_size)
+        if ((!legacy_ && read<u32>(base_ + 0x44)) || read<u32>(base_ + 0x34) < queue_size)
         {
-            return Status::unsupported("Virtio block queue is too small");
+            return Status::unsupported("Virtio block queue unavailable or too small");
         }
         write<u32>(base_ + 0x38, queue_size);
         if (legacy_)
@@ -235,6 +235,10 @@ public:
             write_address(base_ + 0x90, physical(&queue.available));
             write_address(base_ + 0xa0, physical(&queue.used));
             write<u32>(base_ + 0x44, 1);
+            if (read<u32>(base_ + 0x44) != 1)
+            {
+                return Status::fault("Virtio MMIO block queue activation failed");
+            }
         }
         return Status::success();
     }
@@ -356,7 +360,8 @@ public:
         write_address(common_ + 40, physical(&queue.available));
         write_address(common_ + 48, physical(&queue.used));
         write<u16>(common_ + 28, 1);
-        return Status::success();
+        return read<u16>(common_ + 28) == 1 ? Status::success()
+                                            : Status::fault("Virtio PCI block queue activation failed");
     }
 
     void notify()
@@ -674,7 +679,10 @@ public:
             transport_.status(transport_.status() | 128);
             return result;
         }
-        transport_.status(transport_.status() | 4);
+        if (!virtio::start_device(transport_, transport_.legacy()))
+        {
+            return fail("Virtio block rejected DRIVER_OK");
+        }
         ready_ = true;
         return Status::success();
     }

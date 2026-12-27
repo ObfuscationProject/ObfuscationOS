@@ -9,6 +9,7 @@ namespace os::drivers::virtio
 {
 unsigned claimed, published_count, resets[4], kicks;
 bool pinned, missing_config;
+u8 rejection{};
 
 bool tablet, word_generation;
 unsigned size_reads;
@@ -42,13 +43,13 @@ struct TestConfig : DeviceConfig
 struct TestTransport
 {
     unsigned index{};
-    bool resetting{};
+    bool resetting{}, started{};
 
     u8 status() const
     {
         if (!resetting)
         {
-            return status_driver_ok;
+            return started ? (15 ^ rejection) : 11;
         }
         return ++resets[index] > 2 && index != 1 ? 0 : status_driver_ok;
     }
@@ -56,6 +57,7 @@ struct TestTransport
     void status(u8 value)
     {
         resetting = !value;
+        started = value & status_driver_ok;
     }
 
     alignas(4) u8 config[136]{};
@@ -280,6 +282,14 @@ int main()
     vio::tablet = false;
     vio::claimed = vio::kicks = 0;
 
+    for (u8 rejected : {4, 8, 64, 128})
+    {
+        vio::rejection = rejected;
+        Queue refused{};
+        VirtioInput device(refused);
+        assert(!device.initialize(0) && !vio::kicks);
+    }
+    vio::rejection = 0;
     vio::missing_config = true;
     Queue missing{};
     VirtioInput absent(missing);

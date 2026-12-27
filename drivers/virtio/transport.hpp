@@ -133,6 +133,18 @@ struct alignas(4096) Ring
 inline constexpr u8 status_acknowledge = 1, status_driver = 2, status_driver_ok = 4, status_features_ok = 8,
                     status_failed = 128;
 
+template <typename Device>
+bool start_device(Device& device, bool legacy = false)
+{
+    const u8 expected = status_acknowledge | status_driver | (legacy ? 0 : status_features_ok);
+    if (device.status() != expected)
+    {
+        return false;
+    }
+    device.status(expected | status_driver_ok);
+    return device.status() == (expected | status_driver_ok);
+}
+
 // Publish a multi-field snapshot only when it belongs to one generation.
 template <typename Values, typename Generation, typename Sample>
 bool read_stable(Values& out, Generation generation, Sample sample)

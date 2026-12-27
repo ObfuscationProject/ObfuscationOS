@@ -17,14 +17,17 @@ bool resetting, publish_failed, pinned, no_memory;
 
 struct TestTransport
 {
+    u8 state{11};
+
     u8 status() const
     {
-        return resetting && ++reset_reads > delay ? 0 : status_driver_ok;
+        return resetting ? (++reset_reads > delay ? 0 : status_driver_ok) : state;
     }
 
     void status(u8 value)
     {
         resetting = value == 0;
+        state = value;
     }
 
     ok::Status setup(u16, u16, void*, void*, void*)

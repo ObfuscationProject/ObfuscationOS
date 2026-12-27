@@ -98,6 +98,39 @@ void configuration()
     assert(samples == 10 && output == 2);
 }
 
+void startup()
+{
+    struct Device
+    {
+        u8 state;
+        u8 refused{};
+
+        u8 status() const
+        {
+            return state;
+        }
+
+        void status(u8 value)
+        {
+            state = value ^ refused;
+        }
+    };
+
+    for (bool legacy : {false, true})
+    {
+        const u8 negotiated = legacy ? 3 : 11;
+        Device device{negotiated};
+        assert(start_device(device, legacy) && device.state == (negotiated | 4));
+        for (u8 mask : {1, 2, 4, 8, 64, 128})
+        {
+            Device refused{negotiated, mask};
+            assert(!start_device(refused, legacy));
+        }
+        Device failed{static_cast<u8>(negotiated | 64)};
+        assert(!start_device(failed, legacy) && failed.state == (negotiated | 64));
+    }
+}
+
 void queues()
 {
     alignas(8) u8 registers[512]{};
@@ -159,6 +192,7 @@ void queues()
 
 int main()
 {
+    startup();
     queues();
     configuration();
 }

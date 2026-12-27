@@ -178,7 +178,10 @@ public:
         {
             return fail(status);
         }
-        transport_.status(transport_.status() | vio::status_driver_ok);
+        if (!vio::start_device(transport_))
+        {
+            return fail(Status::fault("Virtio device rejected DRIVER_OK"));
+        }
         ready_ = true;
 
         auto request = header(get_display_info);

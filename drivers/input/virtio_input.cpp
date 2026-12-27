@@ -115,7 +115,10 @@ public:
         available_ = queue_size;
         vio::barrier();
         ring_.available.index = vio::little(available_);
-        transport_.status(transport_.status() | vio::status_driver_ok);
+        if (!vio::start_device(transport_))
+        {
+            return fail(Status::fault("Virtio device rejected DRIVER_OK"));
+        }
         transport_.notify(0);
         ready_ = true;
         return Status::success();
