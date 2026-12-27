@@ -69,6 +69,7 @@ class ReleaseTests(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.base = Path(directory.name)
+        self.mapped = f"/builder/{self.base.name}"
         self.archives = self.base / "archives"
         self.archives.mkdir()
         self.records = release.pins()
@@ -79,7 +80,9 @@ class ReleaseTests(unittest.TestCase):
                 if name == "freetype":
                     files["docs/FTL.TXT"] = b"FTL"
                 if name == release.SOFTFP:
-                    files.update({"COPYING3": b"GPL3", "COPYING.RUNTIME": b"exception"})
+                    files.update({"COPYING3": b"GPL3", "COPYING.RUNTIME": b"exception", "COPYING.LIB": b"LGPL2.1"})
+                    for source in release.SOFTFP_SOURCES:
+                        files[source] = f"/* Copyright and permissions for {source} */\nbody".encode()
                 for path in release.PROTOCOLS.get(name, ()):
                     files[path] = f"<protocol><copyright>Notice {path}</copyright></protocol>".encode()
                 for path, text in files.items():
@@ -121,7 +124,7 @@ class ReleaseTests(unittest.TestCase):
         with patch.object(sys, "argv", ["build_release", *map(str, arguments)]):
             return release.main()
 
-    def build_record(self, arch="x86_64", *, packages=False, changed=False):
+    def build_record(self, arch="x86_64", *, packages=False, changed=False, versions=None):
         inputs = []
         programs = ["busybox", "desktop-apps", "compositor", "net-services"]
         if packages:
@@ -130,12 +133,13 @@ class ReleaseTests(unittest.TestCase):
             folder = self.base / name
             folder.mkdir(exist_ok=True)
             data = {**self.inputs[name], "name": name, "architecture": arch, "mode": "release", "musl_build": str(self.base / "musl"),
+                    "toolchain": {"version": (versions or {}).get(name, "15.1.2")},
                     "kernel_sdk_manifest_sha256": release.digest(self.sdk / "manifest.json"),
                     "driver_sha256": release.digest(ROOT / "tools/musl_cc.py")}
             (folder / "manifest.json").write_text(json.dumps(data))
             profile = folder / ("driver/profile.json" if name == "busybox" else "driver.json")
             profile.parent.mkdir(exist_ok=True)
-            profile.write_text(json.dumps({"prefix_maps": ["-ffile-prefix-map=/builder/project=/usr/src/os"]}))
+            profile.write_text(json.dumps({"prefix_maps": [f"-ffile-prefix-map={self.mapped}=/usr/src/os"]}))
             inputs.extend(("--input", folder, release.digest(folder / "manifest.json")))
         if changed:
             (folder / "manifest.json").write_text("{}")
@@ -173,6 +177,16 @@ class ReleaseTests(unittest.TestCase):
                          {"ObfuscationOS", "wlroots", *self.records})
         self.assertEqual(files["LICENSES/musl/COPYING"], b"licence of musl")
         self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.RUNTIME"], b"exception")
+        self.assertEqual(files["LICENSES/gcc-mips64-softfp/COPYING.LIB"], b"LGPL2.1")
+        headers = files["LICENSES/gcc-mips64-softfp/NOTICES"]
+        for source in ("libgcc/soft-fp/addtf3.c", "libgcc/soft-fp/soft-fp.h", "include/longlong.h",
+                       "libgcc/config/mips/sfp-machine.h"):
+            self.assertIn(f"/* Copyright and permissions for {source} */".encode(), headers)
+        self.assertNotIn(b"body", headers)
+        self.assertIn(b"LGPL-2.1-or-later", files["SOURCES.txt"])
+        self.assertIn(b"sfp-machine.h uses GPL-3.0-or-later WITH GCC-exception-3.1", files["SOURCES.txt"])
+        self.assertIn(b"BSD-labelled", files["SOURCES.txt"])
+        self.assertEqual(files["LICENSES/xkeyboard-config/NOTICES"].count(b"Roland Kaufmann"), 2)
         self.assertEqual(files["LICENSES/freetype/FTL.TXT"], b"FTL")
         self.assertIn(b"Purism", files["LICENSES/wlroots/input-method-unstable-v2.xml.txt"])
         for name in release.protocols():
@@ -184,11 +198,27 @@ class ReleaseTests(unittest.TestCase):
         self.assertIn(KERNEL.encode(), files["README.txt"])
         self.assertNotIn(str(self.base).encode(), files["BUILD.json"])
         self.assertIn(b"14.3.0", files["SOURCES.txt"])
+        self.assertIn(b"libgcc from GCC 15.1.2 (GPL-3.0-or-later WITH GCC-exception-3.1)", files["SOURCES.txt"])
+        self.assertIn(b"https://ftp.gnu.org/gnu/gcc/gcc-15.1.2/gcc-15.1.2.tar.xz", files["SOURCES.txt"])
+        self.assertIn(b"source not included", files["SOURCES.txt"])
+        self.assertNotIn(b"complete source", files["README.txt"])
+        self.assertIn(b"libgcc", files["README.txt"])
+        self.assertEqual(json.loads(files["BUILD.json"])["compiler_runtime"]["version"], "15.1.2")
         self.assertEqual(json.loads(files["BUILD.json"])["qemu_version"], "10.2.0")
         for name in release.NOTICES:
             self.assertEqual(files[f"LICENSES/{name}/NOTICES"], (ROOT / "ports" / name / "NOTICES").read_bytes())
         for pin in self.records.values():
             self.assertIn(pin["sha256"].encode(), files["SOURCES.txt"])
+
+    def test_runtime_must_match_across_inputs_and_have_a_valid_source(self):
+        for version in ("14.2.0", "", "14.2.0/local"):
+            with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "GCC toolchain"):
+                self.build_record(versions={"net-services": version})
+        record = json.loads(self.record.read_bytes())
+        record["compiler_runtime"]["url"] = "wrong"
+        self.record.write_bytes(release.encoded(record))
+        with self.assertRaisesRegex(SystemExit, "compiler runtime"):
+            self.package()
 
     def test_wrong_record_images_revisions_and_sdk_fail_both_commands(self):
         original = self.record.read_bytes()
@@ -213,7 +243,7 @@ class ReleaseTests(unittest.TestCase):
 
     def test_a_renamed_image_still_cannot_contain_a_build_path(self):
         for key, name, prefix in (("kernel.bin", "distro/kernel.bin", str(self.base / "desktop-apps/work/src")),
-                                  ("disk.img", "rootfs.product.img", "/builder/project/lib/gui/report.c")):
+                                  ("disk.img", "rootfs.product.img", f"{self.mapped}/lib/gui/report.c")):
             path = self.base / name
             original = path.read_bytes()
             path.write_bytes(original + prefix.encode())
@@ -224,6 +254,61 @@ class ReleaseTests(unittest.TestCase):
                 self.package()
             path.write_bytes(original)
             self.build_record()
+
+    def test_guest_literals_do_not_admit_host_paths(self):
+        release.check_paths("kernel.bin", b"/home/user\0")
+        release.check_paths("disk.img", b"/home/\0" b"/home/notes.txt\0")
+        for prefix in ("/home/", "/media/", "/Users/", "C:" + "\\", "d:" + "/"):
+            for name in ("kernel.bin", "disk.img", "BUILD.json", "LICENSES/test"):
+                with self.subTest(name=name, prefix=prefix), self.assertRaisesRegex(SystemExit, name):
+                    release.check_paths(name, b"\0" + prefix.encode() + b"user/build/libgcc.c\0")
+        with self.assertRaisesRegex(SystemExit, "kernel.bin"):
+            release.check_paths("kernel.bin", b"/home/user" + b"/src\0")
+        with self.assertRaisesRegex(SystemExit, "disk.img"):
+            release.check_paths("disk.img", b"/home/notes.txt" + b"/src\0")
+        with self.assertRaisesRegex(SystemExit, "README"):
+            release.check_paths("README", os.fsencode(ROOT))
+
+    def test_package_checks_generated_files_and_archive_bytes(self):
+        with self.assertRaisesRegex(SystemExit, "BUILD.json"):
+            self.package("x86_64", "out", "--qemu-version", f"10.2 at {self.mapped}/qemu")
+        with patch.object(release, "start_sh", return_value="/Users/" + "builder/src"), \
+                self.assertRaisesRegex(SystemExit, "start.sh"):
+            self.package()
+        with patch.object(release, "licences", return_value={"upstream": b"/media/" + b"worker/file"}), \
+                self.assertRaisesRegex(SystemExit, "LICENSES/upstream"):
+            self.package()
+        self.assertEqual(list((self.base / "out").iterdir()), [])
+        made = self.package()
+        with zipfile.ZipFile(made, "a") as archive:
+            archive.comment = b"/home/" + b"build/work"
+        with self.assertRaisesRegex(SystemExit, "zip contains"):
+            release.verify_package(made, {}, {})
+
+    def test_source_archive_rejects_host_paths_in_repository_exports(self):
+        release.check_paths("sources.tar", b"/home/user/work /media/Guest", source=True)
+        for path in (f"{self.mapped}/src".encode(), os.fsencode(Path.home() / "src"), os.fsencode(ROOT)):
+            with patch.object(release, "git_archive", return_value=path), self.assertRaisesRegex(SystemExit, "tar contains"):
+                self.sources()
+        self.assertEqual(list((self.base / "out").iterdir()), [])
+
+    def test_checksums_reject_a_matching_but_leaking_image(self):
+        made = self.package()
+        (made.parent / f"{release.PREFIX}-sources.tar").touch()
+        with zipfile.ZipFile(made) as archive:
+            members = {entry: archive.read(entry) for entry in archive.infolist()}
+        entries = {Path(entry.filename).name: entry for entry in members}
+        members[entries["kernel.bin"]] += b"\0-I" + b"Z:" + b"\\src\\build\0"
+        record = json.loads(members[entries["BUILD.json"]])
+        record["images"]["kernel.bin"] = release.sha(members[entries["kernel.bin"]])
+        members[entries["BUILD.json"]] = release.encoded(record)
+        with zipfile.ZipFile(made, "w") as archive:
+            for entry, data in members.items():
+                archive.writestr(entry, data)
+        with patch.object(release, "source_files"), patch.object(release, "verify_sources"), \
+                self.assertRaisesRegex(SystemExit, "kernel.bin contains"):
+            release.sums(made.parent, ROOT, self.archives, ["x86_64"])
+        self.assertFalse((made.parent / "SHA256SUMS").exists())
 
     def test_record_uses_the_staging_pins_and_tracks_optional_packages(self):
         with self.assertRaisesRegex(SystemExit, "after staging"):
@@ -297,6 +382,11 @@ class ReleaseTests(unittest.TestCase):
                     self.assertIn(token, batch)
                 self.assertNotIn("pause", batch)
                 text = release.readme(arch, {"kernel": KERNEL, "os": SYSTEM}, "10.2.0")
+                minimum = "10.2" if arch == "ppc" else "8.2"
+                self.assertIn(f"requires QEMU {minimum} or newer", text)
+                self.assertIn("Windows PowerShell   .\\start.cmd", text)
+                self.assertIn("Command Prompt       start.cmd", text)
+                self.assertIn("display and greeter are reserved", text)
                 ram = "2 GiB" if arch == "loongarch64" else "256 MiB" if arch in ("mips", "mips64", "ppc") else "512 MiB"
                 for word in (ram, "sh ./start.sh", ".\\start.cmd", "sntp SERVER", "redacted", "several minutes"):
                     self.assertIn(word, text)

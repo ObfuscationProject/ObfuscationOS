@@ -165,6 +165,9 @@ function add_ok_user_cflags()
 end
 
 function add_ok_user_linkflags()
+    if is_mode("release") then
+        add_ldflags("-Wl,--strip-debug", "-Wl,--discard-all", {force = true})
+    end
     if ok_user_current_arch() == "aarch64" or ok_user_current_arch() == "arm32" then
         add_ldflags("-Wl,--defsym,OK_USER_BASE=0x10000000", {force = true})
     end

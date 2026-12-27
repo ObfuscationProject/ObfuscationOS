@@ -8,6 +8,7 @@ import hashlib
 import importlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
 import shutil
@@ -15,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
@@ -263,6 +265,44 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class XkbTests(unittest.TestCase):
+    def test_only_the_keymaps_symbol_sections_are_staged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in build_compositor.STAGED_XKB:
+                path = root / name
+                path.parent.mkdir(exist_ok=True)
+                data = "// Copyright example\n\n"
+                for section in ("unused", *build_compositor.SYMBOLS.get(path.name, ()), "dvp"):
+                    data += f'partial keypad_keys\nxkb_symbols "{section}" {{\n}};\n'
+                path.write_text(data)
+            staged = root / "staged"
+            hashes = build_compositor.stage_xkb(root, staged)
+            for name, expected in {"pc": ["pc105"], "us": ["basic"], "inet": ["evdev"],
+                                   "srvr_ctrl": ["fkey2vt"], "keypad": ["x11", "operators"]}.items():
+                path = staged / "symbols" / name
+                self.assertEqual(re.findall(r'xkb_symbols "(.*?)"', path.read_text()), expected)
+                self.assertEqual(hashes["stage/share/X11/xkb/symbols/" + name], build_compositor.digest(path))
+            self.assertIn("Copyright example", (staged / "symbols/inet").read_text())
+            (root / "symbols/us").write_text("")
+            with self.assertRaisesRegex(ValueError, "us"):
+                build_compositor.stage_xkb(root, staged)
+
+    @unittest.skipUnless(os.environ.get("RELEASE_ARCHIVES"), "needs pinned keyboard data")
+    def test_pinned_keyboard_sections_and_notices(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            pin = build_compositor.port_descriptors()["xkeyboard-config"]
+            archive = build_compositor.admit_archive(Path(os.environ["RELEASE_ARCHIVES"]), pin)
+            tree = build_compositor.extract(archive, pin, root)
+            build_compositor.stage_xkb(tree, root / "stage")
+            symbols = root / "stage/symbols"
+            self.assertIn("Stanislav Brabec", (symbols / "inet").read_text())
+            self.assertIn("English (US)", (symbols / "us").read_text())
+            for path in symbols.iterdir():
+                self.assertNotIn("License: BSD", path.read_text())
+                for section in build_compositor.SYMBOLS[path.name]:
+                    self.assertIn(f'xkb_symbols "{section}"', path.read_text())
+
     def test_xkbcommon_configuration(self):
         text = build_compositor.xkbcommon_config("1.7.0")
         self.assertIn('#define LIBXKBCOMMON_VERSION "1.7.0"', text)
@@ -396,6 +436,22 @@ class AdmissionTests(unittest.TestCase):
         self.assertEqual(build_compositor.digest(out / "bin/compositor"), manifest["files"]["stage/bin/compositor"])
         with self.assertRaisesRegex(SystemExit, "changed during staging"):
             stage_rootfs.stage_desktop(out, args, builds)
+
+    def test_strip_must_preserve_linux_and_abi_version(self):
+        build = self.build_tree()
+        manifest = build_compositor.admit(build, None, "x86_64")
+        out = build / "out"
+        (out / "bin").mkdir(parents=True)
+        args = argparse.Namespace(compositor_build=build, desktop_build=None, objcopy="objcopy")
+        for offset in (7, 8):
+            def corrupt(command, check):
+                data = bytearray(Path(command[-2]).read_bytes())
+                data[offset] ^= 1
+                Path(command[-1]).write_bytes(data)
+
+            with self.subTest(offset=offset), patch.object(subprocess, "run", side_effect=corrupt), \
+                    self.assertRaisesRegex(SystemExit, "personality"):
+                stage_rootfs.stage_desktop(out, args, {"compositor": manifest, "desktop": None})
 
     def test_changed_wayland_patch_is_refused(self):
         build = self.build_tree()

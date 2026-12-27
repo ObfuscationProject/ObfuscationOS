@@ -143,6 +143,11 @@ Keyboard: the keymap is `evdev+aliases(qwerty)` keycodes, the complete types
 and compat, and `pc+us+inet(evdev)` symbols, compiled by libxkbcommon from
 explicit components (no rules files: xkeyboard-config generates them at
 install, and they are not staged) and sent to every keyboard as a memfd.
+The staged symbol files retain only `pc(pc105)`, `us(basic)`, `inet(evdev)`,
+`srvr_ctrl(fkey2vt)`, `keypad(x11)` and `keypad(operators)`. The full upstream
+archive also contains layouts with their own terms. See
+[`ports/xkeyboard-config/NOTICES`](../ports/xkeyboard-config/NOTICES).
+
 Pointer: every pointing device moves the one pointer. Relative devices (mice)
 add to it. An absolute device (virtio-tablet, usb-tablet) maps the range of its
 ABS_X and ABS_Y axes, read with `OK_INPUT_IOC_GET_AXIS` when the device is
