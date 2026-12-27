@@ -223,7 +223,16 @@ static void drop(struct client* c)
 /* A client that does not take its few short lines loses the connection. */
 static int send_line(struct client* c, const char* line, size_t size)
 {
-    return st_send(c->fd, line, size) == (ssize_t)size ? 0 : -1;
+    ssize_t sent = st_send(c->fd, line, size);
+    if (sent == (ssize_t)size)
+    {
+        return 0;
+    }
+    if (sent >= 0)
+    {
+        errno = EIO;
+    }
+    return -1;
 }
 
 static void answer(struct client* c, enum ss_kind kind, uint32_t id, const char* code)

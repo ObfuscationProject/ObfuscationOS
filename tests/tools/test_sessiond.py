@@ -6,6 +6,7 @@ credentials, /run, the account stores, PBKDF2 and PID1 are stand-ins
 leader. It establishes the service's behaviour, not guest execution:
 scripts/test_desktop_services.py is the guest gate.
 """
+import errno
 import json
 import os
 from pathlib import Path
@@ -306,6 +307,14 @@ class SessiondTests(unittest.TestCase):
         result = subprocess.run([self.program, kind, name, password], timeout=10,
                                 env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
         self.assertEqual(result.returncode, expected)
+
+    def test_user_list_send_errors(self):
+        for count in (0, 1, -1):
+            with self.subTest(count=count):
+                result = subprocess.run([self.program, 'users', str(count)], capture_output=True, check=True,
+                                        env={'SESSIOND_HOST': str(self.base), 'ASAN_OPTIONS': 'detect_leaks=0'})
+                expected = errno.EPIPE if count < 0 else errno.EIO
+                self.assertIn(f'request=users reason=send errno={expected} '.encode(), result.stdout)
 
     def test_created_requires_desktop_exec(self):
         desktop = self.base / 'root/bin/wldesktop'

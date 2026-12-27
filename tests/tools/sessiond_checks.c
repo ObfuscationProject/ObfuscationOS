@@ -66,6 +66,15 @@ int main(int argc, char** argv, char** env)
     {
         return sessiond_main(argc, argv, env);
     }
+    if (argc == 3 && !strcmp(argv[1], "users"))
+    {
+        extern int host_send_result;
+        host_send_result = atoi(argv[2]);
+        struct client c = {.fd = -1};
+        struct ss_message list = {.kind = SS_USERS};
+        request(&c, &list, &(struct ok_ucred){.uid = OK_SYSTEM_GREETER_UID});
+        return 0;
+    }
     if (argc == 3 && !strcmp(argv[1], "launch"))
     {
         check_launch(atoi(argv[2]));
