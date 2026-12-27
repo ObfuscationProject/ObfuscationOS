@@ -21,6 +21,7 @@ static int line_height(const editor* ed)
 static void set_message(editor* ed, const char* message)
 {
     ed->quit_armed = 0;
+    ed->open_armed[0] = 0;
     snprintf(ed->message, sizeof(ed->message), "%s", message);
 }
 
@@ -286,6 +287,7 @@ static int splice(editor* ed, size_t from, size_t to, const char* text, size_t l
     ed->caret = ed->press_from = ed->press_to = from + length;
     ed->marked = 0;
     ed->quit_armed = 0;
+    ed->open_armed[0] = 0;
     return 0;
 }
 
@@ -781,54 +783,89 @@ static void text_drag(gui_widget* scroll, int x, int y, void* user)
 
 void editor_open(editor* ed, const char* path)
 {
+    char message[sizeof(ed->message)];
+    if (!*path || strlen(path) >= sizeof(ed->path))
+    {
+        set_message(ed, gui_text("Invalid path", "无效路径"));
+        update_status(ed);
+        return;
+    }
+    if (ed->dirty && strcmp(ed->open_armed, path))
+    {
+        set_message(ed, gui_text("Unsaved changes: open again to discard", "有未保存的修改：再次打开以放弃"));
+        strcpy(ed->open_armed, path);
+        update_status(ed);
+        return;
+    }
+
+    /* The caller may have passed either path buffer. */
+    char copy[sizeof(ed->path)];
+    strcpy(copy, path);
     char* data = NULL;
     size_t length = 0;
-    char copy[sizeof(ed->path)];
-    snprintf(copy, sizeof(copy), "%s", path); /* path may be ed->path or the entry's text */
-    memcpy(ed->path, copy, sizeof(copy));
-    path = ed->path;
-    gui_set_text(ed->path_entry, ed->path);
-    ed->path_entry->caret = ed->path_entry->length;
-    int error = ed->io.load(ed->io.context, path, &data, &length);
-    char message[sizeof(ed->message)];
-    free(ed->data);
-    ed->data = NULL;
-    ed->length = ed->capacity = 0;
-    if (error == 0 && length <= EDITOR_MAX_DOCUMENT)
+    int error = ed->io.load(ed->io.context, copy, &data, &length);
+    int missing = error == ENOENT && strcmp(copy, ed->path);
+    if (missing)
     {
-        ed->data = data;
-        ed->length = length;
-        ed->capacity = length;
-        reserve(ed, 1);
-        snprintf(message, sizeof(message), gui_text("Opened %lu bytes", "已打开，%lu 字节"), (unsigned long)length);
+        error = 0;
+        length = 0;
     }
-    else
+    if (!error && length > EDITOR_MAX_DOCUMENT)
     {
-        free(data);
-        reserve(ed, 64);
-        if (error == ENOENT)
+        error = EFBIG;
+    }
+    if (!error)
+    {
+        char* terminated = realloc(data, length + 1);
+        if (terminated)
         {
-            snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
+            data = terminated;
+            data[length] = 0;
         }
         else
         {
-            snprintf(
-                message,
-                sizeof(message),
-                gui_text("Open failed (errno %d)", "打开失败（错误 %d）"),
-                error ? error : EFBIG
-            );
+            error = ENOMEM;
         }
     }
-    if (ed->data)
+    if (!error && gui_set_text(ed->path_entry, copy))
     {
-        ed->data[ed->length] = 0;
+        error = ENOMEM;
+    }
+    if (error)
+    {
+        free(data);
+        if (!ed->path[0])
+        {
+            gui_set_text(ed->path_entry, copy);
+            ed->text->disabled = 1;
+            gui_focus(&ed->ui, ed->path_entry);
+        }
+        snprintf(message, sizeof(message), gui_text("Open failed (errno %d)", "打开失败（错误 %d）"), error);
+        set_message(ed, message);
+        update_status(ed);
+        return;
+    }
+    strcpy(ed->path, copy);
+    ed->path_entry->caret = ed->path_entry->length;
+    ed->text->disabled = 0;
+    ed->ui.paste_target = -1;
+    gui_ui_text_reset(&ed->ui);
+    free(ed->data);
+    ed->data = data;
+    ed->length = length;
+    ed->capacity = length + 1;
+    if (missing)
+    {
+        snprintf(message, sizeof(message), "%s", gui_text("New file", "新文件"));
+    }
+    else
+    {
+        snprintf(message, sizeof(message), gui_text("Opened %lu bytes", "已打开，%lu 字节"), (unsigned long)length);
     }
     ed->caret = ed->press_from = ed->press_to = 0;
     ed->marked = 0;
     ed->dirty = 0;
     forget_changes(ed);
-    ed->quit_armed = 0;
     set_message(ed, message);
     update_status(ed);
     ed->text->offset = 0;
@@ -838,6 +875,12 @@ void editor_open(editor* ed, const char* path)
 
 void editor_save(editor* ed)
 {
+    if (!ed->path[0])
+    {
+        set_message(ed, gui_text("Open a document before saving", "请先打开文档"));
+        update_status(ed);
+        return;
+    }
     char message[sizeof(ed->message)];
     int error = ed->io.save(ed->io.context, ed->path, ed->data, ed->length);
     if (error == 0)

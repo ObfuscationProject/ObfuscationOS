@@ -42,7 +42,7 @@ typedef struct editor
     editor_io io;
     int width, height;
     gui_widget *menu_button, *menu, *path_entry, *open_button, *text, *status;
-    char path[512];
+    char path[512], open_armed[512];
     char* data;
     size_t length, capacity, caret;
     size_t mark; /* the selection's other end, when `marked` */

@@ -743,13 +743,17 @@ struct fake_fs
     char path[64];
     char data[256];
     size_t length;
-    int exists, fail_save, loads, saves;
+    int exists, fail_load, fail_save, loads, saves;
 };
 
 static int fake_load(void* context, const char* path, char** data, size_t* length)
 {
     struct fake_fs* fs = context;
     ++fs->loads;
+    if (fs->fail_load)
+    {
+        return fs->fail_load;
+    }
     if (!fs->exists || strcmp(path, fs->path))
     {
         return ENOENT;
@@ -908,6 +912,7 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
         check_picture(&pair, &damage, paint_editor, &ed);
     }
     editor_open(&ed, "/root/empty");
+    editor_open(&ed, "/root/empty");
     type(&ed, "a");
     damage.count = 0;
     gui_damage_add(&damage, pair.w, pair.h, (gui_rect){0, 0, pair.w, pair.h});
@@ -973,6 +978,46 @@ static void test_damage(gui_fontset* fonts, gui_fontset* mono, const char* direc
     gui_chrome_close(&chrome);
 }
 
+static void test_failed_open(gui_fontset* fonts)
+{
+    struct fake_fs fs = {.fail_load = EFBIG};
+    editor_io io = {.load = fake_load, .save = fake_save, .context = &fs};
+    static editor ed;
+    CHECK(!editor_init(&ed, fonts, NULL, &io, 400, 300 + GUI_CONTENT_Y));
+    editor_open(&ed, "large");
+    editor_save(&ed);
+    CHECK(!fs.saves && !ed.path[0]);
+    fs.fail_load = 0;
+    editor_open(&ed, "note");
+    type(&ed, "abc");
+    editor_save(&ed);
+    type(&ed, "d");
+    fs.fail_load = EIO;
+    int loads = fs.loads;
+    editor_open(&ed, "other");
+    CHECK(fs.loads == loads && ed.dirty && !strcmp(ed.data, "abcd"));
+    editor_open(&ed, "third");
+    type(&ed, "e");
+    editor_open(&ed, "third");
+    CHECK(fs.loads == loads);
+    editor_open(&ed, "third");
+    CHECK(fs.loads == loads + 1 && ed.dirty && ed.caret == 5 && !strcmp(ed.data, "abcde"));
+    CHECK(!strcmp(ed.path, "note") && strstr(ed.message, "Open failed"));
+    editor_undo(&ed);
+    CHECK(!ed.dirty && !strcmp(ed.data, "abc"));
+    editor_redo(&ed);
+    fs.fail_load = EFBIG;
+    editor_open(&ed, ed.path);
+    editor_open(&ed, ed.path);
+    CHECK(ed.dirty && !strcmp(ed.data, "abcde"));
+    editor_save(&ed);
+    CHECK(!strcmp(fs.path, "note") && fs.length == 5 && !memcmp(fs.data, "abcde", 5));
+    fs.fail_load = ENOENT;
+    editor_open(&ed, ed.path);
+    CHECK(!strcmp(ed.data, "abcde"));
+    editor_free(&ed);
+}
+
 static void test_editor(gui_fontset* fonts)
 {
     struct fake_fs fs = {0};
@@ -1027,6 +1072,8 @@ static void test_editor(gui_fontset* fonts)
     editor_key(&ed, &key);
     gui_key_translate(28, 0, 1, &key);
     editor_key(&ed, &key);
+    CHECK(ed.dirty && fs.loads == 1);
+    editor_open(&ed, ed.path);
     CHECK(
         ed.ui.menu_open < 0 && fs.loads == 2 && ed.length == 10 && !ed.dirty && !strcmp(ed.message, "Opened 10 bytes")
     );
@@ -1111,6 +1158,7 @@ static void test_editor_drag(gui_fontset* fonts)
         else
         {
             editor_open(&ed, "/root/short.txt");
+            editor_open(&ed, "/root/short.txt");
         }
         CHECK(ed.length < 23);
         editor_pointer_motion(&ed, x1 + 1, y1);
@@ -1121,7 +1169,9 @@ static void test_editor_drag(gui_fontset* fonts)
         const size_t length = ed.length;
         type(&ed, "z");
         CHECK(ed.length <= length + 1);
-        editor_open(&ed, "/root/note.txt");
+        const char* fresh = way ? "/root/second.txt" : "/root/first.txt";
+        editor_open(&ed, fresh);
+        editor_open(&ed, fresh);
         type(&ed, "one two\nthree four\nlast");
     }
     editor_free(&ed);
@@ -2505,6 +2555,7 @@ int main(int argc, char** argv)
     test_terminal_view(ui, mono);
     test_terminal_select();
     test_damage(ui, mono, argv[1]);
+    test_failed_open(ui);
     test_editor(ui);
     test_editor_selection(ui);
     test_editor_drag(ui);

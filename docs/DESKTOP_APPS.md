@@ -198,7 +198,11 @@ erasing is one step. The editor keeps up to 512 steps or 4 MiB. Going back to th
 modified mark. The core (`editor.c`) uses `editor_io` for file access.
 
 - load: the whole file through exactly 1 MiB. Only an extra byte exceeds
-  the limit. A missing file is a new document.
+  the limit. A missing new path starts a document. If the current file
+  disappears, Reload reports an error. Any failed open keeps the document,
+  its save path, selection and history. An initial failure leaves Save
+  unavailable until a document opens. With unsaved changes, repeat Open
+  or Reload for the same path to discard them. Editing cancels confirmation.
 - save (`gui_durable_write`, lib/gui/fileio.c, shared with Files): `PATH.okgui-tmp` created exclusively (a stale one from an
   interrupted save is removed first), written, `fsync`ed and closed, renamed
   over PATH, then the directory is opened and `fsync`ed. Success is reported
