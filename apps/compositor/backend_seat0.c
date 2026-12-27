@@ -257,6 +257,12 @@ int backend_acquire(struct comp_server* server)
     {
         return -1;
     }
+    /* ACQUIRE replaced the queues, including any snapshot being discarded. */
+    for (unsigned i = 0; i < seat0.inputs; ++i)
+    {
+        seat0.lost[i].discard = 0;
+        seat0.lost[i].resnapshot = 0;
+    }
     seat0.leased = 1;
     server->lease_generation = lease.generation;
     struct wl_event_source* source =

@@ -13,6 +13,7 @@
 #include "compositor.h"
 
 #include <errno.h>
+#include <time.h>
 
 #include <string.h>
 
@@ -472,8 +473,16 @@ void comp_repaint(struct comp_server* server)
 
 void comp_frame_presented(struct comp_server* server, uint64_t sequence, uint32_t time_ms)
 {
-    if ((int32_t)(server->frame_serial - server->picture_frame) >= 0)
+    if (!server->lease_presented && (int32_t)(server->frame_serial - server->picture_frame) >= 0)
     {
+        /* Events already queued at the first vblank belong to the old picture. */
+        struct timespec now;
+        if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        {
+            server->quit = 1;
+            return;
+        }
+        server->seat.input_after = (uint64_t)now.tv_sec * 1000000000u + (uint64_t)now.tv_nsec;
         server->lease_presented = 1;
     }
     ++server->presents;

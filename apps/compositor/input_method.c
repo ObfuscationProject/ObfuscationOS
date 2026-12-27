@@ -390,19 +390,6 @@ int comp_input_method_hold(struct comp_server* server, uint32_t time_ms, uint32_
     return 1;
 }
 
-void comp_input_method_hidden(struct comp_session* session)
-{
-    struct comp_input_method* method = session->input_method;
-    if (!method)
-    {
-        return;
-    }
-    hold_end(method); /* typed before the switch, for this session */
-    method->sent = 0;
-    memset(method->grab_keys, 0, sizeof(method->grab_keys));
-    memset(method->owed, 0, sizeof(method->owed));
-}
-
 void comp_input_method_forget(struct comp_server* server)
 {
     struct comp_input_method* method = server->shown ? server->shown->input_method : NULL;
@@ -500,6 +487,7 @@ static void method_commit(struct wl_client* client, struct wl_resource* resource
     {
         /* Virtual keys have no serial. The deactivation ack fences old replies. */
         method->resetting = method->unacknowledged;
+        comp_trace("OK_COMPOSITOR input_method=stale serial=%u\n", serial);
         edit_clear(&method->pending);
         return;
     }

@@ -391,6 +391,14 @@ void comp_seat_release_pointer(struct comp_server* server)
     cursor_reset(server);
 }
 
+void comp_seat_discard_reports(struct comp_server* server)
+{
+    struct comp_seat* seat = &server->seat;
+    seat->unsynced |= seat->partial;
+    seat->partial = 0;
+    memset(seat->pending, 0, sizeof(seat->pending));
+}
+
 void comp_seat_reset_input(struct comp_server* server)
 {
     struct comp_seat* seat = &server->seat;
@@ -407,9 +415,9 @@ void comp_seat_reset_input(struct comp_server* server)
     update_modifiers(seat);
     seat->buttons_down = 0;
     seat->button_grab = 0;
-    memset(seat->pending, 0, sizeof(seat->pending));
+    comp_seat_discard_reports(server);
     memset(seat->owners, 0, sizeof(seat->owners));
-    seat->unsynced = seat->keyboards_seen = 0;
+    seat->keyboards_seen = 0;
     seat->last_button_serial = 0;
 }
 
@@ -423,7 +431,8 @@ void comp_input_lost(struct comp_server* server, unsigned device, uint32_t drive
     );
     struct comp_seat* input = &server->seat;
     const uint8_t mask = (uint8_t)(1u << device);
-    input->pending[device] = (struct comp_pointer_frame){0};
+    input->pending[device] = (struct comp_input_frame){0};
+    input->partial &= (uint8_t)~mask;
     input->unsynced |= mask;
     int cancel_pointer = 0;
     for (uint32_t code = 0; code < sizeof(input->owners); ++code)
@@ -758,12 +767,25 @@ static int transition(struct comp_seat* seat, unsigned device, uint32_t code, in
     return (before == 0) != (seat->owners[code] == 0);
 }
 
-/* Applies a device's frame: position, relative motion, buttons, wheel. */
-static void pointer_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
+/* Apply keys and pointer state only after the whole report survived. */
+static void input_frame(struct comp_server* server, unsigned device, uint32_t time_ms)
 {
     struct comp_seat* seat = &server->seat;
-    struct comp_pointer_frame* pending = &seat->pending[device];
-    const struct comp_pointer_frame frame = *pending;
+    struct comp_input_frame* pending = &seat->pending[device];
+    const struct comp_pointer_frame frame = pending->pointer;
+    for (unsigned i = 0; i < pending->keys; ++i)
+    {
+        uint32_t code = pending->key[i].code;
+        int32_t value = pending->key[i].value;
+        if (value == 1)
+        {
+            seat->keyboards_seen |= (uint8_t)(1u << device);
+        }
+        if (transition(seat, device, code, value))
+        {
+            comp_seat_key(server, time_ms, code, value);
+        }
+    }
     memset(pending, 0, sizeof(*pending));
     if (frame.has_abs[0] || frame.has_abs[1] || frame.dx || frame.dy)
     {
@@ -800,31 +822,47 @@ void comp_seat_input(
     {
         return;
     }
-    struct comp_pointer_frame* pending = &server->seat.pending[device];
+    struct comp_seat* seat = &server->seat;
+    struct comp_input_frame* report = &seat->pending[device];
+    struct comp_pointer_frame* pending = &report->pointer;
+    const uint8_t mask = (uint8_t)(1u << device);
+    const int end = type == COMP_EV_SYN && code == COMP_SYN_REPORT;
+    if (!server->lease_presented || timestamp_ns <= seat->input_after)
+    {
+        *report = (struct comp_input_frame){0};
+        seat->unsynced |= mask;
+    }
+    if (end)
+    {
+        seat->partial &= (uint8_t)~mask;
+    }
+    if (seat->unsynced & mask)
+    {
+        if (end)
+        {
+            seat->unsynced &= (uint8_t)~mask;
+        }
+        return;
+    }
+    if (end)
+    {
+        input_frame(server, device, (uint32_t)(timestamp_ns / 1000000u));
+        return;
+    }
+    seat->partial |= mask;
     if (type != COMP_EV_SYN)
     {
         server->last_input_ms = comp_now_ms();
     }
-    uint32_t time_ms = (uint32_t)(timestamp_ns / 1000000u);
-    const uint8_t mask = (uint8_t)(1u << device);
     if (type == COMP_EV_KEY && (code < COMP_BTN_MISC || code >= 0x160u))
     {
-        if (value == 1)
+        if (report->keys == sizeof(report->key) / sizeof(report->key[0]))
         {
-            server->seat.keyboards_seen |= mask;
+            comp_input_lost(server, device, 0, 0);
+            return;
         }
-        if (transition(&server->seat, device, code, value))
-        {
-            comp_seat_key(server, time_ms, code, value);
-        }
-        return;
-    }
-    if (server->seat.unsynced & mask)
-    {
-        if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
-        {
-            server->seat.unsynced &= (uint8_t)~mask;
-        }
+        report->key[report->keys].code = code;
+        report->key[report->keys++].value = value;
         return;
     }
     if (type == COMP_EV_KEY)
@@ -868,10 +906,6 @@ void comp_seat_input(
         }
         pending->abs[code] = comp_abs_scale(axis, value, code == COMP_ABS_X ? server->width : server->height);
         pending->has_abs[code] = 1;
-    }
-    else if (type == COMP_EV_SYN && code == COMP_SYN_REPORT)
-    {
-        pointer_frame(server, device, time_ms);
     }
 }
 

@@ -283,21 +283,34 @@ enum comp_grab
     COMP_GRAB_RESIZE
 };
 
+struct comp_input_frame
+{
+    struct comp_pointer_frame pointer;
+    unsigned keys;
+
+    struct
+    {
+        uint32_t code;
+        int32_t value;
+    } key[64];
+};
+
 struct comp_seat
 {
     struct wl_list keyboards; /* wl_keyboard resources */
     struct wl_list pointers;  /* wl_pointer resources */
     struct comp_surface* keyboard_focus;
     struct comp_surface* pointer_focus;
-    wl_fixed_t pointer_x, pointer_y;                     /* output coordinates */
-    struct comp_pointer_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
+    wl_fixed_t pointer_x, pointer_y;                   /* output coordinates */
+    struct comp_input_frame pending[COMP_MAX_DEVICES]; /* per device, until its SYN_REPORT */
     uint32_t buttons_down;
     int button_grab; /* the pressed button went to pointer_focus: it keeps the pointer until the release */
     uint32_t last_button_serial;
     /* Keys held down (evdev codes), and those whose press the focused client got. */
     uint8_t keys_down[96], keys_sent[96];
     uint8_t owners[768]; /* device mask per evdev key or button */
-    uint8_t unsynced, keyboards_seen;
+    uint8_t partial, unsynced, keyboards_seen;
+    uint64_t input_after;
     /* XKB: the keymap every keyboard gets, and the seat's state. */
     struct xkb_context* xkb_context;
     struct xkb_keymap* xkb_keymap;
@@ -611,6 +624,7 @@ void comp_seat_pointer_update(struct comp_server* server, uint32_t time_ms);
 /* Takes the pointer focus away from its client (a grab, a hidden session). */
 void comp_seat_release_pointer(struct comp_server* server);
 /* Forgets held keys and buttons: their releases go to nobody (a lost lease). */
+void comp_seat_discard_reports(struct comp_server* server);
 void comp_seat_reset_input(struct comp_server* server);
 /* XKB: builds the keymap from `root` (an xkeyboard-config tree). */
 int comp_seat_keymap_init(struct comp_server* server);

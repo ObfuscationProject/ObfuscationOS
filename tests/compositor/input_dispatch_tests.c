@@ -54,6 +54,7 @@ static int get_info(int fd, unsigned request, struct ok_input_device_info* out)
 {
     assert(fd == 5 && request == OK_INPUT_IOC_GET_INFO);
     out->dropped = server.calls >= 3 ? 5 : 4;
+    out->queued = server.calls == 3 ? 22 : 0;
     return 0;
 }
 
@@ -65,7 +66,7 @@ int main(void)
 {
     struct input_losses lost = {0};
     dispatch_input(&server, 2, 5, &lost);
-    assert(server.calls == 4 && server.events == 44 && server.resets == 3);
+    assert(server.calls == 4 && server.events == 28 && server.resets == 3);
     dispatch_input(&server, 2, 5, &lost);
-    assert(server.calls == 8 && server.events == 108 && server.resets == 3);
+    assert(server.calls == 8 && server.events == 86 && server.resets == 3);
 }

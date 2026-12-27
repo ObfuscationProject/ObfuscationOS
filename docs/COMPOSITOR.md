@@ -32,10 +32,25 @@ Increments:
 
 Each level-triggered input callback reads at most four batches of 16 events.
 A readable descriptor returns on the next loop pass. A change in the drop
-count during a read discards the ambiguous batch. Only events after the last
-loss marker in a batch can be dispatched. A driver SYN_DROPPED
-marker or seat loss cancels that device's presses and incomplete pointer
-frame. Pointer events through its next SYN_REPORT are ignored. A key or
+count during a read discards the ambiguous batch. Seat overflow also
+discards the queued snapshot across as many callbacks as needed. Only
+events after the last loss marker in a batch can be dispatched. A SYN_DROPPED
+marker or seat loss cancels that device's presses and incomplete report.
+Each device stages keys and pointer state until SYN_REPORT. On loss the
+entire suffix through the next SYN_REPORT is discarded. Changing the shown
+session cancels grabs, held keys, IME work and partial reports. Input resumes
+only for records timestamped after the first completed picture. A report
+straddling that boundary is discarded through its own synchronization.
+
+The kernel timestamps records when collected from the driver. To extend
+this boundary to events still buffered below seat0, the paired SDK needs
+a lease-checked input barrier. It must discard queued reports and pending
+driver input atomically per device, identify the new generation on read,
+and mark an incomplete report through synchronization. A timestamp alone
+cannot distinguish a late harvest. A driver loss marker behind an earlier
+read also cannot retract records already delivered.
+
+A key or
 button held on two devices stays down until the last owner lets go. A
 cancelled grab sends pointer leave without a release action. Keyboard loss
 renews focus, cancels repeat and keeps modifiers held by other keyboards.

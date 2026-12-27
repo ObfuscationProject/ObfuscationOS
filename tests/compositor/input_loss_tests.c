@@ -98,8 +98,68 @@ static void late_key(struct comp_server* server)
 
 static void button(struct comp_server* server, unsigned device, int value)
 {
-    comp_seat_input(server, device, COMP_EV_KEY, COMP_BTN_LEFT, value, 0);
-    comp_seat_input(server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, 0);
+    comp_seat_input(server, device, COMP_EV_KEY, COMP_BTN_LEFT, value, UINT64_MAX);
+    comp_seat_input(server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, UINT64_MAX);
+}
+
+static void sync_report(struct comp_server* server, unsigned device)
+{
+    comp_seat_input(server, device, COMP_EV_SYN, COMP_SYN_REPORT, 0, UINT64_MAX);
+}
+
+static void shift(struct comp_server* server, unsigned device, int value)
+{
+    comp_seat_input(server, device, COMP_EV_KEY, 42, value, UINT64_MAX);
+    sync_report(server, device);
+}
+
+static void handover(struct comp_server* server)
+{
+    server->lease_held = 1;
+    server->greeter = comp_session_create(server, COMP_SESSION_GREETER, 0, 72, NULL);
+    server->active = comp_session_create(server, COMP_SESSION_USER, 1, 1000, NULL);
+    assert(server->active && server->greeter);
+    comp_session_update_shown(server);
+    comp_frame_presented(server, ++server->frame_serial, 0);
+    shift(server, 0, 1);
+    assert(server->seat.depressed);
+    comp_seat_input(server, 1, COMP_EV_KEY, COMP_BTN_LEFT, 1, UINT64_MAX);
+    comp_seat_input(server, 2, COMP_EV_KEY, 30, 1, UINT64_MAX);
+    server->active->ready = 1;
+    comp_session_update_shown(server);
+    assert(server->shown == server->active && !server->seat.depressed);
+    shift(server, 3, 1);
+    assert(!server->seat.depressed);
+    comp_frame_presented(server, ++server->frame_serial, 0);
+    comp_seat_input(server, 1, COMP_EV_REL, COMP_REL_X, 5, UINT64_MAX);
+    sync_report(server, 1);
+    sync_report(server, 2);
+    assert(!server->seat.buttons_down && !server->seat.owners[30]);
+    assert(server->seat.pointer_x == wl_fixed_from_int(320));
+    comp_seat_input(server, 0, COMP_EV_KEY, 42, 1, server->seat.input_after);
+    sync_report(server, 0);
+    assert(!server->seat.depressed);
+    comp_seat_input(server, 1, COMP_EV_KEY, 42, 1, UINT64_MAX);
+    assert(!server->seat.depressed);
+    comp_input_lost(server, 1, 1, 0);
+    comp_seat_input(server, 1, COMP_EV_KEY, 42, 1, UINT64_MAX);
+    sync_report(server, 1);
+    assert(!server->seat.depressed);
+    shift(server, 1, 1);
+    assert(server->seat.depressed);
+    server->active->locked = 1;
+    comp_session_update_shown(server);
+    assert(server->shown == server->greeter && !server->seat.depressed);
+    comp_frame_presented(server, ++server->frame_serial, 0);
+    /* LOCK can also repaint the current greeter. */
+    comp_seat_input(server, 0, COMP_EV_KEY, 42, 1, UINT64_MAX);
+    comp_new_picture(server);
+    comp_frame_presented(server, ++server->frame_serial, 0);
+    sync_report(server, 0);
+    assert(!server->seat.depressed);
+    comp_session_destroy(server->active);
+    comp_session_destroy(server->greeter);
+    comp_frame_presented(server, ++server->frame_serial, 0);
 }
 
 int main(int argc, char** argv)
@@ -135,6 +195,7 @@ int main(int argc, char** argv)
     ++server.frame_serial;
     comp_frame_presented(&server, 10, 0);
     assert(server.lease_presented);
+    handover(&server);
     int fds[2];
     assert(!pipe(fds));
     seat.fd = 1;
@@ -162,15 +223,16 @@ int main(int argc, char** argv)
     late_key(&server);
 
     struct comp_seat* input = &server.seat;
-    comp_seat_input(&server, 0, COMP_EV_KEY, 42, 1, 0);
+    shift(&server, 0, 1);
     assert(input->depressed);
     button(&server, 1, 1);
     assert(input->buttons_down == 1);
     comp_input_lost(&server, 0, 1, 0);
     assert(!input->depressed && input->buttons_down == 1);
-    comp_seat_input(&server, 0, COMP_EV_KEY, 42, 1, 0);
-    comp_seat_input(&server, 1, COMP_EV_KEY, 42, 1, 0);
-    comp_seat_input(&server, 1, COMP_EV_REL, COMP_REL_X, 50, 0);
+    sync_report(&server, 0);
+    shift(&server, 0, 1);
+    shift(&server, 1, 1);
+    comp_seat_input(&server, 1, COMP_EV_REL, COMP_REL_X, 50, UINT64_MAX);
     comp_input_lost(&server, 1, 1, 0);
     assert(input->depressed && !input->buttons_down);
     button(&server, 1, 1);
@@ -180,12 +242,12 @@ int main(int argc, char** argv)
     assert(input->buttons_down == 1);
     button(&server, 1, 0);
     assert(!input->buttons_down);
-    comp_seat_input(&server, 1, COMP_EV_KEY, 42, 0, 0);
+    shift(&server, 1, 0);
     assert(input->depressed);
-    comp_seat_input(&server, 0, COMP_EV_KEY, 42, 0, 0);
+    shift(&server, 0, 0);
     assert(!input->depressed);
-    comp_seat_input(&server, 2, COMP_EV_KEY, 42, 1, 0);
-    comp_seat_input(&server, 3, COMP_EV_KEY, 42, 1, 0);
+    shift(&server, 2, 1);
+    shift(&server, 3, 1);
     comp_input_lost(&server, 2, 1, 0);
     assert(input->depressed);
     comp_input_lost(&server, 3, 1, 0);

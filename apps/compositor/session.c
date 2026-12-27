@@ -405,10 +405,7 @@ void comp_session_update_shown(struct comp_server* server)
     {
         comp_window_grab_end(server, comp_now_ms());
     }
-    if (server->shown)
-    {
-        comp_input_method_hidden(server->shown);
-    }
+    comp_seat_reset_input(server);
     comp_seat_focus_keyboard(server, NULL);
     comp_seat_release_pointer(server);
     server->shown = next;

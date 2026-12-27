@@ -58,6 +58,7 @@ static void bind_output(struct wl_client* client, void* data, uint32_t version, 
 void comp_new_picture(struct comp_server* server)
 {
     /* A vblank still in flight belongs to the departing picture. */
+    comp_seat_discard_reports(server);
     server->picture_frame = server->frame_serial + 1;
     server->lease_presented = 0;
     if (server->present_pending)
