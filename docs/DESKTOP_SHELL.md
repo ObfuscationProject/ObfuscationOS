@@ -9,32 +9,37 @@ names are plain and the desktop is 桌面 / Desktop (docs/NAMING.md).
 
 ## Native windows
 
-The optional [native build](DESKTOP_APPS.md#native-programs) runs both
-clients as programs on a desktop selected by the manager. The shell asks
-to maximize its toplevel and uses the configured content size for layout.
-It paints wallpaper and panel into the same picture. Panel damage stays
-within the strip along the top. The launcher uses the staged entries and
-their toolkit icons. The launcher, power menu, confirmation and notices
-are separate transparent popups with their own frame and buffer lifetimes.
-The parent routes keys to the active menu. The native build stages
-`pinyin`. Starting and authorizing it belongs to session management.
-The native shell does not launch the Wayland engine or open its panel socket.
+The [native build](DESKTOP_APPS.md#native-programs) uses a manager-selected
+desktop. The greeter runs only on its dedicated desktop. A shell-capable
+SDK selects one shell connection for each, with shared watches and timer.
+The client subscribes to output changes and waits for a nonzero extent
+before laying out the first form. Each surface waits for its own configure.
 
-ABI 102 has no shell role, layer requests, work area reservation, window
-icon field or list of other programs' windows. Clicking the desktop can
-raise it over other windows. The panel cannot stay above them or restore
-them. Task list and control calls return `ENOTSUP`. This is separate from
-`wltasks`, which reads the process list. Native applications clear
-minimization until the service provides a restore path.
+The background spans the output. The top panel reserves 34 pixels after
+its first accepted picture. Updating the clock repaints only the panel.
+Menus and confirmations use exclusive overlays. Notices leave focus alone.
+An outside press closes the overlay and its serial prevents reopening it
+on the same panel button. The greeter takes the exclusive lock layer.
+Only the manager can isolate, show or lock desktops. READY means a root
+picture was presented. It cannot prove scanout, completed lock coverage
+or successful startup of other programs.
 
-Run the greeter only on the manager's dedicated greeter desktop. It draws
-the login or unlock form in a maximized window. Only the manager can lock,
-isolate or show a desktop. The greeter window has no exclusive input or
-stacking privilege. The greeter requests the text cursor over password
-fields and suppresses the frame digest when a password is present.
-Only the first account's name has a text input callback. Both passwords
-stay out of [native text input](NATIVE_IME.md), including on Tab and Enter.
-The session switch and default image remain step 5.
+The shell follows the service cursor up to 256 toplevels, refreshing on
+list changes. A reused slot removes the previous full ID. Activation,
+minimization and close target the full ID. Focus, minimized state and
+unresponsive status come from the service. Process inspection in
+`wltasks` is separate.
+
+With ABI 102 the shell uses one maximized program window for the panel
+and wallpaper or the greeter. The launcher, confirmations and notices
+use transparent popups. The parent routes menu keys only after a picture
+is accepted. There is no exclusive stacking or task enumeration. Task
+requests return `ENOTSUP` and programs clear minimization.
+
+The native build stages Pinyin. Session management owns its startup and
+authorization. The greeter suppresses password frame digests. Passwords
+stay out of [native text input](NATIVE_IME.md). The manager switch and
+default image remain step 5.
 
 ## Closing windows and leaving a session
 

@@ -16,7 +16,7 @@
 
 #include <time.h>
 
-#define DK_MAX_TASKS 48
+#define DK_MAX_TASKS 256
 #define DK_MAX_ENTRIES 32
 #define DK_ENTRIES_DIR "/usr/share/applications"
 #define DK_LINE 24576 /* a described frame: every task's strings in hex */

@@ -73,6 +73,7 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         return 0;
     }
     window->state = event->values[2];
+#ifndef OK_WINDOW_ROLE_SHELL
     if (window->state & OK_WINDOW_STATE_MINIMIZED)
     {
         /* No task list yet. Wait for the service's restored configure. */
@@ -84,6 +85,7 @@ static int configure(gui_window* window, const struct ok_window_event* event)
         };
         return native_request(window, OK_WINDOW_IOC_SET_WINDOW, &set);
     }
+#endif
     return 0;
 }
 
@@ -146,6 +148,10 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
         errno = ENXIO;
         return -1;
     }
+    if (!event->window && root->global && event->type != OK_WINDOW_EVENT_SYNC_LOST)
+    {
+        return root->global(root->shell, event->type);
+    }
     if (event->type == OK_WINDOW_EVENT_SYNC_LOST
         || (event->type == OK_WINDOW_EVENT_FOCUS && event->window == root->client.window && !event->values[0]))
     {
@@ -155,7 +161,8 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
         {
             if (!child->closing)
             {
-                native_input(child, &cancel, gui_native_event(&child->client, &cancel));
+                const struct ok_window_event* reset = event->type == OK_WINDOW_EVENT_SYNC_LOST ? event : &cancel;
+                native_input(child, reset, gui_native_event(&child->client, reset));
             }
         }
     }
@@ -196,7 +203,18 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
                 }
                 break;
             case OK_WINDOW_EVENT_CLOSE:
-                window->close_pending = 1;
+                if (window->parent)
+                {
+                    if (window->dismiss)
+                    {
+                        root->dismissed = window->dismissed = event->serial;
+                        window->dismiss_pending = 1;
+                    }
+                }
+                else if (window->client.window)
+                {
+                    window->close_pending = 1;
+                }
                 break;
             default:
                 if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
@@ -204,6 +222,10 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
                     root->press = event->serial;
                 }
                 native_input(window, event, action);
+                if (window->parent && !window->closing)
+                {
+                    sync_input(window);
+                }
                 if (event->type == OK_WINDOW_EVENT_BUTTON && event->values[1])
                 {
                     if (event->serial == root->dismissed)
@@ -217,7 +239,7 @@ static int dispatch(gui_window* root, const struct ok_window_event* event)
     return 0;
 }
 
-static int read_events(gui_window* window)
+int native_read_events(gui_window* window)
 {
     struct ok_window_event events[16];
     ssize_t bytes;
@@ -275,18 +297,49 @@ static void label(char* field, const char* text)
     field[used] = 0;
 }
 
-static int create(gui_window* window, uint32_t desktop, const char* title, const char* app_id, int width, int height)
+gui_window* native_connect(uint32_t role)
 {
-    struct ok_window_connect connect = {
-        .size = sizeof(connect),
-        .version = OK_WINDOW_UAPI_VERSION,
-        .role = OK_WINDOW_ROLE_PROGRAM,
-        .desktop = desktop
-    };
+    const char* number = getenv("OK_DESKTOP");
+    if (!number || !*number || strspn(number, "0123456789") != strlen(number))
+    {
+        errno = EINVAL;
+        return NULL;
+    }
+    errno = 0;
+    unsigned long long desktop = strtoull(number, NULL, 10);
+    if (errno || !desktop || desktop > UINT32_MAX)
+    {
+        errno = EINVAL;
+        return NULL;
+    }
+    gui_window* window = calloc(1, sizeof(*window));
+    if (!window)
+    {
+        return NULL;
+    }
+    window->fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
+    struct ok_window_connect connect =
+        {.size = sizeof(connect), .version = OK_WINDOW_UAPI_VERSION, .role = role, .desktop = (uint32_t)desktop};
+    if (window->fd < 0 || native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0)
+    {
+        int saved = errno;
+        gui_window_close(window);
+        errno = saved;
+        return NULL;
+    }
+    struct sigaction action;
+    if (!sigaction(SIGPIPE, NULL, &action) && action.sa_handler == SIG_DFL)
+    {
+        signal(SIGPIPE, SIG_IGN);
+    }
+    return window;
+}
+
+static int create(gui_window* window, const char* title, const char* app_id, int width, int height)
+{
     struct ok_window_create create =
         {.size = sizeof(create), .kind = OK_WINDOW_KIND_TOPLEVEL, .width = width, .height = height};
-    if (native_request(window, OK_WINDOW_IOC_CONNECT, &connect) < 0
-        || native_request(window, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
+    if (native_request(window, OK_WINDOW_IOC_CREATE_WINDOW, &create) < 0)
     {
         return -1;
     }
@@ -326,7 +379,7 @@ static int create(gui_window* window, uint32_t desktop, const char* title, const
     /* CREATE_WINDOW leaves CONFIGURE readable even with no compositor. */
     while (!window->client.width)
     {
-        int count = read_events(window);
+        int count = native_read_events(window);
         if (count < 0)
         {
             return -1;
@@ -348,9 +401,7 @@ gui_window* gui_window_open(
     void* user
 )
 {
-    const char* number = getenv("OK_DESKTOP");
-    if (!number || !*number || strspn(number, "0123456789") != strlen(number) || !title || !app_id || !handlers
-        || width < 16 || height < 16 || width > 4096 || height > 4096)
+    if (!title || !app_id || !handlers || width < 16 || height < 16 || width > 4096 || height > 4096)
     {
         errno = EINVAL;
         return NULL;
@@ -360,14 +411,7 @@ gui_window* gui_window_open(
         errno = E2BIG;
         return NULL;
     }
-    errno = 0;
-    unsigned long long desktop = strtoull(number, NULL, 10);
-    if (errno || !desktop || desktop > UINT32_MAX)
-    {
-        errno = EINVAL;
-        return NULL;
-    }
-    gui_window* window = calloc(1, sizeof(*window));
+    gui_window* window = native_connect(OK_WINDOW_ROLE_PROGRAM);
     if (!window)
     {
         return NULL;
@@ -375,18 +419,12 @@ gui_window* gui_window_open(
     window->handlers = *handlers;
     window->user = user;
     gui_repeat_configure(&window->repeat, 25, 400);
-    window->fd = open("/dev/windows", O_RDWR | O_CLOEXEC | O_NONBLOCK);
-    if (window->fd < 0 || create(window, (uint32_t)desktop, title, app_id, width, height) < 0)
+    if (create(window, title, app_id, width, height) < 0)
     {
         int saved = errno;
         gui_window_close(window);
         errno = saved;
         return NULL;
-    }
-    struct sigaction action;
-    if (!sigaction(SIGPIPE, NULL, &action) && action.sa_handler == SIG_DFL)
-    {
-        signal(SIGPIPE, SIG_IGN);
     }
     return window;
 }
@@ -466,7 +504,7 @@ int native_maximize(gui_window* window)
     {
         return -1;
     }
-    return read_events(window) > 0 ? 0 : -1;
+    return native_read_events(window) > 0 ? 0 : -1;
 }
 
 void gui_window_minimize(gui_window* window)
@@ -583,6 +621,11 @@ static int timeout(gui_window* window)
     }
     for (gui_window* child = window->popups; child; child = child->sibling)
     {
+        int repeat = gui_repeat_timeout(&child->repeat, now / 1000000);
+        if (repeat >= 0 && (wait < 0 || repeat < wait))
+        {
+            wait = repeat;
+        }
         retry = gui_native_timeout(&child->client, (uint32_t)(now / 1000000));
         if (retry >= 0 && (wait < 0 || retry < wait))
         {
@@ -664,7 +707,7 @@ static int run(gui_window* window)
         {
             while (!window->quit && !window->lost && received < (int)OK_WINDOW_MAX_QUEUED)
             {
-                int n = read_events(window);
+                int n = native_read_events(window);
                 if (n < 0)
                 {
                     return 1;
@@ -695,10 +738,14 @@ static int run(gui_window* window)
                 }
             }
             gui_key key;
-            if (gui_repeat_fire(&window->repeat, window->mods, gui_now_ms(), &key))
+            for (gui_window* target = window; target && !window->quit;
+                 target = target == window ? window->popups : target->sibling)
             {
-                native_key(window, &key);
-                gui_wipe(&key, sizeof(key));
+                if (!target->closing && gui_repeat_fire(&target->repeat, target->mods, gui_now_ms(), &key))
+                {
+                    native_key(target, &key);
+                    gui_wipe(&key, sizeof(key));
+                }
             }
             if (!window->quit && window->paste_pending)
             {

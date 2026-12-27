@@ -28,3 +28,38 @@ struct ok_window_output
     uint32_t size, width, height;
 };
 #endif
+#ifndef OK_WINDOW_ROLE_SHELL
+#define OK_WINDOW_ROLE_SHELL 71
+#define OK_WINDOW_KIND_LAYER 72
+#define OK_WINDOW_IOC_SET_LAYER 73
+#define OK_WINDOW_IOC_TASK 74
+#define OK_WINDOW_IOC_GET_TOPLEVEL 75
+#define OK_WINDOW_EVENT_LIST_CHANGED 76
+#define OK_WINDOW_LAYER_BACKGROUND 77
+#define OK_WINDOW_LAYER_PANEL 78
+#define OK_WINDOW_LAYER_OVERLAY 79
+#define OK_WINDOW_LAYER_LOCK 80
+#define OK_WINDOW_KEYBOARD_NONE 81
+#define OK_WINDOW_KEYBOARD_ON_DEMAND 82
+#define OK_WINDOW_KEYBOARD_EXCLUSIVE 83
+#define OK_WINDOW_TASK_ACTIVATE 84
+#define OK_WINDOW_TASK_MINIMIZE 85
+#define OK_WINDOW_TASK_CLOSE 86
+#define OK_WINDOW_SCENE_UNRESPONSIVE 4U
+
+struct ok_window_task
+{
+    uint32_t size, window, action;
+};
+
+struct ok_window_layer
+{
+    uint32_t size, window, layer, anchors, width, height, left, right, top, bottom, exclusive, keyboard;
+};
+
+struct ok_window_toplevel
+{
+    uint32_t size, cursor, window, pid, state, flags;
+    char application[256], title[256];
+};
+#endif

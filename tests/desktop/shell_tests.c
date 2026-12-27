@@ -549,6 +549,7 @@ static void test_panel(const gui_font_data* data, const char* directory)
     CHECK(dk_panel_hit(&panel, &fonts, 5, 5, &task) == DK_HIT_MENU);
     CHECK(dk_panel_hit(&panel, &fonts, 1020, 5, &task) == DK_HIT_POWER);
     CHECK(dk_panel_hit(&panel, &fonts, 500, 5, &task) == DK_HIT_NONE);
+    CHECK(DK_MAX_TASKS >= 256);
     CHECK(dk_panel_hit(&panel, &fonts, 5, OK_THEME_PANEL_HEIGHT, &task) == DK_HIT_NONE);
     CHECK(dk_panel_task(&panel, 3, 1, "org.obfuscationos.files", "Files") == 1);
     CHECK(dk_panel_task(&panel, 3, 1, "org.obfuscationos.files", "Files") == 0);
