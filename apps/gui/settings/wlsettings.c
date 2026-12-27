@@ -1,5 +1,5 @@
 /*
- * wlsettings: the desktop's Settings window (WT3.3), a Wayland client on
+ * wlsettings: the desktop's Settings window (WT3.3), a client on
  * okgui. It edits the same settings file as desktop-settings: the display
  * names (整活名 fun / 正常名 plain, the default), the UI language and the
  * wallpaper, each saved at once with a durable replacement that keeps the
@@ -23,10 +23,12 @@
  *   OK_PREFS exit=0 | fail=STEP errno=E
  */
 #define _GNU_SOURCE
+#include "display_client.h"
 #include "gui.h"
 #include "prefs.h"
 
 #include <errno.h>
+#include <poll.h>
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -37,6 +39,7 @@ struct app
     prefs_app prefs;
     gui_chrome chrome;
     gui_window* window;
+    struct gui_display_client controls;
     unsigned events, drawn_events;
     int drawn_plain, drawn_locale, drawn_wallpaper, drawn_focus;
 };
@@ -141,6 +144,23 @@ static void display(void* user, const gui_display* output)
     if (app->window && app->prefs.display_page)
     {
         gui_window_redraw(app->window);
+    }
+}
+
+static void display_ready(void* user, int fd, short events)
+{
+    struct app* app = user;
+    gui_display output = {.suggested = -1};
+    int result = events & POLLIN ? gui_display_receive(&app->controls, &output) : -1;
+    if (result < 0)
+    {
+        gui_window_unwatch(app->window, fd);
+        close(fd);
+        app->controls.fd = -1;
+    }
+    if (result)
+    {
+        display(app, &output);
     }
 }
 
@@ -252,6 +272,7 @@ int main(int argc, char** argv)
     app.prefs.retitled = 0; /* the window opens with the title of the stored style */
     gui_window_handlers handlers = {
         .display = display,
+        .ready = display_ready,
         .draw = draw,
         .key = key,
         .pointer_button = pointer_button,
@@ -265,6 +286,12 @@ int main(int argc, char** argv)
     if (!app.window)
     {
         return fail("window");
+    }
+    app.controls.fd = getenv("OK_DESKTOP") ? gui_display_connect() : -1;
+    if (app.controls.fd >= 0 && gui_window_watch(app.window, app.controls.fd, POLLIN))
+    {
+        close(app.controls.fd);
+        app.controls.fd = -1;
     }
     char title_hex[2 * 127 + 1], fun_hex[2 * 127 + 1], plain_hex[2 * 127 + 1];
     report_hex(title_hex, sizeof(title_hex), app.chrome.name);
@@ -285,6 +312,10 @@ int main(int argc, char** argv)
     if (status)
     {
         fail("dispatch");
+    }
+    if (app.controls.fd >= 0)
+    {
+        close(app.controls.fd);
     }
     gui_window_close(app.window);
     prefs_free(&app.prefs);

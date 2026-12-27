@@ -303,7 +303,7 @@ static int limits(void)
     int manager = connect_as(OK_WINDOW_ROLE_MANAGER, 0);
     const uint32_t desktop = create_desktop(manager, USER, 0);
     need(ioctl(manager, OK_WINDOW_IOC_SHOW_DESKTOP, (unsigned long)desktop) == 0, "limits-show");
-    pid_t compositor = start_compositor(NULL);
+    pid_t compositor = start_compositor(NULL, desktop);
     struct client one, two, three;
     uint32_t descriptors = 0, value = 0;
     one = start_client(manager, run_sequence, desktop, &value);

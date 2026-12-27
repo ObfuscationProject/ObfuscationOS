@@ -10,6 +10,11 @@
 #include <stdlib.h>
 #include <string.h>
 
+enum
+{
+    display_trial_ms = 15000
+};
+
 struct display_size
 {
     uint32_t width, height;
@@ -59,6 +64,19 @@ static inline int remember_size(const char* path, struct display_size size)
         return -1;
     }
     return 0;
+}
+
+/* A refused choice must not lose an earlier failed rollback. */
+static inline void cancel_size_request(const char* path, const struct display_size* sizes, int pending)
+{
+    if (pending >= 0)
+    {
+        remember_size(path, sizes[pending]);
+    }
+    else
+    {
+        unlink(path);
+    }
 }
 
 static inline int save_size(const char* path, struct display_size size)

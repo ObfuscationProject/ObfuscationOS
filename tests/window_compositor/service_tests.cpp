@@ -4,6 +4,8 @@
 #include "../../apps/seat/display_size.h"
 #include "../../apps/window-compositor/titles.hpp"
 
+#define GUI_DISPLAY_SOCKET "display.sock"
+#include "../../lib/gui/display_client.h"
 #define DISPLAY_PREFERENCE "size"
 #define DISPLAY_ROLLBACK "display-previous"
 
@@ -37,12 +39,14 @@ unsigned long end_at;
 int end_error;
 bool ended, retiring, refused;
 unsigned offered, retries;
-bool resizing, busy, startup;
+bool resizing, busy, startup, trials;
+gui_display_client client{};
+unsigned shown = 7, phase;
 unsigned switches, screens, drops, frames, mode;
 
 int device_request(int, unsigned long number, unsigned long arg)
 {
-    if (startup && number == OK_DISPLAY_IOC_SET_MODE)
+    if ((startup || trials) && number == OK_DISPLAY_IOC_SET_MODE)
     {
         mode = arg;
         return 0;
@@ -154,6 +158,13 @@ int device_request(int, unsigned long number, void* record)
         {
             assert(scene == completed && !pending);
             auto& next = *static_cast<ok_window_scene*>(record);
+            if (trials)
+            {
+                next.serial = ++frames;
+                next.desktop = shown;
+                next.cursor = OK_WINDOW_CURSOR_HIDDEN;
+                break;
+            }
             if (resizing)
             {
                 next.serial = ++frames;
@@ -223,6 +234,12 @@ int device_request(int, unsigned long number, void* record)
             static_cast<ok_window_title*>(record)->serial = 9;
             break;
         case OK_DISPLAY_IOC_PRESENT:
+            if (trials)
+            {
+                pending = true;
+                static_cast<ok_display_present*>(record)->sequence = frames;
+                break;
+            }
             if (resizing)
             {
                 auto& present = *static_cast<ok_display_present*>(record);
@@ -290,6 +307,11 @@ int device_request(int, unsigned long number, void* record)
             assert(screen[60 * width + 20] == (mapped ? picture[0] : OK_THEME_INK));
             break;
         case OK_WINDOW_IOC_FRAME_DONE:
+            if (trials)
+            {
+                pending = false;
+                break;
+            }
             if (resizing)
             {
                 assert(switches >= 50 && static_cast<ok_window_frame*>(record)->serial == switches + 1);
@@ -324,6 +346,81 @@ int device_request(int, unsigned long number, void* record)
 
 int device_poll(pollfd* sources, nfds_t count, int timeout)
 {
+    if (trials)
+    {
+        if (pending)
+        {
+            display_event = OK_DISPLAY_EVENT_VBLANK;
+            sources[0].revents = POLLIN;
+            return 1;
+        }
+        if (phase == 10)
+        {
+            assert(mode == 1 && access(DISPLAY_ROLLBACK, F_OK));
+            sources[0].revents = POLLHUP;
+            return 1;
+        }
+        gui_display output{};
+        if (!phase)
+        {
+            client.fd = gui_display_connect();
+            assert(client.fd >= 0);
+        }
+        else
+        {
+            assert(gui_display_receive(&client, &output) == 1);
+            assert(output.count == 3 && output.active == mode);
+            switch (phase)
+            {
+                case 1:
+                    assert(output.status == GUI_DISPLAY_IDLE && !mode);
+                    output.try_mode(output.context, 1);
+                    break;
+                case 2:
+                    assert(output.status == GUI_DISPLAY_TRIAL && output.seconds == 15 && mode == 1);
+                    assert(timeout <= 1000 && timeout > 0);
+                    elapsed += 15000;
+                    ++phase;
+                    return 0;
+                case 3:
+                    assert(output.status == GUI_DISPLAY_REVERTED && !mode);
+                    output.try_mode(output.context, 1);
+                    break;
+                case 4:
+                    assert(output.status == GUI_DISPLAY_TRIAL && mode == 1);
+                    shown = 8;
+                    output.finish(output.context, 1);
+                    break;
+                case 5:
+                    assert(output.status == GUI_DISPLAY_REVERTED && !mode && access(DISPLAY_PREFERENCE, F_OK));
+                    output.try_mode(output.context, 1);
+                    break;
+                case 6:
+                    assert(output.status == GUI_DISPLAY_FAILED && !mode);
+                    shown = 7;
+                    output.try_mode(output.context, 1);
+                    break;
+                case 7:
+                    assert(output.status == GUI_DISPLAY_TRIAL && mode == 1);
+                    output.finish(output.context, 1);
+                    break;
+                case 8:
+                    assert(output.status == GUI_DISPLAY_SAVED && mode == 1 && !access(DISPLAY_PREFERENCE, F_OK));
+                    output.try_mode(output.context, 0);
+                    break;
+                case 9:
+                    assert(output.status == GUI_DISPLAY_TRIAL && !mode);
+                    close(client.fd);
+                    break;
+                default:
+                    std::abort();
+            }
+        }
+        ++phase;
+        int ready = poll(sources + 2, count - 2, 0);
+        assert(ready > 0);
+        return ready;
+    }
     assert(count == 2 && !display_event && !ended);
     auto& output = sources[sources[0].fd == display ? 0 : 1];
     auto& input = sources[sources[0].fd == windows ? 0 : 1];
@@ -433,7 +530,7 @@ ssize_t device_read(int fd, void* data, std::size_t size)
         }
         auto& event = *static_cast<ok_display_event*>(data);
         event.type = display_event;
-        event.sequence = resizing ? frames : retiring ? 1 : scene;
+        event.sequence = resizing || trials ? frames : retiring ? 1 : scene;
         display_event = 0;
     }
     else
@@ -505,6 +602,18 @@ void service_tests()
         assert(compositor_main(1, args) == 0 && ended);
         ended = false;
     };
+    ok::screen::UserDesktops users;
+    assert(users.add("7", "1000") && users.allowed(7, 1000));
+    assert(!users.allowed(7, 1001) && !users.allowed(8, 1000));
+    assert(!users.add("0", "0") && !users.add("1", "4294967296"));
+    trials = true;
+    char option[] = "--user-desktop", desktop[] = "7", uid[32];
+    snprintf(uid, sizeof(uid), "%u", (unsigned)getuid());
+    char* controls[]{name, option, desktop, uid, nullptr};
+    assert(!compositor_main(4, controls) && phase == 10);
+    assert(!unlink(DISPLAY_PREFERENCE));
+    mode = frames = drops = 0;
+    trials = false;
     startup = true;
     assert(!save_size(DISPLAY_PREFERENCE, {width, 80}));
     lose_lease(OK_WINDOW_IOC_GET_SCENE, ENXIO);

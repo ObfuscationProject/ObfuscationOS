@@ -80,8 +80,9 @@ Open **Settings → Display** to see the available sizes and any new size
 suggested by the host window. Choose **Try size**, then **Keep** within
 15 seconds to save it for all users of this disk. Escape or **Revert**
 undoes the change. A saved size takes precedence over the launch size.
-On a small machine a refused size leaves the old one in use. At startup
-the system tries smaller buffers down to 640x480.
+If the compositor stops during the trial, its replacement restores the
+previous size. If memory is too short to restore it, you can try another
+size. At startup the system tries smaller buffers down to 640x480.
 
 The machine has 512 MiB of memory (256 MiB on mips, mips64 and ppc, 2 GiB on
 loongarch64). `--memory=1024M` changes that. The kernel uses up to 1 GiB on x86

@@ -4,11 +4,11 @@
 [NATIVE_WINDOWS](plans/NATIVE_WINDOWS.md). The kernel's window service holds the
 windows, their order, the focus, the input and the lock (ObfuscationKernel
 `docs/modules/window-service.md`); this program draws what the service names and
-decides nothing. No image starts it yet: the Wayland compositor
+owns the screen size. No image starts it yet: the Wayland compositor
 ([COMPOSITOR](COMPOSITOR.md)) stays the desktop's until step 5.
 
 ```
-window-compositor [--display NAME] [--fonts DIRECTORY] [--trace]
+window-compositor [--display NAME] [--fonts DIRECTORY] [--user-desktop ID UID] [--trace]
 ```
 
 It needs the seat lease, so it runs as the display user or root. It ends when the
@@ -32,6 +32,30 @@ maximized windows across desktops. If mapping fails it requests the old
 mode again. If that too is refused, it walks down the list of smaller
 modes just as at startup. The next scene repaints the entire new canvas. An interrupted
 present gets no frame acknowledgement from a stale vblank.
+
+## Settings
+
+The manager supplies `--user-desktop ID UID` for each user desktop it
+created, never for the greeter. ABI 102 gives the compositor only the
+number of the shown desktop. With no assignments the compositor still
+applies the machine preference but accepts no requests. The manager
+prepares the same protected `/run/wayland` directory as sessiond.
+
+Native Settings watches `/run/wayland/display`, a Unix stream socket.
+The compositor checks `SO_PEERCRED` and checks the uid again against a
+fresh scene before changing or keeping a size. Up to eight clients can
+subscribe. Each request is one byte (index 0–7, Keep 8, Revert 9). Each
+reply is a full `gui_display_reply` snapshot in native byte order
+(`lib/gui/display_client.h`). A client that stops reading loses its
+connection. The same `gui_display` callbacks drive the Settings page on
+both desktops.
+
+Only the requesting connection may confirm a trial, within 15 seconds.
+Disconnect, timeout or a different desktop (including lock) restores the
+previous dimensions. Lease loss leaves the record for the next compositor.
+The countdown runs even when a frame is waiting. A busy device delays
+restoration. A failed allocation leaves the current size usable and allows
+another trial. Keep reports a failed durable save separately.
 
 ## A frame
 
@@ -143,7 +167,9 @@ package and replaces it only after the archive and manifest are complete.
   notifications, scene growth and allocation failures, startup lease loss,
   refused presents, title recovery, mapping retries, replacement and a switch
   to the greeter. Fifty mode switches interrupt pending presents, including
-  one mapping failure that must restore the previous mode. Another switch
+  a mapping failure that must restore the previous mode and a refused
+  restore that steps down. The scripted manager also exercises startup
+  choices, timeout, lock, confirmation and client loss over the local socket. Another switch
   must repaint even when the simultaneous scene notification goes stale.
 - `tests/tools/test_window_compositor_tools.py` checks SDK and build admission,
   fixture packaging, traces and screenshot comparisons. With

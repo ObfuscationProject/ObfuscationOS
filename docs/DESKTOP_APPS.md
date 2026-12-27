@@ -365,7 +365,9 @@ size and the host suggestion marked. Select with the pointer or arrow keys
 and press Enter or **Try size**. The status bar reports a refused size or a
 failed save. **Keep** saves the choice for the machine. **Revert**, Escape,
 closing Settings or leaving the trial unanswered for 15 seconds restores
-the previous size. The countdown and the result come from `ok_display_v1`.
+the previous size. The countdown and the result come from the lease
+holder through `ok_display_v1` on Wayland or the [native display
+socket](WINDOW_COMPOSITOR.md#settings) with `OK_DESKTOP`.
 The page stays visible with disabled controls on an older compositor.
 If a shell layer cannot allocate its new buffers, it waits for the next
 configure. This keeps the desktop session alive through rollback.

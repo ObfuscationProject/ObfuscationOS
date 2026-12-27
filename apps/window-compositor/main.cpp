@@ -10,6 +10,7 @@
 #include "../seat/display_size.h"
 #include "../seat/present.h"
 #include "../seat/scanout.h"
+#include "controls.hpp"
 #include "pictures.hpp"
 #include "scene.hpp"
 #include "titles.hpp"
@@ -42,6 +43,7 @@ struct Options
     const char* display{};
     const char* fonts{"/usr/share/fonts/okgui"};
     bool trace{};
+    UserDesktops users{};
 };
 
 [[noreturn]] void fail(const char* step)
@@ -128,6 +130,12 @@ public:
         {
             return false;
         }
+        if (options_.users.count && !controls_.start())
+        {
+            printf("OK_WINDOW_COMPOSITOR controls=unavailable errno=%d\n", errno);
+            controls_.stop();
+            controls_.listener = -1;
+        }
         const int fonts = titles_.open_fonts(options_.fonts);
         printf(
             "OK_WINDOW_COMPOSITOR ready display=%s mode=%dx%d fonts=%d\n",
@@ -137,6 +145,11 @@ public:
             fonts
         );
         return true;
+    }
+
+    void stop()
+    {
+        controls_.stop();
     }
 
     // Until the lease is taken away.
@@ -149,7 +162,7 @@ public:
         for (;;)
         {
             // SCENE coalesces while we wait. A hangup still ends the lease.
-            pollfd sources[] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
+            pollfd sources[3 + DisplayControls::capacity] = {{display_, POLLIN, 0}, {windows_, 0, 0}};
             int timeout = -1;
             if (!presenting_ && scene_retry_.due)
             {
@@ -167,7 +180,12 @@ public:
             {
                 timeout = Retry{check_at_}.timeout(milliseconds(), timeout);
             }
-            const int ready = poll(sources, 2, timeout);
+            const auto count = controls_.watch(sources + 2, sources[1].events & POLLIN);
+            if (controls_.tick)
+            {
+                timeout = Retry{controls_.tick}.timeout(milliseconds(), timeout);
+            }
+            const int ready = poll(sources, 2 + count, timeout);
             if (ready < 0)
             {
                 if (errno == EINTR)
@@ -188,6 +206,34 @@ public:
             {
                 check_at_ = milliseconds() + 1000;
                 if (!refresh(true))
+                {
+                    return;
+                }
+            }
+            if (count || controls_.tick)
+            {
+                const auto now = milliseconds();
+                if (count)
+                {
+                    repaint_ |= controls_.dispatch(sources + 2, options_.users, shown_, now);
+                }
+                if (controls_.owner && (controls_.owner->fd < 0 || now >= controls_.deadline))
+                {
+                    restore();
+                }
+                else if (controls_.tick && now >= controls_.tick)
+                {
+                    if (controls_.restoring)
+                    {
+                        restore();
+                    }
+                    else if (controls_.owner)
+                    {
+                        controls_.tell(*controls_.owner, GUI_DISPLAY_TRIAL, now);
+                        controls_.tick = now + 1000 < controls_.deadline ? now + 1000 : controls_.deadline;
+                    }
+                }
+                if (lost_)
                 {
                     return;
                 }
@@ -248,13 +294,26 @@ private:
             for (unsigned i = 0; i < mode_count_; ++i)
             {
                 sizes_[i] = {info.modes[i].width, info.modes[i].height};
+                controls_.reply.width[i] = sizes_[i].width;
+                controls_.reply.height[i] = sizes_[i].height;
             }
+            controls_.reply.count = mode_count_;
+            controls_.reply.suggested = -1;
             const int previous = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
             const int choice = previous >= 0 ? previous : read_size(DISPLAY_PREFERENCE, sizes_, mode_count_);
             auto index = info.active_mode;
-            if (choice >= 0 && static_cast<unsigned>(choice) != index && !scanout_set(display_, choice))
+            if (choice >= 0 && static_cast<unsigned>(choice) != index)
             {
-                index = choice;
+                if (!scanout_set(display_, choice))
+                {
+                    index = choice;
+                }
+                else if (previous >= 0 && present_retryable(errno))
+                {
+                    controls_.previous = previous;
+                    controls_.restoring = true;
+                    controls_.tick = milliseconds() + 1000;
+                }
             }
             auto active = index;
             bool preferred = active != info.active_mode;
@@ -319,6 +378,7 @@ private:
 
     void use_buffer()
     {
+        controls_.reply.active = frame_.index;
         const auto& buffer = frame_.buffer;
         canvas_ = {
             frame_.pixels,
@@ -336,11 +396,32 @@ private:
         {
             return errno != EACCES;
         }
-        auto index = info.active_mode;
-        if (poll_host)
+        const auto hint = poll_host ? scanout_hint(&info) : 0;
+        const int suggestion = hint ? static_cast<int>(hint) : -1;
+        bool changed = info.active_mode != frame_.index;
+        if (changed && !install(info, info.active_mode))
         {
-            last_hint_ = scanout_hint(&info);
+            return false;
         }
+        if (changed && controls_.owner)
+        {
+            restore();
+            return !lost_;
+        }
+        if (poll_host && controls_.reply.suggested != suggestion)
+        {
+            controls_.reply.suggested = suggestion;
+            changed = true;
+        }
+        if (changed)
+        {
+            controls_.broadcast(GUI_DISPLAY_IDLE, milliseconds());
+        }
+        return true;
+    }
+
+    bool install(const ok_display_info& info, unsigned index)
+    {
         if (index == frame_.index)
         {
             return true;
@@ -383,6 +464,102 @@ private:
         return set_screen();
     }
 
+    bool change(unsigned index)
+    {
+        ok_display_info info{};
+        if (scanout_info(display_, &info) || (index != info.active_mode && scanout_set(display_, index)))
+        {
+            lost_ = errno == EACCES;
+            return false;
+        }
+        lost_ = !install(info, index);
+        if (lost_ || frame_.index != index)
+        {
+            errno = ENOMEM;
+            return false;
+        }
+        return true;
+    }
+
+    void restore()
+    {
+        auto& control = controls_;
+        control.owner = nullptr;
+        bool restored = change(control.previous);
+        control.restoring = !restored && present_retryable(errno);
+        control.tick = control.restoring ? milliseconds() + 1000 : 0;
+        if (restored)
+        {
+            unlink(DISPLAY_ROLLBACK);
+        }
+        control.broadcast(restored ? GUI_DISPLAY_REVERTED : GUI_DISPLAY_FAILED, milliseconds());
+    }
+
+    // Authorize against this GET_SCENE, even when a lock raced the request.
+    void commands(uint32_t desktop)
+    {
+        auto& control = controls_;
+        shown_ = desktop;
+        if (control.owner && (desktop != control.desktop || milliseconds() >= control.deadline))
+        {
+            control.owner->command = -1;
+            restore();
+        }
+        for (auto& peer : control.clients)
+        {
+            if (peer.command < 0 || lost_)
+            {
+                continue;
+            }
+            unsigned cmd = peer.command;
+            peer.command = -1;
+            if (!options_.users.allowed(desktop, peer.uid))
+            {
+                control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+            }
+            else if (control.owner == &peer && cmd == GUI_DISPLAY_REVERT)
+            {
+                restore();
+            }
+            else if (control.owner == &peer && cmd == GUI_DISPLAY_KEEP)
+            {
+                if (milliseconds() >= control.deadline)
+                {
+                    restore();
+                    continue;
+                }
+                control.owner = nullptr;
+                control.tick = 0;
+                unlink(DISPLAY_ROLLBACK);
+                int error = save_size(DISPLAY_PREFERENCE, sizes_[frame_.index]);
+                control.broadcast(error ? GUI_DISPLAY_UNSAVED : GUI_DISPLAY_SAVED, milliseconds());
+            }
+            else if (cmd < mode_count_ && !control.owner)
+            {
+                const auto previous = frame_.index;
+                int pending = read_size(DISPLAY_ROLLBACK, sizes_, mode_count_);
+                if (remember_size(DISPLAY_ROLLBACK, sizes_[previous]) || !change(cmd))
+                {
+                    cancel_size_request(DISPLAY_ROLLBACK, sizes_, pending);
+                    control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+                    continue;
+                }
+                control.previous = previous;
+                control.desktop = desktop;
+                control.owner = &peer;
+                control.restoring = false;
+                auto now = milliseconds();
+                control.deadline = now + display_trial_ms;
+                control.tick = now + 1000;
+                control.broadcast(GUI_DISPLAY_TRIAL, now);
+            }
+            else
+            {
+                control.tell(peer, GUI_DISPLAY_FAILED, milliseconds());
+            }
+        }
+    }
+
     // False when the service has ended this connection with the lease.
     bool show_scene()
     {
@@ -398,6 +575,20 @@ private:
             record.windows = reinterpret_cast<std::uintptr_t>(entries);
             if (request(windows_, OK_WINDOW_IOC_GET_SCENE, record) == 0)
             {
+                if (controls_.listener >= 0)
+                {
+                    commands(record.desktop);
+                    if (lost_)
+                    {
+                        return false;
+                    }
+                    if (repaint_)
+                    {
+                        // SET_SCREEN may have moved every window.
+                        repaint_ = false;
+                        continue;
+                    }
+                }
                 break;
             }
             if (errno == ENOSPC && capacity_ < OK_WINDOW_MAX_DESKTOP_WINDOWS)
@@ -598,7 +789,9 @@ private:
     unsigned mode_count_{};
     scanout frame_{};
     std::uint64_t check_at_{};
-    std::uint32_t last_hint_{};
+    DisplayControls controls_{};
+    std::uint32_t shown_{};
+    bool lost_{};
     bool repaint_{};
     Canvas canvas_{};
     Pictures pictures_{};
@@ -625,6 +818,10 @@ int run(int argc, char** argv)
         {
             options.trace = true;
         }
+        else if (strcmp(argv[i], "--user-desktop") == 0 && i + 2 < argc && options.users.add(argv[i + 1], argv[i + 2]))
+        {
+            i += 2;
+        }
         else if (strcmp(argv[i], "--display") == 0 && i + 1 < argc)
         {
             options.display = argv[++i];
@@ -635,7 +832,10 @@ int run(int argc, char** argv)
         }
         else
         {
-            fprintf(stderr, "usage: window-compositor [--display NAME] [--fonts DIRECTORY] [--trace]\n");
+            fprintf(
+                stderr,
+                "usage: window-compositor [--display NAME] [--fonts DIRECTORY] [--user-desktop ID UID] [--trace]\n"
+            );
             return 2;
         }
     }
@@ -646,6 +846,7 @@ int run(int argc, char** argv)
     {
         compositor.run();
     }
+    compositor.stop();
     printf("OK_WINDOW_COMPOSITOR end=lease\n");
     return 0;
 }

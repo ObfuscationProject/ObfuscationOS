@@ -9,11 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum
-{
-    trial_ms = 15000
-};
-
 static void send_state(struct comp_modes* modes, struct wl_resource* resource, uint32_t status, uint32_t now)
 {
     unsigned seconds = 0;
@@ -120,21 +115,14 @@ static void try_mode(struct wl_client* client, struct wl_resource* resource, uin
     int pending = read_size(modes->rollback, modes->sizes, modes->count);
     if (remember_size(modes->rollback, modes->sizes[previous]) || backend_mode(server, index))
     {
-        if (pending >= 0)
-        {
-            remember_size(modes->rollback, modes->sizes[pending]);
-        }
-        else
-        {
-            unlink(modes->rollback);
-        }
+        cancel_size_request(modes->rollback, modes->sizes, pending);
         send_state(modes, resource, OK_DISPLAY_V1_STATUS_FAILED, comp_now_ms());
         return;
     }
     modes->restoring = 0;
     modes->previous = previous;
     modes->owner = resource;
-    modes->deadline = comp_now_ms() + trial_ms;
+    modes->deadline = comp_now_ms() + display_trial_ms;
     wl_event_source_timer_update(modes->timer, 1000);
     broadcast(modes, OK_DISPLAY_V1_STATUS_TRIAL);
 }

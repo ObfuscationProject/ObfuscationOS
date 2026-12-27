@@ -14,6 +14,7 @@
 #include <signal.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -275,12 +276,16 @@ static _Noreturn void run_program(
 
 /* ---- the manager ---- */
 
-static pid_t start_compositor(const char* option)
+static pid_t start_compositor(const char* option, uint32_t desktop)
 {
     pid_t child = fork();
     if (child == 0)
     {
-        execl("/bin/window-compositor", "window-compositor", option, (char*)NULL);
+        char id[16], uid[16];
+        snprintf(id, sizeof(id), "%u", desktop);
+        snprintf(uid, sizeof(uid), "%u", USER);
+        mkdir("/run/wayland", 0711);
+        execl("/bin/window-compositor", "window-compositor", "--user-desktop", id, uid, option, (char*)NULL);
         need(0, "exec");
     }
     need(child > 0, "fork");
@@ -342,7 +347,7 @@ int main(int argc, char** argv)
         run_program('B', USER, desktop, 240, 160, 0x4040a0, "Window B", -1);
     }
     need(programs[0] > 0 && programs[1] > 0 && programs[2] > 0, "fork-programs");
-    pid_t compositor = start_compositor("--trace");
+    pid_t compositor = start_compositor("--trace", desktop);
     char line[64];
     while (fgets(line, sizeof(line), stdin))
     {
@@ -352,7 +357,7 @@ int main(int argc, char** argv)
         {
             need(kill(compositor, SIGKILL) == 0 && waitpid(compositor, &status, 0) == compositor, "kill");
             need(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "killed");
-            compositor = start_compositor("--trace");
+            compositor = start_compositor("--trace", desktop);
         }
         else if (!strcmp(line, "lock"))
         {
