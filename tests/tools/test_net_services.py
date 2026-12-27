@@ -80,6 +80,27 @@ class NetprotoHosted(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr + result.stdout)
         self.assertRegex(result.stdout, r"netproto: \d+ checks, 0 failures")
 
+    # netd ---------------------------------------------------------------------
+
+    @unittest.skipIf(not shutil.which("unshare") or
+                     subprocess.run(["unshare", "-rn", "true"], capture_output=True).returncode,
+                     "needs an own network namespace")
+    def test_netd_stays_without_a_network(self):
+        """Exiting made PID 1 start it again every second for ever."""
+        out = Path(self.temp.name)
+        subprocess.run(["cc", "-D_GNU_SOURCE", "-O1", "-Wall", "-Wextra", "-Werror", "-I" + str(ROOT / "lib/netproto/include"),
+                        *SOURCES, *(str(ROOT / "apps/net" / f"{name}.c") for name in ("net", "netcfg", "netcfg_parse", "netd")),
+                        "-o", str(out / "netd")], check=True)
+        config = out / "netd.conf"
+        config.write_text("interface none0\ndhcp yes\ndhcp-attempts 1\ndhcp-timeout-ms 100\ndhcp-retry-s 1\nfallback none\n")
+        command = ["unshare", "-rn", str(out / "netd"), "-c", str(config)]
+        once = subprocess.run([*command, "-1"], capture_output=True, text=True, timeout=20)
+        self.assertEqual(once.returncode, 1, once.stderr)
+        self.assertIn("no lease and no static fallback", once.stderr)
+        with self.assertRaises(subprocess.TimeoutExpired) as stayed:
+            subprocess.run(command, capture_output=True, timeout=4)
+        self.assertEqual(stayed.exception.stderr.count(b"no lease"), 1)
+
     # DHCP ---------------------------------------------------------------------
 
     def dhcp_session(self, attempts: int = 0):
