@@ -277,7 +277,7 @@ static void handback(void)
 
 static void startup_retry(void)
 {
-    for (int path = 0; path < 4; ++path)
+    for (int path = 0; path < 5; ++path)
     {
         struct sb_broker b;
         struct sb_actions a = {0};
@@ -304,8 +304,15 @@ static void startup_retry(void)
         {
             sb_closed(&b, client, 0, 1001, &a);
         }
+        if (path == 4)
+        {
+            int other = sb_open(&b, 11, 71, 71, 1001, &a);
+            assert(other >= 0 && b.active == other);
+            sb_closed(&b, other, 0, 1001, &a);
+            a.count = 0;
+        }
         sb_tick(&b, 1002, &a);
-        if (path == 1 || path == 3)
+        if (path == 1 || path == 3 || path == 4)
         {
             assert(b.active < 0 && !a.count);
             continue;
@@ -315,14 +322,64 @@ static void startup_retry(void)
         assert(!sb_acquired(&b, client, 2, 0, EIO));
         sb_tick(&b, 1003, &a);
         assert(!sb_disabled(&b, client, 2, 1004, &a));
-        sb_tick(&b, 10000, &a);
-        assert(b.active < 0 && b.enables == 2);
+        if (path == 2)
+        {
+            sb_tick(&b, 10000, &a);
+            assert(b.active < 0 && b.enables == 2 && !b.retry_at);
+            continue;
+        }
+        /* A conflict can outlast several grants, including a frame timeout. */
+        const unsigned delays[] = {2000, 4000, 8000, 8000, 8000};
+        uint64_t now = 1004;
+        for (unsigned i = 0; i < sizeof(delays) / sizeof(delays[0]); ++i)
+        {
+            now += delays[i];
+            a.count = 0;
+            sb_tick(&b, now - 1, &a);
+            assert(b.active < 0 && !a.count && b.retry_at == now);
+            sb_tick(&b, now, &a);
+            uint64_t grant = grant_of(&a, SB_SEND_ENABLE, client);
+            assert(b.active == client && grant == 3 + i && !b.retry_at);
+            if (i == 4)
+            {
+                assert(!sb_acquired(&b, client, grant, 42, 0));
+                sb_tick(&b, now + 60000, &a);
+                assert(b.active == client && b.clients[client].generation == 42 && !b.startup);
+                break;
+            }
+            if (i == 1)
+            {
+                now += SB_SWITCH_MS;
+            }
+            else
+            {
+                assert(!sb_acquired(&b, client, grant, 0, EBUSY));
+            }
+            sb_tick(&b, now, &a);
+            assert(has(&a, SB_SEND_DISABLE, client));
+            assert(!sb_disabled(&b, client, grant, ++now, &a));
+        }
     }
+}
+
+static void waiting_startup(void)
+{
+    struct sb_broker b;
+    struct sb_actions a = {0};
+    sb_init(&b);
+    int old = sb_open(&b, 11, 71, 71, 0, &a);
+    int next = sb_open(&b, 12, 71, 71, 1, &a);
+    sb_closed(&b, old, 0, 2, &a);
+    assert(!sb_acquired(&b, next, 2, 0, EBUSY));
+    sb_tick(&b, 3, &a);
+    assert(!sb_disabled(&b, next, 2, 4, &a));
+    assert(b.retry_at == 4 + SB_RETRY_MS);
 }
 
 int main(void)
 {
     startup_retry();
+    waiting_startup();
     handback();
     protocol();
     handover();

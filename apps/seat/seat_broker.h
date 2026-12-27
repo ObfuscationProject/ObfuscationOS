@@ -29,6 +29,7 @@ enum
     SB_DISABLE_MS = 2000, /* a DISABLEd client must acknowledge within this */
     SB_EXIT_MS = 3000,    /* a killed holder must be gone within this */
     SB_RETRY_MS = 1000,
+    SB_RETRY_CAP_MS = 8000,
     SB_SWITCH_MS = SB_DISABLE_MS + SB_EXIT_MS + 1000,
     SB_ACTIONS = 8,
 };
@@ -86,7 +87,8 @@ struct sb_broker
     int target;        /* slot to enable once the active one is gone, -1 if none */
     int hold;          /* after REVOKE: do not enable anyone until a SWITCH */
     uint32_t previous; /* last confirmed client, independent of slot reuse */
-    uint32_t startup;  /* sole automatic client, eligible for one retry */
+    uint32_t startup;  /* sole automatic client until its first frame */
+    unsigned retry_ms;
     uint64_t retry_at, target_deadline;
     uint32_t next_id;
     uint64_t next_grant;
