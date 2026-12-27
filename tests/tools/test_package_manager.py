@@ -286,6 +286,35 @@ class HostedPackages(unittest.TestCase):
                 forged = signature[:32] + s.to_bytes(32, "little")
                 self.assertEqual(self.cli("verify", public.hex(), forged.hex(), path), "invalid")
 
+    def test_exports_resolve_inside_manifest(self):
+        for i, (target, mode, valid) in enumerate((
+                ("real", 0o644, False), ("real", 0o700, False), ("absent", 0o755, False),
+                ("../bin", 0o755, False), ("alias", 0o755, False), ("real/../real", 0o755, False),
+                ("../link/real", 0o555, True), ("../top/../bin/real", 0o755, False),
+                ("step01", 0o755, True), ("step00", 0o755, False))):
+            links = {"bin/alias": target, "link": "bin", "top": "."}
+            if target.startswith("step"):
+                links.update({f"bin/step{n:02}": f"step{n+1:02}" if n < 37 else "real" for n in range(38)})
+            tree = make_tree(self.work / str(i), {"bin/real": "#!/bin/sh\necho real\n"}, links)
+            (tree / "bin/real").chmod(mode)
+            args = ("tool", "1", ARCH, "store", tree)
+            raw = okpkg.pack(*args, [])
+            _, _, rest = raw.split(b"\n", 2)
+            text, payload = rest.split(b"end\n", 1)
+            text += b"export bin/alias\nend\n"
+            blob = okpkg.MAGIC + f"manifest {len(text)}\n".encode() + text + payload
+            path = self.work / "tool-1.okpkg"
+            path.write_bytes(blob)
+            if valid:
+                self.assertEqual(okpkg.pack(*args, ["bin/alias"]), blob)
+                self.assertEqual(okpkg.parse(blob)["exports"], ["bin/alias"])
+            else:
+                with self.assertRaises(ValueError):
+                    okpkg.pack(*args, ["bin/alias"])
+                with self.assertRaises(ValueError):
+                    okpkg.parse(blob)
+            self.assertEqual(self.cli("package", path).startswith("ok "), valid, (target, mode))
+
     def test_parsers_agree_with_reference(self):
         good = (self.repo2 / "greet-2.0.okpkg").read_bytes()
         self.assertEqual(self.cli("package", self.repo2 / "greet-2.0.okpkg"), "ok greet 2.0 6 2")

@@ -211,6 +211,38 @@ def version_key(version: str) -> tuple:
     return tuple(parts + [0] * (4 - len(parts))) + (int(release or 0),)
 
 
+def _check_export(path: str, entries: dict) -> None:
+    pending = path.split("/")
+    resolved = []
+    links = 2  # The public link and cur.
+    while pending:
+        part = pending.pop(0)
+        if part == ".":
+            continue
+        if part == "..":
+            if not resolved:
+                break
+            resolved.pop()
+            continue
+        entry = entries.get("/".join([*resolved, part]))
+        if not entry:
+            break
+        if entry["kind"] == "symlink":
+            links += 1
+            pending = entry["target"].split("/") + pending
+            if links > 40 or len("/".join(pending)) > 255:
+                break
+        elif not entry["mode"] & 0o001:
+            break
+        elif entry["kind"] == "file":
+            if not pending:
+                return
+            break
+        else:
+            resolved.append(part)
+    raise ValueError(f"export must resolve to an executable file: {path}")
+
+
 def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: list[str],
          summary: str = "") -> bytes:
     """Build a package from a staged tree. Directories, regular files and
@@ -229,7 +261,7 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
     entries = sorted(root.rglob("*"), key=lambda p: p.relative_to(root).as_posix())
     if len(entries) > FILES_MAX:
         raise ValueError("package holds too many entries")
-    kinds: dict[str, str] = {}
+    nodes = {}
     for entry in entries:
         relative = entry.relative_to(root).as_posix()
         check_path(relative)
@@ -239,12 +271,12 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
             if not _contained(relative, target):
                 raise ValueError(f"package symlinks must be relative and stay inside the package: {relative}")
             lines.append(f"symlink {relative} {target}")
-            kinds[relative] = "symlink"
+            nodes[relative] = {"kind": "symlink", "target": target}
         elif stat.S_ISDIR(mode):
             if stat.S_IMODE(mode) not in DIR_MODES:
                 raise ValueError(f"unsupported directory mode {stat.S_IMODE(mode):o}: {relative}")
             lines.append(f"dir {relative} {stat.S_IMODE(mode):04o}")
-            kinds[relative] = "dir"
+            nodes[relative] = {"kind": "dir", "mode": stat.S_IMODE(mode)}
         elif stat.S_ISREG(mode):
             if entry.stat().st_size > PAYLOAD_MAX - len(payload):
                 raise ValueError("package payload exceeds 16 MiB")
@@ -256,7 +288,7 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
                 raise ValueError(f"unsupported file mode {file_mode:o}: {relative}")
             lines.append(f"file {relative} {file_mode:04o} {len(data)} {hashlib.sha256(data).hexdigest()}")
             payload.extend(data)
-            kinds[relative] = "file"
+            nodes[relative] = {"kind": "file", "mode": file_mode}
         else:
             raise ValueError(f"unsupported package entry: {relative}")
     if layout == "system" and exports:
@@ -265,8 +297,9 @@ def pack(name: str, version: str, arch: str, layout: str, root: Path, exports: l
         check_path(export)
         if len(export[4:]) > 24 or exports.count(export) != 1:
             raise ValueError(f"long or duplicate export: {export}")
-        if not export.startswith("bin/") or export.count("/") != 1 or kinds.get(export) not in ("file", "symlink"):
+        if not export.startswith("bin/") or export.count("/") != 1:
             raise ValueError(f"exports name a bin/<command> file of the package: {export}")
+        _check_export(export, nodes)
         lines.append(f"export {export}")
     lines.append("end")
     manifest = ("\n".join(lines) + "\n").encode("ascii")
@@ -316,7 +349,7 @@ def parse(blob: bytes) -> dict:
         raise ValueError("package manifest is not terminated")
     info: dict = {"entries": [], "exports": [], "summary": ""}
     offset = 0
-    seen: dict[str, str] = {}
+    seen = {}
     ended = False
     for number, line in enumerate(text.splitlines()):
         if ended:
@@ -341,7 +374,7 @@ def parse(blob: bytes) -> dict:
             if path in seen:
                 raise ValueError(f"duplicate package path: {path}")
             parent = path.rpartition("/")[0]
-            if parent and seen.get(parent) != "dir":
+            if parent and seen.get(parent, {}).get("kind") != "dir":
                 raise ValueError(f"package path precedes its directory: {path}")
             if info["entries"] and path <= info["entries"][-1]["path"]:
                 raise ValueError("package entries are not sorted")
@@ -361,11 +394,12 @@ def parse(blob: bytes) -> dict:
         elif key == "symlink" and len(fields) == 2 and _contained(fields[0], fields[1]):
             info["entries"].append({"kind": "symlink", "path": fields[0], "target": fields[1]})
         elif key == "export" and len(fields) == 1:
-            if info["layout"] != "store" or seen.get(fields[0]) not in ("file", "symlink") or \
+            if info["layout"] != "store" or \
                     not fields[0].startswith("bin/") or fields[0].count("/") != 1:
                 raise ValueError(f"bad export: {fields[0]}")
             if len(fields[0][4:]) > 24 or fields[0] in info["exports"]:
                 raise ValueError("long or duplicate export")
+            _check_export(fields[0], seen)
             info["exports"].append(fields[0])
             continue
         elif key == "end" and not value:
@@ -373,7 +407,7 @@ def parse(blob: bytes) -> dict:
             continue
         else:
             raise ValueError(f"bad manifest line: {line!r}")
-        seen[fields[0]] = info["entries"][-1]["kind"]
+        seen[fields[0]] = info["entries"][-1]
     if not ended or offset != len(payload):
         raise ValueError("package payload length differs from its manifest")
     if len(info["entries"]) > FILES_MAX:

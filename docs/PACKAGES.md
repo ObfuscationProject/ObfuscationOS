@@ -51,7 +51,11 @@ end
 - Symlinks are relative and must resolve inside the package tree.
 - File modes are 0755, 0644, 0700, 0600, 0555 or 0444; directory modes 0755,
   0700 or 1777. No set-id bits.
-- `export bin/CMD` (store packages only) publishes a command.
+- `export bin/CMD` (store packages only) publishes a command. Follow each
+  component through the manifest to a declared executable regular file.
+  Directories must be searchable and the file executable by ordinary users.
+  Allow at most 38 package symlink expansions (40 including the public link
+  and `cur`) with at most 255 bytes pending after each expansion.
 - The payload length must equal the sum of the file sizes; every file's
   SHA-256 is checked before anything is written.
 - `layout store` packages live in the store (below). `layout system` packages

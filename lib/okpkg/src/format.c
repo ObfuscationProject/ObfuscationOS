@@ -287,7 +287,7 @@ static const struct okpkg_entry* find_entry(const struct okpkg_manifest* manifes
 /* A relative symlink must stay inside the package tree. */
 static int symlink_contained(const char* path, const char* target)
 {
-    if (!*target || target[0] == '/' || strlen(target) > OKPKG_PATH_MAX)
+    if (!*target || target[0] == '/' || strlen(target) > OKPKG_PATH_MAX || target[strlen(target) - 1] == '/')
     {
         return -1;
     }
@@ -331,6 +331,77 @@ static int symlink_contained(const char* path, const char* target)
         {
             ++p;
         }
+    }
+    return 0;
+}
+
+/* Follow components in lookup order, including links before "..". */
+static int executable_export(const struct okpkg_manifest* manifest, const char* path)
+{
+    char pending[256], resolved[OKPKG_PATH_MAX + 1] = "";
+    strcpy(pending, path);
+    unsigned links = 2; /* public link and cur */
+    const char* part = pending;
+    while (*part)
+    {
+        const char* slash = strchr(part, '/');
+        size_t length = slash ? (size_t)(slash - part) : strlen(part);
+        if (length == 2 && !strncmp(part, "..", 2))
+        {
+            if (!*resolved)
+            {
+                return 0;
+            }
+            char* parent = strrchr(resolved, '/');
+            *(parent ? parent : resolved) = '\0';
+        }
+        else if (length != 1 || *part != '.')
+        {
+            size_t base = strlen(resolved);
+            size_t start = base + (base != 0);
+            if (start + length > OKPKG_PATH_MAX)
+            {
+                return 0;
+            }
+            resolved[base] = '/';
+            memcpy(resolved + start, part, length);
+            resolved[start + length] = '\0';
+            const struct okpkg_entry* entry = find_entry(manifest, resolved);
+            if (!entry)
+            {
+                return 0;
+            }
+            if (entry->kind == OKPKG_SYMLINK)
+            {
+                size_t target = strlen(entry->target), tail = slash ? strlen(slash) : 0;
+                if (++links > 40 || target + tail >= sizeof(pending))
+                {
+                    return 0;
+                }
+                if (slash)
+                {
+                    memmove(pending + target, slash, tail);
+                }
+                memcpy(pending, entry->target, target);
+                pending[target + tail] = '\0';
+                resolved[base] = '\0';
+                part = pending;
+                continue;
+            }
+            if (!(entry->mode & 0001))
+            {
+                return 0;
+            }
+            if (entry->kind == OKPKG_FILE)
+            {
+                return !slash;
+            }
+        }
+        if (!slash)
+        {
+            return 0;
+        }
+        part = slash + 1;
     }
     return 0;
 }
@@ -434,7 +505,7 @@ int okpkg_parse_manifest(const char* text, size_t size, struct okpkg_manifest* m
             }
             struct okpkg_entry* entry = (struct okpkg_entry*)find_entry(manifest, fields[0]);
             if (!entry || entry->kind == OKPKG_DIR || strncmp(fields[0], "bin/", 4) || strchr(fields[0] + 4, '/')
-                || strlen(fields[0] + 4) > OKPKG_NAME_MAX || entry->exported)
+                || strlen(fields[0] + 4) > OKPKG_NAME_MAX || entry->exported || !executable_export(manifest, fields[0]))
             {
                 return fail(error, error_size, "bad export: %s", fields[0]);
             }
