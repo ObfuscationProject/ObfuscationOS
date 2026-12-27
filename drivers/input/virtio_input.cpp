@@ -15,6 +15,7 @@
 
 #include <ok/core/module_abi.hpp>
 #include <ok/display/device.hpp>
+#include <ok/interrupt/platform.hpp>
 #include <ok/smp/lock.hpp>
 #include <ok/uapi/input.h>
 #include "../virtio/dma_queue.hpp"
@@ -164,7 +165,7 @@ public:
         if (!interrupt_bound_)
         {
             const QueueLock::Guard guard(lock_);
-            if (harvest())
+            if (harvest().moved)
             {
                 static_cast<void>(transport_.acknowledge());
             }
@@ -189,26 +190,49 @@ public:
         return count;
     }
 
-    // Stops a device this instance claimed (an unclaimed transport has no registers).
-    Status reset()
+    Status check(bool published)
     {
+        const QueueLock::Guard guard(lock_);
+        if (published != claimed_ || ready_ != claimed_ || (claimed_ && (!queue_ || transport_.status() != 15)))
+        {
+            return Status::unsupported("Virtio input owner is not ready");
+        }
+        return {};
+    }
+
+    Status stop()
+    {
+        {
+            const QueueLock::Guard guard(lock_);
+            ready_ = false;
+        }
+        // Removal can wait for a bottom half that needs the queue lock.
+        Status result{};
         if (interrupt_bound_)
         {
-            if (auto status = interrupt::unbind_platform_irq(line_.line, &VirtioInput::serve_interrupt, this); !status)
+            result = interrupt::unbind_input_irq(irq_);
+            if (result)
             {
-                return status;
+                interrupt_bound_ = false;
             }
-            interrupt_bound_ = false;
         }
-        ready_ = false;
         if (claimed_)
         {
             if (auto status = vio::reset(transport_); !status)
             {
-                return status;
+                return result ? status : result;
             }
+            claimed_ = false;
         }
-        claimed_ = false;
+        return result;
+    }
+
+    Status reset()
+    {
+        if (auto status = stop(); !status)
+        {
+            return status;
+        }
         return queue_.release();
     }
 
@@ -248,11 +272,10 @@ private:
         {
             return;
         }
-        if (!interrupt::bind_platform_irq(line.value().line, line.value().trigger, &VirtioInput::serve_interrupt, this))
+        if (!interrupt::bind_input_irq(irq_, line.value().line, line.value().trigger))
         {
             return;
         }
-        line_ = line.value();
         const QueueLock::Guard guard(lock_);
         transport_.enable_interrupts();
         queue_->ring.available.flags = 0;
@@ -263,20 +286,24 @@ private:
     }
 
     // Serialize the bottom half with notification and lease changes.
-    static void serve_interrupt(void* context, interrupt::IrqLine)
+    static void serve_interrupt(interrupt::InputIrq& binding)
     {
-        auto& device = *static_cast<VirtioInput*>(context);
-        const QueueLock::Guard guard(device.lock_);
-        static_cast<void>(device.transport_.acknowledge());
-        if (device.ready_)
+        auto& device = static_cast<VirtioInput&>(binding.device());
+        usize added{};
         {
-            static_cast<void>(device.harvest());
+            const QueueLock::Guard guard(device.lock_);
+            static_cast<void>(device.transport_.acknowledge());
+            if (device.ready_)
+            {
+                added = device.harvest().added;
+            }
         }
+        binding.post_records(added);
     }
 
-    usize harvest()
+    os::drivers::input_detail::Harvest harvest()
     {
-        const auto moved = os::drivers::input_detail::harvest<queue_size>(
+        const auto result = os::drivers::input_detail::harvest<queue_size>(
             queue_->ring,
             queue_->events,
             used_,
@@ -284,12 +311,12 @@ private:
             staging_,
             [] { vio::barrier(); }
         );
-        if (moved)
+        if (result.moved)
         {
             vio::barrier();
             transport_.notify(0);
         }
-        return moved;
+        return result;
     }
 
     Status fail(Status status)
@@ -307,7 +334,7 @@ private:
     u32 capabilities_{0};
     os::drivers::input_detail::Loss loss_{};
     display::InputAxis axes_[max_axes]{};
-    interrupt::PlatformLine line_{};
+    interrupt::InputIrq irq_{*this, &VirtioInput::serve_interrupt};
     bool interrupt_attempted_{false}, interrupt_bound_{false};
     bool claimed_{false}, discovered_{false};
     bool ready_{false};
@@ -317,8 +344,44 @@ VirtioInput devices[max_devices]{};
 constexpr std::string_view names[max_devices]{"virtio-input0", "virtio-input1", "virtio-input2", "virtio-input3"};
 usize published = 0;
 
+Status shutdown(ModuleShutdownPhase phase)
+{
+    Status result{};
+    switch (phase)
+    {
+        case ModuleShutdownPhase::capability:
+        case ModuleShutdownPhase::preflight:
+            if (!published || published > max_devices)
+            {
+                return Status::unsupported("Virtio input inventory is missing");
+            }
+            for (usize i = 0; i < max_devices; ++i)
+            {
+                if (auto status = devices[i].check(i < published); !status)
+                {
+                    return status;
+                }
+            }
+            return {};
+        case ModuleShutdownPhase::stop:
+            for (auto& device : devices)
+            {
+                if (auto status = device.stop(); !status && result)
+                {
+                    result = status;
+                }
+            }
+            return result;
+    }
+    return Status::unsupported();
+}
+
 Status init(NativeModuleContext& context)
 {
+    if (auto status = native_module_register_shutdown(context, shutdown); !status)
+    {
+        return status;
+    }
     if (auto status = arch::initialize_clock(); !status)
     {
         return status;

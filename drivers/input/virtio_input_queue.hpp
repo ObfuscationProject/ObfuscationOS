@@ -126,12 +126,17 @@ private:
 // buffers to the available ring, up to one ring per lock hold. A buffer is
 // always reposted, so the device never runs out; an event that finds the
 // staging ring full is dropped and counted (seat0 itself drops beyond its
-// own queue). `used` and `available` are the driver's running indices. Returns the
-// number moved; the caller notifies the device when it is not zero. `Ring` is
+// own queue). `used` and `available` are the driver's running indices. Notify the
+// device for moved descriptors and the seat for added records. `Ring` is
 // a split virtqueue (drivers/virtio/transport.hpp's Ring<Size>); `barrier`
 // orders the ring accesses as the transport's barrier does.
+struct Harvest
+{
+    usize moved{}, added{};
+};
+
 template <u16 Size, typename Ring, usize Capacity, typename Barrier>
-usize harvest(
+Harvest harvest(
     Ring& ring,
     const Event* buffers,
     u16& used,
@@ -140,8 +145,8 @@ usize harvest(
     Barrier&& barrier
 )
 {
-    usize moved = 0;
-    while (moved < Size)
+    Harvest result{};
+    while (result.moved < Size)
     {
         barrier();
         if (little(*reinterpret_cast<volatile u16*>(&ring.used.index)) == used)
@@ -159,13 +164,14 @@ usize harvest(
         }
         else
         {
+            ++result.added;
             staging.push({little(event.type), little(event.code), static_cast<i32>(little(event.value))});
         }
         ring.available.ring[available % Size] = little(id);
         barrier();
         *reinterpret_cast<volatile u16*>(&ring.available.index) = little(++available);
-        ++moved;
+        ++result.moved;
     }
-    return moved;
+    return result;
 }
 } // namespace os::drivers::input_detail
