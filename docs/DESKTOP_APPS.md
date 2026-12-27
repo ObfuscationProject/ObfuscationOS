@@ -367,6 +367,8 @@ failed save. **Keep** saves the choice for the machine. **Revert**, Escape,
 closing Settings or leaving the trial unanswered for 15 seconds restores
 the previous size. The countdown and the result come from `ok_display_v1`.
 The page stays visible with disabled controls on an older compositor.
+If a shell layer cannot allocate its new buffers, it waits for the next
+configure. This keeps the desktop session alive through rollback.
 
 ## Notes for the compositor
 

@@ -186,7 +186,8 @@ static void layer_configure(
                 layer->transparent ? WL_SHM_FORMAT_ARGB8888 : WL_SHM_FORMAT_XRGB8888
             ))
         {
-            gui_shell_quit(layer->shell, 1);
+            /* A trial may roll back with a smaller configure. */
+            layer->redraw = 0;
             return;
         }
         layer->width = (int)width;
