@@ -85,17 +85,24 @@ static void decode_device(unsigned device, uint32_t* major, uint32_t* minor)
 
 static int scan_directory(struct dd_snapshot* snapshot, const char* path, int depth)
 {
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int fd;
+    do
+    {
+        fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    } while (fd < 0 && errno == EINTR);
     if (fd < 0)
     {
-        return errno == ENOENT ? 0 : -1;
+        return !depth && errno == ENOENT ? 0 : -1;
     }
-    char buffer[1024];
-    char children[4][DD_PATH];
-    unsigned child_count = 0;
+    _Alignas(struct dirent) char buffer[1024];
+    unsigned first = snapshot->count;
     for (;;)
     {
         ssize_t count = getdents64(fd, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR)
+        {
+            continue;
+        }
         if (count < 0)
         {
             int error = errno;
@@ -110,28 +117,46 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
         for (ssize_t at = 0; at < count;)
         {
             struct dirent* entry = (struct dirent*)(void*)(buffer + at);
-            at += entry->d_reclen;
-            if (!entry->d_reclen)
+            const size_t header = offsetof(struct dirent, d_name);
+            if ((size_t)(count - at) <= header || entry->d_reclen <= header || entry->d_reclen > count - at)
             {
-                break;
+                close(fd);
+                errno = EIO;
+                return -1;
             }
+            size_t name = 0;
+            while (name < sizeof(entry->d_name) && header + name < entry->d_reclen && entry->d_name[name])
+            {
+                ++name;
+            }
+            if (!name || name == sizeof(entry->d_name) || header + name == entry->d_reclen)
+            {
+                close(fd);
+                errno = EIO;
+                return -1;
+            }
+            at += entry->d_reclen;
             if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, ".."))
             {
                 continue;
             }
             struct dd_entry e = {.kind = DD_NODE};
-            size_t base = strlen(path), name = strlen(entry->d_name);
-            if (base + 1 + name >= sizeof(e.name))
-            {
-                continue;
-            }
-            memcpy(e.name, path, base);
-            e.name[base] = '/';
-            memcpy(e.name + base + 1, entry->d_name, name + 1);
             struct stat s;
-            if (fstatat(fd, entry->d_name, &s, AT_SYMLINK_NOFOLLOW) < 0)
+            int result;
+            do
             {
-                continue; /* vanished while scanning */
+                result = fstatat(fd, entry->d_name, &s, AT_SYMLINK_NOFOLLOW);
+            } while (result < 0 && errno == EINTR);
+            if (result < 0)
+            {
+                if (errno == ENOENT)
+                {
+                    continue;
+                }
+                int error = errno;
+                close(fd);
+                errno = error;
+                return -1;
             }
             if (S_ISCHR(s.st_mode))
             {
@@ -149,6 +174,16 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
             {
                 continue;
             }
+            size_t base = strlen(path);
+            if (base + 1 + name >= sizeof(e.name))
+            {
+                close(fd);
+                errno = ENAMETOOLONG;
+                return -1;
+            }
+            memcpy(e.name, path, base);
+            e.name[base] = '/';
+            memcpy(e.name + base + 1, entry->d_name, name + 1);
             /* okcrt's stat always reports st_rdev 0: the native record
              * (ok_stat_v2) carries no device number. */
             decode_device(s.st_rdev, &e.major, &e.minor);
@@ -166,16 +201,15 @@ static int scan_directory(struct dd_snapshot* snapshot, const char* path, int de
                 errno = ENOSPC;
                 return -1;
             }
-            if (e.type == 'd' && depth > 0 && child_count < 4)
-            {
-                memcpy(children[child_count++], e.name, sizeof(e.name));
-            }
         }
     }
     close(fd);
-    for (unsigned i = 0; i < child_count; ++i)
+    /* Children append entries beyond this directory's range. */
+    unsigned end = snapshot->count;
+    for (unsigned i = first; depth > 0 && i < end; ++i)
     {
-        if (scan_directory(snapshot, children[i], depth - 1) < 0)
+        const struct dd_entry* child = &snapshot->entries[i];
+        if (child->type == 'd' && scan_directory(snapshot, child->name, depth - 1) < 0)
         {
             return -1;
         }
@@ -570,10 +604,12 @@ int main(int argc, char** argv, char** environment)
     dd_reset(&current);
     for (;;)
     {
+        struct timespec pause = {(time_t)(config.interval_ms / 1000), (long)(config.interval_ms % 1000) * 1000000L};
         if (scan(&next) < 0)
         {
             perror("devd: scan");
-            return 1;
+            nanosleep(&pause, 0);
+            continue;
         }
         int changed = ready && dd_diff(&current, &next, report, 0);
         int verified = apply_rules(&next);
@@ -616,7 +652,7 @@ int main(int argc, char** argv, char** environment)
             text_add(&t, "\n");
             text_emit(STDOUT_FILENO, &t);
         }
-        struct timespec pause = {(time_t)(config.interval_ms / 1000), (long)(config.interval_ms % 1000) * 1000000L};
+
         nanosleep(&pause, 0);
     }
 }

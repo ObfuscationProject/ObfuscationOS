@@ -67,7 +67,10 @@ writable by group or others, and any malformed line refuses the whole file
 (devd then exits and PID1 reports the failure). `node` rules are applied with
 chown/chmod on every scan that finds a mismatch, even if the previous
 attempt left the node unchanged. Readiness waits until the rules for present
-seat, display and input event nodes are verified. Absent devices and refusals
+seat, display and input event nodes are verified on a complete scan. Devd
+retries interrupted lookups and skips entries that vanished (`ENOENT`).
+Other lookup errors discard the scan, preserve the last published snapshot
+and defer readiness until a later scan succeeds. Absent devices and refusals
 on unrelated nodes do not hold up startup. Policy attempts are recorded as
 `OK_DEVD policy path=X want=MODE:UID:GID have=MODE:UID:GID result=applied|refused errno=E`.
 The kernel lets root change the seat's nodes (`/dev/seat0`, `/dev/display*`,

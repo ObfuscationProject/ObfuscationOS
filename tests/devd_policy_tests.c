@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <string.h>
 
-static int scans, attempts, notified;
+static int scans = -1, attempts, notified, interrupted;
 static const char keyboard[] = "/dev/input/event0";
 
 static int model_open(const char* path, int flags, ...)
@@ -36,6 +36,16 @@ static int model_stat(int fd, const char* name, struct stat* info, int flags)
     if (strcmp(name, "event0"))
     {
         return fstatat(fd, name, info, flags);
+    }
+    if (scans == -1 || scans == 7)
+    {
+        errno = EIO;
+        return -1;
+    }
+    if (!scans && !interrupted++)
+    {
+        errno = EINTR;
+        return -1;
     }
     *info = (struct stat){.st_mode = S_IFCHR | 0600, .st_ino = 42};
     if (scans == 3 || scans >= 6)
@@ -74,9 +84,13 @@ static ssize_t model_write(int fd, const void* bytes, size_t size)
 static int next_scan(void)
 {
     assert(notified == (scans >= 2));
-    if (++scans == 7)
+    if (scans == -1)
     {
-        assert(attempts == 5);
+        assert(access("published", F_OK));
+    }
+    if (++scans == 8)
+    {
+        assert(attempts == 5 && interrupted == 2);
         _exit(0);
     }
     return 0;
