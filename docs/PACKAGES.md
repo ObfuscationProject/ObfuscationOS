@@ -147,7 +147,8 @@ the hosted tests and the guest gate.
   block device in 512-byte sectors, edge sectors read and patched; fixed
   size; fixed timestamps so Linux `stat` answers) and reported as
   `OK_RECOVERY target=raw device=/disk/vda sectors=N`. Ordinary images never
-  expose a disk.
+  expose a disk. The recovery image refuses disks whose byte size cannot
+  fit the profile's file size field, including 4 GiB on 32-bit profiles.
 - `pkg format /disk/vda` runs the guest `mke2fs` (ports/e2fsprogs, staged in
   the recovery tree with `--guest_e2fsprogs_build`) with the product root's
   features (`tools/mkext4.py --format journalled`: 4 KiB blocks, 256-byte

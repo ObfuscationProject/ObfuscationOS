@@ -42,13 +42,17 @@ public:
         return storage_seam::flush_status;
     }
 
-    ok::Status read_blocks(ok::u64, std::span<std::byte>) override
+    ok::u64 last_read{}, last_write{};
+
+    ok::Status read_blocks(ok::u64 first, std::span<std::byte>) override
     {
+        last_read = first;
         return {};
     }
 
-    ok::Status write_blocks(ok::u64, std::span<const std::byte>) override
+    ok::Status write_blocks(ok::u64 first, std::span<const std::byte>) override
     {
+        last_write = first;
         return {};
     }
 } disk, other_disk;
@@ -720,6 +724,26 @@ void live_controls(ok::SystemPowerAction action)
     assert(!storage_capability(vfs, action));
 }
 
+void raw_size_limit()
+{
+    os::boot::RawDiskFileSystem volume;
+    Disk large;
+    constexpr auto sectors = ~ok::usize{0} / volume.sector;
+    large.geometry_value.block_count = sectors + 1;
+    assert(!volume.attach(large) && !volume.device());
+    large.geometry_value.block_count = sectors;
+    assert(volume.attach(large));
+    auto* file = volume.root().lookup("vda");
+    const auto bytes = sectors * volume.sector;
+    assert(file && file->metadata().size == bytes);
+    std::array<std::byte, 2> data{};
+    assert(!file->write(bytes - 1, data));
+    assert(file->write(bytes - 513, data));
+    assert(large.last_read == sectors - 1 && large.last_write == sectors - 2);
+    auto tail = file->read(bytes - 1, 2);
+    assert(tail && tail.value().size == 1 && large.last_read == sectors - 1);
+}
+
 void raw_controls()
 {
     constexpr auto action = ok::SystemPowerAction::halt;
@@ -758,6 +782,7 @@ void raw_controls()
 
 int main()
 {
+    raw_size_limit();
     raw_controls();
     action_policy();
     for (auto action : {ok::SystemPowerAction::halt, ok::SystemPowerAction::reboot, ok::SystemPowerAction::poweroff})
