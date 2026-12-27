@@ -161,6 +161,10 @@ default 80x18 cells of 7x22 pixels at 14 px (window 576x442), `/bin/sh`.
   polled with the Wayland descriptor. A read takes up to 2 KiB. The parser
   drains replies every 512 bytes and requests one picture for the read. EOF or EIO from the master (the slave
   closed) ends the terminal after `waitpid`.
+- With a live child, Close or Ctrl+Q shows the editor's discard warning.
+  Only a new Ctrl+Q after the full instruction has been drawn and its
+  frame completed sends SIGHUP. Escape cancels without sending a byte.
+  On a terminal too narrow for the warning, exit the program directly.
 - The VT model (`vt.c`, pure): a parser for C0 controls, ESC (`7 8 D E M H c`,
   charset designations ignored), CSI (`@ A B C D E F G H I J K L M P S T X
   a b d e f g h l m n r s u \``, with `?1 ?7 ?25 ?47 ?1047 ?1049` and `4`

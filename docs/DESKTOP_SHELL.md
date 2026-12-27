@@ -50,6 +50,8 @@ default image remain step 5.
 The desktop and greeter ignore an ordinary frame close. A task close
 asks just that program. The editor keeps dirty text until a fresh Ctrl+Q
 confirms a completed warning frame, even after several close requests.
+Terminal uses the same warning and confirmation before signaling a live
+program. Cancelling or repeating Close leaves the PTY alone.
 
 Log out, Restart and Shut down start on Cancel. The affirmative action
 asks each listed window to close once. Desktop keeps dispatching input

@@ -433,6 +433,10 @@ class MarkerTests(unittest.TestCase):
         self.assertEqual(ds.column_of(row, "A"), 4)
         self.assertEqual(ds.compositor_matches(TERMINAL, {"0000abcd"}), {"logged": 1, "matched": 1, "unmatched": []})
 
+    def test_terminal_warning(self):
+        script, _ = ds.terminal_script(TERMINAL.replace("0000abcd\n", "0000abcd warning=2\n"))
+        self.assertIn("frame 1 2 0 0000abcd 1 warning=2 -", script)
+
     def test_terminal_gap_is_refused(self):
         with self.assertRaises(RuntimeError):
             ds.terminal_script(TERMINAL.replace("offset=2 ", "offset=3 "))
