@@ -47,7 +47,9 @@ end
 - The manifest is ASCII, one entry per line, sorted by path, every parent
   directory before its children. Paths are relative, without `.`, `..` or
   empty components. Components are at most 31 bytes in OKPKG 1,
-  paths at most 200.
+  paths at most 200. The manager checks the 255-byte guest limit including
+  the selected root before journalling. Single-byte staging and verification
+  by version allow the full entry length under `/target`.
 - Symlinks are relative and must resolve inside the package tree.
 - File modes are 0755, 0644, 0700, 0600, 0555 or 0444; directory modes 0755,
   0700 or 1777. No set-id bits.
@@ -238,7 +240,7 @@ Install or upgrade of NAME to V (from cur C, prev P):
    rollback. If it is unreadable, removal still works without it.
    Record the switch in `/var/pkg/txn` before extraction, including whether
    the destination exists. Sync the record before creating staging.
-4. Unpack into `NAME/V.new`, write `info`, sync, rename to `NAME/V`, sync.
+4. Unpack into `NAME/_`, write `info`, sync, rename to `NAME/V`, sync.
    Reuse an existing generation only with byte-identical `info`.
    Check each entry by type, exact mode (including sticky), symlink target
    or file length and SHA-256 before activation, including rollback. Verify

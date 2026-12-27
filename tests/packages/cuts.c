@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 void checkpoint(char event)
 {
@@ -70,6 +71,11 @@ int __real_open(const char* path, int flags, ...);
 
 int __wrap_open(const char* path, int flags, ...)
 {
+    if (getenv("PKG_PATH_LIMIT") && strlen(path) > 255)
+    {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     if (!(flags & O_CREAT))
     {
         return __real_open(path, flags);

@@ -541,6 +541,28 @@ class HostedPackages(unittest.TestCase):
             self.assertEqual(self.state()[:2], ("2.0", "1.0") if step == "prev" else ("3.0", "2.0"))
             self.assert_consistent()
 
+    def test_recovery_path_budget(self):
+        name = "x" * 23
+        # Vary the effective root prefix but hold the final path at the guest limit.
+        base = self.root / "var/pkg/store" / name / "1/files"
+        length = min(200, 255 - len(os.fsencode(base)) - 1)
+        if length == 200:
+            self.root = self.root / ("r" * (255 - len(os.fsencode(base)) - 202))
+            self.root.mkdir(exist_ok=True)
+        path = "a" * length
+        path = "/".join(path[i:i+15] for i in range(0, length, 16))
+        path += "a" * (length - len(path))
+        self.assertEqual(len(os.fsencode(self.root / "var/pkg/store" / name / "1/files" / path)), 255)
+        repo = build_repo(self.work / "long", self.secret, 1, {"1": {"files": {path: "yes"}}}, name=name)
+        self.run_pkg("install", name, repo=repo, PKG_PATH_LIMIT="1")
+        self.run_pkg("verify", name, PKG_PATH_LIMIT="1")
+        self.run_pkg("remove", name, PKG_PATH_LIMIT="1")
+        self.root = self.root / "deeper"
+        self.root.mkdir()
+        result = self.run_pkg("--fault", "journal", "install", name, repo=repo, ok=False)
+        self.assertIn("255", result.stderr)
+        self.assertFalse((self.root / "var/pkg/txn").exists())
+
     def test_preflight_and_short_write(self):
         for limit in ("PKG_BLOCKS", "PKG_INODES", "PKG_FULL"):
             result = self.run_pkg("install", "greet", repo=self.repo1, ok=False, **{limit: "1"})

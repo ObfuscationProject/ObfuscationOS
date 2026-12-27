@@ -1133,6 +1133,29 @@ static uint8_t* read_archive(const char* path, const struct okpkg_index_row* row
     return NULL;
 }
 
+/* The single-byte staging component is no longer than any version. */
+static int check_paths(const struct okpkg_manifest* manifest)
+{
+    char base[PATH_CAPACITY];
+    size_t prefix = strlen(root);
+    if (manifest->layout == OKPKG_LAYOUT_STORE)
+    {
+        if (rpath(base, "/var/pkg/store/%s/%s/files", manifest->name, manifest->version))
+        {
+            return -1;
+        }
+        prefix = strlen(base);
+    }
+    for (size_t i = 0; i < manifest->count; ++i)
+    {
+        if (prefix + 1 + strlen(manifest->entries[i].path) > 255)
+        {
+            return error("package path exceeds 255 bytes under this root");
+        }
+    }
+    return 0;
+}
+
 /* Read a package named by the verified index and check it completely. The
  * caller frees *blob; the manifest text is blob + *text_offset. */
 static int fetch(
@@ -1182,6 +1205,11 @@ static int fetch(
     {
         free(data);
         return error("%s: manifest identity differs from the index", row->file);
+    }
+    if (check_paths(manifest))
+    {
+        free(data);
+        return -1;
     }
     if (remote && (rename(incoming, path) || commit()))
     {
@@ -1701,7 +1729,9 @@ static int undo_switch(const struct transaction* t)
             return -1;
         }
     }
-    if (rpath(path, "/var/pkg/store/%s/%s.new", t->name, t->to) || remove_tree(path))
+    /* Older managers staged under VERSION.new. */
+    if (rpath(path, "/var/pkg/store/%s/_", t->name) || remove_tree(path)
+        || rpath(path, "/var/pkg/store/%s/%s.new", t->name, t->to) || remove_tree(path))
     {
         return -1;
     }
@@ -1920,7 +1950,7 @@ static int lay_down(const struct okpkg_manifest* manifest, const uint8_t* payloa
     return 0;
 }
 
-/* Unpack a store package to NAME/VERSION.new, then rename it into place.
+/* Unpack a store package to NAME/_, then rename it into place.
  * An existing NAME/VERSION (the previous version) is reused when its
  * manifest is byte-identical. The transaction already owns staging. */
 static int unpack_store(
@@ -1933,7 +1963,7 @@ static int unpack_store(
 {
     char final[PATH_CAPACITY], staging[PATH_CAPACITY], files[PATH_CAPACITY], info[PATH_CAPACITY];
     if (rpath(final, "/var/pkg/store/%s/%s", manifest->name, manifest->version)
-        || rpath(staging, "/var/pkg/store/%s/%s.new", manifest->name, manifest->version))
+        || rpath(staging, "/var/pkg/store/%s/_", manifest->name))
     {
         return -1;
     }
@@ -2452,7 +2482,7 @@ static int verify_one(const char* name, void* context)
     {
         return 0;
     }
-    if (load_installed(name, cur, &manifest_old) || rpath(base, "/var/pkg/store/%s/cur/files", name))
+    if (load_installed(name, cur, &manifest_old) || rpath(base, "/var/pkg/store/%s/%s/files", name, cur))
     {
         return -1;
     }
