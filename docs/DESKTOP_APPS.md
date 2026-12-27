@@ -492,7 +492,9 @@ Its popups use that connection and its poll loop.
   Input, watched descriptors and timers keep running while drawing waits.
 - The editor's File menu uses a parent-relative popup. Its keys still go
   to the editor. The toolkit grabs with the opening press and
-  repositions when the anchor moves. Popup configures carry position
+  waits for fitted geometry before allocating the first picture. Only
+  the matching nonzero token completes a move. Unsolicited refits still
+  update size and position. Popup configures carry position
   separately from toplevel state. A stale present waits for the newer
   size. Earlier queued keys keep their target through dismissal. The
   parent consumes the matching outside press wherever it lands.

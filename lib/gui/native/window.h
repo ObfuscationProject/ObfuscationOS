@@ -22,8 +22,8 @@ struct gui_window
     int fd;
     uint32_t max_pixels;
     gui_window *parent, *popups, *sibling, *menu;
-    uint32_t dismissed, cursor;
-    int popup_x, popup_y, positioning, stale, dismiss_pending;
+    uint32_t dismissed, cursor, token;
+    int popup_x, popup_y, positioning, dismiss_pending;
     gui_rect requested;
     int closing, transparent, lost, inline_menu;
     int (*global)(void* shell, uint32_t type);
@@ -65,7 +65,6 @@ void native_collect(gui_window* window);
 void native_menu(gui_window* window);
 int native_cursor(gui_window* window, uint32_t cursor);
 int native_request(gui_window* window, unsigned request, void* record);
-int native_reserve(gui_window* window);
 int native_trim(gui_window* window, int pressure);
 int native_draw(gui_window* window);
 void native_unmap(gui_window* window);

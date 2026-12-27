@@ -81,8 +81,10 @@ static int configure(gui_window* window, const struct ok_window_event* event)
     {
         window->popup_x = event->values[2];
         window->popup_y = event->values[3];
-        window->positioning = 0;
-        window->stale = 0;
+        if (event->token == window->token)
+        {
+            window->positioning = 0;
+        }
         return native_trim(window, 0);
     }
     window->state = event->values[2];
@@ -617,7 +619,7 @@ static int timeout(gui_window* window)
 {
     for (gui_window* popup = window->popups; popup; popup = popup->sibling)
     {
-        if (popup->stale || popup->dismiss_pending)
+        if (popup->dismiss_pending)
         {
             return 0;
         }
@@ -694,14 +696,9 @@ static int run(gui_window* window)
             }
             for (gui_window* child = window->popups; child && !window->quit; child = child->sibling)
             {
-                if (!child->closing && !child->dismiss_pending && child->client.serial && !child->stale
-                    && native_draw(child) < 0)
+                if (!child->closing && !child->dismiss_pending && child->client.serial && native_draw(child) < 0)
                 {
                     /* A dismissal may race the last paint. Its event carries the serial. */
-                    if (errno == EINVAL && child->stale)
-                    {
-                        continue;
-                    }
                     if (errno != ENXIO)
                     {
                         return 1;
@@ -767,15 +764,6 @@ static int run(gui_window* window)
             complete_frames(window);
             sync_input(window);
             native_collect(window);
-            for (gui_window* child = window->popups; child; child = child->sibling)
-            {
-                if (child->stale && !child->closing)
-                {
-                    /* EINVAL without a superseding configure is a protocol error. */
-                    errno = EINVAL;
-                    return 1;
-                }
-            }
             gui_key key;
             for (gui_window* target = window; target && !window->quit;
                  target = target == window ? window->popups : target->sibling)

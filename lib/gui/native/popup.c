@@ -24,7 +24,6 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
     };
     create.flags = OK_WINDOW_CREATE_GRABBED;
     create.serial = parent->press;
-    /* The opening press can expire between reservation and publication. */
     int result;
     do
     {
@@ -41,16 +40,6 @@ gui_window* native_popup(gui_window* parent, gui_rect rect, const gui_window_han
     popup->fd = parent->fd;
     popup->client.window = create.window;
     popup->transparent = 1;
-    gui_native_fit(&rect.width, &rect.height, parent->max_pixels);
-    gui_native_configure(&popup->client, rect.width, rect.height, 0);
-    if (native_reserve(popup) < 0)
-    {
-        int error = errno;
-        ioctl(parent->fd, OK_WINDOW_IOC_DESTROY_WINDOW, (unsigned long)create.window);
-        free(popup);
-        errno = error;
-        return NULL;
-    }
     popup->handlers = *handlers;
     popup->user = user;
     popup->sibling = parent->popups;
@@ -143,6 +132,7 @@ void native_menu(gui_window* window)
             struct ok_window_reposition move = {
                 .size = sizeof(move),
                 .window = popup->client.window,
+                .token = popup->token == UINT32_MAX ? 1 : popup->token + 1,
                 .x = area.x,
                 .y = area.y,
                 .width = area.width,
@@ -151,6 +141,7 @@ void native_menu(gui_window* window)
             if (native_request(popup, OK_WINDOW_IOC_REPOSITION, &move) == 0)
             {
                 popup->requested = area;
+                popup->token = move.token;
                 popup->positioning = 1;
             }
             else if (errno != ENXIO)

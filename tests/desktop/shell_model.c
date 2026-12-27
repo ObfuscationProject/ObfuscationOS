@@ -13,7 +13,7 @@
 static gui_shell* shell;
 static gui_layer* overlay;
 static int channel[2], queries, created, removed, listed, focused, closed, clicked;
-static unsigned tasks, moves;
+static unsigned tasks, moves, token;
 static int drain;
 
 int __real_poll(struct pollfd* fds, nfds_t count, int timeout);
@@ -86,6 +86,11 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
             struct ok_window_create* w = va_arg(ap, struct ok_window_create*);
             if (w->kind == OK_WINDOW_KIND_POPUP)
             {
+                if (w->serial == 83)
+                {
+                    w->window = 17;
+                    break;
+                }
                 va_end(ap);
                 errno = ENXIO;
                 return -1;
@@ -143,7 +148,9 @@ int __wrap_ioctl(int fd, unsigned long op, ...)
         case OK_WINDOW_IOC_REPOSITION:
         {
             struct ok_window_reposition* r = va_arg(ap, struct ok_window_reposition*);
-            assert(r->window == 17 && r->x == 61);
+            assert(r->window == 17 && r->x == 61 && r->size == 28);
+            assert(r->token && token != r->token);
+            token = r->token;
             ++moves;
             break;
         }
@@ -241,6 +248,37 @@ int main(void)
     handlers.focus = focus;
     overlay = gui_layer_open(shell, &options, &handlers, NULL);
     assert(overlay);
+    token = 0;
+    parent.fd = channel[1];
+    parent.press = 83;
+    parent.handlers.widgets = &ui;
+    ui.menu_open = 0;
+    parent.menu = native_popup(&parent, (gui_rect){0, 0, 768, 555}, &(gui_window_handlers){0}, NULL);
+    assert(parent.menu && !parent.menu->client.width && !parent.menu->pictures[0].number);
+    send_event(OK_WINDOW_EVENT_CONFIGURE, 17, 7, 70, 50);
+    assert(native_read_events(&parent) == 1 && parent.menu->client.width == 70);
+    native_menu(&parent);
+    assert(moves == 2);
+    ui.widgets[0].height = 32;
+    send_event(OK_WINDOW_EVENT_CONFIGURE, 17, 8, 60, 45);
+    assert(native_read_events(&parent) == 1 && parent.menu->client.width == 60);
+    native_menu(&parent);
+    assert(moves == 2);
+    struct ok_window_event fit = {
+        .size = sizeof(fit),
+        .window = 17,
+        .type = OK_WINDOW_EVENT_CONFIGURE,
+        .serial = 9,
+        .token = token,
+        .values = {50, 43, 21, -7}
+    };
+    assert(write(channel[0], &fit, sizeof(fit)) == sizeof(fit));
+    assert(native_read_events(&parent) == 1 && parent.menu->popup_x == 21);
+    native_menu(&parent);
+    assert(moves == 3);
+    parent.menu->closing = 1;
+    native_collect(&parent);
+    assert(!parent.popups);
     gui_window connection = {.fd = channel[1], .shell = shell, .max_pixels = 1024 * 1024};
     gui_window layer = {.parent = &connection, .client.window = 7};
     connection.popups = &layer;
